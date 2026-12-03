@@ -128,7 +128,10 @@ uniform! {
         /// 1 writes the master, after the limit, back into the developed pixels
         /// instead of the window's texture ([`super::Processor::master_hdr`]).
         master: u32,
-        pad1: u32,
+        /// 1 or 2 presents the highlights' or the shadows' threshold view of the
+        /// master instead ([`super::Processor::present_hdr_view`]); `headroom` is then
+        /// the one the view judges by.
+        view: u32,
         /// Linear ProPhoto to linear sRGB primaries, row by row.
         m00: f32,
         m01: f32,
@@ -142,7 +145,31 @@ uniform! {
         pad2: u32,
         pad3: u32,
         pad4: u32,
+        /// The threshold view's rule ([`crate::develop::threshold::view_hdr`]):
+        /// [`crate::rendered::HIGHLIGHT_CLIP`] times the peak, at or above which light
+        /// shows as beyond the headroom, and [`crate::rendered::SHADOW_CLIP`] linear,
+        /// at or below which a channel is crushed.
+        beyond_at: f32,
+        low: f32,
+        /// 1 colors light by its stop, as Visualize HDR does.
+        visualize: u32,
+        /// The view's colors as `unpack4x8unorm` reads them ([`pack_color`]):
+        /// [`crate::rendered::HdrLight`]'s, then [`crate::rendered::HDR_STOP_COLORS`].
+        within: u32,
+        beyond: u32,
+        stop0: u32,
+        stop1: u32,
+        stop2: u32,
+        stop3: u32,
+        pad5: u32,
+        pad6: u32,
+        pad7: u32,
     }
+}
+
+/// An encoded sRGB color, opaque, packed as WGSL's `unpack4x8unorm` reads it.
+pub(crate) fn pack_color([r, g, b]: [u8; 3]) -> u32 {
+    u32::from_le_bytes([r, g, b, 255])
 }
 
 uniform! {

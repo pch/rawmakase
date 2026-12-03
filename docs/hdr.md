@@ -339,10 +339,13 @@ held; so does RAWmakase's, which measures the edit's master, never the view.
 
 The view describes the master, so it shows wherever the master renders, on an SDR
 display too (all light above white red, as at headroom 1). It renders the master as
-the HDR preview does (`PreviewRenderer::set_threshold_hdr`): on the GPU the present
-pass writes the limited master back instead of the window's texture, and the view is
-judged on the CPU (`threshold::view_hdr`); where the port doesn't render the master,
-the CPU's (`render_hdr_preview`, `render_hdr_region`) is judged. While it shows, the
+the HDR preview does (`PreviewRenderer::set_threshold_hdr`). On the GPU the present
+pass (`present_hdr.wgsl`) judges the limited master itself and writes the view into
+the texture the viewport draws, in place of the photo, with nothing read back, as the
+SDR view is presented. `threshold::view_hdr` is the reference: a render without a
+display reads the limited master back and judges it on the CPU, and where the port
+doesn't render the master, the CPU's (`render_hdr_preview`, `render_hdr_region`) is
+judged. While it shows, the
 window keeps asking for EDR, so macOS keeps reporting the headroom it marks by, and a
 headroom that moves by a tenth of a stop renders it again. The Basic panel's note says
 what it shows and what its colors mean. Where

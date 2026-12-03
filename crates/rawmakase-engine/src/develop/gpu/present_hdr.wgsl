@@ -2,26 +2,38 @@
 // pixels still on the device (linear ProPhoto, 1 = graphics white): sharpening on
 // their sRGB-curve-encoded values, unclipped, with ProPhoto luminance; the HDR limit;
 // then extended sRGB for the window, each channel held to the display's headroom,
-// into a half-float texture. Ports of `quality::hdr::master` after `render_base`
-// and of `color::hdr_output::extended_srgb`; the CPU versions are the reference.
+// into a half-float texture; or a threshold view of the master after the limit, into
+// the 8-bit texture the viewport draws in place of the photo. Ports of
+// `quality::hdr::master` after `render_base`, of `color::hdr_output::extended_srgb` and
+// of `threshold::view_hdr`; the CPU versions are the reference.
 struct Params {
     // Developed buffer size, and the rectangle of it that is shown.
     width: u32, height: u32, crop_x: u32, crop_y: u32,
     crop_w: u32, crop_h: u32, radius: u32, sharpen: u32,
     amount: f32, threshold: f32, halo: f32, dark: f32,
     // The HDR limit's peak and the display's headroom, both over graphics white;
-    // `master` writes the limited master back into `pixels` instead of the window's.
-    peak: f32, headroom: f32, master: u32, pad1: u32,
+    // `master` writes the limited master back into `pixels` instead of the window's;
+    // `view` 1 or 2 writes the highlights' or the shadows' threshold view into
+    // `view_out` instead, judged against `headroom`, the display's for the view.
+    peak: f32, headroom: f32, master: u32, view: u32,
     // Linear ProPhoto to linear sRGB primaries, row by row.
     m00: f32, m01: f32, m02: f32, m10: f32,
     m11: f32, m12: f32, m20: f32, m21: f32,
     m22: f32, pad2: u32, pad3: u32, pad4: u32,
+    // The view's rule: light at `beyond_at` (`HIGHLIGHT_CLIP` × peak) or above shows
+    // as beyond the headroom, a channel at or below `low` (`SHADOW_CLIP` linear) as
+    // crushed. Its colors, packed as `unpack4x8unorm` reads them: `rendered::HdrLight`'s
+    // and, with `visualize`, `HDR_STOP_COLORS` from 0 to 3.
+    beyond_at: f32, low: f32, visualize: u32, within: u32,
+    beyond: u32, stop0: u32, stop1: u32, stop2: u32,
+    stop3: u32, pad5: u32, pad6: u32, pad7: u32,
 };
 @group(0) @binding(0) var<storage, read_write> pixels: array<f32>;
 @group(0) @binding(1) var<storage, read_write> scratch: array<f32>;
 @group(0) @binding(2) var<storage, read> weights: array<f32>;
 @group(0) @binding(3) var<uniform> p: Params;
 @group(0) @binding(4) var shown: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(5) var view_out: texture_storage_2d<rgba8unorm, write>;
 
 fn rgb(i: u32) -> vec3<f32> {
     return vec3(pixels[3u * i], pixels[3u * i + 1u], pixels[3u * i + 2u]);
@@ -53,6 +65,25 @@ fn roll_off(v: f32, peak: f32) -> f32 {
     }
     let room = peak - knee;
     return peak - room * exp(-(v - knee) / room);
+}
+// The highlights' threshold view of a pixel of the master after the limit, as
+// `threshold::view_hdr` judges its brightest channel (`rendered::HdrLight`, or Visualize
+// HDR's stop): encoded sRGB, with `a` 1 where light above white is marked, else 0.
+fn hdr_mark(master: vec3<f32>) -> vec4<f32> {
+    let top = max(max(master.r, master.g), master.b);
+    if !(top > 1.0) {
+        return vec4(0.0);
+    }
+    var color = p.within;
+    if p.visualize != 0u {
+        // `hdr_stop_color(top.log2()).unwrap_or(0)`, compared at the powers of two,
+        // where the GPU's `log2` isn't exact.
+        let stop = u32(top > 2.0) + u32(top > 4.0) + u32(top > 8.0);
+        color = select(select(select(p.stop0, p.stop1, stop == 1u), p.stop2, stop == 2u), p.stop3, stop == 3u);
+    } else if top > p.headroom || top >= p.beyond_at {
+        color = p.beyond;
+    }
+    return vec4(unpack4x8unorm(color).rgb, 1.0);
 }
 // Sharpening works on the sRGB-curve-encoded values; the present pass decodes them.
 @compute @workgroup_size(16, 16)
@@ -117,6 +148,14 @@ fn present(@builtin(global_invocation_id) id: vec3<u32>) {
         pixels[i] = c.r;
         pixels[i + 1u] = c.g;
         pixels[i + 2u] = c.b;
+        return;
+    }
+    if p.view != 0u {
+        var judged = hdr_mark(c).rgb;
+        if p.view == 2u {
+            judged = select(vec3(0.0), vec3(1.0), c > vec3(p.low));
+        }
+        textureStore(view_out, vec2(id.x, id.y), vec4(judged, 1.0));
         return;
     }
     let s = vec3(
