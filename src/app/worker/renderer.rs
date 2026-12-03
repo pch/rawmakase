@@ -542,7 +542,9 @@ fn render(
             // A region's is the whole photo's, from `whole_histogram`.
             let scope = (job.scope && job.region.is_none()).then(|| scope_frame(&out));
             let mut warning = String::new();
-            if let Some(p) = &job.monitor
+            // A view in place of the photo shows its own colors, not the monitor's
+            // version of them.
+            if let Some(p) = job.monitor.as_ref().filter(|_| !replaced)
                 && let Err(e) = color_management::display_transform(p, &mut rgb)
             {
                 warning = format!(" • ICC failed: {e}");
@@ -581,9 +583,8 @@ fn render(
                         rgb = view;
                     }
                 }
-                // The view's pure colors, not the monitor's version of them, as the
-                // clipping warnings' are.
-                super::Overlay::Threshold(_) => rgb = out.rgb8(),
+                // The view is the render itself.
+                super::Overlay::Threshold(_) => {}
             }
             // The clipping warnings are of the photo, not of a view in its place.
             if !replaced {

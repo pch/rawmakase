@@ -365,8 +365,6 @@ impl PreviewRenderer {
     pub fn set_ai(&mut self, ai: Option<super::AiSource>) {
         self.ai = ai;
     }
-    /// Sets a crop override for negative measurements on the next renders, so an
-    /// uncropped view (such as the Crop tool) still measures inside the active crop.
     /// Lightroom's threshold view of `side` in place of the photo, while a Basic tone
     /// slider is held with Alt; `None` renders the photo. The view renders in ProPhoto
     /// and is judged in Melissa RGB ([`super::threshold`]): it is never presented on
@@ -414,6 +412,8 @@ impl PreviewRenderer {
             ))),
         }
     }
+    /// Sets a crop override for negative measurements on the next renders, so an
+    /// uncropped view (such as the Crop tool) still measures inside the active crop.
     pub fn set_measure_crop(&mut self, crop: Option<super::MeasureCrop>) {
         self.measure_crop = crop;
     }
