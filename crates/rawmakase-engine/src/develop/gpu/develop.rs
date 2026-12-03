@@ -160,6 +160,16 @@ impl Keep {
             _ => Self::Run,
         }
     }
+    /// As [`Self::step`] for a second pass over the same samples in the same encoder:
+    /// it reads the color once a submitted pass wrote it for this recipe, or the first
+    /// pass, recorded just before it, writes it; otherwise it computes it without
+    /// keeping it, so a white balance drag doesn't pay to write it twice.
+    pub(super) fn paired(entry: Option<(bool, bool, bool)>) -> Self {
+        match entry {
+            Some((true, written, pending)) if written || pending => Self::Read,
+            _ => Self::Run,
+        }
+    }
 }
 /// Sample sets whose camera color is kept: the Fit and its draft, and a 100% region.
 const KEPT: usize = 3;
@@ -171,7 +181,8 @@ impl Kept {
     }
 }
 /// Marks the kept color written once the pass that writes it is submitted: the last
-/// recorded, as each develop pass is submitted before the next is recorded.
+/// recorded, as each develop pass is submitted before the next is recorded. A second
+/// pass over the same samples in the same encoder only reads it ([`Keep::paired`]).
 pub(super) fn submitted(kept: &mut [Kept]) {
     for k in kept.iter_mut().filter(|k| k.pending) {
         k.pending = false;
@@ -443,13 +454,25 @@ impl Processor {
                 (u.pixels.clone(), u.positions.clone(), u.output.clone())
             }
         };
+        // A second pass over the same samples, recorded right after the first: it reads
+        // what the first keeps, and leaves the entry as the first left it.
+        let paired = into.is_some();
         // A pass recorded before this one and still pending was never submitted (a
         // cancelled render): it wrote nothing, so submitting this one does not mark it.
-        for k in &mut self.kept {
-            k.pending = false;
+        if !paired {
+            for k in &mut self.kept {
+                k.pending = false;
+            }
         }
         // 1 reads the kept camera color, 2 computes and keeps it, 0 computes it.
         let (mode, color) = match &params.color {
+            Some(recipe) if paired && params.weights.is_empty() => {
+                let entry = self.kept.iter().find(|k| {
+                    k.pixels == pixels && k.positions == positions && k.color.size() >= n * 12
+                });
+                let step = Keep::paired(entry.map(|k| (k.recipe == *recipe, k.written, k.pending)));
+                (step as u32, entry.map(|k| k.color.clone()))
+            }
             Some(recipe) if params.weights.is_empty() => {
                 let bytes = n * 12;
                 // The entry for these samples, most recently used first.
@@ -728,6 +751,19 @@ mod tests {
         assert_eq!(Keep::step(Some((false, true))), Keep::Run);
         assert_eq!(Keep::step(Some((true, false))), Keep::Write);
         assert_eq!(Keep::step(Some((true, true))), Keep::Read);
+    }
+
+    /// A second pass over the same samples in the same encoder (the ProPhoto render a
+    /// frame's histogram judges) reads the color the first wrote or found written, and
+    /// otherwise computes it without keeping it: it never writes it again.
+    #[test]
+    fn a_paired_pass_reads_what_its_first_pass_kept_and_writes_nothing() {
+        // (same recipe as the entry, written, written by the first pass).
+        assert_eq!(Keep::paired(None), Keep::Run);
+        assert_eq!(Keep::paired(Some((false, true, false))), Keep::Run);
+        assert_eq!(Keep::paired(Some((true, false, false))), Keep::Run);
+        assert_eq!(Keep::paired(Some((true, false, true))), Keep::Read);
+        assert_eq!(Keep::paired(Some((true, true, false))), Keep::Read);
     }
 
     /// Each color stage on its own compiles the color code into the pass, a pass
