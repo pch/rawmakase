@@ -3,6 +3,10 @@
 //! each mask's adjustment sliders.
 use crate::app::Editor;
 use crate::app::develop::tools::live_brush::{LiveBrush, StrokeAt};
+use crate::app::develop::tools::mask_gradient::{
+    HANDLE_REACH, Handle, clamp_delta, clamp_pos, cursor, draw_shape, grip, handles, move_handle,
+    new_shape, pivot, shifted,
+};
 use crate::app::develop::tools::overlay;
 use crate::app::develop::tools::retouch_tool::{control_label, hint, indented};
 use crate::app::develop::tools::spent_press::SpentPress;
@@ -119,15 +123,6 @@ enum Drag {
         from: [f32; 2],
         target: SampleTarget,
     },
-}
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Handle {
-    Start,
-    End,
-    Middle,
-    Center,
-    /// The ellipse's first and second radius.
-    Radius(usize),
 }
 
 pub(in crate::app) struct MaskTool {
@@ -662,14 +657,21 @@ impl Editor {
         let view_clip = area.intersect(ui.clip_rect());
         let photo_clip = rect.intersect(ui.clip_rect());
         let pointer = response.hover_pos();
-        let near = |pos: Pos2| {
-            handles
-                .iter()
-                .find(|(_, h)| h.distance(pos) < 9.)
-                .map(|h| h.0)
-        };
         let near_pin = |pos: Pos2| pins.iter().find(|(_, p)| p.distance(pos) < 9.).map(|p| p.0);
-        let alt = ui.input(|i| i.modifiers.alt);
+        // The selected gradient's handles come before any pin, as before; its
+        // lines, the band that turns it and its inside only where no pin is.
+        let grip_at = |pos: Pos2| match &shape {
+            Some(s) if pending.is_none() => {
+                grip(s, space, &to_screen, &to_image, pos).filter(|_| {
+                    handles
+                        .iter()
+                        .any(|(_, at)| at.distance(pos) < HANDLE_REACH)
+                        || near_pin(pos).is_none()
+                })
+            }
+            _ => None,
+        };
+        let (alt, shift) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift));
         self.view.masking.hovered_pin = pointer
             .filter(|p| view_clip.contains(*p))
             .and_then(near_pin);
@@ -702,7 +704,7 @@ impl Editor {
             let creating = pending.is_some_and(|p| matches!(p.kind, Kind::Linear | Kind::Radial));
             let drag = if creating {
                 Drag::Create(at)
-            } else if let (Some(h), Some(s)) = (near(origin), &shape) {
+            } else if let (Some(h), Some(s)) = (grip_at(origin), &shape) {
                 Drag::Handle(h, at, s.clone())
             } else if let Some(i) = near_pin(origin).filter(|_| pending.is_none()) {
                 // Dragging a pin moves its mask, as in Lightroom.
@@ -800,13 +802,12 @@ impl Editor {
                 match drag {
                     Drag::Sample { from, target } => {
                         if let Some(pos) = response.interact_pointer_pos() {
-                            let shift = ui.input(|i| i.modifiers.shift);
                             self.sample_area(from, to_unit(pos), target, shift);
                         }
                     }
                     Drag::Create(start) => {
                         if let (Some(p), Some(end)) = (pending, end) {
-                            let shape = new_shape(p.kind, space, start, end);
+                            let shape = new_shape(p.kind, space, start, end, shift);
                             self.add_component(MaskComponent::new(shape), p.op);
                             self.view.masking.pending = None;
                         }
@@ -839,9 +840,24 @@ impl Editor {
         if let Some(s) = &shape {
             draw_shape(&painter, s, space, &to_screen);
         }
+        // A handle's drag outlives its release until the next drag starts.
+        let held = match self.view.masking.drag {
+            Drag::Handle(h, ..) if response.dragged() => Some(h),
+            _ => None,
+        };
+        let moving = matches!(self.view.masking.drag, Drag::Move { .. });
+        let gripped = held.or_else(|| (!moving).then(|| pointer.and_then(grip_at)).flatten());
+        // The handle under the pointer, or the one being dragged, shows larger.
+        let hot = |h: Handle, at: Pos2| {
+            gripped == Some(h)
+                && (held.is_some() || pointer.is_some_and(|p| p.distance(at) < HANDLE_REACH))
+        };
         for (h, at) in &handles {
-            let hot = pointer.is_some_and(|p| p.distance(*at) < 9.);
-            overlay::handle(&painter, *at, hot && *h != Handle::Middle);
+            match h {
+                Handle::Feather => overlay::feather_handle(&painter, *at, hot(*h, *at)),
+                Handle::Middle => overlay::handle(&painter, *at, false),
+                _ => overlay::handle(&painter, *at, hot(*h, *at)),
+            }
         }
         let selected = self.selected_mask();
         for (i, at) in &pins {
@@ -850,7 +866,7 @@ impl Editor {
         if let (Drag::Create(start), Some(pos), Some(p)) =
             (&self.view.masking.drag, pointer, pending)
         {
-            let preview = new_shape(p.kind, space, *start, to_image(pos));
+            let preview = new_shape(p.kind, space, *start, to_image(pos), shift);
             draw_shape(&painter, &preview, space, &to_screen);
         }
         if let (Drag::Sample { from, .. }, Some(pos)) = (&self.view.masking.drag, pointer) {
@@ -858,16 +874,22 @@ impl Editor {
             let to = to_unit(pos);
             overlay::sample_box(&painter, Rect::from_two_pos(corner(*from), corner(to)));
         }
-        let moving = matches!(self.view.masking.drag, Drag::Move { .. });
-        let on_handle =
-            pointer.and_then(near).is_some() || pointer.and_then(near_pin).is_some() || moving;
+        let on_handle = gripped.is_some() || pointer.and_then(near_pin).is_some() || moving;
         let range = pending.is_some_and(|p| p.kind == Kind::Color)
             || matches!(
                 shape,
                 Some(MaskShape::ColorRange { .. } | MaskShape::LuminanceRange { .. })
             );
         if let Some(pos) = pointer.filter(|p| view_clip.contains(*p)) {
-            if on_handle {
+            if let (Some(h), Some(s)) = (gripped, &shape) {
+                let icon = cursor(s, h, space, &to_screen, pos);
+                if icon == egui::CursorIcon::None
+                    && let Some(c) = pivot(s, &to_screen)
+                {
+                    overlay::turn_cursor(&painter, pos, c);
+                }
+                ui.ctx().set_cursor_icon(icon);
+            } else if on_handle {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
             } else if brushing {
                 let t = &self.view.masking;
@@ -1749,7 +1771,7 @@ impl Editor {
                 );
                 hint(
                     ui,
-                    "Drag the centre to move it, the edge handles to size and turn it",
+                    "Drag inside to move, edge handles to size, inner handles to feather, outside the edge to turn",
                 );
             }
             MaskShape::ColorRange { amount, samples } => {
@@ -1820,7 +1842,7 @@ impl Editor {
             }
             MaskShape::Linear { .. } => hint(
                 ui,
-                "Drag the ends to size and turn it, the middle to move it",
+                "Drag between the lines to move, outer lines to size, middle line to turn",
             ),
             MaskShape::Bitmap(_) => {}
             MaskShape::Brush { .. } => {}
@@ -1967,250 +1989,6 @@ fn anchor(m: &MaskGroup) -> Option<[f32; 2]> {
         MaskShape::Radial { center, .. } => Some(*center),
         _ => None,
     })
-}
-/// Keeps an image-space position within the bounds `model::masks` accepts,
-/// even when dragging far into the backdrop around a zoomed-out photo.
-fn clamp_pos(p: [f32; 2]) -> [f32; 2] {
-    [p[0].clamp(-4., 4.), p[1].clamp(-4., 4.)]
-}
-/// Bounds `[min_x, min_y, max_x, max_y]` of all movable points in `shapes`,
-/// for clamping a translation delta without distorting any shape.
-fn shape_bounds<'a>(shapes: impl IntoIterator<Item = &'a MaskShape>) -> Option<[f32; 4]> {
-    let mut bounds: Option<[f32; 4]> = None;
-    let mut include = |p: [f32; 2]| {
-        bounds = Some(match bounds {
-            None => [p[0], p[1], p[0], p[1]],
-            Some([x0, y0, x1, y1]) => [x0.min(p[0]), y0.min(p[1]), x1.max(p[0]), y1.max(p[1])],
-        });
-    };
-    for shape in shapes {
-        match shape {
-            MaskShape::Brush { strokes } => {
-                for s in strokes {
-                    for &p in s.points.iter() {
-                        include(p);
-                    }
-                }
-            }
-            MaskShape::Linear { from, to } => {
-                include(*from);
-                include(*to);
-            }
-            MaskShape::Radial { center, .. } => include(*center),
-            _ => {}
-        }
-    }
-    bounds
-}
-/// Clamps a translation `delta` so every movable point in `shapes` stays within
-/// `[-4, 4]` without distorting the shapes.
-fn clamp_delta<'a>(shapes: impl IntoIterator<Item = &'a MaskShape>, delta: [f32; 2]) -> [f32; 2] {
-    let Some([x0, y0, x1, y1]) = shape_bounds(shapes) else {
-        return delta;
-    };
-    let axis = |d: f32, lo: f32, hi: f32| {
-        let min_d = -4. - lo;
-        let max_d = 4. - hi;
-        if min_d <= max_d {
-            d.clamp(min_d, max_d)
-        } else {
-            0.
-        }
-    };
-    [axis(delta[0], x0, x1), axis(delta[1], y0, y1)]
-}
-/// `shape` moved by `delta` (image space); color and tone ranges and bitmaps stay.
-fn shifted(shape: &MaskShape, delta: [f32; 2]) -> MaskShape {
-    let shift = |p: [f32; 2]| clamp_pos([p[0] + delta[0], p[1] + delta[1]]);
-    let mut shape = shape.clone();
-    match &mut shape {
-        MaskShape::Brush { strokes } => {
-            for s in strokes {
-                s.points = s.points.iter().map(|p| shift(*p)).collect();
-            }
-        }
-        MaskShape::Linear { from, to } => {
-            *from = shift(*from);
-            *to = shift(*to);
-        }
-        MaskShape::Radial { center, .. } => *center = shift(*center),
-        _ => {}
-    }
-    shape
-}
-/// A gradient drawn by dragging from `start` to `end` (image space).
-fn new_shape(kind: Kind, space: LongEdge, start: [f32; 2], end: [f32; 2]) -> MaskShape {
-    match kind {
-        Kind::Linear => {
-            let start = clamp_pos(start);
-            let end = clamp_pos(end);
-            MaskShape::Linear {
-                from: start,
-                to: if start == end {
-                    let dy = if end[1] >= 3.9 { -0.1 } else { 0.1 };
-                    clamp_pos([end[0], end[1] + dy])
-                } else {
-                    end
-                },
-            }
-        }
-        _ => {
-            let center = clamp_pos(start);
-            let (a, b) = (space.to(center), space.to(end));
-            MaskShape::Radial {
-                center,
-                radii: [
-                    (b[0] - a[0]).abs().clamp(0.01, 4.),
-                    (b[1] - a[1]).abs().clamp(0.01, 4.),
-                ],
-                angle: 0.,
-                feather: 0.5,
-            }
-        }
-    }
-}
-/// Handle positions of a gradient on screen.
-fn handles(
-    shape: &MaskShape,
-    space: LongEdge,
-    to_screen: &impl Fn([f32; 2]) -> Pos2,
-) -> Vec<(Handle, Pos2)> {
-    match shape {
-        MaskShape::Linear { from, to } => vec![
-            (Handle::Start, to_screen(*from)),
-            (Handle::End, to_screen(*to)),
-            (
-                Handle::Middle,
-                to_screen([(from[0] + to[0]) / 2., (from[1] + to[1]) / 2.]),
-            ),
-        ],
-        MaskShape::Radial {
-            center,
-            radii,
-            angle,
-            ..
-        } => {
-            let c = space.to(*center);
-            let (s, co) = angle.to_radians().sin_cos();
-            let edge = |k: usize| {
-                let (x, y) = if k == 0 {
-                    (radii[0] * co, radii[0] * s)
-                } else {
-                    (-radii[1] * s, radii[1] * co)
-                };
-                to_screen(space.from([c[0] + x, c[1] + y]))
-            };
-            vec![
-                (Handle::Center, to_screen(*center)),
-                (Handle::Radius(0), edge(0)),
-                (Handle::Radius(1), edge(1)),
-            ]
-        }
-        _ => Vec::new(),
-    }
-}
-/// `original` with handle `h` dragged from `start` to `at` (image space).
-fn move_handle(
-    original: &MaskShape,
-    h: Handle,
-    space: LongEdge,
-    start: [f32; 2],
-    at: [f32; 2],
-) -> MaskShape {
-    let delta = [at[0] - start[0], at[1] - start[1]];
-    let shift = |p: [f32; 2]| clamp_pos([p[0] + delta[0], p[1] + delta[1]]);
-    let mut shape = original.clone();
-    match &mut shape {
-        MaskShape::Linear { from, to } => match h {
-            Handle::Start => *from = shift(*from),
-            Handle::End => *to = shift(*to),
-            _ => {
-                let d = clamp_delta(std::iter::once(original), delta);
-                *from = clamp_pos([from[0] + d[0], from[1] + d[1]]);
-                *to = clamp_pos([to[0] + d[0], to[1] + d[1]]);
-            }
-        },
-        MaskShape::Radial {
-            center,
-            radii,
-            angle,
-            ..
-        } => match h {
-            Handle::Radius(k) => {
-                // The radius follows the pointer's distance; dragging around turns it.
-                let (c, p) = (space.to(*center), space.to(at));
-                let (dx, dy) = (p[0] - c[0], p[1] - c[1]);
-                radii[k] = dx.hypot(dy).clamp(0.005, 4.);
-                let turn = dy.atan2(dx).to_degrees() - if k == 0 { 0. } else { 90. };
-                *angle = (turn + 180.).rem_euclid(360.) - 180.;
-            }
-            _ => *center = shift(*center),
-        },
-        _ => {}
-    }
-    shape
-}
-/// A gradient's outline: Lightroom's three lines, or the ellipse and its feather.
-fn draw_shape(
-    painter: &egui::Painter,
-    shape: &MaskShape,
-    space: LongEdge,
-    to_screen: &impl Fn([f32; 2]) -> Pos2,
-) {
-    let line = |points: Vec<Pos2>, width: f32, closed: bool| {
-        let (dark, light) = (
-            Stroke::new(width + 1.5, Color32::from_black_alpha(100)),
-            Stroke::new(width, Color32::from_white_alpha(220)),
-        );
-        if closed {
-            painter.add(egui::Shape::closed_line(points.clone(), dark));
-            painter.add(egui::Shape::closed_line(points, light));
-        } else {
-            painter.add(egui::Shape::line(points.clone(), dark));
-            painter.add(egui::Shape::line(points, light));
-        }
-    };
-    match shape {
-        MaskShape::Linear { from, to } => {
-            let (a, b) = (space.to(*from), space.to(*to));
-            let d = [b[0] - a[0], b[1] - a[1]];
-            let len = d[0].hypot(d[1]).max(1e-6);
-            let n = [-d[1] / len * 3., d[0] / len * 3.];
-            for (t, width) in [(0., 1.2), (0.5, 0.8), (1., 1.2)] {
-                let m = [a[0] + d[0] * t, a[1] + d[1] * t];
-                let points = (-20..=20)
-                    .map(|k| {
-                        let s = k as f32 / 20.;
-                        to_screen(space.from([m[0] + n[0] * s, m[1] + n[1] * s]))
-                    })
-                    .collect();
-                line(points, width, false);
-            }
-        }
-        MaskShape::Radial {
-            center,
-            radii,
-            angle,
-            feather,
-        } => {
-            let c = space.to(*center);
-            let (s, co) = angle.to_radians().sin_cos();
-            for (scale, width) in [(1., 1.3), (1. - feather, 0.8)] {
-                if scale <= 0.01 {
-                    continue;
-                }
-                let points = (0..72)
-                    .map(|i| {
-                        let t = i as f32 / 72. * std::f32::consts::TAU;
-                        let (x, y) = (t.cos() * radii[0] * scale, t.sin() * radii[1] * scale);
-                        to_screen(space.from([c[0] + co * x - s * y, c[1] + s * x + co * y]))
-                    })
-                    .collect();
-                line(points, width, true);
-            }
-        }
-        _ => {}
-    }
 }
 /// Small icons for each kind of mask.
 fn kind_icon(painter: &egui::Painter, c: Pos2, kind: Kind, strong: bool) {
@@ -2606,7 +2384,7 @@ mod tests {
         // is refused there too.
         e.messages.clear_line();
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
-            let shape = new_shape(Kind::Linear, LongEdge::new(1.), [0.; 2], [1.; 2]);
+            let shape = new_shape(Kind::Linear, LongEdge::new(1.), [0.; 2], [1.; 2], false);
             e.add_component(MaskComponent::new(shape), Some(MaskOp::Subtract))
         });
         assert_eq!(e.document.edit.recipe().masks, before);
@@ -2625,7 +2403,7 @@ mod tests {
         for selected in [None, Some(1)] {
             e.select_mask(selected, None);
             crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
-                let shape = new_shape(Kind::Linear, LongEdge::new(1.), [0.; 2], [1.; 2]);
+                let shape = new_shape(Kind::Linear, LongEdge::new(1.), [0.; 2], [1.; 2], false);
                 e.add_component(MaskComponent::new(shape), Some(MaskOp::Subtract))
             });
             assert_eq!(e.document.edit.recipe().masks, before, "{selected:?}");
@@ -2750,20 +2528,6 @@ mod tests {
         e.view.set_tool(Tool::Mask);
         frame(&mut e, vec![key(egui::Key::Enter)]);
         assert_eq!(names(&e), ["Old"]);
-    }
-    #[test]
-    fn moving_a_gradient_to_the_limit_translates_rigidly() {
-        let shape = MaskShape::Linear {
-            from: [3.2, 3.0],
-            to: [3.6, 3.5],
-        };
-        let delta = clamp_delta(std::iter::once(&shape), [1.0, 2.0]);
-        let MaskShape::Linear { from, to } = shifted(&shape, delta) else {
-            panic!()
-        };
-        assert!((to[0] - 4.0).abs() < 1e-5 && (to[1] - 4.0).abs() < 1e-5);
-        assert!(((to[0] - from[0]) - 0.4).abs() < 1e-5);
-        assert!(((to[1] - from[1]) - 0.5).abs() < 1e-5);
     }
 }
 

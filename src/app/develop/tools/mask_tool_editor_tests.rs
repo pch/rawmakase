@@ -546,7 +546,8 @@ fn masking_tool_draws_gradients_paints_brushes_and_edits_handles() {
         "{from:?} {to:?}"
     );
     assert!(!editor.view.zoom.on);
-    // Dragging its end handle moves only that end.
+    // Dragging its end handle moves only that end, and only across the
+    // gradient, as Lightroom's outer lines do.
     drag(
         &mut editor,
         &mut frame,
@@ -560,7 +561,7 @@ fn masking_tool_draws_gradients_paints_brushes_and_edits_handles() {
     };
     assert_eq!(f2, from);
     assert!(
-        (t2[0] - 0.7).abs() < 0.02 && (t2[1] - 0.85).abs() < 0.02,
+        (t2[0] - 0.5).abs() < 0.02 && (t2[1] - 0.85).abs() < 0.02,
         "{t2:?}"
     );
     // Shift+M makes a radial gradient; K a brush that paints.
@@ -2822,4 +2823,299 @@ fn dragging_a_box_samples_the_ai_denoised_photo_when_active() {
         raw_lab[2] < -0.05,
         "expected blue from un-denoised photo once AI Denoise is off, got {raw_lab:?}"
     );
+}
+
+/// A drag that starts just outside a radial gradient's edge turns it about its
+/// centre, through the photo's own pointer input, and leaves its size alone.
+#[test]
+fn dragging_just_outside_a_radial_gradient_turns_it() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    let radial = MaskGroup {
+        name: "R".into(),
+        components: vec![MaskComponent::new(MaskShape::Radial {
+            center: [0.5, 0.5],
+            radii: [0.25, 0.15],
+            angle: 0.,
+            feather: 0.5,
+        })],
+        ..Default::default()
+    };
+    let ctx = egui::Context::default();
+    let mut editor = masking_on_photo(&ctx, vec![radial]);
+    editor.select_mask(Some(0), Some(0));
+    photo_frame(&mut editor, vec![]);
+    // The edge is 50 × 30 points about (100, 100); this is a few points out
+    // from it, below and right of the centre, away from every handle.
+    let press = Pos2::new(141., 125.);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(press), primary(press, true)],
+    );
+    drag_on_from(&mut editor, press);
+    let MaskShape::Radial {
+        center,
+        radii,
+        angle,
+        ..
+    } = editor.document.edit.recipe().masks[0].components[0].shape
+    else {
+        panic!()
+    };
+    // From 31° to 58° about the centre.
+    assert!((angle - 27.).abs() < 3., "{angle}");
+    assert_eq!((center, radii), ([0.5, 0.5], [0.25, 0.15]));
+    assert!(!editor.view.zoom.on, "the drag does not zoom");
+}
+
+/// The selected radial gradient's handles, with the pointer where a drag turns
+/// it, and a linear gradient's lines, for `RAWMAKASE_UI_SHOTS`.
+#[test]
+fn shots_gradient_handles() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    let photo = |e: &mut Editor, ctx: &egui::Context, shape: MaskShape| {
+        e.module = crate::app::Module::Develop;
+        e.document.set_image(Arc::new(CameraImage {
+            recovered: Default::default(),
+            width: 600,
+            height: 400,
+            pixels: vec![[0.25; 3]; 240_000].into(),
+            metadata: Metadata {
+                width: 600,
+                height: 400,
+                wb: [1.; 3],
+                ..Default::default()
+            },
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+        }));
+        e.preview.texture = Some(
+            ctx.load_texture(
+                "photo",
+                egui::ColorImage::filled([300, 200], egui::Color32::from_rgb(75, 92, 110)),
+                egui::TextureOptions::LINEAR,
+            )
+            .into(),
+        );
+        e.document.edit.setup_mut().masks.push(MaskGroup {
+            components: vec![MaskComponent::new(shape)],
+            ..Default::default()
+        });
+        e.view.set_tool(crate::app::develop::state::Tool::Mask);
+        e.select_mask(Some(0), Some(0));
+    };
+    let draw = |e: &mut Editor, ctx: &egui::Context| {
+        crate::app::ui::shots::panel(ctx, 704., |ui| {
+            ui.set_height(464.);
+            e.viewport_ui(ui);
+        });
+    };
+    let size = Vec2::new(720., 480.);
+    let radial = MaskShape::Radial {
+        center: [0.5, 0.5],
+        radii: [0.25, 0.12],
+        angle: 30.,
+        feather: 0.4,
+    };
+    // Hovering a few points outside the ellipse's lower edge.
+    for (name, pointer) in [
+        ("gradient-radial-handles", None),
+        ("gradient-radial-turn", Some(Pos2::new(285., 303.))),
+    ] {
+        let radial = radial.clone();
+        crate::app::ui::shots::shot_hovering(
+            name,
+            size,
+            pointer,
+            move |e, ctx| photo(e, ctx, radial),
+            draw,
+        );
+    }
+    crate::app::ui::shots::shot_hovering(
+        "gradient-linear-turn",
+        size,
+        Some(Pos2::new(520., 240.)),
+        |e, ctx| {
+            photo(
+                e,
+                ctx,
+                MaskShape::Linear {
+                    from: [0.5, 0.35],
+                    to: [0.5, 0.65],
+                },
+            )
+        },
+        draw,
+    );
+}
+
+/// An Undo while a gradient's handle is held ends that drag: moving on does
+/// not write the drag's shape back over what the Undo restored, as it does not
+/// for a stroke or a moved pin.
+#[test]
+fn an_undo_while_a_gradient_handle_is_held_ends_the_drag() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    let radial = MaskShape::Radial {
+        center: [0.5, 0.5],
+        radii: [0.25, 0.15],
+        angle: 0.,
+        feather: 0.5,
+    };
+    let ctx = egui::Context::default();
+    let mut editor = masking_on_photo(
+        &ctx,
+        vec![MaskGroup {
+            name: "R".into(),
+            components: vec![MaskComponent::new(radial.clone())],
+            ..Default::default()
+        }],
+    );
+    editor.select_mask(Some(0), Some(0));
+    photo_frame(&mut editor, vec![]);
+    let shape = |e: &Editor| {
+        e.document.edit.recipe().masks[0].components[0]
+            .shape
+            .clone()
+    };
+    // The right edge handle, at (150, 100), dragged out and back in: one step.
+    let handle = Pos2::new(150., 100.);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(handle), primary(handle, true)],
+    );
+    for k in 1..=4 {
+        photo_frame(
+            &mut editor,
+            vec![egui::Event::PointerMoved(
+                handle + Vec2::new(5. * k as f32, 0.),
+            )],
+        );
+    }
+    photo_frame(
+        &mut editor,
+        vec![primary(handle + Vec2::new(20., 0.), false)],
+    );
+    let widened = shape(&editor);
+    assert_ne!(widened, radial, "control: the handle sizes it");
+    // Held again where the handle now is, moved, then Undo with the button
+    // still down.
+    let handle = Pos2::new(170., 100.);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(handle), primary(handle, true)],
+    );
+    for k in 1..=3 {
+        photo_frame(
+            &mut editor,
+            vec![egui::Event::PointerMoved(
+                handle + Vec2::new(5. * k as f32, 0.),
+            )],
+        );
+    }
+    assert_ne!(shape(&editor), widened, "control: the second drag moves it");
+    shortcut_frame(&mut editor, undo_keys());
+    let undone = shape(&editor);
+    for k in 4..=6 {
+        photo_frame(
+            &mut editor,
+            vec![egui::Event::PointerMoved(
+                handle + Vec2::new(5. * k as f32, 0.),
+            )],
+        );
+    }
+    photo_frame(
+        &mut editor,
+        vec![primary(handle + Vec2::new(30., 0.), false)],
+    );
+    assert_eq!(shape(&editor), undone, "the drag ended with the Undo");
+}
+
+/// Another mask's pin lying on the selected linear gradient's line is that
+/// mask's to drag: the line takes only what no pin is under.
+#[test]
+fn another_masks_pin_on_a_gradients_line_moves_that_mask() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    let linear = MaskShape::Linear {
+        from: [0.5, 0.25],
+        to: [0.5, 0.75],
+    };
+    let radial = MaskShape::Radial {
+        center: [0.25, 0.75],
+        radii: [0.1, 0.1],
+        angle: 0.,
+        feather: 0.5,
+    };
+    let group = |name: &str, shape: &MaskShape| MaskGroup {
+        name: name.into(),
+        components: vec![MaskComponent::new(shape.clone())],
+        ..Default::default()
+    };
+    let ctx = egui::Context::default();
+    let mut editor = masking_on_photo(&ctx, vec![group("L", &linear), group("R", &radial)]);
+    editor.select_mask(Some(0), Some(0));
+    photo_frame(&mut editor, vec![]);
+    // R's pin at (50, 150), on L's no-effect line.
+    let pin = Pos2::new(50., 150.);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(pin), primary(pin, true)],
+    );
+    drag_on_from(&mut editor, pin);
+    let masks = &editor.document.edit.recipe().masks;
+    assert_eq!(masks[0].components[0].shape, linear, "L stays");
+    assert_ne!(masks[1].components[0].shape, radial, "R moves");
+}
+
+/// Moving an unselected linear gradient mask by its pin keeps the Move cursor
+/// even when a fast drag places the pointer on the gradient's middle line.
+#[test]
+fn moving_a_gradient_by_its_pin_keeps_the_move_cursor() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    let linear = MaskShape::Linear {
+        from: [0.5, 0.25],
+        to: [0.5, 0.75],
+    };
+    let group = MaskGroup {
+        name: "L".into(),
+        components: vec![MaskComponent::new(linear)],
+        ..Default::default()
+    };
+    let ctx = egui::Context::default();
+    let mut editor = masking_on_photo(&ctx, vec![group]);
+    // Unselected, so dragging the pin enters Drag::Move.
+    editor.select_mask(None, None);
+    let run = |editor: &mut Editor, events: Vec<egui::Event>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let frame = editor.begin_edit_frame();
+                editor.viewport_ui(ui);
+                editor.finish_edit_frame(frame, &ctx);
+            },
+        );
+        output.textures_delta.clear();
+        output.platform_output.cursor_icon
+    };
+    run(&mut editor, vec![]);
+    let pin = Pos2::new(100., 100.);
+    run(
+        &mut editor,
+        vec![egui::Event::PointerMoved(pin), primary(pin, true)],
+    );
+    // Start the drag along the middle line, then jump 20 pt along it (past
+    // HANDLE_REACH from the previous frame's pin, right on the middle line).
+    run(
+        &mut editor,
+        vec![egui::Event::PointerMoved(Pos2::new(110., 100.))],
+    );
+    let icon = run(
+        &mut editor,
+        vec![egui::Event::PointerMoved(Pos2::new(130., 100.))],
+    );
+    assert_eq!(icon, egui::CursorIcon::Move);
 }

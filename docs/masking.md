@@ -142,9 +142,16 @@ model's; removing the sky model removes it.
   **Auto Mask** keeps the brush to colors like the one under its centre, **[ ]**
   or the mouse wheel over the photo size (with **Option/Alt**, the Erase brush),
   **Shift+[ ]** or Shift-scroll feather.
-- **Gradients:** drag a linear gradient's ends to size and turn it, its middle to
-  move it; drag a radial gradient's centre to move it and its edge handles to size
-  and turn it. Its Feather slider sets the soft edge.
+- **Gradients**, as in Lightroom: drag a linear gradient's pin, or anywhere
+  between its outer lines, to move it, either outer line across it to widen or
+  narrow that side, and its middle line to turn it. Drag a radial gradient's
+  centre, or anywhere inside it, to move it; each square handle on its edge
+  sizes that axis about the centre, the round handles on the inner ellipse set
+  where the feather starts (as the Feather slider does), and a drag just outside
+  the edge turns it. The pointer shows each: a two-way arrow along what a handle
+  sizes, a curved one where a drag turns. Hold **Shift** while drawing for a
+  linear gradient straight across or down the photo, or a radial one that is a
+  circle.
 - **O** toggles the selected mask's red overlay, which is on by default. Painting
   and erasing keep the choice made with **O** or **Show Overlay**. Moving one of the
   mask's sliders (or Reset Sliders) hides the overlay, as in Lightroom, so the change
