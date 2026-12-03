@@ -250,6 +250,7 @@ impl Editor {
         // Clipping triangles, as Lightroom's: each lit in the colors of the
         // channels clipping at its end; a click toggles its warning, hovering
         // shows it while the pointer stays, and J toggles both.
+        let master_judges = self.hdr_threshold().is_some();
         for (side, ClipTriangle { corner, dir, hit }) in ClipSide::BOTH.into_iter().zip(triangles) {
             let left = side == ClipSide::Shadows;
             let response = ui
@@ -266,13 +267,14 @@ impl Editor {
                 self.view.clipping.set_hover(Some(side));
             }
             let on = self.view.clipping.is_on(side);
-            let color = triangle_light(&histogram, hdr.as_ref(), side).unwrap_or_else(|| {
-                palette.tone(if on || response.hovered() {
-                    Tone::SECONDARY
-                } else {
-                    Tone::OUTLINE_STRONG
-                })
-            });
+            let color = triangle_light(&histogram, hdr.as_ref(), side, master_judges)
+                .unwrap_or_else(|| {
+                    palette.tone(if on || response.hovered() {
+                        Tone::SECONDARY
+                    } else {
+                        Tone::OUTLINE_STRONG
+                    })
+                });
             painter.add(egui::Shape::convex_polygon(
                 vec![
                     corner,
@@ -1398,27 +1400,28 @@ fn setting_control(
     });
 }
 
-/// Light above white the display shows: the HDR readout's and the highlight
-/// triangle's color, as Lightroom's.
-/// The color a clipping triangle lights in, `None` unlit: an SDR histogram's from
-/// its clipped channels, as Lightroom's. An HDR edit's highlight triangle stays
-/// unlit, as Lightroom Classic 15.6's did in every HDR state measured (light within
-/// and beyond the display's headroom alike), while its shadow triangle lights from
-/// the master's crushed channels, as in SDR.
+/// The color a clipping triangle lights in, `None` unlit: from the clipped channels
+/// of the histogram shown, the HDR master's (`hdr`) or the SDR rendition's, as
+/// Lightroom's. Where the master judges the clipping warning (`master_judges`,
+/// [`crate::app::Editor::hdr_threshold`]), the highlight triangle stays unlit, as
+/// Lightroom Classic 15.6's did in every HDR state measured (light within and beyond
+/// the display's headroom alike), whichever histogram shows meanwhile.
 fn triangle_light(
     histogram: &crate::rendered::Histogram,
     hdr: Option<&crate::rendered::HdrHistogram>,
     side: ClipSide,
+    master_judges: bool,
 ) -> Option<Color32> {
     match (hdr, side) {
-        (None, _) => clipping::indicator_color(clipping::clipped_channels(histogram, side)),
+        (_, ClipSide::Highlights) if master_judges => None,
         (Some(h), ClipSide::Shadows) => {
             clipping::indicator_color(clipping::clipped_share(h.shadows, h.total()))
         }
-        (Some(_), ClipSide::Highlights) => None,
+        _ => clipping::indicator_color(clipping::clipped_channels(histogram, side)),
     }
 }
 
+/// Light above white the display shows: the HDR readout's color, as Lightroom's.
 const WITHIN_HEADROOM: Color32 = rgb(crate::rendered::HdrLight::WITHIN_COLOR);
 /// Light beyond the display's headroom or at the HDR limit.
 const BEYOND_HEADROOM: Color32 = rgb(crate::rendered::HdrLight::BEYOND_COLOR);
@@ -1566,10 +1569,11 @@ mod editor_tests;
 mod tests {
     use super::*;
 
-    /// An HDR edit's highlight triangle stays unlit, as Lightroom Classic 15.6's did
-    /// in every HDR state measured, light beyond the display's headroom included;
-    /// the clipping warning it toggles marks that light. Its shadow triangle lights
-    /// as in SDR, and an SDR histogram's triangles light from its clipped channels.
+    /// Where the master judges the clipping warning, the highlight triangle stays
+    /// unlit, as Lightroom Classic 15.6's did in every HDR state measured, light
+    /// beyond the display's headroom included, and while the SDR histogram shows in
+    /// the HDR one's place too; the warning it toggles marks that light. The shadow
+    /// triangle lights from the histogram shown, as an SDR edit's triangles do.
     #[test]
     fn an_hdr_edits_highlight_triangle_stays_unlit() {
         let master = |pixels: Vec<[f32; 3]>| {
@@ -1581,18 +1585,17 @@ mod tests {
             }
             .histogram()
         };
+        let light = |sdr, hdr, side| triangle_light(sdr, hdr, side, true);
         let sdr = crate::rendered::Histogram::EMPTY;
         let bright = master(vec![[0.5; 3], [3.; 3], [16.; 3]]);
-        assert_eq!(
-            triangle_light(&sdr, Some(&bright), ClipSide::Highlights),
-            None
-        );
+        assert_eq!(light(&sdr, Some(&bright), ClipSide::Highlights), None);
         let crushed = master(vec![[0.; 3]]);
-        assert!(triangle_light(&sdr, Some(&crushed), ClipSide::Shadows).is_some());
+        assert!(light(&sdr, Some(&crushed), ClipSide::Shadows).is_some());
         let mut clipped = sdr;
         clipped.clipped.highlights = [1, 0, 0];
         clipped.bins[1][128] = 1;
-        assert!(triangle_light(&clipped, None, ClipSide::Highlights).is_some());
+        assert_eq!(light(&clipped, None, ClipSide::Highlights), None);
+        assert!(triangle_light(&clipped, None, ClipSide::Highlights, false).is_some());
     }
 
     /// A heading's tool button stays clear of the heading's text (issue #1159:
