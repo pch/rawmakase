@@ -2682,3 +2682,144 @@ fn shift_dragging_a_box_on_a_full_color_range_keeps_its_samples() {
         editor.messages.line()
     );
 }
+
+/// Switching to Linear Gradient while dragging a box for a waiting Color Range
+/// ends the box drag: releasing must not overwrite a previously selected range
+/// mask.
+#[test]
+fn switching_pending_shape_mid_box_drag_does_not_overwrite_selected_range() {
+    use crate::app::develop::tools::mask_tool::Kind;
+    use crate::model::masks::{ColorSample, MaskComponent, MaskGroup, MaskShape};
+    let ctx = egui::Context::default();
+    let initial = vec![ColorSample::point([0.5, 0.1, 0.05])];
+    let range = MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::ColorRange {
+            samples: initial.clone(),
+            amount: 0.5,
+        })],
+        ..Default::default()
+    };
+    let mut editor = masking_on(&ctx, striped_photo(), striped_metadata(), vec![range]);
+    editor.select_mask(Some(0), Some(0));
+    in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Color, None));
+    let (a, b) = (Pos2::new(40., 30.), Pos2::new(160., 60.));
+    photo_frame(&mut editor, vec![egui::Event::PointerMoved(a)]);
+    photo_frame(&mut editor, vec![primary(a, true)]);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(a + (b - a) / 2.)],
+    );
+    in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Linear, None));
+    photo_frame(&mut editor, vec![egui::Event::PointerMoved(b)]);
+    photo_frame(&mut editor, vec![primary(b, false)]);
+    photo_frame(&mut editor, vec![]);
+    assert_eq!(editor.document.edit.recipe().masks.len(), 1);
+    assert_eq!(color_samples(&editor, 0), initial);
+    assert_eq!(
+        editor.view.masking.pending.map(|p| p.kind),
+        Some(Kind::Linear)
+    );
+}
+
+/// Pressing Escape while dragging a box for a waiting Color Range drops the
+/// box drag at once, so no box stays drawn and releasing samples nothing.
+#[test]
+fn escape_mid_box_drag_for_waiting_color_range_ends_the_drag() {
+    use crate::app::develop::tools::mask_tool::{Drag, Kind};
+    let ctx = egui::Context::default();
+    let mut editor = masking_on(&ctx, striped_photo(), striped_metadata(), vec![]);
+    in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Color, None));
+    let (a, b) = (Pos2::new(40., 30.), Pos2::new(160., 60.));
+    photo_frame(&mut editor, vec![egui::Event::PointerMoved(a)]);
+    photo_frame(&mut editor, vec![primary(a, true)]);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(a + (b - a) / 2.)],
+    );
+    assert!(matches!(editor.view.masking.drag, Drag::Sample { .. }));
+    photo_frame(&mut editor, vec![escape_key()]);
+    assert!(editor.view.masking.pending.is_none());
+    assert!(matches!(editor.view.masking.drag, Drag::None));
+    photo_frame(&mut editor, vec![egui::Event::PointerMoved(b)]);
+    photo_frame(&mut editor, vec![primary(b, false)]);
+    photo_frame(&mut editor, vec![]);
+    assert!(editor.document.edit.recipe().masks.is_empty());
+    assert!(editor.view.masking.box_source.is_none());
+}
+
+/// Leaving Masking or clearing the document drops the reduced box-sampling
+/// photo and renderer so they do not stay pinned in memory.
+#[test]
+fn leaving_masking_or_clearing_document_drops_the_box_source() {
+    use crate::app::develop::tools::mask_tool::Kind;
+    let ctx = egui::Context::default();
+    let mut editor = masking_on(&ctx, striped_photo(), striped_metadata(), vec![]);
+    in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Color, None));
+    drag_box(
+        &mut editor,
+        Pos2::new(40., 30.),
+        Pos2::new(120., 90.),
+        egui::Modifiers::NONE,
+    );
+    assert!(editor.view.masking.box_source.is_some());
+    editor.close_masking();
+    assert!(editor.view.masking.box_source.is_none());
+
+    editor.view.set_tool(crate::app::develop::state::Tool::Mask);
+    drag_box(
+        &mut editor,
+        Pos2::new(40., 30.),
+        Pos2::new(120., 90.),
+        egui::Modifiers::NONE,
+    );
+    assert!(editor.view.masking.box_source.is_some());
+    editor.view.masking.clear_document();
+    assert!(editor.view.masking.box_source.is_none());
+}
+
+/// When AI Denoise is active and its result is ready, dragging a box samples
+/// from the denoised image (and switches back when AI Denoise is turned off).
+#[test]
+fn dragging_a_box_samples_the_ai_denoised_photo_when_active() {
+    use crate::app::develop::tools::mask_tool::Kind;
+    use crate::camera_data::CameraImage;
+    use crate::develop::AiSource;
+    let ctx = egui::Context::default();
+    let blue = vec![[0.1, 0.2, 0.7]; 400 * 400];
+    let mut editor = masking_on(&ctx, blue, striped_metadata(), vec![]);
+    let denoised = CameraImage {
+        recovered: Default::default(),
+        width: 400,
+        height: 400,
+        pixels: vec![[0.1, 0.7, 0.2]; 400 * 400].into(),
+        metadata: striped_metadata(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    };
+    let source = AiSource::recover(denoised, rawmakase_cancel::Cancel::NEVER).unwrap();
+    let plain = std::sync::Arc::downgrade(editor.document.full().unwrap());
+    editor.ai_denoise_update(crate::ai_denoise::Update {
+        plain,
+        state: crate::ai_denoise::State::Ready(source),
+    });
+    editor.document.edit.setup_mut().ai_denoise.enabled = true;
+    editor.document.edit.setup_mut().ai_denoise.amount = 1.;
+    in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Color, None));
+    let (a, b) = (Pos2::new(60., 60.), Pos2::new(120., 120.));
+    drag_box(&mut editor, a, b, egui::Modifiers::NONE);
+    let ai_lab = color_samples(&editor, 0)[0].colors()[0];
+    assert!(
+        ai_lab[1] < -0.05 && ai_lab[2] > 0.,
+        "expected green from AI Denoise source, got {ai_lab:?}"
+    );
+
+    editor.document.edit.setup_mut().ai_denoise.enabled = false;
+    drag_box(&mut editor, a, b, egui::Modifiers::NONE);
+    let raw_lab = color_samples(&editor, 0)[0].colors()[0];
+    assert!(
+        raw_lab[2] < -0.05,
+        "expected blue from un-denoised photo once AI Denoise is off, got {raw_lab:?}"
+    );
+}
