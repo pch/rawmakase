@@ -3,8 +3,11 @@ use crate::app::Module;
 use crate::app::develop::before_after::{self, Side};
 use crate::app::develop::sample_points::Shown;
 use crate::app::develop::state::{Orientation, TextureMode, Tool};
-use crate::app::develop::tools::crop_drag::{CropDrag, HANDLE_REACH, Handle, handle_cursor};
+use crate::app::develop::tools::crop_drag::{
+    CropDrag, CropTurn, Grip, Handle, grip_at, grip_cursor,
+};
 use crate::app::develop::tools::crop_tool::{Attention, Guide, MIN_RULER, Ruler};
+use crate::app::develop::tools::overlay;
 use crate::app::ui::design::{Tone, radius, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
@@ -485,6 +488,8 @@ impl Editor {
             .and_then(|then| then.turns_to(shown))
             .unwrap_or(0);
         let mut gpu_whole = false;
+        // The angles the whole render is drawn turned from and to, when it is.
+        let mut straightened = None;
         if self.preview.texture.is_some() {
             let hdr = gpu_hdr(&texture);
             gpu_whole = hdr.is_some();
@@ -512,8 +517,35 @@ impl Editor {
                 }
                 _ => (rect, painter.clone()),
             };
-            for id in std::iter::once(texture.id()).chain(hdr.map(|h| h.id)) {
-                clipped.add(turned_image(id, at, turns));
+            // In the Crop tool, the whole frame rendered at another Straighten angle is
+            // drawn turned to this one until the render for it lands, so a turn follows
+            // the pointer rather than jumping from render to render. Only a render of the
+            // photo turned and flipped as shown: a flip turns Straighten the other way.
+            let whole = [0., 0., 1., 1.];
+            straightened = self
+                .preview
+                .straighten
+                .filter(|then| {
+                    *then != recipe.straighten
+                        && self.view.is(Tool::Crop)
+                        && texture.orientation == Some(shown)
+                        && !self.preview.embedded
+                        && self.preview.crop == Some(whole)
+                        && now == whole
+                })
+                .map(|then| (then, recipe.straighten));
+            match straightened {
+                Some((from, to)) => {
+                    let clipped = painter.with_clip_rect(panes.after.clip.intersect(rect));
+                    for id in std::iter::once(texture.id()).chain(hdr.map(|h| h.id)) {
+                        clipped.add(straightened_image(id, rect, from, to));
+                    }
+                }
+                None => {
+                    for id in std::iter::once(texture.id()).chain(hdr.map(|h| h.id)) {
+                        clipped.add(turned_image(id, at, turns));
+                    }
+                }
             }
         }
         // A region rendered before a turn (and no flip), with no whole render to
@@ -539,7 +571,13 @@ impl Editor {
             painter.add(turned_image(region.id(), turned, region_turns));
         }
         let mut gpu_region = false;
-        if let (Some(region), Some(at), false) = (&region_texture, region_rect, region_turned) {
+        // Nor over the whole render drawn turned to a new angle, while the region was
+        // rendered at another: it would hide the turn. Below Fit, Crop renders only
+        // regions, so one at the angle shown is what ends the turned drawing.
+        let region_held = region_turned
+            || (straightened.is_some()
+                && self.preview.region_straighten != Some(recipe.straighten));
+        if let (Some(region), Some(at), false) = (&region_texture, region_rect, region_held) {
             let hdr = gpu_hdr(region);
             gpu_region = hdr.is_some();
             for id in std::iter::once(region.id()).chain(hdr.map(|h| h.id)) {
@@ -810,6 +848,13 @@ impl Editor {
                 ui.painter()
                     .rect_filled(shade, 0., Color32::from_black_alpha(140));
             }
+            // A dark edge outside the white one, so the frame shows on a bright photo.
+            ui.painter().rect_stroke(
+                cr,
+                0.,
+                Stroke::new(1., Color32::from_black_alpha(110)),
+                egui::StrokeKind::Outside,
+            );
             ui.painter().rect_stroke(
                 cr,
                 0.,
@@ -818,53 +863,100 @@ impl Editor {
             );
             self.crop_guides_ui(ui, cr, rect);
             let on_screen = [cr.left(), cr.top(), cr.right(), cr.bottom()];
-            for h in Handle::ALL {
-                ui.painter().rect_filled(
-                    Rect::from_center_size(h.on(on_screen).into(), Vec2::splat(8.)),
-                    1.,
-                    Color32::WHITE,
-                );
-            }
-            // What a press takes, or what the drag holds: before the drag starts, the
-            // handle under the press, which it will take. The ruler's crosshair, set
-            // after it, wins.
+            // What a press takes, or what the drag holds: before the drag starts, what is
+            // under the press, which it will take.
             let held = response.is_pointer_button_down_on();
-            if let Some(drag) = self.view.crop_drag.filter(|_| held) {
-                ui.ctx().set_cursor_icon(handle_cursor(drag.handle(), true));
-            } else if let Some(p) = if held {
+            let grip = if held && self.view.crop_turn.is_some() {
+                Some(Grip::Turn)
+            } else if let Some(drag) = self.view.crop_drag.filter(|_| held) {
+                Some(drag.handle().map_or(Grip::Move, Grip::Handle))
+            } else if held {
                 ui.input(|i| i.pointer.press_origin())
+                    .map(|p| grip_at(on_screen, p))
             } else {
-                response.hover_pos()
-            } {
-                let handle = Handle::pressed(on_screen, p.into(), HANDLE_REACH);
-                ui.ctx().set_cursor_icon(handle_cursor(handle, held));
+                response.hover_pos().map(|p| grip_at(on_screen, p))
+            };
+            let active = grip.and_then(Grip::handle);
+            for h in Handle::ALL {
+                overlay::handle(ui.painter(), h.on(on_screen).into(), Some(h) == active);
             }
+            if let Some(grip) = grip {
+                ui.ctx().set_cursor_icon(grip_cursor(grip, held));
+            }
+            // The ruler's crosshair, set after the grip's pointer, wins.
             let ruling = self.straighten_ruler(ui, &response, rect);
-            let alt = ui.input(|i| i.modifiers.alt);
+            let ratio = self.crop_constraint();
+            // Shift keeps a free crop's ratio; a locked crop already keeps its own.
+            let (alt, shift) =
+                ui.input(|i| (i.modifiers.alt, i.modifiers.shift && ratio.is_none()));
             if !ruling
                 && response.drag_started()
                 && let Some(p) = ui
                     .input(|i| i.pointer.press_origin())
                     .or_else(|| response.interact_pointer_pos())
             {
-                // The handle under the press, not under the pointer once it has moved far
-                // enough to start a drag: a quick flick would otherwise miss it.
-                let handle = Handle::pressed(on_screen, p.into(), HANDLE_REACH);
-                self.view.crop_drag = Some(CropDrag::new(c, handle, alt));
+                // What is under the press, not under the pointer once it has moved far
+                // enough to start a drag: a quick flick would otherwise miss a handle.
+                match grip_at(on_screen, p) {
+                    Grip::Turn => {
+                        let angle = self.document.edit.recipe().straighten;
+                        let turn = CropTurn::new(c, angle, rect.center().into(), p.into());
+                        self.view.crop_turn = Some(turn);
+                        self.view.crop_drag = None;
+                    }
+                    grip => {
+                        self.view.crop_drag = Some(CropDrag::new(c, grip.handle(), alt, shift));
+                        self.view.crop_turn = None;
+                    }
+                }
             }
-            if !ruling
-                && response.dragged()
-                && let Some(drag) = self.view.crop_drag.as_mut()
+            let pointer = response.interact_pointer_pos();
+            if !ruling && response.dragged() {
+                if let Some(turn) = self.view.crop_turn.as_mut()
+                    && let Some(p) = pointer
+                {
+                    let (angle, crop) = turn.follow(p.into(), rect.size().into());
+                    let r = self.document.edit.recipe_mut();
+                    if angle != r.straighten || crop != r.crop {
+                        crate::model::edit::change_setting(
+                            r,
+                            crate::model::params::ParameterId::Straighten,
+                            None,
+                            |r| {
+                                r.straighten = angle;
+                                r.crop = crop;
+                            },
+                        );
+                        self.document
+                            .edit
+                            .name_next_step(straighten::ruler_step(angle));
+                    }
+                } else if let Some(drag) = self.view.crop_drag.as_mut() {
+                    let moved = response.total_drag_delta().unwrap_or_default();
+                    drag.follow_modifiers(alt, shift, c, moved.into());
+                    let drag = *drag;
+                    self.document.edit.recipe_mut().crop =
+                        drag.crop(moved.into(), rect.size().into(), ratio);
+                }
+            }
+            if held
+                && self.view.crop_turn.is_some()
+                && let Some(p) = pointer
             {
-                let moved = response.total_drag_delta().unwrap_or_default();
-                drag.follow_alt(alt, c, moved.into());
-                let drag = *drag;
-                let ratio = self.crop_constraint();
-                self.document.edit.recipe_mut().crop =
-                    drag.crop(moved.into(), rect.size().into(), ratio);
+                let angle = self.document.edit.recipe().straighten;
+                overlay::readout(ui.painter(), p, area, &format!("{angle:+.2}°"));
             }
             if response.drag_stopped() {
                 self.view.crop_drag = None;
+                self.view.crop_turn = None;
+            }
+            // The system has no pointer for turning: it is drawn, unless the ruler's
+            // crosshair took its place.
+            if grip == Some(Grip::Turn)
+                && ui.ctx().output(|o| o.cursor_icon) == egui::CursorIcon::None
+                && let Some(p) = response.hover_pos().or(pointer)
+            {
+                overlay::turn_cursor(ui.painter(), p, rect.center());
             }
         }
         if self.view.zoom.on && self.region() != self.preview.last_region {
@@ -874,12 +966,13 @@ impl Editor {
     }
     /// The crop guide overlay over the crop at `crop` on screen, when it shows: always;
     /// with the pointer over the photo (`photo`), while something is dragged or just after the
-    /// overlay, its orientation or when it shows changes; or never. The Straighten ruler shows a grid.
+    /// overlay, its orientation or when it shows changes; or never. The Straighten ruler and a
+    /// turn of the photo show a grid.
     fn crop_guides_ui(&self, ui: &egui::Ui, crop: Rect, photo: Rect) {
         let drawing = matches!(self.view.ruler, Ruler::Drawing { .. });
         let since_change = self.view.crop_guides_changed.map(|at| at.elapsed());
         let attention = Attention::of(
-            drawing || self.view.crop_drag.is_some(),
+            drawing || self.view.crop_drag.is_some() || self.view.crop_turn.is_some(),
             ui.rect_contains_pointer(photo),
             since_change,
         );
@@ -902,9 +995,10 @@ impl Editor {
         }
     }
     /// The lines the crop guides draw over a crop `size` across, from its top-left corner:
-    /// a grid while the Straighten ruler is drawn, else the overlay chosen.
+    /// a grid while the Straighten ruler is drawn or the photo is turned, as in
+    /// Lightroom, else the overlay chosen.
     fn crop_guide_lines(&self, size: [f32; 2]) -> Vec<Vec<[f32; 2]>> {
-        if matches!(self.view.ruler, Ruler::Drawing { .. }) {
+        if matches!(self.view.ruler, Ruler::Drawing { .. }) || self.view.crop_turn.is_some() {
             Guide::Grid.lines(0, size)
         } else {
             self.view.crop_guides.lines(size)
@@ -1187,6 +1281,31 @@ pub(in crate::app) fn turned_image(texture: egui::TextureId, rect: Rect, turns: 
         mesh.vertices.push(egui::epaint::Vertex {
             pos,
             uv,
+            color: Color32::WHITE,
+        });
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    egui::Shape::mesh(mesh)
+}
+
+/// `texture`, a render of the whole straightened frame at Straighten `from` degrees, drawn
+/// over `rect` as the frame shows with Straighten at `to` instead: turned and scaled
+/// about the frame's centre as [`crop::turned_point`] moves each point. Near its corners
+/// the frame can be left uncovered until the render for `to` lands.
+pub(in crate::app) fn straightened_image(
+    texture: egui::TextureId,
+    rect: Rect,
+    from: f32,
+    to: f32,
+) -> egui::Shape {
+    let size = rect.size().into();
+    let mut mesh = egui::Mesh::with_texture(texture);
+    for corner in [[0., 0.], [1., 0.], [1., 1.], [0., 1.]] {
+        let [x, y] = crop::turned_point(corner, from, to, size);
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: rect.min + Vec2::new(x, y) * rect.size(),
+            uv: Pos2::new(corner[0], corner[1]),
             color: Color32::WHITE,
         });
     }

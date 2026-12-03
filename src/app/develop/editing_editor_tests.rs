@@ -315,6 +315,7 @@ fn navigation_during_an_edit_frame_cannot_dirty_the_next_document() {
         [0., 0., 1., 1.],
         None,
         false,
+        false,
     ));
     let frame = editor.begin_edit_frame();
     // This does not need a valid RAW: navigation resets state before asynchronous decoding.

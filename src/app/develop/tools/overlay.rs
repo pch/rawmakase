@@ -155,3 +155,58 @@ pub(in crate::app) fn handle(painter: &Painter, at: Pos2, active: bool) {
     painter.rect_filled(r.expand(1.), radius::SMALL, Color32::from_black_alpha(140));
     painter.rect_filled(r, radius::SMALL, Color32::WHITE);
 }
+/// The pointer where a drag turns the photo about `pivot`: a curved two-headed
+/// arrow at `at`, bending around the pivot, as Lightroom shows. The system has
+/// no such cursor, so it is drawn.
+pub(in crate::app) fn turn_cursor(painter: &Painter, at: Pos2, pivot: Pos2) {
+    const RADIUS: f32 = 13.;
+    const SPAN: f32 = 0.75;
+    let out = (at - pivot).normalized();
+    let out = if out.is_finite() { out } else { Vec2::X };
+    let centre = at - out * RADIUS;
+    let base = out.y.atan2(out.x);
+    let point = |a: f32| centre + Vec2::angled(a) * RADIUS;
+    let arc: Vec<Pos2> = (0..=16)
+        .map(|i| point(base - SPAN + 2. * SPAN * i as f32 / 16.))
+        .collect();
+    // Each head points along the arc, away from its middle.
+    let head = |a: f32, way: f32| {
+        let tip = point(a);
+        let along = Vec2::angled(a + way * std::f32::consts::FRAC_PI_2);
+        let side = Vec2::angled(a);
+        vec![tip + along * 6., tip + side * 4.5, tip - side * 4.5]
+    };
+    let heads = [head(base + SPAN, 1.), head(base - SPAN, -1.)];
+    let dark = Color32::from_black_alpha(160);
+    painter.add(egui::Shape::line(arc.clone(), Stroke::new(4., dark)));
+    for h in &heads {
+        painter.add(egui::Shape::convex_polygon(
+            h.clone(),
+            dark,
+            Stroke::new(1.5, dark),
+        ));
+    }
+    painter.add(egui::Shape::line(arc, Stroke::new(2., Color32::WHITE)));
+    for h in heads {
+        painter.add(egui::Shape::convex_polygon(h, Color32::WHITE, Stroke::NONE));
+    }
+}
+/// A short value shown beside the pointer while a drag changes it, such as the angle
+/// a turn sets: white on a dark rounded box, below and to the right of `at`, kept
+/// inside `within`.
+pub(in crate::app) fn readout(painter: &Painter, at: Pos2, within: Rect, text: &str) {
+    use crate::app::ui::design::{space, text as size};
+    let galley = painter.layout_no_wrap(
+        text.to_owned(),
+        egui::FontId::proportional(size::SMALL),
+        Color32::WHITE,
+    );
+    let pad = Vec2::new(space::S, space::XS);
+    let box_size = galley.size() + 2. * pad;
+    let mut min = at + Vec2::splat(space::XL);
+    min.x = min.x.min(within.right() - box_size.x).max(within.left());
+    min.y = min.y.min(within.bottom() - box_size.y).max(within.top());
+    let r = Rect::from_min_size(min, box_size);
+    painter.rect_filled(r, radius::CONTROL, Color32::from_black_alpha(180));
+    painter.galley(r.min + pad, galley, Color32::WHITE);
+}

@@ -300,6 +300,7 @@ impl Editor {
                     // until then, or the camera's own crop when the JPEG is of that
                     // (`viewport::embedded_frame`).
                     self.preview.crop = Some([0., 0., 1., 1.]);
+                    self.preview.straighten = None;
                     self.preview.status = "Camera preview • developing RAW…".into();
                 }
                 Event::Ready {
@@ -385,6 +386,7 @@ impl Editor {
                         .recipe
                         .as_ref()
                         .map(crate::app::develop::state::Orientation::of);
+                    let straighten = request.recipe.as_ref().map(|r| r.straighten);
                     match preview {
                         worker::Preview::Pixels {
                             image,
@@ -413,8 +415,11 @@ impl Editor {
                     }
                     self.preview.mode = request.mode;
                     self.preview.region_frame = request.frame;
-                    if !region {
+                    if region {
+                        self.preview.region_straighten = straighten;
+                    } else {
                         self.preview.crop = Some(request.crop);
+                        self.preview.straighten = straighten;
                     }
                     if stage != RenderStage::Draft {
                         if request.full_size {
