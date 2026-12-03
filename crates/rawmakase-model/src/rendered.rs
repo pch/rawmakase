@@ -34,10 +34,12 @@ impl ClipSide {
             Self::Shadows => channel <= SHADOW_CLIP,
         }
     }
-    /// The ROMM-encoded ProPhoto value a channel clips at, at this end: the warnings'
-    /// value in Melissa RGB's sRGB curve, encoded again. Both curves rise, so a ROMM
-    /// channel judged against it ([`Self::clips_romm`]) clips where its Melissa value
-    /// would, with one comparison instead of a conversion per channel.
+    /// The cutoff of a Melissa RGB channel at this end, expressed in ROMM-encoded
+    /// ProPhoto: the warnings' value in the sRGB curve, encoded again. Both curves
+    /// rise, so judging a ROMM channel against it ([`Self::clips_romm`]) takes one
+    /// comparison instead of a conversion per channel, and agrees with
+    /// [`Self::clips`] of the channel's Melissa value but within the conversion's
+    /// rounding, a float or so at the cutoff.
     pub fn romm_cutoff(self) -> f32 {
         use crate::color::{OutputSpace, srgb_decode};
         let melissa = match self {
