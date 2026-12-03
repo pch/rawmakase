@@ -192,8 +192,14 @@ impl Editor {
         }
         // A render an edit overtook may finish and show, but not one of a view the
         // frame left too (Alt let go mid-drag ends a slider's Alt view): a change of
-        // view cancels it, whether or not the edit changed.
-        if frame.modes != self.render_modes() || frame.overlay != self.overlay() {
+        // view cancels it, whether or not the edit changed. So does a render asked
+        // for mid-frame, before the slider set its Alt view again (a shortcut run
+        // while it is held), that isn't of the view the frame ends with.
+        let alt_view = self.overlay().replaces_photo();
+        let asked_otherwise =
+            self.document.full().is_some() && self.preview.pending.alt_view != alt_view;
+        if frame.modes != self.render_modes() || frame.overlay != self.overlay() || asked_otherwise
+        {
             self.schedule();
         } else if edited {
             self.schedule_edit();

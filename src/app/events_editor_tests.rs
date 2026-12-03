@@ -1779,3 +1779,33 @@ fn an_alt_views_whole_frame_goes_under_the_photos_first_region() {
         "a new document starts without it"
     );
 }
+
+/// A shortcut run while the frame has the slider's Alt view cleared, before the
+/// slider sets it again (Cmd+Option+0 with Option and the slider held), asks for a
+/// render of the photo: the frame's end finds the view held and asks for it again,
+/// so the view stays.
+#[test]
+fn a_render_asked_for_mid_frame_follows_the_view_the_frame_ends_with() {
+    use crate::app::develop::{clipping::ClipSide, state::AltView};
+    let ctx = egui::Context::default();
+    let (mut e, _) = editor_with_blue_photo(
+        &ctx,
+        crate::app::preferences::session::Session::default(),
+        true,
+    );
+    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    let (taken_tx, _taken) = std::sync::mpsc::channel();
+    let (_release, release) = std::sync::mpsc::channel();
+    e.renderer = worker::holding(taken_tx, release);
+    e.view.viewport = Vec2::new(40., 40.);
+    let held = Some(AltView::Threshold(ClipSide::Highlights));
+    in_edit_frame(&ctx, &mut e, |e| e.view.alt_view = held);
+    assert!(e.preview.pending.alt_view);
+    in_edit_frame(&ctx, &mut e, |e| {
+        e.view.alt_view = None;
+        e.schedule();
+        assert!(!e.preview.pending.alt_view, "the shortcut's render");
+        e.view.alt_view = held;
+    });
+    assert!(e.preview.pending.alt_view, "the view is asked for again");
+}
