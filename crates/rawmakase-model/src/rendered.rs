@@ -538,6 +538,30 @@ mod tests {
         assert_eq!(rgb[9..], [128; 3], "outside the photo");
     }
 
+    /// Judging the ROMM values against thresholds and bin edges re-encoded as ROMM
+    /// counts as converting every channel to Melissa RGB does: the clipped counts
+    /// exactly, the bins but for the few values within 1/65535 of an edge.
+    #[test]
+    fn judging_romm_values_counts_as_their_melissa_values() {
+        let romm: Vec<[f32; 3]> = (0..=4000)
+            .map(|i| {
+                let v = i as f32 / 4000.;
+                [v, v * v, 1. - v]
+            })
+            .collect();
+        let mut melissa = Histogram::EMPTY;
+        for p in &romm {
+            melissa.add(crate::color::melissa(*p));
+        }
+        let judged = *Judged::of(&romm).histogram;
+        assert_eq!(judged.clipped, melissa.clipped);
+        for (a, b) in judged.bins.iter().zip(&melissa.bins) {
+            let moved: u32 = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).sum();
+            // Each value in another bin counts twice: out of one, into the other.
+            assert!(moved <= 10, "{moved} counts in another bin");
+        }
+    }
+
     fn rendered(pixels: &[[f32; 3]]) -> Rendered {
         Rendered {
             width: pixels.len() as u32,
