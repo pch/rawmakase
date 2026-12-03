@@ -1481,7 +1481,8 @@ impl crate::app::Editor {
             return None;
         }
         let image = self.document.full()?;
-        hdr_master_refused(&self.effective_recipe(), image).ok()?;
+        let recipe = self.effective_recipe();
+        crate::develop::check_hdr_master(image, &recipe.checked().ok()?).ok()?;
         let stops = (self.view.hdr_display.shown_headroom().log2() * 10.).round() / 10.;
         Some(crate::develop::HdrThreshold {
             headroom: stops.exp2(),
@@ -1641,7 +1642,7 @@ impl crate::app::Editor {
             && self.document.full().is_some()
             && (self.hdr_preview_due().ok().map(|due| due.key.headroom()) != self.preview.last_hdr
                 || crate::app::develop::workflow::threshold_hdr(self.overlay())
-                    != self.preview.last_threshold_hdr)
+                    != self.preview.pending.threshold_hdr)
         {
             self.schedule();
         }
@@ -1650,9 +1651,9 @@ impl crate::app::Editor {
     pub(in crate::app) fn hdr_presentation(
         &self,
     ) -> crate::app::develop::hdr_preview::Presentation {
-        // The view the last render was asked for: a slider sets its Alt view again
-        // only as it is drawn, after the panels read this.
-        if let Some((side, hdr)) = self.preview.last_threshold_hdr {
+        // The view shown, not the slider's: a slider sets its Alt view again only as
+        // it is drawn, after the panels read this.
+        if let Some((side, hdr)) = self.preview.shown_threshold_hdr {
             return crate::app::develop::hdr_preview::Presentation::Threshold {
                 side,
                 visualize: hdr.visualize,

@@ -246,6 +246,10 @@ pub(in crate::app) struct Pending {
     /// A slider's Alt view ([`AltView`]): not the photo, so it must not overwrite
     /// the edit's histogram, vectorscope or samples.
     pub(in crate::app) alt_view: bool,
+    /// A slider's threshold view of the HDR master, and how it judged it, which
+    /// follows the display's headroom as the master does.
+    pub(in crate::app) threshold_hdr:
+        Option<(crate::rendered::ClipSide, crate::develop::HdrThreshold)>,
 }
 /// What a slider held with Alt (Option) shows in place of the photo, as in
 /// Lightroom.
@@ -267,6 +271,7 @@ impl Default for Pending {
             crop: [0., 0., 1., 1.],
             ai: RenderedAi::None,
             alt_view: false,
+            threshold_hdr: None,
         }
     }
 }
@@ -305,6 +310,10 @@ pub(in crate::app) struct PreviewState {
     pub(in crate::app) task: crate::app::task::Task,
     /// The last whole-photo render, always drawn so zooming never shows a gap.
     pub(in crate::app) texture: Option<Picture>,
+    /// The threshold view of the HDR master the last frame to land shows
+    /// ([`Pending::threshold_hdr`]), which the Basic panel's note names.
+    pub(in crate::app) shown_threshold_hdr:
+        Option<(crate::rendered::ClipSide, crate::develop::HdrThreshold)>,
     /// Whether `texture` is a slider's Alt view rather than the photo: the first
     /// region of the photo to land over it lets it go, as zoomed in nothing else
     /// would replace it.
@@ -347,10 +356,6 @@ pub(in crate::app) struct PreviewState {
     /// The display headroom the last render of the edit asked for its HDR master's
     /// GPU preview at (`RenderJob::hdr`): when what is due changes, it renders again.
     pub(in crate::app) last_hdr: Option<f32>,
-    /// The last render's threshold view of the HDR master, and how it judged it, which
-    /// follows the display's headroom as the master does ([`Self::last_hdr`]).
-    pub(in crate::app) last_threshold_hdr:
-        Option<(crate::rendered::ClipSide, crate::develop::HdrThreshold)>,
     pub(in crate::app) mode: TextureMode,
     /// The size of the (cropped) photo whose pixels the region in `mode` counts.
     /// A region rendered from a RAW's half-size draft counts the draft's, and is
@@ -395,6 +400,7 @@ impl Default for PreviewState {
             task: Default::default(),
             texture: None,
             texture_alt_view: false,
+            shown_threshold_hdr: None,
             region: None,
             region_alt_view: false,
             failed: false,
@@ -413,7 +419,6 @@ impl Default for PreviewState {
             last_fit_edge: 0,
             last_region: None,
             last_hdr: None,
-            last_threshold_hdr: None,
             mode: TextureMode::Whole,
             region_frame: [1, 1],
             crop: None,
@@ -996,6 +1001,7 @@ impl PreviewState {
         self.overtaken.clear();
         self.texture = None;
         self.texture_alt_view = false;
+        self.shown_threshold_hdr = None;
         self.region = None;
         self.region_alt_view = false;
         self.failed = false;

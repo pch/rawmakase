@@ -410,6 +410,7 @@ impl Editor {
                     // Zoomed in, only regions render: a whole frame of an Alt view under
                     // the photo's first region would show wherever panning uncovers it.
                     self.preview.failed = false;
+                    self.preview.shown_threshold_hdr = request.threshold_hdr;
                     if !region {
                         self.preview.texture_alt_view = request.alt_view;
                     } else {

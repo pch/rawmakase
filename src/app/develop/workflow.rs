@@ -615,6 +615,7 @@ impl Editor {
                     crop: geometry.crop(),
                     ai: rendered_ai,
                     alt_view: overlay.replaces_photo(),
+                    threshold_hdr: threshold_hdr(overlay),
                 },
             );
             self.request_ai_denoise(&image, &geometry, region);
@@ -622,7 +623,6 @@ impl Editor {
             // for reads them.
             let hdr = self.hdr_preview_due().ok().map(|due| due.key.headroom());
             self.preview.last_hdr = hdr;
-            self.preview.last_threshold_hdr = threshold_hdr(overlay);
             let measure_crop = self.measure_crop(&recipe);
             let replaced = self.renderer.submit(RenderJob {
                 pane: crate::app::worker::Pane::After,

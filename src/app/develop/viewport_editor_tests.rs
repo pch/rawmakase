@@ -1816,23 +1816,6 @@ fn a_threshold_view_of_an_hdr_edit_judges_its_master() {
     };
     let master = judged(&e).expect("the master");
     assert!((master.headroom - 1.5f32.exp2()).abs() < 1e-4, "{master:?}");
-    use crate::app::develop::hdr_preview::Presentation;
-    e.schedule();
-    assert_eq!(
-        e.hdr_presentation(),
-        Presentation::Threshold {
-            side: ClipSide::Highlights,
-            visualize: false
-        },
-        "the Basic panel's note says what the view shows"
-    );
-    e.view.alt_view = None;
-    e.schedule();
-    assert!(
-        !matches!(e.hdr_presentation(), Presentation::Threshold { .. }),
-        "let go"
-    );
-    e.view.alt_view = Some(AltView::Threshold(ClipSide::Highlights));
     assert!(!master.visualize);
     e.view.visualize_hdr = true;
     assert!(judged(&e).unwrap().visualize, "Visualize HDR");
@@ -1858,6 +1841,17 @@ fn a_threshold_view_of_an_hdr_edit_judges_its_master() {
     e.document.edit.setup_mut().highlights = 20.;
     assert_eq!(judged(&e), None, "refused in HDR");
     e.document.edit.setup_mut().highlights = 0.;
+    // A photo without a camera matrix has no profile to render its master with.
+    let blue = e.document.full().unwrap().clone();
+    let mut bare = (*blue).clone();
+    bare.metadata.cam_xyz = [[0.; 3]; 3];
+    e.document.set_image(std::sync::Arc::new(bare));
+    let profile = e.document.edit.recipe().profile.clone();
+    e.document.edit.setup_mut().profile = None;
+    assert!(e.document.full().is_some());
+    assert_eq!(judged(&e), None, "a profile that renders no HDR");
+    e.document.edit.setup_mut().profile = profile;
+    e.document.set_image(blue);
     e.document.edit.setup_mut().hdr.enabled = false;
     assert_eq!(judged(&e), None, "HDR off");
     e.document.edit.setup_mut().hdr.enabled = true;
@@ -1897,4 +1891,81 @@ fn a_threshold_view_renders_again_when_the_headroom_moves() {
     e.view.hdr_display.headroom = 8.;
     e.follow_hdr_display();
     assert_ne!(e.preview.task.id(), id, "the view's headroom moved");
+}
+
+/// The Basic panel's note names the HDR threshold view once a frame of it lands, as
+/// the canvas shows it: not while it renders, not after a render of it failed and
+/// the last frame stays, and not after the photo is let go.
+#[test]
+fn the_basic_note_names_the_hdr_threshold_view_shown() {
+    use crate::app::develop::hdr_preview::Presentation;
+    use crate::app::develop::state::AltView;
+    use crate::rendered::ClipSide;
+    let ctx = egui::Context::default();
+    let mut e = hdr_editor(&ctx);
+    crate::app::task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    let (taken_tx, _taken) = std::sync::mpsc::channel();
+    let (_release, release) = std::sync::mpsc::channel();
+    e.renderer = crate::app::worker::holding(taken_tx, release);
+    let land = |e: &mut crate::app::Editor| {
+        e.tx.send(crate::app::worker::Event::Rendered {
+            id: e.preview.task.id(),
+            pane: crate::app::worker::Pane::After,
+            preview: crate::app::worker::Preview::Pixels {
+                image: crate::rendered::Rendered {
+                    width: 1,
+                    height: 1,
+                    pixels: vec![[0.; 3]],
+                },
+                display_rgb: vec![0; 3],
+                navigator: None,
+            },
+            histogram: Box::new(crate::rendered::Histogram::EMPTY),
+            thumbnail: None,
+            samples: None,
+            scope: None,
+            stage: crate::app::worker::RenderStage::Fit,
+            status: String::new(),
+        })
+        .unwrap();
+        e.events(&ctx);
+    };
+    let fail = |e: &mut crate::app::Editor| {
+        e.tx.send(crate::app::worker::Event::Failed {
+            id: e.preview.task.id(),
+            task: crate::app::worker::TaskKind::Render(crate::app::worker::Pane::After),
+            error: "failed".into(),
+        })
+        .unwrap();
+        e.events(&ctx);
+    };
+    let threshold = |e: &crate::app::Editor| {
+        matches!(
+            e.hdr_presentation(),
+            Presentation::Threshold {
+                side: ClipSide::Highlights,
+                visualize: false
+            }
+        )
+    };
+    e.schedule();
+    land(&mut e);
+    e.view.alt_view = Some(AltView::Threshold(ClipSide::Highlights));
+    e.schedule();
+    assert!(!threshold(&e), "still rendering");
+    land(&mut e);
+    assert!(threshold(&e), "the view landed");
+    e.view.alt_view = None;
+    e.schedule();
+    land(&mut e);
+    assert!(!threshold(&e), "the photo again");
+    e.view.alt_view = Some(AltView::Threshold(ClipSide::Highlights));
+    e.schedule();
+    fail(&mut e);
+    assert!(!threshold(&e), "the view failed; the photo stays");
+    e.schedule();
+    land(&mut e);
+    assert!(threshold(&e));
+    e.preview.clear_document();
+    assert!(!threshold(&e), "the photo let go");
 }
