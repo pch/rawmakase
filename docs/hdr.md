@@ -197,7 +197,7 @@ Beside the edit, the Basic panel's note also says what the other side shows, nam
 (Before or Reference), so a comparison of brightness says when one side is SDR.
 Everything else shows the SDR rendition, and the Basic panel's note says why: the
 camera's thumbnail, visualizations drawn into the render (the clipping warning, a
-slider's Alt view, whose clipping is then the SDR rendition's, Remove's spots), a monitor profile chosen in RAWmakase (it converts the SDR rendition
+slider's Alt view, which judges the master itself ([Threshold view](#threshold-view)), Remove's spots), a monitor profile chosen in RAWmakase (it converts the SDR rendition
 into device RGB, which has no extended range), the Library, other platforms, an SDR
 display, and an 8-bit surface (when wgpu offers no float format). A failed render is
 that edit's alone: its reason shows until the edit changes. The window asks for EDR
@@ -313,6 +313,39 @@ size), keyed as the master is but without the display's headroom, so a headroom
 change renders nothing. While a 100% region's overlay renders, the whole photo's
 shows in its place. Where the master is refused nothing is drawn, and the Basic panel's note says
 why.
+
+### Threshold view
+
+Holding Alt (Option) on Basic's Exposure, Highlights or Whites shows the threshold
+view of an edit with HDR on as Lightroom Classic 15.6 shows it while its SDR preview
+is off: black, and each pixel whose brightest channel of the master is above graphics
+white in the readout's colors, orange where the display's headroom now shows it, red
+beyond it or flattened at the HDR limit (`rendered::HdrLight`). With Visualize HDR
+on, the light takes its stop's color instead, as in Lightroom. Shadows and Blacks take
+the master's channels at or below the Melissa threshold out of white, as in SDR. Each
+pixel is lit or not, with no ramp.
+
+Measured in Lightroom on DSCF2959 and a synthetic sRGB TIFF: the view lit the same
+pixels the clipping warning (J) lights in HDR, all of them, and nothing for a channel
+that clips only in SDR. The boundary followed the display's headroom: at 1.3, 2.0 and
+1.0 the same 33.7% of pixels were marked, 20.3%, 3.2% and 83.9% of them red. A channel
+counts by its ProPhoto value, as Lightroom's HDR readout reads it: an sRGB red whose
+linear sRGB red was 1.7 but whose ProPhoto red was 0.875 stayed black, and a pixel
+whose red alone was above white was marked. HDR Limit 2.3 and 1.0 marked the same
+pixels; a limit below the headroom wasn't tested, as that display's headroom stops at
+the shortest limit, 1 stop. Preview for SDR display brings back the SDR rendition's
+view, judged per channel, as here.
+
+The view describes the master, so it shows wherever the master renders, on an SDR
+display too (all light above white red, as at headroom 1). It renders the master as
+the HDR preview does (`PreviewRenderer::set_threshold_hdr`): on the GPU the present
+pass writes the limited master back instead of the window's texture, and the view is
+judged on the CPU (`threshold::view_hdr`); where the port doesn't render the master,
+the CPU's (`render_hdr_preview`, `render_hdr_region`) is judged. While it shows, the
+window keeps asking for EDR, so macOS keeps reporting the headroom it marks by. Where
+the master is refused (Whites above +50, say), the view judges the SDR rendition, and
+the Basic panel's note says why. Visualize HDR's overlay judges linear sRGB
+primaries, so a color beyond sRGB may take another stop there than in the view.
 
 ## What the master renders
 
