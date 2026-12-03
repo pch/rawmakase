@@ -196,9 +196,7 @@ impl Editor {
             && !self.onboarding.visible
             && !self.workspace_modal()
             && !ctx.text_edit_focused()
-            && !self.close_confirm
-            && !self.close_after_work
-            && self.quit_by.is_none()
+            && !self.close.is_active()
             && !ctx.input(|i| i.viewport().close_requested() || !i.raw.dropped_files.is_empty())
     }
 }

@@ -138,24 +138,11 @@ pub(crate) struct Editor {
     /// Progress of a running profile or preset import.
     importing: Option<std::sync::Arc<crate::app::presets::bulk_import::ImportProgress>>,
     profile_download: crate::app::develop::profile_download::Downloads,
-    close_confirm: bool,
-    /// Preferences > General's Ask before quitting.
-    confirm_quit: bool,
     /// Preferences > General's Map, as typed.
     map: crate::app::library::map::Settings,
-    /// The Quit RAWmakase? question is showing; `quit_confirmed` once answered Quit.
-    quit_asked: bool,
-    quit_confirmed: bool,
-    /// The close was refused only to let work finish (an export, Sync Settings, a
-    /// folder change, a command output): it is asked for again once that is done.
-    close_after_work: bool,
-    /// When quitting must be done by, set as the close guard lets a close through,
-    /// so the save it made and the exit hook share one deadline.
-    quit_by: Option<std::time::Instant>,
-    /// The next close goes ahead without waiting for a folder change or a command
-    /// output, as the user chose; the exit hook still waits for them, under its
-    /// deadline.
-    close_anyway: bool,
+    /// The window's close guard: Ask before quitting, pending-work confirmation,
+    /// close-after-work, close-anyway and the shared quit deadline.
+    close: crate::app::shell::close::CloseGuard,
     /// The dialog blocking the editor, if one is open.
     modal: Option<Modal>,
     /// Cmd+Z across Library and Develop.
@@ -608,18 +595,12 @@ impl Editor {
             profile_download: crate::app::develop::profile_download::Downloads::with_dismissed(
                 session.dismissed_community_profiles.clone(),
             ),
-            close_confirm: false,
-            confirm_quit: session.confirm_quit,
             map: crate::app::library::map::Settings::of(
                 session.map,
                 session.map_tiles.as_deref(),
                 session.map_credit.as_deref(),
             ),
-            quit_asked: false,
-            quit_confirmed: false,
-            close_after_work: false,
-            quit_by: None,
-            close_anyway: false,
+            close: crate::app::shell::close::CloseGuard::new(session.confirm_quit),
             modal: None,
             undo_log: Default::default(),
             selection: Default::default(),
@@ -702,7 +683,7 @@ impl Editor {
                 monitor_srgb: self.view.monitor.session_srgb(),
                 panels: self.panels,
                 no_update_checks: !self.updates.automatic,
-                confirm_quit: self.confirm_quit,
+                confirm_quit: self.close.confirm_quit(),
                 map: self.map.to_session().0,
                 map_tiles: self.map.to_session().1,
                 map_credit: self.map.to_session().2,

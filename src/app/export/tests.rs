@@ -1943,7 +1943,10 @@ fn shots_of_closing_while_sending() {
         |e, _| {
             e.onboarding.visible = false;
             e.open_delivery_for_tests("Web Gallery");
-            e.close_confirm = true;
+            let _ = e.close.finish_close_evaluation(
+                crate::app::shell::close::CloseOutcome::WaitingForWork,
+                std::time::Instant::now(),
+            );
         },
         |e, ctx| e.pending_work(ctx),
     );

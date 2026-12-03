@@ -97,7 +97,7 @@ impl Editor {
     /// Opens the dialog from any of its entry points, even while a
     /// background task keeps the rest of the window busy.
     pub(in crate::app) fn open_report_issue(&mut self) {
-        if self.close_confirm {
+        if self.close.is_confirming_work() {
             return;
         }
         self.preferences.open = false;

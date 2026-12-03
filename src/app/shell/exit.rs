@@ -20,8 +20,8 @@ impl Editor {
     /// keeps the deadline it started with its save.
     pub(in crate::app) fn exit(&mut self) -> task::Waited {
         let until = self
-            .quit_by
-            .take()
+            .close
+            .take_deadline()
             .unwrap_or_else(|| Instant::now() + DEADLINE);
         self.exit_by(until)
     }

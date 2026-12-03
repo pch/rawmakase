@@ -122,7 +122,8 @@ impl Editor {
     }
 
     pub(in crate::app) fn menu_state(&self, action: Action, ctx: &egui::Context) -> (bool, bool) {
-        let free = !self.activity.is_busy() && !self.workspace_modal() && !self.close_confirm;
+        let free =
+            !self.activity.is_busy() && !self.workspace_modal() && !self.close.is_confirming_work();
         let text = ctx.text_edit_focused();
         let library = self.library.is_some();
         let selected = self.library.as_ref().and_then(|l| l.selected()).is_some();
@@ -130,7 +131,7 @@ impl Editor {
         let enabled = match action {
             Action::Close | Action::Fullscreen => true,
             // Like the sidebar's button, while a background task runs too.
-            Action::ReportIssue => !self.workspace_modal() && !self.close_confirm,
+            Action::ReportIssue => !self.workspace_modal() && !self.close.is_confirming_work(),
             Action::Cut | Action::Copy | Action::Paste => text && !self.activity.is_busy(),
             Action::Undo | Action::Redo if text => !self.activity.is_busy(),
             Action::SelectAll if text => !self.activity.is_busy(),
