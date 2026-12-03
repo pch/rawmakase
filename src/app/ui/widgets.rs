@@ -2329,6 +2329,10 @@ pub(in crate::app) fn slider_styled(
             "Alt"
         };
         let alt_tip = alt_view.map_or(String::new(), |view| format!(" · {alt}-drag to {view}"));
+        // Not while the slider is held: it would cover the values below as they change.
+        if response.is_pointer_button_down_on() || response.dragged() {
+            return;
+        }
         response.on_hover_text(if peek_allowed(ui) {
             format!(
                 "Drag to adjust (Shift: finely, Esc: cancel){alt_tip} · double-click to \

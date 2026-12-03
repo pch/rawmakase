@@ -119,3 +119,42 @@ fn a_disabled_slider_held_with_alt_shows_no_threshold_view() {
     assert_eq!(e.overlay(), Overlay::None, "Before alone");
     window(&mut e, none, button(exposure, false, none));
 }
+
+/// A slider's tooltip names its Alt view while the pointer rests on it, and hides
+/// while the slider is held, so it never covers the values below as they change.
+#[test]
+fn a_held_slider_shows_no_tooltip() {
+    let ctx = egui::Context::default();
+    ctx.all_styles_mut(|s| {
+        s.interaction.tooltip_delay = 0.;
+        s.interaction.show_tooltips_only_when_still = false;
+    });
+    let mut e = community_editor(&ctx, "X-T20", false);
+    let none = egui::Modifiers::NONE;
+    let tree = frame(&ctx, &mut e, none, vec![]);
+    let whites = on_rail(labelled(&tree, "Whites").expect("Whites"));
+    let tip = |tree: &egui::accesskit::TreeUpdate| {
+        tree.nodes.iter().any(|(_, n)| {
+            n.value()
+                .or(n.label())
+                .is_some_and(|t| t.contains("Option-drag to show clipping alone"))
+        })
+    };
+    frame(&ctx, &mut e, none, vec![egui::Event::PointerMoved(whites)]);
+    let hovered = frame(&ctx, &mut e, none, vec![]);
+    assert!(tip(&hovered), "hovered: the tooltip names the view");
+    frame(&ctx, &mut e, none, button(whites, true, none));
+    let held = frame(
+        &ctx,
+        &mut e,
+        none,
+        vec![egui::Event::PointerMoved(whites + egui::vec2(10., 0.))],
+    );
+    assert!(!tip(&held), "held: no tooltip");
+    frame(
+        &ctx,
+        &mut e,
+        none,
+        button(whites + egui::vec2(10., 0.), false, none),
+    );
+}
