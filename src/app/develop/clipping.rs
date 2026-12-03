@@ -168,6 +168,16 @@ mod tests {
         }
     }
 
+    /// The tooltip names the clipping view on exactly the sliders that show it.
+    #[test]
+    fn the_tooltip_tells_of_the_clipping_view_where_it_shows() {
+        use crate::app::ui::widgets::alt_view;
+        for id in ParameterId::ALL {
+            let clipping = alt_view(id) == Some("show clipping alone");
+            assert_eq!(clipping, threshold_side(id).is_some(), "{id:?}");
+        }
+    }
+
     #[test]
     fn triangles_light_from_the_working_space_counts_not_the_end_bins() {
         let mut h = Histogram::EMPTY;
