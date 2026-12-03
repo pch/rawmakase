@@ -335,6 +335,39 @@ struct PaneState {
     /// The whole photo's histogram for the last edit shown at 100%, so panning
     /// there does not render the whole photo again.
     whole_shown: Option<WholeHistogram>,
+    /// The textures of the frames this pane published that the viewport may not
+    /// have taken yet.
+    published: Published<wgpu::Texture>,
+}
+/// Textures a pane published, oldest first, that the viewport may still be about to
+/// draw. A job's snapshot of the drawn textures is taken when it is queued, so it
+/// misses frames published while it waited; writing one of them would show the new
+/// pixels in the place of the frame the viewport is taking. The viewport takes a
+/// pane's frames in the order they were published, so once a snapshot shows one
+/// drawn, it and those before it are the snapshot's to protect.
+struct Published<T>(Vec<T>);
+impl<T> Default for Published<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+impl<T: PartialEq> Published<T> {
+    /// Frames kept at most: the viewport takes them within a frame or two.
+    const KEPT: usize = 8;
+    fn push(&mut self, texture: T) {
+        self.0.push(texture);
+        if self.0.len() > Self::KEPT {
+            self.0.remove(0);
+        }
+    }
+    /// What a render after the snapshot `drawn` must not write, besides `drawn`:
+    /// the frames published after the newest one it shows.
+    fn unseen(&mut self, drawn: &[T]) -> &[T] {
+        if let Some(i) = self.0.iter().rposition(|t| drawn.contains(t)) {
+            self.0.drain(..=i);
+        }
+        &self.0
+    }
 }
 
 fn render(
@@ -415,6 +448,7 @@ fn render(
         region_drafts,
         fit_drafts,
         whole_shown,
+        published,
     } = match job.pane {
         Pane::After => after,
         Pane::Before => before,
@@ -477,13 +511,15 @@ fn render(
             job.overlay,
             super::Overlay::None | super::Overlay::Threshold(_)
         );
-        let drawn: Vec<wgpu::Texture> = textures.as_ref().map_or_else(Vec::new, |t| {
+        let mut drawn: Vec<wgpu::Texture> = textures.as_ref().map_or_else(Vec::new, |t| {
             t.ids
                 .iter()
                 .filter(|(_, id)| job.drawn.contains(id))
                 .map(|(texture, _)| texture.clone())
                 .collect()
         });
+        let unseen = published.unseen(&drawn).to_vec();
+        drawn.extend(unseen);
         let display = |slot, navigator: bool, thumbnail: bool, scope: bool| {
             (textures.is_some() && !overlay).then(|| gpu::Display {
                 slot,
@@ -634,6 +670,8 @@ fn render(
             super::Overlay::Threshold(side) => Some(side),
             _ => None,
         });
+        // The frames this job sends, protected from the pane's next renders.
+        let sent = std::cell::RefCell::new(Vec::new());
         let result = (|| -> anyhow::Result<()> {
             if job.cancel.load(Ordering::Relaxed) {
                 return Ok(());
@@ -678,6 +716,10 @@ fn render(
                     };
                     let scope = frame.scope.map(scope_bytes);
                     if !job.cancel.load(Ordering::Relaxed) {
+                        let mut sent = sent.borrow_mut();
+                        sent.push(frame.texture.clone());
+                        sent.extend(frame.navigator.clone());
+                        sent.extend(hdr.as_ref().map(|h| h.1.0.clone()));
                         send(
                             tx,
                             ctx,
@@ -731,25 +773,32 @@ fn render(
                 match &shown.out {
                     Shot::Pixels(out) => publish_pixels(out.clone(), stage, false),
                     Shot::Frame {
+                        texture,
                         preview,
                         histogram,
                         scope,
+                        hdr,
                         ..
-                    } => send(
-                        tx,
-                        ctx,
-                        Event::Rendered {
-                            id: job.id,
-                            pane: job.pane,
-                            preview: preview.preview(),
-                            histogram: histogram.clone(),
-                            thumbnail: None,
-                            samples: None,
-                            scope: scope.clone().filter(|_| job.scope),
-                            stage,
-                            status: status(stage, gpu_label(preview), &warning),
-                        },
-                    ),
+                    } => {
+                        let mut sent = sent.borrow_mut();
+                        sent.push(texture.clone());
+                        sent.extend(hdr.as_ref().map(|h| h.0.clone()));
+                        send(
+                            tx,
+                            ctx,
+                            Event::Rendered {
+                                id: job.id,
+                                pane: job.pane,
+                                preview: preview.preview(),
+                                histogram: histogram.clone(),
+                                thumbnail: None,
+                                samples: None,
+                                scope: scope.clone().filter(|_| job.scope),
+                                stage,
+                                status: status(stage, gpu_label(preview), &warning),
+                            },
+                        )
+                    }
                 }
                 *showing_region = job.region.is_some();
                 if !replaced && job.region.is_some() && job.pane == Pane::After {
@@ -905,6 +954,9 @@ fn render(
             *showing_region = false;
             Ok(())
         })();
+        for texture in sent.into_inner() {
+            published.push(texture);
+        }
         if let Err(e) = result
             && !job.cancel.load(Ordering::Relaxed)
         {
@@ -1048,6 +1100,31 @@ mod tests {
     use crate::camera_data::{CameraImage, Metadata};
     use rawmakase_cancel::Cancel;
     use std::sync::{Arc, atomic::AtomicBool};
+    /// Two jobs queued while the viewport draws texture 0: the first publishes 1, and
+    /// the second, whose snapshot of the drawn textures predates it, must not write 1,
+    /// which the viewport may be about to draw. Once a snapshot shows 1 drawn, 1 and
+    /// everything before it are the viewport's to protect, and only what came after
+    /// stays protected here.
+    #[test]
+    fn a_queued_render_never_writes_a_frame_the_viewport_has_not_taken_yet() {
+        let mut published = Published::default();
+        assert!(published.unseen(&[0]).is_empty());
+        published.push(1);
+        assert_eq!(
+            published.unseen(&[0]),
+            [1],
+            "the second job's snapshot is old"
+        );
+        published.push(2);
+        assert_eq!(published.unseen(&[0]), [1, 2]);
+        assert_eq!(published.unseen(&[1]), [2], "the viewport took 1");
+        assert_eq!(published.unseen(&[2]), [] as [i32; 0]);
+        // A frame the viewport skipped stays protected until a later one is taken.
+        published.push(3);
+        published.push(4);
+        assert_eq!(published.unseen(&[2]), [3, 4]);
+        assert!(published.unseen(&[4]).is_empty());
+    }
     fn image() -> Arc<CameraImage> {
         image_of(240, 160)
     }
