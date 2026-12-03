@@ -9,9 +9,10 @@ pub(crate) fn unit_to_u16(v: f32) -> u16 {
     (v.clamp(0., 1.) * 65535. + 0.5) as u16
 }
 /// A channel at or above this clips in the highlights, and at or below
-/// [`SHADOW_CLIP`] in the shadows. Both are rendered output values (encoded
-/// sRGB, 0–1) before any monitor profile, so the display never changes what
-/// counts as clipped. The GPU's `present.wgsl` uses the same values.
+/// [`SHADOW_CLIP`] in the shadows. Both are Melissa RGB values (0–1,
+/// [`crate::color::melissa`]) of the photo's ProPhoto render, as Lightroom judges
+/// its histogram and clipping, before any monitor profile, so the display never
+/// changes what counts as clipped. The GPU's `present.wgsl` uses the same values.
 pub const HIGHLIGHT_CLIP: f32 = 0.999;
 /// See [`HIGHLIGHT_CLIP`].
 pub const SHADOW_CLIP: f32 = 0.001;
@@ -83,6 +84,14 @@ impl Histogram {
     pub fn total(&self) -> u32 {
         self.bins[1].iter().sum()
     }
+    /// Counts one pixel.
+    pub fn add(&mut self, pixel: [f32; 3]) {
+        for (c, v) in pixel.into_iter().enumerate() {
+            self.bins[c][(v.clamp(0., 1.) * 255.) as usize] += 1;
+            self.clipped.highlights[c] += ClipSide::Highlights.clips(v) as u32;
+            self.clipped.shadows[c] += ClipSide::Shadows.clips(v) as u32;
+        }
+    }
 }
 impl Default for Histogram {
     fn default() -> Self {
@@ -108,24 +117,16 @@ impl ClipOverlay {
     pub fn any(self) -> bool {
         self.shadows || self.highlights
     }
-    /// The warning color shown instead of this rendered pixel, if any.
-    pub fn color(self, pixel: [f32; 3]) -> Option<[u8; 3]> {
-        if self.highlights && pixel.iter().any(|v| *v >= HIGHLIGHT_CLIP) {
-            Some(Self::HIGHLIGHT_COLOR)
-        } else if self.shadows && pixel.iter().all(|v| *v <= SHADOW_CLIP) {
-            Some(Self::SHADOW_COLOR)
-        } else {
-            None
-        }
-    }
-    /// Paints the warnings into `rgb`, the display bytes of `pixels`.
-    pub fn paint(self, rgb: &mut [u8], pixels: &[[f32; 3]]) {
+    /// Paints the warnings into `rgb`, the display bytes of the photo `judged` judged.
+    pub fn paint(self, rgb: &mut [u8], judged: &Judged) {
         if !self.any() {
             return;
         }
-        for (p, orig) in rgb.as_chunks_mut::<3>().0.iter_mut().zip(pixels) {
-            if let Some(color) = self.color(*orig) {
-                *p = color;
+        for (p, &clips) in rgb.as_chunks_mut::<3>().0.iter_mut().zip(&judged.clips) {
+            if self.highlights && clips & Judged::HIGHLIGHTS != 0 {
+                *p = Self::HIGHLIGHT_COLOR;
+            } else if self.shadows && clips & Judged::SHADOWS != 0 {
+                *p = Self::SHADOW_COLOR;
             }
         }
     }
@@ -156,16 +157,49 @@ impl Rendered {
             .map(|v| unit_to_u16(*v))
             .collect()
     }
+    /// Its values counted as they are encoded.
     pub fn histogram(&self) -> Histogram {
         let mut h = Histogram::EMPTY;
         for p in &self.pixels {
-            for (c, &v) in p.iter().enumerate() {
-                h.bins[c][(v.clamp(0., 1.) * 255.) as usize] += 1;
-                h.clipped.highlights[c] += (v >= HIGHLIGHT_CLIP) as u32;
-                h.clipped.shadows[c] += (v <= SHADOW_CLIP) as u32;
-            }
+            h.add(*p);
         }
         h
+    }
+}
+
+/// The photo judged in Melissa RGB, from its render in ProPhoto, as the threshold
+/// view judges it (docs/color-pipeline.md#display): its histogram, and per pixel
+/// which clipping warnings ([`ClipOverlay`]) it gets. A color beyond sRGB is
+/// clipped only by the conversion to sRGB, so neither counts nor paints it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Judged {
+    pub histogram: Box<Histogram>,
+    /// Per pixel, [`Self::HIGHLIGHTS`] and [`Self::SHADOWS`].
+    clips: Vec<u8>,
+}
+impl Judged {
+    /// A channel clips in the highlights.
+    const HIGHLIGHTS: u8 = 1;
+    /// All three channels clip in the shadows.
+    const SHADOWS: u8 = 2;
+    /// `romm`, a render encoded in ProPhoto (ROMM RGB), judged. A pixel outside the
+    /// photo (NaN) is neither counted nor painted.
+    pub fn of(romm: &[[f32; 3]]) -> Self {
+        let mut histogram = Box::new(Histogram::EMPTY);
+        let clips = romm
+            .iter()
+            .map(|&p| {
+                // No photo there, as Lightroom leaves out a transformed photo's corners.
+                if p.iter().any(|v| v.is_nan()) {
+                    return 0;
+                }
+                let m = crate::color::melissa(p);
+                histogram.add(m);
+                (m.iter().any(|v| ClipSide::Highlights.clips(*v)) as u8 * Self::HIGHLIGHTS)
+                    | (m.iter().all(|v| ClipSide::Shadows.clips(*v)) as u8 * Self::SHADOWS)
+            })
+            .collect();
+        Self { histogram, clips }
     }
 }
 
@@ -451,6 +485,37 @@ mod tests {
         }
     }
 
+    /// The photo is judged in Melissa RGB, from its ProPhoto render, as the threshold
+    /// view judges it: a saturated green beyond sRGB, which sRGB crushes in red, clips
+    /// nowhere, while a red blown past ProPhoto's red clips there. A pixel outside
+    /// the photo (NaN) is neither counted nor painted.
+    #[test]
+    fn the_photo_is_judged_in_melissa_rgb() {
+        use crate::color::OutputSpace;
+        let romm = |linear_srgb| OutputSpace::ProPhoto.from_srgb_linear(linear_srgb);
+        let judged = Judged::of(&[
+            romm([-0.05, 0.4, 0.05]),
+            romm([2., 0.1, 0.05]),
+            romm([0.; 3]),
+            [f32::NAN; 3],
+        ]);
+        let h = *judged.histogram;
+        assert_eq!(h.total(), 3, "the pixel outside the photo is left out");
+        assert_eq!(h.clipped.highlights, [1, 0, 0]);
+        assert_eq!(h.clipped.shadows, [1, 1, 1], "black alone");
+        assert_eq!(h.bins[0][0], 1, "the green's red is binned in Melissa");
+        let mut rgb = vec![128; 12];
+        ClipOverlay {
+            shadows: true,
+            highlights: true,
+        }
+        .paint(&mut rgb, &judged);
+        assert_eq!(rgb[..3], [128; 3], "the green");
+        assert_eq!(rgb[3..6], ClipOverlay::HIGHLIGHT_COLOR);
+        assert_eq!(rgb[6..9], ClipOverlay::SHADOW_COLOR);
+        assert_eq!(rgb[9..], [128; 3], "outside the photo");
+    }
+
     fn rendered(pixels: &[[f32; 3]]) -> Rendered {
         Rendered {
             width: pixels.len() as u32,
@@ -478,11 +543,15 @@ mod tests {
 
     #[test]
     fn each_clipping_overlay_paints_only_its_own_end() {
+        use crate::color::{OutputSpace, srgb_decode};
+        // Melissa values, as the ProPhoto render encodes them.
         let pixels = [[1.0, 0.2, 0.2], [0.0, 0.0, 0.0], [0.0, 0.5, 0.0]];
         let out = rendered(&pixels);
+        let judged =
+            Judged::of(&pixels.map(|p| p.map(|v| OutputSpace::ProPhoto.encode(srgb_decode(v)))));
         let painted = |overlay: ClipOverlay| {
             let mut rgb = out.rgb8();
-            overlay.paint(&mut rgb, &out.pixels);
+            overlay.paint(&mut rgb, &judged);
             rgb
         };
         let plain = out.rgb8();

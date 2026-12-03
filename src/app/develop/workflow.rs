@@ -613,6 +613,7 @@ impl Editor {
                     crop: geometry.crop(),
                     ai: rendered_ai,
                     alt_view: overlay.replaces_photo(),
+                    measures: !matches!(overlay, crate::app::worker::Overlay::Sharpening(_)),
                 },
             );
             self.request_ai_denoise(&image, &geometry, region);

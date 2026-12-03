@@ -1419,7 +1419,17 @@ fn check_presented_previews(w: u32, h: u32, ca_only: bool) -> Result<()> {
                 pixels: true,
                 drawn: Vec::new(),
             };
-            let expected = cpu.render(&image, &recipe, max_edge, region, Cancel::new(&cancel))?;
+            let Output::Pixels(expected, judged) = cpu.render_to(
+                &image,
+                &recipe,
+                max_edge,
+                region,
+                Cancel::new(&cancel),
+                None,
+            )?
+            else {
+                panic!("the CPU renders pixels");
+            };
             let Output::Frame(frame) = gpu.render_to(
                 &image,
                 &recipe,
@@ -1436,7 +1446,7 @@ fn check_presented_previews(w: u32, h: u32, ca_only: bool) -> Result<()> {
                 (expected.width, expected.height)
             );
             let mut rgb = expected.rgb8();
-            clipping.paint(&mut rgb, &expected.pixels);
+            clipping.paint(&mut rgb, &judged);
             let processor = gpu.gpu().unwrap();
             // The photo stayed on the device: sampled there, not on the CPU.
             assert!(!processor.resident.as_ref().unwrap().samples.is_empty());
@@ -5139,7 +5149,7 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
                 Output::Frame(frame) => {
                     assert_frame_matches_cpu(r_gpu.gpu().unwrap(), &frame, &cpu_ref, label);
                 }
-                Output::Pixels(px) => {
+                Output::Pixels(px, _) => {
                     assert_pixels_match_cpu(&px, &cpu_ref, label);
                 }
             }
@@ -5469,7 +5479,7 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
         Output::Frame(f) => {
             assert_frame_matches_cpu(r_fb.gpu().unwrap(), &f, &cpu_100, "resident_fallback")
         }
-        Output::Pixels(px) => assert_pixels_match_cpu(&px, &cpu_100, "resident_fallback"),
+        Output::Pixels(px, _) => assert_pixels_match_cpu(&px, &cpu_100, "resident_fallback"),
     }
     assert!(r_fb.has_cpu_denoised());
     assert!(r_fb.gpu().unwrap().denoised.is_none());
@@ -5488,7 +5498,7 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
         Output::Frame(f) => {
             assert_frame_matches_cpu(r_pfb.gpu().unwrap(), &f, &cpu_fit, "pyramid_fallback")
         }
-        Output::Pixels(px) => assert_pixels_match_cpu(&px, &cpu_fit, "pyramid_fallback"),
+        Output::Pixels(px, _) => assert_pixels_match_cpu(&px, &cpu_fit, "pyramid_fallback"),
     }
     assert!(r_pfb.has_cpu_denoised());
     assert!(

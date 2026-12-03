@@ -254,7 +254,7 @@ fn render_resident(
             .run(cancel, |gpu| {
                 gpu.present(input, &params, r, finish, display, threshold, cancel)
             })
-            .map(|f| Rendering::Sdr(Output::Frame(Box::new(f)))),
+            .map(|f| Rendering::Frame(Box::new(f))),
     })
 }
 /// Fit and zoomed-out previews from a pyramid level (see `pyramid.rs`). Each output
@@ -374,7 +374,7 @@ pub(crate) fn render_level_for(
         return Err(HdrNotOnGpu.into());
     }
     let space = stages.space();
-    let threshold = stages.threshold.is_some();
+    let threshold = stages.judged();
     let (mut out, weights) = develop::render_base(
         &toned,
         &tonal_recipe,
@@ -777,10 +777,10 @@ pub(crate) fn render_preview(
         space,
     );
     cancel.check("Render superseded")?;
-    // A threshold view's render is marked on the grid it sampled, which needs it
+    // A judged render (a threshold view's) is marked on the grid it sampled, which needs it
     // unresized: a Fit smaller than the photo comes from the pyramid
     // (`render_level_for`), and a resize would blend the marks into their neighbors.
-    if stages.as_ref().is_some_and(|s| s.threshold.is_some()) {
+    if stages.as_ref().is_some_and(|s| s.judged()) {
         let mut out = crop(out, [x - left, y - top, w, h]);
         develop::threshold::mark_outside(&mut out, &source.image, r, &g, [x, y, w, h]);
         return Ok(Rendering::pixels(out));

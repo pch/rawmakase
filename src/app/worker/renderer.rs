@@ -93,7 +93,8 @@ struct Shown {
     out: Shot,
 }
 enum Shot {
-    Pixels(crate::rendered::Rendered),
+    /// Pixels, and the photo judged in Melissa RGB.
+    Pixels(crate::rendered::Rendered, crate::rendered::Judged),
     /// A presented frame, valid while its texture still holds `generation`, and its
     /// HDR master's, valid likewise.
     Frame {
@@ -140,7 +141,7 @@ impl Shown {
             && self.measure_crop == job.measure_crop
             && self.overlay == job.overlay;
         match &self.out {
-            Shot::Pixels(_) => same,
+            Shot::Pixels(..) => same,
             Shot::Frame {
                 texture,
                 generation,
@@ -423,6 +424,8 @@ fn render(
     // A threshold view renders the edit itself, in place of the photo, so it too
     // is no measure of it.
     let replaced = job.overlay.replaces_photo();
+    // A threshold view's histogram is the photo's, judged from the render it shows.
+    let measures = !matches!(job.overlay, super::Overlay::Sharpening(_));
     if replaced {
         job.thumbnail = false;
         job.navigator = false;
@@ -575,7 +578,10 @@ fn render(
             )
         };
         // CPU pixels: display bytes, overlays and reduced copies here, off the UI thread.
-        let publish_pixels = |out: crate::rendered::Rendered, stage: RenderStage, gpu: bool| {
+        let publish_pixels = |out: crate::rendered::Rendered,
+                              judged: crate::rendered::Judged,
+                              stage: RenderStage,
+                              gpu: bool| {
             if job.cancel.load(Ordering::Relaxed) {
                 return;
             }
@@ -665,7 +671,7 @@ fn render(
             }
             // The clipping warnings are of the photo, not of a view in its place.
             if !replaced {
-                job.clipping.paint(&mut rgb, &out.pixels);
+                job.clipping.paint(&mut rgb, &judged);
             }
             let navigator = (job.navigator && job.region.is_none())
                 .then(|| reduce(&rgb, NAVIGATOR))
@@ -676,11 +682,8 @@ fn render(
                 Event::Rendered {
                     id: job.id,
                     pane: job.pane,
-                    histogram: Box::new(if replaced {
-                        crate::rendered::Histogram::EMPTY
-                    } else {
-                        out.histogram()
-                    }),
+                    // A threshold view's is the photo's, judged from the render it shows.
+                    histogram: judged.histogram,
                     preview: Preview::Pixels {
                         image: out,
                         display_rgb: rgb,
@@ -701,6 +704,8 @@ fn render(
             super::Overlay::Threshold(side) => Some(side),
             _ => None,
         });
+        // A sharpening view in place of the photo has no histogram or warnings to judge.
+        processor.set_judged(!matches!(job.overlay, super::Overlay::Sharpening(_)));
         // The frames this job sends, protected from the next jobs' renders.
         let sent = std::cell::RefCell::new(&mut *published);
         let result = (|| -> anyhow::Result<()> {
@@ -719,12 +724,12 @@ fn render(
                                stage: RenderStage,
                                cache: bool,
                                gpu: bool| match out {
-                Output::Pixels(out) => {
+                Output::Pixels(out, judged) => {
                     if let (Some(textures), Some(hdr)) = (textures.as_mut(), hdr) {
                         textures.release(hdr.released);
                     }
-                    publish_pixels(out.clone(), stage, gpu);
-                    Some(Shot::Pixels(out))
+                    publish_pixels(out.clone(), judged.clone(), stage, gpu);
+                    Some(Shot::Pixels(out, judged))
                 }
                 Output::Frame(frame) => {
                     let textures = textures.as_mut()?;
@@ -805,7 +810,9 @@ fn render(
             };
             if let Some(shown) = cached.as_ref().filter(|s| s.matches(&job, processor.gpu())) {
                 match &shown.out {
-                    Shot::Pixels(out) => publish_pixels(out.clone(), stage, false),
+                    Shot::Pixels(out, judged) => {
+                        publish_pixels(out.clone(), judged.clone(), stage, false)
+                    }
                     Shot::Frame {
                         texture,
                         navigator,
@@ -839,7 +846,7 @@ fn render(
                     }
                 }
                 *showing_region = job.region.is_some();
-                if !replaced && job.region.is_some() && job.pane == Pane::After {
+                if measures && job.region.is_some() && job.pane == Pane::After {
                     whole_histogram(&job, processor, fit, whole_shown, tx, ctx)?;
                 }
                 return Ok(());
@@ -917,7 +924,7 @@ fn render(
                     .map(|out| Shown::new(&job, out));
                 *showing_region = true;
                 // Only the edit's histogram is shown.
-                if !replaced && job.pane == Pane::After {
+                if measures && job.pane == Pane::After {
                     whole_histogram(&job, processor, fit, whole_shown, tx, ctx)?;
                 }
                 return Ok(());
@@ -1046,13 +1053,13 @@ fn whole_histogram(
     let kept = whole
         .as_ref()
         .filter(|(i, a, r, mc, _, scope)| same(i, a, r, *mc) && wanted(scope));
-    // A view in place of the photo renders the edit's own recipe, but is no measure
-    // of it.
+    // A sharpening view renders the edit's own recipe, but is no measure of it; a
+    // threshold view's histogram is the photo's.
     let fitted = fit.as_ref().filter(|s| {
         same(&s.image, &s.ai, &s.recipe, s.measure_crop)
-            && !s.overlay.replaces_photo()
+            && !matches!(s.overlay, super::Overlay::Sharpening(_))
             && match &s.out {
-                Shot::Pixels(_) => true,
+                Shot::Pixels(..) => true,
                 Shot::Frame { scope, .. } => wanted(scope),
             }
     });
@@ -1060,8 +1067,8 @@ fn whole_histogram(
         (histogram.clone(), scope.clone())
     } else if let Some(shown) = fitted {
         match &shown.out {
-            Shot::Pixels(out) => (
-                Box::new(out.histogram()),
+            Shot::Pixels(out, judged) => (
+                judged.histogram.clone(),
                 job.scope.then(|| scope_frame(out)),
             ),
             Shot::Frame {
@@ -1069,17 +1076,18 @@ fn whole_histogram(
             } => (histogram.clone(), scope.clone()),
         }
     } else {
-        let out = processor.render(
+        let Output::Pixels(out, judged) = processor.render_to(
             &job.image,
             &job.recipe,
             job.max_edge,
             None,
             Cancel::new(&job.cancel),
-        )?;
-        (
-            Box::new(out.histogram()),
-            job.scope.then(|| scope_frame(&out)),
-        )
+            None,
+        )?
+        else {
+            anyhow::bail!("A render without a display gave a frame");
+        };
+        (judged.histogram, job.scope.then(|| scope_frame(&out)))
     };
     *whole = Some((
         Origin::of(&job.image),
@@ -1609,6 +1617,83 @@ mod tests {
         assert_ne!(edited, fit);
         assert_eq!(histogram(4, &recipe, None), edited);
     }
+    /// The histogram and the clipping warnings of pixels rendered on the CPU judge
+    /// the photo in Melissa RGB, as the engine judges it, not the sRGB it is shown
+    /// in: a green Saturation pushes beyond sRGB, which crushes it in sRGB's red.
+    #[test]
+    fn pixels_are_judged_in_melissa_rgb() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = renderer(tx, egui::Context::default());
+        let mut image = (*image()).clone();
+        for p in &mut image.pixels {
+            *p = [0.08, 0.3, 0.12];
+        }
+        let image = Arc::new(image);
+        let recipe = Recipe {
+            saturation: 1.,
+            exposure: 1.5,
+            ..Default::default()
+        };
+        let clipping = crate::rendered::ClipOverlay {
+            shadows: true,
+            highlights: true,
+        };
+        let Ok(Output::Pixels(photo, judged)) = develop::PreviewRenderer::default().render_to(
+            &image,
+            &recipe,
+            60,
+            None,
+            Cancel::NEVER,
+            None,
+        ) else {
+            panic!("pixels");
+        };
+        assert_ne!(
+            photo.histogram(),
+            *judged.histogram,
+            "sRGB judges otherwise"
+        );
+        let mut expected = photo.rgb8();
+        clipping.paint(&mut expected, &judged);
+        worker.submit(RenderJob {
+            id: 1,
+            pane: Pane::After,
+            image,
+            max_edge: 60,
+            cancel: Arc::new(AtomicBool::new(false)),
+            recipe,
+            region: None,
+            monitor: None,
+            clipping,
+            navigator: false,
+            thumbnail: false,
+            samples: false,
+            scope: false,
+            overlay: Default::default(),
+            ai: None,
+            drawn: Vec::new(),
+            hdr: None,
+            measure_crop: None,
+            seen: 0,
+        });
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+                Event::Rendered {
+                    id: 1,
+                    preview: Preview::Pixels { display_rgb, .. },
+                    histogram,
+                    stage,
+                    ..
+                } if stage != RenderStage::Draft => {
+                    assert_eq!(histogram, judged.histogram);
+                    assert_eq!(display_rgb, expected);
+                    break;
+                }
+                Event::Failed { error, .. } => panic!("{error}"),
+                _ => {}
+            }
+        }
+    }
     /// A sharpening view is drawn, gray, from the photo as it renders without
     /// sharpening, in place of the photo and its clipping warnings.
     #[test]
@@ -2013,12 +2098,13 @@ mod tests {
             }
         }
     }
-    /// A threshold view renders the edit itself, as the engine's threshold view,
-    /// and is no measure of it: no minimap, thumbnail, samples, vectorscope or
-    /// histogram. Kept as the Fit render, it isn't the photo's histogram when a
-    /// 100% region of the same edit asks for the whole photo's.
+    /// A threshold view renders the edit itself, as the engine's threshold view, and
+    /// gives no minimap, thumbnail, samples or vectorscope. Its histogram is the
+    /// photo's, judged in Melissa RGB from the render it shows, as Lightroom keeps
+    /// the histogram live while a slider is held: at Fit, and at 100% for the whole
+    /// photo, as a region of the photo itself gets it.
     #[test]
-    fn a_threshold_view_is_the_engines_and_never_the_photos_measure() {
+    fn a_threshold_view_measures_the_photo_and_is_never_the_photos_view() {
         use crate::app::worker::Overlay;
         use crate::rendered::ClipSide;
         let (tx, rx) = std::sync::mpsc::channel();
@@ -2056,9 +2142,11 @@ mod tests {
             });
         };
         let mut engine = develop::PreviewRenderer::default();
-        let photo = engine
-            .render(&image, &recipe, 60, None, Cancel::NEVER)
-            .unwrap();
+        let Ok(Output::Pixels(_, judged)) =
+            engine.render_to(&image, &recipe, 60, None, Cancel::NEVER, None)
+        else {
+            panic!("pixels");
+        };
         engine.set_threshold(Some(ClipSide::Shadows));
         let view = engine
             .render(&image, &recipe, 60, None, Cancel::NEVER)
@@ -2087,7 +2175,7 @@ mod tests {
                     ..
                 } if stage != RenderStage::Draft => {
                     assert_eq!(display_rgb, view.rgb8(), "the view, no warnings over it");
-                    assert_eq!(*histogram, crate::rendered::Histogram::EMPTY);
+                    assert_eq!(histogram, judged.histogram, "the photo's, judged");
                     assert!(navigator.is_none() && thumbnail.is_none());
                     assert!(samples.is_none() && scope.is_none());
                     break;
@@ -2096,17 +2184,22 @@ mod tests {
                 _ => {}
             }
         }
-        submit(2, Some([10, 10, 80, 60]), Overlay::None);
-        loop {
-            match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-                Event::Histogram {
-                    id: 2, histogram, ..
-                } => {
-                    assert_eq!(*histogram, photo.histogram(), "the photo's, not the view's");
-                    break;
+        for (id, overlay) in [
+            (2, Overlay::None),
+            (3, Overlay::Threshold(ClipSide::Highlights)),
+        ] {
+            submit(id, Some([10, 10, 80, 60]), overlay);
+            loop {
+                match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+                    Event::Histogram {
+                        id: i, histogram, ..
+                    } if i == id => {
+                        assert_eq!(histogram, judged.histogram, "{overlay:?}");
+                        break;
+                    }
+                    Event::Failed { error, .. } => panic!("{error}"),
+                    _ => {}
                 }
-                Event::Failed { error, .. } => panic!("{error}"),
-                _ => {}
             }
         }
     }
