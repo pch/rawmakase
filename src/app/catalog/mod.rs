@@ -275,11 +275,17 @@ impl Editor {
             },
         );
     }
-    pub(in crate::app) fn catalog_dialog(&mut self, kind: CatalogDialog, ctx: &egui::Context) {
+    pub(in crate::app) fn begin_catalog_dialog(&mut self, kind: &CatalogDialog) -> bool {
         if !self.ready_for_catalog() {
-            return;
+            return false;
         }
-        if !self.activity.begin_dialog() {
+        match kind {
+            CatalogDialog::Folder(_) => self.activity.begin_folder_change(),
+            _ => self.activity.begin_dialog(),
+        }
+    }
+    pub(in crate::app) fn catalog_dialog(&mut self, kind: CatalogDialog, ctx: &egui::Context) {
+        if !self.begin_catalog_dialog(&kind) {
             return;
         }
         let tx = self.tx.clone();
