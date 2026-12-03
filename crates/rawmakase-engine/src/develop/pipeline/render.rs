@@ -535,6 +535,34 @@ fn photo_position(
     let pos = warp.map_or([sx, sy], |w| w.map.forward(sx, sy));
     (!im.empty_at(pos[0], pos[1])).then_some(([sx, sy], pos))
 }
+/// Which pixels of a `width` by `height` render of `region` (in `g`'s output pixels)
+/// lie outside the photo ([`photo_position`]), row by row. A render smaller than its
+/// region, such as a Fit of the whole frame, is judged at each pixel's centre.
+pub(crate) fn outside_photo(
+    im: &CameraImage,
+    r: &Recipe,
+    g: &Geometry,
+    region: [u32; 4],
+    width: u32,
+    height: u32,
+) -> Vec<bool> {
+    let n = width as usize * height as usize;
+    if !g.uncovers() && im.metadata.coverage.is_none() {
+        return vec![false; n];
+    }
+    let warp = LensWarp::new(im, r);
+    let [x0, y0, w, h] = region.map(|v| v as f32);
+    let (dx, dy) = (w / width as f32, h / height as f32);
+    (0..n)
+        .into_par_iter()
+        .map(|i| {
+            let x = x0 + ((i % width as usize) as f32 + 0.5) * dx;
+            let y = y0 + ((i / width as usize) as f32 + 0.5) * dy;
+            let (x, y) = (x / g.width as f32, y / g.height as f32);
+            photo_position(im, warp.as_ref(), g, x, y).is_none()
+        })
+        .collect()
+}
 #[allow(clippy::too_many_arguments)]
 fn develop_samples_to(
     im: Source,

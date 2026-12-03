@@ -291,11 +291,16 @@ impl Geometry {
     pub fn outside(&self, x: f32, y: f32) -> bool {
         let (w, h) = (self.source_width as f32, self.source_height as f32);
         let [left, top, width, height] = self.inset;
-        (self.transform.is_some() || self.manual.is_some())
+        self.uncovers()
             && (x < left * w - 0.5
                 || y < top * h - 0.5
                 || x > (left + width) * w - 0.5
                 || y > (top + height) * h - 0.5)
+    }
+    /// Whether a transform or manual distortion can leave an output position with no
+    /// source pixel ([`Self::outside`]).
+    pub(crate) fn uncovers(&self) -> bool {
+        self.transform.is_some() || self.manual.is_some()
     }
     /// The fields `source` reads, laid out for `gpu/local.wgsl` (`S_CROP` to the end of
     /// `S_HOMOGRAPHY`): crop, oriented size, zoom, sine and cosine, turns, flips, inset,

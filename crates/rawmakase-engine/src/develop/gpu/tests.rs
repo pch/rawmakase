@@ -5501,7 +5501,8 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
 /// A threshold view develops in ProPhoto on the GPU and judges what the CPU's view
 /// judges: the whole photo, its Fit, a 100% region and that region's reduced drag
 /// preview. Exposure clips the bright rows' highlights and the dark rows stay
-/// crushed; Saturation pushes the green band beyond sRGB.
+/// crushed; Saturation pushes the green band beyond sRGB. Turned by the Transform
+/// panel, the corners outside the photo show unclipped on both.
 #[test]
 #[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
 #[allow(clippy::approx_constant)] // Exact camera matrix coefficients.
@@ -5560,42 +5561,51 @@ fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
             ClipSide::Highlights => (1.5, 0., [0.; 3]),
             ClipSide::Shadows => (-2., -1., [1.; 3]),
         };
-        let recipe = Recipe {
-            profile: Some(profile.clone()),
-            exposure,
-            blacks,
-            saturation: 1.,
-            ..Default::default()
-        };
-        for p in [&mut gpu, &mut cpu] {
-            p.set_threshold(Some(side));
-        }
-        for (what, max_edge, region) in [
-            ("whole", 0, None),
-            ("fit", 48, None),
-            ("region", 0, Some(region)),
-        ] {
-            let on_gpu = gpu.render(&image, &recipe, max_edge, region, Cancel::new(&cancel))?;
-            assert!(gpu.used_gpu(), "{side:?} {what}: developed on the GPU");
-            let on_cpu = cpu.render(&image, &recipe, max_edge, region, Cancel::new(&cancel))?;
-            assert_eq!(on_gpu.pixels, on_cpu.pixels, "{side:?} {what}");
-            assert!(
-                on_gpu.pixels.iter().any(|p| *p != unclipped),
-                "{side:?} {what}: something clips"
+        for turned in [false, true] {
+            let mut recipe = Recipe {
+                profile: Some(profile.clone()),
+                exposure,
+                blacks,
+                saturation: 1.,
+                ..Default::default()
+            };
+            if turned {
+                recipe.transform.rotate = 10.;
+                recipe.transform.scale = 0.8;
+            }
+            for p in [&mut gpu, &mut cpu] {
+                p.set_threshold(Some(side));
+            }
+            for (what, max_edge, region) in [
+                ("whole", 0, None),
+                ("fit", 48, None),
+                ("region", 0, Some(region)),
+            ] {
+                let on_gpu = gpu.render(&image, &recipe, max_edge, region, Cancel::new(&cancel))?;
+                assert!(gpu.used_gpu(), "{side:?} {what}: developed on the GPU");
+                let on_cpu = cpu.render(&image, &recipe, max_edge, region, Cancel::new(&cancel))?;
+                assert_eq!(on_gpu.pixels, on_cpu.pixels, "{side:?} {what} {turned}");
+                assert!(
+                    on_gpu.pixels.iter().any(|p| *p != unclipped),
+                    "{side:?} {what}: something clips"
+                );
+                assert!(
+                    on_gpu.pixels.contains(&unclipped),
+                    "{side:?} {what}: not everything"
+                );
+                if turned && region.is_none() {
+                    assert_eq!(on_gpu.pixels[0], unclipped, "{side:?} {what}: the corner");
+                }
+            }
+            let draft = |p: &mut PreviewRenderer| {
+                p.render_region_preview(&image, &recipe, region, Cancel::new(&cancel))
+            };
+            assert_eq!(
+                draft(&mut gpu)?.pixels,
+                draft(&mut cpu)?.pixels,
+                "{side:?} draft {turned}"
             );
-            assert!(
-                on_gpu.pixels.contains(&unclipped),
-                "{side:?} {what}: not everything"
-            );
         }
-        let draft = |p: &mut PreviewRenderer| {
-            p.render_region_preview(&image, &recipe, region, Cancel::new(&cancel))
-        };
-        assert_eq!(
-            draft(&mut gpu)?.pixels,
-            draft(&mut cpu)?.pixels,
-            "{side:?} draft"
-        );
     }
     Ok(())
 }

@@ -405,19 +405,39 @@ impl PreviewRenderer {
     }
     /// A render's view: the photo, or its threshold view. `denoised` is the CPU
     /// noise-reduced copy kept before the render ([`super::retouch::RetouchCache::denoised_count`]):
-    /// a threshold view's render that made another one notes it.
-    fn viewed(&mut self, out: Result<Rendering>, denoised: Option<u64>) -> Result<Rendering> {
+    /// a threshold view's render that made another one notes it. `region` is the part
+    /// of `recipe`'s output `out` shows, or `None` for the whole frame.
+    fn viewed(
+        &mut self,
+        image: &CameraImage,
+        recipe: &Recipe,
+        region: Option<[u32; 4]>,
+        out: Result<Rendering>,
+        denoised: Option<u64>,
+    ) -> Result<Rendering> {
         let now = self.retouch.denoised_count();
         if self.threshold.is_some() && now.is_some() && now != denoised {
             self.threshold_denoised = true;
         }
-        match self.threshold {
-            None => out,
-            Some(side) => Ok(Rendering::pixels(super::threshold::view(
-                out?.into_pixels()?,
-                side,
-            ))),
-        }
+        let Some(side) = self.threshold else {
+            return out;
+        };
+        let pixels = out?.into_pixels()?;
+        let shown = recipe.as_rendered();
+        let checked = shown.as_ref().checked()?;
+        let resolved = quality::resolve(image, &checked);
+        let g = &resolved.geometry;
+        let outside = super::pipeline::outside_photo(
+            image,
+            &resolved.recipe,
+            g,
+            region.unwrap_or([0, 0, g.width, g.height]),
+            pixels.width,
+            pixels.height,
+        );
+        Ok(Rendering::pixels(super::threshold::view(
+            pixels, side, &outside,
+        )))
     }
     /// Sets a crop override for negative measurements on the next renders, so an
     /// uncropped view (such as the Crop tool) still measures inside the active crop.
@@ -551,7 +571,7 @@ impl PreviewRenderer {
         let denoised = self.retouch.denoised_count();
         let out = self.render_view(image, &recipe, max_edge, region, cancel, display, hdr);
         self.forget_gone();
-        self.viewed(out, denoised)
+        self.viewed(image, &recipe, region, out, denoised)
     }
     /// The display and HDR headroom a render may use: neither for a threshold view,
     /// whose pixels are read back to be drawn. An HDR master has no threshold view.
@@ -759,7 +779,7 @@ impl PreviewRenderer {
         let denoised = self.retouch.denoised_count();
         let out = self.region_preview_view(image, &recipe, region, cancel, display, hdr);
         self.forget_gone();
-        self.viewed(out, denoised)
+        self.viewed(image, &recipe, Some(region), out, denoised)
     }
     fn region_preview_view(
         &mut self,
@@ -1304,6 +1324,7 @@ mod tests {
         let reference = super::super::threshold::view(
             export(crate::color::OutputSpace::ProPhoto),
             ClipSide::Shadows,
+            &[false; 64 * 48],
         );
         assert_eq!(reference.pixels[0], [1.; 3]);
 
@@ -1330,6 +1351,41 @@ mod tests {
         p.set_threshold(None);
         let photo = p.render(&im, &recipe, 0, None, Cancel::NEVER).unwrap();
         assert_eq!(photo.pixels, srgb.pixels);
+    }
+    /// Where a transform leaves no photo, the render is white, but a threshold view
+    /// shows nothing clipped there, as Lightroom Classic 15.6 leaves those corners out
+    /// of its view: black in the highlights' view and white in the shadows', at full
+    /// size, at Fit, at 100% and in a region's drag preview.
+    #[test]
+    fn a_threshold_view_shows_the_corners_outside_the_photo_unclipped() {
+        use crate::rendered::ClipSide;
+        let im = image(64, 48, 0.3);
+        let mut recipe = Recipe::default();
+        recipe.transform.rotate = 10.;
+        recipe.transform.scale = 0.8;
+        let photo = PreviewRenderer::default()
+            .render(&im, &recipe, 0, None, Cancel::NEVER)
+            .unwrap();
+        assert_eq!(photo.pixels[0], [1.; 3], "the corner is outside the photo");
+        let mut p = PreviewRenderer::default();
+        for (side, unclipped) in [(ClipSide::Highlights, 0.), (ClipSide::Shadows, 1.)] {
+            p.set_threshold(Some(side));
+            let views = [
+                p.render(&im, &recipe, 0, None, Cancel::NEVER).unwrap(),
+                p.render(&im, &recipe, 32, None, Cancel::NEVER).unwrap(),
+                p.render(&im, &recipe, 0, Some([0, 0, 24, 20]), Cancel::NEVER)
+                    .unwrap(),
+                p.render_region_preview(&im, &recipe, [0, 0, 64, 48], Cancel::NEVER)
+                    .unwrap(),
+            ];
+            for (i, view) in views.iter().enumerate() {
+                assert!(
+                    view.pixels.iter().flatten().all(|v| *v == unclipped),
+                    "{side:?}, view {i}: {:?}",
+                    view.pixels[0]
+                );
+            }
+        }
     }
     /// A render in a space other than its stages' never reaches the preview's GPU or
     /// caches: given them, it is refused before anything renders. The stages are sRGB's
