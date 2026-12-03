@@ -539,27 +539,11 @@ impl Processor {
         cancel: Cancel<'_>,
     ) -> Result<HdrFrame> {
         ensure!(
-            params.get(crate::develop::pipeline::pixel_params::slot::HDR)[0] >= 0.,
-            "Not an HDR master's parameters"
-        );
-        ensure!(
             headroom.is_finite() && headroom >= 1.,
             "Invalid display headroom"
         );
-        self.check_develop(input, params, cancel)?;
-        let (width, height) = input.size();
-        let [x, y, w, h] = finish.crop;
-        ensure!(
-            w > 0 && h > 0 && x + w <= width && y + h <= height,
-            "Invalid preview crop"
-        );
-        // The crop's dispatch too: `present_hdr_inner` dispatches over it.
-        ensure!(
-            self.fits_present(width, height, finish.crop),
-            "Preview exceeds GPU texture limits"
-        );
         let to = HdrTo::Window { display, headroom };
-        self.scoped(|gpu| gpu.present_hdr_inner(input, params, recipe, finish, to, cancel))
+        self.hdr_to(input, params, recipe, finish, to, cancel)
             .map(|done| match done {
                 HdrDone::Frame(frame) => frame,
                 HdrDone::Master(_) => unreachable!("a window's frame was asked for"),
@@ -577,6 +561,23 @@ impl Processor {
         finish: &Finish,
         cancel: Cancel<'_>,
     ) -> Result<Rendered> {
+        self.hdr_to(input, params, recipe, finish, HdrTo::Master, cancel)
+            .map(|done| match done {
+                HdrDone::Master(master) => master,
+                HdrDone::Frame(_) => unreachable!("the master was asked for"),
+            })
+    }
+    /// [`Self::present_hdr_inner`] for an HDR master's parameters and a crop the
+    /// device can finish; refused otherwise, without side effects on the CPU.
+    fn hdr_to(
+        &mut self,
+        input: Input,
+        params: &PixelParams,
+        recipe: &Recipe,
+        finish: &Finish,
+        to: HdrTo,
+        cancel: Cancel<'_>,
+    ) -> Result<HdrDone> {
         ensure!(
             params.get(crate::develop::pipeline::pixel_params::slot::HDR)[0] >= 0.,
             "Not an HDR master's parameters"
@@ -588,17 +589,12 @@ impl Processor {
             w > 0 && h > 0 && x + w <= width && y + h <= height,
             "Invalid preview crop"
         );
+        // The crop's dispatch too: `present_hdr_inner` dispatches over it.
         ensure!(
             self.fits_present(width, height, finish.crop),
             "Preview exceeds GPU texture limits"
         );
-        self.scoped(|gpu| {
-            gpu.present_hdr_inner(input, params, recipe, finish, HdrTo::Master, cancel)
-        })
-        .map(|done| match done {
-            HdrDone::Master(master) => master,
-            HdrDone::Frame(_) => unreachable!("the master was asked for"),
-        })
+        self.scoped(|gpu| gpu.present_hdr_inner(input, params, recipe, finish, to, cancel))
     }
     fn present_hdr_inner(
         &mut self,
