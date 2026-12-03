@@ -16,10 +16,23 @@ mod tests;
 /// Failures tests inject into the upgrade, on this thread.
 #[cfg(test)]
 pub(in crate::catalog) mod faults {
+    use std::cell::{Cell, RefCell};
+    use std::path::Path;
+
+    type Hook = Box<dyn FnOnce(&Path)>;
+
     thread_local! {
         /// The upgrade's backup fails, as on a full disk.
-        pub(in crate::catalog) static FAIL_BACKUP: std::cell::Cell<bool> =
-            const { std::cell::Cell::new(false) };
+        pub(in crate::catalog) static FAIL_BACKUP: Cell<bool> = const { Cell::new(false) };
+        /// Runs after `!backup.exists()` passes and before `copy_into`, to
+        /// simulate another window creating the backup concurrently.
+        pub(in crate::catalog) static BEFORE_COPY_INTO: RefCell<Option<Hook>> =
+            const { RefCell::new(None) };
+        /// Runs after the backup succeeds and before the immediate upgrade
+        /// transaction starts, to simulate another window finishing the
+        /// upgrade concurrently.
+        pub(in crate::catalog) static BEFORE_UPGRADE_TX: RefCell<Option<Hook>> =
+            const { RefCell::new(None) };
     }
 }
 #[cfg(test)]
@@ -157,20 +170,22 @@ impl Db {
 
     /// Upgrades a catalog of an earlier version to `target`, after writing a
     /// consistent copy of it to `backup` (a path nothing exists at). The copy is
-    /// SQLite's own (`VACUUM INTO`), not a copy of the live file, and is checked
-    /// before anything is written. Then one immediate transaction gives the catalog
+    /// SQLite's own (`VACUUM INTO`), staged under a unique per-attempt name and
+    /// published without overwriting an existing file, and is checked before
+    /// anything is written. Then one immediate transaction gives the catalog
     /// the tables added since, runs `migrate` with the version found and raises the
-    /// version: when any of it fails, nothing is changed and the backup stays. A
-    /// catalog already at `target` or later is left as it is.
+    /// version: when any of it fails, nothing is changed and the backup stays.
+    /// Returns `true` if this call actually ran `migrate`, or `false` if the
+    /// catalog was already at `target` or later.
     pub(in crate::catalog) fn upgrade(
         &mut self,
         target: i64,
         backup: &Path,
         migrate: impl FnOnce(&mut Write<'_>, i64) -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         debug_assert!((ONE_ENGINE..=NEWEST).contains(&target));
         if self.version()? >= target {
-            return Ok(());
+            return Ok(false);
         }
         let Backend::Sqlite(db) = &mut self.backend;
         ensure!(
@@ -178,8 +193,13 @@ impl Db {
             "A backup already exists: {}",
             backup.display()
         );
-        if let Err(error) = copy_into(db, backup) {
-            let _ = std::fs::remove_file(backup);
+        #[cfg(test)]
+        if let Some(hook) = faults::BEFORE_COPY_INTO.with(|h| h.borrow_mut().take()) {
+            hook(backup);
+        }
+        let staging = backup_staging_path(backup);
+        if let Err(error) = copy_into(db, &staging) {
+            let _ = std::fs::remove_file(&staging);
             let size = std::fs::metadata(path_of(db)).map_or(0, |m| m.len());
             return Err(error.context(format!(
                 "Could not back up the catalog before upgrading it; it was left unchanged. \
@@ -187,10 +207,16 @@ impl Db {
                 megabytes(size)
             )));
         }
+        publish_backup(&staging, backup)?;
+        #[cfg(test)]
+        if let Some(hook) = faults::BEFORE_UPGRADE_TX.with(|h| h.borrow_mut().take()) {
+            hook(&path_of(db));
+        }
         // The upgrade is one immediate transaction that rechecks what it read.
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let found = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
-        if found < target {
+        let migrated = found < target;
+        if migrated {
             // The tables added since, before any row is touched; created in the
             // transaction, so a failure leaves the file as it was.
             tx.execute_batch(include_str!("../schema.sql"))?;
@@ -198,7 +224,12 @@ impl Db {
             tx.execute_batch(&format!("PRAGMA user_version={target}"))?;
         }
         tx.commit()?;
-        Ok(())
+        if !migrated {
+            // Another connection finished the upgrade before this transaction
+            // began; remove only the backup file this call exclusively created.
+            let _ = std::fs::remove_file(backup);
+        }
+        Ok(migrated)
     }
 
     /// Gives the disk back the space deleted and rewritten rows leave in the file.
@@ -397,6 +428,57 @@ fn path_of(db: &Connection) -> std::path::PathBuf {
 /// `bytes` as people read a file's size.
 fn megabytes(bytes: u64) -> String {
     format!("{:.0} MB", (bytes as f64 / 1e6).ceil())
+}
+
+/// Unique per-attempt staging path beside `backup`, so a failed `VACUUM INTO`
+/// never touches a backup created concurrently by another window.
+fn backup_staging_path(backup: &Path) -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pid = std::process::id();
+    let name = backup.file_name().map_or_else(
+        || "catalog".to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    backup.with_file_name(format!(".{name}.{pid}.{seq}.tmp"))
+}
+
+/// Publishes `staging` to `backup` without ever overwriting or deleting a
+/// pre-existing `backup`. Always cleans up `staging` on failure.
+fn publish_backup(staging: &Path, backup: &Path) -> Result<()> {
+    use crate::fsops::{FsError, rename_exclusive};
+    match rename_exclusive(staging, backup) {
+        Ok(()) => Ok(()),
+        Err(FsError::AlreadyExists) => {
+            let _ = std::fs::remove_file(staging);
+            anyhow::bail!("A backup already exists: {}", backup.display());
+        }
+        Err(FsError::Unsupported) => match std::fs::hard_link(staging, backup) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(staging);
+                Ok(())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let _ = std::fs::remove_file(staging);
+                anyhow::bail!("A backup already exists: {}", backup.display());
+            }
+            Err(_) => {
+                if backup.exists() {
+                    let _ = std::fs::remove_file(staging);
+                    anyhow::bail!("A backup already exists: {}", backup.display());
+                }
+                if let Err(e) = std::fs::rename(staging, backup) {
+                    let _ = std::fs::remove_file(staging);
+                    return Err(e.into());
+                }
+                Ok(())
+            }
+        },
+        Err(e) => {
+            let _ = std::fs::remove_file(staging);
+            Err(anyhow::anyhow!("{e}"))
+        }
+    }
 }
 
 /// SQLite's consistent copy of `db` at `path`, checked to be an intact catalog.

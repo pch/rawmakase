@@ -1288,3 +1288,56 @@ fn of_unrecorded_backups_the_newest_format_is_kept() -> Result<()> {
     assert_eq!(backups(f.dir.path())?, [six]);
     Ok(())
 }
+
+/// If another window creates the backup file right after `!backup.exists()`
+/// passes, failing to publish must leave that existing backup untouched.
+#[test]
+fn concurrent_backup_appearing_before_copy_is_preserved() -> Result<()> {
+    let mut f = upgradable(6)?;
+    f.close();
+    let sentinel = b"window-1-backup-contents".to_vec();
+    let expected = sentinel.clone();
+    let backup_path = beside(&f, ".before-upgrade-backup");
+    super::db::faults::BEFORE_COPY_INTO.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move |backup| {
+            std::fs::write(backup, &sentinel).unwrap();
+        }));
+    });
+    let err = Catalog::open(&f.path)
+        .err()
+        .expect("must fail when backup already exists");
+    let _ = err;
+    assert!(
+        backup_path.exists(),
+        "existing backup created by another window was deleted"
+    );
+    assert_eq!(std::fs::read(&backup_path)?, expected);
+    Ok(())
+}
+
+/// If another window finishes upgrading the catalog after this window's backup
+/// and before its immediate write transaction, `upgraded()` must be `None` and
+/// this window must not leave an extra backup behind.
+#[test]
+fn concurrent_upgrade_completing_before_transaction_leaves_upgraded_none() -> Result<()> {
+    let mut f = upgradable(6)?;
+    f.close();
+    super::db::faults::BEFORE_UPGRADE_TX.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move |catalog_path| {
+            let conn = rusqlite::Connection::open(catalog_path).unwrap();
+            conn.execute_batch(&format!("PRAGMA user_version={NEWEST}"))
+                .unwrap();
+        }));
+    });
+    let cat = Catalog::open(&f.path)?;
+    assert!(
+        cat.upgraded().is_none(),
+        "upgraded() must be None when migrate did not run: {:?}",
+        cat.upgraded()
+    );
+    assert!(
+        backups(f.dir.path())?.is_empty(),
+        "redundant backup from non-migrating open should be removed"
+    );
+    Ok(())
+}
