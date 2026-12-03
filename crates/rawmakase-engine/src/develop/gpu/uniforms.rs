@@ -95,6 +95,14 @@ uniform! {
         pad5: u32,
         pad6: u32,
         pad7: u32,
+        /// 1 when `judged` holds the photo's ProPhoto render, which the histogram and
+        /// the clipping overlay judge in Melissa RGB ([`crate::rendered::Judged`]).
+        judge: u32,
+        /// [`crate::rendered::ClipSide::romm_cutoff`] of the highlights and the
+        /// shadows: the histogram's clipped counts and the overlay judge against them.
+        high_cutoff: f32,
+        low_cutoff: f32,
+        pad8: u32,
     }
 }
 

@@ -85,10 +85,6 @@ impl Variant {
             Self::output_space_code(self.output_space),
         )
     }
-    /// What a pass with `params` needs in their space.
-    pub(super) fn of(params: &PixelParams) -> Self {
-        Self::of_in(params, params.space)
-    }
     /// What a pass with `params` needs in `output_space`.
     pub(super) fn of_in(params: &PixelParams, output_space: OutputSpace) -> Self {
         let set = |at: Range<usize>| params.get(at)[0] != 0.;
@@ -422,6 +418,19 @@ impl Processor {
         params: &PixelParams,
         encoder: &mut wgpu::CommandEncoder,
     ) -> (wgpu::Buffer, wgpu::Buffer) {
+        self.record_develop_in(input, params, params.space, None, encoder)
+    }
+    /// As [`Self::record_develop`], encoded in `space`, and into `into` when given
+    /// rather than the samples' own output: a second render of the same samples, such
+    /// as the photo's ProPhoto render its histogram judges, beside its sRGB one.
+    pub(super) fn record_develop_in(
+        &mut self,
+        input: Input,
+        params: &PixelParams,
+        space: crate::color::OutputSpace,
+        into: Option<&wgpu::Buffer>,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> (wgpu::Buffer, wgpu::Buffer) {
         let device = &self.device;
         let developer = self.developer.get_or_insert_with(|| Developer::new(device));
         let (w, h) = input.size();
@@ -477,7 +486,8 @@ impl Processor {
             _ => (0, None),
         };
         let color = color.unwrap_or_else(|| developer.input_buffer(device, 4));
-        let pipeline = developer.pipeline(device, Variant::of(params));
+        let output = into.cloned().unwrap_or(output);
+        let pipeline = developer.pipeline(device, Variant::of_in(params, space));
         let queue = &self.queue;
         let params_buffer = developer.input(device, queue, 0, bytemuck::cast_slice(&params.params));
         let tables = developer.input(device, queue, 1, bytemuck::cast_slice(&params.tables));
@@ -738,7 +748,7 @@ mod tests {
             if masks {
                 p.weights = vec![1];
             }
-            Variant::of(&p)
+            Variant::of_in(&p, p.space)
         };
         let none = variant(&[], false);
         assert!(!none.color && !none.local && !none.dehaze && !none.masks);

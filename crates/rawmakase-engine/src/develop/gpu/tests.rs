@@ -1463,27 +1463,28 @@ fn check_presented_previews(w: u32, h: u32, ca_only: bool) -> Result<()> {
                     .iter()
                     .copied())
             );
-            // A value within float rounding of a clipping threshold may land on
-            // either side of it; such pixels are compared without the overlay.
-            let near = |v: f32| {
-                [
-                    crate::rendered::HIGHLIGHT_CLIP,
-                    crate::rendered::SHADOW_CLIP,
-                ]
-                .iter()
-                .any(|t| (v - t).abs() < 1e-4)
+            // The warnings judge the GPU's own ProPhoto render in Melissa RGB, as the
+            // CPU judges its own: a value within float rounding of a threshold may
+            // land on either side of it, so a few pixels may differ by their warning
+            // alone, and are then compared without it.
+            let warning = |p: &[u8; 3]| {
+                *p == crate::rendered::ClipOverlay::HIGHLIGHT_COLOR
+                    || *p == crate::rendered::ClipOverlay::SHADOW_COLOR
             };
-            for ((a, e), orig) in actual
+            let mut flipped = 0;
+            for (a, e) in actual
                 .as_chunks_mut::<3>()
                 .0
                 .iter_mut()
                 .zip(rgb.as_chunks::<3>().0)
-                .zip(&expected.pixels)
             {
-                if orig.iter().any(|v| near(*v)) {
+                if a != e && (warning(a) || warning(e)) {
                     *a = *e;
+                    flipped += 1;
                 }
             }
+            let shown = (frame.width * frame.height) as usize;
+            assert!(flipped <= shown / 200 + 2, "{flipped} warnings differ");
             let worst = actual
                 .iter()
                 .zip(&rgb)
@@ -1527,19 +1528,38 @@ fn check_presented_previews(w: u32, h: u32, ca_only: bool) -> Result<()> {
                 }
             };
             check_rgb_diff(&actual, &rgb, "frame");
-            let histogram = expected.histogram();
-            // Counted from the same values, so within the GPU's float rounding.
+            // The photo's histogram is the whole photo's; a region's is never shown.
+            let histogram = &*judged.histogram;
+            if region.is_some() {
+                assert_eq!(*frame.histogram, crate::rendered::Histogram::EMPTY);
+            }
+            // Counted in Melissa RGB from the GPU's own ProPhoto render, so within
+            // its float rounding.
             let clipped =
                 |h: &crate::rendered::Histogram| [h.clipped.shadows, h.clipped.highlights].concat();
-            for (gpu, cpu) in clipped(&frame.histogram).iter().zip(clipped(&histogram)) {
+            for (gpu, cpu) in clipped(&frame.histogram)
+                .iter()
+                .zip(clipped(histogram))
+                .filter(|_| region.is_none())
+            {
                 assert!(
                     gpu.abs_diff(cpu) <= cpu / 100 + 2,
                     "{label}: clipped {gpu} vs {cpu}"
                 );
             }
-            for (gpu, cpu) in frame.histogram.bins.iter().zip(&histogram.bins) {
+            for (gpu, cpu) in frame
+                .histogram
+                .bins
+                .iter()
+                .zip(&histogram.bins)
+                .filter(|_| region.is_none())
+            {
                 let total: u32 = gpu.iter().sum();
-                assert_eq!(total, frame.width * frame.height, "{label}");
+                assert_eq!(
+                    total,
+                    cpu.iter().sum::<u32>(),
+                    "{label}: the photo's pixels"
+                );
                 let moved: u32 = gpu.iter().zip(cpu).map(|(a, b)| a.abs_diff(*b)).sum();
                 assert!(moved <= total / 50 + 2, "{label}: histogram moved {moved}");
             }
@@ -5638,8 +5658,9 @@ fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
 /// threshold view shows what the CPU's view of the same edit shows, on every preview
 /// path: the whole photo, its Fit, a 100% region and that region's drag preview, with
 /// sharpening, a vignette and grain finished in ProPhoto, and the corners of a photo
-/// turned by the Transform panel unclipped. Nothing of the frame is measured: its
-/// histogram is empty.
+/// turned by the Transform panel unclipped. Its histogram is the photo's, counted
+/// in Melissa RGB from the view's own ProPhoto pixels as the CPU counts them, so it
+/// stays live while the view shows; a region's, as ever, is never counted.
 #[test]
 #[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
 fn a_threshold_view_presented_on_the_gpu_matches_the_cpus() -> Result<()> {
@@ -5695,7 +5716,13 @@ fn a_threshold_view_presented_on_the_gpu_matches_the_cpus() -> Result<()> {
                             Cancel::new(&cancel),
                             shown.as_ref(),
                         )?,
-                        cpu.render_region_preview(&image, &recipe, at, Cancel::new(&cancel))?,
+                        cpu.render_region_preview_to(
+                            &image,
+                            &recipe,
+                            at,
+                            Cancel::new(&cancel),
+                            None,
+                        )?,
                     ),
                     _ => (
                         gpu.render_to(
@@ -5706,14 +5733,27 @@ fn a_threshold_view_presented_on_the_gpu_matches_the_cpus() -> Result<()> {
                             Cancel::new(&cancel),
                             shown.as_ref(),
                         )?,
-                        cpu.render(&image, &recipe, max_edge, at, Cancel::new(&cancel))?,
+                        cpu.render_to(&image, &recipe, max_edge, at, Cancel::new(&cancel), None)?,
                     ),
                 };
                 let case = format!("{side:?} {what}, turned {turned}, finished {finished}");
                 let Output::Frame(frame) = on_gpu else {
                     panic!("{case}: not presented");
                 };
-                assert_eq!(*frame.histogram, Histogram::EMPTY, "{case}");
+                let Output::Pixels(on_cpu, judged) = on_cpu else {
+                    panic!("{case}: pixels");
+                };
+                if at.is_some() {
+                    assert_eq!(*frame.histogram, Histogram::EMPTY, "{case}");
+                } else {
+                    let (gpu, cpu) = (&frame.histogram, &judged.histogram);
+                    assert_eq!(gpu.total(), cpu.total(), "{case}: the photo's pixels");
+                    let clipped =
+                        |h: &Histogram| [h.clipped.shadows, h.clipped.highlights].concat();
+                    for (g, c) in clipped(gpu).into_iter().zip(clipped(cpu)) {
+                        assert!(g.abs_diff(c) <= c / 100 + 2, "{case}: clipped {g} vs {c}");
+                    }
+                }
                 let (w, h, rgba) = frame.pixels.expect("the frame's pixels");
                 assert_eq!((w, h), (on_cpu.width, on_cpu.height), "{case}");
                 let expected: Vec<u8> = on_cpu

@@ -169,6 +169,8 @@ pub(super) struct Presenter {
     histogram: wgpu::Buffer,
     histogram_staging: wgpu::Buffer,
     scratch: Option<wgpu::Buffer>,
+    /// The photo's ProPhoto render, which its histogram and clipping overlay judge.
+    judged: Option<wgpu::Buffer>,
     lut: Option<(Arc<MonitorLut>, wgpu::Buffer)>,
     no_lut: wgpu::Buffer,
     targets: Vec<Target>,
@@ -220,6 +222,7 @@ impl Presenter {
                 storage(5, false),
                 write_texture(6),
                 storage(7, true),
+                storage(8, true),
             ],
         });
         let reduce_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -283,6 +286,7 @@ impl Presenter {
                 wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             ),
             scratch: None,
+            judged: None,
             lut: None,
             no_lut: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("No monitor profile"),
@@ -673,14 +677,38 @@ impl Processor {
         let device = self.device.clone();
         let mut encoder = device.create_command_encoder(&Default::default());
         let (pixels, positions) = self.record_develop(input, params, &mut encoder);
-        // A threshold view is drawn alone: the histogram and the reduced copies stay
-        // the photo's.
+        let (width, height) = input.size();
+        let n = width as u64 * height as u64;
+        // The histogram is the whole photo's, never a region's: a threshold view's is
+        // the photo's too, counted from its own ProPhoto pixels.
+        let counting = display.slot == Slot::Whole;
+        // The photo's histogram and clipping overlay judge it in Melissa RGB, as a
+        // threshold view does: from a ProPhoto render of the same samples beside the
+        // sRGB one shown (`rendered::Judged`).
+        let judged = (threshold.is_none() && (counting || display.clipping.any())).then(|| {
+            let buffer = self
+                .presenter
+                .as_mut()
+                .and_then(|p| p.judged.take())
+                .filter(|b| b.size() >= n * 12)
+                .unwrap_or_else(|| {
+                    device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("Judged render"),
+                        size: n * 12,
+                        usage: wgpu::BufferUsages::STORAGE,
+                        mapped_at_creation: false,
+                    })
+                });
+            let prophoto = crate::color::OutputSpace::ProPhoto;
+            self.record_develop_in(input, params, prophoto, Some(&buffer), &mut encoder);
+            buffer
+        });
+        // A threshold view is drawn alone: the reduced copies stay the photo's.
         let photo_only = |wanted: bool| wanted && threshold.is_none();
         let presenter = self
             .presenter
             .get_or_insert_with(|| Presenter::new(&device));
-        let (width, height) = input.size();
-        let n = width as u64 * height as u64;
+        presenter.judged = judged.clone();
         if presenter.scratch.as_ref().is_none_or(|b| b.size() < n * 4) {
             presenter.scratch = None;
             presenter.scratch = Some(device.create_buffer(&wgpu::BufferDescriptor {
@@ -725,7 +753,8 @@ impl Processor {
         let [cx, cy, cw, ch] = finish.crop;
         let vignette = PostCropVignette::new(e, finish.full);
         let grain = GrainField::new(e, finish.full[0].max(finish.full[1]) as f32 / finish.scale);
-        let parameters = |shown: bool| -> wgpu::Buffer {
+        // `judging` finishes the judged render, in ProPhoto, rather than `pixels`.
+        let parameters = |shown: bool, judging: bool| -> wgpu::Buffer {
             let values = PresentParams {
                 width,
                 height,
@@ -765,17 +794,24 @@ impl Processor {
                 vignette_midpoint: vignette.map_or(0., |v| v.midpoint),
                 vignette_feather: vignette.map_or(1., |v| v.feather),
                 effects: effects as u32,
-                count: photo_only(shown) as u32,
+                count: (shown && counting) as u32,
                 halo: sharpener.halo,
                 dark: sharpener.dark,
                 grain_fine: grain.fine,
-                output_space: super::develop::Variant::output_space_code(params.space),
+                output_space: super::develop::Variant::output_space_code(if judging {
+                    crate::color::OutputSpace::ProPhoto
+                } else {
+                    params.space
+                }),
                 view: match threshold {
                     None => 0,
                     Some(ClipSide::Highlights) => 1,
                     Some(ClipSide::Shadows) => 2,
                 },
                 view_cutoff: threshold.map_or(0., ClipSide::romm_cutoff),
+                judge: (judged.is_some() && !judging) as u32,
+                high_cutoff: ClipSide::Highlights.romm_cutoff(),
+                low_cutoff: ClipSide::Shadows.romm_cutoff(),
                 ..Default::default()
             };
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -791,13 +827,22 @@ impl Processor {
         let [blur, sharpening, present] = presenter.pipelines.clone();
         // Runs `pipelines` over `size` with `view` as the texture. Only the shown image
         // counts towards the histogram and carries the overlay and monitor profile.
+        // `judging` runs them over the judged render instead of `pixels`.
         let record = |encoder: &mut wgpu::CommandEncoder,
                       view: &wgpu::TextureView,
                       shown: bool,
+                      judging: bool,
                       pipelines: &[&wgpu::ComputePipeline],
                       [x, y]: [u32; 2]| {
-            let uniform = parameters(shown);
-            let buffers = [&pixels, &scratch, &weights, &uniform, &lut, &histogram];
+            let uniform = parameters(shown, judging);
+            let source = match &judged {
+                Some(judged) if judging => judged,
+                _ => &pixels,
+            };
+            // Read alone, as the present pass reads it; a pass with nothing to judge,
+            // or finishing the judged render itself, binds the positions in its place.
+            let judged = judged.as_ref().filter(|_| !judging).unwrap_or(&positions);
+            let buffers = [source, &scratch, &weights, &uniform, &lut, &histogram];
             let mut entries: Vec<_> = buffers
                 .into_iter()
                 .enumerate()
@@ -813,6 +858,10 @@ impl Processor {
             entries.push(wgpu::BindGroupEntry {
                 binding: 7,
                 resource: positions.as_entire_binding(),
+            });
+            entries.push(wgpu::BindGroupEntry {
+                binding: 8,
+                resource: judged.as_entire_binding(),
             });
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Present bindings"),
@@ -837,9 +886,20 @@ impl Processor {
                 &mut encoder,
                 &view,
                 true,
+                false,
                 &[&blur, &sharpening],
                 [width, height],
             );
+            if judged.is_some() {
+                record(
+                    &mut encoder,
+                    &view,
+                    false,
+                    true,
+                    &[&blur, &sharpening],
+                    [width, height],
+                );
+            }
         }
         // Library thumbnails, the vectorscope and loupe samples show the photo
         // without the overlay or monitor profile.
@@ -856,13 +916,14 @@ impl Processor {
                 &mut encoder,
                 &view,
                 false,
+                false,
                 &[&present],
                 [cw.div_ceil(4), ch.div_ceil(4)],
             );
             (plain, view)
         });
-        // A threshold view's frame counts no histogram, so none is read back.
-        let counted = photo_only(true);
+        // Only a frame of the whole photo counts a histogram and reads it back.
+        let counted = counting;
         if counted {
             encoder.clear_buffer(&presenter.histogram, 0, None);
         }
@@ -870,6 +931,7 @@ impl Processor {
             &mut encoder,
             &view,
             true,
+            false,
             &[&present],
             [cw.div_ceil(4), ch.div_ceil(4)],
         );

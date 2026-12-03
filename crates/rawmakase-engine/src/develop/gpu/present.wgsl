@@ -22,6 +22,11 @@ struct Params {
     dark: f32, grain_fine: f32, output_space: u32, view: u32,
     // `ClipSide::romm_cutoff` of the view's side: its channels are judged against it.
     view_cutoff: f32, pad5: u32, pad6: u32, pad7: u32,
+    // 1 when `judged` holds the photo's ProPhoto render, finished as `pixels` is, which
+    // the histogram and the clipping overlay judge in Melissa RGB (`rendered::Judged`).
+    // `ClipSide::romm_cutoff` of the highlights and the shadows, which the clipped
+    // counts and the overlay judge ROMM values against.
+    judge: u32, high_cutoff: f32, low_cutoff: f32, pad8: u32,
 };
 @group(0) @binding(0) var<storage, read_write> pixels: array<f32>;
 @group(0) @binding(1) var<storage, read_write> scratch: array<f32>;
@@ -33,19 +38,20 @@ struct Params {
 // The developed samples' positions, as `develop.wgsl` reads them: below `OUTSIDE`
 // where there is no photo.
 @group(0) @binding(7) var<storage, read> positions: array<f32>;
+@group(0) @binding(8) var<storage, read> judged: array<f32>;
 const OUTSIDE: f32 = -1e38;
+// The `OutputSpace` code of ProPhoto, in which a judged render is encoded.
+const PROPHOTO: u32 = 2u;
 const ROMM_LINEAR: f32 = 1.0 / 512.0;
 const ROMM_ENCODED: f32 = 1.0 / 32.0;
-// `rendered::HIGHLIGHT_CLIP` and `SHADOW_CLIP`.
-const HIGHLIGHT_CLIP: f32 = 0.999;
-const SHADOW_CLIP: f32 = 0.001;
 
 fn rgb(i: u32) -> vec3<f32> {
     return vec3(pixels[3u * i], pixels[3u * i + 1u], pixels[3u * i + 2u]);
 }
-// `OutputSpace::luminance`: Rec. 709 for sRGB, the Y row of ProPhoto RGB-to-XYZ.
-fn luminance(v: vec3<f32>) -> f32 {
-    if p.output_space == 2u {
+// `OutputSpace::luminance` in `space`: Rec. 709 for sRGB, the Y row of ProPhoto
+// RGB-to-XYZ.
+fn luminance(v: vec3<f32>, space: u32) -> f32 {
+    if space == PROPHOTO {
         return 0.28807113 * v.r + 0.7118432 * v.g + 0.000085654 * v.b;
     }
     return 0.2126 * v.r + 0.7152 * v.g + 0.0722 * v.b;
@@ -56,7 +62,7 @@ fn blur_horizontal(@builtin(global_invocation_id) id: vec3<u32>) {
     var value = 0.0;
     for (var k = 0u; k <= 2u * p.radius; k++) {
         let x = u32(clamp(i32(id.x) + i32(k) - i32(p.radius), 0, i32(p.width) - 1));
-        value += luminance(rgb(id.y * p.width + x)) * weights[k];
+        value += luminance(rgb(id.y * p.width + x), p.output_space) * weights[k];
     }
     scratch[id.y * p.width + id.x] = value;
 }
@@ -80,7 +86,7 @@ fn sharpen(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let i = id.y * p.width + id.x;
     let color = rgb(i);
-    let d = luminance(color) - blur;
+    let d = luminance(color, p.output_space) - blur;
     let delta = sharpen_delta(d, p.amount, p.threshold, p.halo, p.dark);
     let result = clamp(color + vec3(delta), vec3(0.0), vec3(1.0));
     pixels[3u * i] = result.r;
@@ -140,16 +146,16 @@ fn encode(v: f32) -> f32 {
     if v <= 0.0031308 { return 12.92 * v; }
     return 1.055 * power(v, 1.0 / 2.4) - 0.055;
 }
-// `OutputSpace::decode` and `OutputSpace::encode` of the pixels' space.
-fn decode_space(v: f32) -> f32 {
-    if p.output_space == 2u {
+// `OutputSpace::decode` and `OutputSpace::encode` of `space`.
+fn decode_space(v: f32, space: u32) -> f32 {
+    if space == PROPHOTO {
         if v < ROMM_ENCODED { return v / 16.0; }
         return power(v, 1.8);
     }
     return decode(v);
 }
-fn encode_space(v: f32) -> f32 {
-    if p.output_space == 2u {
+fn encode_space(v: f32, space: u32) -> f32 {
+    if space == PROPHOTO {
         if v < ROMM_LINEAR { return 16.0 * v; }
         return power(v, 1.0 / 1.8);
     }
@@ -159,9 +165,9 @@ fn encode_space(v: f32) -> f32 {
 // the sRGB curve.
 fn melissa(romm: vec3<f32>) -> vec3<f32> {
     return vec3(
-        encode(decode_space(romm.r)),
-        encode(decode_space(romm.g)),
-        encode(decode_space(romm.b)),
+        encode(decode_space(romm.r, PROPHOTO)),
+        encode(decode_space(romm.g, PROPHOTO)),
+        encode(decode_space(romm.b, PROPHOTO)),
     );
 }
 // `threshold::view` of a ROMM-encoded color, judged in Melissa RGB against `cutoff`,
@@ -217,10 +223,10 @@ fn paint_darken(b: vec3<f32>, amount: f32, mask: f32) -> vec3<f32> {
 }
 // `PostCropVignette::apply`; styles use Lightroom's codes: 1 Highlight Priority,
 // 2 Color Priority, 3 Paint Overlay.
-fn vignette(encoded: vec3<f32>, mask: f32) -> vec3<f32> {
+fn vignette(encoded: vec3<f32>, mask: f32, space: u32) -> vec3<f32> {
     let e = clamp(encoded, vec3(0.0), vec3(1.0));
     // The sliders and the mask are in the sRGB curve in every space, as in `vignette.rs`.
-    let b = vec3(decode_space(e.r), decode_space(e.g), decode_space(e.b));
+    let b = vec3(decode_space(e.r, space), decode_space(e.g, space), decode_space(e.b, space));
     let x = abs(p.vignette);
     var out = b;
     if p.vignette_style == 3u {
@@ -241,7 +247,7 @@ fn vignette(encoded: vec3<f32>, mask: f32) -> vec3<f32> {
     } else {
         let shape = 1.7625 + 0.6875 * x * x;
         let gain = 1.0 - 0.97 * (1.0 - decode(1.0 - x)) * (1.0 - power(1.0 - mask, shape));
-        let y = luminance(b);
+        let y = luminance(b, space);
         var protect = 1.0;
         if p.vignette_highlights > 0.0 {
             protect = power(1.0 - smoothstep(0.198, 1.108, y), pow(p.vignette_highlights, 1.43));
@@ -259,15 +265,16 @@ fn vignette(encoded: vec3<f32>, mask: f32) -> vec3<f32> {
         }
     }
     let o = clamp(out, vec3(0.0), vec3(1.0));
-    return vec3(encode_space(o.r), encode_space(o.g), encode_space(o.b));
+    return vec3(encode_space(o.r, space), encode_space(o.g, space), encode_space(o.b, space));
 }
-fn spatial(color: vec3<f32>, x: u32, y: u32) -> vec3<f32> {
+// Post-Crop Vignette and Film Grain of `color`, encoded in `space`.
+fn spatial(color: vec3<f32>, x: u32, y: u32, space: u32) -> vec3<f32> {
     var c = color;
     let nx = ((f32(x) + 0.5) / f32(p.full_w) - 0.5) * 2.0;
     let ny = ((f32(y) + 0.5) / f32(p.full_h) - 0.5) * 2.0;
-    let l = luminance(c);
+    let l = luminance(c, space);
     if p.vignette != 0.0 {
-        c = vignette(c, vignette_mask(nx, ny));
+        c = vignette(c, vignette_mask(nx, ny), space);
     }
     var gx = f32(x);
     var gy = f32(y);
@@ -311,45 +318,61 @@ fn monitor(bytes: vec3<f32>) -> vec3<f32> {
 const BINS: u32 = 774u;
 const TILE: u32 = 64u;
 var<workgroup> counts: array<atomic<u32>, 774>;
-// Adds `color`, rendered values before the monitor profile, to this workgroup's bins.
-fn count(color: vec3<f32>) {
-    let bins = vec3<u32>(clamp(color, vec3(0.0), vec3(1.0)) * 255.0);
+// Adds `romm`, a ROMM-encoded color before the monitor profile, to this workgroup's
+// bins of Melissa RGB, as `rendered::Judged` counts it.
+fn count(romm: vec3<f32>) {
+    let bins = vec3<u32>(melissa(romm) * 255.0);
     atomicAdd(&counts[bins.r], 1u);
     atomicAdd(&counts[256u + bins.g], 1u);
     atomicAdd(&counts[512u + bins.b], 1u);
     // `Clipped`: per channel, highlights then shadows.
     for (var c = 0u; c < 3u; c++) {
-        if color[c] >= HIGHLIGHT_CLIP { atomicAdd(&counts[768u + c], 1u); }
-        if color[c] <= SHADOW_CLIP { atomicAdd(&counts[771u + c], 1u); }
+        if romm[c] >= p.high_cutoff { atomicAdd(&counts[768u + c], 1u); }
+        if romm[c] <= p.low_cutoff { atomicAdd(&counts[771u + c], 1u); }
     }
+}
+// Whether the developed pixel `i` shows the photo: a transformed photo leaves none in
+// its corners, which Lightroom leaves out of its histogram, warnings and view.
+fn inside(i: u32) -> bool {
+    return positions[2u * i] > OUTSIDE;
 }
 fn finish_pixel(x: u32, y: u32, counting: bool) {
     let bx = p.crop_x + x;
     let by = p.crop_y + y;
     let i = by * p.width + bx;
+    let photo = inside(i);
     var color = rgb(i);
     if p.effects != 0u {
-        color = spatial(color, p.origin_x + bx, p.origin_y + by);
+        color = spatial(color, p.origin_x + bx, p.origin_y + by, p.output_space);
+    }
+    // The photo in ProPhoto, judged in Melissa RGB: a threshold view's own pixels, or
+    // the photo's ProPhoto render beside its sRGB one, finished alike.
+    var romm = vec3(0.0);
+    if p.view != 0u {
+        romm = clamp(color, vec3(0.0), vec3(1.0));
+    } else if p.judge != 0u {
+        romm = vec3(judged[3u * i], judged[3u * i + 1u], judged[3u * i + 2u]);
+        if p.effects != 0u {
+            romm = spatial(romm, p.origin_x + bx, p.origin_y + by, PROPHOTO);
+        }
+        romm = clamp(romm, vec3(0.0), vec3(1.0));
+    }
+    if counting && photo {
+        count(romm);
     }
     // A threshold view replaces the photo, without the overlay or monitor profile.
     if p.view != 0u {
-        let outside = positions[2u * i] <= OUTSIDE;
-        let romm = clamp(color, vec3(0.0), vec3(1.0));
-        let view = threshold_view(romm, p.view, p.view_cutoff, outside);
-        textureStore(shown, vec2(x, y), vec4(view, 1.0));
+        textureStore(shown, vec2(x, y), vec4(threshold_view(romm, p.view, p.view_cutoff, !photo), 1.0));
         return;
-    }
-    if counting {
-        count(color);
     }
     var bytes = floor(clamp(color, vec3(0.0), vec3(1.0)) * 255.0 + 0.5);
     if p.lut_size > 1u {
         bytes = monitor(bytes);
     }
-    // `ClipOverlay`: 1 highlights, 2 shadows.
-    if (p.clipping & 1u) != 0u && any(color >= vec3(HIGHLIGHT_CLIP)) {
+    // `ClipOverlay`: 1 highlights, 2 shadows, judged in Melissa RGB.
+    if (p.clipping & 1u) != 0u && photo && any(romm >= vec3(p.high_cutoff)) {
         bytes = vec3(255.0, 40.0, 40.0);
-    } else if (p.clipping & 2u) != 0u && all(color <= vec3(SHADOW_CLIP)) {
+    } else if (p.clipping & 2u) != 0u && photo && all(romm <= vec3(p.low_cutoff)) {
         bytes = vec3(40.0, 80.0, 255.0);
     }
     textureStore(shown, vec2(x, y), vec4(bytes / 255.0, 1.0));
