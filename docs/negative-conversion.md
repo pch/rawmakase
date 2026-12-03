@@ -56,7 +56,13 @@ The original file is never changed: the conversion is part of the photo's edit.
    it as its own group, **Negative Conversion**, and the profile with **Treatment &
    Profile**. With Auto Sync on, the panel's Auto
    is measured on each selected frame, through that frame's own conversion: a roll's
-   frames share their film and base, not their levels.
+   frames share their film and base, not their levels. Synchronize Settings, in
+   Develop or the Library, offers the same under Negative Conversion: **Auto Levels
+   per Photo** gives each frame the source's film and base (a picked base stays
+   picked), then the levels Auto measures on that frame, in the one History step the
+   Sync makes. A frame Auto can't level (blank or flat inside its crop) or that can't
+   be read is named in the status line and left as it was. The option is off until
+   checked, and Synchronize remembers it with its groups. Paste copies the levels.
 
 Each action (the film type, a picked or cleared base, Auto, Reset) is one History
 step, named "Negative". Color's step includes the profile it sets, so Undo takes
