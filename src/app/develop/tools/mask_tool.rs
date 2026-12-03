@@ -845,7 +845,8 @@ impl Editor {
             Drag::Handle(h, ..) if response.dragged() => Some(h),
             _ => None,
         };
-        let gripped = held.or_else(|| pointer.and_then(grip_at));
+        let moving = matches!(self.view.masking.drag, Drag::Move { .. });
+        let gripped = held.or_else(|| (!moving).then(|| pointer.and_then(grip_at)).flatten());
         // The handle under the pointer, or the one being dragged, shows larger.
         let hot = |h: Handle, at: Pos2| {
             gripped == Some(h)
@@ -873,7 +874,6 @@ impl Editor {
             let to = to_unit(pos);
             overlay::sample_box(&painter, Rect::from_two_pos(corner(*from), corner(to)));
         }
-        let moving = matches!(self.view.masking.drag, Drag::Move { .. });
         let on_handle = gripped.is_some() || pointer.and_then(near_pin).is_some() || moving;
         let range = pending.is_some_and(|p| p.kind == Kind::Color)
             || matches!(
@@ -1771,7 +1771,7 @@ impl Editor {
                 );
                 hint(
                     ui,
-                    "Drag the centre to move it, the edge handles to size and turn it",
+                    "Drag inside to move, edge handles to size, inner handles to feather, outside the edge to turn",
                 );
             }
             MaskShape::ColorRange { amount, samples } => {
@@ -1842,7 +1842,7 @@ impl Editor {
             }
             MaskShape::Linear { .. } => hint(
                 ui,
-                "Drag the ends to size and turn it, the middle to move it",
+                "Drag between the lines to move, outer lines to size, middle line to turn",
             ),
             MaskShape::Bitmap(_) => {}
             MaskShape::Brush { .. } => {}

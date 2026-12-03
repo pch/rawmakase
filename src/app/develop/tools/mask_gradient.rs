@@ -465,12 +465,24 @@ pub(super) fn move_handle(
             let (ls, lp) = (on_axes(c, *angle, s), on_axes(c, *angle, p));
             match h {
                 Handle::Radius(k) => {
-                    radii[k] = (radii[k] + lp[k].abs() - ls[k].abs()).clamp(0.005, 4.);
+                    // Signed movement along the grabbed side so clicking slightly
+                    // inside a handle still shrinks all the way to the minimum
+                    // and stays clamped past the centre.
+                    radii[k] = (radii[k] + (lp[k] - ls[k]) * ls[k].signum()).clamp(0.005, 4.);
                 }
                 Handle::Feather => {
-                    // How far out on the ellipse a point is: 1 on its edge.
-                    let reach = |l: [f32; 2]| (l[0] / radii[0]).hypot(l[1] / radii[1]);
-                    let inner = 1. - *feather + reach(lp) - reach(ls);
+                    // Project movement along the grabbed handle's outward ray in
+                    // ellipse-normalised space so clicking slightly inside a
+                    // feather handle still reaches 100% feather and stays clamped
+                    // past the centre.
+                    let u = [ls[0] / radii[0], ls[1] / radii[1]];
+                    let rs = u[0].hypot(u[1]);
+                    let along = if rs > 1e-6 {
+                        ((lp[0] - ls[0]) / radii[0] * u[0] + (lp[1] - ls[1]) / radii[1] * u[1]) / rs
+                    } else {
+                        (lp[0] / radii[0]).hypot(lp[1] / radii[1])
+                    };
+                    let inner = 1. - *feather + along;
                     *feather = (1. - inner).clamp(0., 1.);
                 }
                 Handle::Turn => {
@@ -898,5 +910,44 @@ mod tests {
             panic!()
         };
         assert!(close(radii[0], 0.2) && close(radii[1], 0.2), "{radii:?}");
+    }
+
+    #[test]
+    fn a_radial_edge_handle_grabbed_inside_shrinks_to_minimum_and_stops_past_center() {
+        let small = MaskShape::Radial {
+            center: [0.5, 0.5],
+            radii: [0.05, 0.05],
+            angle: 0.,
+            feather: 0.5,
+        };
+        // Right edge handle is at (330, 200); click 7 pt inside it, then drag
+        // past the centre to (290, 200).
+        let (h, moved) = drag(&small, Pos2::new(323., 200.), Pos2::new(290., 200.));
+        assert_eq!(h, Handle::Radius(0));
+        let MaskShape::Radial { radii, .. } = moved else {
+            panic!()
+        };
+        assert!(close(radii[0], 0.005), "{radii:?}");
+        assert_eq!(radii[1], 0.05);
+    }
+
+    #[test]
+    fn a_radial_feather_handle_grabbed_inside_reaches_full_feather_and_stays_clamped() {
+        let small = MaskShape::Radial {
+            center: [0.5, 0.5],
+            radii: [0.08, 0.08],
+            angle: 0.,
+            feather: 0.5,
+        };
+        // Inner ring is 24 pt from centre; click 8 pt inside the lower-right
+        // feather handle (16 pt from centre) and drag across the centre.
+        let start = Pos2::new(300. + 16. * FRAC_1_SQRT_2, 200. + 16. * FRAC_1_SQRT_2);
+        let past = Pos2::new(300. - 20. * FRAC_1_SQRT_2, 200. - 20. * FRAC_1_SQRT_2);
+        let (h, moved) = drag(&small, start, past);
+        assert_eq!(h, Handle::Feather);
+        let MaskShape::Radial { feather, .. } = moved else {
+            panic!()
+        };
+        assert_eq!(feather, 1.);
     }
 }

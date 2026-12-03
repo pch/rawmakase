@@ -3066,3 +3066,56 @@ fn another_masks_pin_on_a_gradients_line_moves_that_mask() {
     assert_eq!(masks[0].components[0].shape, linear, "L stays");
     assert_ne!(masks[1].components[0].shape, radial, "R moves");
 }
+
+/// Moving an unselected linear gradient mask by its pin keeps the Move cursor
+/// even when a fast drag places the pointer on the gradient's middle line.
+#[test]
+fn moving_a_gradient_by_its_pin_keeps_the_move_cursor() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    let linear = MaskShape::Linear {
+        from: [0.5, 0.25],
+        to: [0.5, 0.75],
+    };
+    let group = MaskGroup {
+        name: "L".into(),
+        components: vec![MaskComponent::new(linear)],
+        ..Default::default()
+    };
+    let ctx = egui::Context::default();
+    let mut editor = masking_on_photo(&ctx, vec![group]);
+    // Unselected, so dragging the pin enters Drag::Move.
+    editor.select_mask(None, None);
+    let run = |editor: &mut Editor, events: Vec<egui::Event>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let frame = editor.begin_edit_frame();
+                editor.viewport_ui(ui);
+                editor.finish_edit_frame(frame, &ctx);
+            },
+        );
+        output.textures_delta.clear();
+        output.platform_output.cursor_icon
+    };
+    run(&mut editor, vec![]);
+    let pin = Pos2::new(100., 100.);
+    run(
+        &mut editor,
+        vec![egui::Event::PointerMoved(pin), primary(pin, true)],
+    );
+    // Start the drag along the middle line, then jump 20 pt along it (past
+    // HANDLE_REACH from the previous frame's pin, right on the middle line).
+    run(
+        &mut editor,
+        vec![egui::Event::PointerMoved(Pos2::new(110., 100.))],
+    );
+    let icon = run(
+        &mut editor,
+        vec![egui::Event::PointerMoved(Pos2::new(130., 100.))],
+    );
+    assert_eq!(icon, egui::CursorIcon::Move);
+}
