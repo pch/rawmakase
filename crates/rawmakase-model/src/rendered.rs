@@ -34,6 +34,26 @@ impl ClipSide {
             Self::Shadows => channel <= SHADOW_CLIP,
         }
     }
+    /// The ROMM-encoded ProPhoto value a channel clips at, at this end: the warnings'
+    /// value in Melissa RGB's sRGB curve, encoded again. Both curves rise, so a ROMM
+    /// channel judged against it ([`Self::clips_romm`]) clips where its Melissa value
+    /// would, with one comparison instead of a conversion per channel.
+    pub fn romm_cutoff(self) -> f32 {
+        use crate::color::{OutputSpace, srgb_decode};
+        let melissa = match self {
+            Self::Highlights => HIGHLIGHT_CLIP,
+            Self::Shadows => SHADOW_CLIP,
+        };
+        OutputSpace::ProPhoto.encode(srgb_decode(melissa))
+    }
+    /// Whether a ROMM-encoded channel clips at this end, given its
+    /// [`Self::romm_cutoff`].
+    pub fn clips_romm(self, romm: f32, cutoff: f32) -> bool {
+        match self {
+            Self::Highlights => romm >= cutoff,
+            Self::Shadows => romm <= cutoff,
+        }
+    }
 }
 
 /// Per channel, how many pixels clip: at or above [`HIGHLIGHT_CLIP`], at or
@@ -399,6 +419,34 @@ mod tests {
         assert!(!ClipSide::Highlights.clips(0.995));
         assert!(ClipSide::Shadows.clips(SHADOW_CLIP));
         assert!(!ClipSide::Shadows.clips(0.004));
+    }
+
+    /// A ROMM channel clips at the cutoff and not one float short of it, and on
+    /// either side of it agrees with its Melissa value judged by [`ClipSide::clips`].
+    #[test]
+    fn a_romm_channel_clips_at_its_cutoff() {
+        use crate::color::melissa;
+        for side in ClipSide::BOTH {
+            let cutoff = side.romm_cutoff();
+            // One float toward unclipped: down from a highlight, up from a shadow.
+            let short = match side {
+                ClipSide::Highlights => f32::from_bits(cutoff.to_bits() - 1),
+                ClipSide::Shadows => f32::from_bits(cutoff.to_bits() + 1),
+            };
+            assert!(side.clips_romm(cutoff, cutoff), "{side:?}");
+            assert!(!side.clips_romm(short, cutoff), "{side:?}");
+            let away = |step: f32| match side {
+                ClipSide::Highlights => cutoff * (1. + step),
+                ClipSide::Shadows => cutoff * (1. - step),
+            };
+            for v in [away(1e-4), away(-1e-4)] {
+                assert_eq!(
+                    side.clips_romm(v, cutoff),
+                    side.clips(melissa([v; 3])[0]),
+                    "{side:?} {v}"
+                );
+            }
+        }
     }
 
     fn rendered(pixels: &[[f32; 3]]) -> Rendered {

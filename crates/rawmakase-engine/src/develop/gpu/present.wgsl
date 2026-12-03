@@ -20,6 +20,8 @@ struct Params {
     // `output_space`: 0 sRGB, or 2 ProPhoto for a threshold view in place of the
     // photo (`view` 1 for the highlights', 2 for the shadows'), as `OutputSpace` codes.
     dark: f32, grain_fine: f32, output_space: u32, view: u32,
+    // `ClipSide::romm_cutoff` of the view's side: its channels are judged against it.
+    view_cutoff: f32, pad5: u32, pad6: u32, pad7: u32,
 };
 @group(0) @binding(0) var<storage, read_write> pixels: array<f32>;
 @group(0) @binding(1) var<storage, read_write> scratch: array<f32>;
@@ -162,14 +164,15 @@ fn melissa(romm: vec3<f32>) -> vec3<f32> {
         encode(decode_space(romm.b)),
     );
 }
-// `threshold::view` of a Melissa RGB color: the highlights' view lights each channel
-// at or above `HIGHLIGHT_CLIP` on black, the shadows' takes each one at or below
-// `SHADOW_CLIP` out of white. A pixel `outside` the photo shows unclipped.
-fn threshold_view(m: vec3<f32>, side: u32, outside: bool) -> vec3<f32> {
+// `threshold::view` of a ROMM-encoded color, judged in Melissa RGB against `cutoff`,
+// `ClipSide::romm_cutoff`: the highlights' view lights each channel at or above it on
+// black, the shadows' takes each one at or below it out of white. A pixel `outside`
+// the photo shows unclipped.
+fn threshold_view(romm: vec3<f32>, side: u32, cutoff: f32, outside: bool) -> vec3<f32> {
     if side == 1u {
-        return select(vec3(0.0), select(vec3(0.0), vec3(1.0), m >= vec3(HIGHLIGHT_CLIP)), !outside);
+        return select(vec3(0.0), select(vec3(0.0), vec3(1.0), romm >= vec3(cutoff)), !outside);
     }
-    return select(select(vec3(1.0), vec3(0.0), m <= vec3(SHADOW_CLIP)), vec3(1.0), outside);
+    return select(select(vec3(1.0), vec3(0.0), romm <= vec3(cutoff)), vec3(1.0), outside);
 }
 // `vignette::tone` and `tone_ev`: Camera Raw's neutral tone response and its inverse.
 fn tone(ev: f32) -> f32 {
@@ -331,7 +334,8 @@ fn finish_pixel(x: u32, y: u32, counting: bool) {
     // A threshold view replaces the photo, without the overlay or monitor profile.
     if p.view != 0u {
         let outside = positions[2u * i] <= OUTSIDE;
-        let view = threshold_view(melissa(clamp(color, vec3(0.0), vec3(1.0))), p.view, outside);
+        let romm = clamp(color, vec3(0.0), vec3(1.0));
+        let view = threshold_view(romm, p.view, p.view_cutoff, outside);
         textureStore(shown, vec2(x, y), vec4(view, 1.0));
         return;
     }

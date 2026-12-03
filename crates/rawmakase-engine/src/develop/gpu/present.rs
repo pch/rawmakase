@@ -775,6 +775,8 @@ impl Processor {
                     Some(ClipSide::Highlights) => 1,
                     Some(ClipSide::Shadows) => 2,
                 },
+                view_cutoff: threshold.map_or(0., ClipSide::romm_cutoff),
+                ..Default::default()
             };
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Present parameters"),
@@ -859,7 +861,11 @@ impl Processor {
             );
             (plain, view)
         });
-        encoder.clear_buffer(&presenter.histogram, 0, None);
+        // A threshold view's frame counts no histogram, so none is read back.
+        let counted = photo_only(true);
+        if counted {
+            encoder.clear_buffer(&presenter.histogram, 0, None);
+        }
         record(
             &mut encoder,
             &view,
@@ -920,13 +926,15 @@ impl Processor {
         let shown_pixels = display
             .pixels
             .then(|| readback(&device, &mut encoder, &texture, "Frame readback"));
-        encoder.copy_buffer_to_buffer(
-            &presenter.histogram,
-            0,
-            &presenter.histogram_staging,
-            0,
-            HISTOGRAM_WORDS * 4,
-        );
+        if counted {
+            encoder.copy_buffer_to_buffer(
+                &presenter.histogram,
+                0,
+                &presenter.histogram_staging,
+                0,
+                HISTOGRAM_WORDS * 4,
+            );
+        }
         cancel.check("Render superseded")?;
         let submission = super::submit(&self.queue, encoder);
         super::develop::submitted(&mut self.kept);
@@ -939,7 +947,9 @@ impl Processor {
                     let _ = tx.send(result);
                 });
         };
-        map(&presenter.histogram_staging);
+        if counted {
+            map(&presenter.histogram_staging);
+        }
         let readbacks: Vec<_> = thumbnail
             .iter()
             .chain(&scope)
@@ -952,14 +962,16 @@ impl Processor {
         drop(tx);
         let poll = super::wait(&device, submission);
         let mapped: Result<()> = poll.map_err(anyhow::Error::from).and_then(|_| {
-            for _ in 0..1 + readbacks.len() {
+            for _ in 0..counted as usize + readbacks.len() {
                 rx.recv_timeout(Duration::from_secs(1))
                     .context("GPU readback timed out")??;
             }
             Ok(())
         });
         let unmap = |presenter: &Presenter| {
-            presenter.histogram_staging.unmap();
+            if counted {
+                presenter.histogram_staging.unmap();
+            }
             for (.., buffer) in &readbacks {
                 buffer.unmap();
             }
@@ -969,7 +981,7 @@ impl Processor {
             return Err(error);
         }
         let mut histogram = Box::new(Histogram::EMPTY);
-        {
+        if counted {
             let counts = presenter.histogram_staging.slice(..).get_mapped_range()?;
             let counts = bytemuck::cast_slice::<u8, u32>(&counts);
             for (c, channel) in counts[..768].as_chunks::<256>().0.iter().enumerate() {

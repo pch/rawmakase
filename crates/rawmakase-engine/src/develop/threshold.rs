@@ -5,7 +5,6 @@
 //! saturated beyond sRGB is clipped only by the conversion to sRGB, not by the tone
 //! controls, so it shows as unclipped, as it does in Lightroom.
 use crate::camera_data::CameraImage;
-use crate::color::melissa;
 use crate::develop::geometry::Geometry;
 use crate::model::recipe::Recipe;
 use crate::rendered::{ClipSide, Rendered};
@@ -16,17 +15,18 @@ use crate::rendered::{ClipSide, Rendered};
 /// white. The shadows' is white, with each crushed channel taken out, so a pixel
 /// crushed in all three is black. Each channel is clipped or not, with no ramp
 /// toward the threshold, as Lightroom Classic 15.6 shows it
-/// (docs/color-pipeline.md#display). Each channel is judged by [`ClipSide::clips`]
-/// in [`melissa`] RGB. A pixel [`mark_outside`] marked has no photo, so
+/// (docs/color-pipeline.md#display). Each channel is judged in Melissa RGB, by
+/// [`ClipSide::clips_romm`] on its ROMM value. A pixel [`mark_outside`] marked has no photo, so
 /// it shows as unclipped: Lightroom leaves those corners out of its view.
 pub(crate) fn view(prophoto: Rendered, side: ClipSide) -> Rendered {
     let lit = |on: bool| if on { 1. } else { 0. };
+    let cutoff = side.romm_cutoff();
     let mut out = prophoto;
     for p in &mut out.pixels {
         let outside = p.iter().all(|v| v.is_nan());
-        *p = melissa(*p).map(|v| match side {
-            ClipSide::Highlights => lit(!outside && side.clips(v)),
-            ClipSide::Shadows => lit(outside || !side.clips(v)),
+        *p = p.map(|v| match side {
+            ClipSide::Highlights => lit(!outside && side.clips_romm(v, cutoff)),
+            ClipSide::Shadows => lit(outside || !side.clips_romm(v, cutoff)),
         });
     }
     out
