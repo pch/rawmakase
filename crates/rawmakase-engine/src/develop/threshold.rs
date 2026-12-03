@@ -35,8 +35,9 @@ pub(crate) fn view(prophoto: Rendered, side: ClipSide) -> Rendered {
     out
 }
 
-/// What a threshold view's render holds where there is no photo: NaN, which no render
-/// gives, where sharpening can take a value below 0 or above 1.
+/// What a threshold view's render holds where there is no photo: NaN, which a finished
+/// render never holds. Its other values run from 0 to 1, and a corner rendered white,
+/// then vignetted and grained with the photo, can't be told from the photo by value.
 const OUTSIDE: [f32; 3] = [f32::NAN; 3];
 
 /// Marks the pixels of `rendered`, the finished render of `region` of `g`'s output
