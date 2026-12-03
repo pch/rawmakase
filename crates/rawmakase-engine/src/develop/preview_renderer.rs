@@ -390,7 +390,7 @@ impl PreviewRenderer {
     /// Judges the threshold views of the next renders on the edit's HDR master, as
     /// `hdr` says ([`super::threshold::view_hdr`]), or on its SDR rendition when
     /// `None`. The caller asks for it only where the master renders
-    /// (`model::hdr::check_for`). The master renders on the GPU and is read back
+    /// ([`super::check_hdr_master`]). The master renders on the GPU and is read back
     /// where the port covers it, otherwise on the CPU (`render_hdr_preview`,
     /// `render_hdr_region`).
     pub fn set_threshold_hdr(&mut self, hdr: Option<super::HdrThreshold>) {
@@ -590,7 +590,8 @@ impl PreviewRenderer {
         self.viewed(out, denoised, recipe.hdr.peak())
     }
     /// `out`, or for a threshold view of an HDR master the GPU port doesn't render,
-    /// the CPU's master of the 100% region, or of the whole photo within the edge.
+    /// the CPU's master of the 100% region, or of the whole photo within the edge
+    /// (at full size for 0). A render superseded by then starts none.
     fn or_cpu_master(
         &self,
         out: Result<Rendering>,
@@ -601,10 +602,12 @@ impl PreviewRenderer {
     ) -> Result<Rendering> {
         match out {
             Err(e) if e.is::<quality::HdrNotOnGpu>() && self.hdr_threshold().is_some() => {
+                cancel.check("Render superseded")?;
                 let recipe = recipe.checked()?;
                 let ai = self.ai.as_ref();
                 let master = match part {
                     Ok(region) => super::render_hdr_region(image, &recipe, ai, region, cancel)?,
+                    Err(0) => super::render_hdr(image, &recipe, ai, 0, cancel)?,
                     Err(edge) => super::render_hdr_preview(image, &recipe, ai, edge, cancel)?,
                 };
                 Ok(Rendering::Master(Rendered {
@@ -1353,6 +1356,35 @@ mod tests {
         let why = super::super::check_hdr_master(&file, &own).unwrap_err();
         assert_eq!(why.to_string(), "This HDR file's light was not decoded");
         refused(&file, &own);
+    }
+    /// A threshold view of an HDR master the GPU left, because its render was
+    /// superseded, starts no CPU master: the render ends there. (The CPU master of
+    /// this HDR file, whose light isn't there, would fail for that reason instead.)
+    #[test]
+    fn a_superseded_hdr_threshold_view_starts_no_cpu_master() {
+        let mut file = image(8, 8, 0.4);
+        file.metadata.source = crate::camera_data::Source::Rendered;
+        file.metadata.hdr_source = Some(crate::camera_data::HdrSource {
+            peak: 4.,
+            transfer: crate::color::hdr_output::HdrTransfer::Pq,
+            gain_map: false,
+        });
+        let mut r = Recipe::for_rendered(&file.metadata);
+        r.hdr.enabled = true;
+        let mut p = PreviewRenderer::default();
+        p.set_threshold(Some(crate::rendered::ClipSide::Highlights));
+        p.set_threshold_hdr(Some(super::super::HdrThreshold {
+            headroom: 2.,
+            visualize: false,
+        }));
+        let master = |p: &PreviewRenderer, cancelled: bool| {
+            let flag = AtomicBool::new(cancelled);
+            let left = Err(quality::HdrNotOnGpu.into());
+            let out = p.or_cpu_master(left, &file, &r, Err(4), Cancel::new(&flag));
+            out.err().expect("no master").to_string()
+        };
+        assert_eq!(master(&p, false), "This HDR file's light was not decoded");
+        assert_ne!(master(&p, true), "This HDR file's light was not decoded");
     }
     /// Point Color's Visualize Range draws on sRGB values: a threshold view, which
     /// renders in ProPhoto, judges the swatches as they adjust the photo, as an export

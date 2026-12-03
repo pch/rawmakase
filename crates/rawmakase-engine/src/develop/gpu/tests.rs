@@ -5746,8 +5746,12 @@ fn an_hdr_threshold_view_judges_the_cpu_master() -> Result<()> {
     renderer.set_threshold_hdr(Some(judge));
     for side in ClipSide::BOTH {
         renderer.set_threshold(Some(side));
-        for (edge, region) in [(64, None), (0, Some([37, 3, 150, 9]))] {
+        for (edge, region) in [(64, None), (0, Some([37, 3, 150, 9])), (0, None)] {
             let master = match region {
+                // The whole photo at full size is the master itself.
+                None if edge == 0 => {
+                    crate::develop::render_hdr(&image, &valid, None, 0, Cancel::NEVER)?
+                }
                 None => render_hdr_preview(&image, &valid, None, edge, Cancel::NEVER)?,
                 Some(r) => render_hdr_region(&image, &valid, None, r, Cancel::NEVER)?,
             };
