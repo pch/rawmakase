@@ -166,6 +166,8 @@ fn main() -> Result<()> {
                 } else {
                     develop::gpu::Slot::Region
                 };
+                // As the desktop: the whole photo is judged for its histogram.
+                gpu.set_judged(slot == develop::gpu::Slot::Whole);
                 let display = develop::gpu::Display {
                     slot,
                     clipping: rawmakase::rendered::ClipOverlay::NONE,
