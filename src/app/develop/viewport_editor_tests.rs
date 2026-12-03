@@ -1817,11 +1817,19 @@ fn a_threshold_view_of_an_hdr_edit_judges_its_master() {
     let master = judged(&e).expect("the master");
     assert!((master.headroom - 1.5f32.exp2()).abs() < 1e-4, "{master:?}");
     use crate::app::develop::hdr_preview::Presentation;
+    e.schedule();
     assert_eq!(
         e.hdr_presentation(),
         Presentation::Threshold { visualize: false },
         "the Basic panel's note says what the view shows"
     );
+    e.view.alt_view = None;
+    e.schedule();
+    assert!(
+        !matches!(e.hdr_presentation(), Presentation::Threshold { .. }),
+        "let go"
+    );
+    e.view.alt_view = Some(AltView::Threshold(ClipSide::Highlights));
     assert!(!master.visualize);
     e.view.visualize_hdr = true;
     assert!(judged(&e).unwrap().visualize, "Visualize HDR");

@@ -1650,7 +1650,9 @@ impl crate::app::Editor {
     pub(in crate::app) fn hdr_presentation(
         &self,
     ) -> crate::app::develop::hdr_preview::Presentation {
-        if let crate::app::worker::Overlay::Threshold(_, Some(hdr)) = self.overlay() {
+        // The view the last render was asked for: a slider sets its Alt view again
+        // only as it is drawn, after the panels read this.
+        if let Some(hdr) = self.preview.last_threshold_hdr {
             return crate::app::develop::hdr_preview::Presentation::Threshold {
                 visualize: hdr.visualize,
             };
