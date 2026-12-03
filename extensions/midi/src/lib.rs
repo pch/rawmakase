@@ -91,7 +91,10 @@ struct Status {
 struct Listener {
     config: DeviceConfig,
     /// Dropping it ends the thread at its next look.
-    _stop: Sender<()>,
+    stop: Option<Sender<()>>,
+    /// Joined by [`Midi::apply`] before replacing or removing a device, never
+    /// in `Drop`, so [`Midi::stop`] stays non-blocking.
+    handle: Option<std::thread::JoinHandle<()>>,
 }
 
 /// What the page edits, and the threads its devices run.
@@ -243,9 +246,12 @@ impl Midi {
 
     /// Makes the devices' threads the settings': a device whose
     /// configuration changed starts again (a new connection and epoch), one
-    /// disabled stops, one removed is reported gone.
+    /// disabled stops, one removed is reported gone. Obsolete listeners are
+    /// joined before replacements start or removal is reported, so an exiting
+    /// thread never races its replacement's port lease or clobbers its status.
     fn apply(self: &Arc<Self>) {
         let mut removed = Vec::new();
+        let mut stopping = Vec::new();
         {
             let mut state = lock(&self.state);
             let wanted: Vec<DeviceConfig> = state
@@ -256,12 +262,40 @@ impl Midi {
                 .cloned()
                 .collect();
             let ids: HashSet<u64> = state.settings.devices.iter().map(|d| d.id).collect();
-            state.listeners.retain(|id, listener| {
-                if !ids.contains(id) {
-                    removed.push(*id);
+            let obsolete: Vec<u64> = state
+                .listeners
+                .iter()
+                .filter_map(|(&id, listener)| {
+                    if !ids.contains(&id) {
+                        removed.push(id);
+                    }
+                    (!wanted.contains(&listener.config)).then_some(id)
+                })
+                .collect();
+            for id in obsolete {
+                if let Some(mut listener) = state.listeners.remove(&id) {
+                    // Signal all stopped threads before joining any of them.
+                    drop(listener.stop.take());
+                    if let Some(handle) = listener.handle.take() {
+                        stopping.push(handle);
+                    }
                 }
-                wanted.contains(&listener.config)
-            });
+            }
+        }
+        if !self.stopped.load(Ordering::SeqCst) {
+            for handle in stopping {
+                let _ = handle.join();
+            }
+        }
+        {
+            let mut state = lock(&self.state);
+            let wanted: Vec<DeviceConfig> = state
+                .settings
+                .devices
+                .iter()
+                .filter(|d| d.enabled)
+                .cloned()
+                .collect();
             // Without MIDI input (Linux) a device's thread would find
             // nothing, ever.
             let listening = !self.stopped.load(Ordering::SeqCst) && self.backend.available();
@@ -276,12 +310,13 @@ impl Midi {
                     .name("midi".into())
                     .spawn(move || listen(&midi, &thread_config, &stopped));
                 match spawned {
-                    Ok(_) => {
+                    Ok(handle) => {
                         state.listeners.insert(
                             config.id,
                             Listener {
                                 config,
-                                _stop: stop,
+                                stop: Some(stop),
+                                handle: Some(handle),
                             },
                         );
                     }
