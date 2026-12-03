@@ -775,8 +775,9 @@ pub(crate) fn render_preview(
         space,
     );
     cancel.check("Render superseded")?;
-    // A threshold view's render is never resized, whose clipping would take the marks
-    // out: a Fit smaller than the photo comes from the pyramid (`render_level_for`).
+    // A threshold view's render is marked on the grid it sampled, which needs it
+    // unresized: a Fit smaller than the photo comes from the pyramid
+    // (`render_level_for`), and a resize would blend the marks into their neighbors.
     if stages.as_ref().is_some_and(|s| s.threshold()) {
         let mut out = crop(out, [x - left, y - top, w, h]);
         develop::threshold::mark_outside(&mut out, &source.image, r, &g, [x, y, w, h]);
