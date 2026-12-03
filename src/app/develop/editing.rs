@@ -16,6 +16,7 @@ pub(in crate::app) struct EditFrame {
 struct RenderModes {
     crop: bool,
     clipping: crate::rendered::ClipOverlay,
+    sdr_clipping: crate::rendered::ClipOverlay,
     compare: crate::app::develop::before_after::Compare,
     zoom: bool,
     /// The swatch Point Color's Visualize Range shows.
@@ -26,6 +27,9 @@ impl Editor {
         RenderModes {
             crop: self.view.is(crate::app::develop::state::Tool::Crop),
             clipping: self.view.clipping.overlay(),
+            // The warning the SDR rendition draws: a view change moving it to or from
+            // the master renders that rendition again.
+            sdr_clipping: self.sdr_clipping(),
             compare: self.view.compare,
             zoom: self.view.zoom.on,
             visualized: self.visualized_swatch(),

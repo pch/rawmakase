@@ -584,6 +584,41 @@ fn the_clipping_warning_of_an_hdr_edit_judges_its_master() {
     assert!(e.hdr_overlay_due().is_err());
 }
 
+/// Whether the master or the SDR rendition judges the clipping warning is a view
+/// change the SDR rendition renders again for, both ways, on an SDR display too,
+/// where the master shows in neither: its warning is drawn into that render.
+#[test]
+fn a_view_change_moving_the_clipping_warning_renders_again() {
+    use crate::app::develop::clipping::ClipSide;
+    let ctx = egui::Context::default();
+    let (mut e, _) = crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+    e.preview.last_fit_edge = 64;
+    e.view.viewport = egui::Vec2::new(16., 12.);
+    e.document.edit.setup_mut().hdr.enabled = true;
+    e.view.clipping.toggle(ClipSide::Highlights);
+    e.schedule();
+    assert!(e.clipping_judges_master());
+    for sdr_preview in [true, false] {
+        let before = e.preview.task.id();
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.view.sdr_preview = sdr_preview);
+        assert_eq!(e.clipping_judges_master(), !sdr_preview);
+        assert_ne!(
+            e.preview.task.id(),
+            before,
+            "Preview for SDR display {sdr_preview}"
+        );
+    }
+    // Turning the warning off and on while the master judges it changes nothing the
+    // SDR rendition draws, but a side beside the edit draws it: it renders again.
+    for _ in 0..2 {
+        let before = e.preview.task.id();
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
+            e.view.clipping.toggle(ClipSide::Highlights)
+        });
+        assert_ne!(e.preview.task.id(), before, "J toggled");
+    }
+}
+
 /// Develop is due to show an HDR edit's master on a display with headroom: the whole
 /// photo in Fit and zoomed out, a 100% region over it zoomed in, of Before alone, and
 /// of each side of Before/After. The SDR rendition shows where the display has none,
