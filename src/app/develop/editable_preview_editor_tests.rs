@@ -328,3 +328,30 @@ fn upright_is_analysed_on_the_copy() -> anyhow::Result<()> {
     assert!(e.document.upright.is_running());
     Ok(())
 }
+
+/// A photo opened from its copy has nothing larger to come: its copy is reduced
+/// but final, so a failed render of it says so on the canvas rather than
+/// "Loading photo…" for ever.
+#[test]
+fn a_failed_render_of_a_photo_opened_from_its_copy_says_so() -> anyhow::Result<()> {
+    let (mut f, _away) = opened_offline()?;
+    let e = &mut f.e;
+    assert!(e.document.opened_from_copy());
+    let copy = e.document.full().unwrap().clone();
+    e.document
+        .set_image(std::sync::Arc::new(crate::camera_data::CameraImage {
+            fast: true,
+            ..(*copy).clone()
+        }));
+    e.schedule();
+    e.tx.send(crate::app::worker::Event::Failed {
+        id: e.preview.task.id(),
+        task: crate::app::worker::TaskKind::Render(crate::app::worker::Pane::After),
+        error: "failed".into(),
+    })
+    .unwrap();
+    let ctx = e.context.clone();
+    e.events(&ctx);
+    assert_eq!(e.placeholder_failure(), Some("Couldn't show this photo"));
+    Ok(())
+}

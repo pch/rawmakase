@@ -139,7 +139,9 @@ impl Editor {
             Some("Couldn't open this photo")
         } else if self.preview.failed
             && !self.preview.task.is_running()
-            && !self.document.full().is_some_and(|im| im.fast)
+            // An original's half-size draft has its full-size decode still to come;
+            // a photo opened from its editable preview has nothing larger.
+            && (self.document.full().is_none() || self.document.largest().is_some())
         {
             Some("Couldn't show this photo")
         } else {
