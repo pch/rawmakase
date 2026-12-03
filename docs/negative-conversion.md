@@ -17,7 +17,8 @@ export) works on the positive, as for any photo, and so does everything that
 measures the photo: Auto tone, Auto white balance, the white balance selector, the
 scene tone stage's measures and white point, Shadows and Highlights, Contrast's
 pivot, Dehaze, Point Color, the Targeted Adjustment Tool and the B&W panel's Auto
-mix. For a converted negative, the scene tone stage's measures and white point,
+mix. The positive renders as a print, not as a photo of a scene
+([How the positive renders](#how-the-positive-renders)). For a converted negative, the scene tone stage's measures and white point,
 Shadows and Highlights, Contrast's pivot, Dehaze and the B&W Auto mix measure only
 inside the active crop and geometry/lens warp so a cropped-out film holder cannot
 skew tone or airlight; changing crop or geometry therefore re-measures them, while
@@ -45,7 +46,10 @@ The original file is never changed: the conversion is part of the photo's edit.
    **Auto** on the Levels row: it sets the brightness from the frame's midtones inside
    the crop. The base can be picked before Auto or after it: the result is the same.
 4. Finish with Basic (Exposure, Contrast, Whites, Blacks) and white balance, as for
-   any photo.
+   any photo. The positive renders as a plain print, linear up to white; Contrast and
+   the tone curve give it a paper's punch. The profile's look still applies: RAWmakase
+   Standard (or the camera matrix) gives the most neutral print, and RAWmakase Color
+   or Adobe Color add their own contrast curve and colour to it.
 5. Sync the conversion to the rest of the roll: Copy Settings, Paste and Sync carry
    it as its own group, **Negative Conversion**. With Auto Sync on, the panel's Auto
    is measured on each selected frame, through that frame's own conversion: a roll's
@@ -86,15 +90,68 @@ the black point the subtraction steepens it (see Limits). With a picked base, a 
 on the scan before the conversion (the light, the camera's exposure) cancels, since
 the base is picked in the same values.
 
-The scene tone stage's default white follows the sensor's clip for a photo. For a
-converted negative the sensor's clip is the film base, the scene's darkest end, so
-its white is the photo's own brightest instead (the stage's 128-pixel maximum), but no
-lower than 1.0: highlights Auto leaves above 1 roll off into the white point, as a
-photo's do below its sensor's clip, and Highlights works on them as on any photo. A
-scanned TIFF or JPEG is measured the same way: its converted light is the
-conversion's, not the file's, so a rendered file's own white doesn't apply to it, and
-Highlights and Shadows work on it as on a RAW scan (its white re-measured after
-Highlights, and none of a rendered file's adjustments for a white pinned at 1).
+## How the positive renders
+
+The positive is a print: `dmax` at 1.0 and the midtones where Auto metered them. A
+photo of a scene gets a rendition for display automatically, and a print doesn't
+(`develop::negative::renders_as_print`, which the per-render state of the profile and
+scene tone stages reads, on the CPU and the GPU alike):
+
+- **No profile tone curve.** The camera profile's tone curve (the ACR3 curve of the
+  camera matrix and RAWmakase Standard, or a DCP's own), or without a profile the
+  default shoulder, is left out: it lifts a scene's midtones for display, and on a
+  print lifted a chart's middle grey from L* 53 to 73. The profile's colour stays: its
+  matrices, HueSatMap and LookTable, and the look it carries (RAWmakase Color's and
+  Adobe Color's tables and curve, a creative look, a `.cube`), which are what the
+  Profile menu chooses.
+- **No default white point or default black.** The scene tone stage maps a photo's
+  sensor white to 1 with a shoulder from about 0.25 of scene value, and darkens its
+  deepest shadows; on the chart's print that pressed the white patch from L* 97.8 to
+  85.7 and left middle grey where it was. A print keeps its values up to white as they
+  are, and its black point (the conversion's) renders black without a toe.
+- **A shoulder above white.** Highlights Auto leaves above 1 roll off into white
+  rather than clip: from a knee at 0.8 the curve `0.8 + d / (1 + c·d)` (`d` the value
+  above the knee) joins the straight line with its slope and brings the frame's
+  brightest (the scene tone stage's 128-pixel maximum, at the as-shot white balance,
+  after Exposure) to 1; above it values rise slowly on to white. A frame with nothing
+  above white has no shoulder. However far above white the frame reaches, a value at
+  0.94 (a chart's white patch, L* 97.8) stays at 0.88 or above (L* 95). The curve
+  applies as the white point does, to the brightest and darkest channels with the
+  middle one keeping its place, so a colour keeps its hue up to white.
+- **Above white, neutral white.** Where a colour's brightest channel goes past white,
+  it goes towards neutral white too, `1 − 1/x²` of the way at that channel's scene
+  value `x` (three quarters a stop above white, all but a sixteenth two stops above),
+  as a print's paper is white wherever the film let through more light than its
+  white. Film that let next to no light through (a holder's edge, the film past the
+  frame) converts to values far above white whose channels differ by the scan's
+  noise; each clipped on its own, they turned a chart's border into green, blue and
+  magenta speckles, and now render plain white. Below white nothing changes: the
+  chart measures as before (mean ΔE00 6.39 against 6.38).
+- **The controls work as on any photo.** Exposure, Contrast, Highlights, Shadows,
+  Whites, Blacks, Texture, Clarity, Dehaze, the curves, the mixer, grading and masks
+  render as they do for a photo whose sensor white is 1. The shoulder follows the
+  frame's highlights as found, as a photo's white point follows its sensor's white,
+  so Highlights darkens or lifts them rather than moving the white with them.
+
+Everything that measures the render reads the print: the render Auto tone measures
+(its basis ramp has no black either; the sliders it sets from it are fitted to photos,
+see Limits), the histogram, the Targeted Adjustment Tool and Point Color's dropper,
+Library previews and exports. A camera scan's Contrast pivot is measured on the
+positive's scene values, before the scene tone stage, as a raw photo's is; a scanned
+TIFF or JPEG keeps a rendered file's pivot, measured through the scene tone and profile
+stages, so on it the print. Otherwise a scanned TIFF or JPEG is measured as a RAW is:
+its converted light is the conversion's, not the file's, so a rendered file's own
+white doesn't apply to it, and Highlights and Shadows work on it as on a RAW scan
+(none of a rendered file's adjustments for a white pinned at 1).
+
+On a camera scan of a colour negative of a ColorChecker (Auto, default Basic, the
+camera matrix), mean ΔE00 against the chart's reference values went from 15.7 to 6.4
+as exported, from 9.9 to 5.8 with the exposure matched on middle grey, and middle grey
+from L* 72.7 to 53.2 (reference 50.7); the grey row, from white to black, renders at
+L* 95.4, 85.2, 71.3, 53.2, 34.5 and 0.9 (reference 96.4, 81.7, 66.5, 50.7, 36.2 and
+20.7). RAWmakase Color's look adds 0.8 to the mean, half of it its table and half its
+curve. The black stays crushed: a chart's black patch lies just above the frame's thin
+end, which Auto takes as the black point (see Limits).
 
 ## The film base and Auto
 
@@ -194,6 +251,28 @@ Auto refuses a blank or flat frame.
   measured per stock, and roll analysis, are later steps.
 - **The film gamma (0.6) is provisional**, chosen to look natural on real camera
   scans, not fitted per stock.
+- **The darkest tones render black.** Auto's black point is the frame's thinnest film,
+  and a scene's darkest object (a chart's black patch, L* 20.7) is barely denser: it
+  renders near black. A black point that keeps a scene's darkest reflectance is a later
+  step; Blacks and Shadows lift it.
+- **The profile's look applies to the print, its tone curve doesn't.** The look the
+  Profile menu shows applies as chosen, the default one for a new photo included
+  (RAWmakase Color or Adobe Color): RAWmakase can't tell a look picked for the photo
+  from the one it started with. A DCP's own tone curve is left out, but a look's curve
+  (RAWmakase Color's, Adobe Color's, a creative look's) still applies, though it was
+  made for levels after a tone curve; a look whose character lives in a DCP's tone
+  curve loses it. RAWmakase Standard gives the most neutral print.
+- **Basic's Auto is fitted to photos, not prints.** It measures the print, but the
+  sliders it sets were fitted to photos rendered through a tone curve that lifts the
+  upper tones again: on converted negatives it sets Highlights about −60 to −80 and
+  Shadows about +45 to +50, which leaves a print's highlights flat and grey (a B&W
+  camera scan's 99th-percentile lightness went from L* 89 to 81). On an uncropped
+  frame whose unlit border is in it, its Shadows can wash the frame out. Use the
+  Negative panel's Auto and Basic by hand for now.
+- **A flat frame starts dim in the highlights.** The print is linear up to white, with
+  no paper curve yet: on a short-range, flat or overcast scan the frame's brightest
+  parts land around 0.67 to 0.70 linear (L* 80 to 85). That is the intended starting
+  point; raise Exposure, Whites or Contrast.
 - **A very thin, flat negative comes out contrasty.** Its black point (the thin end)
   sits close below its midtones, and a black point is a subtraction: the few tenths of
   a stop between them become the whole range from black to middle grey. Picking the
@@ -209,11 +288,13 @@ Auto refuses a blank or flat frame.
   Straighten and the brush's Auto Mask find edges in the camera values, which a
   negative keeps where they are; AI Remove sends the model the negative around the
   area, and turns its answer back the same way.
-- **An HDR file's HDR master** (an HDR TIFF, AVIF or gain-map JPEG with HDR on)
-  doesn't render a conversion: it applies Exposure to the file's light before
-  anything reads it, so a conversion after it would run Exposure backwards. The
-  master is refused by name, as other settings it doesn't render are, and the photo
-  shows its SDR rendition, which converts; the Negative panel says so.
+- **An HDR master** doesn't render a conversion, a raw's or an HDR file's. A raw's
+  converted positive is a print, which renders in SDR only (what a print renders
+  above white isn't designed yet); an HDR file's master (an HDR TIFF, AVIF or
+  gain-map JPEG with HDR on) applies Exposure to the file's light before anything
+  reads it, so a conversion after it would run Exposure backwards. The master is
+  refused by name, as other settings it doesn't render are, and the photo shows its
+  SDR rendition, which converts; the Negative panel says so.
 
 ## Older releases
 
@@ -229,20 +310,24 @@ a field it doesn't know inside the conversion, and would then not read the photo
 edit at all. The fields keep their meaning where they can:
 
 - **0.10.0's edits in this release.** `dmax` still renders at 1.0 and the range still
-  sets the contrast, with a picked base or without, so the frame's brightness stays
-  close from the midtones up. But the black point is new: the thin end, or the picked
-  base if one was picked, now renders black, where 0.10.0 rendered it at a dark
-  grey. Negative edits made with 0.10.0 therefore have a black point and look
-  different: deeper shadows and a little more contrast, and Blacks pulled down to
+  sets the contrast, with a picked base or without. But the black point is new: the
+  thin end, or the picked base if one was picked, now renders black, where 0.10.0
+  rendered it at a dark grey. And the positive renders as a print, without the
+  profile's tone curve and the scene tone stage's default white point and black: the
+  midtones are darker (a chart's middle grey from L* 73 to 53) and the highlights less
+  compressed. Negative edits made with 0.10.0 therefore look different: darker, with
+  deeper shadows and highlights that keep their separation, and Blacks pulled down to
   make up for the missing black point now darkens them further. Set Blacks back
-  toward 0, or press Auto again.
+  toward 0, or press Auto again, and raise Exposure or Contrast for a brighter print.
 - **This release's edits in 0.10.0.** 0.10.0 reads, renders and saves the same fields:
   the same edit without its black point (the thin end at a dark grey, as 0.10.0 renders
-  its own), and the photo's highlights pinned at 1.0. Nothing is refused or lost.
+  its own), rendered as a photo (brighter midtones, through the profile's tone curve),
+  and the photo's highlights pinned at 1.0. Nothing is refused or lost.
 
-The Library's previews of a converted negative made by 0.10.0 are made again (their
-tag includes the conversion's rendering, `develop::negatives_rendered`); other
-photos keep theirs.
+The Library's previews of a converted negative made by an earlier rendering (0.10.0's,
+or this release's before the print) are made again: their thumbnails' tag and their
+Standard and 1:1 previews' identity include the conversion's rendering,
+`develop::negatives_rendered`. Other photos keep theirs.
 
 Picking the base after Auto in 0.10.0 moved every density but not the levels, so an
 edit saved that way rendered stops too dark in 0.10.0, and renders so here too; press

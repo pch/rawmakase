@@ -195,6 +195,31 @@ fn reference_tone_preserves_neutrals_and_channel_order() {
     assert!(color[0] > color[1] && color[1] > color[2]);
     assert!(color.iter().all(|v| v.is_finite()));
 }
+/// Without its tone curve a profile finishes as with a straight one: its look's table
+/// and curve, and what goes between them, stay.
+#[test]
+fn a_finish_without_the_tone_curve_keeps_the_look() {
+    let looked = CameraProfile::creative_for_test(&x100f());
+    let mut straight = looked.clone();
+    straight.tone = vec![[0., 0.], [1., 1.]];
+    let lift = |p: [f32; 3]| p.map(|v| v * 1.1);
+    for pro in [
+        [0.18; 3],
+        [0.3, 0.15, 0.05],
+        [0.9, 1.2, 0.4],
+        [0.02, 0.05, 0.6],
+    ] {
+        let (a, b) = (
+            looked.finish_without_tone(pro, lift),
+            straight.finish_with(pro, lift),
+        );
+        assert!((0..3).all(|c| (a[c] - b[c]).abs() < 1e-5), "{a:?} {b:?}");
+    }
+    assert_ne!(
+        looked.finish_without_tone([0.3, 0.15, 0.05], lift),
+        looked.finish_with([0.3, 0.15, 0.05], lift)
+    );
+}
 
 #[test]
 #[ignore = "Needs a published DCP; set RAWMAKASE_TEST_DCP"]
