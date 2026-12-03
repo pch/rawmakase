@@ -298,9 +298,10 @@ where the display shows it and red beyond its headroom or at the HDR limit.
 photo Develop shows (the edit, or Before alone; not the side beside it) by the stop
 above SDR white its master reaches, as Lightroom's does: cyan up to one stop, blue up
 to two, purple up to three, magenta beyond. Light at or below white is left clear,
-so the photo shows through. A pixel's stop is that of its brightest channel in linear
-sRGB primaries, the channels the histogram and readout read, so a saturated color
-counts by its channel above white. The histogram marks each stop's section with the
+so the photo shows through. A pixel's stop is that of its brightest channel in
+ProPhoto primaries, as Lightroom judges it and as the threshold view colors it
+(`rendered::hdr_highlight`), so a saturated color counts by its channel above white
+and takes the same stop in both. The histogram marks each stop's section with the
 same color along its foot. Like Preview for SDR display it is a view choice
 (`ViewState::visualize_hdr`), never saved with the edit.
 
@@ -347,8 +348,7 @@ window keeps asking for EDR, so macOS keeps reporting the headroom it marks by, 
 headroom that moves by a tenth of a stop renders it again. The Basic panel's note says
 what it shows and what its colors mean. Where
 the master is refused (Whites above +50, say), the view judges the SDR rendition, and
-the Basic panel's note says why. Visualize HDR's overlay judges linear sRGB
-primaries, so a color beyond sRGB may take another stop there than in the view.
+the Basic panel's note says why.
 
 ## What the master renders
 

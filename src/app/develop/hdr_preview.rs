@@ -451,26 +451,18 @@ fn render(job: &Job) -> anyhow::Result<Done> {
 
 /// Visualize HDR's overlay of HDR master pixels (linear ProPhoto, 1 = graphics
 /// white), RGBA half floats, premultiplied as egui draws them: each pixel whose
-/// brightest channel in the display's primaries (linear sRGB, as the histogram and
-/// readout read them) is above white takes its stop's color, opaque; the rest are
-/// clear, so the photo shows through.
+/// brightest channel in ProPhoto primaries is above white takes its stop's color,
+/// opaque, as the threshold view colors it ([`crate::rendered::hdr_highlight`]); the
+/// rest are clear, so the photo shows through.
 pub(in crate::app) fn overlay(pixels: &[[f32; 3]]) -> Vec<u16> {
-    let to_srgb = crate::color::hdr_output::HdrGamut::Rec709.prophoto_to_rgb();
     pixels
         .iter()
-        .flat_map(|p| {
-            let top = crate::color::mul(to_srgb, *p)
-                .into_iter()
-                .filter(|v| v.is_finite())
-                .fold(0f32, f32::max);
-            match crate::rendered::hdr_stop_color(top.max(f32::MIN_POSITIVE).log2()) {
-                Some(k) => {
-                    let [r, g, b] =
-                        crate::rendered::HDR_STOP_COLORS[k].map(|c| half(f32::from(c) / 255.));
-                    [r, g, b, half(1.)]
-                }
-                None => [0; 4],
+        .flat_map(|p| match crate::rendered::hdr_highlight(*p, 1., 1., true) {
+            Some(rgb) => {
+                let [r, g, b] = rgb.map(|c| half(f32::from(c) / 255.));
+                [r, g, b, half(1.)]
             }
+            None => [0; 4],
         })
         .collect()
 }
@@ -846,12 +838,29 @@ mod tests {
             }
             assert_eq!(got[3], 1.);
         }
-        // A saturated color counts by its brightest channel in the display's
-        // primaries, not its luminance.
-        let to_prophoto =
+        // A saturated color counts by its brightest channel, not its luminance.
+        assert_eq!(unhalf(overlay(&[[1.5, 0.1, 0.1]])[3]), 1.);
+    }
+
+    /// The overlay judges the master's channels in ProPhoto primaries, as Lightroom
+    /// does and as the threshold view does, so a color beyond sRGB takes the same
+    /// stop in both: an sRGB red far above white in linear sRGB but not in ProPhoto
+    /// stays clear, and a ProPhoto red 1.3 stops above white (2.3 in linear sRGB) is
+    /// blue, not purple.
+    #[test]
+    fn the_overlay_judges_prophoto_channels_as_the_threshold_view() {
+        let from_srgb =
             crate::color::inverse(crate::color::hdr_output::HdrGamut::Rec709.prophoto_to_rgb());
-        let red = crate::color::mul(to_prophoto, [1.5, 0.1, 0.1]);
-        assert_eq!(unhalf(overlay(&[red])[3]), 1.);
+        let srgb_red = crate::color::mul(from_srgb, [1.7, 0., 0.]);
+        assert!(srgb_red[0] < 1., "{srgb_red:?}");
+        let shown = overlay(&[srgb_red, [2.5, 0.2, 0.2]]);
+        let pixel = |k: usize| -> [f32; 4] { std::array::from_fn(|c| unhalf(shown[4 * k + c])) };
+        assert_eq!(pixel(0), [0.; 4], "beyond sRGB, within ProPhoto white");
+        let blue = crate::rendered::HDR_STOP_COLORS[1].map(|c| f32::from(c) / 255.);
+        let got = pixel(1);
+        for c in 0..3 {
+            assert!((got[c] - blue[c]).abs() < 2e-3, "{got:?}");
+        }
     }
 
     #[test]
