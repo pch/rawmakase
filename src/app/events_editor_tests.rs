@@ -1885,5 +1885,10 @@ fn a_failed_render_after_an_alt_view_leaves_none_of_its_frames() {
         in_edit_frame(&ctx, &mut e, |e| e.view.alt_view = None);
         fail(&mut e);
         assert!(!shown(&e), "the view's frame goes, zoomed in: {zoomed}");
+        assert_eq!(
+            e.placeholder_failure(),
+            Some("Couldn't show this photo"),
+            "the canvas says so, not that it is loading"
+        );
     }
 }
