@@ -49,6 +49,10 @@ pub(crate) struct Scan {
     /// The session's structural generation it started at: photos moved or removed
     /// since, what it reads may be of other photos.
     pub(crate) generation: u64,
+    /// How many times all face data had been deleted when it started, when that could
+    /// be read: deleted since (in another window, say), what it found is not kept
+    /// ([`crate::catalog::Catalog::save_face_scans_since`]).
+    pub(crate) deletions: Option<i64>,
 }
 
 impl Scan {
@@ -58,6 +62,7 @@ impl Scan {
         models: PathBuf,
         runtime: Vec<PathBuf>,
         generation: u64,
+        deletions: Option<i64>,
         wake: crate::catalog_session::Wake,
     ) -> Self {
         let (tx, rx) = channel();
@@ -97,6 +102,7 @@ impl Scan {
             total,
             done: 0,
             generation,
+            deletions,
         }
     }
 
@@ -114,6 +120,7 @@ impl Scan {
             total: 1,
             done: 0,
             generation,
+            deletions: None,
         }
     }
 

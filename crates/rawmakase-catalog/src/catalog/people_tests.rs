@@ -1091,6 +1091,7 @@ fn face_regions_read_from_files_suggest_names_for_the_faces_found_there() -> Res
         "<rdf:li>Pierre</rdf:li>",
     )?;
     let words = cat.keyword_list()?.len();
+    cat.set_finds_people(false)?;
     cat.read_metadata_from_files(&ids[..2])?;
     // Read with finding people off: nothing anyone sees, no person, no keyword.
     assert!(cat.people(MODEL)?.is_empty());
@@ -1104,6 +1105,7 @@ fn face_regions_read_from_files_suggest_names_for_the_faces_found_there() -> Res
     a.orientation = Some(3);
     let mut b = scan(ids[1], 1, vec![face(0.4, 0.4)]);
     b.faces[0].bbox = [0.4, 0.4, 0.2, 0.2];
+    cat.set_finds_people(true)?;
     cat.save_face_scans(&[a, b])?;
     // The regions themselves are no faces of the models', nor grouped, nor counted.
     let faces = cat.faces(MODEL)?;
@@ -2174,5 +2176,280 @@ fn an_export_reads_its_photos_and_people_together() -> Result<()> {
     assert!(!left_out.person_keywords.is_empty());
     assert_eq!(left_out.keyword_tree, cat.keyword_tree()?);
     assert!(left_out.named_faces.is_empty());
+    Ok(())
+}
+
+/// Naming, unnaming and their Undo change a photo's keywords, so with automatic XMP
+/// sidecars on they queue its sidecar as any keyword change does: a name given here
+/// otherwise never reaches the file, and one taken back stays in it.
+#[test]
+fn naming_and_unnaming_queue_the_photos_sidecar() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    cat.set_sidecar_settings(SidecarSettings {
+        auto_write: true,
+        naming: SidecarNaming::FullExtension,
+    })?;
+    let saved = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.4, 0.4)])])?;
+    let queued = |cat: &mut Catalog| -> Result<Vec<PhotoId>> {
+        let pending = cat.pending_sidecars()?;
+        for (photo, seq) in &pending {
+            cat.complete_sidecar_write(*photo, *seq)?;
+        }
+        Ok(pending.into_iter().map(|(p, _)| p).collect())
+    };
+    queued(&mut cat)?;
+    let (_, named) = cat.name_faces(&saved.added, "Ann")?;
+    assert_eq!(queued(&mut cat)?, [ids[0]], "named");
+    cat.restore_people(&named.before)?;
+    assert_eq!(queued(&mut cat)?, [ids[0]], "undone");
+    cat.restore_people(&named.after)?;
+    assert_eq!(queued(&mut cat)?, [ids[0]], "redone");
+    cat.unname_faces(&saved.added)?;
+    assert_eq!(queued(&mut cat)?, [ids[0]], "unnamed");
+    Ok(())
+}
+
+/// A change of people that changes no photo's keywords queues no sidecar, nor does its
+/// Undo: the write would make a sidecar beside a photo that has none, or put back
+/// keywords another application changed in one, for nothing.
+#[test]
+fn people_changes_that_change_no_keyword_queue_no_sidecar() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[
+        scan(ids[0], 1, vec![face(0.4, 0.4)]),
+        scan(ids[1], 1, vec![face(0.4, 0.4)]),
+    ])?;
+    let (ann, _) = cat.name_faces(&saved.added[..1], "Ann")?;
+    // The second photo has Ann's keyword by hand.
+    cat.add_keywords(&[ids[1]], &[vec!["People".into(), "Ann".into()]])?;
+    cat.set_sidecar_settings(SidecarSettings {
+        auto_write: true,
+        naming: SidecarNaming::FullExtension,
+    })?;
+    for (photo, seq) in cat.pending_sidecars()? {
+        cat.complete_sidecar_write(photo, seq)?;
+    }
+    let check = |cat: &mut Catalog, what: &str, change: PeopleChange| -> Result<()> {
+        assert!(cat.pending_sidecars()?.is_empty(), "{what}");
+        cat.restore_people(&change.before)?;
+        assert!(cat.pending_sidecars()?.is_empty(), "{what}, undone");
+        cat.restore_people(&change.after)?;
+        assert!(cat.pending_sidecars()?.is_empty(), "{what}, redone");
+        cat.restore_people(&change.before)?;
+        Ok(())
+    };
+    let rejected = cat.reject_faces(&saved.added[1..], ann)?;
+    check(&mut cat, "rejected", rejected)?;
+    let (_, named) = cat.name_faces(&saved.added[1..], "Ann")?;
+    check(&mut cat, "named where the keyword is the user's", named)?;
+    let removed = cat.delete_person(ann)?;
+    check(&mut cat, "person removed, keywords left", removed)?;
+    Ok(())
+}
+
+/// Read Metadata from Files on a photo whose file says the name naming gave (as its own
+/// sidecar does) leaves the keyword naming's to take back: unnaming the face still takes
+/// it off. A keyword the file doesn't have goes.
+#[test]
+fn reading_a_name_back_from_the_file_leaves_it_namings() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.4, 0.4)])])?;
+    cat.name_faces(&saved.added, "Ann")?;
+    cat.add_keywords(&[ids[0]], &[vec!["Gone".into()]])?;
+    let read = crate::xmp::descriptive::Read {
+        keywords: Some(vec![
+            vec!["People".into(), "Ann".into()],
+            vec!["Trip".into()],
+        ]),
+        ..Default::default()
+    };
+    cat.db
+        .write(|w| super::sidecar::apply(w, ids[0], &read.clone().into(), Merge::Overwrite))?;
+    let names = |cat: &Catalog| -> Result<BTreeSet<String>> {
+        Ok(cat.photo_records(&ids[..1])?[0]
+            .keywords
+            .iter()
+            .map(|k| k.path.join("|"))
+            .collect())
+    };
+    let set = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<BTreeSet<_>>();
+    assert_eq!(names(&cat)?, set(&["People|Ann", "Trip"]));
+    cat.unname_faces(&saved.added)?;
+    assert_eq!(names(&cat)?, set(&["Trip"]));
+    Ok(())
+}
+
+/// A rescan that finds nothing where the only face named Ann was takes the keyword
+/// naming gave the photo away, as unnaming the face would. One the user gave by hand,
+/// or one another face of Ann's on the photo still gives, stays.
+#[test]
+fn a_rescan_that_loses_a_persons_last_face_takes_their_keyword_away() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    cat.add_keywords(&[ids[1]], &[vec!["People".into(), "Ann".into()]])?;
+    let saved = cat.save_face_scans(&[
+        scan(ids[0], 1, vec![face(0.1, 0.2)]),
+        scan(ids[1], 1, vec![face(0.1, 0.2)]),
+        scan(ids[2], 1, vec![face(0.1, 0.2), face(0.6, 0.2)]),
+    ])?;
+    cat.name_faces(&saved.added, "Ann")?;
+    cat.save_face_scans(&[
+        scan(ids[0], 2, vec![face(0.6, 0.8)]),
+        scan(ids[1], 2, vec![face(0.6, 0.8)]),
+        scan(ids[2], 2, vec![face(0.61, 0.2)]),
+    ])?;
+    assert!(keywords_of(&cat, ids[0])?.is_empty());
+    assert_eq!(keywords_of(&cat, ids[1])?, ["Ann < People"]);
+    assert_eq!(keywords_of(&cat, ids[2])?, ["Ann < People"]);
+    Ok(())
+}
+
+/// Undo of a naming in one window, after another window named a second face of the
+/// same photo as the same person: the second face is still Ann's, so the photo keeps
+/// her keyword. With no such face, Undo takes it away.
+#[test]
+fn undoing_a_name_keeps_the_keyword_another_confirmed_face_gives() -> Result<()> {
+    let (dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[
+        scan(ids[0], 1, vec![face(0.1, 0.2), face(0.6, 0.8)]),
+        scan(ids[1], 1, vec![face(0.1, 0.2)]),
+    ])?;
+    let [first, second, alone] = saved.added[..] else {
+        panic!("three faces")
+    };
+    let (ann, change) = cat.name_faces(&[first, alone], "Ann")?;
+    let mut other = Catalog::open(dir.path().join("Photos.rawmakase"))?;
+    other.confirm_faces(&[second], ann)?;
+    cat.restore_people(&change.before)?;
+    let faces = cat.faces(MODEL)?;
+    let state = |id| faces.iter().find(|f| f.id == id).map(|f| f.state);
+    assert_eq!(state(first), Some(FaceState::Unnamed));
+    assert_eq!(state(second), Some(FaceState::Confirmed));
+    assert_eq!(keywords_of(&cat, ids[0])?, ["Ann < People"]);
+    assert!(keywords_of(&cat, ids[1])?.is_empty());
+    // Unnamed later, the second face takes the keyword with it: naming gave it.
+    cat.unname_faces(&[second])?;
+    assert!(keywords_of(&cat, ids[0])?.is_empty());
+    Ok(())
+}
+
+/// Undo keeps a person keyword only where the photo still had it: one the user took
+/// off by hand before unnaming the face is not put back by undoing the unnaming.
+#[test]
+fn undoing_an_unnaming_puts_back_no_keyword_taken_off_by_hand() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.1, 0.2)])])?;
+    let (ann, _) = cat.name_faces(&saved.added, "Ann")?;
+    let keyword = cat
+        .people(MODEL)?
+        .iter()
+        .find(|p| p.id == ann)
+        .context("Ann")?
+        .keyword;
+    cat.remove_keyword(&[ids[0]], keyword)?;
+    let unnamed = cat.unname_faces(&saved.added)?;
+    cat.restore_people(&unnamed.before)?;
+    let faces = cat.faces(MODEL)?;
+    assert_eq!(faces[0].state, FaceState::Confirmed);
+    assert!(keywords_of(&cat, ids[0])?.is_empty());
+    Ok(())
+}
+
+/// Undoing a naming leaves a keyword given back by hand since (in another window,
+/// say): Undo takes away only what naming gave.
+#[test]
+fn undoing_a_naming_keeps_a_keyword_given_back_by_hand() -> Result<()> {
+    let (dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.1, 0.2)])])?;
+    let (ann, change) = cat.name_faces(&saved.added, "Ann")?;
+    let keyword = cat
+        .people(MODEL)?
+        .iter()
+        .find(|p| p.id == ann)
+        .context("Ann")?
+        .keyword;
+    let mut other = Catalog::open(dir.path().join("Photos.rawmakase"))?;
+    other.remove_keyword(&[ids[0]], keyword)?;
+    other.add_keyword(&[ids[0]], keyword)?;
+    cat.restore_people(&change.before)?;
+    assert_eq!(cat.faces(MODEL)?[0].state, FaceState::Unnamed);
+    assert_eq!(keywords_of(&cat, ids[0])?, ["Ann < People"]);
+    Ok(())
+}
+
+/// An Undo that leaves a photo's keywords as they were (another window's
+/// confirmation keeps the keyword) queues no sidecar for it.
+#[test]
+fn an_undo_that_keeps_a_photos_keywords_queues_no_sidecar_for_it() -> Result<()> {
+    let (dir, mut cat, ids) = catalog()?;
+    cat.set_sidecar_settings(SidecarSettings {
+        auto_write: true,
+        naming: SidecarNaming::FullExtension,
+    })?;
+    let saved = cat.save_face_scans(&[
+        scan(ids[0], 1, vec![face(0.1, 0.2), face(0.6, 0.8)]),
+        scan(ids[1], 1, vec![face(0.1, 0.2)]),
+    ])?;
+    let [first, second, alone] = saved.added[..] else {
+        panic!("three faces")
+    };
+    let (ann, change) = cat.name_faces(&[first, alone], "Ann")?;
+    let mut other = Catalog::open(dir.path().join("Photos.rawmakase"))?;
+    other.confirm_faces(&[second], ann)?;
+    for (photo, seq) in cat.pending_sidecars()? {
+        cat.complete_sidecar_write(photo, seq)?;
+    }
+    cat.restore_people(&change.before)?;
+    assert_eq!(keywords_of(&cat, ids[0])?, ["Ann < People"]);
+    let queued: Vec<PhotoId> = cat
+        .pending_sidecars()?
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    assert_eq!(queued, [ids[1]]);
+    Ok(())
+}
+
+/// Naming faces a rescan replaced meanwhile makes nobody: no person and no keyword
+/// for a name no face has. Of faces some of which are still there, those are named.
+#[test]
+fn naming_only_faces_gone_meanwhile_makes_no_person() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let gone = cat
+        .save_face_scans(&[scan(ids[0], 1, vec![face(0.1, 0.2)])])?
+        .added;
+    let kept = cat
+        .save_face_scans(&[scan(ids[1], 1, vec![face(0.1, 0.2)])])?
+        .added;
+    cat.save_face_scans(&[scan(ids[0], 2, vec![face(0.6, 0.8)])])?;
+    let refused = cat.name_faces(&gone, "Zed").unwrap_err();
+    assert!(refused.is::<FacesChanged>(), "{refused:#}");
+    assert!(cat.people(MODEL)?.is_empty());
+    assert_eq!(count(&cat, "SELECT count(*) FROM people")?, 0);
+    assert!(!cat.keyword_list()?.iter().any(|k| k.name == "Zed"));
+    let (zed, _) = cat.name_faces(&[gone[0], kept[0]], "Zed")?;
+    let faces = cat.faces(MODEL)?;
+    let named = faces.iter().find(|f| f.id == kept[0]).context("face")?;
+    assert_eq!(named.person, Some(zed));
+    assert_eq!(keywords_of(&cat, ids[1])?, ["Zed < People"]);
+    Ok(())
+}
+
+/// A scan started before all face data was deleted in another window, and saved after
+/// finding people was turned on again there, keeps nothing: its faces would come back
+/// with the data the user deleted. A scan started since saves as any other.
+#[test]
+fn a_scan_from_before_face_data_was_deleted_keeps_nothing() -> Result<()> {
+    let (dir, mut cat, ids) = catalog()?;
+    let started = cat.face_data_deletions()?;
+    let mut other = Catalog::open(dir.path().join("Photos.rawmakase"))?;
+    other.delete_face_data()?;
+    other.set_finds_people(true)?;
+    let stale = cat.save_face_scans_since(&[scan(ids[0], 1, vec![face(0.1, 0.2)])], started)?;
+    assert!(stale.off && stale.added.is_empty());
+    assert_eq!(count(&cat, "SELECT count(*) FROM faces")?, 0);
+    assert_eq!(count(&cat, "SELECT count(*) FROM face_scans")?, 0);
+    let started = cat.face_data_deletions()?;
+    let saved = cat.save_face_scans_since(&[scan(ids[0], 1, vec![face(0.1, 0.2)])], started)?;
+    assert!(!saved.off && saved.added.len() == 1);
     Ok(())
 }

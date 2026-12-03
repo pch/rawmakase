@@ -1444,7 +1444,7 @@ impl LibraryCore {
     /// Brings what is shown in step after a change to the catalog, and says
     /// so when the catalog could not be read again after `done`. Returns
     /// whether it was.
-    fn listed_after(&mut self, listed: &Result<()>, done: &str) -> bool {
+    pub(super) fn listed_after(&mut self, listed: &Result<()>, done: &str) -> bool {
         match listed {
             Ok(()) => {
                 self.reloaded();

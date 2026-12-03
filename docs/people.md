@@ -333,6 +333,12 @@ keyword off). An Undo after a photo was scanned again leaves that photo's keywor
 the faces found again, and the rejections a rescan carried to them: an Undo puts back
 only the rejections its change made or took away.
 
+Naming, unnaming, merging, removing and their Undo change photos' keywords, so with
+automatic sidecar writing on they queue the photos' XMP sidecars like any keyword
+change ([Writing XMP sidecars](catalogs.md#writing-xmp-sidecars)); regions a sidecar
+holds stay as they are. A change that leaves a photo's keywords as they were queues
+nothing. Reading the name back from the file leaves the keyword naming's to take back.
+
 ## Not yet
 
 - A keyboard shortcut for the People view (Lightroom's O is Develop's crop overlay
@@ -342,5 +348,6 @@ only the rejections its change made or took away.
 - The People view cuts its face tiles from the preview as the file has it, so the
   faces of a photo rotated in RAWmakase show there unturned. (The Loupe's boxes turn
   with it: see Over the Loupe.)
-- Writing regions into sidecars or the photos' own XMP (sidecars are never written),
-  and pets' or other regions than faces.
+- Writing regions into sidecars or the photos' own XMP, and pets' or other regions than
+  faces. (A person's keyword goes to the photo's sidecar as any keyword does: see
+  In the catalog.)

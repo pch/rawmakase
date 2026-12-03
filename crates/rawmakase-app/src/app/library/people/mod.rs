@@ -316,11 +316,13 @@ impl LibraryCore {
             let todo = self.people_todo();
             if !todo.is_empty() {
                 let generation = self.session.generation();
+                let deletions = self.session.catalog().face_data_deletions().ok();
                 self.people.scan = Some(scan::Scan::start(
                     todo,
                     models.dir.to_path_buf(),
                     models.runtime.to_vec(),
                     generation,
+                    deletions,
                     self.wake(),
                 ));
                 self.people.todo = None;
@@ -402,6 +404,7 @@ impl LibraryCore {
             return;
         }
         let (reads, done) = scan.poll();
+        let deletions = scan.deletions;
         if done {
             self.people.scan = None;
             self.people.todo = None;
@@ -410,8 +413,18 @@ impl LibraryCore {
             match read {
                 scan::Read::Scanned(scans) if !scans.is_empty() => {
                     self.people.tried.extend(scans.iter().map(|s| s.photo));
-                    match self.session.save_face_scans(&scans) {
+                    let saved = self.session.save_face_scans(&scans, deletions).map(|c| {
+                        if !c.value.untagged.is_empty() {
+                            self.listed_after(&c.listed, "Faces found");
+                        }
+                        c.value
+                    });
+                    match saved {
                         Ok(saved) if saved.off => {
+                            // Not kept: scanned again once finding people is on.
+                            for scan in &scans {
+                                self.people.tried.remove(&scan.photo);
+                            }
                             self.people_turned_off();
                             return;
                         }

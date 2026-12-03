@@ -584,11 +584,26 @@ fn apply_descriptive(w: &mut Write<'_>, id: PhotoId, read: &Read, merge: Merge) 
     put(&mut d.location, &read.location, overwrite);
     super::descriptive::write(w, id, &d)?;
     if let Some(paths) = &read.keywords {
-        if overwrite {
-            w.execute(sql!("DELETE FROM photo_keywords WHERE photo=?"), &[&id])?;
-        }
+        let mut keywords = Vec::new();
         for path in paths {
-            let keyword = super::descriptive::keyword_at(w, path)?;
+            keywords.push(super::descriptive::keyword_at(w, path)?);
+        }
+        if overwrite {
+            // Only those the file doesn't have: one that stays is still naming's to
+            // take back (`face_keywords`), as when the file says it because RAWmakase
+            // wrote its sidecar.
+            let had: Vec<i64> = w.read(
+                sql!("SELECT keyword FROM photo_keywords WHERE photo=?"),
+                &[&id],
+            )?;
+            for keyword in had.iter().filter(|k| !keywords.contains(k)) {
+                w.execute(
+                    sql!("DELETE FROM photo_keywords WHERE photo=? AND keyword=?"),
+                    &[&id, keyword],
+                )?;
+            }
+        }
+        for keyword in keywords {
             super::descriptive::tag_photo(w, id, keyword)?;
         }
     }

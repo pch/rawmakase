@@ -18,6 +18,7 @@ use super::db::{Reads, Write, sql};
 use super::value::row;
 use super::{Catalog, PhotoId};
 use crate::storage::Identity;
+use crate::xmp::sidecar::SidecarFields;
 use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -151,6 +152,9 @@ pub struct SavedScans {
     /// Finding people was off when the scans came (turned off, or all face data
     /// deleted, perhaps in another window): nothing was kept.
     pub off: bool,
+    /// The photos whose person keyword naming gave was taken off because the face
+    /// named was not found again, for their keywords to be listed again.
+    pub untagged: Vec<PhotoId>,
 }
 
 /// A face's box on a rescan has to overlap the old one by this much (intersection over
@@ -192,9 +196,39 @@ impl Catalog {
     /// overlapping by half) keeps the old one's confirmed name and rejections.
     /// Nothing is kept while finding people is off, as the catalog says then.
     pub fn save_face_scans(&mut self, scans: &[FaceScan]) -> Result<SavedScans> {
+        self.write_face_scans(scans, None)
+    }
+
+    /// [`Catalog::save_face_scans`] for a scan started when all face data had been
+    /// deleted `deletions` times ([`Catalog::face_data_deletions`]). Deleted since, in
+    /// another window say, nothing is kept, as while finding people is off, even once
+    /// it is on again: the faces would come back with the data the user deleted.
+    pub fn save_face_scans_since(
+        &mut self,
+        scans: &[FaceScan],
+        deletions: i64,
+    ) -> Result<SavedScans> {
+        self.write_face_scans(scans, Some(deletions))
+    }
+
+    /// How many times all face data has been deleted from this catalog, for a scan to
+    /// note when it starts ([`Catalog::save_face_scans_since`]).
+    pub fn face_data_deletions(&self) -> Result<i64> {
+        face_data_deletions(&self.db)
+    }
+
+    fn write_face_scans(
+        &mut self,
+        scans: &[FaceScan],
+        deletions: Option<i64>,
+    ) -> Result<SavedScans> {
         self.db.write(|w| {
             let mut saved = SavedScans::default();
-            if !finds_people(w)? {
+            let deleted_since = match deletions {
+                Some(deletions) => face_data_deletions(w)? != deletions,
+                None => false,
+            };
+            if deleted_since || !finds_people(w)? {
                 saved.off = true;
                 return Ok(saved);
             }
@@ -507,6 +541,19 @@ impl Catalog {
         let name = crate::metadata::keyword_name(name);
         super::keywords::check_name(&name)?;
         self.db.write(|w| {
+            // Faces a rescan replaced meanwhile are left out. Given faces but none
+            // left, there is nobody to name: no person or keyword is made for a name
+            // no face has. Given none, the person is made alone, as asked.
+            let mut there = Vec::with_capacity(faces.len());
+            for face in faces {
+                if face_row(w, *face)?.is_some() {
+                    there.push(*face);
+                }
+            }
+            if there.is_empty() && !faces.is_empty() {
+                return Err(FacesChanged.into());
+            }
+            let faces = &there[..];
             // Someone of that name first; then, for a name a region suggested, the
             // photo's own person keyword of that name; then as naming finds one.
             let (person, keyword, made) = match person_of_name(w, &name)? {
@@ -1057,7 +1104,7 @@ fn confirm(w: &mut Write<'_>, faces: &[FaceId], person: PersonId) -> Result<()> 
 /// it (`face_keywords`): only that is taken back when the face is unnamed. A photo
 /// that had it already keeps it as it was given.
 fn tag(w: &mut Write<'_>, photos: &[PhotoId], keyword: i64) -> Result<()> {
-    let mut any = false;
+    let mut tagged = Vec::new();
     for photo in photos {
         if super::descriptive::tag_photo(w, *photo, keyword)? {
             w.execute(
@@ -1067,13 +1114,13 @@ fn tag(w: &mut Write<'_>, photos: &[PhotoId], keyword: i64) -> Result<()> {
                 ),
                 &[photo, &keyword],
             )?;
-            any = true;
+            tagged.push(*photo);
         }
     }
-    if any {
+    if !tagged.is_empty() {
         super::keywords::stamp_applied(w, keyword)?;
     }
-    Ok(())
+    super::sidecar::enqueue_if_auto(w, &tagged, SidecarFields::KEYWORDS)
 }
 
 /// Set Copy as Master moved the faces of `old` to `new`: the keywords of the people
@@ -1096,7 +1143,8 @@ pub(super) fn follow_master(w: &mut Write<'_>, new: PhotoId, old: PhotoId) -> Re
 }
 
 /// Takes `keyword` off `photo` if naming a face gave it there, as [`tag`] noted.
-fn untag(w: &mut Write<'_>, photo: PhotoId, keyword: i64) -> Result<()> {
+/// Says whether the keyword was taken off.
+fn untag(w: &mut Write<'_>, photo: PhotoId, keyword: i64) -> Result<bool> {
     let given = w.execute(
         sql!("DELETE FROM face_keywords WHERE photo=? AND keyword=?"),
         &[&photo, &keyword],
@@ -1106,8 +1154,9 @@ fn untag(w: &mut Write<'_>, photo: PhotoId, keyword: i64) -> Result<()> {
             sql!("DELETE FROM photo_keywords WHERE photo=? AND keyword=?"),
             &[&photo, &keyword],
         )?;
+        super::sidecar::enqueue_if_auto(w, &[photo], SidecarFields::KEYWORDS)?;
     }
-    Ok(())
+    Ok(given > 0)
 }
 
 /// A face's id, person, state, group and suggested name, as [`PeopleRows`] keeps it.
@@ -1333,6 +1382,19 @@ impl std::fmt::Display for FaceDataDeleted {
 
 impl std::error::Error for FaceDataDeleted {}
 
+/// Why [`Catalog::name_faces`] named nobody: every face it was given was replaced by a
+/// rescan, or deleted, meanwhile.
+#[derive(Debug)]
+pub struct FacesChanged;
+
+impl std::fmt::Display for FacesChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the faces changed meanwhile")
+    }
+}
+
+impl std::error::Error for FacesChanged {}
+
 /// How many times all face data was deleted ([`FACE_DATA_DELETIONS`]).
 fn face_data_deletions(db: &impl Reads) -> Result<i64> {
     let count: Option<String> = db.read_optional(
@@ -1479,7 +1541,19 @@ fn put(w: &mut Write<'_>, rows: &PeopleRows) -> Result<Restored> {
             &[person, person],
         )?;
     }
+    let mut had = Vec::new();
+    let mut given_before = BTreeSet::new();
     for photo in &photos {
+        had.push((*photo, keyword_ids(w, *photo)?));
+        for keyword in &scope.keywords {
+            let given: Option<i64> = w.read_optional(
+                sql!("SELECT 1 FROM face_keywords WHERE photo=? AND keyword=?"),
+                &[photo, keyword],
+            )?;
+            if given.is_some() {
+                given_before.insert((*photo, *keyword));
+            }
+        }
         for keyword in &scope.keywords {
             w.execute(
                 sql!("DELETE FROM photo_keywords WHERE photo=? AND keyword=?"),
@@ -1513,16 +1587,47 @@ fn put(w: &mut Write<'_>, rows: &PeopleRows) -> Result<Restored> {
             &[photo, keyword],
         )?;
     }
-    for photo in moved.iter().filter(|p| !photos.contains(p)) {
-        for keyword in &scope.keywords {
-            let named: i64 = w.read_one(
+    // A keyword the photo has by hand stays: Undo takes away only what naming gave
+    // (`face_keywords`). One naming gave stays too while a face of the same person is
+    // confirmed on the photo outside this change (in another window, say). One the
+    // photo no longer had (taken off by hand) is not put back. The sidecar is queued
+    // below, only where the keywords changed.
+    for (photo, had) in &had {
+        for keyword in scope.keywords.iter().filter(|k| had.contains(k)) {
+            let given = given_before.contains(&(*photo, *keyword));
+            if given && !confirmed_on(w, *photo, *keyword)? {
+                continue;
+            }
+            w.execute(
                 sql!(
-                    "SELECT count(*) FROM faces f JOIN people p ON p.id = f.person
-                     WHERE f.photo=? AND f.state='confirmed' AND p.keyword=?"
+                    "INSERT INTO photo_keywords(photo, keyword) VALUES (?, ?)
+                     ON CONFLICT DO NOTHING"
                 ),
                 &[photo, keyword],
             )?;
-            if named > 0 {
+            if given {
+                w.execute(
+                    sql!(
+                        "INSERT INTO face_keywords(photo, keyword) VALUES (?, ?)
+                         ON CONFLICT DO NOTHING"
+                    ),
+                    &[photo, keyword],
+                )?;
+            }
+        }
+    }
+    // Only where keywords changed: a write for nothing would make a sidecar where there
+    // is none, or put back keywords another application changed in one.
+    let mut changed = Vec::new();
+    for (photo, had) in had {
+        if keyword_ids(w, photo)? != had {
+            changed.push(photo);
+        }
+    }
+    super::sidecar::enqueue_if_auto(w, &changed, SidecarFields::KEYWORDS)?;
+    for photo in moved.iter().filter(|p| !photos.contains(p)) {
+        for keyword in &scope.keywords {
+            if confirmed_on(w, *photo, *keyword)? {
                 tag(w, &[*photo], *keyword)?;
             } else {
                 untag(w, *photo, *keyword)?;
@@ -1533,6 +1638,30 @@ fn put(w: &mut Write<'_>, rows: &PeopleRows) -> Result<Restored> {
     photos.sort_unstable();
     photos.dedup();
     Ok(Restored { photos, took_over })
+}
+
+/// Whether a face on `photo` is confirmed as the person `keyword` names, while that
+/// keyword is there to give.
+fn confirmed_on(w: &Write<'_>, photo: PhotoId, keyword: i64) -> Result<bool> {
+    let named: i64 = w.read_one(
+        sql!(
+            "SELECT count(*) FROM faces f JOIN people p ON p.id = f.person
+             JOIN keywords k ON k.id = p.keyword
+             WHERE f.photo=? AND f.state='confirmed' AND p.keyword=?"
+        ),
+        &[&photo, &keyword],
+    )?;
+    Ok(named > 0)
+}
+
+/// The keywords `photo` has.
+fn keyword_ids(w: &Write<'_>, photo: PhotoId) -> Result<BTreeSet<i64>> {
+    Ok(w.read::<i64>(
+        sql!("SELECT keyword FROM photo_keywords WHERE photo=?"),
+        &[&photo],
+    )?
+    .into_iter()
+    .collect())
 }
 
 /// Runs `change` on `faces` and `people` with their rows taken before and after it.
@@ -1908,6 +2037,24 @@ fn save_scan(w: &mut Write<'_>, scan: &FaceScan, saved: &mut SavedScans) -> Resu
     for o in &old {
         w.execute(sql!("DELETE FROM faces WHERE id=?"), &[&o.id])?;
         saved.removed.push(FaceId(o.id));
+    }
+    // A person whose last confirmed face here was not found again loses the keyword
+    // naming gave the photo, as unnaming the face would take it; one the user gave by
+    // hand stays ([`untag`]).
+    let lost: BTreeSet<i64> = old
+        .iter()
+        .filter(|o| o.state == "confirmed")
+        .filter_map(|o| o.person)
+        .collect();
+    for person in lost {
+        let keyword: Option<i64> =
+            w.read_optional(sql!("SELECT keyword FROM people WHERE id=?"), &[&person])?;
+        let Some(keyword) = keyword else {
+            continue;
+        };
+        if !confirmed_on(w, photo, keyword)? && untag(w, photo, keyword)? {
+            saved.untagged.push(photo);
+        }
     }
     w.execute(
         sql!(

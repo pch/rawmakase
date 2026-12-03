@@ -10,10 +10,33 @@ impl CatalogSession {
     pub(crate) fn set_finds_people(&mut self, on: bool) -> Result<()> {
         self.catalog.set_finds_people(on)
     }
-    /// Records scans read in the background. Names carried to a face found again
-    /// change no keyword, so nothing listed changes.
-    pub(crate) fn save_face_scans(&mut self, scans: &[FaceScan]) -> Result<SavedScans> {
-        self.catalog.save_face_scans(scans)
+    /// Records scans read in the background, started when all face data had been
+    /// deleted `deletions` times, where that was read. Names carried to a face found
+    /// again change no keyword; a person keyword taken off because its face was not
+    /// found again is listed again, and the sidecar writer told. The scans are saved
+    /// even when listing again fails.
+    pub(crate) fn save_face_scans(
+        &mut self,
+        scans: &[FaceScan],
+        deletions: Option<i64>,
+    ) -> Result<Committed<SavedScans>> {
+        let saved = match deletions {
+            Some(deletions) => self.catalog.save_face_scans_since(scans, deletions)?,
+            None => self.catalog.save_face_scans(scans)?,
+        };
+        let listed = if saved.untagged.is_empty() {
+            Ok(())
+        } else {
+            self.note_sidecar_dirty();
+            let mut ids = saved.untagged.clone();
+            ids.sort();
+            ids.dedup();
+            self.refresh_keywords(&ids)
+        };
+        Ok(Committed {
+            value: saved,
+            listed,
+        })
     }
     /// Writes grouping's answer for the faces it `known`s; `false` when finding people
     /// is off, as the catalog says then, and nothing was written.
@@ -39,6 +62,7 @@ impl CatalogSession {
             PeopleEdit::Merge { from, into } => self.catalog.merge_people(from, into)?,
             PeopleEdit::Delete(person) => self.catalog.delete_person(person)?,
         };
+        self.note_sidecar_dirty();
         let listed = self.relist_people(&change.before, &change.after, &[]);
         Ok(Committed {
             value: change,
@@ -57,6 +81,7 @@ impl CatalogSession {
         other: &PeopleRows,
     ) -> Result<Committed<bool>> {
         let restored = self.catalog.restore_people(rows)?;
+        self.note_sidecar_dirty();
         let listed = self.relist_people(rows, other, &restored.photos);
         Ok(Committed {
             value: restored.took_over,
@@ -156,6 +181,109 @@ mod tests {
         assert!(keywords(&session, copy).is_empty());
         session.restore_people(&named.after, &named.before)?;
         assert_eq!(keywords(&session, copy), ["Ann < People"]);
+        Ok(())
+    }
+
+    /// A name given or undone changes keywords, so the sidecar writer is told there is
+    /// something to write, rather than find it at the next unrelated change.
+    #[test]
+    fn naming_and_its_undo_wake_the_sidecar_writer() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let folder = directory.path().join("photos");
+        std::fs::create_dir(&folder)?;
+        image::RgbImage::new(8, 8).save(folder.join("a.jpg"))?;
+        let path = directory.path().join("library.rawmakase");
+        let mut catalog = Catalog::create(&path)?;
+        catalog.add_folder(&folder)?;
+        let photo = catalog.photos()?[0].id;
+        catalog.set_finds_people(true)?;
+        catalog.set_sidecar_settings(crate::catalog::SidecarSettings {
+            auto_write: true,
+            naming: crate::catalog::SidecarNaming::FullExtension,
+        })?;
+        let saved = catalog.save_face_scans(&[FaceScan {
+            photo,
+            model: "faces".into(),
+            identity: crate::storage::Identity::read(&folder.join("a.jpg"))?,
+            size: (8, 8),
+            orientation: Some(1),
+            faces: vec![FoundFace {
+                bbox: [0.1, 0.1, 0.5, 0.5],
+                score: 0.9,
+                pixels: 100.,
+                landmarks: [[0.2, 0.2]; 5],
+                embedding: vec![1., 0.],
+            }],
+        }])?;
+        drop(catalog);
+        let mut session = CatalogSession::open(&CatalogLocation::from(&path))?.session;
+        session.take_sidecar_dirty();
+        let change = session
+            .change_people(PeopleEdit::Name(saved.added, "Ann".into()))?
+            .value;
+        assert!(session.take_sidecar_dirty(), "named");
+        session.restore_people(&change.before, &change.after)?;
+        assert!(session.take_sidecar_dirty(), "undone");
+        Ok(())
+    }
+
+    /// A rescan that loses the only face named Ann takes Ann's keyword off the photo
+    /// in the catalog, so the photo's keywords are listed again and the sidecar writer
+    /// is told, as a name taken away by hand would.
+    #[test]
+    fn a_rescan_that_takes_a_keyword_away_lists_it_and_wakes_the_sidecar_writer() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let folder = directory.path().join("photos");
+        std::fs::create_dir(&folder)?;
+        image::RgbImage::new(8, 8).save(folder.join("a.jpg"))?;
+        let path = directory.path().join("library.rawmakase");
+        let mut catalog = Catalog::create(&path)?;
+        catalog.add_folder(&folder)?;
+        let photo = catalog.photos()?[0].id;
+        catalog.set_finds_people(true)?;
+        catalog.set_sidecar_settings(crate::catalog::SidecarSettings {
+            auto_write: true,
+            naming: crate::catalog::SidecarNaming::FullExtension,
+        })?;
+        let scan = |bbox| FaceScan {
+            photo,
+            model: "faces".into(),
+            identity: crate::storage::Identity::read(&folder.join("a.jpg")).unwrap(),
+            size: (8, 8),
+            orientation: Some(1),
+            faces: vec![FoundFace {
+                bbox,
+                score: 0.9,
+                pixels: 100.,
+                landmarks: [[0.2, 0.2]; 5],
+                embedding: vec![1., 0.],
+            }],
+        };
+        let saved = catalog.save_face_scans(&[scan([0.1, 0.1, 0.3, 0.3])])?;
+        drop(catalog);
+        let mut session = CatalogSession::open(&CatalogLocation::from(&path))?.session;
+        session.change_people(PeopleEdit::Name(saved.added, "Ann".into()))?;
+        let keywords = |session: &CatalogSession| {
+            session
+                .photos()
+                .iter()
+                .find(|p| p.id == photo)
+                .map(|p| p.keywords.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(keywords(&session), ["Ann < People"]);
+        session.take_sidecar_dirty();
+        // The file changed, so the scan that follows replaces the faces found before.
+        image::RgbImage::new(16, 16).save(folder.join("a.jpg"))?;
+        let rescanned = session.save_face_scans(&[scan([0.6, 0.6, 0.9, 0.9])], None)?;
+        assert!(rescanned.listed.is_ok());
+        assert_eq!(
+            rescanned.value.removed.len(),
+            1,
+            "the named face was not found again"
+        );
+        assert!(keywords(&session).is_empty());
+        assert!(session.take_sidecar_dirty());
         Ok(())
     }
 }
