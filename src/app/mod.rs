@@ -38,6 +38,11 @@ pub(crate) struct Editor {
     /// Frame/timer wake requests accumulated by `&mut Editor` methods and
     /// drained by [`Self::tick`] into [`crate::app::shell::host::TickSchedule`].
     schedule: crate::app::shell::host::ScheduleAccumulator,
+    /// Host adapter presenting uniform [`crate::app::shell::host::HostRequest`]
+    /// file/folder/save dialogs.
+    dialog_runner: crate::app::shell::host::DialogRunner,
+    /// Continuations for in-flight [`crate::app::shell::host::HostRequest`] dialogs.
+    pending_dialogs: crate::app::shell::dialogs::PendingDialogs,
     /// The session: the preferences it holds, the place it remembers, and its file.
     session: crate::app::preferences::session::SessionState,
     /// What waits for the next catalog: the launch place, a photo from outside.
@@ -513,6 +518,8 @@ impl Editor {
             host: crate::app::shell::host::HostState::occluded(std::time::Instant::now()),
             tick_now: None,
             schedule: Default::default(),
+            dialog_runner: crate::app::shell::dialogs::rfd_dialog_runner(),
+            pending_dialogs: Default::default(),
             session: session_state,
             library: None,
             module: Module::Develop,

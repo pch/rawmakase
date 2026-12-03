@@ -466,34 +466,38 @@ impl Editor {
         if !self.activity.begin_dialog() {
             return;
         }
-        let ctx = self.context.clone();
-        crate::app::task::spawn(
-            self.tx.clone(),
-            ctx,
-            move |tx| {
-                let chosen = match &target {
-                    PathTarget::Package => rfd::FileDialog::new()
-                        .add_filter("RAWmakase extension", &["rmext"])
-                        .pick_file(),
-                    PathTarget::Folder
-                    | PathTarget::Setting { folder: true, .. }
-                    | PathTarget::Control { folder: true, .. } => {
-                        rfd::FileDialog::new().pick_folder()
-                    }
-                    PathTarget::Control { extensions, .. } if !extensions.is_empty() => {
-                        rfd::FileDialog::new()
-                            .add_filter("Files", extensions)
-                            .pick_file()
-                    }
-                    PathTarget::Setting { .. } | PathTarget::Control { .. } => {
-                        rfd::FileDialog::new().pick_file()
-                    }
-                };
-                let _ = tx.send(Event::Extensions(Box::new(Done::Chosen(target, chosen))));
+        use crate::app::shell::host::{FileFilter, HostRequest};
+        let request = match &target {
+            PathTarget::Package => HostRequest::PickFile {
+                title: None,
+                directory: None,
+                filters: vec![FileFilter::new("RAWmakase extension", &["rmext"])],
+                multiple: false,
             },
-            |tx, _| {
-                let _ = tx.send(Event::DialogClosed);
+            PathTarget::Folder
+            | PathTarget::Setting { folder: true, .. }
+            | PathTarget::Control { folder: true, .. } => HostRequest::PickFolder {
+                title: None,
+                directory: None,
             },
+            PathTarget::Control { extensions, .. } if !extensions.is_empty() => {
+                HostRequest::PickFile {
+                    title: None,
+                    directory: None,
+                    filters: vec![FileFilter::new("Files", extensions)],
+                    multiple: false,
+                }
+            }
+            PathTarget::Setting { .. } | PathTarget::Control { .. } => HostRequest::PickFile {
+                title: None,
+                directory: None,
+                filters: Vec::new(),
+                multiple: false,
+            },
+        };
+        self.request_file_dialog(
+            request,
+            crate::app::shell::dialogs::DialogPurpose::Extension(target),
         );
     }
 

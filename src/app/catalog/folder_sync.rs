@@ -167,23 +167,15 @@ impl Editor {
         }
         let start = picker_start(&path);
         let title = format!("Find {}", file_name(&path));
-        crate::app::task::spawn(
-            self.tx.clone(),
-            ctx.clone(),
-            move |tx| {
-                let mut dialog = rfd::FileDialog::new().set_title(title);
-                if let Some(start) = start {
-                    dialog = dialog.set_directory(start);
-                }
-                let event = dialog
-                    .pick_file()
-                    .map(|file| Event::FileOnDiskPicked(photo, file))
-                    .unwrap_or(Event::DialogClosed);
-                let _ = tx.send(event);
+        let _ = ctx;
+        self.request_file_dialog(
+            crate::app::shell::host::HostRequest::PickFile {
+                title: Some(title),
+                directory: start,
+                filters: Vec::new(),
+                multiple: false,
             },
-            |tx, _| {
-                let _ = tx.send(Event::DialogClosed);
-            },
+            crate::app::shell::dialogs::DialogPurpose::FileOnDisk(photo),
         );
     }
     /// Starts Find on Disk for `photo` (a virtual copy stands for its

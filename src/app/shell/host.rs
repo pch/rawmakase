@@ -8,9 +8,72 @@
 //! - [`TickSchedule::immediate`] means **schedule the next display frame**; a
 //!   host must never spin synchronously in a tight loop when `immediate` is
 //!   `true`.
-#[cfg(test)]
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// File extension filter passed with a [`HostRequest`] file dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct FileFilter {
+    pub(in crate::app) name: String,
+    pub(in crate::app) extensions: Vec<String>,
+}
+
+impl FileFilter {
+    pub(in crate::app) fn new(name: impl Into<String>, extensions: &[impl AsRef<str>]) -> Self {
+        Self {
+            name: name.into(),
+            extensions: extensions
+                .iter()
+                .map(|ext| ext.as_ref().to_string())
+                .collect(),
+        }
+    }
+}
+
+/// Request from the editor core for the host to present a native file dialog.
+///
+/// Any frontend (`rfd`, `NSOpenPanel`, Win32, Electron IPC) handles these
+/// variants identically and delivers a [`HostDialogResult`] back via
+/// [`crate::app::worker::Event::HostDialog`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) enum HostRequest {
+    PickFile {
+        title: Option<String>,
+        directory: Option<PathBuf>,
+        filters: Vec<FileFilter>,
+        multiple: bool,
+    },
+    PickFolder {
+        title: Option<String>,
+        directory: Option<PathBuf>,
+    },
+    SaveFile {
+        title: Option<String>,
+        directory: Option<PathBuf>,
+        file_name: Option<String>,
+        filters: Vec<FileFilter>,
+    },
+}
+
+/// Outcome delivered back to the editor core when a [`HostRequest`] finishes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HostDialogResult {
+    /// User picked one or more paths (`Picked(vec![path])` for single-file,
+    /// folder, or save dialogs).
+    Picked(Vec<PathBuf>),
+    /// User cancelled the dialog or it closed without a selection.
+    Cancelled,
+}
+
+/// Correlates an issued [`HostRequest`] with its [`HostDialogResult`] event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct DialogId(pub(in crate::app) u64);
+
+/// Host adapter that presents a [`HostRequest`] without blocking the caller and
+/// invokes the completion callback once the user picks or cancels.
+pub(in crate::app) type DialogRunner =
+    Arc<dyn Fn(HostRequest, Box<dyn FnOnce(HostDialogResult) + Send>) + Send + Sync>;
 
 /// Shared worker wake callback, reused from [`crate::catalog_session::Wake`].
 pub(in crate::app) type Wake = crate::catalog_session::Wake;

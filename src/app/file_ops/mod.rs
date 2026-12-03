@@ -51,6 +51,7 @@ use folders::ChoosingParent;
 mod merge;
 use merge::Merged;
 mod import;
+pub(in crate::app) use import::Pick as ImportPick;
 pub(crate) use import::{
     Drive, FoundSome as ImportFound, ImportPlanned, Scanned as ImportScanned,
     Thumbnail as ImportThumbnail,
