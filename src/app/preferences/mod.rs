@@ -548,10 +548,12 @@ impl Editor {
         });
         form_row(ui, "Updates", |ui| self.automatic_updates_checkbox(ui));
         form_row(ui, "Quitting", |ui| {
+            let mut confirm_quit = self.close.confirm_quit();
             if ui
-                .checkbox(&mut self.confirm_quit, "Ask before quitting")
+                .checkbox(&mut confirm_quit, "Ask before quitting")
                 .changed()
             {
+                self.close.set_confirm_quit(confirm_quit);
                 let _ = self.save_session();
             }
         });

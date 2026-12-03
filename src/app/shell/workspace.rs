@@ -79,7 +79,7 @@ impl Editor {
             || self.merge_hdr.dialog_open()
             || self.merge_pano.dialog_open()
             || self.edit_in.asking.is_some()
-            || self.quit_asked
+            || self.close.is_asking_to_quit()
     }
     /// Carries out what the Library asked for this frame, in the order it asked
     /// (`library::outbox`). A request that opens a window (Remove Copy, Remove Folder,
@@ -417,7 +417,7 @@ impl Editor {
             && !self.onboarding.visible
             && !self.activity.is_busy()
             && !self.workspace_modal()
-            && !self.close_confirm;
+            && !self.close.is_confirming_work();
         // Edited previews take more than two cores only while the Library is
         // in front and nothing else renders, so Develop, exports and preview
         // builds keep the computer.
@@ -2457,7 +2457,7 @@ impl Editor {
         // Ask before quitting sends a Dock quit or a logout through the close
         // guard too, so it asks, and never past a question already open.
         crate::platform::quit::set_work_pending(
-            self.quitting_would_cut_off_work() || self.confirm_quit,
+            self.quitting_would_cut_off_work() || self.close.confirm_quit(),
         );
         if let Some(due) = self.document.edit.save_state().due_in() {
             // Just after it is due, so the frame finds it ready.
@@ -2467,43 +2467,42 @@ impl Editor {
     /// Keep editing, in the pending work's window: the close is given up, and
     /// the next one asks again if Ask before quitting is on.
     pub(in crate::app) fn keep_editing(&mut self) {
-        self.close_confirm = false;
-        self.close_after_work = false;
-        self.quit_confirmed = false;
+        self.close.keep_editing();
     }
     pub(in crate::app) fn pending_work(&mut self, ctx: &egui::Context) {
+        use crate::app::shell::close::{CloseDecision, CloseOutcome};
         // After this pass's edits, which `background` ran before.
         self.save_when_due(ctx);
         let closing = ctx.input(|i| i.viewport().close_requested());
-        // Ask before quitting, when chosen: before the guard below saves anything.
-        if closing && self.confirm_quit && !self.quit_confirmed && !self.close_anyway {
-            refuse_close(ctx);
-            self.quit_asked = true;
-        } else if closing {
-            let until = Instant::now() + crate::app::shell::exit::DEADLINE;
-            let anyway = std::mem::take(&mut self.close_anyway);
-            // A file operation stops after the photo under way; closing
-            // waits for it, or goes anyway, saving nothing while it holds
-            // the catalog (the open edit was saved before it began, and the
-            // journal leaves what it cut short to recovery).
-            self.file_ops.stop();
-            let flushed = if !anyway && self.closing_waits_for().is_some() {
-                None
-            } else if anyway && self.activity.is_changing_files() {
-                Some(Flushed::Saved)
-            } else {
-                Some(self.flush_by(until))
-            };
-            if flushed == Some(Flushed::Saved) {
-                self.quit_by = Some(until);
-            } else {
-                refuse_close(ctx);
-                self.close_confirm = true;
-                // Work still running, or a save still in flight, closes once done.
-                self.close_after_work = flushed != Some(Flushed::Failed);
+        if closing {
+            match self.close.on_close_requested() {
+                // Ask before quitting, when chosen: before the guard below saves anything.
+                CloseDecision::AskQuit => refuse_close(ctx),
+                CloseDecision::Evaluate { anyway } => {
+                    let until = Instant::now() + crate::app::shell::exit::DEADLINE;
+                    // A file operation stops after the photo under way; closing
+                    // waits for it, or goes anyway, saving nothing while it holds
+                    // the catalog (the open edit was saved before it began, and the
+                    // journal leaves what it cut short to recovery).
+                    self.file_ops.stop();
+                    let outcome = if !anyway && self.closing_waits_for().is_some() {
+                        CloseOutcome::WaitingForWork
+                    } else if anyway && self.activity.is_changing_files() {
+                        CloseOutcome::Ready
+                    } else {
+                        match self.flush_by(until) {
+                            Flushed::Saved => CloseOutcome::Ready,
+                            Flushed::Late => CloseOutcome::SaveLate,
+                            Flushed::Failed => CloseOutcome::SaveFailed,
+                        }
+                    };
+                    if !self.close.finish_close_evaluation(outcome, until) {
+                        refuse_close(ctx);
+                    }
+                }
             }
         }
-        if self.quit_asked
+        if self.close.is_asking_to_quit()
             && let Some(quit) = crate::app::ui::widgets::confirm_modal(
                 ctx,
                 "confirm-quit",
@@ -2513,19 +2512,18 @@ impl Editor {
                 &[("Cancel", false), ("Quit", true)],
                 false,
             )
+            && self.close.answer_quit(quit)
         {
-            self.quit_asked = false;
-            if quit {
-                self.quit_confirmed = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-        }
-        if self.close_after_work && self.closing_waits_for().is_none() && !self.autosave.busy() {
-            self.close_confirm = false;
-            self.close_after_work = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        if self.close_confirm {
+        if self.close.is_waiting_for_work()
+            && self.closing_waits_for().is_none()
+            && !self.autosave.busy()
+        {
+            self.close.finish_waiting_for_work();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if self.close.is_confirming_work() {
             let waits_for = self.closing_waits_for();
             egui::Window::new("Work still pending").show(ctx, |ui| {
                 ui.label(if let Some(work) = &waits_for {
@@ -2566,9 +2564,7 @@ impl Editor {
                     if waits_for.as_deref() == Some(AUTO_SYNC) {
                         self.abandon_auto_sync();
                     }
-                    self.close_anyway = true;
-                    self.close_confirm = false;
-                    self.close_after_work = false;
+                    self.close.request_close_anyway();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 if waits_for.is_none() && ui.button("Close without saving").clicked() {
@@ -2576,8 +2572,7 @@ impl Editor {
                     if let Some(library) = &mut self.library {
                         library.discard_drafts();
                     }
-                    self.close_confirm = false;
-                    self.close_after_work = false;
+                    self.close.close_without_saving();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });

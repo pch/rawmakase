@@ -1,6 +1,7 @@
 //! The window around the modules: the workspace, its chrome and menus, messages, undo and quitting.
 pub(in crate::app) mod automation;
 pub(in crate::app) mod chrome;
+pub(in crate::app) mod close;
 pub(in crate::app) mod commands;
 pub(in crate::app) mod crash_log;
 pub(in crate::app) mod dialogs;

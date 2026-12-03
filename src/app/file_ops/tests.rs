@@ -574,7 +574,7 @@ fn closing_stops_a_running_removal_and_close_anyway_closes() -> anyhow::Result<(
             .contains(&egui::ViewportCommand::CancelClose)
     );
     // Close anyway goes, saving nothing while the catalog is held.
-    e.close_anyway = true;
+    e.close.request_close_anyway();
     let mut output = ctx.run_ui(close_request(), |ui| e.pending_work(ui.ctx()));
     output.textures_delta.clear();
     assert!(
@@ -582,7 +582,7 @@ fn closing_stops_a_running_removal_and_close_anyway_closes() -> anyhow::Result<(
             .commands
             .contains(&egui::ViewportCommand::CancelClose)
     );
-    assert!(e.quit_by.is_some());
+    assert!(e.close.deadline().is_some());
     Ok(())
 }
 
