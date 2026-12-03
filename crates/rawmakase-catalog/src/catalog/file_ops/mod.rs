@@ -72,7 +72,7 @@ pub use import::{
     import_companions, plan_import, scan_file, suspected_duplicates,
 };
 pub use journal::OperationId;
-pub(in crate::catalog) use lock::opening;
+pub(in crate::catalog) use lock::{OperationLock, opening, try_acquire_for_sidecar};
 pub use merge::{Collisions, Duplicates, Hashing, MergeChoice, MergeCounts, MergeWith};
 pub use names::{NameProblem, photo_name_problem};
 pub use plan::plan;

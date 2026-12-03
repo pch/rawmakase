@@ -682,7 +682,7 @@ impl crate::app::Editor {
         if let Some(pinned) = self.scope_pin() {
             return Some(pinned);
         }
-        let selected = self.view.masking.selected?;
+        let selected = self.selected_mask()?;
         (self.view.vectorscope.mask_only
             && self.view.is(Tool::Mask)
             && selected < self.document.edit.recipe().masks.len())
@@ -1046,18 +1046,18 @@ mod tests {
         assert_eq!(due_mask(&e), None, "no mask selected");
         e.view.set_tool(Tool::Mask);
         assert_eq!(due_mask(&e), None, "the Mask tool, no mask selected");
-        e.view.masking.selected = Some(0);
+        e.select_mask(Some(0), None);
         assert_eq!(due_mask(&e), Some(0));
         e.view.vectorscope.mask_only = false;
         assert_eq!(due_mask(&e), None, "Selected Mask Only off");
         e.view.vectorscope.mask_only = true;
-        e.view.masking.selected = Some(3);
+        e.select_mask(Some(3), None);
         assert_eq!(due_mask(&e), None, "no such mask");
         // One the edit has but the frame, rendered before it, doesn't yet.
         e.document.edit.setup_mut().masks.push(Default::default());
-        e.view.masking.selected = Some(1);
+        e.select_mask(Some(1), None);
         assert_eq!(due_mask(&e), None, "not in the frame's edit");
-        e.view.masking.selected = Some(0);
+        e.select_mask(Some(0), None);
         assert_eq!(due_mask(&e), None, "the frame's masks aren't the edit's");
         e.document.edit.setup_mut().masks.pop();
         e.view.compare = crate::app::develop::before_after::Compare::BeforeOnly;
@@ -1150,14 +1150,14 @@ mod tests {
         e.show_rendered(&rendered, masked);
         let due_mask = |e: &crate::app::Editor| e.vectorscope_due().unwrap().0.mask;
         e.view.set_tool(Tool::Mask);
-        e.view.masking.selected = Some(1);
+        e.select_mask(Some(1), None);
         e.set_scope_pin(Some(1));
         e.view.set_tool(Tool::None);
         assert_eq!(due_mask(&e), Some(1), "the whole photo's controls");
         e.view.set_tool(Tool::Crop);
         assert_eq!(due_mask(&e), Some(1), "another tool");
         e.view.set_tool(Tool::Mask);
-        e.view.masking.selected = Some(0);
+        e.select_mask(Some(0), None);
         assert_eq!(due_mask(&e), Some(1), "another mask selected");
         e.view.vectorscope.mask_only = false;
         assert_eq!(due_mask(&e), Some(1), "Selected Mask Only off");

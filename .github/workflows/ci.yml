@@ -406,6 +406,7 @@ jobs:
           /tmp/rawmakase-parity-tests/bin/pip install numpy pillow
           /tmp/rawmakase-parity-tests/bin/python -m unittest discover -s scripts/cameras
           /tmp/rawmakase-parity-tests/bin/python -m unittest discover -s scripts/corpus
+          /tmp/rawmakase-parity-tests/bin/python -m unittest discover -s scripts/film-looks
 
   crates:
     name: Crates without native libraries

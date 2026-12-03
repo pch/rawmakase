@@ -471,17 +471,20 @@ impl Editor {
     /// What the active tool draws into the rendered preview.
     pub(in crate::app) fn overlay(&self) -> crate::app::worker::Overlay {
         use crate::app::{develop::state::Tool, worker::Overlay};
+        if let Some(view) = self.view.sharpening_preview {
+            return Overlay::Sharpening(view);
+        }
         match self.view.tool() {
             Tool::Remove | Tool::AiRetouch if self.view.retouch.visualize => {
                 Overlay::Spots(self.view.retouch.threshold)
             }
             // It would cover what a held slider label shows.
             Tool::Mask if self.preview.peek.is_peeking() => Overlay::None,
-            Tool::Mask => match self.view.masking.hovered().or(self
+            Tool::Mask => match self
                 .view
                 .masking
-                .selected
-                .filter(|_| self.view.masking.overlay))
+                .hovered()
+                .or(self.selected_mask().filter(|_| self.view.masking.overlay))
             {
                 Some(index) if index < self.document.edit.recipe().masks.len() => Overlay::Mask {
                     index,
@@ -589,6 +592,7 @@ impl Editor {
                 }
                 Some(_) => crate::app::develop::state::RenderedAi::Partial,
             };
+            let overlay = self.overlay();
             let (id, cancel) = self.preview.start(
                 let_finish,
                 crate::app::develop::state::Pending {
@@ -601,6 +605,7 @@ impl Editor {
                     frame: [geometry.width, geometry.height],
                     crop: geometry.crop(),
                     ai: rendered_ai,
+                    sharpening_view: matches!(overlay, crate::app::worker::Overlay::Sharpening(_)),
                 },
             );
             self.request_ai_denoise(&image, &geometry, region);
@@ -623,7 +628,7 @@ impl Editor {
                 thumbnail,
                 samples: self.wants_samples(),
                 scope: self.view.vectorscope.shown,
-                overlay: self.overlay(),
+                overlay,
                 ai,
                 drawn: self.preview.presented(),
                 hdr,

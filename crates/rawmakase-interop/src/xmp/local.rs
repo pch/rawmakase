@@ -10,7 +10,8 @@
 //! are assumed to use the same frame and units; their shape details are not verified.
 use crate::model::image_frame::ImageFrame;
 use crate::model::masks::{
-    BrushStroke, LocalAdjust, MAX_GROUPS, MaskComponent, MaskGroup, MaskOp, MaskShape,
+    BrushStroke, LocalAdjust, MAX_GROUPS, MaskComponent, MaskGroup, MaskOp, MaskShape, add_mask,
+    fit_name,
 };
 use crate::model::red_eye::{EyeKind, RedEyeOp};
 use crate::model::retouch::{RetouchMode, RetouchOp, RetouchShape};
@@ -181,10 +182,14 @@ pub fn convert(local: &BTreeMap<String, Node>, image: ImageFrame) -> ConvertedLo
             any = true;
             for c in list.items() {
                 match correction(c, &frame) {
-                    Ok(Some(g)) if groups.len() < MAX_GROUPS => groups.push(g),
-                    Ok(Some(g)) => edits
-                        .skipped
-                        .push(format!("{}: more than {} masks", g.name, MAX_GROUPS)),
+                    Ok(Some(g)) => {
+                        let name = g.name.clone();
+                        if add_mask(&mut groups, g).is_err() {
+                            edits
+                                .skipped
+                                .push(format!("{name}: more than {MAX_GROUPS} masks"));
+                        }
+                    }
                     Ok(None) => {}
                     Err(e) => {
                         let name = c.text("CorrectionName").unwrap_or("A mask");
@@ -472,12 +477,7 @@ fn dabs(mask: &Node) -> Result<(Vec<Vec<[f32; 2]>>, f32)> {
 /// One of Lightroom's local corrections as a mask, or `None` when it has no effect.
 fn correction(c: &Node, frame: &Frame) -> Result<Option<MaskGroup>> {
     let mut group = MaskGroup {
-        name: c
-            .text("CorrectionName")
-            .unwrap_or("")
-            .chars()
-            .take(64)
-            .collect(),
+        name: fit_name(c.text("CorrectionName").unwrap_or("")).into(),
         amount: c.num("CorrectionAmount").unwrap_or(1.).clamp(0., 2.),
         hidden: c.flag("CorrectionActive") == Some(false),
         adjust: adjustments(c)?,

@@ -516,22 +516,29 @@ identity, task generation, content-input epoch, canonical input key and a target
 guard. Do not use a
 bare component index as the identity of an asynchronous operation.
 
-For this release, use a session-owned monotonically increasing **mask structure
-epoch**, with indices valid only inside that epoch. Any component/group addition,
-deletion, duplication, reordering or shape replacement invalidates it; whole-recipe
-replacement, undo/redo and snapshot restore also invalidate it, even if resulting
-values equal earlier values. Enforce this in the session mutation boundary,
-including UI and command edits. Adjustment/name/visibility changes can remain
-valid and must survive completion. This avoids adding persistent IDs to all old
-masks solely for jobs; a future concurrent mask editor can introduce IDs with its
-own migration.
+A request names its mask by the mask's **identity in the edit session**
+(`MaskId`, given by `EditSession::mask_id` and found again with
+`EditSession::mask_index`), never by its index. History keeps the identity
+with every state, so it survives Undo, Redo, History clicks, renames and edits
+to the mask's components; a deleted mask, or one undone away, is gone, and a
+Duplicate's copy is another mask. The identity is session-only: no saved format
+holds it, so it needs no migration. A History read back with the edit gets
+its identities once, step by step, as the photo opens; masks that come
+without one of the session's (a preset, a stored snapshot, a paste, the
+program's undo log's copy from an earlier opening) take the identity of the
+mask they replace where they align with it, or a new one. The app's mask selection, the
+vectorscope's pin, a rename and a waiting shape name their mask the same way.
+Edits to other masks, their shapes included, leave a request alone; a request
+whose mask is gone is refused with "The masks changed".
 
 Before commit, check every captured guard, content-input epoch and resource limits.
-For an existing component, also verify its expected shape/content reference.
+For an existing component, also verify its expected shape/content reference: a
+component is named by its place in its mask, and the shape it had when asked.
 Commit onto the current recipe, changing only the intended component. A manual
 shape correction made during regeneration cancels that result rather than being
-overwritten. New group creation also captures the structure epoch. Duplicate
-clicks coalesce; old successes and failures cannot finish a newer task.
+overwritten. A new mask's request names no mask, and adds one wherever the
+masks are then, within the mask limit. Duplicate clicks coalesce; old successes
+and failures cannot finish a newer task.
 
 Every success, error, panic, cancellation and channel disconnection clears the
 owning busy state. Cancellation invalidates acceptance immediately and asks the
@@ -809,8 +816,9 @@ Deliberate differences from the plan above:
 - Rasters are resolved through one process-wide store with a catalog-backed loader,
   not a `MaskAssets` value passed into every job. Rendering fails on an unresolvable
   raster; opening a photo whose raster is missing protects the edit from saving.
-- The mask structure epoch is a fingerprint of the masks' structure plus the spots and
-  red eye, compared when a result arrives. Raster memory limits are the per-raster
+- A request's guard is its mask's identity in the edit session, a regenerated
+  component's shape, and a fingerprint of the spots and red eye, compared when a
+  result arrives. Raster memory limits are the per-raster
   limit and a 256 MB per-edit admission check, not process-wide leases.
 - Transfer of raster masks to another photo skips them with a note instead of
   rejecting the whole transfer; presets reject them. No Library-wide `EditSource`

@@ -535,8 +535,12 @@ pub(in crate::app) enum PhotoAction {
     FindOnDisk,
     Edit(crate::app::library::photo_metadata::Edit),
     Copy(super::CopyAction),
+    /// Save Metadata to Files.
+    SaveMetadata,
     /// Read Metadata from Files.
     ReadMetadata,
+    /// Edit Capture Time….
+    EditCaptureTime,
     /// Remove from Catalog.
     Remove,
     /// Move to Trash.
@@ -585,6 +589,12 @@ pub(in crate::app) const EXPORT_SHORTCUTS: (&str, &str) = if cfg!(target_os = "m
     ("⇧⌘E", "⌥⇧⌘E")
 } else {
     ("Ctrl+Shift+E", "Ctrl+Alt+Shift+E")
+};
+/// Save Metadata to Files's shortcut, as Lightroom's Cmd+S / Ctrl+S.
+pub(in crate::app) const SAVE_METADATA_SHORTCUT: &str = if cfg!(target_os = "macos") {
+    "⌘S"
+} else {
+    "Ctrl+S"
 };
 /// Edit In's shortcut for the first external editor, as Lightroom's Edit in
 /// Photoshop.
@@ -957,8 +967,29 @@ pub(in crate::app) fn photo_menu(
             ui.close();
         }
         menu_separator(ui);
+        if menu_item(
+            ui,
+            "Save Metadata to Files",
+            SAVE_METADATA_SHORTCUT,
+            true,
+            false,
+        ) {
+            action = Some(PhotoAction::SaveMetadata);
+            ui.close();
+        }
         if menu_item(ui, "Read Metadata from Files…", "", true, false) {
             action = Some(PhotoAction::ReadMetadata);
+            ui.close();
+        }
+        // Its window is the Library's.
+        if menu_item(
+            ui,
+            "Edit Capture Time…",
+            "",
+            module == super::Module::Library,
+            false,
+        ) {
+            action = Some(PhotoAction::EditCaptureTime);
             ui.close();
         }
         if menu_item(ui, "Rename…", "F2", true, false) {

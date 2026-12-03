@@ -26,7 +26,8 @@ use crate::color::OutputSpace;
 use crate::color::hdr_output::HdrOutput;
 use crate::export_settings::{ExportOptions, Format};
 use crate::library::{
-    AiDenoise, Context, Decode, Existing, ExportRequest, ExportSettings, Parameter, RawDefaults,
+    AiDenoise, Context, Decode, Existing, ExportRequest, ExportSettings, GuidedUpright, Parameter,
+    RawDefaults,
 };
 use crate::{camera_data, develop};
 use anyhow::{Result, anyhow, ensure};
@@ -290,10 +291,12 @@ fn with_desktops_cache(
 fn library_gpu() -> crate::library::GpuOptions {
     use crate::library::{GpuBackend, GpuOptions, wgpu};
     let options = crate::environment::gpu_options();
+    // A backend the library gains later is one the desktop doesn't open.
     let backend = |b: GpuBackend| match b {
-        GpuBackend::Metal => wgpu::Backends::METAL,
-        GpuBackend::Vulkan => wgpu::Backends::VULKAN,
-        GpuBackend::Dx12 => wgpu::Backends::DX12,
+        GpuBackend::Metal => Some(wgpu::Backends::METAL),
+        GpuBackend::Vulkan => Some(wgpu::Backends::VULKAN),
+        GpuBackend::Dx12 => Some(wgpu::Backends::DX12),
+        _ => None,
     };
     let dxc_dir = match &options.backend_options.dx12.shader_compiler {
         wgpu::Dx12Compiler::DynamicDxc { dxc_path, .. } => std::path::Path::new(dxc_path)
@@ -305,7 +308,7 @@ fn library_gpu() -> crate::library::GpuOptions {
         backends: GpuBackend::ALL
             .iter()
             .copied()
-            .filter(|b| options.backends.contains(backend(*b)))
+            .filter(|&b| backend(b).is_some_and(|b| options.backends.contains(b)))
             .collect(),
         flags: options.flags,
         power_preference: options.power_preference,
@@ -449,7 +452,13 @@ pub fn render(
         } else {
             None
         };
-        edit = photo.apply_settings(&edit, &preset, measured)?;
+        let applied = photo.apply_settings(&edit, &preset, measured)?;
+        // Guides corrected only as nearly as they allow say why here, once;
+        // the export measures guides that corrected nothing and notes them.
+        if let Some(why @ GuidedUpright::Partial(_)) = applied.upright {
+            writeln!(console.err, "{}: {why}", output.display())?;
+        }
+        edit = applied.recipe;
         if let Some(e) = o.exposure {
             photo.set(&mut edit, Parameter::Exposure, e)?;
         }
@@ -503,26 +512,24 @@ pub fn render(
     );
     let ai = edit.uses_ai_denoise().then(|| ctx.ai_denoise());
     ensure_ai_denoise_installed(ai.as_ref())?;
-    let request = ExportRequest {
-        settings: ExportSettings {
-            color_space: o.color_space,
-            hdr: o.hdr_output(),
-            quality: o
-                .jxl_quality
-                .or(o.quality)
-                .unwrap_or(ExportSettings::default().quality),
-            jxl_lossy: o.jxl_quality.is_some(),
-            long_edge: (o.max_edge > 0).then_some(o.max_edge),
-            ..command_line_settings()
-        },
-        existing: if o.overwrite {
-            Existing::Replace
-        } else {
-            Existing::Refuse
-        },
-        ai_denoise: ai.clone(),
-        ..ExportRequest::new(output)
+    let mut request = ExportRequest::new(output);
+    request.settings = ExportSettings {
+        color_space: o.color_space,
+        hdr: o.hdr_output(),
+        quality: o
+            .jxl_quality
+            .or(o.quality)
+            .unwrap_or(ExportSettings::default().quality),
+        jxl_lossy: o.jxl_quality.is_some(),
+        long_edge: (o.max_edge > 0).then_some(o.max_edge),
+        ..command_line_settings()
     };
+    request.existing = if o.overwrite {
+        Existing::Replace
+    } else {
+        Existing::Refuse
+    };
+    request.set_ai_denoise(ai.clone());
     let exported = photo.export(&edit, &request, cancel, |_| {});
     if let Some(ai) = ai {
         ai.stop(AI_DENOISE_DEADLINE);
@@ -875,31 +882,41 @@ pub fn render_batch(
         .recipe;
     let mut ai: Option<AiDenoise> = None;
     for job in jobs.iter().filter(|j| !j.output.exists()) {
-        let rendered = (|| -> Result<Vec<crate::library::Notice>> {
+        // What the job had to say, in the desktop's words.
+        let rendered = (|| -> Result<Vec<String>> {
             let space = match &job.color_space {
                 Some(name) => parse_color_space(name).map_err(anyhow::Error::msg)?,
                 None => o.color_space,
             };
             check_output(&job.output, space)?;
             let preset = ctx.load_preset(&job.xmp)?;
-            let edit = photo.apply_settings(&base, &preset, Some(&image))?;
+            let applied = photo.apply_settings(&base, &preset, Some(&image))?;
+            // As `render` says it: guides that corrected nothing are noted by
+            // the export, which measures them again.
+            let partly = applied
+                .upright
+                .filter(|why| matches!(why, GuidedUpright::Partial(_)));
+            let edit = applied.recipe;
             if edit.uses_ai_denoise() && ai.is_none() {
                 ai = Some(ctx.ai_denoise());
             }
             if edit.uses_ai_denoise() {
                 ensure_ai_denoise_installed(ai.as_ref())?;
             }
-            let request = ExportRequest {
-                settings: ExportSettings {
-                    color_space: space,
-                    quality: o.quality.unwrap_or(ExportSettings::default().quality),
-                    long_edge: (job.max_edge > 0).then_some(job.max_edge),
-                    ..command_line_settings()
-                },
-                ai_denoise: ai.clone(),
-                ..ExportRequest::new(&job.output)
+            let mut request = ExportRequest::new(&job.output);
+            request.settings = ExportSettings {
+                color_space: space,
+                quality: o.quality.unwrap_or(ExportSettings::default().quality),
+                long_edge: (job.max_edge > 0).then_some(job.max_edge),
+                ..command_line_settings()
             };
-            Ok(photo.export(&edit, &request, cancel, |_| {})?.notices)
+            request.set_ai_denoise(ai.clone());
+            let notices = photo.export(&edit, &request, cancel, |_| {})?.notices;
+            Ok(partly
+                .iter()
+                .map(ToString::to_string)
+                .chain(notices.iter().map(ToString::to_string))
+                .collect())
         })();
         match rendered {
             Ok(notices) => {

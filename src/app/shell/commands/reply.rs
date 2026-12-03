@@ -96,6 +96,10 @@ pub(in crate::app) enum Outcome {
         added: usize,
         removed: usize,
     },
+    /// A photo's Title, Caption and Note after `set_photo_metadata`.
+    PhotoText {
+        photo: super::photo_text::PhotoText,
+    },
     Presets {
         presets: Vec<super::preset::PresetSummary>,
     },

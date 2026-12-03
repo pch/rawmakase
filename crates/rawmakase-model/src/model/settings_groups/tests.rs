@@ -1359,3 +1359,147 @@ fn the_negative_conversion_group_moves_the_conversion_and_nothing_else() {
         vec!["Negative Conversion applies to RAW and rendered files separately".to_string()]
     );
 }
+
+/// What a colour negative conversion turned on over RAWmakase Color brings another
+/// photo (`Recipe::set_negative_film`): the conversion and RAWmakase Standard.
+fn colour_conversion_step(
+    m: &Metadata,
+) -> (
+    Recipe,
+    GroupSelection,
+    Vec<Arc<crate::camera_profiles::CameraProfile>>,
+) {
+    use crate::model::negative::FilmType;
+    use crate::model::recipe::ProfilePreference;
+    let profiles = crate::camera_profiles::listed_from(&[], m).profiles;
+    let mut source = Recipe::with_profile_preference(m, &profiles, ProfilePreference::Rawmakase);
+    source.set_negative_film(Some(FilmType::Colour));
+    assert_eq!(
+        source.profile.as_ref().unwrap().name,
+        crate::camera_profiles::open::STANDARD
+    );
+    let mut selection = GroupSelection::none();
+    selection.set(SettingGroup::NegativeConversion, GroupInclusion::Included);
+    selection.set(SettingGroup::TreatmentAndProfile, GroupInclusion::Included);
+    (source, selection, profiles)
+}
+
+/// RAWmakase Standard brought over a raw of the same camera whose profile is
+/// RAWmakase Color at 100% only takes the look off: the photo takes its own Color's
+/// Standard, and keeps its white balance (gains, Temp and Tint) and its baseline
+/// exposure bit for bit, an as-shot white balance beyond the controls' range and a
+/// baseline the camera's data no longer gives among them. (It used to reset the
+/// baseline and read Temp and Tint back through Standard, which moved those gains.)
+#[test]
+fn rawmakase_standard_over_rawmakase_color_keeps_white_balance_and_baseline() {
+    use crate::camera_profiles::open;
+    use crate::model::recipe::ProfilePreference;
+    let fuji = camera("Fujifilm", "X100F");
+    let (source, selection, profiles) = colour_conversion_step(&fuji);
+    let mut ordinary =
+        Recipe::with_profile_preference(&fuji, &profiles, ProfilePreference::Rawmakase);
+    ordinary.temperature = 6500.;
+    ordinary.tint = -8.;
+    ordinary.update_wb(&fuji);
+    let far = Metadata {
+        wb: [8., 1., 1.],
+        ..fuji.clone()
+    };
+    let mut far_shot =
+        Recipe::with_profile_preference(&far, &profiles, ProfilePreference::Rawmakase);
+    assert_eq!(far_shot.wb, [1.; 3]);
+    assert_ne!(far_shot.camera_exposure, 0.);
+    far_shot.camera_exposure = 0.;
+    // A Color saved when the camera's matrix was another: its own base, not today's.
+    let older = Metadata {
+        cam_xyz: [[0.8, -0.2, -0.1], [-0.3, 1.1, 0.2], [-0.1, 0.3, 0.7]],
+        ..fuji.clone()
+    };
+    let older_color = Recipe {
+        profile: open::color(&older).map(Arc::new),
+        ..ordinary.clone()
+    };
+    for (m, to) in [(&fuji, ordinary), (&far, far_shot), (&fuji, older_color)] {
+        let out = transfer(
+            from(&source, &fuji),
+            &to,
+            &selection,
+            Target {
+                metadata: m,
+                profiles: &profiles,
+            },
+            &crate::lens::lensfun::installed::Handle::none(),
+        );
+        let own = open::standard_of(to.profile.as_deref().unwrap()).unwrap();
+        let want = Recipe {
+            negative: source.negative.clone(),
+            profile: Some(Arc::new(own)),
+            ..to
+        };
+        assert_eq!(out.recipe, want);
+        assert!(out.notes.is_empty(), "{:?}", out.notes);
+    }
+}
+
+/// Any other profile change goes on as before: the photo takes the camera's baseline
+/// and reads its gains as the new profile's Temp and Tint. That is a profile other
+/// than Standard over Color, and Standard over RAWmakase Color at another Amount.
+/// Process Version still brings the camera's own baseline when the profile change
+/// only takes Color's look off; the white balance stays.
+#[test]
+fn a_profile_change_that_is_not_only_colors_look_works_out_baseline_and_white_balance() {
+    use crate::camera_profiles::{CameraProfile, open};
+    use crate::model::recipe::ProfilePreference;
+    let fuji = camera("Fujifilm", "X100F");
+    let far = Metadata {
+        wb: [8., 1., 1.],
+        ..fuji.clone()
+    };
+    let (standard_source, selection, profiles) = colour_conversion_step(&fuji);
+    let mut to = Recipe::with_profile_preference(&far, &profiles, ProfilePreference::Rawmakase);
+    to.camera_exposure = 0.;
+    let matrix_source = Recipe {
+        profile: CameraProfile::camera_matrix_default(&fuji).map(Arc::new),
+        ..standard_source.clone()
+    };
+    let lowered = Recipe {
+        profile_amount: 0.6,
+        ..to.clone()
+    };
+    let transferred = |source: &Recipe, to: &Recipe, selection: &GroupSelection| {
+        transfer(
+            from(source, &fuji),
+            to,
+            selection,
+            Target {
+                metadata: &far,
+                profiles: &profiles,
+            },
+            &crate::lens::lensfun::installed::Handle::none(),
+        )
+        .recipe
+    };
+    let mut with_process = selection.clone();
+    with_process.set(SettingGroup::ProcessVersion, GroupInclusion::Included);
+    let out = transferred(&standard_source, &to, &with_process);
+    let mut baseline = to.clone();
+    baseline.use_camera_baseline(&far);
+    assert_ne!(baseline.camera_exposure, 0.);
+    assert_eq!(
+        (out.camera_exposure, out.wb, out.temperature, out.tint),
+        (baseline.camera_exposure, to.wb, to.temperature, to.tint)
+    );
+    for (source, to) in [(&matrix_source, &to), (&standard_source, &lowered)] {
+        let out = transferred(source, to, &selection);
+        let mut want = to.clone();
+        selection.copy_as_set(source, &mut want);
+        want.use_camera_baseline(&far);
+        want.sync_white_balance_controls(&far);
+        assert_ne!(want.camera_exposure, 0.);
+        assert_eq!(
+            (out.camera_exposure, out.wb, out.temperature, out.tint),
+            (want.camera_exposure, want.wb, want.temperature, want.tint)
+        );
+        assert_ne!(out.profile.as_ref().unwrap().name, open::COLOR);
+    }
+}

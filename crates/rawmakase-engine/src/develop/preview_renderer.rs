@@ -14,8 +14,9 @@ use std::sync::Arc;
 #[derive(Default)]
 pub struct PreviewRenderer {
     backend: Backend,
-    /// Resolution pyramid of the current photo's recovered image, for Fit and
-    /// zoomed-out renders. Holding the recovered image keeps its identity unique.
+    /// Resolution pyramid of the current photo's recovered (or denoised/retouched) image,
+    /// for Fit and zoomed-out renders. Keyed weakly (`ImageKey`) so the pyramid never
+    /// keeps the full-resolution decode alive once the caller drops it.
     pyramid: Option<Pyramid>,
     /// Stage results reused while only color and tone change.
     cache: StageCache,
@@ -161,8 +162,9 @@ impl PreviewRenderer {
         }
     }
     /// Lets go of the noise-reduced image the next render replaces (the pyramid built on
-    /// it, its upload) before the next is made, so two full-size images of the photo
-    /// are not alive at once while AI Denoise's Amount or noise reduction moves.
+    /// it, its upload, and any superseded GPU-only denoised buffer) before the next is
+    /// made, so two full-size images of the photo are not alive at once while AI Denoise's
+    /// Amount or noise reduction moves.
     fn release_replaced(
         &mut self,
         image: &CameraImage,
@@ -173,21 +175,179 @@ impl PreviewRenderer {
         use super::recipe::RenderedRecipe;
         let recovered = quality::recovered(image, cancel)?;
         let d = recipe.denoise_with(ai.filter(|a| a.fits(image)));
-        let Some(old) = self.retouch.replaced_by(&recovered, d.as_ref()) else {
-            return Ok(());
-        };
-        if self
-            .pyramid
-            .as_ref()
-            .is_some_and(|p| Arc::ptr_eq(p.source(), &old) || self.retouch.holds(p.source()))
-        {
-            self.pyramid = None;
+        if let Some(old) = self.retouch.replaced_by(&recovered, d.as_ref()) {
+            let old_key = super::stage_cache::ImageKey::cpu(&old);
+            if self
+                .pyramid
+                .as_ref()
+                .is_some_and(|p| *p.source() == old_key || self.retouch.holds(p.source()))
+            {
+                self.pyramid = None;
+            }
+            self.retouch.forget_denoised();
+            if let Some(gpu) = &mut self.backend.gpu {
+                gpu.forget_resident(&old_key);
+            }
         }
-        self.retouch.forget_denoised();
-        if let Some(gpu) = &mut self.backend.gpu {
-            gpu.forget_resident(&old);
+        let replaced_gpu = self.backend.gpu.as_ref().and_then(|gpu| {
+            if self.backend.pyramid_fallback.is_some() {
+                gpu.denoised_tag()
+            } else {
+                gpu.replaced_denoised(&recovered, d.as_ref())
+            }
+        });
+        if let Some(old_tag) = replaced_gpu {
+            let old_key = super::stage_cache::ImageKey::gpu(&old_tag);
+            if self
+                .pyramid
+                .as_ref()
+                .is_some_and(|p| *p.source() == old_key)
+            {
+                self.pyramid = None;
+            }
+            drop(old_tag);
+            if let Some(gpu) = &mut self.backend.gpu {
+                gpu.forget_denoised();
+            }
         }
         Ok(())
+    }
+    /// Ensures Color and/or Luminance noise reduction's result lives in a GPU-only buffer
+    /// without materializing a full-resolution CPU copy. Returns `Ok(None)` when noise
+    /// reduction is inactive, retouching is present, a CPU copy is already cached, or the
+    /// GPU pyramid runner is unavailable or exceeded.
+    fn try_gpu_denoised(
+        &mut self,
+        image: &CameraImage,
+        resolved: &quality::Resolved,
+        cancel: Cancel<'_>,
+    ) -> Result<Option<(Arc<CameraImage>, Arc<super::stage_cache::GpuImageTag>)>> {
+        use super::recipe::RenderedRecipe;
+        if self.backend.pyramid_fallback.is_some()
+            || !super::retouch::Retouching::of(&resolved.recipe).is_empty()
+        {
+            return Ok(None);
+        }
+        let ai = self.ai.clone();
+        let Some(d) = resolved
+            .recipe
+            .denoise_with(ai.as_ref().filter(|a| a.fits(image)))
+        else {
+            return Ok(None);
+        };
+        if d.chroma.is_none() && d.luminance.is_none() {
+            return Ok(None);
+        }
+        let recovered = quality::recovered(image, cancel)?;
+        if self.retouch.has_denoised(&recovered, &d)
+            || !self
+                .backend
+                .gpu
+                .as_ref()
+                .is_some_and(|gpu| gpu.fits_pyramid(&recovered))
+        {
+            return Ok(None);
+        }
+        resolved.prepare_image(image)?;
+        self.release_replaced(image, &resolved.recipe, ai.as_ref(), cancel)?;
+        let Some(tag) = self.backend.run_pyramid(cancel, |gpu| {
+            gpu.ensure_denoised_resident(&recovered, &d, cancel)
+        }) else {
+            cancel.check("Render superseded")?;
+            return Ok(None);
+        };
+        Ok(Some((recovered, tag)))
+    }
+    /// Renders a Fit or 100% drag preview level straight from a GPU-only denoised photo
+    /// buffer when available, avoiding a full-resolution CPU denoised copy. Returns
+    /// `Ok(None)` when the caller should fall back to `self.level(...)` (including when
+    /// `k == 0` with `display: None`, such as a whole-photo histogram on a high-DPI display
+    /// whose Fit edge exceeds half the photo's long edge, which needs CPU pixels).
+    #[allow(clippy::too_many_arguments)]
+    fn render_gpu_denoised_level(
+        &mut self,
+        image: &CameraImage,
+        resolved: &quality::Resolved,
+        needed: f32,
+        size: (u32, u32),
+        region: [u32; 4],
+        cancel: Cancel<'_>,
+        display: Option<&gpu::Display>,
+        hdr: Option<f32>,
+    ) -> Result<Option<Rendering>> {
+        let Some((recovered, tag)) = self.try_gpu_denoised(image, resolved, cancel)? else {
+            return Ok(None);
+        };
+        let k = Pyramid::level_index(recovered.width, recovered.height, needed);
+        let out = if k == 0 {
+            if display.is_some()
+                && self.backend.resident_fallback.is_none()
+                && quality::resident_gpu_eligible(&resolved.recipe, &recovered, hdr.is_some())
+                && let Some(buf) = self
+                    .backend
+                    .gpu
+                    .as_ref()
+                    .and_then(|gpu| gpu.denoised_buffer(&tag))
+            {
+                let mut stages = self.stages(display);
+                stages.hdr = hdr;
+                quality::render_resident_gpu_level(
+                    &recovered,
+                    &tag,
+                    buf,
+                    &resolved.recipe,
+                    size,
+                    region,
+                    cancel,
+                    &mut stages,
+                )?
+            } else {
+                None
+            }
+        } else {
+            let key = super::stage_cache::ImageKey::gpu(&tag);
+            let same_source = self.pyramid.as_ref().is_some_and(|p| *p.source() == key);
+            if !same_source {
+                self.pyramid = Some(Pyramid::for_key(key, recovered.width, recovered.height));
+            }
+            let seed_resident = display.is_some() && self.backend.resident_fallback.is_none();
+            let pyramid = self.pyramid.as_mut().unwrap();
+            let backend = &mut self.backend;
+            let level = pyramid.level_for_gpu(needed, |steps| {
+                let res = backend
+                    .run_pyramid(cancel, |gpu| {
+                        gpu.denoised_level(&recovered, &tag, steps, seed_resident, cancel)
+                    })
+                    .flatten();
+                if res.is_none() {
+                    cancel.check("Render superseded")?;
+                }
+                Ok::<_, anyhow::Error>(res)
+            })?;
+            match level {
+                Some(level) => {
+                    let mut stages = self.stages(display);
+                    stages.hdr = hdr;
+                    quality::render_level_for(
+                        &level,
+                        quality::FullPhoto::GpuDenoised {
+                            recovered: &recovered,
+                            tag: &tag,
+                        },
+                        &resolved.recipe,
+                        size,
+                        region,
+                        cancel,
+                        &mut stages,
+                    )?
+                }
+                None => None,
+            }
+        };
+        if out.is_none() {
+            cancel.check("Render superseded")?;
+        }
+        Ok(out)
     }
     /// The AI Denoise source of the photo the next renders show, as the render job
     /// captured it; `None` renders without AI Denoise (no result yet). A source of
@@ -218,6 +378,11 @@ impl PreviewRenderer {
     #[cfg(test)]
     pub(super) fn backend(&mut self) -> &mut Backend {
         &mut self.backend
+    }
+    /// Whether a full-resolution CPU noise-reduced image is cached in `retouch`.
+    #[cfg(test)]
+    pub(super) fn has_cpu_denoised(&self) -> bool {
+        self.retouch.has_any_denoised()
     }
     pub fn render(
         &mut self,
@@ -278,12 +443,27 @@ impl PreviewRenderer {
     /// be told and goes ([`StageCache::forget_gone`]), with what the device still
     /// holds of it, whether or not this render uploaded anything.
     fn forget_gone(&mut self) {
+        self.retouch.forget_gone();
+        self.forget_gone_pyramid();
         self.cache.forget_gone();
         if let Some(gpu) = &mut self.backend.gpu {
             // An image the device held may be one a cache entry just let go of, and
-            // the image an entry is keyed by one only the device still held.
+            // the image an entry is keyed by one only the device still held (including a
+            // GPU-only denoised photo whose pyramid and stage entries carry its tag).
             gpu.forget_gone();
+            self.forget_gone_pyramid();
             self.cache.forget_gone();
+        }
+    }
+    /// Drops `self.pyramid` once its source is gone, except when `RetouchCache::changed_from`
+    /// can still patch it incrementally on the next Fit or histogram render.
+    fn forget_gone_pyramid(&mut self) {
+        if self
+            .pyramid
+            .as_ref()
+            .is_some_and(|p| p.source_gone() && self.retouch.changed_from(p.source()).is_none())
+        {
+            self.pyramid = None;
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -340,6 +520,36 @@ impl PreviewRenderer {
         {
             return Ok(out);
         }
+        let unresized = region.is_some()
+            || quality::output_size(resolved.geometry.width, resolved.geometry.height, max_edge)
+                == (resolved.geometry.width, resolved.geometry.height);
+        if unresized
+            && display.is_some()
+            && self.backend.resident_fallback.is_none()
+            && quality::resident_gpu_eligible(&resolved.recipe, image, hdr.is_some())
+            && let Some((recovered, tag)) = self.try_gpu_denoised(image, &resolved, cancel)?
+            && let Some(buf) = self
+                .backend
+                .gpu
+                .as_ref()
+                .and_then(|gpu| gpu.denoised_buffer(&tag))
+        {
+            let mut stages = self.stages(display);
+            stages.hdr = hdr;
+            if let Some(out) = quality::render_resident_gpu_preview(
+                &recovered,
+                &tag,
+                buf,
+                &resolved,
+                max_edge,
+                region,
+                cancel,
+                &mut stages,
+            )? {
+                return Ok(out);
+            }
+            cancel.check("Render superseded")?;
+        }
         let ai = self.ai.clone();
         self.release_replaced(image, &resolved.recipe, ai.as_ref(), cancel)?;
         let mut stages = self.stages(display);
@@ -383,8 +593,21 @@ impl PreviewRenderer {
         }
         let size = quality::output_size(full.width, full.height, max_edge);
         let needed = size.0.max(size.1) as f32 * image.width.max(image.height) as f32 / long as f32;
-        let (level, source) = self.level(image, resolved, needed, cancel)?;
         let region = [0, 0, size.0, size.1];
+        if let Some(out) = self.render_gpu_denoised_level(
+            image, resolved, needed, size, region, cancel, display, hdr,
+        )? {
+            return Ok(Some(out));
+        }
+        let k = Pyramid::level_index(image.width, image.height, needed);
+        let keep_resident = quality::keep_resident_on_readback(
+            &resolved.recipe,
+            image,
+            hdr.is_some(),
+            display.is_some(),
+            k == 0,
+        );
+        let (level, source) = self.level(image, resolved, needed, keep_resident, cancel)?;
         let mut stages = self.stages(display);
         stages.hdr = hdr;
         let recipe = &resolved.recipe;
@@ -494,8 +717,21 @@ impl PreviewRenderer {
         let (px, py) = (x >> k, y >> k);
         let (pw, ph) = (div(w).min(size.0 - px), div(h).min(size.1 - py));
         let needed = image.width.max(image.height).div_ceil(1 << k) as f32;
-        let (level, source) = self.level(image, &resolved, needed, cancel)?;
         let region = [px, py, pw, ph];
+        if let Some(out) = self.render_gpu_denoised_level(
+            image, &resolved, needed, size, region, cancel, display, hdr,
+        )? {
+            return Ok(out);
+        }
+        let level_k = Pyramid::level_index(image.width, image.height, needed);
+        let keep_resident = quality::keep_resident_on_readback(
+            &resolved.recipe,
+            image,
+            hdr.is_some(),
+            display.is_some(),
+            level_k == 0,
+        );
+        let (level, source) = self.level(image, &resolved, needed, keep_resident, cancel)?;
         let mut stages = self.stages(display);
         stages.hdr = hdr;
         let recipe = &resolved.recipe;
@@ -588,6 +824,7 @@ impl PreviewRenderer {
         image: &CameraImage,
         resolved: &quality::Resolved,
         needed: f32,
+        keep_resident: bool,
         cancel: Cancel<'_>,
     ) -> Result<(Arc<CameraImage>, quality::Retouched)> {
         let ai = self.ai.clone();
@@ -598,22 +835,19 @@ impl PreviewRenderer {
             cancel,
             Some(&mut self.retouch),
             Some(&mut self.backend),
+            keep_resident,
         )?;
         match &mut self.pyramid {
-            Some(p) if Arc::ptr_eq(p.source(), &source.image) => {}
+            Some(p) if p.source().is_cpu(&source.image) => {}
             Some(p) if self.retouch.changed_from(p.source()).is_some() => {
                 let rects = self.retouch.changed_from(p.source()).unwrap().to_vec();
-                p.update(source.image.clone(), &rects);
+                p.update(&source.image, &rects);
             }
-            _ => self.pyramid = Some(Pyramid::new(source.image.clone())),
+            _ => self.pyramid = Some(Pyramid::new(&source.image)),
         }
         let pyramid = self.pyramid.as_mut().unwrap();
-        let full = quality::Retouched {
-            image: pyramid.source().clone(),
-            unretouched: source.unretouched,
-            recovered: source.recovered,
-        };
-        Ok((pyramid.level_for(needed), full))
+        let level = pyramid.level_for(&source.image, needed);
+        Ok((level, source))
     }
     #[cfg(test)]
     pub(crate) fn finish(
@@ -694,6 +928,9 @@ impl Backend {
             Err(error) => {
                 if !cancel.is_cancelled() && !error.is::<gpu::PyramidOutOfMemory>() {
                     self.pyramid_fallback = Some(error.to_string());
+                    if let Some(gpu) = &mut self.gpu {
+                        gpu.forget_denoised();
+                    }
                 }
                 None
             }
@@ -985,6 +1222,96 @@ mod tests {
         assert_eq!(again.pixels, first.pixels);
         assert_eq!(kept(&p), kept(&fresh));
     }
+    /// Dropping a photo frees its highlight-recovered image immediately without waiting
+    /// for another render: neither the pyramid nor the stage or retouch caches keep a
+    /// strong reference to the level-0 decode.
+    #[test]
+    fn dropping_a_photo_releases_its_recovered_image_immediately() {
+        let mut p = PreviewRenderer::default();
+        let mut r = Recipe {
+            shadows: 0.25,
+            ..Default::default()
+        };
+        r.noise_chroma = 0.;
+        r.noise_luma = 0.;
+        let a = image(400, 300, 0.25);
+        p.render(&a, &r, 60, None, Cancel::NEVER).unwrap();
+        p.render(&a, &r, 0, Some([0, 0, 100, 80]), Cancel::NEVER)
+            .unwrap();
+        let weak = Arc::downgrade(a.recovered.get().unwrap());
+        assert_eq!(
+            weak.strong_count(),
+            1,
+            "only the photo itself should hold recovered strongly"
+        );
+        drop(a);
+        assert_eq!(
+            weak.strong_count(),
+            0,
+            "caches must not hold recovered alive after drop(photo)"
+        );
+        assert!(p.pyramid.as_ref().unwrap().source_gone());
+    }
+    /// Editing a retouch spot at 100% keeps the existing pyramid alive across `forget_gone`
+    /// so the subsequent Fit / whole-photo histogram render updates only the changed tiles
+    /// (`Pyramid::update`) instead of rebuilding the whole pyramid from scratch.
+    #[test]
+    fn retouch_edit_at_100_keeps_pyramid_for_incremental_update() {
+        use crate::model::retouch::{RetouchMode, RetouchOp, RetouchShape};
+        let mut p = PreviewRenderer::default();
+        let a = image(400, 300, 0.25);
+        let mut r = Recipe::default();
+        r.retouch.push(RetouchOp {
+            mode: RetouchMode::Clone,
+            shape: RetouchShape::Spot {
+                center: [0.25, 0.25],
+                radius: 0.04,
+            },
+            feather: 0.5,
+            opacity: 1.,
+            offset: [0.1, 0.05],
+            patch: None,
+        });
+        // Initial Fit builds `self.pyramid` on retouched image R1.
+        p.render(&a, &r, 100, None, Cancel::NEVER).unwrap();
+        let r1_source = p.pyramid.as_ref().unwrap().source().clone();
+        // Adding a second spot at 100% replaces R1 with R2; `forget_gone` must keep the
+        // pyramid because `retouch.changed_from(R1)` can update it incrementally.
+        r.retouch.push(RetouchOp {
+            mode: RetouchMode::Clone,
+            shape: RetouchShape::Spot {
+                center: [0.7, 0.6],
+                radius: 0.04,
+            },
+            feather: 0.5,
+            opacity: 1.,
+            offset: [-0.1, -0.05],
+            patch: None,
+        });
+        p.render(&a, &r, 0, Some([0, 0, 100, 80]), Cancel::NEVER)
+            .unwrap();
+        let kept = p
+            .pyramid
+            .as_ref()
+            .expect("100% retouch edit must not evict pyramid needed for incremental update");
+        assert!(*kept.source() == r1_source);
+        assert!(p.retouch.changed_from(kept.source()).is_some());
+        // The next Fit render patches the existing pyramid and matches a fresh renderer.
+        let fit = p.render(&a, &r, 100, None, Cancel::NEVER).unwrap();
+        let fresh = PreviewRenderer::default()
+            .render(&a, &r, 100, None, Cancel::NEVER)
+            .unwrap();
+        assert_eq!(fit.pixels, fresh.pixels);
+        assert!(*p.pyramid.as_ref().unwrap().source() != r1_source);
+        // Dropping `a` still releases everything cleanly on the next render.
+        let weak = Arc::downgrade(a.recovered.get().unwrap());
+        drop(a);
+        assert_eq!(weak.strong_count(), 0);
+        let b = image(200, 150, 0.4);
+        p.render(&b, &Recipe::default(), 100, None, Cancel::NEVER)
+            .unwrap();
+        assert!(!p.pyramid.as_ref().unwrap().source_gone());
+    }
     /// A decode that holds one buffer with its recovered image, as the app opens
     /// one, previews as a decode with a buffer of its own does: Fit from the
     /// pyramid of its recovered image, by identity, and regions from that image.
@@ -1019,10 +1346,7 @@ mod tests {
                 .unwrap();
             assert_eq!(own.pixels, shared.pixels, "{edge} {region:?}");
         }
-        assert!(Arc::ptr_eq(
-            q.pyramid.as_ref().unwrap().source(),
-            &recovered
-        ));
+        assert!(q.pyramid.as_ref().unwrap().source().is_cpu(&recovered));
         assert!(
             one.pixels.shares_buffer(&recovered.pixels),
             "rendering copied the decode out"
@@ -1037,12 +1361,19 @@ mod tests {
         let fit = p.render(&a, &r, 60, None, Cancel::new(&cancel)).unwrap();
         assert_eq!((fit.width, fit.height), (60, 45));
         let source = p.pyramid.as_ref().unwrap().source().clone();
-        assert!(Arc::ptr_eq(&source, a.recovered.get().unwrap()));
-        assert_eq!(p.pyramid.as_mut().unwrap().level_for(60.).width, 100);
+        assert!(source.is_cpu(a.recovered.get().unwrap()));
+        assert_eq!(
+            p.pyramid
+                .as_mut()
+                .unwrap()
+                .level_for(a.recovered.get().unwrap(), 60.)
+                .width,
+            100
+        );
         let b = image(400, 300, 0.6);
         let other = p.render(&b, &r, 60, None, Cancel::new(&cancel)).unwrap();
         assert_ne!(fit.pixels, other.pixels);
-        assert!(!Arc::ptr_eq(p.pyramid.as_ref().unwrap().source(), &source));
+        assert!(*p.pyramid.as_ref().unwrap().source() != source);
         // Regions and full-size views always use the full image.
         let region = p
             .render(&a, &r, 0, Some([0, 0, 10, 10]), Cancel::new(&cancel))

@@ -366,10 +366,8 @@ impl Editor {
     /// the file, as text for the interface, one notice to a line, if anything.
     pub fn export(&self, key: PhotoKey, out: &Path) -> Result<Option<String>> {
         let snapshot = self.editor.snapshot(key)?;
-        let request = ExportRequest {
-            existing: Existing::Replace,
-            ..ExportRequest::new(out)
-        };
+        let mut request = ExportRequest::new(out);
+        request.existing = Existing::Replace;
         let exported = snapshot.photo().export(
             snapshot.recipe(),
             &request,

@@ -506,10 +506,8 @@ impl Snapshot {
     /// asked. Returns its warnings, if the export had any, one to a line.
     /// Takes as long as a full-size render: call it off the main thread.
     pub fn export(&self, path: String) -> Result<Option<String>> {
-        let request = ExportRequest {
-            existing: Existing::Replace,
-            ..ExportRequest::new(path)
-        };
+        let mut request = ExportRequest::new(path);
+        request.existing = Existing::Replace;
         let exported = self
             .0
             .photo()

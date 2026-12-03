@@ -230,6 +230,32 @@ pub(crate) fn mask_weights(
     stages: Option<&mut crate::develop::preview_renderer::Stages>,
     cancel: Cancel<'_>,
 ) -> Result<Option<Arc<MaskWeights>>> {
+    mask_weights_for_key(
+        crate::develop::stage_cache::ImageKey::cpu(&toned.image),
+        toned,
+        r,
+        g,
+        region,
+        spread,
+        samples,
+        stages,
+        cancel,
+    )
+}
+/// As [`mask_weights`], keying the mask cache on `image_key` so GPU-only denoised
+/// images do not share mask cache entries with `recovered`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn mask_weights_for_key(
+    image_key: crate::develop::stage_cache::ImageKey,
+    toned: &Toned,
+    r: &Recipe,
+    g: &Geometry,
+    region: [u32; 4],
+    spread: f32,
+    samples: Option<&Arc<Samples>>,
+    stages: Option<&mut crate::develop::preview_renderer::Stages>,
+    cancel: Cancel<'_>,
+) -> Result<Option<Arc<MaskWeights>>> {
     use crate::develop::masks::{Selection, Weigher};
     if !r
         .masks
@@ -249,7 +275,9 @@ pub(crate) fn mask_weights(
         .masks
         .iter()
         .any(|m| m.is_active() && m.components.iter().any(|c| c.shape.is_range()));
-    let key = crate::develop::stage_cache::MaskKey::new(toned, r, g, region, spread, ranges);
+    let key = crate::develop::stage_cache::MaskKey::for_image(
+        image_key, toned, r, g, region, spread, ranges,
+    );
     let mut stages = stages;
     if let Some(s) = stages.as_deref_mut()
         && let Some(hit) = s.cache.masks.get(&key)

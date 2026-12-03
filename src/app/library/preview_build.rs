@@ -61,7 +61,8 @@ const THUMBNAIL_EDGE: u32 = 640;
 /// What a stored preview's pixels depend on that is known without opening the
 /// photo: its saved edit, else its Lightroom edit, else the raw defaults and the
 /// release that resolves them; the demosaic and the RAW decoder
-/// (`raw::developed`). The build and Develop's lookup both name rows by it.
+/// (`raw::developed`); and for a converted negative, how its conversion renders
+/// ([`crate::develop::negatives_rendered`]). The build and Develop's lookup both name rows by it.
 /// Whether the file changed is the row's `Stamp`'s to say.
 pub(in crate::app) fn identity(
     record: &EditRecord,
@@ -83,7 +84,23 @@ pub(in crate::app) fn identity(
     }
     format!("{:?}", demosaic).hash(&mut h);
     crate::raw::developed().hash(&mut h);
+    // A converted negative's previews follow how its conversion renders; the rest
+    // keep their identities, so their previews aren't built again.
+    if record.recipe.as_deref().is_some_and(converts_a_negative) {
+        crate::develop::negatives_rendered().hash(&mut h);
+    }
     format!("{:016x}", h.finish())
+}
+
+/// Whether the stored recipe `text` holds a film negative conversion, read from its
+/// one field.
+fn converts_a_negative(text: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Fields {
+        #[serde(default)]
+        negative: Option<serde::de::IgnoredAny>,
+    }
+    serde_json::from_str::<Fields>(text).is_ok_and(|f| f.negative.is_some())
 }
 
 /// Whether a photo has an edit of its own, saved or from Lightroom; the grid

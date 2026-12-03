@@ -472,9 +472,12 @@ pub(super) fn prune_unreferenced(w: &mut Write<'_>) -> Result<()> {
         sql!("DELETE FROM file_operation_copies"),
         sql!("DELETE FROM file_operation_members"),
         sql!("DELETE FROM file_operations"),
+        // Pending sidecar writes are this catalog's outbound work queue, not the copy's.
+        sql!("DELETE FROM sidecar_pending"),
     ] {
         w.execute(statement, &[])?;
     }
+    super::set_meta(w, super::sidecar::SIDECAR_AUTO_WRITE, "0")?;
     Ok(())
 }
 

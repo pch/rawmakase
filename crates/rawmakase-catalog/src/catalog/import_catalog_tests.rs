@@ -57,6 +57,7 @@ const TABLES: &[(&str, Carried)] = &[
     ("photo_creators", Carried::Copied),
     ("photo_capture", Carried::Copied),
     ("photo_location", Carried::Copied),
+    ("photo_notes", Carried::Copied),
     ("keyword_export", Carried::Copied),
     ("keyword_applied", Carried::Left),
     ("computers", Carried::Left),
@@ -68,6 +69,7 @@ const TABLES: &[(&str, Carried)] = &[
     ("stacks", Carried::Copied),
     ("stack_photos", Carried::Copied),
     ("photo_uuids", Carried::Copied),
+    ("sidecar_pending", Carried::Left),
 ];
 
 #[test]
@@ -138,7 +140,9 @@ fn a_trip_catalog_joins_the_main_one_with_what_it_holds() -> Result<()> {
             .execute("UPDATE photos SET rating=4, label='Red' WHERE id=?", [t1.0])?;
         trip.add_keywords(&[t1], &[vec!["Places".into(), "Lisbon".into()]])?;
         trip.create_collection_of("Lisbon", None, &[t1, t2])?;
+        trip.set_note(&[t1], "Print for the hotel")?;
         let copy = trip.create_virtual_copy(t1)?;
+        trip.set_note(&[copy], "Square crop")?;
         (
             trip.photo_uuid(t1)?.context("uuid")?,
             trip.photo_uuid(copy)?,
@@ -198,6 +202,8 @@ fn a_trip_catalog_joins_the_main_one_with_what_it_holds() -> Result<()> {
         .collect();
     assert_eq!(copies.len(), 1);
     assert_eq!(s.main.photo_uuid(copies[0].id)?, copy);
+    assert_eq!(s.main.note(t1)?, "Print for the hotel");
+    assert_eq!(s.main.note(copies[0].id)?, "Square crop");
     let keywords = s.main.keywords(t1)?;
     assert!(keywords.iter().any(|k| k.name == "Lisbon"), "{keywords:?}");
     let lisbon = s

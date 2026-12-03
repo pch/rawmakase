@@ -1260,13 +1260,46 @@ fn shots_of_export() {
     }
     crate::app::ui::shots::shot(
         "export-dialog",
-        egui::vec2(800., 760.),
+        egui::vec2(960., 760.),
         |e, _| {
             draft(e);
             e.exports.dialog = true;
         },
         |e, ctx| e.export_windows(ctx),
     );
+    // The presets' pane: listed, one chosen and two ticked (a long name cut
+    // short), and Add's name being typed.
+    let folder = tempfile::tempdir().unwrap();
+    let presets = folder.path().join("Export Presets");
+    for (name, adding) in [("export-presets", false), ("export-presets-add", true)] {
+        let presets = presets.clone();
+        crate::app::ui::shots::shot(
+            name,
+            egui::vec2(960., 760.),
+            move |e, _| {
+                draft(e);
+                e.exports.presets.open(presets.clone());
+                for name in [
+                    "Full size TIFF",
+                    "Web 2048",
+                    "A contact sheet for the client, small",
+                ] {
+                    e.exports
+                        .presets
+                        .save(name, &e.exports.draft.clone())
+                        .unwrap();
+                }
+                e.exports.presets.chosen = Some("Web 2048".into());
+                e.exports.presets.ticked =
+                    ["Full size TIFF".to_string(), "Web 2048".to_string()].into();
+                if adding {
+                    e.exports.presets.naming = Some("Instagram".into());
+                }
+                e.exports.dialog = true;
+            },
+            |e, ctx| e.export_windows(ctx),
+        );
+    }
     crate::app::ui::shots::shot(
         "export-sections",
         egui::vec2(700., 1190.),
@@ -2123,5 +2156,162 @@ fn the_export_queue_renders_through_the_editors_backend() -> anyhow::Result<()> 
     // The queue and its worker each hold a clone; a backend of their own would not
     // count here.
     assert!(Arc::strong_count(&e.export_backend) > before);
+    Ok(())
+}
+
+/// Presets are files of the dialog's settings: saved, listed by name,
+/// read back, and removed; a name a file can't have is refused.
+#[test]
+fn export_presets_save_list_and_remove_the_settings_shown() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut presets = presets::ExportPresets::default();
+    presets.open(dir.path().join("Export Presets"));
+    assert!(presets.names.is_empty());
+    let web = settings(&dir.path().join("web"));
+    presets.save("Web", &web)?;
+    presets.save("archive", &settings(&dir.path().join("full")))?;
+    assert_eq!(presets.names, ["archive", "Web"]);
+    assert_eq!(presets.chosen.as_deref(), Some("archive"));
+    assert_eq!(presets.load("Web").and_then(|s| s.folder), web.folder);
+    presets.ticked.insert("archive".into());
+    presets.remove("archive")?;
+    assert_eq!(presets.names, ["Web"]);
+    assert!(presets.ticked.is_empty() && presets.chosen.is_none());
+    // Listed whatever its extension's case, and read, updated and removed
+    // as that file; a file Add couldn't have named (`..` would export to the
+    // folder's parent) and a folder are not listed.
+    let folder = dir.path().join("Export Presets");
+    std::fs::rename(folder.join("Web.json"), folder.join("Web.JSON"))?;
+    std::fs::copy(folder.join("Web.JSON"), folder.join("...json"))?;
+    std::fs::create_dir(folder.join("Folder.json"))?;
+    presets.open(folder.clone());
+    assert_eq!(presets.names, ["Web"]);
+    assert_eq!(presets.load("Web").and_then(|s| s.folder), web.folder);
+    presets.save("Web", &settings(&dir.path().join("elsewhere")))?;
+    assert_eq!(listing(&folder), ["...json", "Folder.json", "Web.JSON"]);
+    assert_eq!(
+        presets.load("Web").and_then(|s| s.folder),
+        Some(dir.path().join("elsewhere"))
+    );
+    presets.remove("Web")?;
+    assert_eq!(listing(&folder), ["...json", "Folder.json"]);
+    assert!(presets.names.is_empty());
+    assert_eq!(presets::valid_name("  Web 2048 "), Ok("Web 2048"));
+    for bad in [
+        "", "  ", ".hidden", "end.", "a/b", "a\\b", "a:b", "a*b", "a?b", "a\"b", "a<b", "a>b",
+        "a|b", "a\tb", "CON", "nul", "com1", "LPT9", "aux.web",
+    ] {
+        assert!(presets::valid_name(bad).is_err(), "{bad:?}");
+    }
+    assert!(presets::valid_name(&"a".repeat(121)).is_err());
+    assert!(presets::valid_name(&"a".repeat(120)).is_ok());
+    // Characters, not bytes.
+    assert!(presets::valid_name(&"猫".repeat(60)).is_ok());
+    Ok(())
+}
+
+/// Ticked presets each export the photos into a folder named after them,
+/// inside their own folder and subfolder, so presets sharing one keep apart;
+/// one that asks about existing files holds the rest until it is answered.
+#[test]
+fn ticked_presets_export_the_photos_once_with_each() -> anyhow::Result<()> {
+    let (dir, mut e, ids, ctx) = editor()?;
+    e.exports.unsaved_settings = true;
+    e.library.as_mut().unwrap().select(Some(ids[0]));
+    let out = dir.path().join("out");
+    let (full, web) = (out.join("Full"), out.join("Exported/Web"));
+    e.exports.presets.open(dir.path().join("Export Presets"));
+    e.exports.presets.save("Full", &settings(&out))?;
+    e.exports.presets.save(
+        "Web",
+        &ExportSettings {
+            format: Format::Jpeg,
+            subfolder: true,
+            ..settings(&out)
+        },
+    )?;
+    let tick_both = |e: &mut Editor| {
+        e.exports.scope = e.export_scope().expect("a photo to export");
+        e.exports.presets.ticked = ["Full".to_string(), "Web".to_string()].into();
+    };
+    tick_both(&mut e);
+    e.export_ticked().map_err(anyhow::Error::msg)?;
+    wait(&mut e, &ctx);
+    assert_eq!(listing(&out), ["Exported", "Full"]);
+    assert_eq!(listing(&full), ["a.tif"]);
+    assert_eq!(listing(&web), ["a.jpg"]);
+
+    // Again: Full asks about a.tif, and Web waits for the answer.
+    std::fs::remove_file(web.join("a.jpg"))?;
+    tick_both(&mut e);
+    e.export_ticked().map_err(anyhow::Error::msg)?;
+    assert!(e.exports.pending.is_some());
+    e.export_later();
+    assert_eq!(e.exports.presets.later.len(), 1);
+    let pending = e.exports.pending.take().expect("Full's question");
+    e.plan_export(pending, Some(Existing::Skip));
+    e.export_later();
+    wait(&mut e, &ctx);
+    assert_eq!(listing(&web), ["a.jpg"]);
+
+    // A preset without a folder: nothing is exported.
+    e.exports.presets.save(
+        "Nowhere",
+        &ExportSettings {
+            destination: Destination::Folder,
+            folder: None,
+            ..settings(&out)
+        },
+    )?;
+    std::fs::remove_file(web.join("a.jpg"))?;
+    tick_both(&mut e);
+    e.exports.presets.ticked.insert("Nowhere".into());
+    assert_eq!(
+        e.export_ticked(),
+        Err("Export preset “Nowhere” has no folder to export to".to_string())
+    );
+    assert!(listing(&web).is_empty() && e.exports.queued.is_empty());
+    Ok(())
+}
+
+/// A note is the catalog's only: no export writes it, whatever the format
+/// and with every metadata option on, while the caption beside it goes in.
+#[test]
+fn no_export_writes_the_note() -> anyhow::Result<()> {
+    let (dir, mut e, ids, ctx) = editor()?;
+    let library = e.library.as_mut().unwrap();
+    library.edit_descriptive(
+        &ids[..1],
+        crate::catalog_session::DescriptiveEdit::Fields {
+            texts: vec![
+                (crate::metadata::TextField::Title, "Harbour title".into()),
+                (
+                    crate::metadata::TextField::Caption,
+                    "Harbour caption".into(),
+                ),
+            ],
+            note: Some("Private note 7731".into()),
+        },
+    )?;
+    library.select(Some(ids[0]));
+    let scope = e.export_scope().expect("a photo to export");
+    for format in Format::ALL {
+        let out = dir.path().join(format!("{format:?}"));
+        let settings = ExportSettings {
+            format,
+            include: crate::export_settings::Include::All,
+            ..settings(&out)
+        };
+        export(&mut e, scope.clone(), settings)?;
+        wait(&mut e, &ctx);
+        let [file] = &listing(&out)[..] else {
+            panic!("{format:?}: {:?}", listing(&out));
+        };
+        let bytes = std::fs::read(out.join(file))?;
+        let has = |text: &str| bytes.windows(text.len()).any(|w| w == text.as_bytes());
+        assert!(!has("Private note 7731"), "{format:?}");
+        assert!(!has("7731"), "{format:?}");
+        assert!(has("Harbour caption"), "{format:?} writes metadata");
+    }
     Ok(())
 }

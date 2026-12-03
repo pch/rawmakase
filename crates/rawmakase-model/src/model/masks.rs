@@ -14,10 +14,39 @@ pub const MAX_NAME_BYTES: usize = 256;
 pub const MAX_STROKES: usize = 2000;
 pub const MAX_POINTS: usize = 4096;
 
+/// A mask's identity while its photo is edited, given by the edit session
+/// (`rawmakase_editing::EditSession`). It stays with the mask through Undo,
+/// Redo, History, a rename and edits to its components, as the states History
+/// keeps are copies of the settings, masks and identities alike. It is never
+/// saved: XMP, the catalog, presets and saved History leave it out, so a mask
+/// read back has none until a session gives it one, and it means nothing
+/// outside the session that gave it, which it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MaskId {
+    session: u64,
+    n: std::num::NonZeroU64,
+}
+impl MaskId {
+    /// The identity numbered `n` given by edit session `session`, for the
+    /// edit session, which gives each mask one of its own.
+    pub fn new(session: u64, n: std::num::NonZeroU64) -> Self {
+        Self { session, n }
+    }
+    /// The edit session that gave it.
+    pub fn session(self) -> u64 {
+        self.session
+    }
+}
+
 /// A named mask with its adjustment.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MaskGroup {
+    /// Its identity while the photo is edited ([`MaskId`]), or `None` until
+    /// the edit session gives it one. Not part of what the mask is: masks
+    /// alike but for it are equal, and it is never saved.
+    #[serde(skip)]
+    pub id: Option<MaskId>,
     pub name: String,
     pub components: Vec<MaskComponent>,
     pub invert: bool,
@@ -27,9 +56,30 @@ pub struct MaskGroup {
     /// Hidden masks are kept but not rendered (the eye icon in Lightroom's mask list).
     pub hidden: bool,
 }
+impl PartialEq for MaskGroup {
+    /// Equal in everything saved, whatever their identities ([`MaskId`]).
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            id: _,
+            name,
+            components,
+            invert,
+            amount,
+            adjust,
+            hidden,
+        } = self;
+        *name == other.name
+            && *components == other.components
+            && *invert == other.invert
+            && *amount == other.amount
+            && *adjust == other.adjust
+            && *hidden == other.hidden
+    }
+}
 impl Default for MaskGroup {
     fn default() -> Self {
         Self {
+            id: None,
             name: String::new(),
             components: Vec::new(),
             invert: false,
@@ -364,13 +414,23 @@ impl std::fmt::Display for MasksFull {
 
 impl std::error::Error for MasksFull {}
 
-/// Whether `groups` has room for another mask, made new or as a copy.
+/// Whether `groups` has room for another mask, made new or as a copy. It
+/// answers ahead, for a control's state or an early refusal: what adds a
+/// mask is [`add_mask`] or [`duplicate`], which refuse by it themselves.
 pub fn room_for_another(groups: &[MaskGroup]) -> Result<(), MasksFull> {
     if groups.len() < MAX_GROUPS {
         Ok(())
     } else {
         Err(MasksFull)
     }
+}
+/// Puts `group` after the masks of `groups` and returns its index, or
+/// refuses, changing nothing, when `groups` has no room for another mask
+/// ([`room_for_another`]).
+pub fn add_mask(groups: &mut Vec<MaskGroup>, group: MaskGroup) -> Result<usize, MasksFull> {
+    room_for_another(groups)?;
+    groups.push(group);
+    Ok(groups.len() - 1)
 }
 /// Why a mask takes no more components: it holds [`MAX_COMPONENTS`] already.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -392,13 +452,23 @@ impl std::fmt::Display for ComponentsFull {
 impl std::error::Error for ComponentsFull {}
 
 impl MaskGroup {
-    /// Whether the mask has room for another component.
+    /// Whether the mask has room for another component. It answers ahead,
+    /// for a control's state or an early refusal: what adds a component is
+    /// [`MaskGroup::add_component`], which refuses by it itself.
     pub fn room_for_another(&self) -> Result<(), ComponentsFull> {
         if self.components.len() < MAX_COMPONENTS {
             Ok(())
         } else {
             Err(ComponentsFull)
         }
+    }
+    /// Puts `component` after the mask's components and returns its index,
+    /// or refuses, changing nothing, when the mask has no room for another
+    /// ([`MaskGroup::room_for_another`]).
+    pub fn add_component(&mut self, component: MaskComponent) -> Result<usize, ComponentsFull> {
+        self.room_for_another()?;
+        self.components.push(component);
+        Ok(self.components.len() - 1)
     }
 }
 /// Puts a copy of mask `index` right after it and returns the copy's index,
@@ -419,17 +489,27 @@ pub fn duplicate(groups: &mut Vec<MaskGroup>, index: usize) -> Result<usize, Mas
     );
     room_for_another(groups)?;
     let mut copy = groups[index].clone();
+    // Another mask: the edit session gives it an identity of its own.
+    copy.id = None;
     if !copy.name.is_empty() {
         const SUFFIX: &str = " copy";
-        let mut end = copy.name.len().min(MAX_NAME_BYTES - SUFFIX.len());
-        while !copy.name.is_char_boundary(end) {
-            end -= 1;
-        }
-        copy.name.truncate(end);
+        copy.name
+            .truncate(cut(&copy.name, MAX_NAME_BYTES - SUFFIX.len()).len());
         copy.name.push_str(SUFFIX);
     }
     groups.insert(index + 1, copy);
     Ok(index + 1)
+}
+/// `name` as a mask holds it: cut to [`MAX_NAME_BYTES`] at a character's
+/// start. Rename and the XMP import keep a longer name this way rather than
+/// refuse it. A name saved by an earlier release fits already: those
+/// stopped at 64 characters, at most 256 bytes.
+pub fn fit_name(name: &str) -> &str {
+    cut(name, MAX_NAME_BYTES)
+}
+/// `name` cut to at most `bytes` bytes, at a character's start.
+fn cut(name: &str, bytes: usize) -> &str {
+    &name[..name.floor_char_boundary(bytes)]
 }
 /// The content IDs of the rasters `groups` refer to, in order, with repeats.
 pub fn bitmap_ids(groups: &[MaskGroup]) -> impl Iterator<Item = &str> {
@@ -488,6 +568,21 @@ mod tests {
         assert_eq!(named("").display_name(1), "Mask 2");
         assert_eq!(named("Sky").display_name(1), "Sky");
     }
+    /// A name is cut only past [`MAX_NAME_BYTES`], at a character's start.
+    /// The longest name an earlier release saved, 64 characters of four
+    /// bytes, still validates and is left whole.
+    #[test]
+    fn a_name_is_cut_only_past_the_longest_a_mask_holds() {
+        let ascii = "a".repeat(MAX_NAME_BYTES);
+        assert_eq!(fit_name(&ascii), ascii);
+        assert_eq!(fit_name(&format!("{ascii}b")), ascii);
+        let across = format!("{}é", "a".repeat(MAX_NAME_BYTES - 1));
+        assert_eq!(fit_name(&across), &across[..MAX_NAME_BYTES - 1]);
+        let saved = named(&"😀".repeat(64));
+        assert_eq!(saved.name.len(), MAX_NAME_BYTES);
+        assert!(saved.validate().is_ok());
+        assert_eq!(fit_name(&saved.name), saved.name);
+    }
     #[test]
     fn a_duplicate_goes_after_its_mask_named_as_a_copy() {
         let mut groups = vec![named("A"), named(""), named("C")];
@@ -510,6 +605,51 @@ mod tests {
         assert_eq!(groups, full, "nothing changed");
         assert_eq!(MasksFull.to_string(), "A photo holds up to 16 masks");
         validate(&groups).unwrap();
+    }
+    /// A mask's identity in the edit session is never saved, and masks
+    /// alike but for it are equal; a copy is another mask, with none.
+    #[test]
+    fn a_masks_identity_is_neither_saved_nor_compared() {
+        let mut a = named("A");
+        a.id = Some(MaskId::new(1, std::num::NonZeroU64::new(7).unwrap()));
+        assert_eq!(a, named("A"));
+        let saved = serde_json::to_value(&a).unwrap();
+        assert_eq!(saved, serde_json::to_value(named("A")).unwrap());
+        assert_eq!(serde_json::from_value::<MaskGroup>(saved).unwrap().id, None);
+        let mut groups = vec![a.clone()];
+        duplicate(&mut groups, 0).unwrap();
+        assert_eq!((groups[0].id, groups[1].id), (a.id, None));
+    }
+    #[test]
+    fn a_mask_is_added_last_up_to_the_limit() {
+        let mut groups = vec![named("A"); MAX_GROUPS - 2];
+        assert_eq!(add_mask(&mut groups, named("B")), Ok(MAX_GROUPS - 2));
+        assert_eq!(add_mask(&mut groups, named("C")), Ok(MAX_GROUPS - 1));
+        assert_eq!(names(&groups)[MAX_GROUPS - 2..], ["B", "C"]);
+        let full = groups.clone();
+        assert_eq!(add_mask(&mut groups, named("D")), Err(MasksFull));
+        assert_eq!(groups, full, "nothing changed");
+        validate(&groups).unwrap();
+    }
+    #[test]
+    fn a_component_is_added_last_up_to_the_limit() {
+        let radial = |angle| {
+            MaskComponent::new(MaskShape::Radial {
+                center: [0.5; 2],
+                radii: [0.2; 2],
+                angle,
+                feather: 0.5,
+            })
+        };
+        let mut group = named("A");
+        for k in 0..MAX_COMPONENTS {
+            assert_eq!(group.add_component(radial(k as f32)), Ok(k));
+        }
+        assert_eq!(group.components[1], radial(1.));
+        let full = group.clone();
+        assert_eq!(group.add_component(radial(0.)), Err(ComponentsFull));
+        assert_eq!(group, full, "nothing changed");
+        group.validate().unwrap();
     }
     #[test]
     fn a_mask_has_room_for_components_up_to_the_limit() {

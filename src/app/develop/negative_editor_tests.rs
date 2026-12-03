@@ -3,6 +3,7 @@
 use crate::app::testing::{centre, controls_frame, in_edit_frame, press_and_release};
 use crate::app::*;
 use crate::camera_data::{CameraImage, Metadata};
+use crate::camera_profiles::{CameraProfile, open};
 use crate::model::negative::{FilmType, MID_GREY, NegativeConversion};
 use std::sync::Arc;
 
@@ -214,6 +215,157 @@ fn each_negative_panel_action_is_one_named_step() {
     );
     editor.undo();
     assert!(editor.document.edit.recipe().negative.is_some());
+}
+
+/// The photo's own profiles as the loader lists them, with RAWmakase Color chosen as
+/// the Profile menu chooses it (one History step); returns RAWmakase Color and
+/// RAWmakase Standard as listed.
+fn with_rawmakase_color(
+    ctx: &egui::Context,
+    editor: &mut Editor,
+) -> (Arc<CameraProfile>, Arc<CameraProfile>) {
+    let m = editor.document.metadata.clone().unwrap();
+    editor.document.profiles = crate::camera_profiles::listed_from(&[], &m).profiles;
+    let listed = |name: &str| {
+        editor
+            .document
+            .profiles
+            .iter()
+            .find(|p| p.name == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("{name} is listed"))
+    };
+    let (color, standard) = (listed(open::COLOR), listed(open::STANDARD));
+    in_edit_frame(ctx, editor, |e| {
+        e.document
+            .edit
+            .recipe_mut()
+            .choose_profile(Some(color.clone()), Some(&m));
+    });
+    (color, standard)
+}
+
+/// The profile the Profile menu shows, with Basic expanded.
+fn profile_shown(ctx: &egui::Context, editor: &mut Editor) -> String {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(
+            crate::app::ui::widgets::collapsed_sections_id(),
+        )
+        .remove("Basic");
+    });
+    let shown = controls_frame(ctx, editor, vec![]);
+    let names = [open::COLOR, open::STANDARD];
+    shown
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| {
+            n.role() == egui::accesskit::Role::ComboBox
+                && n.value().is_some_and(|v| names.contains(&v))
+        })
+        .and_then(|n| n.value().map(str::to_string))
+        .expect("the Profile menu")
+}
+
+/// Turning a colour conversion on over RAWmakase Color, the default look, chooses its
+/// neutral base, RAWmakase Standard, in the same History step: the Profile menu shows
+/// it at once, and Undo takes back both.
+#[test]
+fn turning_a_colour_conversion_on_over_rawmakase_color_starts_from_standard() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_scan(&ctx, false, true);
+    let (color, standard) = with_rawmakase_color(&ctx, &mut editor);
+    let before = editor.document.edit.recipe().clone();
+    let steps = last_step(&editor).2;
+    click(&ctx, &mut editor, "Color");
+    let r = editor.document.edit.recipe().clone();
+    assert_eq!(r.negative, Some(NegativeConversion::new(FilmType::Colour)));
+    assert_eq!(r.profile, Some(standard.clone()));
+    assert_eq!(
+        last_step(&editor),
+        ("Negative".into(), "Color".into(), steps + 1)
+    );
+    // White balance keeps its gains, Temp and Tint: the base has the same matrices.
+    assert_eq!(r.wb, before.wb);
+    assert!((r.temperature - before.temperature).abs() < 0.01);
+    assert!((r.tint - before.tint).abs() < 0.01);
+    assert_eq!(profile_shown(&ctx, &mut editor), open::STANDARD);
+    editor.undo();
+    let undone = editor.document.edit.recipe();
+    assert_eq!((&undone.negative, &undone.profile), (&None, &Some(color)));
+    editor.redo();
+    let redone = editor.document.edit.recipe();
+    assert_eq!(redone.profile, Some(standard));
+    assert!(redone.negative.is_some());
+}
+
+/// Only turning a colour conversion on chooses RAWmakase Standard. RAWmakase Color
+/// chosen again afterwards stays through Auto and the film base picker, and through
+/// black & white, Off and Reset Negative, which never change the profile; going from
+/// black & white to colour turns a colour conversion on.
+#[test]
+fn rawmakase_color_chosen_again_stays_until_a_colour_conversion_is_turned_on_again() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_scan(&ctx, false, true);
+    let (color, standard) = with_rawmakase_color(&ctx, &mut editor);
+    let m = editor.document.metadata.clone().unwrap();
+    let choose_color = |ctx: &egui::Context, editor: &mut Editor| {
+        in_edit_frame(ctx, editor, |e| {
+            e.document
+                .edit
+                .recipe_mut()
+                .choose_profile(Some(color.clone()), Some(&m));
+        });
+    };
+    let profile = |editor: &Editor| editor.document.edit.recipe().profile.clone();
+    // Black & white over RAWmakase Color keeps it.
+    click(&ctx, &mut editor, "B&W");
+    assert_eq!(profile(&editor), Some(color.clone()));
+    // Black & white to colour is a colour conversion turned on.
+    click(&ctx, &mut editor, "Color");
+    assert_eq!(profile(&editor), Some(standard.clone()));
+    choose_color(&ctx, &mut editor);
+    click(&ctx, &mut editor, "Auto levels");
+    finish_auto(&ctx, &mut editor);
+    assert!(
+        editor
+            .document
+            .edit
+            .recipe()
+            .negative
+            .as_ref()
+            .unwrap()
+            .levels_measured()
+    );
+    assert_eq!(profile(&editor), Some(color.clone()));
+    in_edit_frame(&ctx, &mut editor, |e| e.pick_film_base(8. / 64., 0.6));
+    assert!(
+        editor
+            .document
+            .edit
+            .recipe()
+            .negative
+            .as_ref()
+            .unwrap()
+            .base_picked()
+    );
+    assert_eq!(profile(&editor), Some(color.clone()));
+    click(&ctx, &mut editor, "B&W");
+    assert_eq!(profile(&editor), Some(color.clone()));
+    click(&ctx, &mut editor, "Color");
+    assert_eq!(profile(&editor), Some(standard.clone()));
+    // Off and Reset Negative leave the profile as it is, whichever it is.
+    click(&ctx, &mut editor, "Off");
+    assert_eq!(profile(&editor), Some(standard));
+    editor.undo();
+    choose_color(&ctx, &mut editor);
+    click(&ctx, &mut editor, "Off");
+    assert_eq!(profile(&editor), Some(color.clone()));
+    editor.undo();
+    assert!(editor.document.edit.recipe().negative.is_some());
+    click(&ctx, &mut editor, "Reset Negative");
+    assert_eq!(editor.document.edit.recipe().negative, None);
+    assert_eq!(profile(&editor), Some(color));
 }
 
 /// The mean of `editor`'s photo rendered with its edit, 0–1.
@@ -507,37 +659,45 @@ fn the_auto_mix_colors_hold_across_a_change_of_baseline_exposure() {
     assert_eq!(after, fresh, "kept {before:?}");
 }
 
-/// An HDR file's HDR master doesn't render a conversion: the panel says so, where
-/// the conversion is set, while HDR is on.
+/// An HDR master doesn't render a conversion, a raw's (whose positive is a print) or
+/// an HDR file's: the panel says so, where the conversion is set, while HDR is on.
 #[test]
-fn the_negative_panel_says_an_hdr_files_master_has_no_conversion() {
-    let ctx = egui::Context::default();
-    let mut editor = editor_with_scan(&ctx, false, true);
-    if let Some(m) = editor.document.metadata.as_mut() {
-        m.source = crate::camera_data::Source::Rendered;
-        m.hdr_source = Some(crate::camera_data::HdrSource {
-            transfer: crate::color::hdr_output::HdrTransfer::Pq,
-            gain_map: false,
-            peak: 4.,
+fn the_negative_panel_says_an_hdr_master_has_no_conversion() {
+    for hdr_file in [false, true] {
+        let ctx = egui::Context::default();
+        let mut editor = editor_with_scan(&ctx, false, true);
+        if hdr_file && let Some(m) = editor.document.metadata.as_mut() {
+            m.source = crate::camera_data::Source::Rendered;
+            m.hdr_source = Some(crate::camera_data::HdrSource {
+                transfer: crate::color::hdr_output::HdrTransfer::Pq,
+                gain_map: false,
+                peak: 4.,
+            });
+        }
+        in_edit_frame(&ctx, &mut editor, |e| {
+            let r = e.document.edit.recipe_mut();
+            r.negative = Some(NegativeConversion::new(FilmType::BlackWhite));
+            r.hdr.enabled = true;
         });
+        let says = |shown: &egui::accesskit::TreeUpdate| {
+            shown.nodes.iter().any(|(_, n)| {
+                n.label()
+                    .or(n.value())
+                    .is_some_and(|t| t.contains("HDR master"))
+            })
+        };
+        assert!(
+            says(&controls_frame(&ctx, &mut editor, vec![])),
+            "{hdr_file}"
+        );
+        in_edit_frame(&ctx, &mut editor, |e| {
+            e.document.edit.recipe_mut().hdr.enabled = false
+        });
+        assert!(
+            !says(&controls_frame(&ctx, &mut editor, vec![])),
+            "{hdr_file}"
+        );
     }
-    in_edit_frame(&ctx, &mut editor, |e| {
-        let r = e.document.edit.recipe_mut();
-        r.negative = Some(NegativeConversion::new(FilmType::BlackWhite));
-        r.hdr.enabled = true;
-    });
-    let says = |shown: &egui::accesskit::TreeUpdate| {
-        shown.nodes.iter().any(|(_, n)| {
-            n.label()
-                .or(n.value())
-                .is_some_and(|t| t.contains("HDR master"))
-        })
-    };
-    assert!(says(&controls_frame(&ctx, &mut editor, vec![])));
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.recipe_mut().hdr.enabled = false
-    });
-    assert!(!says(&controls_frame(&ctx, &mut editor, vec![])));
 }
 
 /// The Negative panel's note when Auto finds part of the film holder in the crop.
@@ -850,8 +1010,8 @@ fn the_negative_panel_lines_up_its_rows() {
 /// its base's clear button; the picker out; the picker after a clipped click and after
 /// a click on dense film; Auto
 /// off before the photo decodes; while Auto runs; after an Auto that found part of
-/// the film holder in the crop; and an HDR file with HDR on, whose master renders no
-/// conversion.
+/// the film holder in the crop; and a raw and an HDR file with HDR on, whose master
+/// renders no conversion.
 #[test]
 fn shots_of_the_negative_panel() {
     use crate::app::develop::state::Tool;
@@ -868,7 +1028,7 @@ fn shots_of_the_negative_panel() {
         ..NegativeConversion::new(FilmType::Colour)
     };
     type Setup = fn(&mut Editor);
-    let states: [(&str, Option<NegativeConversion>, bool, Setup); 11] = [
+    let states: [(&str, Option<NegativeConversion>, bool, Setup); 12] = [
         ("negative-off", None, true, |_| {}),
         ("negative-colour", colour.clone(), true, |_| {}),
         ("negative-from-auto", Some(from_auto), true, |_| {}),
@@ -901,6 +1061,9 @@ fn shots_of_the_negative_panel() {
                 ));
             },
         ),
+        ("negative-hdr-raw", Some(measured.clone()), true, |e| {
+            e.document.edit.setup_mut().hdr.enabled = true;
+        }),
         ("negative-hdr-file", Some(measured), true, |e| {
             if let Some(m) = e.document.metadata.as_mut() {
                 m.source = crate::camera_data::Source::Rendered;

@@ -639,6 +639,11 @@ fn copy_rows(
              SELECT photo+?1, lat, lon, alt, cleared FROM src.photo_location
              WHERE photo IN (SELECT id FROM src.photos)"
         ),
+        sqlite_sql!(
+            "INSERT INTO photo_notes(photo, text)
+             SELECT photo+?1, text FROM src.photo_notes
+             WHERE photo IN (SELECT id FROM src.photos)"
+        ),
     ] {
         w.execute_sqlite(statement, &[&photo])?;
     }

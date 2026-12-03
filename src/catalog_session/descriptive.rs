@@ -1,4 +1,4 @@
-//! Title, caption, creator, copyright, location and keywords, and virtual
+//! Title, caption, note, creator, copyright, location and keywords, and virtual
 //! copies with their Copy Names: changes to the catalog
 //! that the session's lists must follow.
 use super::CatalogSession;
@@ -20,6 +20,15 @@ pub(crate) enum DescriptiveEdit {
     /// This keyword itself, chosen rather than typed.
     AddKeyword(i64),
     RemoveKeyword(i64),
+    /// Moves the capture time by seconds (Edit Capture Time).
+    ShiftCapture(i64),
+    /// The note, kept in the catalog only; empty takes it away.
+    Note(String),
+    /// Default-language texts and the note together, as one change.
+    Fields {
+        texts: Vec<(TextField, String)>,
+        note: Option<String>,
+    },
 }
 
 /// A change to the Keyword List itself, as its panel makes them.
@@ -69,6 +78,10 @@ impl CatalogSession {
     ) -> Result<DescriptiveChange> {
         self.changed();
         let before = self.catalog.metadata_snapshot(ids)?;
+        // A capture time is listed with the photo, not only its keywords.
+        let times = matches!(edit, DescriptiveEdit::ShiftCapture(_));
+        let touches_sidecar = !matches!(&edit, DescriptiveEdit::Note(_))
+            && !matches!(&edit, DescriptiveEdit::Fields { texts, .. } if texts.is_empty());
         match edit {
             DescriptiveEdit::Text(field, text) => self.catalog.set_text(ids, field, &text),
             DescriptiveEdit::Creators(names) => self.catalog.set_creators(ids, &names),
@@ -76,12 +89,27 @@ impl CatalogSession {
             DescriptiveEdit::AddKeywords(paths) => self.catalog.add_keywords(ids, &paths),
             DescriptiveEdit::AddKeyword(keyword) => self.catalog.add_keyword(ids, keyword),
             DescriptiveEdit::RemoveKeyword(keyword) => self.catalog.remove_keyword(ids, keyword),
+            DescriptiveEdit::ShiftCapture(seconds) => {
+                self.catalog.shift_capture(ids, seconds).map(drop)
+            }
+            DescriptiveEdit::Note(text) => self.catalog.set_note(ids, &text),
+            DescriptiveEdit::Fields { texts, note } => {
+                self.catalog.set_fields(ids, &texts, note.as_deref())
+            }
         }?;
+        if touches_sidecar {
+            self.note_sidecar_dirty();
+        }
         let after = self.catalog.metadata_snapshot(ids)?;
+        let listed = if times {
+            self.refresh_photos(ids)
+        } else {
+            self.refresh_keywords(ids)
+        };
         Ok(DescriptiveChange {
             before,
             after,
-            listed: self.refresh_keywords(ids),
+            listed,
         })
     }
     /// Puts photos' descriptive metadata back as `values` has it, with the
@@ -98,6 +126,7 @@ impl CatalogSession {
     ) -> Result<()> {
         self.changed();
         self.catalog.restore_metadata(values, other)?;
+        self.note_sidecar_dirty();
         if !ratings.is_empty() {
             self.set_ratings(ratings)?;
         }
@@ -121,6 +150,7 @@ impl CatalogSession {
                 self.catalog.delete_keywords(&unused)?
             }
         };
+        self.note_sidecar_dirty();
         let listed = self.relist_keywords(&change.before, &change.after);
         Ok(Committed {
             value: change,
@@ -135,6 +165,7 @@ impl CatalogSession {
         other: &crate::catalog::KeywordRows,
     ) -> Result<()> {
         self.catalog.restore_keywords(rows)?;
+        self.note_sidecar_dirty();
         self.relist_keywords(rows, other)
     }
     fn relist_keywords(
@@ -199,6 +230,7 @@ impl CatalogSession {
         self.changed();
         self.stop_backfill();
         self.catalog.set_copy_as_master(id)?;
+        self.note_sidecar_dirty();
         Ok(Committed {
             value: (),
             listed: self.reload(),

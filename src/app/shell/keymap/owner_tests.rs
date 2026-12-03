@@ -19,6 +19,8 @@ const FIXED: &[(&str, &str, usize)] = &[
     ("export/dialog.rs", "consume_key(", 1),
     ("export/naming/editor.rs", "consume_key(", 1),
     ("export/naming/presets.rs", "consume_key(", 1),
+    ("export/presets.rs", "consume_key(", 1),
+    ("export/presets.rs", "key_pressed(", 1),
     ("file_ops/rename.rs", "consume_key(", 1),
     ("file_ops/rename.rs", "key_pressed(", 2),
     ("file_ops/dialogs.rs", "key_pressed(", 1),
@@ -50,7 +52,10 @@ const FIXED: &[(&str, &str, usize)] = &[
     // key, which may edit the photo: it takes none.
     ("ui/widgets.rs", "key_pressed(", 3),
     ("ui/widgets.rs", "count_and_consume_key(", 2),
-    ("ui/widgets.rs", "Event::Key {", 2),
+    // A slider drag's Escape, taken before the frame's keys so it cancels the
+    // drag without also closing a tool, when it came before the button's release.
+    ("ui/widgets.rs", "consume_key(", 1),
+    ("ui/widgets.rs", "Event::Key {", 3),
     // Any key stops the grid's glide or cancels a pending wheel or rail click.
     ("library/kinetic.rs", "Event::Key {", 1),
     ("develop/tools/brush_scroll.rs", "Event::Key {", 1),

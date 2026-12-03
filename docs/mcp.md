@@ -130,6 +130,7 @@ there is no separate MCP authentication flow. MCP opens no network listener.
 | `create_collection_set` | Makes a collection set, at the top or in another set, and returns its id |
 | `create_collection` | Makes a collection, at the top or in a set, optionally with `photo_ids` in it, and returns its id |
 | `add_to_collection`, `remove_from_collection` | Puts photos in a collection or takes them out; files on disk are not touched |
+| `set_photo_metadata` | Sets a photo's title, caption or note (at least one) as one undo step, on the `photo_id` given and never the selection; the note stays in the catalog and is never exported |
 | `open_photo` | Opens a catalog ID and waits up to 30 seconds for decoding |
 | `set_parameter` | Sets exposure, contrast, highlights, shadows, whites, blacks, temperature, tint, texture, clarity, dehaze, vibrance, saturation, straighten or a color-mixer channel |
 | `set_tone_curve` | Sets RGB, red, green or blue point curves; one channel per undo step |

@@ -9,8 +9,9 @@ use super::{Catalog, PhotoId};
 use crate::metadata::{
     Capture, DEFAULT_LANG, Descriptive, Keyword, LangAlt, Location, TextField, Value, keyword_name,
 };
+use crate::xmp::sidecar::SidecarFields;
 use anyhow::{Context, Result, ensure};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The column value a text field is stored under.
 fn key(field: TextField) -> &'static str {
@@ -32,6 +33,8 @@ pub struct MetadataSnapshot {
     /// The capture time it sorts by (`photos.captured`), which a capture
     /// override changes.
     pub captured: String,
+    /// Its note; empty for none.
+    pub note: String,
 }
 
 impl Catalog {
@@ -49,19 +52,49 @@ impl Catalog {
     /// its other languages; empty text clears the field, every language.
     /// One transaction.
     pub fn set_text(&mut self, ids: &[PhotoId], field: TextField, text: &str) -> Result<()> {
-        self.update_descriptive(ids, |d| {
-            let slot = d.text_mut(field);
-            *slot = Some(if text.is_empty() {
-                Value::Cleared
-            } else {
-                let mut langs = match slot.take() {
-                    Some(Value::Set(langs)) => langs,
-                    _ => LangAlt::default(),
-                };
-                langs.0.retain(|(lang, _)| lang != DEFAULT_LANG);
-                langs.0.insert(0, (DEFAULT_LANG.into(), text.into()));
-                Value::Set(langs)
-            });
+        let sidecar_field = match field {
+            TextField::Title => SidecarFields::TITLE,
+            TextField::Caption => SidecarFields::CAPTION,
+            TextField::Copyright => SidecarFields::COPYRIGHT,
+        };
+        self.update_descriptive(ids, sidecar_field, |d| set_default_text(d, field, text))
+    }
+    /// `set_text` for each of `texts`, and `set_note` with `note` when given,
+    /// on every photo given, in one transaction.
+    pub fn set_fields(
+        &mut self,
+        ids: &[PhotoId],
+        texts: &[(TextField, String)],
+        note: Option<&str>,
+    ) -> Result<()> {
+        self.db.write(|w| {
+            for &id in ids {
+                if !texts.is_empty() {
+                    let before = read(w, id)?;
+                    let mut d = before.clone();
+                    for (field, text) in texts {
+                        set_default_text(&mut d, *field, text);
+                    }
+                    write(w, id, &d)?;
+                    let mut mask = SidecarFields::EMPTY;
+                    if d.title != before.title {
+                        mask |= SidecarFields::TITLE;
+                    }
+                    if d.caption != before.caption {
+                        mask |= SidecarFields::CAPTION;
+                    }
+                    if d.copyright != before.copyright {
+                        mask |= SidecarFields::COPYRIGHT;
+                    }
+                    if !mask.is_empty() {
+                        super::sidecar::enqueue_if_auto(w, &[id], mask)?;
+                    }
+                }
+                if let Some(note) = note {
+                    write_note(w, id, note)?;
+                }
+            }
+            Ok(())
         })
     }
     /// Sets the creators of every photo given, in order; none clears the field.
@@ -71,7 +104,7 @@ impl Catalog {
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty())
             .collect();
-        self.update_descriptive(ids, |d| {
+        self.update_descriptive(ids, SidecarFields::CREATOR, |d| {
             d.creator = Some(if names.is_empty() {
                 Value::Cleared
             } else {
@@ -81,40 +114,102 @@ impl Catalog {
     }
     /// Leaves the location of every photo given out, its file's included.
     pub fn clear_location(&mut self, ids: &[PhotoId]) -> Result<()> {
-        self.update_descriptive(ids, |d| d.location = Some(Location::Cleared))
+        self.update_descriptive(ids, SidecarFields::LOCATION, |d| {
+            d.location = Some(Location::Cleared)
+        })
+    }
+    /// A photo's note, kept in the catalog only; empty when it has none.
+    pub fn note(&self, id: PhotoId) -> Result<String> {
+        note(&self.db, id)
+    }
+    /// The notes of several photos, by photo, read from one catalog state.
+    pub fn notes_of(&self, ids: &[PhotoId]) -> Result<HashMap<PhotoId, String>> {
+        self.db
+            .snapshot(|s| ids.iter().map(|id| Ok((*id, note(s, *id)?))).collect())
+    }
+    /// Gives every photo given `text` as its note; empty text takes it away.
+    /// One transaction.
+    pub fn set_note(&mut self, ids: &[PhotoId], text: &str) -> Result<()> {
+        self.db.write(|w| {
+            for id in ids {
+                write_note(w, *id, text)?;
+            }
+            Ok(())
+        })
     }
     /// Records a capture time from elsewhere than the file, and sorts the
     /// photo by it.
     #[cfg(test)]
     pub fn set_capture(&mut self, id: PhotoId, capture: &Capture) -> Result<()> {
-        self.update_descriptive(&[id], |d| d.capture = Some(capture.clone()))
+        self.update_descriptive(&[id], SidecarFields::CAPTURE, |d| {
+            d.capture = Some(capture.clone())
+        })
+    }
+    /// Lightroom's Edit Capture Time: moves the capture time of every photo
+    /// given by `seconds`, as an override that keeps its subseconds and
+    /// offset, and sorts it by the new time. A photo with no capture time
+    /// (not read yet, or none in its file) is left as it is. One
+    /// transaction; how many photos moved.
+    pub fn shift_capture(&mut self, ids: &[PhotoId], seconds: i64) -> Result<usize> {
+        let mut moved = 0;
+        self.db.write(|w| {
+            let mut changed = Vec::new();
+            for &id in ids {
+                let mut d = read(w, id)?;
+                let base = match d.capture.take() {
+                    Some(capture) => capture,
+                    // The time it sorts by, read from the file: its
+                    // offset isn't kept in the catalog.
+                    None => {
+                        let sorted: String = w
+                            .read_optional(sql!("SELECT captured FROM photos WHERE id=?"), &[&id])?
+                            .context("Unknown photo")?;
+                        Capture {
+                            captured: sorted.get(..19).unwrap_or_default().into(),
+                            subsec: sorted
+                                .get(20..)
+                                .filter(|f| f.bytes().any(|b| b != b'0'))
+                                .map(Into::into),
+                            offset: None,
+                        }
+                    }
+                };
+                let Some(at) = crate::time::local_seconds(&base.captured) else {
+                    continue;
+                };
+                d.capture = Some(Capture {
+                    captured: crate::time::local_text(at + seconds),
+                    ..base
+                });
+                write(w, id, &d)?;
+                moved += 1;
+                changed.push(id);
+            }
+            super::sidecar::enqueue_if_auto(w, &changed, SidecarFields::CAPTURE)?;
+            Ok(())
+        })?;
+        Ok(moved)
     }
     /// Reads, changes and writes back the overrides of every photo given, in
     /// one transaction.
     fn update_descriptive(
         &mut self,
         ids: &[PhotoId],
+        sidecar_field: SidecarFields,
         mut f: impl FnMut(&mut Descriptive),
     ) -> Result<()> {
-        self.update_descriptive_where(ids, |_, d| {
-            f(d);
-            true
-        })
-    }
-    /// `update_descriptive`, given each photo's id, writing back only the
-    /// photos `f` returns true for.
-    pub(super) fn update_descriptive_where(
-        &mut self,
-        ids: &[PhotoId],
-        mut f: impl FnMut(PhotoId, &mut Descriptive) -> bool,
-    ) -> Result<()> {
         self.db.write(|w| {
+            let mut changed = Vec::new();
             for &id in ids {
-                let mut d = read(w, id)?;
-                if f(id, &mut d) {
-                    write(w, id, &d)?;
+                let before = read(w, id)?;
+                let mut d = before.clone();
+                f(&mut d);
+                write(w, id, &d)?;
+                if d != before {
+                    changed.push(id);
                 }
             }
+            super::sidecar::enqueue_if_auto(w, &changed, sidecar_field)?;
             Ok(())
         })
     }
@@ -133,11 +228,12 @@ impl Catalog {
                         .db
                         .read_optional(sql!("SELECT captured FROM photos WHERE id=?"), &[id])?
                         .context("Unknown photo")?,
+                    note: note(&self.db, *id)?,
                 })
             })
             .collect()
     }
-    /// Puts photos' descriptive metadata and keywords back as snapshotted,
+    /// Puts photos' descriptive metadata, notes and keywords back as snapshotted,
     /// rows that were absent included, in one transaction: Undo and Redo of
     /// a change, `other` being the change's other side (none: everything goes
     /// back). A location the change left alone stays as it is now, so one the
@@ -150,6 +246,15 @@ impl Catalog {
         self.db.write(|w| {
             for s in snapshots {
                 let now = read(w, s.photo)?;
+                let mut now_keywords: Vec<i64> = w.read(
+                    sql!("SELECT keyword FROM photo_keywords WHERE photo=?"),
+                    &[&s.photo],
+                )?;
+                now_keywords.sort_unstable();
+                let mut target_keywords = s.keywords.clone();
+                target_keywords.sort_unstable();
+                target_keywords.dedup();
+
                 // The time it sorts by goes back only with its capture override:
                 // one filled in from the file since stays.
                 let capture_changed = now.capture != s.descriptive.capture;
@@ -159,9 +264,60 @@ impl Catalog {
                     .find(|o| o.photo == s.photo)
                     .is_some_and(|o| o.descriptive.location == s.descriptive.location);
                 if location_kept {
-                    restored.location = now.location;
+                    restored.location = now.location.clone();
                 }
+
+                let mut mask = SidecarFields::EMPTY;
+                if now.title != restored.title {
+                    mask |= SidecarFields::TITLE;
+                    if restored.title.is_none() {
+                        mask |= SidecarFields::REVERT_TITLE;
+                    }
+                }
+                if now.caption != restored.caption {
+                    mask |= SidecarFields::CAPTION;
+                    if restored.caption.is_none() {
+                        mask |= SidecarFields::REVERT_CAPTION;
+                    }
+                }
+                if now.copyright != restored.copyright {
+                    mask |= SidecarFields::COPYRIGHT;
+                    if restored.copyright.is_none() {
+                        mask |= SidecarFields::REVERT_COPYRIGHT;
+                    }
+                }
+                if now.creator != restored.creator {
+                    mask |= SidecarFields::CREATOR;
+                    if restored.creator.is_none() {
+                        mask |= SidecarFields::REVERT_CREATOR;
+                    }
+                }
+                if capture_changed {
+                    mask |= SidecarFields::CAPTURE;
+                    if restored.capture.is_none() {
+                        mask |= SidecarFields::REVERT_CAPTURE;
+                    }
+                }
+                if now.location != restored.location {
+                    mask |= SidecarFields::LOCATION;
+                    if restored.location.is_none() {
+                        mask |= SidecarFields::REVERT_LOCATION;
+                    }
+                }
+                if now_keywords != target_keywords {
+                    mask |= SidecarFields::KEYWORDS;
+                }
+
                 write(w, s.photo, &restored)?;
+                // As the location: a note the change left alone stays as it
+                // is now, so one written elsewhere since isn't undone.
+                let note_kept = other
+                    .iter()
+                    .find(|o| o.photo == s.photo)
+                    .is_some_and(|o| o.note == s.note);
+                if !note_kept {
+                    write_note(w, s.photo, &s.note)?;
+                }
                 if capture_changed {
                     w.execute(
                         sql!("UPDATE photos SET captured=? WHERE id=?"),
@@ -175,6 +331,7 @@ impl Catalog {
                 for keyword in &s.keywords {
                     tag_photo(w, s.photo, *keyword)?;
                 }
+                super::sidecar::enqueue_if_auto(w, &[s.photo], mask)?;
             }
             Ok(())
         })
@@ -195,10 +352,13 @@ impl Catalog {
     /// where missing; one transaction.
     pub fn add_keywords(&mut self, ids: &[PhotoId], paths: &[Vec<String>]) -> Result<()> {
         self.db.write(|w| {
+            let mut changed = HashSet::new();
             for path in paths {
                 let keyword = super::keywords::typed_keyword(w, path)?;
-                apply(w, ids, keyword)?;
+                changed.extend(apply(w, ids, keyword)?);
             }
+            let changed: Vec<PhotoId> = changed.into_iter().collect();
+            super::sidecar::enqueue_if_auto(w, &changed, SidecarFields::KEYWORDS)?;
             Ok(())
         })
     }
@@ -209,18 +369,24 @@ impl Catalog {
             let known: Option<i64> =
                 w.read_optional(sql!("SELECT id FROM keywords WHERE id=?"), &[&keyword])?;
             ensure!(known.is_some(), "That keyword is no longer in the catalog");
-            apply(w, ids, keyword)
+            let changed = apply(w, ids, keyword)?;
+            super::sidecar::enqueue_if_auto(w, &changed, SidecarFields::KEYWORDS)
         })
     }
     /// Removes a keyword from every photo given that has it.
     pub fn remove_keyword(&mut self, ids: &[PhotoId], keyword: i64) -> Result<()> {
         self.db.write(|w| {
+            let mut changed = Vec::new();
             for id in ids {
-                w.execute(
+                if w.execute(
                     sql!("DELETE FROM photo_keywords WHERE photo=? AND keyword=?"),
                     &[id, &keyword],
-                )?;
+                )? > 0
+                {
+                    changed.push(*id);
+                }
             }
+            super::sidecar::enqueue_if_auto(w, &changed, SidecarFields::KEYWORDS)?;
             Ok(())
         })
     }
@@ -255,10 +421,12 @@ pub(super) fn apply_import(
     keywords: &[Vec<String>],
 ) -> Result<()> {
     let (creator, copyright) = (creator.trim(), copyright.trim());
+    let mut mask = SidecarFields::EMPTY;
     if !creator.is_empty() || !copyright.is_empty() {
         let mut d = read(w, photo)?;
         if !creator.is_empty() {
             d.creator = Some(Value::Set(vec![creator.to_string()]));
+            mask |= SidecarFields::CREATOR;
         }
         if !copyright.is_empty() {
             let slot = d.text_mut(TextField::Copyright);
@@ -269,13 +437,17 @@ pub(super) fn apply_import(
             langs.0.retain(|(lang, _)| lang != DEFAULT_LANG);
             langs.0.insert(0, (DEFAULT_LANG.into(), copyright.into()));
             *slot = Some(Value::Set(langs));
+            mask |= SidecarFields::COPYRIGHT;
         }
         write(w, photo, &d)?;
     }
     for path in keywords {
         let keyword = super::keywords::typed_keyword(w, path)?;
-        apply(w, &[photo], keyword)?;
+        if !apply(w, &[photo], keyword)?.is_empty() {
+            mask |= SidecarFields::KEYWORDS;
+        }
     }
+    super::sidecar::enqueue_if_auto(w, &[photo], mask)?;
     Ok(())
 }
 
@@ -289,16 +461,18 @@ pub(super) fn tag_photo(w: &mut Write<'_>, photo: PhotoId, keyword: i64) -> Resu
 
 /// Gives every photo of `ids` `keyword` as the user applied it, and when one
 /// did not have it, makes it the most recently applied keyword, as Lightroom
-/// stamps its keywords' `lastApplied`.
-fn apply(w: &mut Write<'_>, ids: &[PhotoId], keyword: i64) -> Result<()> {
-    let mut any = false;
+/// stamps its keywords' `lastApplied`. Returns the photos that gained it.
+fn apply(w: &mut Write<'_>, ids: &[PhotoId], keyword: i64) -> Result<Vec<PhotoId>> {
+    let mut changed = Vec::new();
     for id in ids {
-        any |= tag_photo(w, *id, keyword)?;
+        if tag_photo(w, *id, keyword)? {
+            changed.push(*id);
+        }
     }
-    if any {
+    if !changed.is_empty() {
         super::keywords::stamp_applied(w, keyword)?;
     }
-    Ok(())
+    Ok(changed)
 }
 
 /// The keyword at `path`, made where missing. A top-level name is looked
@@ -400,6 +574,46 @@ fn keyword(db: &impl Reads, id: i64) -> Result<Keyword> {
         path,
         exported,
     })
+}
+
+/// Replaces the default language of `field`, keeping its other languages;
+/// empty text clears the field, every language.
+fn set_default_text(d: &mut Descriptive, field: TextField, text: &str) {
+    let slot = d.text_mut(field);
+    *slot = Some(if text.is_empty() {
+        Value::Cleared
+    } else {
+        let mut langs = match slot.take() {
+            Some(Value::Set(langs)) => langs,
+            _ => LangAlt::default(),
+        };
+        langs.0.retain(|(lang, _)| lang != DEFAULT_LANG);
+        langs.0.insert(0, (DEFAULT_LANG.into(), text.into()));
+        Value::Set(langs)
+    });
+}
+
+/// A photo's note; empty when it has none.
+fn note(db: &impl Reads, id: PhotoId) -> Result<String> {
+    Ok(db
+        .read_optional(sql!("SELECT text FROM photo_notes WHERE photo=?"), &[&id])?
+        .unwrap_or_default())
+}
+
+/// Gives photo `id` `text` as its note, or takes it away when empty.
+fn write_note(w: &mut Write<'_>, id: PhotoId, text: &str) -> Result<()> {
+    if text.is_empty() {
+        w.execute(sql!("DELETE FROM photo_notes WHERE photo=?"), &[&id])?;
+    } else {
+        w.execute(
+            sql!(
+                "INSERT INTO photo_notes(photo, text) VALUES (?, ?)
+                 ON CONFLICT(photo) DO UPDATE SET text=excluded.text"
+            ),
+            &[&id, &text],
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn read(db: &impl Reads, id: PhotoId) -> Result<Descriptive> {
@@ -567,7 +781,7 @@ pub(super) fn write(w: &mut Write<'_>, id: PhotoId, d: &Descriptive) -> Result<(
     Ok(())
 }
 
-/// Gives `copy` its own copies of `photo`'s descriptive rows.
+/// Gives `copy` its own copies of `photo`'s descriptive rows and note.
 pub(super) fn copy_rows(w: &mut Write<'_>, photo: PhotoId, copy: PhotoId) -> Result<()> {
     for statement in [
         sql!(
@@ -590,6 +804,7 @@ pub(super) fn copy_rows(w: &mut Write<'_>, photo: PhotoId, copy: PhotoId) -> Res
             "INSERT INTO photo_location(photo, lat, lon, alt, cleared)
              SELECT ?, lat, lon, alt, cleared FROM photo_location WHERE photo=?"
         ),
+        sql!("INSERT INTO photo_notes(photo, text) SELECT ?, text FROM photo_notes WHERE photo=?"),
     ] {
         w.execute(statement, &[&copy, &photo])?;
     }

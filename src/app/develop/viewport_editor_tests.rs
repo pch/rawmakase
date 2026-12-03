@@ -465,6 +465,11 @@ fn the_hdr_overlay_is_due_wherever_the_master_renders() {
     e.view.compare = Compare::CameraThumbnail;
     assert!(e.hdr_overlay_due().is_err(), "the camera's thumbnail");
     e.view.compare = Compare::Off;
+    // A Sharpening slider held with Alt shows its gray view, which the
+    // overlay's colors would cover.
+    e.view.sharpening_preview = Some(crate::develop::sharpening::SharpeningPreview::Masking);
+    assert!(e.hdr_overlay_due().is_err(), "a Sharpening view");
+    e.view.sharpening_preview = None;
     e.document.edit.setup_mut().highlights = 20.;
     assert!(e.hdr_overlay_due().is_err(), "refused in HDR");
     e.document.edit.setup_mut().highlights = 0.;

@@ -5,6 +5,7 @@ use crate::app::Editor;
 use crate::app::develop::tools::live_brush::{LiveBrush, StrokeAt};
 use crate::app::develop::tools::overlay;
 use crate::app::develop::tools::retouch_tool::{control_label, hint, indented};
+use crate::app::develop::tools::spent_press::SpentPress;
 use crate::app::ui::design::{Tone, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
@@ -12,7 +13,8 @@ use crate::app::ui::widgets::{local_setting_slider, segmented, set_edit_context,
 use crate::develop::{ViewMapping, masks};
 use crate::model::image_frame::LongEdge;
 use crate::model::masks::{
-    BrushStroke, LocalAdjust, MAX_POINTS, MAX_STROKES, MaskComponent, MaskGroup, MaskOp, MaskShape,
+    BrushStroke, LocalAdjust, MAX_POINTS, MAX_STROKES, MaskComponent, MaskGroup, MaskId, MaskOp,
+    MaskShape,
 };
 use crate::model::params::LocalParameterId;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
@@ -68,9 +70,9 @@ struct Pending {
     kind: Kind,
     /// `None` for a new mask; otherwise the selected mask gets a component.
     op: Option<MaskOp>,
-    /// The mask list's identity when it was chosen ([`settings_identity`]).
-    /// One with `op` waits only while that holds ([`Editor::waiting_shape`]).
-    settings: (u64, u64),
+    /// The mask selected when it was chosen. One with `op` waits only while
+    /// that mask is there ([`Editor::waiting_shape`]).
+    mask: Option<MaskId>,
 }
 #[derive(Clone, Debug, Default)]
 enum Drag {
@@ -106,10 +108,13 @@ enum Handle {
 }
 
 pub(in crate::app) struct MaskTool {
-    /// Index into the recipe's masks.
-    pub(in crate::app) selected: Option<usize>,
+    /// The selected mask, by its identity in the edit session: an Undo, a
+    /// History click or a preset that puts back a mask before it leaves it
+    /// selected where it is now, and one that takes it away leaves none
+    /// selected. Read through [`Editor::selected_mask`].
+    selected: Option<MaskId>,
     /// Index into the selected mask's components.
-    pub(in crate::app) component: Option<usize>,
+    component: Option<usize>,
     /// Show the selected mask as a red overlay (O).
     pub(in crate::app) overlay: bool,
     /// Whether moving a slider hid the overlay, rather than O or Show Overlay: it
@@ -119,24 +124,9 @@ pub(in crate::app) struct MaskTool {
     /// A, B, or 2 for the erase brush.
     pub(in crate::app) brush: usize,
     pending: Option<Pending>,
-    /// The press under way, of any button, when the photo last ran, by
-    /// when it began ([`egui::PointerState::press_start_time`]).
-    press: Option<f64>,
-    /// A press made to draw a waiting shape that was then dropped (an Undo
-    /// or another History move, Delete, Escape, another mask chosen): it
-    /// starts no drag on the photo, of any kind, and its release is neither
-    /// a click on the photo nor the photo's zoom. It is known by when it
-    /// began, so it is over once let go, wherever and whenever that is,
-    /// and the next press drags as usual ([`MaskTool::drop_waiting`]).
-    /// A second button pressed while it is held starts a new press, which
-    /// is not spent. The release is kept from the photo only while Masking
-    /// is open: once Escape or Shift+W closes it, the release can still
-    /// zoom. A short, stationary release counts as an egui click, so a
-    /// click on the same spot within the double-click time doesn't zoom
-    /// either. Neither changes a mask. One limit can: a press that begins
-    /// in the very frame of a Delete or Escape that drops the shape is not
-    /// spent, since the photo has not seen it yet, and can drag a pin.
-    spent_press: Option<f64>,
+    /// The press made to draw a shape that was then dropped, kept from the
+    /// photo ([`MaskTool::drop_waiting`]).
+    pub(in crate::app) spent: SpentPress,
     drag: Drag,
     renaming: Option<Renaming>,
     /// The mask whose pin, or row in the mask list, the pointer is over, as found
@@ -152,27 +142,22 @@ pub(in crate::app) struct MaskTool {
     /// clicked ([`Editor::scope_pin`]).
     scope_pin: Option<ScopePin>,
 }
-/// A mask the vectorscope is pinned to: its index, and the mask list's identity
-/// when it was pinned. Deleting or duplicating a mask moves the index with it;
-/// once an Undo, a History click, a preset or another photo brings other masks,
-/// the index may name another mask, so the pin no longer holds.
+/// The mask the vectorscope is pinned to, by its identity: the pin stays on
+/// it wherever deletes, duplicates or History move it, and holds nothing
+/// while the mask is gone.
 #[derive(Clone, Copy, Debug)]
 struct ScopePin {
-    mask: usize,
-    settings: (u64, u64),
+    mask: MaskId,
 }
 /// A mask's name as it is being typed.
 struct Renaming {
-    mask: usize,
+    /// The mask renamed, by its identity: the name goes to it wherever an
+    /// Undo or a History click moved it, and to none once it is gone.
+    mask: MaskId,
     name: String,
     /// The field takes the keyboard once, when renaming starts; taking it every
     /// frame would undo the Enter or click that ends the rename.
     focused: bool,
-    /// The mask list's identity when renaming started: once an Undo, a History
-    /// click or a preset has brought other masks, `mask` may be another one, so the
-    /// name is dropped rather than given to it. Edits in place, to this mask too,
-    /// keep it.
-    settings: (u64, u64),
     /// The egui pass the field was last drawn in. A field no longer drawn (another
     /// tool, its mask gone) has lost the rename, which then must not hold the keys.
     shown: u64,
@@ -187,8 +172,7 @@ impl Default for MaskTool {
             brushes: [Brush::default(); 3],
             brush: 0,
             pending: None,
-            press: None,
-            spent_press: None,
+            spent: SpentPress::default(),
             drag: Drag::None,
             renaming: None,
             hovered_pin: None,
@@ -215,12 +199,29 @@ impl MaskTool {
             self.renaming = None;
         }
     }
+    /// Masking was left, by Done or any other way (the rail, another tool's
+    /// key, Before/After): the shape waiting to be drawn goes, and a
+    /// gradient being drawn for it, so neither waits outside Masking to be
+    /// dropped later. A press held for it is spent from the photo's next
+    /// frame on ([`SpentPress::spend_held`]); [`Editor::close_masking`]
+    /// has spent it already.
+    pub(in crate::app) fn left(&mut self) {
+        if self.pending.take().is_some() || matches!(self.drag, Drag::Create(_)) {
+            self.spent.spend_held();
+        }
+        self.end_gradient();
+    }
+    /// Ends a gradient being drawn: its shape no longer waits.
+    fn end_gradient(&mut self) {
+        if matches!(self.drag, Drag::Create(_)) {
+            self.drag = Drag::None;
+        }
+    }
     pub(in crate::app) fn clear_document(&mut self) {
         self.selected = None;
         self.component = None;
         self.pending = None;
-        self.press = None;
-        self.spent_press = None;
+        self.spent = SpentPress::default();
         self.drag = Drag::None;
         self.renaming = None;
         self.scope_pin = None;
@@ -284,16 +285,23 @@ impl MaskTool {
         self.hovered_row = None;
     }
     /// Drops the shape waiting to be drawn, if any. The press under way was
-    /// made to draw it, so it is spent ([`MaskTool::spent_press`]).
-    fn drop_waiting(&mut self) {
+    /// made to draw it, so it is spent ([`SpentPress::spend`]).
+    /// A gradient being drawn for it is drawn no further.
+    fn drop_waiting(&mut self, ctx: &egui::Context) {
         if self.pending.take().is_some() {
-            self.spent_press = self.press;
+            self.spent.spend(ctx);
+            self.end_gradient();
         }
     }
     /// Shows a mask a selection just made, with its overlay.
-    pub(in crate::app) fn select_after_selection(&mut self, mask: usize, component: usize) {
-        self.select(Some(mask), Some(component));
-        self.drop_waiting();
+    pub(in crate::app) fn select_after_selection(
+        &mut self,
+        mask: MaskId,
+        component: usize,
+        ctx: &egui::Context,
+    ) {
+        self.select(Some(mask), Some(component), ctx);
+        self.drop_waiting(ctx);
         self.overlay = true;
         self.hidden_by_adjusting = false;
     }
@@ -307,17 +315,17 @@ impl MaskTool {
             self.hidden_by_adjusting = true;
         }
     }
-    /// Selects `mask`, or none. A shape waiting to be added to the mask that was
-    /// selected is dropped with it, so it never lands on another mask or becomes a
-    /// new one.
-    fn select(&mut self, mask: Option<usize>, component: Option<usize>) {
+    /// Selects `mask`, or none. A shape waiting to be added to the mask that
+    /// was selected is dropped with it, so it never lands on another mask or
+    /// becomes a new one.
+    fn select(&mut self, mask: Option<MaskId>, component: Option<usize>, ctx: &egui::Context) {
         if mask != self.selected {
             if self.hidden_by_adjusting {
                 self.overlay = true;
                 self.hidden_by_adjusting = false;
             }
             if self.pending.is_some_and(|p| p.op.is_some()) {
-                self.drop_waiting();
+                self.drop_waiting(ctx);
             }
         }
         self.selected = mask;
@@ -327,34 +335,44 @@ impl MaskTool {
 }
 
 impl Editor {
+    /// Selects mask `mask` of the masks as they are now, and its
+    /// `component`, or none.
+    pub(in crate::app) fn select_mask(&mut self, mask: Option<usize>, component: Option<usize>) {
+        let id = mask.and_then(|m| self.document.edit.mask_id(m));
+        self.view.masking.select(id, component, &self.context);
+    }
+    /// Selects none once the selected mask is gone (an Undo took it away,
+    /// settings set as a whole brought other masks), dropping what waited on
+    /// it. A mask still there stays selected wherever it moved
+    /// ([`EditSession::mask_index`](crate::edit_session::EditSession::mask_index)).
+    /// Each Develop frame settles it first; [`Editor::selected_mask`] names
+    /// none meanwhile.
+    pub(in crate::app) fn settle_mask_selection(&mut self) {
+        if let Some(id) = self.view.masking.selected
+            && self.document.edit.mask_index(id).is_none()
+        {
+            self.view.masking.select(None, None, &self.context);
+        }
+    }
     /// The mask the vectorscope is pinned to, while the pin still names it.
     pub(in crate::app) fn scope_pin(&self) -> Option<usize> {
-        let pin = self.view.masking.scope_pin?;
-        (pin.settings == settings_identity(&self.document.edit)
-            && pin.mask < self.document.edit.recipe().masks.len())
-        .then_some(pin.mask)
+        self.document
+            .edit
+            .mask_index(self.view.masking.scope_pin?.mask)
     }
     /// Pins the vectorscope to `mask`, or with `None` lets it follow the
     /// selected mask again.
     pub(in crate::app) fn set_scope_pin(&mut self, mask: Option<usize>) {
-        let settings = settings_identity(&self.document.edit);
-        self.view.masking.scope_pin = mask.map(|mask| ScopePin { mask, settings });
+        let id = mask.and_then(|m| self.document.edit.mask_id(m));
+        self.view.masking.scope_pin = id.map(|mask| ScopePin { mask });
     }
-    /// Deletes mask `m` and selects none, keeping the vectorscope's pin on its
-    /// own mask: it goes with `m`, and moves up when an earlier mask goes.
+    /// Deletes mask `m` and selects none.
     fn delete_mask(&mut self, m: usize) {
         self.document.edit.recipe_mut().masks.remove(m);
-        self.view.masking.select(None, None);
-        let pin = &mut self.view.masking.scope_pin;
-        match pin.map(|p| p.mask.cmp(&m)) {
-            Some(std::cmp::Ordering::Equal) => *pin = None,
-            Some(std::cmp::Ordering::Greater) => pin.as_mut().unwrap().mask -= 1,
-            _ => {}
-        }
+        self.select_mask(None, None);
     }
-    /// Puts a copy of mask `i` after it and selects the copy, keeping the
-    /// vectorscope's pin on its own mask; says why when the photo holds as
-    /// many masks as it can.
+    /// Puts a copy of mask `i` after it and selects the copy; says why when
+    /// the photo holds as many masks as it can.
     fn duplicate_mask(&mut self, i: usize) {
         let masks = &mut self.document.edit.recipe_mut().masks;
         let copy = match crate::model::masks::duplicate(masks, i) {
@@ -364,18 +382,12 @@ impl Editor {
                 return;
             }
         };
-        self.view.masking.select(Some(copy), Some(0));
-        if let Some(pin) = &mut self.view.masking.scope_pin
-            && pin.mask > i
-        {
-            pin.mask += 1;
-        }
+        self.select_mask(Some(copy), Some(0));
     }
-    fn selected_mask(&self) -> Option<usize> {
-        self.view
-            .masking
-            .selected
-            .filter(|i| *i < self.document.edit.recipe().masks.len())
+    /// Where the selected mask is in the masks as they are now, or `None`
+    /// when none is selected or it is gone.
+    pub(in crate::app) fn selected_mask(&self) -> Option<usize> {
+        self.document.edit.mask_index(self.view.masking.selected?)
     }
     /// Whether the brush is in use: a brush component is selected and no new shape is
     /// waiting to be drawn. Only then does the cursor show it, and the wheel size it.
@@ -388,7 +400,8 @@ impl Editor {
                 )
             })
     }
-    fn selected_component(&self) -> Option<(usize, usize)> {
+    /// The selected mask and its selected component.
+    pub(in crate::app) fn selected_component(&self) -> Option<(usize, usize)> {
         let m = self.selected_mask()?;
         let c = self
             .view
@@ -401,6 +414,8 @@ impl Editor {
     /// adds `kind` to the selected mask with `op`.
     pub(in crate::app) fn create_mask(&mut self, kind: Kind, op: Option<MaskOp>) {
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
+        // A gradient being drawn is not made of what is chosen now.
+        self.view.masking.end_gradient();
         let op = op.filter(|_| self.selected_mask().is_some());
         // Refused before a gradient or range is drawn for it.
         if op.is_some()
@@ -429,7 +444,7 @@ impl Editor {
                 self.view.masking.pending = Some(Pending {
                     kind,
                     op,
-                    settings: settings_identity(&self.document.edit),
+                    mask: self.view.masking.selected,
                 });
             }
             // Made by the Select actions, never drawn.
@@ -437,58 +452,53 @@ impl Editor {
         }
     }
     /// The shape waiting to be drawn on the photo. One for the selected mask,
-    /// with an operation, waits only until the settings as a whole bring
-    /// other masks (Undo, Redo, a History click, a preset): the selected
-    /// place may name another mask by then, or none.
+    /// with an operation, waits only while that mask is there: an Undo, a
+    /// History click or a preset that takes it away drops it.
     fn waiting_shape(&self) -> Option<Pending> {
-        let settings = settings_identity(&self.document.edit);
-        self.view
-            .masking
-            .pending
-            .filter(|p| p.op.is_none() || p.settings == settings)
+        self.view.masking.pending.filter(|p| {
+            p.op.is_none()
+                || p.mask
+                    .is_some_and(|m| self.document.edit.mask_index(m).is_some())
+        })
     }
     /// Drops a shape that no longer waits ([`Editor::waiting_shape`]), and
-    /// the selection with it, before the photo takes a drag or click, and
-    /// says whether it did. The selection names its mask by place too: left
-    /// on, a drag would go to the component now there, painting a stroke on
-    /// a brush, moving a gradient or sampling a range again.
-    fn drop_stale_shape(&mut self) -> bool {
-        let stale = self.view.masking.pending.is_some() && self.waiting_shape().is_none();
-        if stale {
-            self.view.masking.drop_waiting();
-            self.view.masking.select(None, None);
+    /// the selection with it, before the photo takes a drag or click.
+    pub(super) fn drop_stale_shape(&mut self) {
+        if self.view.masking.pending.is_some() && self.waiting_shape().is_none() {
+            self.view.masking.drop_waiting(&self.context);
+            self.select_mask(None, None);
         }
-        stale
     }
     /// Adds `component` to the selected mask with `op`, or as a new mask without
     /// one. A selected mask full of components takes none, and no new mask is
     /// made in its place; nor is one for an operation whose mask is gone.
     fn add_component(&mut self, mut component: MaskComponent, op: Option<MaskOp>) {
+        let selected = self.selected_mask();
         let masks = &mut self.document.edit.recipe_mut().masks;
-        match (op, self.view.masking.selected.filter(|i| *i < masks.len())) {
-            (Some(_), Some(m)) if let Err(full) = masks[m].room_for_another() => {
-                self.messages.warn(full.message());
-            }
+        let added = match (op, selected) {
             // Choosing another mask or none, deleting it, and History
             // bringing other masks each drop the waiting shape first.
-            (Some(_), None) => {}
+            (Some(_), None) => return,
             (Some(op), Some(m)) => {
                 component.op = op;
-                masks[m].components.push(component);
-                let c = masks[m].components.len() - 1;
-                self.view.masking.select(Some(m), Some(c));
+                masks[m]
+                    .add_component(component)
+                    .map(|c| (m, c))
+                    .map_err(|full| full.message())
             }
-            _ => match crate::model::masks::room_for_another(masks) {
-                Ok(()) => {
-                    masks.push(MaskGroup {
-                        components: vec![component],
-                        ..Default::default()
-                    });
-                    let m = masks.len() - 1;
-                    self.view.masking.select(Some(m), Some(0));
-                }
-                Err(full) => self.messages.warn(full.message()),
-            },
+            (None, _) => {
+                let group = MaskGroup {
+                    components: vec![component],
+                    ..Default::default()
+                };
+                crate::model::masks::add_mask(masks, group)
+                    .map(|m| (m, 0))
+                    .map_err(|full| full.message())
+            }
+        };
+        match added {
+            Ok((m, c)) => self.select_mask(Some(m), Some(c)),
+            Err(why) => self.messages.warn(why),
         }
     }
     /// The Masking tool's keys: `[` `]` brush size (Shift: feather), O overlay, Delete
@@ -521,7 +531,7 @@ impl Editor {
             if self.selection.prompting.is_some() {
                 self.selection.end_prompting();
             } else if self.waiting_shape().is_some() {
-                self.view.masking.drop_waiting();
+                self.view.masking.drop_waiting(&self.context);
             } else {
                 self.close_masking();
             }
@@ -543,13 +553,15 @@ impl Editor {
     /// Pointer handling and drawing on the photo; returns whether the tool owns the
     /// pointer (it does unless nothing would respond to it). `area` is the edit's
     /// viewport pane, so gradients placed outside the photo frame show and edit
-    /// across the backdrop around it.
+    /// across the backdrop around it. A `spent` press, or its release, acts on
+    /// nothing ([`SpentPress`]).
     pub(in crate::app) fn mask_overlay(
         &mut self,
         ui: &mut egui::Ui,
         response: &egui::Response,
         rect: Rect,
         area: Rect,
+        spent: bool,
     ) -> bool {
         let Some(im) = self.document.full().cloned() else {
             return false;
@@ -577,18 +589,6 @@ impl Editor {
             let [rx, ry] = map.view_radius(p, r);
             (rx * rect.width()).max(ry * rect.height())
         };
-        // The press under way first, for a shape dropped now to spend; then
-        // the drop, before the selection is read: it goes with a shape that
-        // no longer waits.
-        let press = ui.input(|i| i.pointer.press_start_time());
-        let previous = std::mem::replace(&mut self.view.masking.press, press);
-        let dropped = self.drop_stale_shape();
-        // The spent press while it is held, however many frames later its
-        // drag starts (past the drag threshold, or after a hold), and in the
-        // frame of its release, whose click egui reports with the press
-        // already over.
-        let held = self.view.masking.spent_press;
-        let spent = dropped || (held.is_some() && (press == held || previous == held));
         let selected = self.selected_component();
         let shape = selected.map(|(m, c)| {
             self.document.edit.recipe().masks[m].components[c]
@@ -667,7 +667,7 @@ impl Editor {
                 Drag::None
             };
             if let Drag::Move { mask, .. } = drag {
-                self.view.masking.select(Some(mask), Some(0));
+                self.select_mask(Some(mask), Some(0));
             }
             self.view.masking.drag = drag;
         }
@@ -715,11 +715,15 @@ impl Editor {
             }
         }
         if response.drag_stopped() {
-            // A brush stroke is already painted in; a gradient is made now.
+            // A brush stroke is already painted in; a gradient is made now,
+            // unless by a spent press.
             let end = response.interact_pointer_pos().map(to_image);
-            if let (Drag::Create(start), Some(p), Some(end)) =
-                (std::mem::take(&mut self.view.masking.drag), pending, end)
-            {
+            if let (Drag::Create(start), Some(p), Some(end), false) = (
+                std::mem::take(&mut self.view.masking.drag),
+                pending,
+                end,
+                spent,
+            ) {
                 let shape = new_shape(p.kind, space, start, end);
                 self.add_component(MaskComponent::new(shape), p.op);
                 self.view.masking.pending = None;
@@ -753,8 +757,9 @@ impl Editor {
             let hot = pointer.is_some_and(|p| p.distance(*at) < 9.);
             overlay::handle(&painter, *at, hot && *h != Handle::Middle);
         }
+        let selected = self.selected_mask();
         for (i, at) in &pins {
-            overlay::pin(&painter, *at, self.view.masking.selected == Some(*i));
+            overlay::pin(&painter, *at, selected == Some(*i));
         }
         if let (Drag::Create(start), Some(pos), Some(p)) =
             (&self.view.masking.drag, pointer, pending)
@@ -809,7 +814,7 @@ impl Editor {
         let pending = self.waiting_shape();
         let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
         if let Some(i) = pin.filter(|_| pending.is_none()) {
-            self.view.masking.select(Some(i), Some(0));
+            self.select_mask(Some(i), Some(0));
             return;
         }
         if let Some(p) = pending.filter(|p| p.kind == Kind::Color) {
@@ -969,11 +974,12 @@ impl Editor {
     fn drag_kept(&self) -> bool {
         let masks = &self.document.edit.recipe().masks;
         let t = &self.view.masking;
+        let selected = self.selected_mask();
         match &t.drag {
             Drag::Stroke {
                 points,
                 stroke: (m, c, s),
-            } if t.selected == Some(*m) && t.component == Some(*c) => {
+            } if selected == Some(*m) && t.component == Some(*c) => {
                 match masks.get(*m).and_then(|mask| mask.components.get(*c)) {
                     Some(MaskComponent {
                         shape: MaskShape::Brush { strokes },
@@ -982,7 +988,7 @@ impl Editor {
                     _ => false,
                 }
             }
-            Drag::Move { mask, moved, .. } if t.selected == Some(*mask) => {
+            Drag::Move { mask, moved, .. } if selected == Some(*mask) => {
                 masks.get(*mask).is_some_and(|m| {
                     m.components.len() == moved.len()
                         && m.components.iter().zip(moved).all(|(c, s)| c.shape == *s)
@@ -1095,9 +1101,17 @@ impl Editor {
             }
         });
     }
+    /// Opens Masking, or closes it as Done does (Shift+W).
+    pub(in crate::app) fn toggle_masking(&mut self) {
+        if self.view.is(crate::app::develop::state::Tool::Mask) {
+            self.close_masking();
+        } else {
+            self.view.toggle(crate::app::develop::state::Tool::Mask);
+        }
+    }
     pub(in crate::app) fn close_masking(&mut self) {
         self.selection.end_prompting();
-        self.view.masking.drop_waiting();
+        self.view.masking.drop_waiting(&self.context);
         self.view.masking.end_drag();
         self.view.masking.forget_strokes();
         self.view.masking.leave();
@@ -1198,11 +1212,19 @@ impl Editor {
                         Tone::CARD
                     }),
                 );
-                if let Some(renaming) = self.view.masking.renaming.as_mut().filter(|r| r.mask == i)
+                if let Some(renaming) = self
+                    .view
+                    .masking
+                    .renaming
+                    .as_mut()
+                    .filter(|r| mask.id == Some(r.mask))
                 {
+                    // Known by its mask, so it keeps the keyboard wherever
+                    // an Undo moves its row.
                     let edit = ui.put(
                         rect.shrink2(Vec2::new(26., 2.)),
                         egui::TextEdit::singleline(&mut renaming.name)
+                            .id_salt(("mask-name", renaming.mask))
                             .font(egui::FontId::proportional(text::SMALL)),
                     );
                     renaming.shown = pass;
@@ -1213,12 +1235,13 @@ impl Editor {
                     if edit.lost_focus() {
                         // Enter or a click elsewhere keeps the name; Escape the old one.
                         if !ui.input(|i| i.key_pressed(egui::Key::Escape))
-                            && renaming.settings == settings_identity(&self.document.edit)
+                            && let Some(m) = self.document.edit.mask_index(renaming.mask)
                         {
-                            let name: String = renaming.name.trim().chars().take(64).collect();
-                            if let Some(m) = self.document.edit.recipe_mut().masks.get_mut(i) {
-                                m.name = name;
-                            }
+                            // Trimmed again after the cut, which may end on a space.
+                            let name = crate::model::masks::fit_name(renaming.name.trim())
+                                .trim_end()
+                                .to_owned();
+                            self.document.edit.recipe_mut().masks[m].name = name;
                         }
                         self.view.masking.renaming = None;
                     }
@@ -1259,11 +1282,10 @@ impl Editor {
                     // Its first click deselected a selected row; the mask being
                     // renamed stays selected.
                     select = Some(Some(i));
-                    rename = Some(Renaming {
-                        mask: i,
+                    rename = self.document.edit.mask_id(i).map(|id| Renaming {
+                        mask: id,
                         name: mask.name.clone(),
                         focused: false,
-                        settings: settings_identity(&self.document.edit),
                         shown: pass,
                     });
                 } else if response
@@ -1325,7 +1347,7 @@ impl Editor {
         }
         if let Some(i) = select {
             let component = i.filter(|i| !masks[*i].components.is_empty()).map(|_| 0);
-            self.view.masking.select(i, component);
+            self.select_mask(i, component);
         }
         if rename.is_some() {
             self.view.masking.renaming = rename;
@@ -1996,15 +2018,6 @@ fn eye_icon(painter: &egui::Painter, c: Pos2, open: bool, hovered: bool) {
     );
 }
 
-/// Which mask list a mask index belongs to: the History, and how many times
-/// setting the settings as a whole brought other masks
-/// ([`EditSession::mask_lists`](crate::edit_session::EditSession::mask_lists)).
-/// An Undo of a mask's slider or stroke moves it too, though the list keeps
-/// the same masks: what waits on it is let go of then as well.
-fn settings_identity(edit: &crate::edit_session::EditSession) -> (u64, u64) {
-    (edit.history().id(), edit.mask_lists())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2101,7 +2114,7 @@ mod tests {
     fn moving_a_masks_slider_hides_its_overlay() {
         let mut e = editor(&["Radial"]);
         e.context.enable_accesskit();
-        e.view.masking.select(Some(0), Some(0));
+        e.select_mask(Some(0), Some(0));
         assert!(e.view.masking.overlay);
         let tree = |e: &mut Editor, events| {
             let ctx = e.context.clone();
@@ -2157,13 +2170,13 @@ mod tests {
         // The next mask made shows its own overlay.
         let ctx = e.context.clone();
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.create_mask(Kind::Brush, None));
-        assert_eq!(e.view.masking.selected, Some(1));
+        assert_eq!(e.selected_mask(), Some(1));
         assert!(matches!(
             e.overlay(),
             crate::app::worker::Overlay::Mask { index: 1, .. }
         ));
         // Hidden again by a slider, O shows it.
-        e.view.masking.select(Some(0), Some(0));
+        e.select_mask(Some(0), Some(0));
         let t = tree(&mut e, vec![]);
         let field = crate::app::testing::labelled(&t, "Exposure")
             .and_then(|n| n.bounds())
@@ -2209,10 +2222,9 @@ mod tests {
     /// types "Sky".
     fn rename_first(e: &mut Editor) {
         e.view.masking.renaming = Some(Renaming {
-            mask: 0,
+            mask: e.document.edit.mask_id(0).expect("a mask"),
             name: String::new(),
             focused: false,
-            settings: settings_identity(&e.document.edit),
             shown: e.context.cumulative_pass_nr(),
         });
         frame(e, vec![]);
@@ -2225,8 +2237,9 @@ mod tests {
     }
 
     /// The vectorscope's pin stays on its mask as masks before it are deleted
-    /// or duplicated, goes with it, and is dropped once an Undo or another
-    /// photo may have put another mask at its index; edits in place keep it.
+    /// or duplicated and as Undo moves it; it holds nothing while its mask is
+    /// deleted, and holds it again once Undo brings it back. Edits in place
+    /// keep it, and another photo drops it.
     #[test]
     fn the_scope_pin_stays_on_its_own_mask() {
         let pinned_name = |e: &Editor| e.scope_pin().map(|m| names(e)[m].to_owned());
@@ -2260,8 +2273,10 @@ mod tests {
         assert_eq!(pinned_name(&e).as_deref(), Some("C"));
         edit(&mut e, Editor::delete_mask, 1);
         assert_eq!(e.scope_pin(), None, "deleted with its mask");
+        assert!(e.document.edit.undo());
+        assert_eq!(pinned_name(&e).as_deref(), Some("C"), "back with Undo");
 
-        // Undo may bring back masks the index then names, even alike ones.
+        // Undo that brings back a mask before it, even one alike, moves it.
         let mut e = editor(&["", ""]);
         e.document.edit.change(None, |r| {
             r.masks.remove(0);
@@ -2269,7 +2284,7 @@ mod tests {
         e.set_scope_pin(Some(0));
         e.undo();
         assert_eq!(e.document.edit.recipe().masks.len(), 2);
-        assert_eq!(e.scope_pin(), None, "after Undo");
+        assert_eq!(e.scope_pin(), Some(1), "after Undo");
 
         let mut e = editor(&["A"]);
         e.set_scope_pin(Some(0));
@@ -2313,7 +2328,7 @@ mod tests {
         let mut e = editor(&["A"]);
         e.document.edit.setup_mut().masks[0].components =
             vec![mask("").components[0].clone(); crate::model::masks::MAX_COMPONENTS];
-        e.view.masking.select(Some(0), Some(0));
+        e.select_mask(Some(0), Some(0));
         let before = e.document.edit.recipe().masks.clone();
         let steps = e.document.edit.history().steps().0.len();
         let ctx = e.context.clone();
@@ -2325,7 +2340,7 @@ mod tests {
             assert_eq!(e.document.edit.recipe().masks, before, "{kind:?}");
             assert_eq!(e.document.edit.history().steps().0.len(), steps);
             assert_eq!(e.view.masking.pending, None, "nothing to draw");
-            assert_eq!(e.view.masking.selected, Some(0));
+            assert_eq!(e.selected_mask(), Some(0));
             assert_eq!(e.messages.line(), "A mask holds up to 32 components");
         }
         // A shape for a full mask that reaches `add_component` all the same
@@ -2339,7 +2354,7 @@ mod tests {
         assert_eq!(e.messages.line(), "A mask holds up to 32 components");
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.create_mask(Kind::Brush, None));
         assert_eq!(e.document.edit.recipe().masks.len(), 2);
-        assert_eq!(e.view.masking.selected, Some(1));
+        assert_eq!(e.selected_mask(), Some(1));
     }
     /// A shape made for an operation whose mask is gone, none selected or
     /// its index past the list, makes no new mask of it.
@@ -2349,7 +2364,7 @@ mod tests {
         let before = e.document.edit.recipe().masks.clone();
         let ctx = e.context.clone();
         for selected in [None, Some(1)] {
-            e.view.masking.selected = selected;
+            e.select_mask(selected, None);
             crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
                 let shape = new_shape(Kind::Linear, LongEdge::new(1.), [0.; 2], [1.; 2]);
                 e.add_component(MaskComponent::new(shape), Some(MaskOp::Subtract))
@@ -2365,6 +2380,35 @@ mod tests {
         assert_eq!(names(&e), ["Sky"]);
         assert!(e.document.edit.history().can_undo());
     }
+    /// A typed name is kept up to the longest a mask holds, cut at a
+    /// character's start, rather than at 64 characters.
+    #[test]
+    fn a_long_typed_name_is_kept_up_to_the_longest_a_mask_holds() {
+        use crate::model::masks::MAX_NAME_BYTES;
+        let hundred = "a".repeat(100);
+        // "é" is two bytes, across the limit.
+        let over = format!("{}é and more", "b".repeat(MAX_NAME_BYTES - 1));
+        // Cut after its last letter, before a space: no space is left at
+        // the end.
+        let spaced = format!("{} c", "b".repeat(MAX_NAME_BYTES - 1));
+        for (typed, kept) in [
+            (hundred.as_str(), hundred.as_str()),
+            (over.as_str(), &over[..MAX_NAME_BYTES - 1]),
+            (spaced.as_str(), &spaced[..MAX_NAME_BYTES - 1]),
+        ] {
+            let mut e = editor(&["Old"]);
+            e.view.masking.renaming = Some(Renaming {
+                mask: e.document.edit.mask_id(0).expect("a mask"),
+                name: String::new(),
+                focused: false,
+                shown: e.context.cumulative_pass_nr(),
+            });
+            frame(&mut e, vec![]);
+            frame(&mut e, vec![egui::Event::Text(typed.into())]);
+            frame(&mut e, vec![key(egui::Key::Enter)]);
+            assert_eq!(names(&e), [kept]);
+        }
+    }
     #[test]
     fn escape_keeps_the_old_mask_name_and_masking_open() {
         let mut e = renaming(&["Old"]);
@@ -2376,9 +2420,11 @@ mod tests {
         frame(&mut e, vec![]);
         assert_eq!(names(&e), ["Old"]);
     }
+    /// A name typed while an Undo moves its mask goes to that mask, not to
+    /// the one Undo put in its place, though their values can't tell them
+    /// apart; one whose mask Undo took away goes to none.
     #[test]
-    fn a_name_typed_before_undo_does_not_go_to_another_mask() {
-        // Alike but for being two masks: their values cannot tell them apart.
+    fn a_name_typed_before_undo_goes_to_its_own_mask() {
         let mut e = editor(&["", ""]);
         e.document.edit.change(None, |r| {
             r.masks.remove(0);
@@ -2391,7 +2437,21 @@ mod tests {
         assert_eq!(e.document.edit.recipe().masks.len(), 2);
         frame(&mut e, vec![key(egui::Key::Enter)]);
         assert!(!e.view.masking.is_renaming());
-        assert_eq!(names(&e), ["", ""]);
+        assert_eq!(names(&e), ["", "Sky"]);
+
+        let mut e = editor(&["A"]);
+        e.document
+            .edit
+            .change(None, |r| r.masks.push(r.masks[0].clone()));
+        frame(&mut e, vec![]);
+        e.view.masking.renaming = None;
+        e.document.edit.change(None, |r| r.masks.swap(0, 1));
+        rename_first(&mut e);
+        e.undo();
+        e.undo();
+        assert_eq!(names(&e), ["A"]);
+        frame(&mut e, vec![key(egui::Key::Enter)]);
+        assert_eq!(names(&e), ["A"]);
     }
     #[test]
     fn edits_that_keep_the_masks_keep_the_rename() {

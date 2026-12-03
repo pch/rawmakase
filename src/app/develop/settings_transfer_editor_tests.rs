@@ -200,3 +200,59 @@ fn shots_of_copy_settings() {
         |e, ctx| e.copy_dialog_window(ctx),
     );
 }
+
+/// Masks pasted with Masking are the copied photo's, not masks of the open
+/// photo's own, even pasted onto the photo they were copied from: once a
+/// selection was added to the mask copied, Paste keeps that mask (it holds
+/// a raster) and adds the copied brush beside it. The mask selected stays
+/// selected, and the copied brush is a mask of its own.
+#[test]
+fn pasted_masks_are_masks_of_their_own() {
+    use crate::model::masks::{
+        BITMAP_SAMPLING, BitmapMask, MaskComponent, MaskGroup, MaskOp, MaskShape,
+    };
+    use crate::model::settings_groups::{GroupInclusion, GroupSelection, SettingGroup};
+    let ctx = egui::Context::default();
+    let mut editor = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    editor.document.metadata = Some(Metadata {
+        wb: [2., 1., 1.8],
+        daylight_wb: [2., 1., 1.8],
+        matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        ..Default::default()
+    });
+    let brush = MaskGroup {
+        name: "A".into(),
+        components: vec![MaskComponent::new(MaskShape::Brush { strokes: vec![] })],
+        ..Default::default()
+    };
+    editor.document.edit.change(None, |r| r.masks = vec![brush]);
+    let mut masking = GroupSelection::none();
+    masking.set(SettingGroup::Masking, GroupInclusion::Included);
+    editor.copy_settings(masking);
+    // A selection subtracted from A.
+    editor.document.edit.change(None, |r| {
+        let mut raster = MaskComponent::new(MaskShape::Bitmap(BitmapMask {
+            id: format!("sha256:{}", "cd".repeat(32)),
+            width: 2,
+            height: 2,
+            sampling: BITMAP_SAMPLING,
+            source: None,
+        }));
+        raster.op = MaskOp::Subtract;
+        r.masks[0].components.push(raster);
+    });
+    editor.select_mask(Some(0), Some(1));
+    let a = editor.document.edit.recipe().masks[0].id;
+    editor.paste_settings();
+    let masks = &editor.document.edit.recipe().masks;
+    assert_eq!(masks.len(), 2, "the copied brush and A, kept");
+    assert_eq!(masks[1].components.len(), 2, "A keeps its selection");
+    assert_eq!(masks[1].id, a, "A is the same mask");
+    assert_ne!(masks[0].id, a, "the copied brush is a mask of its own");
+    assert_eq!(editor.selected_mask(), Some(1), "A stays selected");
+}

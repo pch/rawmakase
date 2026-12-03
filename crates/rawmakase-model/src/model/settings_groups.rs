@@ -396,7 +396,15 @@ impl SettingGroup {
                 to.straighten_auto = from.auto_straighten();
                 to.constrain_crop = from.constrain_crop;
             }
-            Masking => to.masks = from.masks.clone(),
+            Masking => {
+                // Copies: masks of their own wherever they are pasted, even
+                // on the photo they came from, so they carry no identity
+                // from its edit session.
+                to.masks = from.masks.clone();
+                for mask in &mut to.masks {
+                    mask.id = None;
+                }
+            }
             NegativeConversion => to.negative = from.negative.clone(),
         }
         if let Some(panel) = self.panel() {
@@ -614,7 +622,20 @@ pub fn transfer(
             .displayed(display_axes(from, source.metadata))
             .recorded(display_axes(&recipe, m));
     }
-    if selection.contains(SettingGroup::TreatmentAndProfile)
+    // RAWmakase Standard over the target's RAWmakase Color at 100% only takes the
+    // look off (a colour negative conversion's start, `Recipe::set_negative_film`):
+    // the target takes its own Color's Standard and keeps its white balance and
+    // baseline exposure, which that profile shares.
+    let look_off = (selection.contains(SettingGroup::TreatmentAndProfile)
+        && !separate
+        && to.profile_amount == 1.)
+        .then(|| to.profile.as_deref().zip(from.profile.as_deref()))
+        .flatten()
+        .and_then(|(own, incoming)| crate::camera_profiles::open::look_taken_off(own, incoming));
+    if let Some(standard) = look_off.clone() {
+        recipe.profile = Some(Arc::new(standard));
+        recipe.profile_amount = to.profile_amount;
+    } else if selection.contains(SettingGroup::TreatmentAndProfile)
         && !separate
         && let Some(profile) = &from.profile
     {
@@ -656,9 +677,8 @@ pub fn transfer(
         notes.extend(recipe.missing_lens_profile(m));
     }
     // The baseline depends on the profile; Process Version brings the target's own.
-    if selection.contains(SettingGroup::TreatmentAndProfile)
-        || selection.contains(SettingGroup::ProcessVersion)
-    {
+    let new_profile = selection.contains(SettingGroup::TreatmentAndProfile) && look_off.is_none();
+    if new_profile || selection.contains(SettingGroup::ProcessVersion) {
         recipe.use_camera_baseline(m);
     }
     if separate {
@@ -667,7 +687,7 @@ pub fn transfer(
         // The same Temperature and Tint mean different gains on another camera.
         recipe.update_wb(m);
         recipe.auto_white_balance = None;
-    } else if selection.contains(SettingGroup::TreatmentAndProfile) {
+    } else if new_profile {
         // A new profile maps the same gains to other Temperature and Tint values.
         recipe.sync_white_balance_controls(m);
     }

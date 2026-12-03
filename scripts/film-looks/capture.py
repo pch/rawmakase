@@ -208,6 +208,7 @@ def lattice(template, out, name="lattice", wb_levels=None):
             out / f"{name}.npz",
             levels=(np.arange(LEVELS) / (LEVELS - 1)) ** 2.2,
             wb=t.wb,
+            model=t.model,
             kind=kind,
             references=REFERENCES,
             **{f"{sims[s]}": np.round(np.concatenate(m) * 256).astype(np.uint16) for s, m in means.items()},

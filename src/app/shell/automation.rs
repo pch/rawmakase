@@ -443,9 +443,7 @@ impl Editor {
             && self.view.is(crate::app::develop::state::Tool::Mask)
         {
             let index = self
-                .view
-                .masking
-                .selected
+                .selected_mask()
                 .ok_or_else(|| commands::Error::new("no_mask", "Select a mask first"))?;
             command.target = commands::Target {
                 mask: Some(index),
@@ -462,5 +460,7 @@ impl Editor {
 mod collection_tests;
 #[cfg(test)]
 mod mcp_tests;
+#[cfg(test)]
+mod photo_text_tests;
 #[cfg(test)]
 mod tests;

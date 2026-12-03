@@ -4035,6 +4035,98 @@ fn a_mixed_field_left_alone_changes_nothing_and_typing_replaces_it_on_all() -> R
     Ok(())
 }
 #[test]
+fn a_note_typed_in_the_panel_is_saved_for_the_selection_as_one_step() -> Result<()> {
+    let (_dir, mut library) = library_of(&["a.ARW", "b.ARW"])?;
+    let ids: Vec<PhotoId> = library.session.photos().iter().map(|p| p.id).collect();
+    library
+        .session
+        .catalog_mut_for_tests()
+        .set_note(&ids[..1], "Only a")?;
+    library.selection.selected = ids.iter().copied().collect();
+    library.selection.active = Some(ids[0]);
+    library.sync_fields();
+    // Mixed: nothing to show, and leaving it alone changes nothing.
+    assert_eq!(library.fields.drafts.note, "");
+    library.commit_fields()?;
+    assert!(library.take_descriptive_done().is_empty());
+    assert_eq!(library.session.catalog().note(ids[1])?, "");
+    library.fields.drafts.note = "Both, for the album  ".into();
+    library.commit_fields()?;
+    for id in &ids {
+        assert_eq!(library.session.catalog().note(*id)?, "Both, for the album");
+    }
+    let done = library.take_descriptive_done();
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].summary, "2 photos · Note");
+    library.restore_descriptive(&done[0].before, &done[0].after, &[])?;
+    assert_eq!(library.session.catalog().note(ids[0])?, "Only a");
+    assert_eq!(library.session.catalog().note(ids[1])?, "");
+    Ok(())
+}
+
+/// A screen reader hears what the ⓘ beside the note says with the field.
+#[test]
+fn the_note_field_tells_a_screen_reader_where_the_note_stays() -> Result<()> {
+    let (_dir, mut library) = library_of(&["a.ARW"])?;
+    let id = library.session.photos()[0].id;
+    library.select(Some(id));
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| library.metadata_fields(ui));
+    output.textures_delta.clear();
+    let tree = output.platform_output.accesskit_update.expect("on");
+    let note = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| {
+            n.label() == Some("Note") && n.role() == egui::accesskit::Role::MultilineTextInput
+        })
+        .map(|(_, n)| n.description())
+        .expect("the Note field");
+    assert_eq!(
+        note,
+        Some("Kept in the catalog only, never in exported photos")
+    );
+    Ok(())
+}
+
+/// The Metadata panel with a note under the caption.
+#[test]
+fn shots_of_the_note_field() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    std::fs::write(folder.join("a.RAF"), b"synthetic raw")?;
+    let catalog = directory.path().join("shots.rawmakase");
+    crate::catalog::Catalog::create(&catalog)?.add_folder(&folder)?;
+    crate::app::ui::shots::shot(
+        "metadata-note",
+        egui::vec2(320., 230.),
+        move |e, ctx| {
+            let mut library = crate::app::library::Library::load(&catalog, ctx.clone()).unwrap();
+            let ids: Vec<_> = library.session.photos().iter().map(|p| p.id).collect();
+            let cat = library.session.catalog_mut_for_tests();
+            cat.set_text(
+                &ids,
+                crate::metadata::TextField::Caption,
+                "Dawn over the harbour",
+            )
+            .unwrap();
+            cat.set_note(&ids, "Ask Anna which crop goes in the album")
+                .unwrap();
+            library.select(Some(ids[0]));
+            e.library = Some(Box::new(library));
+        },
+        |e, ctx| {
+            crate::app::ui::shots::panel(ctx, 300., |ui| {
+                e.library.as_mut().unwrap().metadata_fields(ui);
+            });
+        },
+    );
+    Ok(())
+}
+
+#[test]
 fn a_descriptive_edit_is_one_command_that_restores_each_photo() -> Result<()> {
     use super::descriptive::DescriptiveEdit;
     use crate::metadata::{TextField, Value};

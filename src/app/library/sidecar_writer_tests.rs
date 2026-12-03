@@ -1,0 +1,566 @@
+use super::*;
+use crate::app::testing::*;
+use crate::catalog::{SidecarNaming, SidecarSettings};
+use crate::catalog_session::{DescriptiveEdit, KeywordListEdit};
+use crate::metadata::{LangAlt, TextField, Value};
+use crate::xmp::descriptive;
+use anyhow::Result;
+use std::sync::atomic::AtomicUsize;
+
+fn wait_until(mut cond: impl FnMut() -> bool, msg: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !cond() {
+        assert!(Instant::now() < deadline, "{msg}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn enable_auto(e: &mut crate::app::Editor) -> Result<()> {
+    let lib = e.library.as_mut().unwrap();
+    lib.sidecar_writer_mut_for_tests()
+        .set_debounce_for_tests(Duration::from_millis(40));
+    lib.set_sidecar_settings(SidecarSettings {
+        auto_write: true,
+        naming: SidecarNaming::FullExtension,
+    })
+}
+
+fn photo_path(e: &crate::app::Editor, id: PhotoId) -> PathBuf {
+    e.library.as_ref().unwrap().photo(id).unwrap().path.clone()
+}
+
+#[test]
+fn coalesces_rapid_edits_and_writes_combined_fields_without_overwriting_foreign_fields()
+-> Result<()> {
+    let (_d, mut e, ids) = editor_with_catalog(&["a.ARW"])?;
+    let a = ids[0];
+    let path = photo_path(&e, a);
+    let xmp = PathBuf::from(format!("{}.xmp", path.display()));
+    // Seed an existing digiKam sidecar with a caption we won't touch in RAWmakase.
+    std::fs::write(
+        &xmp,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmp:Rating="1">
+   <dc:description><rdf:Alt><rdf:li xml:lang="x-default">From digiKam</rdf:li></rdf:Alt></dc:description>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+    )?;
+
+    enable_auto(&mut e)?;
+    let lib = e.library.as_mut().unwrap();
+    lib.set_metadata(&[(a, 4, 0, String::new())])?;
+    lib.poll_sidecar_writer();
+    lib.set_metadata(&[(a, 4, 1, String::new())])?;
+    lib.poll_sidecar_writer();
+    lib.edit_descriptive(&[a], DescriptiveEdit::Text(TextField::Title, "Dusk".into()))?;
+    lib.poll_sidecar_writer();
+
+    wait_until(
+        || {
+            let lib = e.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
+        },
+        "coalesced auto write did not finish",
+    );
+
+    let read = descriptive::read(&std::fs::read_to_string(&xmp)?)?;
+    assert_eq!(read.rating, Some(4));
+    assert_eq!(read.flag, Some(1));
+    assert_eq!(read.title, Some(Value::Set(LangAlt::new("Dusk"))));
+    // Untouched digiKam caption survived!
+    assert_eq!(read.caption, Some(Value::Set(LangAlt::new("From digiKam"))));
+    Ok(())
+}
+
+#[test]
+fn bulk_keyword_rename_delete_and_undo_redo_round_trip() -> Result<()> {
+    let (_d, mut e, ids) = editor_with_catalog(&["a.ARW", "b.ARW"])?;
+    enable_auto(&mut e)?;
+    let (a, b) = (ids[0], ids[1]);
+    let (pa, pb) = (photo_path(&e, a), photo_path(&e, b));
+    let xa = PathBuf::from(format!("{}.xmp", pa.display()));
+    let xb = PathBuf::from(format!("{}.xmp", pb.display()));
+
+    let lib = e.library.as_mut().unwrap();
+    lib.edit_descriptive(
+        &[a, b],
+        DescriptiveEdit::AddKeywords(vec![vec!["Trips".into(), "Japan".into()]]),
+    )?;
+    lib.poll_sidecar_writer();
+    wait_until(
+        || {
+            let lib = e.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
+        },
+        "initial keyword write",
+    );
+
+    // Rename ancestor "Trips" -> "Journeys".
+    let trips_id = e
+        .library
+        .as_ref()
+        .unwrap()
+        .session
+        .keywords()
+        .iter()
+        .find(|k| k.name == "Trips")
+        .unwrap()
+        .id;
+    let change = e
+        .library
+        .as_mut()
+        .unwrap()
+        .session
+        .edit_keyword_list(KeywordListEdit::Rename {
+            id: trips_id,
+            name: "Journeys".into(),
+        })?
+        .value;
+    e.library.as_mut().unwrap().poll_sidecar_writer();
+    wait_until(
+        || {
+            let lib = e.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
+        },
+        "rename keyword write",
+    );
+    for p in [&xa, &xb] {
+        let r = descriptive::read(&std::fs::read_to_string(p)?)?;
+        assert_eq!(
+            r.keywords,
+            Some(vec![vec!["Journeys".into(), "Japan".into()]])
+        );
+    }
+
+    // Undo rename via restore_keywords.
+    e.library
+        .as_mut()
+        .unwrap()
+        .session
+        .restore_keywords(&change.before, &change.after)?;
+    e.library.as_mut().unwrap().poll_sidecar_writer();
+    wait_until(
+        || {
+            let lib = e.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
+        },
+        "undo rename write",
+    );
+    let r = descriptive::read(&std::fs::read_to_string(&xa)?)?;
+    assert_eq!(r.keywords, Some(vec![vec!["Trips".into(), "Japan".into()]]));
+
+    // Delete keyword.
+    let del = e
+        .library
+        .as_mut()
+        .unwrap()
+        .session
+        .edit_keyword_list(KeywordListEdit::Delete(vec![trips_id]))?
+        .value;
+    e.library.as_mut().unwrap().poll_sidecar_writer();
+    wait_until(
+        || {
+            let lib = e.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
+        },
+        "delete keyword write",
+    );
+    let r = descriptive::read(&std::fs::read_to_string(&xa)?)?;
+    assert_eq!(r.keywords, Some(vec![]));
+
+    // Redo / undo delete restores keywords.
+    e.library
+        .as_mut()
+        .unwrap()
+        .session
+        .restore_keywords(&del.before, &del.after)?;
+    e.library.as_mut().unwrap().poll_sidecar_writer();
+    wait_until(
+        || {
+            let lib = e.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
+        },
+        "restore deleted keyword write",
+    );
+    let r = descriptive::read(&std::fs::read_to_string(&xa)?)?;
+    assert_eq!(r.keywords, Some(vec![vec!["Trips".into(), "Japan".into()]]));
+    Ok(())
+}
+
+#[test]
+fn cmd_s_flushes_active_typed_field_before_writing_sidecar() -> Result<()> {
+    let (_d, mut e, ids) = editor_with_catalog(&["a.ARW"])?;
+    let a = ids[0];
+    let path = photo_path(&e, a);
+    let xmp = PathBuf::from(format!("{}.xmp", path.display()));
+
+    // Keep auto_write OFF and type an uncommitted Title draft into the Metadata panel.
+    {
+        let lib = e.library.as_mut().unwrap();
+        lib.select(Some(a));
+        lib.type_title_draft_for_tests("Uncommitted Title");
+        assert!(lib.has_drafts());
+        // Not in catalog yet!
+        assert_eq!(lib.session.catalog().descriptive(a)?.title, None);
+    }
+
+    let mods = if cfg!(target_os = "macos") {
+        egui::Modifiers::COMMAND | egui::Modifiers::MAC_CMD
+    } else {
+        egui::Modifiers::COMMAND | egui::Modifiers::CTRL
+    };
+    press(&mut e, egui::Key::S, mods);
+
+    wait_until(
+        || {
+            let lib = e.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            !lib.sidecar_writer_busy() && xmp.is_file()
+        },
+        "Cmd+S manual save metadata did not finish",
+    );
+    let lib = e.library.as_ref().unwrap();
+    assert!(!lib.has_drafts());
+    assert_eq!(
+        lib.session.catalog().descriptive(a)?.title,
+        Some(Value::Set(LangAlt::new("Uncommitted Title")))
+    );
+    let read = descriptive::read(&std::fs::read_to_string(&xmp)?)?;
+    assert_eq!(
+        read.title,
+        Some(Value::Set(LangAlt::new("Uncommitted Title")))
+    );
+    Ok(())
+}
+
+#[test]
+fn file_ops_suspend_and_resume_pauses_sidecar_writer_without_blocking_ui() -> Result<()> {
+    let (_d, mut e, ids) = editor_with_catalog(&["a.ARW"])?;
+    let a = ids[0];
+    let path = photo_path(&e, a);
+    let xmp = PathBuf::from(format!("{}.xmp", path.display()));
+
+    enable_auto(&mut e)?;
+    let lib = e.library.as_mut().unwrap();
+    let gate = lib.sidecar_pause_gate();
+    assert!(!gate.is_paused());
+
+    lib.suspend_background_reads();
+    assert!(gate.is_paused());
+    // Off-thread wait succeeds immediately when no write is in flight.
+    assert!(gate.wait_idle(Duration::from_secs(2)).is_ok());
+
+    // An edit made while suspended stays queued until resume.
+    lib.set_metadata(&[(a, 5, 0, String::new())])?;
+    lib.poll_sidecar_writer();
+    std::thread::sleep(Duration::from_millis(80));
+    lib.poll_sidecar_writer();
+    assert!(!xmp.exists());
+
+    // Resuming unpauses and nudges the writer so the pending edit flushes!
+    lib.resume_background_reads();
+    assert!(!gate.is_paused());
+    wait_until(
+        || {
+            let lib = e.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
+        },
+        "pending sidecar did not flush after resume_background_reads",
+    );
+    assert!(xmp.is_file());
+    assert_eq!(
+        descriptive::read(&std::fs::read_to_string(&xmp)?)?.rating,
+        Some(5)
+    );
+    Ok(())
+}
+
+#[test]
+fn read_metadata_from_files_waits_for_in_flight_write_and_produces_no_echo_write() -> Result<()> {
+    let (_d, mut e, ids) = editor_with_catalog(&["a.ARW"])?;
+    let a = ids[0];
+    let path = photo_path(&e, a);
+    let xmp = PathBuf::from(format!("{}.xmp", path.display()));
+    std::fs::write(
+        &xmp,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmp:Rating="5"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+    )?;
+
+    enable_auto(&mut e)?;
+    let lib = e.library.as_mut().unwrap();
+    lib.read_metadata_from_files(&[a])?;
+    wait_until(
+        || {
+            let lib = e.library.as_mut().unwrap();
+            lib.poll_reread_for_tests();
+            lib.poll_sidecar_writer();
+            lib.take_reread_finished()
+        },
+        "read metadata did not finish",
+    );
+    let lib = e.library.as_mut().unwrap();
+    assert_eq!(lib.photo(a).unwrap().rating, 5);
+    // Zero echo-writes: sidecar_pending stays empty!
+    assert_eq!(lib.session.pending_sidecar_count()?, 0);
+    assert!(!lib.sidecar_pause_gate().is_paused());
+    Ok(())
+}
+
+#[test]
+fn pause_gate_blocks_new_writes_and_waits_for_in_flight_write_off_thread() {
+    let gate = Arc::new(PauseGate::default());
+    let guard = gate.try_begin_file().expect("unpaused");
+    gate.set_paused(true);
+    // New writes are immediately blocked while paused.
+    assert!(gate.try_begin_file().is_none());
+
+    // Background thread waits for the single in-flight write to drop its guard.
+    let gate_bg = Arc::clone(&gate);
+    let waiter = std::thread::spawn(move || gate_bg.wait_idle(Duration::from_secs(2)));
+    std::thread::sleep(Duration::from_millis(30));
+    drop(guard);
+    assert!(waiter.join().unwrap().is_ok());
+
+    // Timeout case when an in-flight write stalls.
+    gate.set_paused(false);
+    let stalled = gate.try_begin_file().expect("unpaused");
+    gate.set_paused(true);
+    let err = gate.wait_idle(Duration::from_millis(30)).unwrap_err();
+    assert!(err.contains("timed out"), "{err}");
+    drop(stalled);
+}
+
+#[test]
+fn worker_panic_and_lost_worker_clear_busy_and_recover_on_next_save() -> Result<()> {
+    static PANIC_ONCE: AtomicUsize = AtomicUsize::new(0);
+    fn panic_then_write(
+        path: &Path,
+        online: bool,
+        naming: SidecarNaming,
+        data: &SidecarMetadata,
+        fields: SidecarFields,
+    ) -> anyhow::Result<SidecarWriteOutcome> {
+        if PANIC_ONCE.fetch_add(1, Ordering::SeqCst) == 0 {
+            panic!("simulated sidecar writer panic");
+        }
+        write_sidecar_file(path, online, naming, data, fields)
+    }
+
+    PANIC_ONCE.store(0, Ordering::SeqCst);
+    let (_d, mut e, ids) = editor_with_catalog(&["a.ARW"])?;
+    let a = ids[0];
+    let path = photo_path(&e, a);
+    let xmp = PathBuf::from(format!("{}.xmp", path.display()));
+
+    let lib = e.library.as_mut().unwrap();
+    lib.sidecar_writer_mut_for_tests()
+        .set_write_fn_for_tests(panic_then_write);
+    lib.save_metadata_to_files(&[a]);
+    wait_until(
+        || {
+            let lib = e.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            !lib.sidecar_writer_busy()
+        },
+        "panicking write did not clear busy",
+    );
+    assert!(!xmp.exists());
+
+    // Next save recovers and succeeds!
+    e.library.as_mut().unwrap().save_metadata_to_files(&[a]);
+    wait_until(
+        || {
+            let lib = e.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            !lib.sidecar_writer_busy()
+        },
+        "recovery write did not finish",
+    );
+    assert!(xmp.is_file());
+
+    // Lost-worker recovery: disconnected worker clears busy and respawns on next save.
+    let lib = e.library.as_mut().unwrap();
+    lib.sidecar_writer_mut_for_tests()
+        .simulate_lost_worker_for_tests();
+    assert!(lib.sidecar_writer_busy());
+    lib.poll_sidecar_writer();
+    assert!(!lib.sidecar_writer_busy());
+    lib.save_metadata_to_files(&[a]);
+    wait_until(
+        || {
+            let lib = e.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            !lib.sidecar_writer_busy()
+        },
+        "respawned writer did not finish",
+    );
+    Ok(())
+}
+
+#[test]
+fn offline_deferral_retries_and_turning_auto_write_off_clears_pending() -> Result<()> {
+    let (d, mut e, ids) = editor_with_catalog(&["a.ARW"])?;
+    let a = ids[0];
+    let photos_dir = d.path().join("photos");
+    let hidden_dir = d.path().join("photos-unplugged");
+    let xmp = photos_dir.join("a.ARW.xmp");
+
+    enable_auto(&mut e)?;
+    // Simulate unplugged volume by moving the root folder away.
+    std::fs::rename(&photos_dir, &hidden_dir)?;
+    let lib = e.library.as_mut().unwrap();
+    lib.set_metadata(&[(a, 3, 0, String::new())])?;
+    lib.poll_sidecar_writer();
+    wait_until(
+        || {
+            let lib = e.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            !lib.sidecar_writer_busy() && lib.sidecar_deferred_count() == 1
+        },
+        "offline edit was not deferred",
+    );
+    assert_eq!(
+        e.library
+            .as_ref()
+            .unwrap()
+            .session
+            .pending_sidecar_count()?,
+        1
+    );
+    assert!(!hidden_dir.join("a.ARW.xmp").exists());
+
+    // Reconnect volume and trigger retry_offline: flushes automatically!
+    std::fs::rename(&hidden_dir, &photos_dir)?;
+    e.library
+        .as_mut()
+        .unwrap()
+        .sidecar_writer_mut_for_tests()
+        .retry_offline();
+    wait_until(
+        || {
+            let lib = e.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
+        },
+        "reconnected offline write did not flush",
+    );
+    assert!(xmp.is_file());
+    assert_eq!(
+        descriptive::read(&std::fs::read_to_string(&xmp)?)?.rating,
+        Some(3)
+    );
+
+    // Turning auto_write off clears pending rows.
+    let lib = e.library.as_mut().unwrap();
+    lib.sidecar_writer_mut_for_tests().set_paused(true);
+    lib.set_metadata(&[(a, 5, 0, String::new())])?;
+    assert_eq!(lib.session.pending_sidecar_count()?, 1);
+    lib.set_sidecar_settings(SidecarSettings {
+        auto_write: false,
+        naming: SidecarNaming::FullExtension,
+    })?;
+    assert_eq!(lib.session.pending_sidecar_count()?, 0);
+    assert_eq!(lib.sidecar_deferred_count(), 0);
+    Ok(())
+}
+
+#[test]
+fn bounded_shutdown_leaves_unwritten_auto_rows_persisted_in_sidecar_pending() -> Result<()> {
+    let (d, mut e, ids) = editor_with_catalog(&["a.ARW"])?;
+    let a = ids[0];
+    let catalog_path = d.path().join("test.rawmakase");
+
+    enable_auto(&mut e)?;
+    let lib = e.library.as_mut().unwrap();
+    // Pause so the queued edit stays in sidecar_pending when exit_within runs.
+    lib.sidecar_writer_mut_for_tests().set_paused(true);
+    lib.set_metadata(&[(a, 4, 0, String::new())])?;
+    lib.poll_sidecar_writer();
+    assert_eq!(lib.session.pending_sidecar_count()?, 1);
+
+    let waited = e.exit_within(Duration::from_secs(2));
+    assert_eq!(waited.detached, 0);
+
+    // Reopen catalog: unwritten row is still persisted for the next session.
+    let reopened = crate::catalog::Catalog::open(&catalog_path)?;
+    assert_eq!(reopened.pending_sidecar_count()?, 1);
+    Ok(())
+}
+
+#[test]
+fn manual_save_waits_across_pause_and_resumes_without_cancelling() -> Result<()> {
+    let (_d, mut e, ids) = editor_with_catalog(&["a.ARW"])?;
+    let a = ids[0];
+    let path = photo_path(&e, a);
+    let xmp = PathBuf::from(format!("{}.xmp", path.display()));
+
+    let lib = e.library.as_mut().unwrap();
+    lib.set_metadata(&[(a, 5, 0, String::new())])?;
+    lib.sidecar_writer_mut_for_tests().set_paused(true);
+    lib.save_metadata_to_files(&[a]);
+
+    // While paused, manual save waits rather than aborting as cancelled.
+    std::thread::sleep(Duration::from_millis(80));
+    lib.poll_sidecar_writer();
+    assert!(lib.sidecar_manual_running());
+    assert!(!xmp.exists());
+
+    // Unpausing lets the manual save complete cleanly.
+    lib.sidecar_writer_mut_for_tests().set_paused(false);
+    wait_until(
+        || {
+            let lib = e.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            !lib.sidecar_manual_running()
+        },
+        "paused manual save did not resume and finish",
+    );
+    assert!(xmp.is_file());
+    assert_eq!(
+        descriptive::read(&std::fs::read_to_string(&xmp)?)?.rating,
+        Some(5)
+    );
+    Ok(())
+}
+
+#[test]
+fn paused_manual_save_cancels_immediately_on_stop() -> Result<()> {
+    let (_d, mut e, ids) = editor_with_catalog(&["a.ARW"])?;
+    let a = ids[0];
+    let path = photo_path(&e, a);
+    let xmp = PathBuf::from(format!("{}.xmp", path.display()));
+
+    let lib = e.library.as_mut().unwrap();
+    lib.sidecar_writer_mut_for_tests().set_paused(true);
+    lib.save_metadata_to_files(&[a]);
+    std::thread::sleep(Duration::from_millis(40));
+    lib.cancel_sidecar_save();
+    wait_until(
+        || {
+            let lib = e.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            !lib.sidecar_manual_running()
+        },
+        "paused manual save did not cancel on Stop",
+    );
+    assert!(!xmp.exists());
+    Ok(())
+}

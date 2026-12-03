@@ -27,10 +27,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
             );
         });
     }) {
-        r.grading = [[0.; 3]; 3];
-        r.effects.global_grade = [0.; 3];
-        r.effects.balance = 0.;
-        r.effects.blending = 0.5;
+        crate::model::color_grading::set_defaults(r, &Recipe::default());
     }
     switch.finish(r);
 }

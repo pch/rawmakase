@@ -737,11 +737,6 @@ impl Editor {
         let negative_view = panels::negative::View {
             decoded: self.document.full().is_some(),
             auto_running: self.document.auto.is_running(),
-            hdr_file: self
-                .document
-                .metadata
-                .as_ref()
-                .is_some_and(|m| m.hdr_source.is_some()),
             holder_in_crop: self
                 .view
                 .negative_holder
@@ -779,7 +774,7 @@ impl Editor {
             ui, step, r, view, &photo, targeted, &palette,
         ));
         panels::color_grading::show(ui, step, r, view, grading_document);
-        requests.add(panels::detail::show(ui, step, r, &ai_view));
+        requests.add(panels::detail::show(ui, step, r, view, &ai_view));
         requests.add(panels::lens_corrections::show(
             ui,
             step,

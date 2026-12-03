@@ -278,7 +278,13 @@ fn check(r: &super::recipe::Recipe, fold: bool) -> Result<()> {
 fn unmeasured(r: &super::recipe::Recipe) -> Option<&'static str> {
     // The SDR rendition's sliders are not here: they never change the master (Camera
     // Raw 18.7's is bit-identical with each at ±50), so it renders with them set.
-    let unmeasured: [(&'static str, bool); 7] = [
+    let unmeasured: [(&'static str, bool); 8] = [
+        // A converted negative renders as a print (the engine's `renders_as_print`):
+        // without the profile's tone curve and the default white point and black, with
+        // a shoulder that brings its highlights down to white. What a print renders
+        // above white isn't designed or measured; its SDR rendition renders it, as an
+        // HDR file's does (`check_hdr_file`).
+        ("A negative conversion", r.negative.is_some()),
         // Camera Raw's positive Whites follows the photo's level, which twice the 99th
         // percentile predicts to 0.17 stop; above +50 that error grows past the HDR
         // tolerances (docs/records/hdr-stage1-results.md#whites).
@@ -631,6 +637,25 @@ mod tests {
 
     /// An HDR master renders with measured adjustments only. The edit itself stays
     /// valid either way, and its SDR rendition renders the rest.
+    /// A raw's HDR master refuses a negative conversion by name, as an HDR file's
+    /// does: a converted negative renders as a print, which only the SDR rendition
+    /// renders. With HDR off the edit checks nothing.
+    #[test]
+    fn a_raws_master_refuses_a_negative_conversion() {
+        use crate::model::negative::{FilmType, NegativeConversion};
+        let mut r = crate::model::recipe::Recipe::default();
+        r.hdr.enabled = true;
+        assert!(check_recipe(&r).is_ok());
+        r.negative = Some(NegativeConversion::new(FilmType::Colour));
+        let error = check_recipe(&r).unwrap_err().to_string();
+        assert!(error.starts_with("A negative conversion"), "{error}");
+        assert!(check_resolved_recipe(&r).is_err());
+        let m = crate::camera_data::Metadata::default();
+        assert!(check_for(&r, &m).is_err());
+        r.hdr.enabled = false;
+        assert!(check_for(&r, &m).is_ok());
+    }
+
     #[test]
     fn only_measured_adjustments_render_in_hdr() {
         use crate::model::recipe::Recipe;

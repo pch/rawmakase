@@ -9,7 +9,7 @@ use std::time::Duration;
 /// AI Denoise's service: one worker thread that runs the model, one photo at a
 /// time, made by [`Context::ai_denoise`] and owned by the app, which stops it
 /// with a deadline ([`AiDenoise::stop`]). An export of an edit with AI Denoise
-/// on is given one ([`ExportRequest::ai_denoise`](crate::ExportRequest::ai_denoise)),
+/// on is given one ([`ExportRequest::set_ai_denoise`](crate::ExportRequest::set_ai_denoise)),
 /// and every export given the same service loads the model once and shares
 /// its results.
 ///
@@ -29,6 +29,15 @@ struct Owner {
     model: Option<PathBuf>,
     context: Context,
 }
+
+// The service's state is behind its own locks and its worker is a thread of
+// its own, so a panic caught while a handle is in use leaves nothing
+// half-changed for the next call. Without these, the service's loader and
+// source callbacks (`Arc<dyn Fn + Send + Sync>`, which aren't unwind-safe)
+// would take `UnwindSafe` away from an `ExportRequest` when the `ai-denoise`
+// feature is on, and break an app's `catch_unwind` that compiles without it.
+impl std::panic::UnwindSafe for Owner {}
+impl std::panic::RefUnwindSafe for Owner {}
 
 impl Drop for Owner {
     fn drop(&mut self) {

@@ -194,6 +194,13 @@ impl Catalog {
             refuse_sibling(w, parent, &name, Some(id))?;
             let before = rows_of(w, &[id])?;
             w.execute(sql!("UPDATE keywords SET name=? WHERE id=?"), &[&name, &id])?;
+            let descendants = with_descendants(w, &[id])?;
+            let affected = photos_with_keywords(w, &descendants)?;
+            super::sidecar::enqueue_if_auto(
+                w,
+                &affected,
+                crate::xmp::sidecar::SidecarFields::KEYWORDS,
+            )?;
             Ok(KeywordChange {
                 before,
                 after: rows_of(w, &[id])?,
@@ -212,11 +219,21 @@ impl Catalog {
             }
             let all = with_descendants(w, ids)?;
             let before = rows_of(w, &all)?;
+            let affected: Vec<PhotoId> = before
+                .photos()
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
             let after = KeywordRows {
                 ids: all,
                 ..Default::default()
             };
             put(w, &after)?;
+            super::sidecar::enqueue_if_auto(
+                w,
+                &affected,
+                crate::xmp::sidecar::SidecarFields::KEYWORDS,
+            )?;
             Ok(KeywordChange { before, after })
         })
     }
@@ -244,7 +261,21 @@ impl Catalog {
     /// Puts keywords back as `rows` has them, absent ones removed, in one
     /// transaction. Photos no longer in the catalog are left out.
     pub fn restore_keywords(&mut self, rows: &KeywordRows) -> Result<()> {
-        self.db.write(|w| put(w, rows))
+        self.db.write(|w| {
+            let before_descendants = with_descendants(w, &rows.ids)?;
+            let mut affected: HashSet<PhotoId> = photos_with_keywords(w, &before_descendants)?
+                .into_iter()
+                .collect();
+            put(w, rows)?;
+            let after_descendants = with_descendants(w, &rows.ids)?;
+            affected.extend(photos_with_keywords(w, &after_descendants)?);
+            let affected: Vec<PhotoId> = affected.into_iter().collect();
+            super::sidecar::enqueue_if_auto(
+                w,
+                &affected,
+                crate::xmp::sidecar::SidecarFields::KEYWORDS,
+            )
+        })
     }
 }
 
@@ -395,6 +426,19 @@ fn with_descendants(db: &impl Reads, ids: &[i64]) -> Result<Vec<i64>> {
         }
     }
     Ok(all)
+}
+
+/// Every photo tagged with any keyword in `keyword_ids`.
+fn photos_with_keywords(db: &impl Reads, keyword_ids: &[i64]) -> Result<Vec<PhotoId>> {
+    let mut photos = HashSet::new();
+    for id in keyword_ids {
+        let found: Vec<PhotoId> = db.read(
+            sql!("SELECT photo FROM photo_keywords WHERE keyword=?"),
+            &[id],
+        )?;
+        photos.extend(found);
+    }
+    Ok(photos.into_iter().collect())
 }
 
 /// Keywords `ids` as they are now.

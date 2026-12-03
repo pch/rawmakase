@@ -185,6 +185,178 @@ fn preferences_double_click_does_not_close_the_developed_loupe() -> anyhow::Resu
     Ok(())
 }
 
+/// Within egui's triple-click time of a spent release (a press held while a
+/// key left Masking for the Loupe), a double-click the photo doesn't take
+/// as its own primary click, on Preferences over it or with the middle
+/// button, doesn't close the Loupe.
+#[test]
+fn a_double_click_not_on_the_photo_after_a_spent_release_keeps_the_loupe() -> anyhow::Result<()> {
+    for over_preferences in [true, false] {
+        let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
+        e.library.as_mut().unwrap().select(Some(ids[0]));
+        e.library.as_mut().unwrap().open_loupe();
+        e.document.catalog_photo = Some(ids[0]);
+        e.loupe_tried = Some(ids[0]);
+        let ctx = e.context.clone();
+        // A photo shown, so the viewport follows the spent press.
+        e.preview.texture = Some(
+            ctx.load_texture(
+                "photo",
+                egui::ColorImage::filled([200, 200], egui::Color32::GRAY),
+                egui::TextureOptions::LINEAR,
+            )
+            .into(),
+        );
+        let at = Pos2::new(600., 300.);
+        let button = |button, pressed| egui::Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let frame = |e: &mut Editor, events: Vec<egui::Event>, time: f64| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200., 800.))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| e.draw(ui),
+            );
+            output.textures_delta.clear();
+        };
+        let primary = egui::PointerButton::Primary;
+        e.preferences.open = over_preferences;
+        frame(&mut e, vec![egui::Event::PointerMoved(at)], 10.0);
+        frame(&mut e, vec![button(primary, true)], 10.05);
+        // As a key leaving Masking with the gradient's press held does.
+        e.view.masking.spent.spend_held();
+        frame(&mut e, vec![button(primary, false)], 10.1);
+        assert!(e.library.as_ref().unwrap().loupe_open());
+        let clicked = if over_preferences {
+            primary
+        } else {
+            egui::PointerButton::Middle
+        };
+        for (pressed, time) in [(true, 10.2), (false, 10.25), (true, 10.3), (false, 10.35)] {
+            frame(&mut e, vec![button(clicked, pressed)], time);
+        }
+        assert!(
+            e.library.as_ref().unwrap().loupe_open(),
+            "{clicked:?}, Preferences open: {over_preferences}"
+        );
+    }
+    Ok(())
+}
+
+/// The developed Loupe of `a.RAF`, its photo drawn; and a frame of the
+/// whole editor at a given time.
+fn developed_loupe() -> anyhow::Result<(tempfile::TempDir, Editor)> {
+    use crate::camera_data::Metadata;
+    let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
+    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.library.as_mut().unwrap().open_loupe();
+    e.document.catalog_photo = Some(ids[0]);
+    e.loupe_tried = Some(ids[0]);
+    // The photo's facts without a decoded image: no render runs, so only
+    // the textures set here are ever drawn.
+    e.document.metadata = Some(Metadata {
+        width: 400,
+        height: 400,
+        wb: [1.; 3],
+        ..Default::default()
+    });
+    e.preview.texture = Some(
+        e.context
+            .load_texture(
+                "photo",
+                egui::ColorImage::filled([200, 200], egui::Color32::GRAY),
+                egui::TextureOptions::LINEAR,
+            )
+            .into(),
+    );
+    Ok((d, e))
+}
+fn editor_frame_at(e: &mut Editor, events: Vec<egui::Event>, time: f64) {
+    let ctx = e.context.clone();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200., 800.))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        },
+        |ui| e.draw(ui),
+    );
+    output.textures_delta.clear();
+}
+fn primary_at(at: Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// How a double-click counted around a spent release is only that frame's:
+/// much later, on a Loupe whose photo isn't drawn yet (so the photo's
+/// pointer isn't followed), a single click keeps the Loupe.
+#[test]
+fn a_click_counted_around_a_spent_release_is_that_frames_only() -> anyhow::Result<()> {
+    let (_d, mut e) = developed_loupe()?;
+    let at = Pos2::new(600., 300.);
+    editor_frame_at(&mut e, vec![egui::Event::PointerMoved(at)], 10.0);
+    editor_frame_at(&mut e, vec![primary_at(at, true)], 10.05);
+    e.view.masking.spent.spend_held();
+    editor_frame_at(&mut e, vec![primary_at(at, false)], 10.1);
+    for (pressed, time) in [(true, 10.2), (false, 10.25), (true, 10.3), (false, 10.35)] {
+        editor_frame_at(&mut e, vec![primary_at(at, pressed)], time);
+    }
+    assert!(
+        !e.library.as_ref().unwrap().loupe_open(),
+        "the double-click goes back to the grid"
+    );
+    editor_frame_at(&mut e, vec![], 10.4);
+    // Much later, the Loupe again, its photo not drawn yet: neither the
+    // whole photo nor the zoomed-in region the click before left. It isn't
+    // loaded again, which would start the photo's tools afresh.
+    e.library.as_mut().unwrap().open_loupe();
+    e.loupe_tried = e.document.catalog_photo;
+    e.preview.texture = None;
+    e.preview.region = None;
+    editor_frame_at(&mut e, vec![], 60.0);
+    assert!(e.library.as_ref().unwrap().loupe_open());
+    editor_frame_at(&mut e, vec![primary_at(at, true)], 60.1);
+    editor_frame_at(&mut e, vec![primary_at(at, false)], 60.15);
+    assert!(
+        e.preview.texture.is_none() && e.preview.region.is_none(),
+        "still not drawn"
+    );
+    assert!(
+        e.library.as_ref().unwrap().loupe_open(),
+        "a single click keeps it"
+    );
+    Ok(())
+}
+
+/// A spent release soon after a click on the same spot is no second click:
+/// the Loupe stays.
+#[test]
+fn a_spent_release_right_after_a_click_is_no_double_click() -> anyhow::Result<()> {
+    let (_d, mut e) = developed_loupe()?;
+    let at = Pos2::new(600., 300.);
+    editor_frame_at(&mut e, vec![egui::Event::PointerMoved(at)], 10.0);
+    editor_frame_at(&mut e, vec![primary_at(at, true)], 10.05);
+    editor_frame_at(&mut e, vec![primary_at(at, false)], 10.1);
+    editor_frame_at(&mut e, vec![primary_at(at, true)], 10.15);
+    e.view.masking.spent.spend_held();
+    editor_frame_at(&mut e, vec![primary_at(at, false)], 10.2);
+    assert!(e.library.as_ref().unwrap().loupe_open());
+    Ok(())
+}
+
 #[test]
 fn quick_collection_toggles_shows_clears_and_undoes() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
@@ -327,4 +499,38 @@ fn shift_cmd_c_and_v_reach_develop_though_winit_reads_them_as_the_clipboard() {
     // Plain Cmd+C stays the clipboard's: no Copy Settings.
     frame(&mut editor, egui::Event::Copy, egui::Modifiers::COMMAND);
     assert!(editor.modal.is_none());
+}
+
+/// The reference card over Develop, searched for its slider rows:
+/// `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]).
+#[test]
+fn shots_of_the_reference_card_in_develop() {
+    use crate::app::testing::blue_image;
+    crate::app::ui::shots::shot(
+        "reference-card-develop-slider",
+        egui::vec2(1300., 1000.),
+        |e, ctx| {
+            e.module = Module::Develop;
+            e.onboarding.visible = false;
+            e.document.metadata = Some(blue_image().metadata.clone());
+            e.document.set_image(blue_image());
+            e.view.shortcuts = true;
+            ctx.data_mut(|d| {
+                d.insert_temp(
+                    egui::Id::new("keyboard-shortcuts-query"),
+                    "slider".to_string(),
+                )
+            });
+        },
+        |e, ctx| {
+            let mut ui = egui::Ui::new(
+                ctx.clone(),
+                egui::Id::new("reference-card-shot"),
+                egui::UiBuilder::new()
+                    .layer_id(egui::LayerId::background())
+                    .max_rect(ctx.content_rect()),
+            );
+            e.draw(&mut ui);
+        },
+    );
 }

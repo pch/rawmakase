@@ -98,10 +98,8 @@ fn what_an_app_acts_on_has_its_kind() {
     let recipe = start(&ctx, &photo);
     let out = dir.path().join("out.jpg");
     let export = |existing| {
-        let request = ExportRequest {
-            existing,
-            ..ExportRequest::new(&out)
-        };
+        let mut request = ExportRequest::new(&out);
+        request.existing = existing;
         photo.export(&recipe, &request, Cancel::NEVER, |_| {})
     };
     export(Existing::Refuse).unwrap();
