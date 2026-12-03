@@ -56,8 +56,9 @@ The original file is never changed: the conversion is part of the photo's edit.
 5. Sync the conversion to the rest of the roll: Copy Settings, Paste and Sync carry
    it as its own group, **Negative Conversion**, and the profile with **Treatment &
    Profile**. The frames then share the film and the base, and also the levels of
-   the frame they were synced from, which suit that frame only. Give each frame its
-   own levels as [Levelling a roll](#levelling-a-roll) shows.
+   the frame they were synced from, which suit that frame only. To give each frame
+   its own levels, select them in the Library and click **Auto Negative Levels**
+   under Quick Develop ([Levelling a roll](#levelling-a-roll)).
 
 Each action (the film type, a picked or cleared base, Auto, Reset) is one History
 step, named "Negative". Color's step includes the profile it sets, so Undo takes
@@ -71,7 +72,11 @@ opening each frame. Both give each frame exactly what pressing **Auto** on it in
 Develop would: its levels, measured inside its own crop, through its own film and
 base. Nothing else in its edit changes.
 
-**In the Library:**
+Use the Library's command once the roll has a conversion, whichever frame it came
+from; that is the usual case after syncing a conversion. Use Auto Sync in Develop
+only while you set up the conversion, before the open frame is levelled.
+
+**In the Library, for a roll that already has its conversion:**
 
 1. Give the roll the conversion, as in step 5. In the Library, select the frames
    with the converted frame as the active photo, which Sync takes its settings
@@ -86,20 +91,25 @@ left as they are; when none of them has one, nothing runs and the status line sa
 so. A frame Auto can't level (blank, or too flat inside its crop) or that can't be
 read is left as it was and named in the status line; the other frames are saved.
 
-**In Develop, with Auto Sync:**
+**In Develop, with Auto Sync, while setting up the conversion:**
 
-1. Open a frame of the roll and select the other frames with it in the filmstrip
-   (Shift-click or Cmd/Ctrl-click).
+1. Open a frame of the roll that Auto hasn't levelled yet, and select the other
+   frames with it in the filmstrip (Shift-click or Cmd/Ctrl-click).
 2. Turn on **Auto Sync** with the switch at the left of the filmstrip's bar. Each
    change to the open frame then goes to the selected frames too, in the groups
    Synchronize Settings applied last time; **Negative Conversion** is one of them
    unless you unchecked it.
-3. Give the roll the conversion: set it on the open frame now, or sync it as in
-   step 5.
+3. Set **Film** on the open frame, and pick its base if you want one. With Auto
+   Sync on, these go to the selected frames as well.
 4. Press **Auto** on the Negative panel's Levels row. The open frame gets its levels,
-   and each other selected frame the levels Auto measures on it.
+   and each other selected frame the levels Auto measures on it. Each frame gets one
+   History step for Auto, and one Undo takes it back on every frame.
 
-Each frame gets one History step for Auto, and one Undo takes it back on every frame.
+Auto Sync passes Auto on to the other frames only when it changes the open frame.
+Pressing Auto again on a frame Auto has already levelled changes nothing, so nothing
+goes to the others, and they keep the levels they had. This is what happens on the
+frame a levelled conversion was synced from. For such a roll, use **Auto Negative
+Levels** in the Library instead.
 
 ## How it renders
 
