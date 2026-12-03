@@ -1200,6 +1200,35 @@ mod raw_defaults_tests {
         let back: Session = serde_json::from_str(&json).unwrap();
         assert_eq!(back.raw_defaults, settings);
     }
+
+    /// Pins schema parity between desktop `Session` and `rawmakase_cli::preferences`:
+    /// any field rename in `Session` for raw defaults or decoded cache settings fails here.
+    #[test]
+    fn headless_preferences_reader_matches_serialized_desktop_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let mut raw_defaults = RawDefaults {
+            master: DefaultChoice::Rawmakase,
+            camera_overrides: true,
+            ..Default::default()
+        };
+        raw_defaults.set_camera("Canon EOS R5", DefaultChoice::Adobe);
+        let cache_dir = std::path::PathBuf::from("/srv/rawmakase-cache");
+        let session = Session {
+            raw_defaults: raw_defaults.clone(),
+            decoded_cache_size_gib: Some(24),
+            decoded_cache_folder: Some(cache_dir.clone()),
+            ..Default::default()
+        };
+        std::fs::write(&path, serde_json::to_string(&session).unwrap()).unwrap();
+        let (folder, limits) = rawmakase_cli::preferences::user_caches_in(&path);
+        assert_eq!(folder, Some(cache_dir));
+        assert_eq!(limits.decoded, 24u64 << 30);
+        assert_eq!(
+            rawmakase_cli::preferences::user_raw_default_choices_in(&path),
+            raw_defaults
+        );
+    }
 }
 
 #[cfg(test)]

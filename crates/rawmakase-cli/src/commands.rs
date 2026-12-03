@@ -315,6 +315,12 @@ fn install_model_pack(
     }
     let progress = rawmakase_install::models::Progress::default();
     let done = AtomicBool::new(false);
+    struct SignalDone<'a>(&'a AtomicBool);
+    impl Drop for SignalDone<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
     let result = std::thread::scope(|scope| {
         let progress_ref = &progress;
         let done_ref = &done;
@@ -327,9 +333,12 @@ fn install_model_pack(
                 std::thread::sleep(Duration::from_millis(50));
             }
         });
+        // Drop guard guarantees the watcher exits even if `install` unwinds,
+        // preventing `thread::scope` from hanging on join.
+        let _signal_done = SignalDone(&done);
         let result =
             rawmakase_install::models::install(dir, files, options.from.as_deref(), &progress);
-        done.store(true, Ordering::Release);
+        drop(_signal_done);
         let _ = watcher.join();
         result
     });

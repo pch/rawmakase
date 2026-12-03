@@ -148,23 +148,11 @@ mod tests {
         let mut c = crate::catalog::Catalog::create(&catalog_path)?;
         c.add_folder(&photos)?;
         let photo_id = photo_at(&c, &photo)?;
-        let metadata = crate::photo::open(&photo, &crate::photo::LensProfiles::none())?.metadata;
-        let catalog_recipe = Recipe {
-            exposure: 0.9,
-            ..Recipe::for_metadata(&metadata)
-        };
-        let identity = crate::storage::Identity::read(&photo)?;
-        c.save_edit(
-            photo_id,
-            &photo,
-            &identity,
-            &catalog_recipe,
-            &ExportOptions::default(),
-            crate::catalog::HistoryUpdate::Keep,
-        )?;
         drop(c);
 
-        // Save a different exposure in a legacy sidecar beside the photo.
+        // Save a legacy sidecar beside the photo (after catalog creation so
+        // `add_folder` didn't import it into the catalog).
+        let metadata = crate::photo::open(&photo, &crate::photo::LensProfiles::none())?.metadata;
         let sidecar_recipe = Recipe {
             exposure: 0.35,
             ..Recipe::for_metadata(&metadata)
@@ -175,6 +163,19 @@ mod tests {
             &ExportOptions::default(),
             &crate::environment::data_dir(),
         )?;
+
+        let preset_path = dir.path().join("DefaultBright.xmp");
+        std::fs::write(
+            &preset_path,
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:PresetType="Normal" crs:Version="15.0" crs:Exposure2012="+0.70"><crs:Name><rdf:Alt><rdf:li xml:lang="x-default">DefaultBright</rdf:li></rdf:Alt></crs:Name></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+        )?;
+        let raw_defaults = crate::library::RawDefaults {
+            master: crate::library::DefaultChoice::Preset {
+                id: preset_path.to_string_lossy().into_owned(),
+                name: "DefaultBright".into(),
+            },
+            ..Default::default()
+        };
 
         let ctx_fn = |_: bool| Ok(crate::library::Context::builder().build()?);
         let run_render = |catalog: Option<&Path>, tag: &str| -> Result<f32> {
@@ -193,7 +194,7 @@ mod tests {
                 &Desktop {
                     context: &ctx_fn,
                     libraries: &Default::default(),
-                    raw_defaults: &Default::default,
+                    raw_defaults: &|| raw_defaults.clone(),
                     catalog_edit: Some(&catalog_edit),
                     legacy_sidecar: Some(&legacy_sidecar),
                 },
@@ -206,10 +207,29 @@ mod tests {
             Ok(crate::presets::load_preset(&saved)?.recipe.exposure)
         };
 
-        // Without `--catalog`, the legacy sidecar wins.
+        // Without `--catalog`, the legacy sidecar wins over raw defaults.
         assert!((run_render(None, "sidecar")? - 0.35).abs() < 1e-4);
-        // With `--catalog`, the catalog edit wins over the sidecar.
-        assert!((run_render(Some(&catalog_path), "catalog")? - 0.9).abs() < 1e-4);
+        // With `--catalog` when the photo has no saved edit in the catalog,
+        // the legacy sidecar is ignored and raw defaults apply.
+        assert!((run_render(Some(&catalog_path), "catalog-empty")? - 0.70).abs() < 1e-4);
+
+        // Once an edit is saved in the catalog, `--catalog` uses that edit.
+        let mut c = crate::catalog::Catalog::open(&catalog_path)?;
+        let catalog_recipe = Recipe {
+            exposure: 0.9,
+            ..Recipe::for_metadata(&metadata)
+        };
+        let identity = crate::storage::Identity::read(&photo)?;
+        c.save_edit(
+            photo_id,
+            &photo,
+            &identity,
+            &catalog_recipe,
+            &ExportOptions::default(),
+            crate::catalog::HistoryUpdate::Keep,
+        )?;
+        drop(c);
+        assert!((run_render(Some(&catalog_path), "catalog-saved")? - 0.9).abs() < 1e-4);
         Ok(())
     }
 }

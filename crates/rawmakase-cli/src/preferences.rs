@@ -34,10 +34,6 @@ struct HeadlessPreferences {
     decoded_cache_folder: Option<PathBuf>,
 }
 
-fn load() -> HeadlessPreferences {
-    read_json_or_default(&data_dir().join("session.json"))
-}
-
 /// The decoded-image cache size in GiB, clamped to [`DECODED_CACHE_SIZE_RANGE`]
 /// or the default when unset or out of range.
 pub fn decoded_cache_size_gib(saved: Option<u32>) -> u32 {
@@ -47,10 +43,10 @@ pub fn decoded_cache_size_gib(saved: Option<u32>) -> u32 {
 }
 
 /// Where Preferences keep decoded photos and AI Denoise's results, and their
-/// limits, so the command line never trims the desktop's cache below what the
-/// user chose.
-pub fn user_caches() -> (Option<PathBuf>, CacheLimits) {
-    let prefs = load();
+/// limits, read from `path` (normally `<data_dir>/session.json`), so the
+/// command line never trims the desktop's cache below what the user chose.
+pub fn user_caches_in(path: &std::path::Path) -> (Option<PathBuf>, CacheLimits) {
+    let prefs: HeadlessPreferences = read_json_or_default(path);
     let limits = CacheLimits {
         decoded: u64::from(decoded_cache_size_gib(prefs.decoded_cache_size_gib)) << 30,
         ..Default::default()
@@ -58,15 +54,28 @@ pub fn user_caches() -> (Option<PathBuf>, CacheLimits) {
     (prefs.decoded_cache_folder, limits)
 }
 
+/// Where Preferences keep decoded photos and AI Denoise's results, and their
+/// limits, so the command line never trims the desktop's cache below what the
+/// user chose.
+pub fn user_caches() -> (Option<PathBuf>, CacheLimits) {
+    user_caches_in(&data_dir().join("session.json"))
+}
+
+/// The raw defaults chosen in Preferences, read from `path` (normally
+/// `<data_dir>/session.json`).
+pub fn user_raw_default_choices_in(path: &std::path::Path) -> RawDefaults {
+    read_json_or_default::<HeadlessPreferences>(path).raw_defaults
+}
+
 /// The raw defaults chosen in Preferences, as choices for the library.
 pub fn user_raw_default_choices() -> RawDefaults {
-    load().raw_defaults
+    user_raw_default_choices_in(&data_dir().join("session.json"))
 }
 
 /// The raw defaults chosen in Preferences, resolving Lensfun lenses in
 /// `libraries`.
 pub fn user_raw_defaults(libraries: &Libraries) -> DevelopDefaults {
-    DevelopDefaults::load(load().raw_defaults).with_lensfun(libraries.lensfun.clone())
+    DevelopDefaults::load(user_raw_default_choices()).with_lensfun(libraries.lensfun.clone())
 }
 
 #[cfg(test)]

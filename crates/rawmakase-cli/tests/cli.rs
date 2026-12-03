@@ -18,7 +18,11 @@ fn lensfun_archive() -> PathBuf {
 
 fn cli(data: &Path, cache: &Path, local: &Path) -> Command {
     let mut cmd = Command::new(bin());
-    cmd.env("RAWMAKASE_DATA_DIR", data)
+    // Isolate all platform data/local-data/cache roots: macOS resolves
+    // `local_data_dir()` under `HOME`, Linux under `XDG_DATA_HOME`, and Windows
+    // under `LOCALAPPDATA`.
+    cmd.env("HOME", local)
+        .env("RAWMAKASE_DATA_DIR", data)
         .env("RAWMAKASE_CACHE_DIR", cache)
         .env("XDG_DATA_HOME", local)
         .env("LOCALAPPDATA", local);
@@ -229,13 +233,23 @@ fn import_profiles_lensfun_and_thumbnail_work_headless() -> Result<()> {
     let thumb_img = image::open(&thumb)?;
     assert_eq!((thumb_img.width(), thumb_img.height()), (128, 80));
 
-    // 5. install-model --status reports cleanly and --from refuses an empty folder.
+    // 5. install-model --status reports cleanly inside the isolated local dir,
+    //    and --from refuses an empty folder without leaving a receipt.
     let out = cli(&data, &cache, &local)
         .args(["install-model", "--status"])
         .output()?;
     assert!(out.status.success());
     let status_text = String::from_utf8(out.stdout)?;
-    assert!(status_text.contains("Folder:"), "{status_text}");
+    assert!(status_text.contains("Not installed"), "{status_text}");
+    let folder_line = status_text
+        .lines()
+        .find_map(|line| line.strip_prefix("Folder: "))
+        .expect("install-model --status must report Folder:");
+    assert!(
+        Path::new(folder_line).starts_with(&local),
+        "install-model must stay inside the isolated temp root {}, got {folder_line}",
+        local.display()
+    );
 
     let empty = temp.path().join("empty-pack");
     std::fs::create_dir_all(&empty)?;
@@ -243,6 +257,11 @@ fn import_profiles_lensfun_and_thumbnail_work_headless() -> Result<()> {
         .args(["install-model", "--from", empty.to_str().unwrap()])
         .output()?;
     assert!(!out.status.success());
+    assert!(
+        !Path::new(folder_line)
+            .join(rawmakase_pack::RECEIPT)
+            .exists()
+    );
 
     Ok(())
 }
