@@ -1820,7 +1820,10 @@ fn a_threshold_view_of_an_hdr_edit_judges_its_master() {
     e.schedule();
     assert_eq!(
         e.hdr_presentation(),
-        Presentation::Threshold { visualize: false },
+        Presentation::Threshold {
+            side: ClipSide::Highlights,
+            visualize: false
+        },
         "the Basic panel's note says what the view shows"
     );
     e.view.alt_view = None;

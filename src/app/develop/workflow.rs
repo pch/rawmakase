@@ -802,12 +802,13 @@ fn oriented(slot: &mut Option<Picture>, orientation: Option<Orientation>) {
     }
 }
 
-/// How `overlay`, if it is a slider's threshold view, judges the HDR master.
+/// The end and judgment of `overlay`, if it is a slider's threshold view of the HDR
+/// master.
 pub(in crate::app) fn threshold_hdr(
     overlay: crate::app::worker::Overlay,
-) -> Option<crate::develop::HdrThreshold> {
+) -> Option<(crate::rendered::ClipSide, crate::develop::HdrThreshold)> {
     match overlay {
-        crate::app::worker::Overlay::Threshold(_, hdr) => hdr,
+        crate::app::worker::Overlay::Threshold(side, Some(hdr)) => Some((side, hdr)),
         _ => None,
     }
 }

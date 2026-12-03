@@ -347,9 +347,10 @@ pub(in crate::app) struct PreviewState {
     /// The display headroom the last render of the edit asked for its HDR master's
     /// GPU preview at (`RenderJob::hdr`): when what is due changes, it renders again.
     pub(in crate::app) last_hdr: Option<f32>,
-    /// How the last render's threshold view judged the HDR master, which follows the
-    /// display's headroom as the master does ([`Self::last_hdr`]).
-    pub(in crate::app) last_threshold_hdr: Option<crate::develop::HdrThreshold>,
+    /// The last render's threshold view of the HDR master, and how it judged it, which
+    /// follows the display's headroom as the master does ([`Self::last_hdr`]).
+    pub(in crate::app) last_threshold_hdr:
+        Option<(crate::rendered::ClipSide, crate::develop::HdrThreshold)>,
     pub(in crate::app) mode: TextureMode,
     /// The size of the (cropped) photo whose pixels the region in `mode` counts.
     /// A region rendered from a RAW's half-size draft counts the draft's, and is
