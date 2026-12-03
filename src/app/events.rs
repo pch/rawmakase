@@ -17,6 +17,14 @@ impl Editor {
             self.document.point_color_pick.invalidate();
         }
         while let Ok(event) = self.rx.try_recv() {
+            // A presented frame is handled here, whatever becomes of it below.
+            if let Event::Rendered {
+                preview: worker::Preview::Texture { published, .. },
+                ..
+            } = &event
+            {
+                self.renderer.seen(*published);
+            }
             match event {
                 Event::ProfileDownloaded { id, result } => self.profile_downloaded(id, result),
                 Event::CatalogWorking(message) => {
@@ -377,9 +385,11 @@ impl Editor {
                     // A region's own histogram would describe only what is
                     // visible; the whole photo's follows as `Histogram`, with its
                     // vectorscope frame. A slider's Alt view is not the photo
-                    // and leaves the edit's measurements alone.
-                    if !region && !request.alt_view {
+                    // and leaves the edit's other measurements alone.
+                    if !region && request.measures {
                         self.preview.histogram = *histogram;
+                    }
+                    if !region && !request.alt_view {
                         self.keep_scope_frame(request.recipe.as_ref(), scope);
                     }
                     let orientation = request
@@ -405,6 +415,7 @@ impl Editor {
                             size,
                             navigator,
                             hdr,
+                            ..
                         } => self.set_presented(region, (id, size), navigator, hdr, orientation),
                     }
                     // Zoomed in, only regions render: a whole frame of an Alt view under
@@ -458,11 +469,13 @@ impl Editor {
                     histogram,
                     scope,
                 } => {
-                    if let Some(request) = self.preview.request(id)
-                        && !request.alt_view
-                    {
-                        self.preview.histogram = *histogram;
-                        self.keep_scope_frame(request.recipe.as_ref(), scope);
+                    if let Some(request) = self.preview.request(id) {
+                        if request.measures {
+                            self.preview.histogram = *histogram;
+                        }
+                        if !request.alt_view {
+                            self.keep_scope_frame(request.recipe.as_ref(), scope);
+                        }
                     }
                 }
                 Event::Failed {

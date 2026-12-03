@@ -4,10 +4,10 @@
 //! from a render that ends in ProPhoto instead of sRGB. A color the edit leaves
 //! saturated beyond sRGB is clipped only by the conversion to sRGB, not by the tone
 //! controls, so it shows as unclipped, as it does in Lightroom.
-use crate::color::{OutputSpace, srgb_decode};
-use crate::rendered::{
-    ClipSide, HDR_STOP_COLORS, HIGHLIGHT_CLIP, HdrLight, Rendered, SHADOW_CLIP, hdr_stop_color,
-};
+use crate::camera_data::CameraImage;
+use crate::develop::geometry::Geometry;
+use crate::model::recipe::Recipe;
+use crate::rendered::{ClipSide, HDR_STOP_COLORS, HdrLight, Rendered, hdr_stop_color};
 
 /// How the threshold view of an edit with HDR on judges its HDR master's highlights,
 /// as Lightroom Classic 15.6 does while its SDR preview is off.
@@ -26,18 +26,18 @@ pub struct HdrThreshold {
 /// white. The shadows' is white, with each crushed channel taken out, so a pixel
 /// crushed in all three is black. Each channel is clipped or not, with no ramp
 /// toward the threshold, as Lightroom Classic 15.6 shows it
-/// (docs/color-pipeline.md#display).
+/// (docs/color-pipeline.md#display). Each channel is judged in Melissa RGB, by
+/// [`ClipSide::clips_romm`] on its ROMM value. A pixel [`mark_outside`] marked has no photo, so
+/// it shows as unclipped: Lightroom leaves those corners out of its view.
 pub(crate) fn view(prophoto: Rendered, side: ClipSide) -> Rendered {
-    // The Melissa thresholds, [`HIGHLIGHT_CLIP`] and [`SHADOW_CLIP`] in the sRGB
-    // curve, as ROMM-encoded values: both curves rise, so comparing them is the same.
-    let romm = |melissa: f32| OutputSpace::ProPhoto.encode(srgb_decode(melissa));
-    let (high, low) = (romm(HIGHLIGHT_CLIP), romm(SHADOW_CLIP));
     let lit = |on: bool| if on { 1. } else { 0. };
+    let cutoff = side.romm_cutoff();
     let mut out = prophoto;
     for p in &mut out.pixels {
+        let outside = p.iter().all(|v| v.is_nan());
         *p = p.map(|v| match side {
-            ClipSide::Highlights => lit(v >= high),
-            ClipSide::Shadows => lit(v > low),
+            ClipSide::Highlights => lit(!outside && side.clips_romm(v, cutoff)),
+            ClipSide::Shadows => lit(outside || !side.clips_romm(v, cutoff)),
         });
     }
     out
@@ -49,14 +49,13 @@ pub(crate) fn view(prophoto: Rendered, side: ClipSide) -> Rendered {
 /// [`HdrLight::color`] for the display's `judge.headroom`, or with Visualize HDR's
 /// color of its stop: Lightroom marks light above white this way, not each channel
 /// at SDR white, and judges the channels in ProPhoto primaries. The shadows' is
-/// [`view`]'s, on the master's channels.
+/// [`view`]'s, on the master's channels in Melissa RGB ([`ClipSide::clips`]).
 pub(crate) fn view_hdr(
     master: Rendered,
     side: ClipSide,
     judge: HdrThreshold,
     peak: f32,
 ) -> Rendered {
-    let low = srgb_decode(SHADOW_CLIP);
     let color = |rgb: [u8; 3]| rgb.map(|c| f32::from(c) / 255.);
     let mut out = master;
     for p in &mut out.pixels {
@@ -76,15 +75,50 @@ pub(crate) fn view_hdr(
                 };
                 shown.map_or([0.; 3], color)
             }
-            ClipSide::Shadows => p.map(|v| if v > low { 1. } else { 0. }),
+            ClipSide::Shadows => p.map(|v| {
+                let melissa = crate::color::srgb_encode(v.max(0.));
+                if ClipSide::Shadows.clips(melissa) {
+                    0.
+                } else {
+                    1.
+                }
+            }),
         };
     }
     out
 }
 
+/// What a threshold view's render holds where there is no photo: NaN, which a finished
+/// render never holds. Its other values run from 0 to 1, and a corner rendered white,
+/// then vignetted and grained with the photo, can't be told from the photo by value.
+const OUTSIDE: [f32; 3] = [f32::NAN; 3];
+
+/// Marks the pixels of `rendered`, the finished render of `region` of `g`'s output
+/// sampled from `im`, that lie outside the photo
+/// ([`crate::develop::pipeline::outside_photo`]). They render white, which [`view`]
+/// would take for clipped in every channel. Marking the finished render, on the grid
+/// it sampled, keeps sharpening and the effects from spreading the mark.
+pub(crate) fn mark_outside(
+    rendered: &mut Rendered,
+    im: &CameraImage,
+    r: &Recipe,
+    g: &Geometry,
+    region: [u32; 4],
+) {
+    let outside = crate::develop::pipeline::outside_photo(im, r, g, region);
+    debug_assert_eq!(outside.len(), rendered.pixels.len(), "One flag per pixel");
+    for (p, outside) in rendered.pixels.iter_mut().zip(outside) {
+        if outside {
+            *p = OUTSIDE;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::color::{OutputSpace, srgb_decode};
+    use crate::rendered::{HIGHLIGHT_CLIP, SHADOW_CLIP};
 
     fn rendered(pixels: &[[f32; 3]]) -> Rendered {
         Rendered {
@@ -110,6 +144,20 @@ mod tests {
         assert_eq!(
             view(rendered(&pixels), ClipSide::Shadows).pixels,
             [[1.; 3], [1., 1., 0.], [1.; 3], [0.; 3]]
+        );
+    }
+
+    /// A pixel outside the photo shows unclipped in both views.
+    #[test]
+    fn a_pixel_outside_the_photo_is_not_clipped() {
+        let pixels = [OUTSIDE, [1.; 3], [0.; 3]];
+        assert_eq!(
+            view(rendered(&pixels), ClipSide::Highlights).pixels,
+            [[0.; 3], [1.; 3], [0.; 3]]
+        );
+        assert_eq!(
+            view(rendered(&pixels), ClipSide::Shadows).pixels,
+            [[1.; 3], [1.; 3], [0.; 3]]
         );
     }
 

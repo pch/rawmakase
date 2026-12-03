@@ -2154,7 +2154,9 @@ fn process_pixel(i: u32, pos: vec2<f32>) -> vec3<f32> {
             out[k] = clamp(encoded, 0.0, 1.0);
         }
     }
-    if V_COLOR && point_selection >= 0.0 {
+    // Visualize Range grays the sRGB photo shown; a render in another space (an
+    // export, or the ProPhoto render the histogram and warnings judge) never shows it.
+    if V_COLOR && V_OUTPUT_SPACE == 0u && point_selection >= 0.0 {
         out = visualize(out);
     }
     return out;

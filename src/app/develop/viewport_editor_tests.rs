@@ -1953,6 +1953,15 @@ fn the_basic_note_names_the_hdr_threshold_view_shown() {
     e.view.alt_view = Some(AltView::Threshold(ClipSide::Highlights));
     e.schedule();
     assert!(!threshold(&e), "still rendering");
+    // The view of the master comes unjudged: it never stands for the edit's
+    // histogram, which the HDR histogram measures from the master apart. The SDR
+    // rendition's view is judged, and does.
+    assert!(!e.preview.pending.measures);
+    e.view.sdr_preview = true;
+    e.schedule();
+    assert!(e.preview.pending.measures, "the SDR rendition's view");
+    e.view.sdr_preview = false;
+    e.schedule();
     land(&mut e);
     assert!(threshold(&e), "the view landed");
     e.view.alt_view = None;

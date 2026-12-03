@@ -85,17 +85,20 @@ pub fn reduced(out: &Rendered, max_edge: u32) -> Rendered {
         pixels,
     }
 }
-/// An SDR preview render: pixels on the CPU, or a frame presented into a texture
-/// on the GPU when a display was given.
+/// An SDR preview render: pixels on the CPU, with the photo judged in Melissa RGB
+/// for its histogram and clipping warnings, or a frame presented into a texture on
+/// the GPU when a display was given.
 pub enum Output {
-    Pixels(Rendered),
+    Pixels(Rendered, crate::rendered::Judged),
     Frame(Box<develop::gpu::Frame>),
 }
-/// What a preview render made inside the engine: an SDR [`Output`], or an HDR
+/// What a preview render made inside the engine: pixels in the stages' space (sRGB,
+/// or ProPhoto for a threshold view or the photo's judging), an SDR frame, or an HDR
 /// master's preview presented for the window, which only
 /// `PreviewRenderer::render_hdr_to` and its kind ask for and take apart.
 pub(crate) enum Rendering {
-    Sdr(Output),
+    Pixels(Rendered),
+    Frame(Box<develop::gpu::Frame>),
     Hdr(Box<develop::gpu::HdrFrame>),
     /// An HDR master's pixels read back after its limit (linear ProPhoto, 1 =
     /// graphics white), for `PreviewRenderer`'s threshold view to judge: never
@@ -104,22 +107,16 @@ pub(crate) enum Rendering {
 }
 impl Rendering {
     pub(crate) fn pixels(pixels: Rendered) -> Self {
-        Self::Sdr(Output::Pixels(pixels))
-    }
-    /// The SDR output of a render that asked for no HDR master.
-    pub(crate) fn sdr(self) -> Result<Output> {
-        match self {
-            Self::Sdr(out) => Ok(out),
-            Self::Hdr(_) | Self::Master(_) => {
-                Err(anyhow::anyhow!("An SDR render gave an HDR master"))
-            }
-        }
+        Self::Pixels(pixels)
     }
     /// The pixels of a render made without a display, which is never a frame.
     pub(crate) fn into_pixels(self) -> Result<Rendered> {
-        match self.sdr()? {
-            Output::Pixels(pixels) => Ok(pixels),
-            Output::Frame(_) => Err(anyhow::anyhow!("A render without a display gave a frame")),
+        match self {
+            Self::Pixels(pixels) => Ok(pixels),
+            Self::Frame(_) => Err(anyhow::anyhow!("A render without a display gave a frame")),
+            Self::Hdr(_) | Self::Master(_) => {
+                Err(anyhow::anyhow!("An SDR render gave an HDR master"))
+            }
         }
     }
 }

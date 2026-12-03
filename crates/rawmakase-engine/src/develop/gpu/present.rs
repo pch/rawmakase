@@ -10,7 +10,7 @@ use crate::develop::{
     quality,
 };
 use crate::model::recipe::Recipe;
-use crate::rendered::{ClipOverlay, Histogram, Rendered};
+use crate::rendered::{ClipOverlay, ClipSide, Histogram, Rendered};
 use anyhow::{Context, Result, ensure};
 use rawmakase_cancel::Cancel;
 use std::{
@@ -79,8 +79,10 @@ pub struct Frame {
     pub texture: wgpu::Texture,
     /// Changes whenever the texture is written, see [`Processor::generation`].
     pub generation: u64,
-    pub navigator: Option<wgpu::Texture>,
-    /// As [`crate::rendered::Rendered::histogram`] of the finished pixels.
+    /// The minimap's copy and its generation, as `texture`'s.
+    pub navigator: Option<(wgpu::Texture, u64)>,
+    /// The whole photo's histogram in Melissa RGB, as [`crate::rendered::Judged`]
+    /// counts it; empty for a region or when none is wanted.
     pub histogram: Box<Histogram>,
     /// Width, height and RGB bytes of the reduced copy for thumbnails.
     pub thumbnail: Option<(u32, u32, Vec<u8>)>,
@@ -194,6 +196,8 @@ pub(super) struct Presenter {
     histogram: wgpu::Buffer,
     histogram_staging: wgpu::Buffer,
     scratch: Option<wgpu::Buffer>,
+    /// The photo's ProPhoto render, which its histogram and clipping overlay judge.
+    judged: Option<wgpu::Buffer>,
     lut: Option<(Arc<MonitorLut>, wgpu::Buffer)>,
     no_lut: wgpu::Buffer,
     targets: Vec<Target>,
@@ -244,6 +248,8 @@ impl Presenter {
                 storage(4, true),
                 storage(5, false),
                 write_texture(6),
+                storage(7, true),
+                storage(8, true),
             ],
         });
         let reduce_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -307,6 +313,7 @@ impl Presenter {
                 wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             ),
             scratch: None,
+            judged: None,
             lut: None,
             no_lut: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("No monitor profile"),
@@ -475,8 +482,13 @@ impl Processor {
                 <= limits.max_compute_workgroups_per_dimension
     }
     /// Develops `samples` and finishes them into a texture for `display`, reading back
-    /// the histogram and what `display` asks for. Fails without side effects on the
-    /// CPU.
+    /// what `display` asks for and, for the whole photo when `histogram` is wanted,
+    /// its histogram in Melissa RGB. With a `threshold` view, `params` develop in
+    /// ProPhoto and the texture holds that view of them
+    /// ([`crate::develop::threshold::view`]) in place of the photo, with the photo's
+    /// histogram but no reduced copies: those are the photo's. Fails without side
+    /// effects on the CPU.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn present(
         &mut self,
         input: Input,
@@ -484,6 +496,8 @@ impl Processor {
         recipe: &Recipe,
         finish: &Finish,
         display: &Display,
+        threshold: Option<ClipSide>,
+        histogram: bool,
         cancel: Cancel<'_>,
     ) -> Result<Frame> {
         self.check_develop(input, params, cancel)?;
@@ -502,7 +516,11 @@ impl Processor {
             self.fits_present(width, height, finish.crop),
             "Preview exceeds GPU texture limits"
         );
-        self.scoped(|gpu| gpu.present_inner(input, params, recipe, finish, display, cancel))
+        self.scoped(|gpu| {
+            gpu.present_inner(
+                input, params, recipe, finish, display, threshold, histogram, cancel,
+            )
+        })
     }
     /// Develops `samples` with an HDR master's parameters (`pixel_params_hdr`) and
     /// finishes them into a half-float texture of `display.slot`'s HDR view: extended
@@ -593,7 +611,7 @@ impl Processor {
     ) -> Result<HdrDone> {
         let device = self.device.clone();
         let mut encoder = device.create_command_encoder(&Default::default());
-        let pixels = self.record_develop(input, params, &mut encoder);
+        let (pixels, _) = self.record_develop(input, params, &mut encoder);
         let presenter = self
             .presenter
             .get_or_insert_with(|| Presenter::new(&device));
@@ -777,6 +795,7 @@ impl Processor {
             .find(|t| t.texture == *texture)
             .map(|t| t.generation)
     }
+    #[allow(clippy::too_many_arguments)]
     fn present_inner(
         &mut self,
         input: Input,
@@ -784,16 +803,46 @@ impl Processor {
         recipe: &Recipe,
         finish: &Finish,
         display: &Display,
+        threshold: Option<ClipSide>,
+        histogram: bool,
         cancel: Cancel<'_>,
     ) -> Result<Frame> {
         let device = self.device.clone();
         let mut encoder = device.create_command_encoder(&Default::default());
-        let pixels = self.record_develop(input, params, &mut encoder);
+        let (pixels, positions) = self.record_develop(input, params, &mut encoder);
+        let (width, height) = input.size();
+        let n = width as u64 * height as u64;
+        // The histogram is the whole photo's, never a region's, and only for a caller
+        // that shows one: a threshold view's is the photo's too, counted from its own
+        // ProPhoto pixels.
+        let counting = histogram && display.slot == Slot::Whole;
+        // The photo's histogram and clipping overlay judge it in Melissa RGB, as a
+        // threshold view does: from a ProPhoto render of the same samples beside the
+        // sRGB one shown (`rendered::Judged`).
+        let judged = (threshold.is_none() && (counting || display.clipping.any())).then(|| {
+            let buffer = self
+                .presenter
+                .as_mut()
+                .and_then(|p| p.judged.take())
+                .filter(|b| b.size() >= n * 12)
+                .unwrap_or_else(|| {
+                    device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("Judged render"),
+                        size: n * 12,
+                        usage: wgpu::BufferUsages::STORAGE,
+                        mapped_at_creation: false,
+                    })
+                });
+            let prophoto = crate::color::OutputSpace::ProPhoto;
+            self.record_develop_in(input, params, prophoto, Some(&buffer), &mut encoder);
+            buffer
+        });
+        // A threshold view is drawn alone: the reduced copies stay the photo's.
+        let photo_only = |wanted: bool| wanted && threshold.is_none();
         let presenter = self
             .presenter
             .get_or_insert_with(|| Presenter::new(&device));
-        let (width, height) = input.size();
-        let n = width as u64 * height as u64;
+        presenter.judged = judged.clone();
         if presenter.scratch.as_ref().is_none_or(|b| b.size() < n * 4) {
             presenter.scratch = None;
             presenter.scratch = Some(device.create_buffer(&wgpu::BufferDescriptor {
@@ -838,7 +887,8 @@ impl Processor {
         let [cx, cy, cw, ch] = finish.crop;
         let vignette = PostCropVignette::new(e, finish.full);
         let grain = GrainField::new(e, finish.full[0].max(finish.full[1]) as f32 / finish.scale);
-        let parameters = |shown: bool| -> wgpu::Buffer {
+        // `judging` finishes the judged render, in ProPhoto, rather than `pixels`.
+        let parameters = |shown: bool, judging: bool| -> wgpu::Buffer {
             let values = PresentParams {
                 width,
                 height,
@@ -878,10 +928,26 @@ impl Processor {
                 vignette_midpoint: vignette.map_or(0., |v| v.midpoint),
                 vignette_feather: vignette.map_or(1., |v| v.feather),
                 effects: effects as u32,
-                count: shown as u32,
+                count: (shown && counting) as u32,
                 halo: sharpener.halo,
                 dark: sharpener.dark,
                 grain_fine: grain.fine,
+                output_space: super::develop::Variant::output_space_code(if judging {
+                    crate::color::OutputSpace::ProPhoto
+                } else {
+                    params.space
+                }),
+                view: match threshold {
+                    None => 0,
+                    Some(ClipSide::Highlights) => 1,
+                    Some(ClipSide::Shadows) => 2,
+                },
+                view_cutoff: threshold.map_or(0., ClipSide::romm_cutoff),
+                // Only the shown image counts and carries warnings: the plain copy for
+                // the thumbnail, vectorscope and samples judges nothing.
+                judge: (shown && judged.is_some() && !judging) as u32,
+                high_cutoff: ClipSide::Highlights.romm_cutoff(),
+                low_cutoff: ClipSide::Shadows.romm_cutoff(),
                 ..Default::default()
             };
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -897,13 +963,22 @@ impl Processor {
         let [blur, sharpening, present] = presenter.pipelines.clone();
         // Runs `pipelines` over `size` with `view` as the texture. Only the shown image
         // counts towards the histogram and carries the overlay and monitor profile.
+        // `judging` runs them over the judged render instead of `pixels`.
         let record = |encoder: &mut wgpu::CommandEncoder,
                       view: &wgpu::TextureView,
                       shown: bool,
+                      judging: bool,
                       pipelines: &[&wgpu::ComputePipeline],
                       [x, y]: [u32; 2]| {
-            let uniform = parameters(shown);
-            let buffers = [&pixels, &scratch, &weights, &uniform, &lut, &histogram];
+            let uniform = parameters(shown, judging);
+            let source = match &judged {
+                Some(judged) if judging => judged,
+                _ => &pixels,
+            };
+            // Read alone, as the present pass reads it; a pass with nothing to judge,
+            // or finishing the judged render itself, binds the positions in its place.
+            let judged = judged.as_ref().filter(|_| !judging).unwrap_or(&positions);
+            let buffers = [source, &scratch, &weights, &uniform, &lut, &histogram];
             let mut entries: Vec<_> = buffers
                 .into_iter()
                 .enumerate()
@@ -915,6 +990,14 @@ impl Processor {
             entries.push(wgpu::BindGroupEntry {
                 binding: 6,
                 resource: wgpu::BindingResource::TextureView(view),
+            });
+            entries.push(wgpu::BindGroupEntry {
+                binding: 7,
+                resource: positions.as_entire_binding(),
+            });
+            entries.push(wgpu::BindGroupEntry {
+                binding: 8,
+                resource: judged.as_entire_binding(),
             });
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Present bindings"),
@@ -939,14 +1022,26 @@ impl Processor {
                 &mut encoder,
                 &view,
                 true,
+                false,
                 &[&blur, &sharpening],
                 [width, height],
             );
+            if judged.is_some() {
+                record(
+                    &mut encoder,
+                    &view,
+                    false,
+                    true,
+                    &[&blur, &sharpening],
+                    [width, height],
+                );
+            }
         }
         // Library thumbnails, the vectorscope and loupe samples show the photo
         // without the overlay or monitor profile.
         let overlays = display.clipping.any() || display.monitor.is_some();
-        let wants_plain = display.thumbnail.is_some() || display.scope.is_some() || display.samples;
+        let wants_plain =
+            photo_only(display.thumbnail.is_some() || display.scope.is_some() || display.samples);
         let plain = (wants_plain && overlays).then(|| {
             let plain = presenter
                 .target(&device, Kind::Plain, cw, ch, &[])
@@ -957,16 +1052,22 @@ impl Processor {
                 &mut encoder,
                 &view,
                 false,
+                false,
                 &[&present],
                 [cw.div_ceil(4), ch.div_ceil(4)],
             );
             (plain, view)
         });
-        encoder.clear_buffer(&presenter.histogram, 0, None);
+        // Only a frame of the whole photo counts a histogram and reads it back.
+        let counted = counting;
+        if counted {
+            encoder.clear_buffer(&presenter.histogram, 0, None);
+        }
         record(
             &mut encoder,
             &view,
             true,
+            false,
             &[&present],
             [cw.div_ceil(4), ch.div_ceil(4)],
         );
@@ -975,10 +1076,8 @@ impl Processor {
                           edge: u32,
                           encoder: &mut wgpu::CommandEncoder| {
             let (rw, rh) = quality::output_size(cw, ch, edge.max(1));
-            let target = presenter
-                .target(&device, kind, rw, rh, &display.drawn)
-                .texture
-                .clone();
+            let target = presenter.target(&device, kind, rw, rh, &display.drawn);
+            let (target, generation) = (target.texture.clone(), target.generation);
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Reduce bindings"),
                 layout: &presenter.reduce_layout,
@@ -1002,35 +1101,38 @@ impl Processor {
             pass.set_pipeline(&presenter.reduce);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(rw.div_ceil(16), rh.div_ceil(16), 1);
-            target
+            (target, generation)
         };
         let navigator = display
             .navigator
+            .filter(|_| photo_only(true))
             .map(|edge| reduce(Kind::Navigator, &view, edge, &mut encoder));
-        let thumbnail = display.thumbnail.map(|edge| {
+        let thumbnail = display.thumbnail.filter(|_| photo_only(true)).map(|edge| {
             let source = plain.as_ref().map_or(&view, |(_, view)| view);
-            let texture = reduce(Kind::Thumbnail, source, edge, &mut encoder);
+            let (texture, _) = reduce(Kind::Thumbnail, source, edge, &mut encoder);
             readback(&device, &mut encoder, &texture, "Thumbnail readback")
         });
-        let scope = display.scope.map(|edge| {
+        let scope = display.scope.filter(|_| photo_only(true)).map(|edge| {
             let source = plain.as_ref().map_or(&view, |(_, view)| view);
-            let texture = reduce(Kind::Scope, source, edge, &mut encoder);
+            let (texture, _) = reduce(Kind::Scope, source, edge, &mut encoder);
             readback(&device, &mut encoder, &texture, "Vectorscope readback")
         });
-        let samples = display.samples.then(|| {
+        let samples = photo_only(display.samples).then(|| {
             let source = plain.as_ref().map_or(&texture, |(texture, _)| texture);
             readback(&device, &mut encoder, source, "Loupe readback")
         });
         let shown_pixels = display
             .pixels
             .then(|| readback(&device, &mut encoder, &texture, "Frame readback"));
-        encoder.copy_buffer_to_buffer(
-            &presenter.histogram,
-            0,
-            &presenter.histogram_staging,
-            0,
-            HISTOGRAM_WORDS * 4,
-        );
+        if counted {
+            encoder.copy_buffer_to_buffer(
+                &presenter.histogram,
+                0,
+                &presenter.histogram_staging,
+                0,
+                HISTOGRAM_WORDS * 4,
+            );
+        }
         cancel.check("Render superseded")?;
         let submission = super::submit(&self.queue, encoder);
         super::develop::submitted(&mut self.kept);
@@ -1043,7 +1145,9 @@ impl Processor {
                     let _ = tx.send(result);
                 });
         };
-        map(&presenter.histogram_staging);
+        if counted {
+            map(&presenter.histogram_staging);
+        }
         let readbacks: Vec<_> = thumbnail
             .iter()
             .chain(&scope)
@@ -1056,14 +1160,16 @@ impl Processor {
         drop(tx);
         let poll = super::wait(&device, submission);
         let mapped: Result<()> = poll.map_err(anyhow::Error::from).and_then(|_| {
-            for _ in 0..1 + readbacks.len() {
+            for _ in 0..counted as usize + readbacks.len() {
                 rx.recv_timeout(Duration::from_secs(1))
                     .context("GPU readback timed out")??;
             }
             Ok(())
         });
         let unmap = |presenter: &Presenter| {
-            presenter.histogram_staging.unmap();
+            if counted {
+                presenter.histogram_staging.unmap();
+            }
             for (.., buffer) in &readbacks {
                 buffer.unmap();
             }
@@ -1073,7 +1179,7 @@ impl Processor {
             return Err(error);
         }
         let mut histogram = Box::new(Histogram::EMPTY);
-        {
+        if counted {
             let counts = presenter.histogram_staging.slice(..).get_mapped_range()?;
             let counts = bytemuck::cast_slice::<u8, u32>(&counts);
             for (c, channel) in counts[..768].as_chunks::<256>().0.iter().enumerate() {

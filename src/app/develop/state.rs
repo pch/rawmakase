@@ -244,8 +244,13 @@ pub(in crate::app) struct Pending {
     /// The AI Denoise result the render was given.
     pub(in crate::app) ai: RenderedAi,
     /// A slider's Alt view ([`AltView`]): not the photo, so it must not overwrite
-    /// the edit's histogram, vectorscope or samples.
+    /// the edit's vectorscope or samples.
     pub(in crate::app) alt_view: bool,
+    /// Whether the render's histogram is the edit's: all but a Sharpening view's and
+    /// an HDR master's threshold view's. A threshold view's of the SDR rendition is the
+    /// photo it replaces, judged from the render it shows; an HDR master's comes
+    /// unjudged, as the HDR histogram measures the master apart.
+    pub(in crate::app) measures: bool,
     /// A slider's threshold view of the HDR master, and how it judged it, which
     /// follows the display's headroom as the master does.
     pub(in crate::app) threshold_hdr:
@@ -271,6 +276,7 @@ impl Default for Pending {
             crop: [0., 0., 1., 1.],
             ai: RenderedAi::None,
             alt_view: false,
+            measures: true,
             threshold_hdr: None,
         }
     }
