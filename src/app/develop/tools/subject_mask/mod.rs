@@ -409,6 +409,11 @@ pub(in crate::app) struct Selection {
     /// Extensions' requests given up on, by extension and ticket, for the host
     /// to cancel at its next poll.
     withdrawn: Vec<(String, u64)>,
+    /// [`MaskTool::exits`] as aiming last saw it: once it has moved,
+    /// Masking was left since, and aiming begun before ended with it.
+    ///
+    /// [`MaskTool::exits`]: crate::app::develop::tools::mask_tool::MaskTool::exits
+    masking_exits: u64,
 }
 
 impl Selection {
@@ -637,6 +642,9 @@ impl Editor {
             return;
         }
         self.selection.failure = None;
+        // What an earlier stay in Masking left goes first: this aiming is
+        // this stay's.
+        self.end_aiming_off_mask();
         let hint = request.generator.aim_hint();
         let applied = match request.target {
             Target::Regenerate { mask, component } => Some((mask, component)),
@@ -690,22 +698,28 @@ impl Editor {
             return;
         }
         self.selection.failure = None;
+        self.end_aiming_off_mask();
         let prompting = Prompting::new(request, Some((id, component)), &self.document.edit);
         self.selection.begin_prompting(prompting);
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
         self.messages
             .note("Click the part of the photo to add, Alt-click to leave out");
     }
-    /// Aiming belongs to the Mask tool: once Develop switches to another
-    /// (Crop, a key, a panel's tool), aiming has ended, and going back to Mask
-    /// doesn't take up the old clicks again. Runs every pass.
-    /// Aiming that waits for its generator's setup ends the same way: the
-    /// download goes on, but once it is done aiming doesn't start again over
-    /// the tool the user switched to.
+    /// Aiming belongs to one stay in Masking: once Develop switches to
+    /// another tool (Crop, a key, a panel's tool, Done), aiming has ended,
+    /// and going back to Mask doesn't take up the old clicks again, even
+    /// when Masking is open again before this runs. Runs every pass, and
+    /// again before aiming begins and before Masking's keys, panel and
+    /// photo read it, as Masking may have been left and opened again
+    /// earlier in the same pass (two keys, or a key and the rail). Aiming
+    /// that waits for its generator's setup ends the same way: the download
+    /// goes on, but once it is done aiming doesn't start again over the
+    /// tool the user switched to.
     pub(in crate::app) fn end_aiming_off_mask(&mut self) {
-        if self.view.tool() == crate::app::develop::state::Tool::Mask {
+        if !self.masking_left_since_aiming() {
             return;
         }
+        self.selection.masking_exits = self.view.masking.exits();
         if self.selection.prompting.is_some() {
             self.selection.end_prompting();
         }
@@ -714,6 +728,13 @@ impl Editor {
         {
             *then = Resume::Nothing;
         }
+    }
+    /// Whether aiming begun now would not be the aiming already open (or
+    /// waiting for a setup): Mask isn't the tool, or Masking was left
+    /// since that aiming began.
+    fn masking_left_since_aiming(&self) -> bool {
+        self.view.tool() != crate::app::develop::state::Tool::Mask
+            || self.view.masking.exits() != self.selection.masking_exits
     }
     /// The generator a generated component's raster came from, by the
     /// provenance it saved: Subject, Sky and Background (an inverted Subject)
@@ -1106,10 +1127,10 @@ impl Editor {
                             request.generator.name()
                         ));
                     } else {
-                        // The tool is checked here too, not only by each
-                        // pass's cleanup: a setup finishing in the pass the
-                        // user left Mask in is handled before the cleanup.
-                        let on_mask = self.view.tool() == crate::app::develop::state::Tool::Mask;
+                        // Checked here too, not only by each pass's
+                        // cleanup: a setup finishing in the pass the user
+                        // left Masking in is handled before the cleanup.
+                        let on_mask = !self.masking_left_since_aiming();
                         // A selection started meanwhile (a component's Refine
                         // or Regenerate, which the setup card leaves shown)
                         // holds the worker, and a request made now would be

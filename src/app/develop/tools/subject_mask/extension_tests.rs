@@ -1143,6 +1143,47 @@ fn a_setup_finishing_before_the_pass_that_would_drop_its_aiming_leaves_the_tool(
     assert_eq!(e.messages.line(), "the Example model installed");
 }
 
+/// A setup asked for by an aimed click doesn't aim again once done when
+/// Masking was left and opened again meanwhile, even within one pass:
+/// the aiming it would resume ended when Masking was left.
+#[test]
+fn a_setup_finished_after_masking_was_left_and_opened_again_doesnt_aim() {
+    use crate::app::develop::state::Tool;
+    let mut f = fixture(0.77);
+    let folder = f.folder.clone();
+    let e = &mut f.editor;
+    e.begin_aiming(tile(e, "Setup"));
+    e.prompt_click([0.5, 0.5], true);
+    pump(e, "the click", settled);
+    assert!(matches!(
+        e.selection.prompt,
+        Some(Prompt::Setup {
+            then: Resume::Aim,
+            ..
+        })
+    ));
+    e.setup_generator(&offer(e, "Setup"));
+    pump(e, "the setup to start", |e| {
+        matches!(
+            e.extensions.mask_setup(ID, "setup"),
+            Some(mask_generator::Setup::Running { done: Some(_), .. })
+        )
+    });
+    // Crop and back to Masking, before any pass's cleanup has run.
+    e.view.toggle(Tool::Crop);
+    e.view.toggle(Tool::Mask);
+    let sent = e.extensions.masks_sent().len();
+    std::fs::write(folder.join("finish-setup"), b"").unwrap();
+    pump(e, "the setup to finish", |e| {
+        e.extensions.mask_setup(ID, "setup").is_none() && e.selection.prompt.is_none()
+    });
+    let ctx = e.context.clone();
+    e.background(&ctx);
+    assert!(e.view.is(Tool::Mask));
+    assert!(e.selection.prompting.is_none(), "aiming began again");
+    assert_eq!(e.extensions.masks_sent().len(), sent, "nothing sent");
+}
+
 /// A program that keeps working on selections the user cancelled, past the
 /// grace for their buffers, is ended each time to free them, but isn't
 /// counted as crashing: cancels as many as [`CRASHES`] in a row leave the

@@ -1116,8 +1116,12 @@ impl ViewState {
     }
     /// Opens `tool`, or none. Any tool counts as taken up
     /// ([`ViewState::tools_taken`]), even one put away again in the same
-    /// frame. Leaving Masking, however it is left, drops the shape waiting
-    /// to be drawn ([`MaskTool::left`](crate::app::develop::tools::mask_tool::MaskTool::left)).
+    /// frame. Leaving Masking, however it is left, ends what it had under
+    /// way: the shape waiting to be drawn, a drag and the strokes drawn as
+    /// painted ([`MaskTool::left`](crate::app::develop::tools::mask_tool::MaskTool::left)).
+    /// Aiming is the selection's, which ends it at the next pass, even when
+    /// Masking is open again by then
+    /// ([`Editor::end_aiming_off_mask`](crate::app::Editor::end_aiming_off_mask)).
     pub(in crate::app) fn set_tool(&mut self, tool: Tool) {
         if self.tool_slot.tool == Tool::Mask && tool != Tool::Mask {
             self.masking.left();

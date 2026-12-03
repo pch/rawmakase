@@ -1047,6 +1047,8 @@ fn a_new_aiming_takes_up_nothing_of_an_earlier_aimings_result() {
     let mut f = fixture(0.27);
     let e = &mut f.editor;
     three_masks(e, [true, true]);
+    // The click that asked for the setup was made aiming, in Masking.
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
     let waiting = subject(e);
     e.selection.prompt = Some(Prompt::Setup {
         request: waiting.clone(),
@@ -2418,6 +2420,43 @@ fn switching_tools_ends_aiming() {
     e.prompt_click([0.6, 0.6], true);
     assert!(settled(e));
     assert_eq!(asked(e).len(), 1);
+}
+
+/// Masking left for another tool and opened again before a pass has run
+/// ends aiming all the same, as Done would: aiming belongs to one stay in
+/// Masking, not to the tool being Mask whenever a pass looks.
+#[test]
+fn leaving_masking_and_coming_back_in_one_pass_ends_aiming() {
+    use crate::app::develop::state::Tool;
+    let mut f = fixture(0.23);
+    let e = &mut f.editor;
+    aim(e, subject(e));
+    let ctx = e.context.clone();
+    e.view.toggle(Tool::Crop);
+    e.view.toggle(Tool::Mask);
+    e.background(&ctx);
+    assert!(e.view.is(Tool::Mask));
+    assert!(e.selection.prompting.is_none(), "the old aiming came back");
+    // Aiming begun again after it is kept.
+    aim(e, subject(e));
+    e.background(&ctx);
+    assert!(e.selection.prompting.is_some());
+    // Left and opened again later in a frame whose pass has run already
+    // (two keys, or a key and the rail): the panel drawn next doesn't show
+    // the old aiming, nor do its keys and the photo take it up.
+    e.view.toggle(Tool::Crop);
+    e.view.toggle(Tool::Mask);
+    draw_masking_panel(e);
+    assert!(
+        e.selection.prompting.is_none(),
+        "the panel showed the old aiming"
+    );
+    // Aiming begun in that frame, before any pass, is this stay's.
+    e.view.toggle(Tool::Crop);
+    e.view.toggle(Tool::Mask);
+    aim(e, subject(e));
+    e.background(&ctx);
+    assert!(e.selection.prompting.is_some(), "the new aiming was ended");
 }
 
 /// Without the models, each selection asks for its own before it runs, as

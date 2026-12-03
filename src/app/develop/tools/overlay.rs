@@ -16,6 +16,8 @@ impl Editor {
         rect: Rect,
         area: Rect,
     ) -> bool {
+        // Aiming of an earlier stay in Masking takes no click here.
+        self.end_aiming_off_mask();
         // A shape that no longer waits goes first, spending the press made
         // to draw it; then the spent press is followed once a frame, whatever
         // tool is open, so its release zooms nothing once Masking is closed.

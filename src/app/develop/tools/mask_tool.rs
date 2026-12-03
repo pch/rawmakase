@@ -162,6 +162,10 @@ pub(in crate::app) struct MaskTool {
     /// The photo reduced, and a renderer, for sampling boxes from, kept for the
     /// next box of the same photo ([`Editor::developed_labs`]).
     box_source: Option<BoxSource>,
+    /// How many times Masking was left ([`Self::left`]): aiming begun before
+    /// the last time ended then, even when Masking is open again by the
+    /// time a pass looks ([`Editor::end_aiming_off_mask`]).
+    exits: u64,
 }
 /// What a box is sampled from: the photo it was made for, reduced to
 /// [`BOX_SOURCE_EDGE`], the identity of its active AI Denoise source, and a
@@ -218,6 +222,7 @@ impl Default for MaskTool {
             painted: Vec::new(),
             box_source: None,
             scope_pin: None,
+            exits: 0,
         }
     }
 }
@@ -238,20 +243,32 @@ impl MaskTool {
         }
     }
     /// Masking was left, by Done or any other way (the rail, another tool's
-    /// key, Before/After): the shape waiting to be drawn goes, and a
-    /// gradient or range box being drawn for it, so neither waits outside
-    /// Masking to be dropped later, and the reduced box-sampling source is let
-    /// go of. A press held for it is spent from the photo's next
-    /// frame on ([`SpentPress::spend_held`]); [`Editor::close_masking`]
-    /// has spent it already.
+    /// key, Before/After); [`ViewState::set_tool`] calls it for each. The
+    /// shape waiting to be drawn goes, and any drag (a gradient or range box
+    /// being drawn, a stroke being painted, a mask being moved) ends, so
+    /// none waits outside Masking to be dropped later or goes on once
+    /// Masking is back. The strokes drawn as painted and the reduced
+    /// box-sampling source are let go of, and what the pointer was over is
+    /// forgotten. A press held for the waiting shape or range box is spent
+    /// from the photo's next frame on ([`SpentPress::spend_held`]);
+    /// [`Editor::close_masking`] has spent it already.
+    ///
+    /// [`ViewState::set_tool`]: crate::app::develop::state::ViewState::set_tool
     pub(in crate::app) fn left(&mut self) {
+        self.exits += 1;
         if self.pending.take().is_some()
             || matches!(self.drag, Drag::Create(_) | Drag::Sample { .. })
         {
             self.spent.spend_held();
         }
-        self.end_pending_drag();
+        self.end_drag();
         self.box_source = None;
+        self.forget_strokes();
+        self.leave();
+    }
+    /// How many times Masking was left.
+    pub(in crate::app) fn exits(&self) -> u64 {
+        self.exits
     }
     /// Ends a gradient or range box being drawn: what it started for no longer
     /// waits or is being replaced.
@@ -549,6 +566,8 @@ impl Editor {
     /// removes the selected mask, `/` switches between brushes A and B.
     pub(in crate::app) fn mask_keys(&mut self, ctx: &egui::Context) {
         use crate::app::shell::commands::registry::bindings as b;
+        // Escape doesn't stop aiming of an earlier stay in Masking.
+        self.end_aiming_off_mask();
         if self.view.masking.renaming.is_some() {
             return;
         }
@@ -1329,6 +1348,8 @@ impl Editor {
     }
     /// The Masking panel's drawer.
     pub(in crate::app) fn mask_panel(&mut self, ui: &mut egui::Ui) {
+        // Nor does the panel show its card.
+        self.end_aiming_off_mask();
         let said = self.selection_actions(ui);
         ui.add_space(space::XS);
         self.create_row(ui);
@@ -1371,13 +1392,14 @@ impl Editor {
             self.view.toggle(crate::app::develop::state::Tool::Mask);
         }
     }
+    /// Closes Masking (Done, Escape, Shift+W). It leaves as every other way
+    /// out does ([`MaskTool::left`], [`Self::end_aiming_off_mask`]); what it
+    /// adds is that the press under way now, if any, is spent from this pass
+    /// on, as it was made to draw the waiting shape.
     pub(in crate::app) fn close_masking(&mut self) {
-        self.selection.end_prompting();
         self.view.masking.drop_waiting(&self.context);
-        self.view.masking.end_drag();
-        self.view.masking.forget_strokes();
-        self.view.masking.leave();
         self.view.set_tool(crate::app::develop::state::Tool::None);
+        self.end_aiming_off_mask();
     }
     fn create_row(&mut self, ui: &mut egui::Ui) {
         let pending = self.waiting_shape();
