@@ -378,7 +378,9 @@ struct Queue {
     /// The worker has a job, from taking it until its result is handed over (which
     /// goes on after `running` is cleared).
     working: bool,
-    /// Develop requests that joined the running job.
+    /// Develop requests for the running job (both those moved from the popped
+    /// job and those that joined it), so [`Service::worker_lost`] notifies all
+    /// of them if the worker panics outside `run()`.
     joined: Vec<(Arc<CameraImage>, Arc<AtomicBool>, Sink)>,
     outcomes: HashMap<String, Outcome>,
     /// Export waiters per key, each counted while its [`Waiting`] lives: a queued
@@ -523,6 +525,17 @@ fn load_model(
         },
     )
     .map(|d| Box::new(d) as Box<dyn TileModel + Send>)
+}
+
+#[cfg(test)]
+mod ensure_worker_hook {
+    use std::cell::RefCell;
+
+    type Hook = Box<dyn FnOnce()>;
+
+    thread_local! {
+        pub(super) static BEFORE_THREAD_LOCK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
 }
 
 impl Service {
@@ -698,13 +711,26 @@ impl Service {
     /// queued job fails with the reason: nothing would ever run them.
     fn ensure_worker(&self) {
         {
+            let queue = self.queue();
+            if queue.served || queue.stopped {
+                return;
+            }
+        }
+        #[cfg(test)]
+        if let Some(hook) = ensure_worker_hook::BEFORE_THREAD_LOCK.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
+        // Acquire `thread` before `queue` (matching the rest of the service,
+        // which never acquires `thread` while holding `queue`) so `stop()`
+        // cannot observe `thread == None` and return before this call spawns.
+        let mut thread = self.thread.lock().unwrap_or_else(|e| e.into_inner());
+        {
             let mut queue = self.queue();
             if queue.served || queue.stopped {
                 return;
             }
             queue.served = true;
         }
-        let mut thread = self.thread.lock().unwrap_or_else(|e| e.into_inner());
         let service = self.clone();
         match std::thread::Builder::new()
             .name("ai-denoise".into())
@@ -778,6 +804,7 @@ impl Service {
             }
             queue.working = false;
             queue.served = false;
+            queue.unload = false;
             (std::mem::take(&mut queue.joined), jobs)
         };
         self.shared.changed.notify_all();
@@ -907,10 +934,11 @@ impl Service {
                             .retain(|(_, wanted, _)| wanted.load(Ordering::Relaxed));
                         !job.develop.is_empty() || exported(waiting, outcomes, &job.key)
                     });
-                    if let Some(job) = queue.pending.pop_front() {
+                    if let Some(mut job) = queue.pending.pop_front() {
                         let cancel = Arc::new(AtomicBool::new(false));
                         queue.running = Some((job.key.clone(), cancel));
                         queue.working = true;
+                        queue.joined.append(&mut job.develop);
                         break job;
                     }
                     queue = self
@@ -1163,19 +1191,41 @@ impl Service {
                     queue.gpu_off = true;
                 }
                 let after_neural_engine = queue.neural_engine_failed.clone();
-                let joined = std::mem::take(&mut queue.joined);
-                queue.running = None;
+                // Compute all redirected keys (which invoke `Loader::name`)
+                // before mutating `running`, `joined`, or `pending`, so a panic
+                // leaves every job and listener in `queue` for `worker_lost`.
                 let next = self.usable(&queue, job.provider);
                 let moved = self.key(&job.identity, next);
+                let moved_pending: Vec<Option<(String, Provider)>> = queue
+                    .pending
+                    .iter()
+                    .map(|j| {
+                        let next = self.usable(&queue, j.provider);
+                        (next != j.provider).then(|| (self.key(&j.identity, next), next))
+                    })
+                    .collect();
+                let joined = std::mem::take(&mut queue.joined);
+                queue.running = None;
                 queue
                     .outcomes
                     .insert(job.key.clone(), Outcome::Moved(moved.clone(), next));
+                // Clear any stale failure or prior redirect on the fallback key so
+                // waiters following `Outcome::Moved` wait for this retried job.
+                if matches!(
+                    queue.outcomes.get(&moved),
+                    Some(Outcome::Failed(_) | Outcome::Moved(..))
+                ) {
+                    queue.outcomes.remove(&moved);
+                }
                 let mut develop = job.develop;
                 develop.extend(joined);
                 let carried = match job.provider {
                     Provider::NeuralEngine => after_neural_engine.clone(),
                     _ => job.after_neural_engine.clone(),
                 };
+                // Queued jobs on a provider now off move too, under their new keys (their
+                // waiters follow), merged where two now name the same result.
+                let pending: Vec<Job> = queue.pending.drain(..).collect();
                 queue.pending.push_front(Job {
                     key: moved,
                     provider: next,
@@ -1183,16 +1233,17 @@ impl Service {
                     after_neural_engine: carried,
                     ..job
                 });
-                // Queued jobs on a provider now off move too, under their new keys (their
-                // waiters follow), merged where two now name the same result.
-                let pending: Vec<Job> = queue.pending.drain(..).collect();
-                for mut job in pending {
-                    let next = self.usable(&queue, job.provider);
-                    if next != job.provider {
-                        let moved = self.key(&job.identity, next);
+                for (mut job, redirect) in pending.into_iter().zip(moved_pending) {
+                    if let Some((moved, next)) = redirect {
                         queue
                             .outcomes
                             .insert(job.key.clone(), Outcome::Moved(moved.clone(), next));
+                        if matches!(
+                            queue.outcomes.get(&moved),
+                            Some(Outcome::Failed(_) | Outcome::Moved(..))
+                        ) {
+                            queue.outcomes.remove(&moved);
+                        }
                         if job.provider == Provider::NeuralEngine {
                             job.after_neural_engine = after_neural_engine.clone();
                         }
