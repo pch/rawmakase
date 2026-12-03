@@ -442,23 +442,6 @@ fn render(job: &Job) -> anyhow::Result<Done> {
     })
 }
 
-/// Visualize HDR's colors for light 0–1, 1–2, 2–3 and 3 or more stops above SDR
-/// white: cyan, blue, purple and magenta, the order Lightroom's overlay uses (its
-/// values aren't published), sRGB-encoded.
-pub(in crate::app) const STOP_COLORS: [[u8; 3]; 4] = [
-    [0, 224, 255],
-    [40, 110, 255],
-    [150, 70, 255],
-    [255, 50, 220],
-];
-
-/// The [`STOP_COLORS`] index for light `stops` above SDR white, `None` at or below it.
-/// White itself reaches a few millionths above 1 through the primaries' matrix, so
-/// the first thousandth of a stop counts as white.
-pub(in crate::app) fn stop_color(stops: f32) -> Option<usize> {
-    (stops > 1e-3).then(|| (stops.ceil() as usize).clamp(1, 4) - 1)
-}
-
 /// Visualize HDR's overlay of HDR master pixels (linear ProPhoto, 1 = graphics
 /// white), RGBA half floats, premultiplied as egui draws them: each pixel whose
 /// brightest channel in the display's primaries (linear sRGB, as the histogram and
@@ -473,9 +456,10 @@ pub(in crate::app) fn overlay(pixels: &[[f32; 3]]) -> Vec<u16> {
                 .into_iter()
                 .filter(|v| v.is_finite())
                 .fold(0f32, f32::max);
-            match stop_color(top.max(f32::MIN_POSITIVE).log2()) {
+            match crate::rendered::hdr_stop_color(top.max(f32::MIN_POSITIVE).log2()) {
                 Some(k) => {
-                    let [r, g, b] = STOP_COLORS[k].map(|c| half(f32::from(c) / 255.));
+                    let [r, g, b] =
+                        crate::rendered::HDR_STOP_COLORS[k].map(|c| half(f32::from(c) / 255.));
                     [r, g, b, half(1.)]
                 }
                 None => [0; 4],
@@ -848,7 +832,7 @@ mod tests {
         assert_eq!(pixel(0), [0.; 4], "below white is clear");
         assert_eq!(pixel(1), [0.; 4], "white is clear");
         for (k, colour) in [(2, 0), (3, 1), (4, 2), (5, 3), (6, 3)] {
-            let want = STOP_COLORS[colour].map(|c| f32::from(c) / 255.);
+            let want = crate::rendered::HDR_STOP_COLORS[colour].map(|c| f32::from(c) / 255.);
             let got = pixel(k);
             for c in 0..3 {
                 assert!((got[c] - want[c]).abs() < 2e-3, "pixel {k}: {got:?}");

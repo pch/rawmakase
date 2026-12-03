@@ -104,6 +104,50 @@ impl ClipOverlay {
     }
 }
 
+/// A channel of an HDR master above graphics white, by whether the display shows
+/// it, as Lightroom's HDR readout marks it: orange where the display's headroom
+/// reaches it, red beyond the headroom or flattened at the HDR limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HdrLight {
+    Within,
+    Beyond,
+}
+impl HdrLight {
+    /// The color light within the display's headroom is marked with, encoded sRGB.
+    pub const WITHIN_COLOR: [u8; 3] = [235, 160, 40];
+    /// The color light beyond the headroom or at the limit is marked with.
+    pub const BEYOND_COLOR: [u8; 3] = [230, 56, 48];
+    /// How `v`, a master's channel (linear, 1 = graphics white) after the HDR limit's
+    /// `peak`, shows on a display with `headroom` (linear, 1 = none); `None` at or
+    /// below white.
+    pub fn of(v: f32, headroom: f32, peak: f32) -> Option<Self> {
+        let beyond = v > headroom || v >= HIGHLIGHT_CLIP * peak;
+        (v > 1.).then_some(if beyond { Self::Beyond } else { Self::Within })
+    }
+    pub fn color(self) -> [u8; 3] {
+        match self {
+            Self::Within => Self::WITHIN_COLOR,
+            Self::Beyond => Self::BEYOND_COLOR,
+        }
+    }
+}
+
+/// Visualize HDR's colors for light 0–1, 1–2, 2–3 and 3 or more stops above SDR
+/// white: cyan, blue, purple and magenta, the order Lightroom's overlay uses (its
+/// values aren't published), encoded sRGB.
+pub const HDR_STOP_COLORS: [[u8; 3]; 4] = [
+    [0, 224, 255],
+    [40, 110, 255],
+    [150, 70, 255],
+    [255, 50, 220],
+];
+/// The [`HDR_STOP_COLORS`] index for light `stops` above SDR white, `None` at or
+/// below it. White itself reaches a few millionths above 1 through a primaries'
+/// matrix, so the first thousandth of a stop counts as white.
+pub fn hdr_stop_color(stops: f32) -> Option<usize> {
+    (stops > 1e-3).then(|| (stops.ceil() as usize).clamp(1, 4) - 1)
+}
+
 #[derive(Clone)]
 pub struct Rendered {
     pub width: u32,
