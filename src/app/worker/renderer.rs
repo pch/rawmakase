@@ -95,12 +95,13 @@ struct Shown {
     out: Shot,
 }
 /// Whether a job's pixels are judged in Melissa RGB: for the edit's whole photo,
-/// whose histogram shows, and wherever clipping warnings show. A sharpening view
-/// shows no photo to judge; a region's histogram and Before's or the reference's
-/// are never shown.
+/// whose histogram shows, and wherever clipping warnings show, which a view in place
+/// of the photo never does. A sharpening view shows no photo to judge; a region's
+/// histogram and Before's or the reference's are never shown.
 fn judged(job: &RenderJob) -> bool {
     !matches!(job.overlay, super::Overlay::Sharpening(_))
-        && ((job.region.is_none() && job.pane == Pane::After) || job.clipping.any())
+        && ((job.region.is_none() && job.pane == Pane::After)
+            || (job.clipping.any() && !job.overlay.replaces_photo()))
 }
 enum Shot {
     /// Pixels, and the photo judged in Melissa RGB.
@@ -1864,6 +1865,53 @@ mod tests {
                     .contains(&crate::rendered::ClipOverlay::SHADOW_COLOR),
                 "{pane:?}: the warnings show"
             );
+        }
+    }
+    /// A threshold view at 100% shows no warnings, and its region's histogram is never
+    /// shown: with J on, its pixels on the CPU aren't judged.
+    #[test]
+    fn a_threshold_views_region_is_not_judged() {
+        use crate::rendered::ClipSide;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = renderer(tx, egui::Context::default());
+        worker.submit(RenderJob {
+            id: 1,
+            pane: Pane::After,
+            image: image(),
+            max_edge: 60,
+            cancel: Arc::new(AtomicBool::new(false)),
+            recipe: Recipe::default(),
+            region: Some([10, 10, 80, 60]),
+            monitor: None,
+            clipping: crate::rendered::ClipOverlay {
+                shadows: true,
+                highlights: true,
+            },
+            navigator: false,
+            thumbnail: false,
+            samples: false,
+            scope: false,
+            overlay: crate::app::worker::Overlay::Threshold(ClipSide::Highlights),
+            ai: None,
+            drawn: Vec::new(),
+            hdr: None,
+            measure_crop: None,
+            seen: 0,
+        });
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+                Event::Rendered {
+                    id: 1,
+                    histogram,
+                    stage: RenderStage::Region,
+                    ..
+                } => {
+                    assert_eq!(*histogram, crate::rendered::Histogram::EMPTY);
+                    break;
+                }
+                Event::Failed { error, .. } => panic!("{error}"),
+                _ => {}
+            }
         }
     }
     /// A sharpening view is drawn, gray, from the photo as it renders without
