@@ -1,11 +1,12 @@
 //! Thumbnails of photo files, made from what the file already holds: a RAW's
 //! embedded preview, or a rendered file (JPEG, PNG, TIFF, HEIC…) decoded.
 //! Nothing is developed, and no lens tables or imported lens profiles are
-//! read, which [`crate::photo::open`] adds for developing. The Library's
-//! thumbnails, Import Photos' and `rawmakase thumbnail` (a freedesktop
-//! thumbnailer's command) are made here.
+//! read, which [`rawmakase_decode::photo::open`] adds for developing. The Library's
+//! thumbnails, Import Photos' and `rawmakase thumbnail` / `rawmakase-cli thumbnail`
+//! (a freedesktop thumbnailer's command) are made here.
 use anyhow::{Context, Result};
 use image::RgbImage;
+use rawmakase_decode::{photo, raster, raw};
 use std::path::Path;
 
 /// A thumbnail of the photo file at `path` within `edge` pixels, upright: a
@@ -14,37 +15,34 @@ use std::path::Path;
 /// is turned. That preview is read alone, without the rest of the file, where
 /// its format allows ([`crate::environment::preview_reads`]); the file is read
 /// whole only when it doesn't.
-pub(crate) fn within(path: &Path, edge: u32) -> Result<RgbImage> {
-    if !crate::photo::source(path).is_raw() {
-        return Ok(downscale(
-            &crate::raster::decode_reaching(path, edge)?,
-            edge,
-        ));
+pub fn within(path: &Path, edge: u32) -> Result<RgbImage> {
+    if !photo::source(path).is_raw() {
+        return Ok(downscale(&raster::decode_reaching(path, edge)?, edge));
     }
     if crate::environment::preview_reads::in_pieces()
-        && let Ok(image) = crate::raw::thumbnail_reaching_from_file(path, edge)
-            .or_else(|_| crate::raw::largest_thumbnail_within_from_file(path, edge))
+        && let Ok(image) = raw::thumbnail_reaching_from_file(path, edge)
+            .or_else(|_| raw::largest_thumbnail_within_from_file(path, edge))
     {
         return Ok(image);
     }
-    let mut raw = open_whole(path)?;
-    crate::raw::thumbnail_reaching(&mut raw, edge)
-        .or_else(|_| crate::raw::thumbnail_within(&mut raw, edge))
+    let mut raw_file = open_whole(path)?;
+    raw::thumbnail_reaching(&mut raw_file, edge)
+        .or_else(|_| raw::thumbnail_within(&mut raw_file, edge))
 }
 
 /// The photo file at `path` at the size it holds, upright: a RAW's largest
 /// embedded preview, read alone where its format allows as [`within`] reads
 /// one, or a rendered file decoded whole.
-pub(crate) fn whole(path: &Path) -> Result<RgbImage> {
-    if !crate::photo::source(path).is_raw() {
-        return crate::raster::decode(path);
+pub fn whole(path: &Path) -> Result<RgbImage> {
+    if !photo::source(path).is_raw() {
+        return raster::decode(path);
     }
     if crate::environment::preview_reads::in_pieces()
-        && let Ok(image) = crate::raw::largest_thumbnail_from_file(path)
+        && let Ok(image) = raw::largest_thumbnail_from_file(path)
     {
         return Ok(image);
     }
-    crate::raw::thumbnail(&mut open_whole(path)?)
+    raw::thumbnail(&mut open_whole(path)?)
 }
 
 /// The most a RAW read whole for its thumbnail may be. The largest photos
@@ -55,7 +53,7 @@ pub(crate) fn whole(path: &Path) -> Result<RgbImage> {
 const MAX_READ_WHOLE: u64 = 512 << 20;
 
 /// The RAW at `path`, read whole: refused above [`MAX_READ_WHOLE`].
-fn open_whole(path: &Path) -> Result<crate::raw::Raw> {
+fn open_whole(path: &Path) -> Result<raw::Raw> {
     let len = std::fs::metadata(path)?.len();
     anyhow::ensure!(
         len <= MAX_READ_WHOLE,
@@ -63,20 +61,20 @@ fn open_whole(path: &Path) -> Result<crate::raw::Raw> {
         path.display(),
         len >> 20
     );
-    crate::raw::Raw::open_file(path)
+    raw::Raw::open_file(path)
 }
 
 /// `image` within `edge`×`edge`; never enlarged.
-pub(crate) fn downscale(image: &RgbImage, edge: u32) -> RgbImage {
+pub fn downscale(image: &RgbImage, edge: u32) -> RgbImage {
     let (width, height) = fit(image.width(), image.height(), edge);
     if (width, height) == image.dimensions() {
         return image.clone();
     }
-    crate::raw::shrink(image, width, height)
+    raw::shrink(image, width, height)
 }
 
 /// Largest size within `edge`×`edge` that keeps the source aspect ratio.
-pub(crate) fn fit(width: u32, height: u32, edge: u32) -> (u32, u32) {
+pub fn fit(width: u32, height: u32, edge: u32) -> (u32, u32) {
     let scale = (edge as f32 / width.max(height).max(1) as f32).min(1.);
     (
         ((width as f32 * scale).round() as u32).max(1),
@@ -156,8 +154,12 @@ mod tests {
             assert_eq!(whole.dimensions(), (height, width), "{orientation}");
             let small = super::within(&path, 240)?;
             assert_eq!(small.dimensions(), (160, 240), "{orientation}");
-            let mut raw = crate::raw::Raw::open_file(&path)?;
-            assert_eq!(crate::raw::thumbnail(&mut raw)?, whole, "{orientation}");
+            let mut raw_file = rawmakase_decode::raw::Raw::open_file(&path)?;
+            assert_eq!(
+                rawmakase_decode::raw::thumbnail(&mut raw_file)?,
+                whole,
+                "{orientation}"
+            );
             // Turned back by the orientation the file names, it is the
             // preview as stored.
             let back = if orientation == 6 {
@@ -205,11 +207,15 @@ mod tests {
     fn a_raw_is_not_read_whole_for_a_preview_smaller_than_asked_for() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let path = fixture::turned_dng(dir.path(), 8);
-        let before = crate::raw::whole_file_reads();
+        let before = rawmakase_decode::raw::whole_file_reads();
         assert_eq!(super::within(&path, 1024)?.dimensions(), (480, 720));
         assert_eq!(super::within(&path, 512)?.dimensions(), (341, 512));
         assert_eq!(super::whole(&path)?.dimensions(), (480, 720));
-        assert_eq!(crate::raw::whole_file_reads(), before, "read whole");
+        assert_eq!(
+            rawmakase_decode::raw::whole_file_reads(),
+            before,
+            "read whole"
+        );
         Ok(())
     }
 
@@ -231,22 +237,24 @@ mod tests {
         let mut encoder =
             image::codecs::jpeg::JpegEncoder::new_with_quality(std::fs::File::create(&jpeg)?, 95);
         let adobe_rgb = rawmakase_model::color::OutputSpace::AdobeRgb;
-        encoder.set_icc_profile(crate::color_management::output_profile(adobe_rgb).to_vec())?;
+        encoder.set_icc_profile(
+            rawmakase_decode::color_management::output_profile(adobe_rgb).to_vec(),
+        )?;
         // Big-endian TIFF: one IFD entry, Orientation (0x0112), SHORT, 1, 6.
         let mut exif = b"MM\0\x2a\0\0\0\x08\0\x01".to_vec();
         exif.extend([0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]);
         encoder.set_exif_metadata(exif)?;
         encoder.write_image(image.as_raw(), 1200, 800, image::ExtendedColorType::Rgb8)?;
         let heic = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/data/formats/thumbnailed.heic");
-        let heic_decodes = !cfg!(windows) && crate::raster::heif_decoder().is_ok();
+            .join("../../tests/data/formats/thumbnailed.heic");
+        let heic_decodes = !cfg!(windows) && rawmakase_decode::raster::heif_decoder().is_ok();
         for (path, edge, upright) in [(&jpeg, 240, (160, 240)), (&heic, 240, (180, 240))] {
             if path == &heic && !heic_decodes {
                 continue;
             }
             let small = super::within(path, edge)?;
             assert_eq!(small.dimensions(), upright, "{}", path.display());
-            let whole = super::downscale(&crate::raster::decode(path)?, edge);
+            let whole = super::downscale(&rawmakase_decode::raster::decode(path)?, edge);
             let apart = small
                 .as_raw()
                 .iter()
@@ -279,11 +287,15 @@ mod tests {
         let path = dir.path().join("disk.raw");
         // Sparse: no space taken, and read whole it would be 600 MB of zeros.
         std::fs::File::create(&path)?.set_len(600 << 20)?;
-        let before = crate::raw::whole_file_reads();
+        let before = rawmakase_decode::raw::whole_file_reads();
         let error = super::within(&path, 256).expect_err("not a RAW");
         assert!(format!("{error:#}").contains("too large"), "{error:#}");
         assert!(super::whole(&path).is_err());
-        assert_eq!(crate::raw::whole_file_reads(), before, "read whole");
+        assert_eq!(
+            rawmakase_decode::raw::whole_file_reads(),
+            before,
+            "read whole"
+        );
         Ok(())
     }
 

@@ -304,7 +304,7 @@ pub(crate) const THUMBNAIL_CACHE_SIZES: [u32; 6] = [512, 1024, 2048, 4096, 8192,
 /// again doesn't replace the user's choice.
 pub(crate) const THUMBNAIL_CACHE_SIZE_RANGE: std::ops::RangeInclusive<u32> = 64..=1_048_576;
 
-pub(crate) const DECODED_CACHE_SIZE_RANGE: std::ops::RangeInclusive<u32> = 1..=1_048_576;
+pub(crate) use rawmakase_cli::preferences::DECODED_CACHE_SIZE_RANGE;
 
 /// `Session::copy_groups` as releases before AI Denoise read it: without AI Denoise's,
 /// High Dynamic Range's and Negative Conversion's groups, which are saved apart.
@@ -742,9 +742,7 @@ impl Session {
             .unwrap_or(DEFAULT_THUMBNAIL_CACHE_SIZE_MIB)
     }
     pub(crate) fn decoded_cache_size_gib(&self) -> u32 {
-        self.decoded_cache_size_gib
-            .filter(|size| DECODED_CACHE_SIZE_RANGE.contains(size))
-            .unwrap_or((crate::decode_cache::DEFAULT_LIMIT >> 30) as u32)
+        rawmakase_cli::preferences::decoded_cache_size_gib(self.decoded_cache_size_gib)
     }
     /// The Standard Preview Size, or the default when none of the offered
     /// sizes was saved.
@@ -862,18 +860,13 @@ pub(crate) fn load_session() -> Session {
 /// desktop's caches run with, so the command line keeps them as the app does
 /// and never trims the desktop's cache below what the user chose.
 pub fn user_caches() -> (Option<PathBuf>, crate::libraries::CacheLimits) {
-    let session = load_session();
-    let limits = crate::libraries::CacheLimits {
-        decoded: u64::from(session.decoded_cache_size_gib()) << 30,
-        ..Default::default()
-    };
-    (session.decoded_cache_folder, limits)
+    rawmakase_cli::preferences::user_caches()
 }
 
 /// The raw defaults chosen in Preferences, as choices: what the command line
 /// gives the library.
 pub fn user_raw_default_choices() -> crate::raw_defaults::RawDefaults {
-    load_session().raw_defaults
+    rawmakase_cli::preferences::user_raw_default_choices()
 }
 
 /// The raw defaults chosen in Preferences, as the app opens a photo with no edit,
@@ -881,8 +874,7 @@ pub fn user_raw_default_choices() -> crate::raw_defaults::RawDefaults {
 pub fn user_raw_defaults(
     libraries: &crate::libraries::Libraries,
 ) -> crate::raw_defaults::DevelopDefaults {
-    crate::raw_defaults::DevelopDefaults::load(load_session().raw_defaults)
-        .with_lensfun(libraries.lensfun.clone())
+    rawmakase_cli::preferences::user_raw_defaults(libraries)
 }
 
 /// The AI Denoise cache of `libraries` as the app keeps it: in the folder
@@ -1207,6 +1199,35 @@ mod raw_defaults_tests {
         let json = serde_json::to_string(&session).unwrap();
         let back: Session = serde_json::from_str(&json).unwrap();
         assert_eq!(back.raw_defaults, settings);
+    }
+
+    /// Pins schema parity between desktop `Session` and `rawmakase_cli::preferences`:
+    /// any field rename in `Session` for raw defaults or decoded cache settings fails here.
+    #[test]
+    fn headless_preferences_reader_matches_serialized_desktop_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let mut raw_defaults = RawDefaults {
+            master: DefaultChoice::Rawmakase,
+            camera_overrides: true,
+            ..Default::default()
+        };
+        raw_defaults.set_camera("Canon EOS R5", DefaultChoice::Adobe);
+        let cache_dir = std::path::PathBuf::from("/srv/rawmakase-cache");
+        let session = Session {
+            raw_defaults: raw_defaults.clone(),
+            decoded_cache_size_gib: Some(24),
+            decoded_cache_folder: Some(cache_dir.clone()),
+            ..Default::default()
+        };
+        std::fs::write(&path, serde_json::to_string(&session).unwrap()).unwrap();
+        let (folder, limits) = rawmakase_cli::preferences::user_caches_in(&path);
+        assert_eq!(folder, Some(cache_dir));
+        assert_eq!(limits.decoded, 24u64 << 30);
+        assert_eq!(
+            rawmakase_cli::preferences::user_raw_default_choices_in(&path),
+            raw_defaults
+        );
     }
 }
 

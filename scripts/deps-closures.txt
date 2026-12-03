@@ -8,14 +8,12 @@
 # formats, the RAW decoders, the catalog or the app, and decoding crates/rawmakase-decode. A rule may
 # name a module the app re-exports from those crates: the app crate depends on
 # all of them, so only this check keeps an app module from using one.
-# Catalog-free headless layer (`rawmakase-cli` path, zero GUI, zero
-# `rawmakase-catalog`): the desktop binary passes catalog/sidecar callbacks into
-# `render_command`.
-environment never app window_platform platform catalog catalog_command catalog_environment catalog_session edit_session
-session never app window_platform platform catalog catalog_command catalog_environment catalog_session edit_session library
-thumbnail never app window_platform platform catalog catalog_command catalog_environment catalog_session edit_session library
+# Catalog-free headless layer: `environment`, `render_command`, `thumbnail`,
+# `commands`, and `preferences` live in `crates/rawmakase-cli` (enforced by
+# Cargo, `scripts/deps-crates.txt`, and `scripts/crate-closures.sh`); `session`
+# and `denoise_command` stay in the root crate and remain catalog- and GUI-free.
+session never app window_platform platform catalog catalog_command catalog_environment catalog_session edit_session library render_command commands
 denoise_command never app window_platform platform catalog catalog_command catalog_environment catalog_session edit_session
-render_command never app window_platform platform catalog catalog_command catalog_environment catalog_session edit_session
 # Window-free catalog layer (zero GUI, links `rawmakase-catalog`, shared by the
 # desktop app and desktop CLI subcommands).
 catalog_environment never app window_platform platform catalog_session edit_session library
@@ -30,6 +28,6 @@ merge_pano never app window_platform platform catalog_session edit_session libra
 # (docs/embedding-plan.md, "Its users in the tree"). Only the command line's
 # `render` and `render-batch`, which make their context from the values the
 # environment reads, are written over it.
-app never library
+app never library render_command commands
 platform never app window_platform catalog_command catalog_environment catalog_session edit_session library
 window_platform never app library

@@ -1,8 +1,8 @@
 # Headless binary, server mode and S3 output: plan
 
-Status: Plan (2026-11-16), deferred. Nothing below is scheduled: each part waits
-for someone who needs it. What can be done today is in
-[Headless rendering](headless.md).
+Status: Step 1 (`rawmakase-cli` binary) built; older-glibc Linux release packaging
+and Steps 2–5 (captured jobs, server mode, S3 output) remain deferred until
+needed. What can be done today is in [Headless rendering](headless.md).
 
 ## Goal
 
@@ -13,11 +13,20 @@ destination. It works on files: a photo and its edit in, rendered files out.
 
 ## Built
 
-- `render` and `render-batch` run without the app (#1117): they live in
-  `render_command`, which `scripts/deps-closures.txt` keeps away from `app`,
-  `platform`, `catalog_session` and `edit_session`. The binary passes in what the
-  desktop keeps (raw defaults and AI Denoise, as factories), a `Cancel` and where
-  to print.
+- **Standalone `rawmakase-cli` crate and binary** (`crates/rawmakase-cli`):
+  carries `environment`, `preferences`, `render_command`, `commands`, and
+  `thumbnail` with zero GUI/windowing dependencies (`eframe`, `egui`, `winit`,
+  `rfd`, GUI `fastframe-*`) and zero `rawmakase-catalog` / SQLite
+  dependencies, enforced by `scripts/deps-crates.txt` and
+  `scripts/crate-closures.sh` and tested on a bare Linux runner in CI.
+  Supports `render` (file-only, no `--catalog`), `render-batch`,
+  `import-profiles`, `import-lens-profiles`, `lensfun`, `inspect`,
+  `install-model` (installs AI Denoise's pack through `rawmakase-install`,
+  verifying SHA-256 digests and receipts), and `thumbnail`. The desktop
+  `rawmakase` binary re-exports these modules and keeps every command it has,
+  injecting `catalog_edit` and `legacy_sidecar` callbacks for `render`. `wgpu`
+  stays linked through `rawmakase-engine` as measured in
+  [embedding-plan.md](embedding-plan.md#beside-the-headless-plan).
 - AI Denoise's service and model pack are the `rawmakase-denoise` crate, given
   their model, runtime and cache folders and a `Cancel` by the caller.
 - Watermark fonts no longer come through egui: `rawmakase-export` finds the
@@ -30,42 +39,16 @@ destination. It works on files: a photo and its edit in, rendered files out.
 The order is the order they build on each other. A design review (Codex,
 2026-11-14) found the constraints listed under each; they hold whoever builds it.
 
-### 1. A headless binary
+### 1. Older-glibc Linux release packaging for `rawmakase-cli` (follow-up)
 
-`render_command` is a module of the root crate, so anything linking it still links
-eframe, winit and rfd.
+The standalone `rawmakase-cli` binary is built and tested in workspace CI; what
+remains from Step 1 is dedicated older-glibc Linux release infrastructure:
 
-- **Named `rawmakase-cli`**, after `darktable-cli` and `rawtherapee-cli`. Server
-  mode, when it comes, is a subcommand (`rawmakase-cli serve`), not a third
-  binary. The desktop `rawmakase` keeps every command it has.
-- **Files only, no catalogs.** A photo and its edit (`--recipe`, an XMP preset or
-  a sidecar) go in, rendered files come out. A catalog is the desktop app's
-  database: opening one can migrate and write it, a newer one may not open in an
-  older CLI, it may be in use by a running app, its folders are where the desktop
-  found them, and a lookup in it is state that can change between queueing a job
-  and running it. `render --catalog` and the catalog commands stay in the desktop
-  binary, which renders a catalog's photos as they are. What a catalog alone
-  carries is the pixels of selection masks: the CLI refuses a recipe that needs
-  them until recipes can carry mask assets (see server mode).
-- Move `render_command` into a crate, mechanically, with closure rules that keep
-  it from the app, the GUI crates, `rawmakase-catalog` and wgpu. Its catalog
-  lookup (`catalog_edit`, through `catalog_command::open_catalog`) becomes
-  something the desktop binary passes in, as it passes raw defaults and AI
-  Denoise; `catalog_command` stays in the root crate.
-- A small binary over it (`render`, `render-batch`, `import-profiles`,
-  `import-lens-profiles`, `lensfun`, `inspect`, and an `install-model` that
-  installs AI Denoise's pack through `rawmakase-install`, receipts checked).
 - Built for Linux x86_64 and aarch64 in an older-glibc container (2.34: Amazon
   Linux 2023 and Lambda). The pinned ONNX Runtime needs only glibc 2.27. CI checks
   `objdump -T` of the binary and every bundled library, and runs an AI Denoise
   render on the oldest supported image. The release checklist gains its version
-  pins.
-- wgpu stays linked unless measured to matter. Gating the engine's GPU port means
-  first separating the backend-neutral types the CPU export path shares
-  (`render_preview` builds `develop::gpu::Finish`; `quality::Output` carries GPU
-  frames), then a default-on feature, `default-features = false` on every headless
-  edge, and a CI check in that configuration, since `crate-closures.sh` runs with
-  `--all-features`.
+  pins and standalone `rawmakase-cli` archive packaging.
 
 ### 2. Captured jobs
 

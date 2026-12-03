@@ -15,6 +15,7 @@ point only down:
 ```mermaid
 flowchart TD
     app["rawmakase (app, CLI)"]
+    cli["rawmakase-cli (headless CLI)"]
     core["rawmakase-core (the library)"]
     export[rawmakase-export]
     decode[rawmakase-decode]
@@ -46,8 +47,9 @@ flowchart TD
     pano[rawmakase-pano]
 
     app --> export & decode & catalog & engine & interop & model & editing
-    app --> ctl & denoise & fs & exthost & hdrmerge & pano
+    app --> ctl & denoise & fs & exthost & hdrmerge & pano & cli
     app -->|render, render-batch| core
+    cli --> core & export & decode & denoise & engine & fs & inference & install & interop & model & pack & protocol
     core --> export & editing
     core --> engine
     core --> decode
@@ -94,6 +96,7 @@ the app, runs them, and `scripts/deps-crates.txt` keeps them out.)
 | `rawmakase-tiff` | The bounded TIFF reader DNGs and RAW containers use; no RAW knowledge | Everything |
 | `rawmakase-fs` | What moving a user's file needs of the file system, policy-free: exclusive renames, file ids, exact listings, name comparison, containment, volume facts and a copy's steps, one file per system, with the unsafe system calls the model used to hold. The catalog's file operations and the app's Trash use it | Every other workspace crate; the value, file-format, rendering, decoding and export crates never reach it |
 | `rawmakase-core` | The library other apps link ([guide](embedding.md), [plan](embedding-plan.md)): a `Context` built from values, which makes the libraries and caches, the operations on a photo (open, decode, edit, render, on the GPU with a `gpu-*` feature, and export with the `export` feature, running AI Denoise with `ai-denoise` through a service the context makes and the app owns), and one `Error` whose `ErrorKind` comes from the crates' typed causes | Every crate under it (none depends on it), the app crate (whose command line is written over it, and whose desktop never uses it), the GUI, the extension host, the selection models |
+| `rawmakase-cli` | The standalone headless CLI binary (`rawmakase-cli`) and shared headless CLI library (`environment`, `preferences`, `render_command`, `commands`, `thumbnail`): `render`, `render-batch`, `import-profiles`, `import-lens-profiles`, `lensfun`, `inspect`, `install-model` and `thumbnail` on photo files without opening a catalog or window. Re-exported by the desktop crate, which adds `--catalog` and legacy sidecar callbacks | The desktop app crate, the GUI/windowing stack (`eframe`, `egui`, `winit`, `rfd`, GUI `fastframe-*`), `rawmakase-catalog` (SQLite), `rawmakase-editing`, extensions, selection models, merge tools and C imaging libraries (keeps `wgpu` linked through the engine) |
 | `rawmakase-cancel` | `Cancel`, the borrowed request to stop long-running work, which its owner's flag sets: every crate that does such work takes one, and owners keep their flags. Work that stops returns its `Cancelled`, so a caller tells a cancelled job from a failed one by type | Everything |
 | `rawmakase-pack` | `PinnedFile`, a file a release pins by size and SHA-256 and where it is fetched from, the receipt that says a folder's copies were checked, and whether a folder holds a pack: shared by the installer, which must not reach ONNX Runtime, and by what runs the models (inference, the selection models, AI Denoise, the AI masks extension), which must not reach the edit model | Everything |
 | `rawmakase-decode` | Opening and decoding photos: the only crate that reaches `rawmakase-raw`; what a file says of itself without being developed (its info and capture time, `file_info`); color management, demosaicing, rendered files (JPEG … HEIF), the full-size decode and its cache, opening editable previews and their record's format, AI Denoise's packing and assembly, Camera Look fitting, and the handles made from the data and cache folders, which the app and the library's `Context` both hold (`libraries`) | C imaging libraries, image encoders, the catalog, export, the GUI |
@@ -233,10 +236,10 @@ socket.
 
 The target layering above the workspace domain crates is:
 
-1. **Catalog-free headless layer** (`rawmakase-cli` path, zero GUI, zero
-   `rawmakase-catalog`): `environment`, `session`, `thumbnail`,
-   `denoise_command`, and `render_command` (with catalog/sidecar lookups passed
-   in by the desktop binary).
+1. **Catalog-free headless layer** (`crates/rawmakase-cli`, zero GUI, zero
+   `rawmakase-catalog`): `environment`, `preferences`, `thumbnail`, `commands`,
+   and `render_command` (with catalog/sidecar lookups passed in by the desktop
+   binary), plus the root crate's `session` and `denoise_command`.
 2. **Window-free catalog layer** (zero GUI, links `rawmakase-catalog`, shared
    by the desktop app and desktop CLI subcommands): `catalog_environment`,
    `catalog_session`, `catalog_command`, `merge_hdr`, `merge_pano`,

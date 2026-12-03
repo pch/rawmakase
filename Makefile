@@ -74,8 +74,8 @@ check: check-python check-tools check-msrv check-embed
 	cargo fmt --check
 	cargo clippy --locked --workspace --all-targets -- -D warnings
 	cargo build --locked -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks
-	$(TEST_ENV) cargo test --locked $(TEST_TARGETS) -p rawmakase -p rawmakase-decode -p rawmakase-denoise -p rawmakase-export -p rawmakase-hdr-merge
-	$(TEST_ENV) cargo test --locked --doc -p rawmakase -p rawmakase-decode -p rawmakase-denoise -p rawmakase-export -p rawmakase-hdr-merge
+	$(TEST_ENV) cargo test --locked $(TEST_TARGETS) -p rawmakase -p rawmakase-cli -p rawmakase-decode -p rawmakase-denoise -p rawmakase-export -p rawmakase-hdr-merge
+	$(TEST_ENV) cargo test --locked --doc -p rawmakase -p rawmakase-cli -p rawmakase-decode -p rawmakase-denoise -p rawmakase-export -p rawmakase-hdr-merge
 	cargo clippy --locked --all-targets -p rawmakase-cancel -p rawmakase-pack -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-model -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi -- -D warnings
 	$(TEST_ENV) cargo test --locked $(TEST_TARGETS) -p rawmakase-model --all-features
 	$(TEST_ENV) cargo test --locked --doc -p rawmakase-model --all-features
@@ -115,9 +115,11 @@ check-msrv:
 	@test -n "$(MSRV)" || { echo "Cargo.toml declares no rust-version"; exit 1; }
 ifeq ($(MSRV_BIN),)
 	cargo +$(MSRV) check --locked --all-targets
+	cargo +$(MSRV) check --locked -p rawmakase-cli --all-targets
 else
 	@"$(MSRV_BIN)/rustc" -V | grep -q '^rustc $(MSRV)[. ]' || { echo "$(MSRV_BIN)/rustc is not Rust $(MSRV)"; exit 1; }
 	RUSTC="$(MSRV_BIN)/rustc" "$(MSRV_BIN)/cargo" check --locked --all-targets
+	RUSTC="$(MSRV_BIN)/rustc" "$(MSRV_BIN)/cargo" check --locked -p rawmakase-cli --all-targets
 endif
 
 check-python: $(CHECK_VENV)/.installed

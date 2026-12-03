@@ -4,13 +4,13 @@
 //! build the caches are keyed by, read here and made into the handles the
 //! app's jobs pass down ([`libraries`]); and the desktop's other policies:
 //! keyword sets, watermarks and their fonts, the user's folders and the GPU's
-//! options. Catalog opening and preview-cache handles live in
-//! [`crate::catalog_environment`] so this module stays catalog-free. The crates
-//! under the app read none of it themselves (`docs/embedding-plan.md`).
+//! options. Catalog opening and preview-cache handles live in the desktop
+//! crate's `catalog_environment` so this module stays catalog-free. The crates
+//! under `rawmakase-core` read none of it themselves (`docs/embedding-plan.md`).
 //!
 //! It has no window in it, so the command line reads its libraries here too.
 
-pub(crate) mod preview_reads;
+pub mod preview_reads;
 
 /// The desktop's data folder: `RAWMAKASE_DATA_DIR`, else the platform's
 /// (`~/Library/Application Support/RAWmakase` on macOS, `%APPDATA%\RAWmakase`
@@ -43,13 +43,13 @@ pub fn asset_dirs() -> Vec<std::path::PathBuf> {
 /// cache folder, with the desktop's default limits (Preferences change them
 /// once the session is read), keyed by this executable's build. Made once,
 /// at startup: its clones share what it read.
-pub fn libraries() -> crate::libraries::Libraries {
+pub fn libraries() -> rawmakase_decode::libraries::Libraries {
     let cache = cache_dir();
-    crate::libraries::Libraries::new(
+    rawmakase_decode::libraries::Libraries::new(
         &crate::environment::asset_dirs(),
         Some((
             &cache,
-            crate::libraries::CacheLimits::default(),
+            rawmakase_decode::libraries::CacheLimits::default(),
             &build_id(),
         )),
     )
@@ -59,7 +59,7 @@ pub fn libraries() -> crate::libraries::Libraries {
 /// computer's own data folder, where the app installs it and its command line
 /// looks for it.
 pub fn ai_denoise_model() -> std::path::PathBuf {
-    crate::ai_denoise::pack::dir(&crate::environment::local_data_dir())
+    rawmakase_denoise::pack::dir(&crate::environment::local_data_dir())
 }
 
 /// The ONNX Runtime libraries AI Denoise runs on, found once as the desktop
@@ -107,8 +107,8 @@ pub fn onnx_runtime_dirs() -> Vec<std::path::PathBuf> {
 
 /// The keyword sets the Library offers: the data folder's `Keyword Sets`
 /// and Lightroom's.
-pub fn keyword_sets() -> crate::keyword_sets::KeywordSets {
-    crate::keyword_sets::KeywordSets {
+pub fn keyword_sets() -> rawmakase_interop::keyword_sets::KeywordSets {
+    rawmakase_interop::keyword_sets::KeywordSets {
         dir: Some(crate::environment::data_dir().join("Keyword Sets")),
         lightroom: lightroom_keyword_sets(),
     }
@@ -134,19 +134,18 @@ fn lightroom_keyword_sets() -> Option<std::path::PathBuf> {
 
 /// The saved watermarks, the data folder's `watermarks`, drawing text with
 /// this computer's [`fonts`]. Made once: its clones share the fonts listed.
-pub fn watermarks() -> crate::watermark::Watermarks {
-    crate::watermark::Watermarks::in_data_dir(&data_dir()).with_fonts(fonts())
+pub fn watermarks() -> rawmakase_export::watermark::Watermarks {
+    rawmakase_export::watermark::Watermarks::in_data_dir(&data_dir()).with_fonts(fonts())
 }
 
 mod font_dirs;
-#[cfg(test)]
-pub(crate) use font_dirs::font_directories;
+pub use font_dirs::font_directories;
 
 /// The fonts text watermarks draw with on this computer: the platform's
 /// system font, looked up when a face is first drawn, and installed fonts
 /// in the platform's font folders.
-pub fn fonts() -> crate::watermark::fonts::Fonts {
-    use crate::watermark::fonts::{Fonts, SystemFont};
+pub fn fonts() -> rawmakase_export::watermark::fonts::Fonts {
+    use rawmakase_export::watermark::fonts::{Fonts, SystemFont};
     Fonts::new(
         SystemFont::Lookup(system_face),
         font_dirs::font_directories(),
@@ -253,7 +252,7 @@ fn parse_fontconfig(text: &str) -> anyhow::Result<(std::path::PathBuf, u32)> {
 /// desktop's language, or moved by the user), on Windows those the shell
 /// reports (OneDrive backup moves them), and on macOS those in the home
 /// folder. Without one, the folder of that name at home.
-pub fn user_folders() -> crate::export_settings::UserFolders {
+pub fn user_folders() -> rawmakase_interop::export_settings::UserFolders {
     use std::path::Path;
     let dirs = directories::UserDirs::new();
     let folder = |of: fn(&directories::UserDirs) -> Option<&Path>, name: &str| {
@@ -264,7 +263,7 @@ pub fn user_folders() -> crate::export_settings::UserFolders {
             None => std::env::home_dir()?.join(name),
         })
     };
-    crate::export_settings::UserFolders {
+    rawmakase_interop::export_settings::UserFolders {
         desktop: folder(directories::UserDirs::desktop_dir, "Desktop"),
         pictures: folder(directories::UserDirs::picture_dir, "Pictures"),
     }
@@ -274,7 +273,7 @@ pub fn user_folders() -> crate::export_settings::UserFolders {
 /// for exports (`0`), read in one place for the desktop's export backend and
 /// the command line's context.
 pub fn export_gpu_switch() -> Option<String> {
-    std::env::var(crate::develop::EXPORT_GPU_ENV).ok()
+    std::env::var(rawmakase_engine::develop::EXPORT_GPU_ENV).ok()
 }
 
 /// Whether [`export_gpu_switch`] turns exports' GPU off, as the export
@@ -286,8 +285,8 @@ pub fn export_gpu_off() -> bool {
 /// The export backend the app and the command line render exports with: the
 /// GPU when there is one, opened as [`gpu_options`] say, unless
 /// [`export_gpu_switch`] turns it off.
-pub fn export_backend() -> crate::develop::ExportBackend {
-    use crate::develop::{ExportBackend, ExportBackendPolicy};
+pub fn export_backend() -> rawmakase_engine::develop::ExportBackend {
+    use rawmakase_engine::develop::{ExportBackend, ExportBackendPolicy};
     let switch = export_gpu_switch();
     ExportBackend::with_switch(ExportBackendPolicy::Auto, switch.as_deref(), false)
         .with_gpu(|| gpu_options().clone())
@@ -298,13 +297,14 @@ pub fn export_backend() -> crate::develop::ExportBackend {
 /// `WGPU_POWER_PREF`, the instance flags' and the backends' own) over the
 /// desktop's choice. Elsewhere than Windows that is wgpu's primary backends and
 /// OpenGL for the window; on Windows, the backends and DirectX 12 compiler a
-/// device starts with ([`crate::develop::gpu::windows_choice`]), the compiler
+/// device starts with ([`rawmakase_engine::develop::gpu::windows_choice`]), the compiler
 /// being the `dxcompiler.dll` beside the executable, which the app ships, or
 /// FXC (#1254).
-pub fn gpu_options() -> &'static crate::develop::gpu::Options {
-    static OPTIONS: std::sync::OnceLock<crate::develop::gpu::Options> = std::sync::OnceLock::new();
+pub fn gpu_options() -> &'static rawmakase_engine::develop::gpu::Options {
+    static OPTIONS: std::sync::OnceLock<rawmakase_engine::develop::gpu::Options> =
+        std::sync::OnceLock::new();
     OPTIONS.get_or_init(|| {
-        use crate::develop::gpu::{Options, dx12_compiler_in, windows_choice};
+        use rawmakase_engine::develop::gpu::{Options, dx12_compiler_in, windows_choice};
         use wgpu::{BackendOptions, Backends, Dx12Compiler, InstanceFlags, PowerPreference};
         let env_backends = Backends::from_env();
         let env_compiler = Dx12Compiler::from_env();
@@ -387,7 +387,7 @@ pub fn build_id() -> String {
         })
         .unwrap_or_default();
     match identity {
-        id if id.is_empty() => format!("rawmakase {}", env!("CARGO_PKG_VERSION")),
+        id if id.is_empty() => format!("rawmakase {}", rawmakase_export::build_info::VERSION),
         id => id,
     }
 }
@@ -483,59 +483,6 @@ mod tests {
         Ok(())
     }
 
-    /// The Desktop folder an export to it goes to, as the editor asks for it
-    /// (`Editor::user_folders`, which every export destination calls), before
-    /// and after user-dirs.dirs moves it, in one process, printed for
-    /// [`a_desktop_moved_while_the_app_runs_is_followed`].
-    #[test]
-    #[ignore = "run by a_desktop_moved_while_the_app_runs_is_followed"]
-    fn print_desktop_before_and_after_a_move() {
-        use crate::export_settings::Destination;
-        let config = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap());
-        let desktop = || {
-            crate::app::Editor::user_folders(Destination::Desktop)
-                .desktop
-                .unwrap_or_default()
-        };
-        let before = desktop();
-        std::fs::create_dir_all(&config).unwrap();
-        std::fs::write(
-            config.join("user-dirs.dirs"),
-            "XDG_DESKTOP_DIR=\"/srv/moved\"\n",
-        )
-        .unwrap();
-        println!("before={}", before.display());
-        println!("after={}", desktop().display());
-    }
-
-    /// The Desktop and Pictures destinations are asked for at each use, as
-    /// they were before stage 1, so a folder the user moves while the app
-    /// runs is where the next export goes: it fails if `Editor::user_folders`
-    /// answers from a copy, as the editor did after stage 1.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_desktop_moved_while_the_app_runs_is_followed() -> anyhow::Result<()> {
-        let home = tempfile::tempdir()?;
-        let out = std::process::Command::new(std::env::current_exe()?)
-            .args([
-                "--exact",
-                "environment::tests::print_desktop_before_and_after_a_move",
-            ])
-            .args(["--ignored", "--nocapture", "--test-threads=1"])
-            .env("HOME", home.path())
-            .env("XDG_CONFIG_HOME", home.path().join("config"))
-            .output()?;
-        let out = String::from_utf8(out.stdout)?;
-        let value = |key: &str| {
-            out.lines()
-                .find_map(|line| line.split_once(key).map(|(_, value)| value.to_owned()))
-        };
-        let desktop = home.path().join("Desktop").display().to_string();
-        assert_eq!(value("before=").as_deref(), Some(desktop.as_str()), "{out}");
-        assert_eq!(value("after=").as_deref(), Some("/srv/moved"), "{out}");
-        Ok(())
-    }
-
     #[test]
     fn fontconfig_system_family_is_escaped() {
         use super::fontconfig_pattern;
@@ -564,7 +511,9 @@ mod tests {
     fn system_fonts_render_at_every_weight() {
         let fonts = super::fonts();
         for style in ["Regular", "Medium", "SemiBold", "Bold"] {
-            fonts.load(crate::watermark::fonts::SYSTEM, style).unwrap();
+            fonts
+                .load(rawmakase_export::watermark::fonts::SYSTEM, style)
+                .unwrap();
         }
     }
 
