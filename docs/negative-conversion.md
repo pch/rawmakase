@@ -160,8 +160,7 @@ end, which Auto takes as the black point (see Limits).
 ## The profile
 
 Setting **Film** to **Color**, from Off or from B&W, on a photo whose profile is
-RAWmakase Color at 100% sets the profile to RAWmakase Standard
-(`Recipe::set_negative_film`). RAWmakase Color is the default look, and its table and
+RAWmakase Color sets the profile to RAWmakase Standard (`Recipe::set_negative_film`). RAWmakase Color is the default look, and its table and
 curve are colour enhancement made for digital captures: on a converted negative they
 added saturation and part of a cast. Standard is its base, the same profile without
 them (`camera_profiles::open::standard_of`): the same matrices and exposure. Only the
@@ -174,9 +173,10 @@ Color, the colour patches gaining most (7.67 to 6.71); on camera scans of scenes
 takes away much of the look's extra saturation.
 
 - **Any other profile stays.** A DCP, Adobe's profiles, a creative look or `.cube`,
-  Embedded (a scanned TIFF or JPEG), Camera Matrix, and RAWmakase Color at another
-  Amount are a choice, made for the photo or by the default profile setting, and are
-  kept as they are. A DCP keeps its tables.
+  Embedded (a scanned TIFF or JPEG) and Camera Matrix are a choice, made for the
+  photo or by the default profile setting, and are kept as they are. A DCP keeps its
+  tables. (RAWmakase Color has no Amount; should an edit hold it at another Amount,
+  that is a choice too.)
 - **Only turning a colour conversion on changes it.** RAWmakase Color chosen again
   afterwards stays: Auto, the film base picker, B&W, Off and Reset Negative leave the
   profile alone. Going from B&W back to Color turns a colour conversion on again, and
@@ -191,10 +191,12 @@ takes away much of the look's extra saturation.
   a conversion synced from a frame set to Standard brings Standard where Treatment &
   Profile is synced too, and Auto Sync carries the step's profile with Treatment &
   Profile among its groups. Nothing else changes a profile on the photos they reach.
-  Where Paste or Sync brings RAWmakase Standard to a raw with RAWmakase Color at
-  100%, it only takes the look off: the photo takes its own Color's Standard and
-  keeps its white balance and baseline exposure exactly (unless White Balance or
-  Process Version is synced too, which bring theirs). A preset names its profile as
+  Where Paste or Sync brings RAWmakase Standard to a raw with RAWmakase Color, it
+  only takes the look off: the photo takes its own Color's Standard. To a raw
+  already on RAWmakase Standard (a frame converted before), it changes nothing of its
+  profile: the photo keeps its own Standard. Either way the photo keeps its white
+  balance and baseline exposure exactly (unless White Balance or Process Version is
+  synced too, which bring theirs). A preset names its profile as
   Lightroom's do and chooses it as Lightroom does.
 
 The profile is the edit's own setting, so nothing new is saved: an edit made before
