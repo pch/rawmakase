@@ -204,9 +204,9 @@ impl Editor {
             lens_profiles: count(lenses, &["lcp"]),
             decode_cache: files(&self.libraries.decoded.dir(), &["decoded"]),
             ai_cache: files(&self.ai_denoise_cache().dir(), &["aidenoise"]),
-            previews: std::fs::metadata(crate::environment::previews().path())
+            previews: std::fs::metadata(crate::catalog_environment::previews().path())
                 .map_or(0, |m| m.len()),
-            preview_kinds: (crate::environment::previews().open())
+            preview_kinds: (crate::catalog_environment::previews().open())
                 .and_then(|cache| cache.usage())
                 .ok(),
             catalog: catalog.and_then(|c| {
@@ -1271,7 +1271,7 @@ impl Editor {
         }
         gap(ui);
         group(ui, "Thumbnail cache");
-        let thumbnail_budget = crate::environment::previews().thumbnail_budget();
+        let thumbnail_budget = crate::catalog_environment::previews().thumbnail_budget();
         let mut budget = thumbnail_budget;
         form_row(ui, "Size limit", |ui| {
             crate::app::ui::widgets::named_menu(
@@ -1304,7 +1304,7 @@ impl Editor {
             );
         });
         if budget != thumbnail_budget {
-            crate::environment::previews().set_thumbnail_budget(budget);
+            crate::catalog_environment::previews().set_thumbnail_budget(budget);
             let _ = self.save_session();
             if budget < thumbnail_budget {
                 // Opening prunes to the budget, and the space freed is given
@@ -1314,7 +1314,7 @@ impl Editor {
                 // prunes. Nothing waits for this thread, and a failure leaves the
                 // file as large as it was.
                 std::thread::spawn(|| {
-                    if let Ok(mut cache) = crate::environment::previews().open() {
+                    if let Ok(mut cache) = crate::catalog_environment::previews().open() {
                         let _ = cache.release_free_space();
                     }
                 });

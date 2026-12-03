@@ -23,11 +23,7 @@ const CARD_INSET: f32 = space::XXS;
 
 /// The module the strip is shown in. Both mark the whole selection; the Library lets
 /// the view shown take a click, and Develop marks the photo it has open as active.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Module {
-    Library,
-    Develop,
-}
+pub(crate) use crate::session::Module;
 
 /// What happened in the strip this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

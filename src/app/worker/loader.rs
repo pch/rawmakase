@@ -332,7 +332,7 @@ fn opener(
             let (mut smaller_sent, mut embedded_sent) = (false, false);
             if prefetched.is_none()
                 && crate::storage::is_raw(&path)
-                && crate::platform::preview_reads::previews_only(&path)
+                && crate::environment::preview_reads::previews_only(&path)
                 && let Ok(mut previews) = crate::raw::PlaceholderPreviews::open(&path)
             {
                 // A smaller preview first, as for a file read whole below.
@@ -780,7 +780,7 @@ pub(in crate::app) mod tests {
     #[test]
     fn a_smaller_preview_shows_before_the_largest() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = crate::platform::preview_reads::fixture::with_previews(
+        let path = crate::environment::preview_reads::fixture::with_previews(
             dir.path(),
             &[halves(1350, 900), halves(2700, 1800)],
             Some(6),
@@ -808,7 +808,7 @@ pub(in crate::app) mod tests {
     #[test]
     fn a_raw_s_only_large_preview_shows_once() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = crate::platform::preview_reads::fixture::with_previews(
+        let path = crate::environment::preview_reads::fixture::with_previews(
             dir.path(),
             &[halves(640, 427), halves(1600, 1066)],
             Some(6),
@@ -828,7 +828,7 @@ pub(in crate::app) mod tests {
     #[test]
     fn the_placeholder_s_previews_read_in_pieces_are_the_whole_file_s() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = crate::platform::preview_reads::fixture::with_previews(
+        let path = crate::environment::preview_reads::fixture::with_previews(
             dir.path(),
             &[halves(1350, 900), halves(2700, 1800)],
             Some(6),

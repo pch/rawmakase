@@ -25,7 +25,7 @@ pub fn open_catalog(path: &Path, err: &mut dyn Write) -> Result<crate::catalog::
             let _ = writeln!(err, "{progress}");
         }
     };
-    let mut catalog = crate::environment::catalogs().open_reporting(path, &mut progress)?;
+    let mut catalog = crate::catalog_environment::catalogs().open_reporting(path, &mut progress)?;
     let archive = catalog.remove_unused_data(&mut progress);
     if let Some(error) = archive {
         writeln!(
@@ -97,4 +97,28 @@ pub fn photo_edit(
         .pop()
         .map(|record| record.edit)
         .ok_or_else(|| anyhow::anyhow!("The photo is not in the catalog"))
+}
+
+/// The stored edit of the photo at `input` in `catalog`: of the master, as a path
+/// names it, not of a virtual copy. A photo the catalog doesn't have, or has more
+/// than once (two folders found at the same place), is an error. Opening the catalog
+/// prepares it as the app does, and its selection masks' rasters are read back from it
+/// from then on, for this process. Opening it reports to `err` ([`open_catalog`]).
+pub fn catalog_edit(
+    catalog: &Path,
+    input: &Path,
+    err: &mut dyn Write,
+) -> Result<crate::edits::EditRecord> {
+    let c = open_catalog(catalog, err)?;
+    let photo = photo_at(&c, input)?;
+    photo_edit(&c, photo)
+}
+
+/// Loads the legacy `*.rawmakase.json` sidecar for `input` (beside the photo or
+/// in the desktop data folder), if one exists.
+pub fn legacy_sidecar(input: &Path) -> Result<Option<crate::model::recipe::Recipe>> {
+    Ok(
+        crate::catalog::legacy_sidecar::load(input, Some(&crate::environment::data_dir()))?
+            .map(|sidecar| sidecar.recipe),
+    )
 }

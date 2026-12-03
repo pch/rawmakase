@@ -216,6 +216,13 @@ pub fn check_output(output: &Path, space: OutputSpace) -> Result<()> {
         .supports(space)
 }
 
+/// Looks up a photo's stored edit in a catalog (`--catalog`).
+pub type CatalogEditFn<'a> =
+    &'a dyn Fn(&Path, &Path, &mut dyn Write) -> Result<crate::edits::EditRecord>;
+
+/// Loads a legacy `*.rawmakase.json` sidecar when `--catalog` is not given.
+pub type LegacySidecarFn<'a> = &'a dyn Fn(&Path) -> Result<Option<crate::model::recipe::Recipe>>;
+
 /// What the commands run in: the library's context, made from the desktop's
 /// folders, caches and GPU, and what else the desktop keeps that they use.
 pub struct Desktop<'a> {
@@ -232,6 +239,13 @@ pub struct Desktop<'a> {
     /// an edit starts from them: reading them can read presets, and a preset
     /// on a stalled share must not hold up a render that doesn't use it.
     pub raw_defaults: &'a dyn Fn() -> RawDefaults,
+    /// Looks up a photo's stored edit in a catalog (`--catalog`), supplied by
+    /// the desktop binary so `render_command` stays free of `rawmakase-catalog`.
+    pub catalog_edit: Option<CatalogEditFn<'a>>,
+    /// Loads a legacy `*.rawmakase.json` sidecar when `--catalog` is not given,
+    /// supplied by the desktop binary so `render_command` stays free of
+    /// `rawmakase-catalog`.
+    pub legacy_sidecar: Option<LegacySidecarFn<'a>>,
 }
 
 /// The library's context for the command line's `render` and `render-batch`:
@@ -411,7 +425,7 @@ pub fn render(
     let photo = ctx.open(input, cancel)?;
     let mut edit = match &o.recipe {
         Some(path) => ctx.recipe_from_preset(path)?,
-        None => match stored_edit(o, desktop.libraries, cancel, console.err)? {
+        None => match stored_edit(o, desktop, cancel, console.err)? {
             Some(edit) => edit,
             None => {
                 let started =
@@ -586,16 +600,22 @@ fn command_line_settings() -> ExportSettings {
 /// is read on the crates and handed to the library in RAWmakase's saved form.
 fn stored_edit(
     o: &Render,
-    libraries: &crate::libraries::Libraries,
+    desktop: &Desktop<'_>,
     cancel: Cancel<'_>,
     err: &mut dyn Write,
 ) -> Result<Option<crate::library::Recipe>> {
     let input = &o.input;
+    let libraries = desktop.libraries;
     let recipe = match &o.catalog {
-        None => crate::catalog::legacy_sidecar::load(input, Some(&crate::environment::data_dir()))?
-            .map(|sidecar| sidecar.recipe),
+        None => match desktop.legacy_sidecar {
+            Some(load) => load(input)?,
+            None => None,
+        },
         Some(catalog) => {
-            let record = catalog_edit(catalog, input, err)?;
+            let lookup = desktop
+                .catalog_edit
+                .ok_or_else(|| anyhow!("--catalog is not supported without catalog support"))?;
+            let record = lookup(catalog, input, err)?;
             if record.saved(input.as_path())?.is_none() && record.lightroom().is_none() {
                 return Ok(None);
             }
@@ -931,22 +951,6 @@ pub fn render_batch(
         ai.stop(AI_DENOISE_DEADLINE);
     }
     Ok(())
-}
-
-/// The stored edit of the photo at `input` in `catalog`: of the master, as a path
-/// names it, not of a virtual copy. A photo the catalog doesn't have, or has more
-/// than once (two folders found at the same place), is an error. Opening the catalog
-/// prepares it as the app does, and its selection masks' rasters are read back from it
-/// from then on, for this process. Opening it reports to `err`
-/// ([`open_catalog`](crate::catalog_command::open_catalog)).
-fn catalog_edit(
-    catalog: &Path,
-    input: &Path,
-    err: &mut dyn Write,
-) -> Result<crate::edits::EditRecord> {
-    let c = crate::catalog_command::open_catalog(catalog, err)?;
-    let photo = crate::catalog_command::photo_at(&c, input)?;
-    crate::catalog_command::photo_edit(&c, photo)
 }
 
 /// Writes a stage tap as a 32-bit float TIFF at `output`, with an export's

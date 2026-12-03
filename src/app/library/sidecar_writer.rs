@@ -678,7 +678,7 @@ fn ensure_catalog<'a>(
         .is_none_or(|c: &Catalog| c.location() != location)
     {
         *catalog = None;
-        *catalog = Some(crate::environment::catalogs().open(location)?);
+        *catalog = Some(crate::catalog_environment::catalogs().open(location)?);
     }
     Ok(catalog.as_mut().expect("opened above"))
 }

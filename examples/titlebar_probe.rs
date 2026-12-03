@@ -1,7 +1,7 @@
 //! Isolated native regression window for #616; no catalog or session is opened.
 //! See scripts/test-macos-titlebar.swift. Not part of the headless test suite.
 #[cfg(target_os = "macos")]
-#[path = "../src/platform/titlebar.rs"]
+#[path = "../src/window_platform/titlebar.rs"]
 mod titlebar;
 
 #[cfg(target_os = "macos")]

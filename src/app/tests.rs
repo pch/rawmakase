@@ -113,3 +113,22 @@ fn the_interface_face_is_inter_on_linux_and_the_systems_elsewhere() {
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     assert_eq!(INTERFACE_FACE, fastframe_fonts::Primary::System);
 }
+
+/// Watermarks probe the same installed-font folders as fastframe-fonts without
+/// linking GUI font crates into [`crate::environment`].
+#[test]
+fn environment_font_directories_match_fastframe_fonts() {
+    assert_eq!(
+        crate::environment::font_directories(),
+        fastframe_fonts::system::font_directories()
+    );
+}
+
+/// `session` keeps the default thumbnail budget constant without linking `rawmakase-catalog`.
+#[test]
+fn session_default_thumbnail_cache_size_matches_catalog() {
+    assert_eq!(
+        crate::session::DEFAULT_THUMBNAIL_CACHE_SIZE_MIB,
+        (crate::catalog::preview_cache::DEFAULT_THUMBNAIL_BUDGET >> 20) as u32
+    );
+}

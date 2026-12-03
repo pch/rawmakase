@@ -63,6 +63,7 @@ pub use rawmakase_model::{
 };
 pub mod app;
 pub mod catalog_command;
+pub mod catalog_environment;
 pub(crate) mod catalog_session;
 pub mod comparison;
 pub mod denoise_command;
@@ -74,7 +75,9 @@ pub mod merge_pano;
 pub mod pano_command;
 pub(crate) mod platform;
 pub mod render_command;
+pub mod session;
 pub mod thumbnail;
+pub(crate) mod window_platform;
 /// For headless commands: whether a path's volume is mounted.
 pub use platform::volume::mounted as volume_mounted;
 /// For `rawmakase extensions remove`: deletes the keys extension `id` left

@@ -895,7 +895,7 @@ impl Editor {
                 let result = (|| -> anyhow::Result<Synced> {
                     crate::app::file_ops::wait_for_sidecar_idle(pause_gate.as_deref())
                         .map_err(anyhow::Error::msg)?;
-                    let mut catalog = crate::environment::catalogs().open(&location)?;
+                    let mut catalog = crate::catalog_environment::catalogs().open(&location)?;
                     let applied = catalog.apply_folder_sync(
                         &plan,
                         &accepted,

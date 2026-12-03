@@ -237,7 +237,7 @@ fn save(catalog: &mut Option<Catalog>, job: &Job) -> anyhow::Result<CatalogLocat
         .is_none_or(|c: &Catalog| c.location() != location)
     {
         *catalog = None;
-        *catalog = Some(crate::environment::catalogs().open(location)?);
+        *catalog = Some(crate::catalog_environment::catalogs().open(location)?);
     }
     let c = catalog.as_mut().expect("opened above");
     let original = crate::edits::Original {

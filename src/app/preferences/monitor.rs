@@ -2,15 +2,15 @@
 //! pixels to, and the display profile the system assigns to the window.
 //!
 //! The choice (System, sRGB or a chosen ICC profile) is resolved here, with what
-//! `platform::display` reports about the window's display, into the profile each
+//! `window_platform::display` reports about the window's display, into the profile each
 //! render job captures. `app::shell::display` installs a paint callback for the macOS
-//! surface color declaration; `platform::display` owns the AppKit/Metal layer
+//! surface color declaration; `window_platform::display` owns the AppKit/Metal layer
 //! access and the Windows display profile and advanced-color queries. Following the
 //! system lets macOS's compositor match the display, and on Windows converts to the
 //! display's assigned profile unless Windows manages color itself. sRGB and a chosen
 //! profile output device RGB and bypass compositor conversion. No choice changes the
 //! renderer's output color space or export profiles.
-pub(crate) use crate::platform::display::SystemDisplay;
+pub(crate) use crate::window_platform::display::SystemDisplay;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -137,11 +137,11 @@ pub(crate) fn report_mode(
 
 /// Asks the system for the window's display profile, again when the window
 /// reaches another display or a profile may have been assigned
-/// ([`Reading::outdated_by`](crate::platform::display::Reading::outdated_by)).
+/// ([`Reading::outdated_by`](crate::window_platform::display::Reading::outdated_by)).
 #[derive(Default)]
 pub(crate) struct SystemProbe {
     display: SystemDisplay,
-    last: Option<crate::platform::display::Reading>,
+    last: Option<crate::window_platform::display::Reading>,
 }
 
 impl SystemProbe {
@@ -153,7 +153,7 @@ impl SystemProbe {
         &mut self,
         window: &impl winit::raw_window_handle::HasWindowHandle,
     ) -> bool {
-        use crate::platform::display;
+        use crate::window_platform::display;
         let now = display::Reading::of(display::monitor(window));
         let failed = self.display == SystemDisplay::Unknown;
         if self

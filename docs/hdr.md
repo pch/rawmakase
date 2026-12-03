@@ -80,7 +80,7 @@ decodes them to linear (`egui_wgpu::WgpuConfiguration::linear_float_surface`), s
 the HDR preview needs no other encoding.
 
 Where a compositor shows that surface's 1.0 decides the headroom and the black
-level (`platform::display::wayland::Anchor`). Hyprland 0.56 (by its source) reads an
+level (`window_platform::display::wayland::Anchor`). Hyprland 0.56 (by its source) reads an
 undescribed linear surface as Windows' scRGB: 1.0 is 80 cd/m², absolute, on any
 output, and 0 is no light. Its sRGB windows' white is the monitor's
 `sdr_max_luminance`, 80 cd/m² unless set, so the interface matches them then; the
@@ -122,7 +122,7 @@ which RAWmakase falls back to where DirectX 12 and Vulkan don't start, or a Vulk
 driver without extended sRGB) says the graphics backend shows no HDR, on any
 platform but macOS. Windows changes the switch and the SDR content brightness without a
 message winit passes on, so a thread watches for Windows announcing them
-(`platform::display::changes`): `WM_DISPLAYCHANGE` (a display's mode changed, HDR
+(`window_platform::display::changes`): `WM_DISPLAYCHANGE` (a display's mode changed, HDR
 switched on or off), which a hidden window of its own receives, and the registry keys
 Windows writes for a display profile assignment, per user and system-wide, and each
 display's `MonitorDataStore` key, which holds the HDR switch and the SDR content

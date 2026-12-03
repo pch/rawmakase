@@ -494,7 +494,7 @@ fn main() -> Result<()> {
         }
         Some(Command::ImportCatalog { source, output }) => {
             let path = rawmakase::catalog::lightroom::import_lightroom(
-                rawmakase::environment::catalogs(),
+                rawmakase::catalog_environment::catalogs(),
                 &source,
                 &output,
             )?;
@@ -608,6 +608,8 @@ fn main() -> Result<()> {
                     context: &context,
                     libraries,
                     raw_defaults: &command_line_raw_defaults,
+                    catalog_edit: Some(&rawmakase::catalog_command::catalog_edit),
+                    legacy_sidecar: Some(&rawmakase::catalog_command::legacy_sidecar),
                 },
                 Cancel::NEVER,
                 &mut rawmakase::render_command::Console {
@@ -625,6 +627,8 @@ fn main() -> Result<()> {
                     context: &context,
                     libraries,
                     raw_defaults: &command_line_raw_defaults,
+                    catalog_edit: Some(&rawmakase::catalog_command::catalog_edit),
+                    legacy_sidecar: Some(&rawmakase::catalog_command::legacy_sidecar),
                 },
                 Cancel::NEVER,
                 &mut rawmakase::render_command::Console {
@@ -638,7 +642,7 @@ fn main() -> Result<()> {
             let path = rawmakase::merge_command::merge_hdr(
                 &options,
                 libraries,
-                &|| rawmakase::app::user_raw_defaults(libraries),
+                &|| rawmakase::session::user_raw_defaults(libraries),
                 Cancel::new(flag),
                 &mut std::io::stderr(),
             )?;
@@ -648,7 +652,7 @@ fn main() -> Result<()> {
             let _ = rawmakase::pano_command::merge_pano(
                 &options,
                 libraries,
-                &|| rawmakase::app::user_raw_defaults(libraries),
+                &|| rawmakase::session::user_raw_defaults(libraries),
                 Cancel::new(interrupt::flag()),
                 &mut std::io::stdout(),
                 &mut std::io::stderr(),
@@ -761,7 +765,7 @@ fn main() -> Result<()> {
                 plain_output,
                 max_edge,
                 dump,
-                cache: cache.then(|| rawmakase::app::user_ai_denoise_cache(libraries)),
+                cache: cache.then(|| rawmakase::session::user_ai_denoise_cache(libraries)),
                 bench_fit,
                 gpu: (bench_fit.is_some() || bench_plain)
                     .then(|| rawmakase::environment::gpu_options().clone()),
@@ -821,7 +825,7 @@ fn command_line_context(
     libraries: &rawmakase::libraries::Libraries,
     gpu: bool,
 ) -> Result<rawmakase::library::Context> {
-    let (folder, limits) = rawmakase::app::user_caches();
+    let (folder, limits) = rawmakase::session::user_caches();
     libraries.decoded.set_folder(folder.as_deref());
     libraries.ai_denoise.set_folder(folder.as_deref());
     rawmakase::render_command::context(folder.as_deref(), limits, gpu)
@@ -829,7 +833,7 @@ fn command_line_context(
 
 /// The raw defaults chosen in Preferences, as the library's choices.
 fn command_line_raw_defaults() -> rawmakase::library::RawDefaults {
-    rawmakase::render_command::library_raw_defaults(&rawmakase::app::user_raw_default_choices())
+    rawmakase::render_command::library_raw_defaults(&rawmakase::session::user_raw_default_choices())
 }
 
 /// `rawmakase sync-folder`: scans, prints the plan, and applies it with

@@ -1416,17 +1416,19 @@ impl Editor {
             // A panic (in Upright's analysis, say) still finishes the batch.
             let result = finished(
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    crate::environment::catalogs().open(&catalog).map(|mut c| {
-                        synchronize(
-                            &mut c,
-                            source.as_ref(),
-                            &change,
-                            &targets,
-                            &defaults,
-                            &decoding,
-                            &progress,
-                        )
-                    })
+                    crate::catalog_environment::catalogs()
+                        .open(&catalog)
+                        .map(|mut c| {
+                            synchronize(
+                                &mut c,
+                                source.as_ref(),
+                                &change,
+                                &targets,
+                                &defaults,
+                                &decoding,
+                                &progress,
+                            )
+                        })
                 })),
                 &change,
                 &catalog,

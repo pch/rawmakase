@@ -8,7 +8,7 @@
 //! a 100% region from the full photo. One worker renders them, the latest request of
 //! each slot only, the edit's region first; asking a slot for something else cancels
 //! its render under way. Pixels go to a 16-bit float texture in extended sRGB, the
-//! window surface's encoding (`platform::display::Layer`), held to the display's
+//! window surface's encoding (`window_platform::display::Layer`), held to the display's
 //! headroom by the HDR limit's roll-off. A result is shown only while it still
 //! matches the photo, the edit, the part of it and the headroom it was rendered for;
 //! a display change is a view change, never an edit.
