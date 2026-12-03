@@ -88,4 +88,4 @@ pub(in crate::app::develop::panels::inspector) fn show(
 
 #[cfg(test)]
 #[path = "detail_editor_tests.rs"]
-mod editor_tests;
+pub(super) mod editor_tests;

@@ -7,7 +7,7 @@ use crate::develop::sharpening::SharpeningPreview;
 
 /// The Develop panels in a window tall enough to show the Detail panel, with
 /// `modifiers` held, in a frame that draws Develop.
-fn frame(
+pub(in crate::app) fn frame(
     ctx: &egui::Context,
     e: &mut Editor,
     modifiers: egui::Modifiers,
@@ -38,7 +38,7 @@ fn frame(
 }
 /// A point on the rail of the slider whose value field is `field`: the rail
 /// runs under the label row, which the field ends.
-fn on_rail(field: &egui::accesskit::Node) -> egui::Pos2 {
+pub(in crate::app) fn on_rail(field: &egui::accesskit::Node) -> egui::Pos2 {
     let b = field.bounds().expect("placed");
     let top = b.y1 as f32 - SLIDER_LABEL;
     egui::pos2(
@@ -46,7 +46,11 @@ fn on_rail(field: &egui::accesskit::Node) -> egui::Pos2 {
         top + SLIDER_LABEL + (SLIDER_ROW - SLIDER_LABEL) / 2.,
     )
 }
-fn button(at: egui::Pos2, pressed: bool, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+pub(in crate::app) fn button(
+    at: egui::Pos2,
+    pressed: bool,
+    modifiers: egui::Modifiers,
+) -> Vec<egui::Event> {
     vec![
         egui::Event::PointerMoved(at),
         egui::Event::PointerButton {

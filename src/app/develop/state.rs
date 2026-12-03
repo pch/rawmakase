@@ -253,6 +253,9 @@ pub(in crate::app) struct Pending {
 pub(in crate::app) enum AltView {
     /// A Sharpening slider's grayscale view.
     Sharpening(crate::develop::sharpening::SharpeningPreview),
+    /// A Basic tone slider's threshold view of one end of the range
+    /// ([`crate::app::develop::clipping::threshold_side`]).
+    Threshold(crate::rendered::ClipSide),
 }
 impl Default for Pending {
     fn default() -> Self {

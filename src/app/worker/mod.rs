@@ -520,6 +520,16 @@ pub(crate) enum Overlay {
     /// A Sharpening slider's grayscale view while it is held with Alt, in place
     /// of the photo.
     Sharpening(crate::develop::sharpening::SharpeningPreview),
+    /// A Basic tone slider's threshold view of this end while it is held with
+    /// Alt, in place of the photo (`PreviewRenderer::set_threshold`).
+    Threshold(crate::rendered::ClipSide),
+}
+impl Overlay {
+    /// Whether it is shown in place of the photo, so the render is no measure of the
+    /// edit: no thumbnail, minimap, samples, histogram or vectorscope come from it.
+    pub(crate) fn replaces_photo(self) -> bool {
+        matches!(self, Self::Sharpening(_) | Self::Threshold(_))
+    }
 }
 pub(crate) struct RenderJob {
     pub id: u64,

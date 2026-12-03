@@ -1,0 +1,71 @@
+//! Editor tests of the Basic panel: the whole editor driven through its frames.
+use super::super::detail::editor_tests::{button, frame, on_rail};
+use crate::app::testing::{community_editor, labelled};
+use crate::app::worker::Overlay;
+use crate::rendered::ClipSide;
+use eframe::egui;
+
+/// As in Lightroom, Exposure, Highlights or Whites held with Alt shows the
+/// highlights' threshold view in place of the photo, and Shadows or Blacks the
+/// shadows', while the slider stays held and Alt stays down. The slider still
+/// moves; a plain drag, and other sliders, show the photo.
+#[test]
+fn a_tone_slider_held_with_alt_shows_its_threshold_view_while_held() {
+    let ctx = egui::Context::default();
+    let mut e = community_editor(&ctx, "X-T20", false);
+    let alt = egui::Modifiers::ALT;
+    let none = egui::Modifiers::NONE;
+    let tree = frame(&ctx, &mut e, none, vec![]);
+    let rail = |label| on_rail(labelled(&tree, label).unwrap_or_else(|| panic!("{label}")));
+    let highlights = Overlay::Threshold(ClipSide::Highlights);
+    let shadows = Overlay::Threshold(ClipSide::Shadows);
+    for (label, view) in [
+        ("Exposure", highlights),
+        ("Highlights", highlights),
+        ("Whites", highlights),
+        ("Shadows", shadows),
+        ("Blacks", shadows),
+    ] {
+        let at = rail(label);
+        frame(&ctx, &mut e, alt, button(at, true, alt));
+        assert_eq!(e.overlay(), view, "{label}");
+        frame(
+            &ctx,
+            &mut e,
+            alt,
+            vec![egui::Event::PointerMoved(at + egui::vec2(15., 0.))],
+        );
+        assert_eq!(e.overlay(), view, "{label}, dragged");
+        frame(
+            &ctx,
+            &mut e,
+            alt,
+            button(at + egui::vec2(15., 0.), false, alt),
+        );
+        assert_eq!(e.overlay(), Overlay::None, "{label}, let go");
+    }
+    let r = e.document.edit.recipe();
+    assert!(r.exposure != 0. && r.blacks != 0., "the sliders moved");
+
+    // A command between frames (a MIDI dial, a script's save) draws no slider
+    // and keeps it; Alt let go mid-drag shows the photo again.
+    let whites = rail("Whites");
+    frame(&ctx, &mut e, alt, button(whites, true, alt));
+    crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
+        e.document.edit.recipe_mut().contrast = 0.2;
+    });
+    assert_eq!(e.overlay(), highlights);
+    frame(&ctx, &mut e, none, vec![]);
+    assert_eq!(e.overlay(), Overlay::None);
+    frame(&ctx, &mut e, none, button(whites, false, none));
+
+    for label in ["Exposure", "Contrast", "Vibrance"] {
+        let (at, modifiers) = match label {
+            "Exposure" => (rail(label), none),
+            _ => (rail(label), alt),
+        };
+        frame(&ctx, &mut e, modifiers, button(at, true, modifiers));
+        assert_eq!(e.overlay(), Overlay::None, "{label}");
+        frame(&ctx, &mut e, modifiers, button(at, false, modifiers));
+    }
+}

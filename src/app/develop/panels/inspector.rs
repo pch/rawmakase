@@ -1371,7 +1371,8 @@ fn rail_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 /// `+` and `-` to step (`basic_keys`): its label lights up while it is the
 /// `selected` one, and a click on the label selects it. While Slider Keys
 /// moves a slider (`moved`), that one alone is lit. A slider Auto sets returns
-/// itself when Shift-double-clicked, for its Auto value alone.
+/// itself when Shift-double-clicked, for its Auto value alone; the slider's event
+/// comes with it.
 #[expect(clippy::too_many_arguments)]
 fn basic_control(
     ui: &mut egui::Ui,
@@ -1382,7 +1383,7 @@ fn basic_control(
     photo: Option<&crate::camera_data::Metadata>,
     selected: &mut Option<ParameterId>,
     moved: Option<ParameterId>,
-) -> Option<AutoSlider> {
+) -> (Option<AutoSlider>, SliderEvent) {
     let canonical = basic_keys::canonical(id);
     let lit = moved.or(*selected) == Some(canonical) && basic_keys::enabled(id, photo);
     let auto = AutoSlider::new(id);
@@ -1393,7 +1394,7 @@ fn basic_control(
         *selected = Some(canonical);
         ui.ctx().request_repaint();
     }
-    auto.filter(|_| event == SliderEvent::Auto)
+    (auto.filter(|_| event == SliderEvent::Auto), event)
 }
 /// The slider for develop setting `id`, and what changing it implies for the rest
 /// of the recipe (`model::edit`).

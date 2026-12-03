@@ -2,17 +2,22 @@
 //! highlights are shown independently, hovering a triangle shows its warning
 //! while the pointer stays there, and J turns both on or off. View state only,
 //! never saved with the edit.
+use crate::model::params::ParameterId;
+pub(in crate::app) use crate::rendered::ClipSide;
 use crate::rendered::{ClipOverlay, Histogram};
 use eframe::egui::Color32;
 
-/// One end of the histogram.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum ClipSide {
-    Shadows,
-    Highlights,
-}
-impl ClipSide {
-    pub(in crate::app) const BOTH: [Self; 2] = [Self::Shadows, Self::Highlights];
+/// The end of the range whose threshold view a Basic slider held with Alt shows,
+/// as in Lightroom: Exposure, Highlights and Whites the highlights', Shadows and
+/// Blacks the shadows'. Other sliders have none.
+pub(in crate::app) fn threshold_side(id: ParameterId) -> Option<ClipSide> {
+    match id {
+        ParameterId::Exposure | ParameterId::Highlights | ParameterId::Whites => {
+            Some(ClipSide::Highlights)
+        }
+        ParameterId::Shadows | ParameterId::Blacks => Some(ClipSide::Shadows),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -147,6 +152,20 @@ mod tests {
         view.set_hover(Some(ClipSide::Shadows));
         view.set_hover(None);
         assert!(view.overlay().shadows);
+    }
+
+    #[test]
+    fn exposure_highlights_and_whites_show_the_highlights_shadows_and_blacks_the_shadows() {
+        use ParameterId::*;
+        for id in [Exposure, Highlights, Whites] {
+            assert_eq!(threshold_side(id), Some(ClipSide::Highlights), "{id:?}");
+        }
+        for id in [Shadows, Blacks] {
+            assert_eq!(threshold_side(id), Some(ClipSide::Shadows), "{id:?}");
+        }
+        for id in [Contrast, Texture, Clarity, Temperature, Vibrance] {
+            assert_eq!(threshold_side(id), None, "{id:?}");
+        }
     }
 
     #[test]

@@ -5504,6 +5504,7 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
 /// crushed; Saturation pushes the green band beyond sRGB.
 #[test]
 #[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+#[allow(clippy::approx_constant)] // Exact camera matrix coefficients.
 fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
     use crate::{
         camera_data::{CameraImage, Metadata},

@@ -458,13 +458,15 @@ impl Editor {
     /// The swatch Point Color's Visualize Range shows, while its tab is open on a color
     /// photo in Develop.
     /// Not while an eyedropper is out, which samples the photo as it renders, nor in
-    /// Before, which shows the photo's defaults.
+    /// Before, which shows the photo's defaults, nor under a slider's Alt view, which
+    /// replaces the photo.
     pub(in crate::app) fn visualized_swatch(&self) -> Option<usize> {
         let pc = &self.view.point_color;
         let shown = pc.visualize
             && self.point_color_tab_shown()
             && !self.view.picks_color()
-            && !self.view.compare.before_only();
+            && !self.view.compare.before_only()
+            && self.view.alt_view.is_none();
         pc.selected
             .filter(|i| shown && *i < self.document.edit.recipe().point_colors.len())
     }
@@ -474,8 +476,10 @@ impl Editor {
             develop::state::{AltView, Tool},
             worker::Overlay,
         };
-        if let Some(AltView::Sharpening(view)) = self.view.alt_view {
-            return Overlay::Sharpening(view);
+        match self.view.alt_view {
+            Some(AltView::Sharpening(view)) => return Overlay::Sharpening(view),
+            Some(AltView::Threshold(side)) => return Overlay::Threshold(side),
+            None => {}
         }
         match self.view.tool() {
             Tool::Remove | Tool::AiRetouch if self.view.retouch.visualize => {
@@ -608,7 +612,7 @@ impl Editor {
                     frame: [geometry.width, geometry.height],
                     crop: geometry.crop(),
                     ai: rendered_ai,
-                    alt_view: matches!(overlay, crate::app::worker::Overlay::Sharpening(_)),
+                    alt_view: overlay.replaces_photo(),
                 },
             );
             self.request_ai_denoise(&image, &geometry, region);

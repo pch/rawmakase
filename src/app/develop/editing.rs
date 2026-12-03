@@ -190,12 +190,13 @@ impl Editor {
         if edited {
             self.edited();
         }
-        if edited || frame.modes != self.render_modes() || frame.overlay != self.overlay() {
-            if edited {
-                self.schedule_edit();
-            } else {
-                self.schedule();
-            }
+        // A render an edit overtook may finish and show, but not one of a view the
+        // frame left too (Alt let go mid-drag ends a slider's Alt view): a change of
+        // view cancels it, whether or not the edit changed.
+        if frame.modes != self.render_modes() || frame.overlay != self.overlay() {
+            self.schedule();
+        } else if edited {
+            self.schedule_edit();
         }
     }
 }
