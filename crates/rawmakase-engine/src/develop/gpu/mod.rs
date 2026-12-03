@@ -1148,13 +1148,16 @@ impl Processor {
     /// When `keep_resident` is true and the image fits resident limits, re-keys the
     /// existing device buffer under the new CPU `Arc` so downstream resident GPU sampling
     /// reuses it without uploading again; otherwise drops the GPU buffer promptly so no
-    /// unused full-resolution buffer stays pinned in `Resident`. Returns `Ok(None)` when
-    /// no matching GPU-only denoised buffer is kept.
+    /// unused full-resolution buffer stays pinned in `Resident`. With `retain`, the
+    /// GPU-only buffer stays as it is, for the renders after a threshold view that
+    /// reads it back. Returns `Ok(None)` when no matching GPU-only denoised buffer is
+    /// kept.
     pub(crate) fn readback_denoised(
         &mut self,
         source: &std::sync::Arc<crate::camera_data::CameraImage>,
         denoise: &super::recipe::Denoise,
         keep_resident: bool,
+        retain: bool,
         cancel: Cancel<'_>,
     ) -> Result<Option<std::sync::Arc<crate::camera_data::CameraImage>>> {
         cancel.check("Render superseded")?;
@@ -1184,6 +1187,9 @@ impl Processor {
             }
         };
         let out = std::sync::Arc::new(camera_image_with_pixels(source, width, height, pixels));
+        if retain {
+            return Ok(Some(out));
+        }
         let mut polled = false;
         if let Some(old) = self.denoised.take() {
             let old_key = super::stage_cache::ImageKey::gpu(&old.tag);

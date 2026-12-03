@@ -4637,7 +4637,7 @@ fn gpu_halve_rgb_and_sliced_readback_match_cpu() -> Result<()> {
         .denoised_measurement(&photo, &tag, true, Cancel::NEVER)?
         .expect("GPU denoised measurement must be built");
     let cpu_denoised = gpu
-        .readback_denoised(&photo, &denoise, false, Cancel::NEVER)?
+        .readback_denoised(&photo, &denoise, false, false, Cancel::NEVER)?
         .expect("GPU denoised buffer must read back");
     let mut old_pyr = crate::develop::pyramid::Pyramid::new(&cpu_denoised);
     let old_lvl = old_pyr.level_for(&cpu_denoised, 129.0);
@@ -5267,7 +5267,7 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
             .gpu
             .as_mut()
             .unwrap()
-            .readback_denoised(&recovered, &denoise, false, Cancel::new(&cancelled))
+            .readback_denoised(&recovered, &denoise, false, false, Cancel::new(&cancelled))
             .err()
             .expect("cancelled readback_denoised must fail");
         assert!(err.downcast_ref::<rawmakase_cancel::Cancelled>().is_some());
@@ -5601,8 +5601,9 @@ fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
 }
 
 /// A threshold view at 100% of a photo whose noise reduction stays on the GPU reads
-/// the noise-reduced photo back, as a render with no display does; once the view
-/// ends, that CPU copy goes, and the photo's 100% region is GPU-only again.
+/// the noise-reduced photo back, as a render with no display does, and leaves it on
+/// the GPU; once the view ends, that CPU copy goes, and the photo's 100% region is
+/// GPU-only again, without running noise reduction again.
 #[test]
 #[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
 #[allow(clippy::approx_constant)] // Exact camera matrix coefficients.
@@ -5682,6 +5683,7 @@ fn a_threshold_view_leaves_no_cpu_denoised_copy_behind() -> Result<()> {
         assert!(!gpu.has_cpu_denoised(), "GPU-only");
     };
     presented(&mut gpu, &recipe);
+    let denoised = gpu.gpu_denoised().expect("noise reduced on the GPU");
     gpu.set_threshold(Some(ClipSide::Highlights));
     gpu.render(&photo, &recipe, 0, region, Cancel::NEVER)?;
     assert!(gpu.has_cpu_denoised(), "the view reads the photo back");
@@ -5690,6 +5692,13 @@ fn a_threshold_view_leaves_no_cpu_denoised_copy_behind() -> Result<()> {
     gpu.set_threshold(None);
     assert!(!gpu.has_cpu_denoised(), "the view's copy goes with it");
     presented(&mut gpu, &recipe);
+    // The photo's noise reduction stayed on the GPU through the view: the render
+    // after it doesn't run it again.
+    assert!(
+        gpu.gpu_denoised()
+            .is_some_and(|kept| std::sync::Arc::ptr_eq(&kept, &denoised)),
+        "the GPU's noise-reduced photo outlives the view"
+    );
     // A copy made before the view stays; one the view makes in its place, for
     // other noise reduction, goes.
     gpu.render(&photo, &recipe, 0, region, Cancel::NEVER)?;

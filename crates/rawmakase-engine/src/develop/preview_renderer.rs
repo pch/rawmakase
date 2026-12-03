@@ -117,6 +117,10 @@ pub(crate) struct Backend {
     /// after a non-memory, non-cancelled device error; resident GPU sampling and
     /// develop keep working.
     pub(crate) pyramid_fallback: Option<String>,
+    /// Keep a GPU-only noise-reduced photo on the device when a render reads it back:
+    /// set while a threshold view shows, which reads it back only for as long as it
+    /// shows, so the photo's renders after it don't run noise reduction again.
+    pub(crate) keep_denoised: bool,
 }
 /// What preview stages keep between renders: the stage cache and the GPU backend, and
 /// the display a render may be presented to.
@@ -374,6 +378,7 @@ impl PreviewRenderer {
             self.retouch.forget_denoised();
         }
         self.threshold = side;
+        self.backend.keep_denoised = side.is_some();
     }
     /// The space the stages render in: ProPhoto for a threshold view.
     fn space(&self) -> crate::color::OutputSpace {
@@ -442,6 +447,11 @@ impl PreviewRenderer {
     #[cfg(test)]
     pub(super) fn has_cpu_denoised(&self) -> bool {
         self.retouch.has_any_denoised()
+    }
+    /// The GPU-only noise-reduced photo kept on the device, if any.
+    #[cfg(test)]
+    pub(super) fn gpu_denoised(&self) -> Option<std::sync::Arc<super::stage_cache::GpuImageTag>> {
+        self.backend.gpu.as_ref()?.denoised_tag()
     }
     pub fn render(
         &mut self,

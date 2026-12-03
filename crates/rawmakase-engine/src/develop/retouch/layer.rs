@@ -357,8 +357,9 @@ impl RetouchCache {
         self.change = None;
         if let Some(b) = backend.as_deref_mut() {
             let keep = keep_resident && b.resident_fallback.is_none();
+            let retain = b.keep_denoised;
             if let Some(Some(out)) = b.run_pyramid(cancel, |gpu| {
-                gpu.readback_denoised(source, &d, keep, cancel)
+                gpu.readback_denoised(source, &d, keep, retain, cancel)
             }) {
                 self.denoised = Some((
                     crate::develop::stage_cache::Same::of(source),
