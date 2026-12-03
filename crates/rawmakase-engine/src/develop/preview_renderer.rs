@@ -482,9 +482,17 @@ impl PreviewRenderer {
         if self.unjudged {
             return Ok(Output::Pixels(pixels, Default::default()));
         }
-        self.judging = true;
-        let prophoto = judge(self);
-        self.judging = false;
+        // Back to the photo's space after the render, even one that panics.
+        struct Judging<'a>(&'a mut PreviewRenderer);
+        impl Drop for Judging<'_> {
+            fn drop(&mut self) {
+                self.0.judging = false;
+            }
+        }
+        let judging = Judging(self);
+        judging.0.judging = true;
+        let prophoto = judge(judging.0);
+        drop(judging);
         let prophoto = prophoto?.into_pixels()?;
         anyhow::ensure!(
             (prophoto.width, prophoto.height) == (pixels.width, pixels.height),
@@ -1417,6 +1425,22 @@ mod tests {
         p.set_threshold(None);
         let photo = p.render(&im, &recipe, 0, None, Cancel::NEVER).unwrap();
         assert_eq!(photo.pixels, srgb.pixels);
+    }
+    /// A judging render that panics leaves the renderer in the photo's space: its next
+    /// render is sRGB again.
+    #[test]
+    fn a_judging_render_that_panics_leaves_the_photos_space() {
+        let mut p = PreviewRenderer::default();
+        let out = Rendering::pixels(Rendered {
+            width: 1,
+            height: 1,
+            pixels: vec![[0.5; 3]],
+        });
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = p.output(out, |_| panic!("a render panics"));
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(p.space(), crate::color::OutputSpace::Srgb);
     }
     /// The photo's histogram and clipping warnings judge it as its threshold view
     /// does: its ProPhoto render in Melissa RGB. The band green Saturation pushes
