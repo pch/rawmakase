@@ -34,6 +34,7 @@ fn the_loupe_shows_only_a_finished_ai_denoise_result() -> anyhow::Result<()> {
     assert!(e.document.ai.status().is_none(), "nothing asked for");
     let source = develop::AiSource::recover((*image).clone(), rawmakase_cancel::Cancel::NEVER)?;
     let rendered_ai = |e: &Editor| e.preview.request(e.preview.task.id()).map(|p| p.ai);
+    e.document.ai.begin_test_request(&image);
     e.ai_denoise_update(Update {
         plain: Arc::downgrade(&image),
         state: State::Partial(source.clone()),

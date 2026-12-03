@@ -87,6 +87,7 @@ fn the_switch_is_an_edit_and_a_result_is_not() {
 
     // A result for the image shown: kept, rendered, no History step.
     let source = AiSource::recover((*plain).clone(), Cancel::NEVER).unwrap();
+    editor.document.ai.begin_test_request(&plain);
     editor.ai_denoise_update(Update {
         plain: Arc::downgrade(&plain),
         state: State::Ready(source.clone()),
@@ -160,6 +161,7 @@ fn a_failure_after_a_partial_result_drops_it() {
     editor.document.set_image(plain.clone());
     editor.document.edit.setup_mut().ai_denoise.enabled = true;
     let partial = AiSource::recover((*plain).clone(), Cancel::NEVER).unwrap();
+    editor.document.ai.begin_test_request(&plain);
     editor.ai_denoise_update(Update {
         plain: Arc::downgrade(&plain),
         state: State::Partial(partial),
@@ -397,10 +399,12 @@ fn a_partial_result_after_the_final_one_is_ignored() {
     let mut other = (*plain).clone();
     other.pixels.iter_mut().for_each(|p| p[0] = 0.9);
     let partial = AiSource::recover(other, Cancel::NEVER).unwrap();
+    editor.document.ai.begin_test_request(&plain);
     editor.ai_denoise_update(Update {
         plain: Arc::downgrade(&plain),
         state: State::Ready(final_one.clone()),
     });
+    editor.document.ai.begin_test_request(&plain);
     editor.ai_denoise_update(Update {
         plain: Arc::downgrade(&plain),
         state: State::Partial(partial),
@@ -425,4 +429,63 @@ fn a_cancelled_loupe_load_is_looked_for_again() {
     photo.loading = Some(left.clone());
     drop(photo);
     assert!(left.load(Ordering::Relaxed));
+}
+
+#[test]
+fn a_late_failure_or_progress_after_ready_does_not_overwrite_status() {
+    let ctx = eframe::egui::Context::default();
+    let mut editor = crate::app::testing::community_editor(&ctx, "X-T20", false);
+    let f = fixture(Provider::Cpu, Behaviour::default());
+    let plain = f.plain();
+    editor.document.set_image(plain.clone());
+    let final_one = AiSource::recover((*plain).clone(), Cancel::NEVER).unwrap();
+
+    editor.document.ai.begin_test_request(&plain);
+    editor.ai_denoise_update(Update {
+        plain: Arc::downgrade(&plain),
+        state: State::Ready(final_one.clone()),
+    });
+    // Even if a racing request/load were still active, non-Ready updates must
+    // not clobber the completed state or status.
+    editor.document.ai.begin_test_request(&plain);
+    editor.ai_denoise_update(Update {
+        plain: Arc::downgrade(&plain),
+        state: State::Running(0.5),
+    });
+    editor.ai_denoise_update(Update {
+        plain: Arc::downgrade(&plain),
+        state: State::Failed("late failure".into()),
+    });
+    assert!(editor.document.ai.is_complete());
+    assert!(!editor.document.ai.failed);
+    assert_eq!(editor.document.ai.source(), Some(&final_one));
+    assert!(
+        matches!(editor.document.ai.status(), Some(State::Ready(_))),
+        "status must stay Ready, got {:?}",
+        editor.document.ai.status()
+    );
+}
+
+#[test]
+fn updates_after_release_do_not_mutate_photo() {
+    let ctx = eframe::egui::Context::default();
+    let mut editor = crate::app::testing::community_editor(&ctx, "X-T20", false);
+    let f = fixture(Provider::Cpu, Behaviour::default());
+    let plain = f.plain();
+    editor.document.set_image(plain.clone());
+    let partial = AiSource::recover((*plain).clone(), Cancel::NEVER).unwrap();
+
+    editor.document.ai.begin_test_request(&plain);
+    editor.document.ai.release();
+    editor.ai_denoise_update(Update {
+        plain: Arc::downgrade(&plain),
+        state: State::Partial(partial),
+    });
+    editor.ai_denoise_update(Update {
+        plain: Arc::downgrade(&plain),
+        state: State::Failed("late after release".into()),
+    });
+    assert!(!editor.document.ai.failed);
+    assert!(editor.document.ai.source().is_none());
+    assert!(editor.document.ai.status().is_none());
 }

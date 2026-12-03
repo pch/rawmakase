@@ -123,6 +123,10 @@ impl Photo {
             .as_ref()
             .is_some_and(|(asked, _)| std::ptr::eq(asked.as_ptr(), Arc::as_ptr(image)))
     }
+    #[cfg(test)]
+    pub(in crate::app) fn begin_test_request(&mut self, image: &Arc<CameraImage>) {
+        self.requested = Some((Arc::downgrade(image), Arc::new(AtomicBool::new(true))));
+    }
 }
 
 /// Why AI Denoise is off for a photo opened from its editable preview: it
@@ -286,9 +290,12 @@ impl crate::app::Editor {
         if !current {
             return;
         }
-        // A final result is not replaced by a partial one: the Loupe's cached load
-        // and a Develop run can both answer for one image.
-        if matches!(update.state, State::Partial(_)) && self.document.ai.complete {
+        if self.document.ai.requested.is_none() && self.document.ai.loading.is_none() {
+            return;
+        }
+        // Once a final result has arrived, ignore non-Ready updates (late partials,
+        // progress, or failures from a racing run) so complete and status stay intact.
+        if self.document.ai.complete && !matches!(update.state, State::Ready(_)) {
             return;
         }
         let shown = matches!(update.state, State::Partial(_) | State::Ready(_));
@@ -298,7 +305,9 @@ impl crate::app::Editor {
         match &update.state {
             State::Ready(_) => {
                 self.document.ai.complete = true;
+                self.document.ai.failed = false;
                 self.document.ai.requested = None;
+                self.document.ai.loading = None;
             }
             State::Failed(_) => {
                 self.document.ai.failed = true;

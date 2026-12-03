@@ -608,6 +608,7 @@ fn the_hdr_master_is_due_in_every_view_of_an_hdr_edit() {
     let source =
         crate::develop::AiSource::recover((*image).clone(), rawmakase_cancel::Cancel::NEVER)
             .unwrap();
+    e.document.ai.begin_test_request(&image);
     e.ai_denoise_update(crate::ai_denoise::Update {
         plain: std::sync::Arc::downgrade(&image),
         state: crate::ai_denoise::State::Partial(source),
