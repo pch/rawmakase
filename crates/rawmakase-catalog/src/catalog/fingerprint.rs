@@ -293,40 +293,34 @@ impl Catalog {
         changes: &[(&str, EditChange<'_, '_>)],
         admitted: &dyn Fn() -> bool,
     ) -> Result<Option<Vec<Conditional>>> {
-        // As `change_edits` does: the files and the stored edits are read
-        // before the transaction takes its lock.
-        let checked = changes
+        // As `change_edits` does, file identities and edit values are checked
+        // before acquiring the write lock so no file I/O runs under it.
+        let prepared = changes
             .iter()
-            .map(|(_, change)| self.check_edit(change))
+            .map(|(_, change)| self.prepare_edit(change))
             .collect::<Result<Vec<_>>>()?;
-        let id_of = |change: &EditChange<'_, '_>| match change {
-            EditChange::Save(e) => e.id,
-            EditChange::Clear(e) => e.id,
-        };
         let edited_at = rawmakase_model::time::now_text();
-        let write = |w: &mut super::db::Write<'_>| {
+        let outcome = self.db.write_immediate(|w| {
             if !admitted() {
                 return Ok(None);
             }
-            let mut written = Vec::with_capacity(changes.len());
-            for ((expected, change), checked) in changes.iter().zip(&checked) {
-                if fingerprint(&*w, id_of(change))?.as_deref() != Some(*expected) {
+            let mut written = Vec::with_capacity(prepared.len());
+            let mut committed = Vec::with_capacity(prepared.len());
+            for ((expected, _), change) in changes.iter().zip(prepared) {
+                if fingerprint(&*w, change.id())?.as_deref() != Some(*expected) {
                     written.push(Conditional::Moved);
                     continue;
                 }
-                super::edit_rows::write_edit(w, checked, &edited_at)?;
+                let checked = change.check_stored(w)?;
+                super::edit_rows::write_edit(w, &checked, &edited_at)?;
+                committed.push(checked);
                 written.push(Conditional::Written);
             }
-            Ok(Some(written))
-        };
-        let written = self.db.write(write)?;
-        if let Some(written) = &written {
-            for (checked, result) in checked.iter().zip(written) {
-                if *result == Conditional::Written {
-                    checked.committed();
-                }
-            }
-        }
-        Ok(written)
+            Ok(Some((written, committed)))
+        })?;
+        Ok(outcome.map(|(written, committed)| {
+            committed.iter().for_each(|change| change.committed());
+            written
+        }))
     }
 }

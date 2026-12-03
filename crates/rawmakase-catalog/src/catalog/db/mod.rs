@@ -220,7 +220,14 @@ impl Db {
             // The tables added since, before any row is touched; created in the
             // transaction, so a failure leaves the file as it was.
             tx.execute_batch(include_str!("../schema.sql"))?;
-            migrate(&mut Write { db: &tx }, found)?;
+            migrate(
+                &mut Write {
+                    db: &tx,
+                    #[cfg(debug_assertions)]
+                    immediate: true,
+                },
+                found,
+            )?;
             tx.execute_batch(&format!("PRAGMA user_version={target}"))?;
         }
         tx.commit()?;
@@ -320,8 +327,11 @@ impl Db {
         self.write_with(TransactionBehavior::Deferred, f)
     }
 
-    /// [`write`](Self::write), locking out other writers from the start, for
-    /// readying a catalog as it opens: it rechecks what it read before.
+    /// [`write`](Self::write), acquiring the SQLite write lock up front
+    /// (`BEGIN IMMEDIATE`): use for any write that reads preconditions or
+    /// allocates ids before modifying rows, so concurrent connections serialize
+    /// cleanly on `busy_timeout` instead of racing or failing a deferred
+    /// read-to-write lock upgrade with `SQLITE_BUSY`.
     pub(in crate::catalog) fn write_immediate<R>(
         &mut self,
         f: impl FnOnce(&mut Write<'_>) -> Result<R>,
@@ -338,7 +348,11 @@ impl Db {
             Backend::Sqlite(db) => {
                 // Dropped without a commit, the transaction rolls back.
                 let tx = db.transaction_with_behavior(behavior)?;
-                let result = f(&mut Write { db: &tx })?;
+                let result = f(&mut Write {
+                    db: &tx,
+                    #[cfg(debug_assertions)]
+                    immediate: matches!(behavior, TransactionBehavior::Immediate),
+                })?;
                 tx.commit()?;
                 Ok(result)
             }
@@ -386,7 +400,11 @@ impl Db {
                 let attached = Attached { db, alias };
                 let tx = attached.db.transaction_with_behavior(behavior)?;
                 let result = f(&mut LightroomWrite {
-                    write: Write { db: &tx },
+                    write: Write {
+                        db: &tx,
+                        #[cfg(debug_assertions)]
+                        immediate: matches!(behavior, TransactionBehavior::Immediate),
+                    },
                     alias,
                 })?;
                 tx.commit()?;
@@ -637,14 +655,22 @@ impl Snapshot<'_> {
     }
 }
 
-/// An open write transaction (see [`Db::write`]).
+/// An open write transaction (see [`Db::write`] and [`Db::write_immediate`]).
 pub(in crate::catalog) struct Write<'db> {
     db: &'db Connection,
+    #[cfg(debug_assertions)]
+    immediate: bool,
 }
 
 impl Write<'_> {
     fn connection(&self) -> &Connection {
         self.db
+    }
+
+    /// Whether this transaction acquired the write lock up front (`BEGIN IMMEDIATE`).
+    #[cfg(debug_assertions)]
+    pub(in crate::catalog) fn is_immediate(&self) -> bool {
+        self.immediate
     }
 
     /// The file's size and the bytes inside it that deleted rows left free
