@@ -105,12 +105,7 @@ impl Panel {
                 r.point_colors = defaults.point_colors.clone();
             }
             Panel::BlackWhiteMix => e.gray_mix = d.gray_mix,
-            Panel::ColorGrading => {
-                r.grading = defaults.grading;
-                e.balance = d.balance;
-                e.blending = d.blending;
-                e.global_grade = d.global_grade;
-            }
+            Panel::ColorGrading => super::color_grading::set_defaults(r, defaults),
             Panel::Detail => {
                 r.sharpening = 0.;
                 r.sharpening_radius = defaults.sharpening_radius;

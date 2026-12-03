@@ -40,8 +40,10 @@ use rawmakase_cancel::Cancel;
 ///
 /// 2: the black point at the frame's thin end or the picked base, highlights rolling
 /// off into the white point, and a converted rendered scan's Highlights as a RAW's.
+/// 3: a print ([`renders_as_print`]): without the profile's tone curve or the scene
+/// tone stage's default white point and black, with a shoulder above white.
 pub fn negatives_rendered() -> &'static str {
-    "rawmakase-negative 2"
+    "rawmakase-negative 3"
 }
 
 /// The smallest camera value the conversion reads, so the logarithm stays finite: a
@@ -62,6 +64,21 @@ pub(crate) const WHITE: f32 = 1.;
 /// `Metadata::wb`; a rendered file's linear value) from which a channel counts as
 /// clipped: it records the light, not the film.
 const CLIPPED: f32 = 0.98;
+
+/// Whether `r` renders as a print: a converted negative does. The conversion makes a
+/// print-like positive, its `dmax` at 1 and its midtones where Auto metered them, so
+/// it skips the rendition a photo gets automatically for display: the camera profile's
+/// tone curve (without a profile, the default shoulder), and the scene tone stage's
+/// default white point with its shoulder and its default black
+/// ([`crate::develop::scene_tone::print`]). On a chart's scan the tone curve lifted
+/// middle grey from L* 53 to 73, and the default white point pressed the white patch
+/// from L* 97.8 to 85.7 before it. The profile's colour (its matrices and tables) and
+/// the look it carries stay, and every control the user sets works as on a photo. The
+/// per-render state each stage prepares reads this alone (`CurveSet`, `SceneTone`), so
+/// the GPU port and everything measured on the render follow it.
+pub(crate) fn renders_as_print(r: &Recipe) -> bool {
+    r.negative.is_some()
+}
 
 /// A conversion prepared for rendering: the per-render constants of a
 /// [`NegativeConversion`]'s [`Levels`](crate::model::negative::Levels), so each pixel

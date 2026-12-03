@@ -717,6 +717,7 @@ impl Editor {
             self.file_ops.state = State::Importing(d);
             return;
         }
+        let pause_gate = self.library.as_ref().map(|l| l.sidecar_pause_gate());
         if let Some(library) = &mut self.library {
             library.suspend_background_reads();
         }
@@ -755,9 +756,12 @@ impl Editor {
             move |tx| {
                 #[cfg(test)]
                 assert!(!panics, "the import's worker panicked");
-                let done = crate::environment::catalogs()
-                    .open(&location)
-                    .map_err(|e| format!("{e:#}"))
+                let done = super::wait_for_sidecar_idle(pause_gate.as_deref())
+                    .and_then(|()| {
+                        crate::environment::catalogs()
+                            .open(&location)
+                            .map_err(|e| format!("{e:#}"))
+                    })
                     .and_then(|mut catalog| {
                         file_ops::execute_import(
                             &mut catalog,

@@ -1,4 +1,4 @@
-//! Title, Caption, Creator, Copyright and Location in the Metadata panel and
+//! Title, Caption, Note, Creator, Copyright and Location in the Metadata panel and
 //! the keywords in Keywording, edited in place like the Copy Name: saved on
 //! Return or when focus leaves, for every photo the panel shows. A field whose
 //! photos differ shows "< mixed >"; typing replaces it on all of them, leaving
@@ -16,6 +16,8 @@ use crate::metadata::{Descriptive, Keyword, Location, TextField, Value};
 use eframe::egui::{self, Vec2};
 
 const MIXED: &str = "< mixed >";
+/// What the ⓘ beside the Note says.
+const NOTE_INFO: &str = "Kept in the catalog only, never in exported photos";
 const CAPTION: f32 = 46.;
 
 /// A field's value across the photos shown.
@@ -49,6 +51,7 @@ pub(super) struct Fields {
     stale: bool,
     title: Shared<String>,
     caption: Shared<String>,
+    note: Shared<String>,
     copyright: Shared<String>,
     creators: Shared<Vec<String>>,
     location: Shared<Option<Location>>,
@@ -79,18 +82,20 @@ pub(super) struct Fields {
 struct Edited {
     title: bool,
     caption: bool,
+    note: bool,
     copyright: bool,
     creators: bool,
 }
 impl Edited {
     fn any(&self) -> bool {
-        self.title || self.caption || self.copyright || self.creators
+        self.title || self.caption || self.note || self.copyright || self.creators
     }
 }
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Drafts {
     pub(super) title: String,
     caption: String,
+    pub(super) note: String,
     copyright: String,
     creators: Vec<String>,
 }
@@ -111,6 +116,10 @@ impl Fields {
     pub(super) fn mark_title_edited_for_tests(&mut self) {
         self.edited.title = true;
     }
+    #[cfg(test)]
+    pub(super) fn mark_note_edited_for_tests(&mut self) {
+        self.edited.note = true;
+    }
     pub(super) fn clear(&mut self) {
         *self = Self::default();
     }
@@ -123,6 +132,7 @@ impl Fields {
         Drafts {
             title: text(&self.title),
             caption: text(&self.caption),
+            note: text(&self.note),
             copyright: text(&self.copyright),
             creators: match &self.creators {
                 Shared::Same(names) if !names.is_empty() => {
@@ -159,6 +169,14 @@ impl Library {
         ids.sort_unstable();
         ids
     }
+    #[cfg(test)]
+    pub(super) fn type_title_draft_for_tests(&mut self, text: &str) {
+        self.sync_fields();
+        self.fields.drafts.title = text.into();
+        self.fields.edited.title = true;
+        self.fields.saved = false;
+    }
+
     /// Saves what is being typed, for the photos it was typed for. The
     /// drafts are kept on failure.
     pub(super) fn commit_fields(&mut self) -> anyhow::Result<()> {
@@ -195,6 +213,9 @@ impl Library {
             if now != was || edited {
                 edits.push(DescriptiveEdit::Text(field, now.trim_end().to_string()));
             }
+        }
+        if drafts.note != untouched.note || edited.note {
+            edits.push(DescriptiveEdit::Note(drafts.note.trim_end().to_string()));
         }
         let names = |list: &[String]| -> Vec<String> {
             list.iter()
@@ -244,13 +265,14 @@ impl Library {
             return;
         }
         let read = self.session.catalog().descriptive_of(&targets);
+        let notes = self.session.catalog().notes_of(&targets);
         let keywords: anyhow::Result<Vec<Vec<Keyword>>> = targets
             .iter()
             .map(|id| self.session.catalog().keywords(*id))
             .collect();
-        let (read, keywords) = match (read, keywords) {
-            (Ok(r), Ok(k)) => (r, k),
-            (Err(e), _) | (_, Err(e)) => {
+        let (read, notes, keywords) = match (read, notes, keywords) {
+            (Ok(r), Ok(n), Ok(k)) => (r, n, k),
+            (Err(e), ..) | (_, Err(e), _) | (.., Err(e)) => {
                 self.messages
                     .fail(format!("Metadata could not be read: {e}"));
                 return;
@@ -269,6 +291,7 @@ impl Library {
         f.stale = false;
         f.title = Shared::of(all.iter().map(|d| text_of(d, TextField::Title)));
         f.caption = Shared::of(all.iter().map(|d| text_of(d, TextField::Caption)));
+        f.note = Shared::of(f.targets.iter().filter_map(|id| notes.get(id).cloned()));
         f.copyright = Shared::of(all.iter().map(|d| text_of(d, TextField::Copyright)));
         f.creators = Shared::of(all.iter().map(|d| match &d.creator {
             Some(Value::Set(names)) => names.clone(),
@@ -294,15 +317,23 @@ impl Library {
         f.edited = Edited::default();
         f.saved = false;
     }
-    /// Title, Caption, Creator, Copyright and Location rows.
+    /// Title, Caption, Note, Creator, Copyright and Location rows.
     pub(super) fn metadata_fields(&mut self, ui: &mut egui::Ui) {
         self.sync_fields();
         let mut commit = false;
         let enabled = !self.fields.targets.is_empty();
         ui.add_enabled_ui(enabled, |ui| {
             let f = &mut self.fields;
-            let title = text_row(ui, "Title", &mut f.drafts.title, &f.title, false);
-            let caption = text_row(ui, "Caption", &mut f.drafts.caption, &f.caption, true);
+            let title = text_row(ui, "Title", &mut f.drafts.title, &f.title, false, None);
+            let caption = text_row(ui, "Caption", &mut f.drafts.caption, &f.caption, true, None);
+            let note = text_row(
+                ui,
+                "Note",
+                &mut f.drafts.note,
+                &f.note,
+                true,
+                Some(NOTE_INFO),
+            );
             let creators = creator_rows(ui, &mut f.drafts.creators, &f.creators);
             f.edited.creators |= creators.typed;
             commit |= creators.commit;
@@ -318,10 +349,12 @@ impl Library {
                 &mut f.drafts.copyright,
                 &f.copyright,
                 false,
+                None,
             );
-            commit |= title.left || caption.left || copyright.left;
+            commit |= title.left || caption.left || note.left || copyright.left;
             f.edited.title |= title.typed;
             f.edited.caption |= caption.typed;
+            f.edited.note |= note.typed;
             f.edited.copyright |= copyright.typed;
         });
         if commit && let Err(e) = self.commit_fields() {
@@ -574,14 +607,15 @@ struct RowInput {
     left: bool,
     typed: bool,
 }
-/// A text row. The caption is a fixed three lines that scroll, so the panel
-/// never reflows.
+/// A text row, with an ⓘ at its end saying `info` when hovered. The caption
+/// and note are a fixed three lines that scroll, so the panel never reflows.
 fn text_row(
     ui: &mut egui::Ui,
     key: &str,
     text: &mut String,
     shared: &Shared<String>,
     multiline: bool,
+    info: Option<&str>,
 ) -> RowInput {
     let palette = theme::palette(ui.ctx());
     let height = if multiline { CAPTION } else { ROW };
@@ -590,7 +624,24 @@ fn text_row(
         egui::Sense::hover(),
     );
     caption_at(ui, rect, key);
-    let field = field_rect(rect);
+    let mut field = field_rect(rect);
+    if let Some(info) = info {
+        // As the creator rows' "+": beside the field's first line.
+        let button = egui::Rect::from_min_size(
+            egui::pos2(field.right() - 18., field.top()),
+            Vec2::new(18., ROW - 2.),
+        );
+        field.max.x = button.left() - 2.;
+        // `place`, not `put`: the row's height stays the field's.
+        ui.place(
+            button,
+            // A label, not a button: Tab goes from Caption straight to the note.
+            egui::Label::new(egui::RichText::new("ⓘ").size(text::SMALL))
+                .selectable(false)
+                .sense(egui::Sense::hover()),
+        )
+        .on_hover_text(info);
+    }
     let hovered = ui.is_enabled() && ui.rect_contains_pointer(field);
     let response = crate::app::ui::widgets::named(
         if multiline {
@@ -613,6 +664,11 @@ fn text_row(
         },
         key,
     );
+    if let Some(info) = info {
+        // Read out with the field, as the ⓘ beside it is only hovered.
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_description(info));
+    }
     RowInput {
         left: response.lost_focus(),
         typed: response.changed(),

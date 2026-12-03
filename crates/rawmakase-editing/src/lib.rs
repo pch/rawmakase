@@ -27,6 +27,7 @@ pub mod straighten;
 
 use history::{History, Step};
 use mask_moves::Source;
+use model::masks::{MaskGroup, MaskId};
 use model::recipe::Recipe;
 use rawmakase_model::model;
 use save_state::{SaveState, SaveTicket};
@@ -122,17 +123,19 @@ pub struct EditSession {
     /// An editor frame is open (see [`EditSession::begin`]): the settings may be
     /// changed in place, and the frame records the change when it finishes.
     frame_open: bool,
-    /// See [`Self::mask_lists`].
-    mask_lists: u64,
-    /// For each of the last [`MASK_MOVES_KEPT`] changes of masks, oldest
-    /// first, where each mask of the list before it went
-    /// ([`Self::follow_mask`]).
-    mask_moves: std::collections::VecDeque<Vec<Option<usize>>>,
     /// The clock of the program's undo log its History keeps changes for,
     /// if it keeps one ([`Self::with_undo_log`]).
     undo_log: Option<fn() -> u64>,
     /// See [`Saving::history_update`].
     history_cleared: bool,
+    /// A save began while a gesture was held, so what it wrote holds the
+    /// gesture as a step: cancelling the gesture must replace that History
+    /// even when none is left ([`Self::cancel_gesture`]).
+    gesture_saved: bool,
+    /// The edit had nothing to save when the current gesture began, and
+    /// nothing else has dirtied or saved it since, so cancelling the gesture
+    /// leaves it clean ([`Self::cancel_gesture`]).
+    gesture_from_clean: bool,
 }
 impl Default for EditSession {
     fn default() -> Self {
@@ -142,33 +145,61 @@ impl Default for EditSession {
             history: History::default(),
             save: SaveState::default(),
             frame_open: false,
-            mask_lists: 0,
-            mask_moves: Default::default(),
             undo_log: None,
             history_cleared: false,
+            gesture_saved: false,
+            gesture_from_clean: false,
         }
     }
 }
-/// A list of masks as an [`EditSession`] has had it
-/// ([`EditSession::mask_list`]): the photo opened, and how many times its masks
-/// were set as a whole ([`EditSession::mask_lists`]). A mask's index names a
-/// place in one; [`EditSession::follow_mask`] says where that mask is now.
-/// The default is no session's list.
-///
-/// Only settings set as a whole make another list. An edit in place through
-/// [`EditSession::recipe_mut`] or [`EditSession::change`] (deleting,
-/// duplicating or adding a mask, adding a component) keeps the list, though
-/// its indices may name other masks afterwards: whoever makes such an edit
-/// moves what it selected by hand.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MaskList {
-    session: u64,
-    lists: u64,
+/// A new mask identity given by session `session`.
+fn next_mask_id(session: u64) -> MaskId {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let n = std::num::NonZeroU64::new(n).expect("a mask identity past u64::MAX");
+    MaskId::new(session, n)
 }
-/// How many changes of masks [`EditSession::follow_mask`] follows a mask
-/// through: more than a frame makes, so a front end that settles what it
-/// selected each frame keeps it.
-const MASK_MOVES_KEPT: usize = 8;
+/// Takes from `masks` every identity session `session` didn't give: one an
+/// earlier opening of the photo gave (the program's undo log keeps those),
+/// or another photo's edit (a paste).
+fn forget_foreign(masks: &mut [MaskGroup], session: u64) {
+    for m in masks {
+        if m.id.is_some_and(|id| id.session() != session) {
+            m.id = None;
+        }
+    }
+}
+/// Gives each of `masks` without an identity of session `session`'s, and
+/// each but the first of masks that share one (a copy put beside its mask),
+/// one of its own.
+fn identify(masks: &mut [MaskGroup], session: u64) {
+    let mut seen = std::collections::HashSet::new();
+    for m in masks {
+        let own = m.id.filter(|id| id.session() == session);
+        if !own.is_some_and(|id| seen.insert(id)) {
+            let id = next_mask_id(session);
+            seen.insert(id);
+            m.id = Some(id);
+        }
+    }
+}
+/// Gives the masks of `states`, each the step after the one before it,
+/// starting next to masks `from`, the identities of the masks they align
+/// with in the state before (`mask_moves`), and new ones to the rest.
+fn identify_steps<'a>(
+    from: &[MaskGroup],
+    states: impl Iterator<Item = &'a mut Recipe>,
+    session: u64,
+) {
+    let mut before = from.to_vec();
+    for state in states {
+        forget_foreign(&mut state.masks, session);
+        mask_moves::inherit(&before, &mut state.masks, Source::History);
+        identify(&mut state.masks, session);
+        before.clone_from(&state.masks);
+    }
+}
 /// A new session identity, unique in the process.
 fn next_session() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -229,8 +260,10 @@ impl EditSession {
             !self.frame_open,
             "inside an editor frame, change the settings in place; the frame records them"
         );
+        self.identify_masks();
         let before = self.recipe.clone();
         let out = edit(&mut self.recipe);
+        self.identify_masks();
         // A change that changed nothing is no step, and names none.
         if self.recipe != before {
             self.record_change(before, step);
@@ -265,6 +298,7 @@ impl EditSession {
             stored |= store(state, false);
         }
         if stored {
+            self.gesture_from_clean = false;
             self.save.mark_changed();
         }
     }
@@ -302,75 +336,38 @@ impl EditSession {
         }
         true
     }
-    /// Counts the times setting the settings as a whole (a photo, preset, snapshot
-    /// or History state shown, an Undo) brought other masks. A mask's index may name
-    /// another mask once this moves, even one just like it. Edits in place, a
-    /// preset's Amount or settings that keep their masks leave it; but an Undo or
-    /// Redo of an edit in place to a mask's own values (a slider, a stroke) sets
-    /// the settings as a whole, and moves it like any other.
-    pub fn mask_lists(&self) -> u64 {
-        self.mask_lists
+    /// The identity of mask `index` ([`MaskId`]), or `None` when there is no
+    /// such mask. It names the mask while this photo is edited, wherever
+    /// Undo, Redo, History or edits put it, whatever its name and components
+    /// become: History keeps it with the mask's every state. A mask made or
+    /// read since the session last gave identities is given one now.
+    pub fn mask_id(&mut self, index: usize) -> Option<MaskId> {
+        self.identify_masks();
+        self.recipe.masks.get(index)?.id
     }
-    /// The mask list as it is now, which a mask's index names a place in.
-    pub fn mask_list(&self) -> MaskList {
-        MaskList {
-            session: self.id,
-            lists: self.mask_lists,
-        }
+    /// Where the mask with identity `id` is among the masks now, or `None`
+    /// once it is gone: deleted, undone away, replaced by settings set as a
+    /// whole that don't hold it, or never one of this photo's edit.
+    pub fn mask_index(&self, id: MaskId) -> Option<usize> {
+        self.recipe.masks.iter().position(|m| m.id == Some(id))
     }
-    /// Where the mask at `index` of `list` is in the list as it is now, or
-    /// `None` when it is gone or can't be told: `index` itself while the list
-    /// is still `list`; after changes of masks, the place they moved it to,
-    /// through each in turn ([`MASK_MOVES_KEPT`] at most, as an Undo and a
-    /// Redo in one frame make two); after more, or once another photo
-    /// opened, none.
-    ///
-    /// A mask is followed by what it holds, as the masks around it place it
-    /// (see `mask_moves::moves`): an Undo that puts back a deleted mask moves
-    /// the masks after it with it, and masks just alike keep their places.
-    /// From the photo's own History (Undo, Redo, a History click, the
-    /// program's Undo of the photo's step), a step that changes one mask
-    /// follows it: a stroke or slider, its name, or a component added or
-    /// removed, but not a step that renames it and changes its components
-    /// at once, which leaves none. From elsewhere (a preset, a paste, Reset, a snapshot), only an
-    /// equal mask is followed. A mask added or taken away leaves none.
-    ///
-    /// Settings set across several changes of the list at once (a History
-    /// click or its Undo, steps Auto Sync joined, the program's Undo of a
-    /// step History no longer has) are compared only at their two ends, and
-    /// can pair masks of the same kinds at the same place that are not the
-    /// same mask, named or not, and can leave none for a mask still at its
-    /// place when the list's length changed too; stepping there with Undo
-    /// follows each step.
-    /// Undo and Redo of a preset or a paste replay it as History, and can
-    /// pair its masks with look-alikes the same way.
-    ///
-    /// Only settings set as a whole are followed; an edit in place keeps the
-    /// list ([`MaskList`]). It doesn't check that `index` was a mask of
-    /// `list`.
-    pub fn follow_mask(&self, list: MaskList, index: usize) -> Option<usize> {
-        if list.session != self.id {
-            return None;
-        }
-        let since = usize::try_from(self.mask_lists.checked_sub(list.lists)?).ok()?;
-        let first = self.mask_moves.len().checked_sub(since)?;
-        self.mask_moves
-            .range(first..)
-            .try_fold(index, |i, moves| moves.get(i).copied().flatten())
+    /// Gives the masks without an identity of this session's one, as
+    /// [`identify`] does.
+    fn identify_masks(&mut self) {
+        identify(&mut self.recipe.masks, self.id);
     }
-    /// Sets the settings as a whole with `set`, from `source`, counting a
-    /// change of masks and recording where each mask went.
+    /// Sets the settings as a whole with `set`, from `source`. Masks it
+    /// brings that have no identity of this session's (read from a saved
+    /// History, a preset or a stored snapshot, copied from another photo, or
+    /// kept by the program's undo log from an earlier opening) take the
+    /// identity of the mask they replace, where `mask_moves` finds one, or
+    /// else a new one; masks that have one keep it.
     fn set_whole<T>(&mut self, source: Source, set: impl FnOnce(&mut Self) -> T) -> T {
         let masks = self.recipe.masks.clone();
         let out = set(self);
-        if self.recipe.masks != masks {
-            self.mask_lists += 1;
-            if self.mask_moves.len() == MASK_MOVES_KEPT {
-                self.mask_moves.pop_front();
-            }
-            self.mask_moves
-                .push_back(mask_moves::moves(&masks, &self.recipe.masks, source));
-        }
+        forget_foreign(&mut self.recipe.masks, self.id);
+        mask_moves::inherit(&masks, &mut self.recipe.masks, source);
+        self.identify_masks();
         out
     }
     /// Ends a gesture still held (a drag, a wheel scroll), as one History step.
@@ -378,6 +375,8 @@ impl EditSession {
         // What the gesture changed was marked for saving as it changed: once
         // saved meanwhile, its step is in what was written.
         self.history.finish_gesture(&self.recipe);
+        self.gesture_saved = false;
+        self.gesture_from_clean = false;
     }
     /// Starts saving the edit, returning what to write: the settings and the
     /// History, a gesture still held saved as the step it will become, and the
@@ -387,6 +386,10 @@ impl EditSession {
     pub fn begin_save(&mut self) -> Option<Saving> {
         if !self.save.needs_save() {
             return None;
+        }
+        if self.history.in_gesture() {
+            self.gesture_saved = true;
+            self.gesture_from_clean = false;
         }
         Some(Saving {
             recipe: self.recipe.clone(),
@@ -409,6 +412,7 @@ impl EditSession {
         if !self.save.needs_save() {
             return false;
         }
+        self.gesture_from_clean = false;
         self.save.failed(error);
         true
     }
@@ -417,10 +421,45 @@ impl EditSession {
     pub fn autosave_due(&self) -> bool {
         self.save.ready() && !self.history.in_gesture()
     }
+    /// Abandons the gesture under way, as Escape during a slider drag does: the
+    /// settings go back to where it began, including whatever else the change
+    /// set (a panel turned on, white balance made Custom), and History records
+    /// nothing. Call it after the frame's [`Self::finish`]. Returns whether the
+    /// settings changed.
+    ///
+    /// A gesture [`Self::finish_gesture`] ended part-way (Undo, an Auto result
+    /// or a command during the drag) is a recorded step up to there: only the
+    /// rest is cancelled, since taking that step back would pull it from under
+    /// the one recorded after it.
+    pub fn cancel_gesture(&mut self) -> bool {
+        let Some(before) = self.history.cancel_gesture() else {
+            return false;
+        };
+        let from_clean = std::mem::take(&mut self.gesture_from_clean);
+        // A save made while it was held wrote it as a step, which the next
+        // save must take away even if it leaves no History.
+        let saved = std::mem::take(&mut self.gesture_saved);
+        if saved {
+            self.history_cleared = true;
+            self.save.mark_changed();
+        }
+        let changed = before != self.recipe;
+        if changed {
+            self.recipe = before;
+        }
+        if from_clean && !saved {
+            self.save.settled();
+        } else if changed {
+            self.save.mark_changed();
+        }
+        changed
+    }
     /// Ends a gesture still held as the settings were when `frame` began, as one
     /// History step: what changes later in the frame is a step of its own.
     pub fn finish_gesture_before(&mut self, frame: &Frame) {
         self.history.finish_gesture(frame.before());
+        self.gesture_saved = false;
+        self.gesture_from_clean = false;
     }
     /// Names the next History step `step`, for an edit whose own name would say
     /// less (a preset, a menu choice).
@@ -440,9 +479,14 @@ impl EditSession {
         let Opening { recipe, stored } = opening;
         self.id = next_session();
         self.frame_open = false;
-        self.set_whole(Source::Elsewhere, |s| s.recipe = recipe);
+        // Identities of this opening's own: none a mask had elsewhere, nor
+        // one taken from the masks of the photo edited before.
+        self.recipe = recipe;
+        self.identify_masks();
         self.history = self.new_history();
         self.history_cleared = false;
+        self.gesture_saved = false;
+        self.gesture_from_clean = false;
         self.save = SaveState::Clean;
         let protect = match stored {
             Stored::Nothing => None,
@@ -452,6 +496,7 @@ impl EditSession {
                     Ok(None) => None,
                     Ok(Some(saved)) => {
                         self.history = self.new_history().with_saved(saved, &self.recipe);
+                        self.identify_history();
                         None
                     }
                     Err(why) => Some(format!("{why}; edit protected")),
@@ -466,6 +511,16 @@ impl EditSession {
             self.save.protect(why.clone());
         }
         protect
+    }
+    /// Gives the masks of every state of a History read back with the edit,
+    /// which saves no identities, theirs: step by step outward from the
+    /// settings shown, each mask taking the identity of the one it aligns
+    /// with in the state next to it (`mask_moves`). So Undo, Redo and History
+    /// clicks through it, however far, need no alignment of their own.
+    fn identify_history(&mut self) {
+        let (before, after) = self.history.neighbours_mut();
+        identify_steps(&self.recipe.masks, before, self.id);
+        identify_steps(&self.recipe.masks, after, self.id);
     }
     /// Why a mask's raster or an AI Remove spot's patch the settings name can't
     /// be had as they describe it, if one can't.
@@ -603,6 +658,8 @@ impl EditSession {
         debug_assert!(!self.frame_open, "an editor frame records its own changes");
         // A gesture still held is a step of its own, up to where this began.
         self.history.finish_gesture(&before);
+        self.gesture_saved = false;
+        self.gesture_from_clean = false;
         model::edit::turn_on_edited_panel(&before, &mut self.recipe);
         if let Some(step) = step {
             self.history.label(step);
@@ -624,6 +681,7 @@ impl EditSession {
     }
     /// Starts a frame of the editor, which may edit the settings.
     pub fn begin(&mut self) -> Frame {
+        self.identify_masks();
         self.frame_open = true;
         self.history.begin_frame();
         Frame {
@@ -645,11 +703,23 @@ impl EditSession {
             return FrameOutcome::Unchanged;
         }
         self.frame_open = false;
+        // Masks the frame made take their identities before History keeps
+        // them.
+        self.identify_masks();
         if !self.history.is_replaying() {
             model::edit::turn_on_edited_panel(&frame.before, &mut self.recipe);
         }
+        let was_in_gesture = self.history.in_gesture();
+        let was_clean = !self.save.needs_save() && !self.save.is_protected();
         let held = gesture == Gesture::Held;
-        if self.history.observe(frame.before, &self.recipe, held) {
+        let observed = self.history.observe(frame.before, &self.recipe, held);
+        if !was_in_gesture && self.history.in_gesture() {
+            self.gesture_from_clean = was_clean;
+        } else if !self.history.in_gesture() {
+            self.gesture_saved = false;
+            self.gesture_from_clean = false;
+        }
+        if observed {
             self.save.mark_changed();
             FrameOutcome::Edited
         } else {
@@ -812,66 +882,202 @@ mod tests {
         assert!(!session.save_state().needs_save());
     }
 
-    #[test]
-    fn setting_the_settings_as_a_whole_counts_only_other_masks() {
-        let mut session = EditSession::default();
-        let mut other = session.recipe().clone();
-        other.exposure = 1.;
-        session.replace(other);
-        session.change(None, |r| r.masks.push(Default::default()));
-        assert_eq!(session.mask_lists(), 0);
-        // Another mask, though just like the one there.
-        let mut more = session.recipe().clone();
-        more.masks.push(Default::default());
-        session.replace(more);
-        assert_eq!(session.mask_lists(), 1);
-        assert!(session.undo());
-        assert_eq!(session.mask_lists(), 2);
-        // Back to the step that added the first mask.
-        assert!(session.jump(session.history().steps().0[0].at()));
-        assert_eq!(session.mask_lists(), 3);
+    fn brush(name: &str) -> MaskGroup {
+        MaskGroup {
+            name: name.into(),
+            components: vec![model::masks::MaskComponent::new(
+                model::masks::MaskShape::Brush { strokes: vec![] },
+            )],
+            ..Default::default()
+        }
     }
 
     #[test]
-    fn a_mask_is_followed_across_one_change_of_masks() {
-        let named = |name: &str| model::masks::MaskGroup {
-            name: name.into(),
-            ..Default::default()
-        };
+    fn a_mask_keeps_its_identity_through_history_and_its_edits() {
         let mut session = EditSession::default();
-        session.change(None, |r| r.masks = vec![named("A"), named("B"), named("C")]);
+        session.change(None, |r| r.masks = vec![brush("A"), brush("B"), brush("C")]);
+        let b = session.mask_id(1).expect("B");
+        assert_ne!(session.mask_id(0), Some(b));
         session.change(None, |r| {
             r.masks.remove(0);
         });
-        // B, selected at 0 once A is deleted.
-        let list = session.mask_list();
-        assert_eq!(session.follow_mask(list, 0), Some(0), "nothing moved");
+        assert_eq!(session.mask_index(b), Some(0));
         assert!(session.undo());
-        assert_ne!(session.mask_list(), list);
-        assert_eq!(session.follow_mask(list, 0), Some(1), "B, after A");
-        assert_eq!(session.follow_mask(list, 1), Some(2), "C");
-        // Edits in place keep the list.
-        let undone = session.mask_list();
-        session.change(None, |r| r.masks[1].amount = 0.5);
-        assert_eq!(session.mask_list(), undone);
-        // An Undo of one: the mask stays where it is.
+        assert_eq!(session.mask_index(b), Some(1), "after A, put back");
+        // Renamed and given another component in one step.
+        session.change(None, |r| {
+            r.masks[1].name = "Sky".into();
+            let c = r.masks[2].components[0].clone();
+            r.masks[1].components.push(c);
+        });
+        assert_eq!(session.mask_index(b), Some(1));
         assert!(session.undo());
-        assert_eq!(session.follow_mask(undone, 1), Some(1));
-        // Through both changes of masks: B stays at 1.
-        assert_eq!(session.follow_mask(list, 0), Some(1));
-        // Past the changes kept, it is no longer told.
-        for _ in 0..MASK_MOVES_KEPT {
-            assert!(session.redo() || session.undo());
-        }
-        assert_eq!(session.follow_mask(undone, 1), None);
-        // Nor in another photo, even with the same masks.
-        let now = session.mask_list();
+        assert_eq!(session.mask_index(b), Some(1), "undone");
+        assert!(session.redo());
+        assert_eq!(session.mask_index(b), Some(1), "redone");
+        // A History click back over every step, and forward again.
+        let steps = session.history().steps().0.len();
+        assert!(session.jump(session.history().start()));
+        assert_eq!(session.mask_index(b), None, "before it was made");
+        assert!(session.jump(session.history().steps().0[steps - 1].at()));
+        assert_eq!(session.recipe().masks[1].name, "Sky");
+        assert_eq!(session.mask_index(b), Some(1));
+        // A copy put beside it is another mask.
+        session.change(None, |r| {
+            let copy = r.masks[1].clone();
+            r.masks.insert(2, copy);
+        });
+        let copy = session.mask_id(2).expect("the copy");
+        assert_ne!(copy, b);
+        assert_eq!(session.mask_index(b), Some(1));
+        // Another photo opened, even with the same masks, holds none of them.
+        let same = session.recipe().clone();
         session.open(Opening {
-            recipe: session.recipe().clone(),
+            recipe: same,
             stored: Stored::Nothing,
         });
-        assert_eq!(session.follow_mask(now, 1), None);
-        assert_eq!(session.follow_mask(MaskList::default(), 0), None);
+        assert_eq!(session.mask_index(b), None);
+        assert_eq!(session.mask_index(copy), None);
+    }
+
+    /// The program's Undo of a step made before the photo was opened again
+    /// sets the undo log's copy, which holds the earlier opening's
+    /// identities: only this session's count, so the masks keep theirs.
+    #[test]
+    fn identities_of_an_earlier_opening_are_not_this_sessions() {
+        let mut session = EditSession::default();
+        session.open(Opening {
+            recipe: Recipe {
+                masks: vec![brush("A"), brush("B")],
+                ..Recipe::default()
+            },
+            stored: Stored::Nothing,
+        });
+        let before = session.recipe().clone();
+        session.change(None, |r| r.masks[1].adjust.exposure = 1.);
+        let after = session.recipe().clone();
+        session.open(Opening {
+            recipe: after,
+            stored: Stored::Nothing,
+        });
+        let (a, b) = (session.mask_id(0).unwrap(), session.mask_id(1).unwrap());
+        session.set(&before, Step::new("Undo", ""));
+        assert_eq!(session.recipe().masks[1].adjust.exposure, 0.);
+        assert_eq!(session.mask_index(a), Some(0), "A, untouched by the step");
+        assert_eq!(session.mask_index(b), Some(1), "B, one slider apart");
+        // Nor do settings from elsewhere bring another session's identities
+        // over this one's masks.
+        let mut other = EditSession::default();
+        other.change(None, |r| r.masks = vec![brush("D"), brush("E")]);
+        let mut pasted = other.recipe().clone();
+        pasted.masks[1] = session.recipe().masks[1].clone();
+        pasted.masks[1].id = other.recipe().masks[1].id;
+        assert!(session.replace_as_step(pasted, None));
+        assert_eq!(session.mask_index(a), None, "A replaced by D");
+        assert_eq!(session.mask_index(b), Some(1), "B, equal");
+        let d = session.recipe().masks[0].id;
+        assert_ne!(d, other.recipe().masks[0].id, "D has one of its own");
+    }
+
+    /// A History read back with the edit has its identities given once, step
+    /// by step, when the photo opens: a History click to the start and back
+    /// leaves every Undo and Redo between keeping the masks.
+    #[test]
+    fn a_history_read_back_keeps_identities_through_a_history_click() {
+        let s0 = Recipe {
+            masks: vec![brush("A"), brush("B")],
+            ..Recipe::default()
+        };
+        let mut s1 = s0.clone();
+        s1.masks[0].adjust.exposure = 1.;
+        let mut s2 = s1.clone();
+        s2.masks[1].adjust.exposure = 1.;
+        let mut s3 = s2.clone();
+        s3.masks.push(brush("C"));
+        let step = |r: &Recipe| model::saved_history::SavedStep {
+            name: "Mask".into(),
+            value: String::new(),
+            recipe: r.clone(),
+        };
+        let saved = model::saved_history::SavedHistory {
+            origin: s0,
+            steps: vec![step(&s1), step(&s2), step(&s3)],
+            applied: 3,
+        };
+        let mut session = EditSession::default();
+        session.open(Opening {
+            recipe: s3,
+            stored: Stored::Edit(StoredHistory::Saved(Box::new(saved))),
+        });
+        let ids = |s: &EditSession| [0, 1, 2].map(|i| s.recipe().masks.get(i).and_then(|m| m.id));
+        let [a, b, c] = ids(&session).map(Option::unwrap);
+        assert!(session.jump(session.history().start()));
+        assert_eq!(
+            (session.mask_index(a), session.mask_index(b)),
+            (Some(0), Some(1))
+        );
+        assert!(session.redo() && session.redo() && session.redo());
+        assert_eq!(
+            ids(&session),
+            [Some(a), Some(b), Some(c)],
+            "back where it opened"
+        );
+        assert!(session.undo());
+        assert_eq!(
+            (session.mask_index(a), session.mask_index(b)),
+            (Some(0), Some(1))
+        );
+        assert!(session.undo() && session.undo());
+        assert_eq!(
+            (session.mask_index(a), session.mask_index(b)),
+            (Some(0), Some(1))
+        );
+        assert!(session.jump(session.history().steps().0[2].at()));
+        assert_eq!(
+            ids(&session),
+            [Some(a), Some(b), Some(c)],
+            "a click there and back"
+        );
+    }
+
+    #[test]
+    fn masks_read_without_identities_take_those_of_the_masks_they_replace() {
+        // A History read back with the edit: its states' masks have none.
+        let origin = Recipe {
+            masks: vec![brush("A"), brush("B")],
+            ..Recipe::default()
+        };
+        let mut lighter = origin.clone();
+        lighter.masks[1].adjust.exposure = 1.;
+        let saved = model::saved_history::SavedHistory {
+            origin,
+            steps: vec![model::saved_history::SavedStep {
+                name: "Mask".into(),
+                value: String::new(),
+                recipe: lighter.clone(),
+            }],
+            applied: 1,
+        };
+        let mut session = EditSession::default();
+        session.open(Opening {
+            recipe: lighter,
+            stored: Stored::Edit(StoredHistory::Saved(Box::new(saved))),
+        });
+        let (a, b) = (session.mask_id(0).unwrap(), session.mask_id(1).unwrap());
+        assert!(session.undo());
+        assert_eq!(session.recipe().masks[1].adjust.exposure, 0.);
+        assert_eq!(session.mask_index(b), Some(1), "B, one change apart");
+        // Settings from elsewhere: an equal mask keeps its identity, another
+        // is a mask of their own.
+        let mut preset = session.recipe().clone();
+        for mask in &mut preset.masks {
+            mask.id = None;
+        }
+        preset.masks[1].amount = 0.5;
+        assert!(session.replace_as_step(preset, None));
+        assert_eq!(session.mask_index(a), Some(0));
+        assert_eq!(session.mask_index(b), None);
+        assert!(session.mask_id(1).is_some());
     }
 
     #[test]
@@ -943,7 +1149,7 @@ mod tests {
         // Outside a frame.
         let mut session = EditSession::default();
         assert!(session.replace_as_step(more.clone(), Some(Step::new("Paste Settings", ""))));
-        assert_eq!(session.mask_lists(), 1);
+        assert!(session.recipe().masks[0].id.is_some(), "identified");
         let (steps, applied) = session.history().steps();
         assert_eq!((steps[0].name.as_str(), applied), ("Paste Settings", 1));
         assert!(session.save_state().needs_save());
@@ -957,7 +1163,7 @@ mod tests {
         session.finish(frame, Gesture::Released);
         let (steps, applied) = session.history().steps();
         assert_eq!((steps[0].name.as_str(), applied), ("Reset Settings", 1));
-        assert_eq!(session.mask_lists(), 1);
+        assert!(session.recipe().masks[0].id.is_some(), "identified");
         assert!(session.undo());
         assert_eq!(*session.recipe(), Recipe::default());
         // The settings already as asked: no step, and no name for the next.
@@ -1056,6 +1262,131 @@ mod tests {
         session.change(None, |r| r.exposure = 2.);
         session.forget_unsaved_changes();
         assert!(!session.save_state().needs_save());
+    }
+
+    /// Escape during a slider drag: the settings go back to where the drag
+    /// began, side effects and all, and History records nothing, not even the
+    /// drag's name on the next step.
+    #[test]
+    fn a_cancelled_gesture_goes_back_to_where_it_began_and_records_nothing() {
+        let mut session = EditSession::default();
+        session.change(None, |r| r.whites = 0.1);
+        let start = session.recipe().clone();
+        let frame = session.begin();
+        session.recipe_mut().exposure = 0.5;
+        // As a slider's setting changes another (Temp sets white balance to Custom).
+        session.recipe_mut().contrast = 0.2;
+        session.name_next_step(Step::new("Exposure", "+0.50"));
+        session.finish(frame, Gesture::Held);
+        let saving = session.begin_save().unwrap();
+        assert!(session.finish_save(saving.ticket, Ok(())));
+        // The slider puts its own value back in the frame Escape comes in.
+        let frame = session.begin();
+        session.recipe_mut().exposure = 0.;
+        session.finish(frame, Gesture::Held);
+        assert!(session.cancel_gesture());
+        assert_eq!(*session.recipe(), start);
+        assert!(session.save_state().needs_save(), "saved mid-drag");
+        let frame = session.begin();
+        session.finish(frame, Gesture::Released);
+        assert_eq!(session.history().steps().1, 1);
+        session.change(None, |r| r.blacks = -0.1);
+        let (steps, applied) = session.history().steps();
+        assert_eq!(applied, 2);
+        assert_ne!(steps[1].name, "Exposure");
+        assert!(!session.cancel_gesture(), "nothing under way");
+    }
+
+    /// A save made mid-drag writes the drag as a step: cancelling it replaces
+    /// that History, though none is left, so reopening doesn't bring it back.
+    #[test]
+    fn a_cancelled_gesture_saved_while_held_is_taken_from_the_stored_history() {
+        let mut session = EditSession::default();
+        let frame = session.begin();
+        session.recipe_mut().exposure = 0.5;
+        session.finish(frame, Gesture::Held);
+        let saving = session.begin_save().unwrap();
+        assert!(matches!(saving.history_update(), HistoryUpdate::Replace(h) if h.steps.len() == 1));
+        assert!(session.finish_save(saving.ticket, Ok(())));
+        assert!(session.cancel_gesture());
+        let saving = session.begin_save().expect("the cancel is saved");
+        assert!(matches!(saving.history_update(), HistoryUpdate::Replace(h) if h.steps.is_empty()));
+        // A gesture that ended as a step, saved while held, leaves later
+        // cancels as they were: with no save of their own, nothing to replace.
+        let mut session = EditSession::default();
+        let frame = session.begin();
+        session.recipe_mut().exposure = 0.5;
+        session.finish(frame, Gesture::Held);
+        let saving = session.begin_save().unwrap();
+        assert!(session.finish_save(saving.ticket, Ok(())));
+        let frame = session.begin();
+        session.finish(frame, Gesture::Released);
+        assert!(session.undo());
+        let saving = session.begin_save().unwrap();
+        assert!(session.finish_save(saving.ticket, Ok(())));
+        let frame = session.begin();
+        session.recipe_mut().contrast = 0.2;
+        session.finish(frame, Gesture::Held);
+        assert!(session.cancel_gesture());
+        assert!(!session.history_cleared);
+        // `change()` ending a mid-drag-saved gesture clears `gesture_saved` too.
+        let mut session = EditSession::default();
+        let frame = session.begin();
+        session.recipe_mut().exposure = 0.5;
+        session.finish(frame, Gesture::Held);
+        let saving = session.begin_save().unwrap();
+        assert!(session.finish_save(saving.ticket, Ok(())));
+        session.change(None, |r| r.blacks = -0.1);
+        assert!(!session.gesture_saved);
+    }
+
+    /// Cancelling a drag on a clean edit with no mid-drag save leaves nothing
+    /// to save; an earlier unsaved edit or an analysis stored mid-drag stays
+    /// pending.
+    #[test]
+    fn a_cancelled_gesture_from_clean_leaves_nothing_to_save() {
+        let mut session = EditSession::default();
+        assert!(!session.save_state().needs_save());
+        let frame = session.begin();
+        session.recipe_mut().exposure = 0.5;
+        session.finish(frame, Gesture::Held);
+        let frame = session.begin();
+        session.recipe_mut().exposure = 0.;
+        session.finish(frame, Gesture::Held);
+        assert!(!session.cancel_gesture());
+        assert!(!session.save_state().needs_save());
+
+        // Side effects restored by `cancel_gesture` also return to clean.
+        let frame = session.begin();
+        session.recipe_mut().exposure = 0.5;
+        session.recipe_mut().contrast = 0.2;
+        session.finish(frame, Gesture::Held);
+        let frame = session.begin();
+        session.recipe_mut().exposure = 0.;
+        session.finish(frame, Gesture::Held);
+        assert!(session.cancel_gesture());
+        assert!(!session.save_state().needs_save());
+
+        // An earlier unsaved edit stays pending when a later drag is cancelled.
+        session.change(None, |r| r.whites = 0.1);
+        assert!(session.save_state().needs_save());
+        let frame = session.begin();
+        session.recipe_mut().exposure = 0.5;
+        session.finish(frame, Gesture::Held);
+        assert!(session.cancel_gesture());
+        assert!(session.save_state().needs_save());
+
+        // Analysis stored mid-drag stays pending even when the drag is cancelled.
+        session.save_state_mut().saved();
+        let frame = session.begin();
+        session.recipe_mut().exposure = 0.5;
+        session.finish(frame, Gesture::Held);
+        session.store_analysis(|r, _| {
+            r.upright.corrections = vec![[0.; 9]];
+            true
+        });
+        assert!(session.cancel_gesture());
+        assert!(session.save_state().needs_save());
     }
 
     #[test]

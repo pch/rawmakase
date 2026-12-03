@@ -1690,8 +1690,13 @@ follows each item.
     stopped, an Export as Catalog over an existing one, a legacy sidecar's
     file changed), which are still text. Deferred until an embedder asks:
     the library's catalog handle (which would register the mask reader for
-    the catalog an app shows), its `catalog` feature, and the Library's
-    sort moving to `rawmakase-catalog`.
+    the catalog an app shows) and its `catalog` feature. The Library's sort
+    moved to `rawmakase-catalog` (`catalog::sort`,
+    [#1484](https://github.com/pch/rawmakase/pull/1484)), with the
+    folder stacks' regrouping: an app linking the catalog crate gets the
+    desktop's order from `Catalog::photos`, `Sort::keys`, `Sort::sort` and,
+    in All Photographs and folders, `stacked`; the library shows it once it
+    has that feature.
     *Built, corrected* (2026-11-29): the computer, the folders file
     operations protect, the legacy sidecar's folder and the file readers are
     not passed to each operation that reads them but given once, as one
@@ -1946,8 +1951,11 @@ stages 5 and 6.
   `render` and `render-batch` print. Guides that correct nothing are left
   for the export to measure and report; guides that correct as nearly as
   they allow are measured when the preset is applied, so the frame matches
-  the export, and their reason is not reported (`Applied` could carry it,
-  when an app asks).
+  the export. Both say why in `Applied::upright`, a typed `UprightIssue`
+  that `Notice::GuidedUpright` holds too
+  ([#1485](https://github.com/pch/rawmakase/pull/1485); other results it
+  measures and doesn't report are
+  [#1486](https://github.com/pch/rawmakase/issues/1486)).
 - *Explicit, two ways* (stage 4). The RAW decoders' file readers reach a
   catalog by one route, its opener: `NewPhotoDefaults` is what Preferences
   give, and nothing else. Imports go where the libraries look first
@@ -2200,6 +2208,25 @@ Additions are left out unless they replace something.
   `retouch::size_fixed`; Red Eye's are `red_eye::{Target, click,
   CorrectionDrag, Search, set_type, switch_catchlight, finish_edit,
   update_step}`, with `Search::correction` refusing as `InvalidCorrection`.
+
+**After the tool rules**, from Safelight's remaining asks:
+- [#1484](https://github.com/pch/rawmakase/pull/1484): the Library's sort
+  orders are `rawmakase_catalog::catalog::sort` (`Sort` with `keys`, which
+  returns the catalog's error, and `sort`, `capture_order`, `stacked`); the
+  desktop's order is `Catalog::photos`, then `Sort::keys`, `Sort::sort` and,
+  in All Photographs and folders, `stacked`.
+- [#1485](https://github.com/pch/rawmakase/pull/1485): `Photo::apply_settings`
+  returns `Applied` where it returned the `Recipe` (`Applied::recipe`), with
+  `skipped` and `substitute` filled as `apply_preset`'s; `Applied::upright`
+  is a `GuidedUpright` with an `UprightIssue`, which `Notice::GuidedUpright`
+  holds where it held its message; `interop::presets::Preset::ignored_white_balance`
+  is public.
+- [#1489](https://github.com/pch/rawmakase/pull/1489): the library's
+  features are additive. `ExportRequest` and `GpuBackend` are
+  `#[non_exhaustive]`: a request is made by `ExportRequest::new` and set in
+  place, its AI Denoise by `set_ai_denoise` (the `ai-denoise` feature), and
+  a match on a backend has a `_` arm. The handles stay `UnwindSafe` and
+  `RefUnwindSafe` with any feature.
 
 **Outside the library's stages**, from the desktop's own work in the same
 weeks: `gpu::Display::scope` and `Frame::scope` (the vectorscope,

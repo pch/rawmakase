@@ -43,6 +43,9 @@ python3 write_looks.py work ../../assets/looks/fuji-ish
 Both variables need absolute paths: Cargo runs the test from its crate's folder.
 Run preparation again for existing work folders so the fitter can check the
 recorded lattice camera model against the RAF.
+`capture.py` records the camera model in each lattice it writes, and preparation
+refuses a lattice captured on another body. Older lattices carry no model; for
+those it refuses a lattice holding simulations the named model lacks.
 
 The raw file only lends its camera's metadata (matrix, size, exposure shift); any
 DR100 file of the same body will do, such as raw.pixls.us's X100F samples. The fit

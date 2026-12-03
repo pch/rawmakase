@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 /// Sends `request` through the control socket announced in `data`, running
 /// the editor's control requests until it is answered.
-fn ask(e: &mut Editor, data: &std::path::Path, request: Value) -> Value {
+pub(super) fn ask(e: &mut Editor, data: &std::path::Path, request: Value) -> Value {
     let connection = rawmakase_ctl::Connection::read(data).unwrap();
     let reply = std::thread::spawn(move || connection.request(request));
     let ctx = e.context.clone();
@@ -27,7 +27,7 @@ fn ask(e: &mut Editor, data: &std::path::Path, request: Value) -> Value {
 
 /// The editor's catalog photos and a control socket announced in a data
 /// folder of its own.
-fn editor() -> (tempfile::TempDir, tempfile::TempDir, Editor, Vec<PhotoId>) {
+pub(super) fn editor() -> (tempfile::TempDir, tempfile::TempDir, Editor, Vec<PhotoId>) {
     let (dir, mut e, mut ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"]).unwrap();
     ids.sort();
     let data = tempfile::tempdir().unwrap();

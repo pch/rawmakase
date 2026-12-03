@@ -5,6 +5,7 @@ mod global;
 mod haze;
 pub(crate) mod hdr_whites;
 mod measures;
+pub(crate) mod print;
 pub(crate) use global::{
     GlobalTone, MASK_VALUES, SLIDER_STEP, SLIDERS, T_FIRST, T_SAMPLES, T_STEP, U_FIRST, U_SAMPLES,
     U_STEP, Y_FIRST, Y_SAMPLES, Y_STEP, gpu_mask_table, rgb_tone,
@@ -56,11 +57,15 @@ pub(crate) fn needs_haze(r: &Recipe) -> bool {
             .any(|m| m.is_active() && m.adjust.dehaze != 0.)
 }
 impl SceneTone {
+    /// A converted negative's stage ([`crate::develop::negative::renders_as_print`])
+    /// leaves out the default white point and black, and rolls the frame's highlights
+    /// above white off into it ([`mod@print`]); its controls work as on any photo.
     pub(crate) fn new(r: &Recipe, measures: &PhotoMeasures, haze: Option<Dehazing>) -> Self {
-        let black_point = r
-            .profile
-            .as_ref()
-            .is_none_or(|p| p.black_render() != crate::camera_profiles::BlackRender::None);
+        let print = crate::develop::negative::renders_as_print(r);
+        let black_point = !print
+            && r.profile
+                .as_ref()
+                .is_none_or(|p| p.black_render() != crate::camera_profiles::BlackRender::None);
         if r.hdr.is_active() {
             return Self {
                 global: GlobalTone::hdr(
@@ -76,6 +81,17 @@ impl SceneTone {
                 hdr: true,
             };
         }
+        // A print renders in SDR only: an HDR master refuses a conversion
+        // (`model::hdr::check_recipe`, and `check_hdr_file` for an HDR file), so the
+        // HDR stage above never prepares one.
+        let printed;
+        let (measures, shoulder) = if print {
+            let shoulder = print::Shoulder::reaching((measures.max + r.exposure).exp2());
+            printed = print::measures(measures, r.exposure, shoulder);
+            (&printed, Some(shoulder))
+        } else {
+            (measures, None)
+        };
         Self {
             global: GlobalTone::new(
                 [
@@ -90,7 +106,8 @@ impl SceneTone {
                 measures.dark_key(r.exposure),
                 black_point,
                 measures.rendered,
-            ),
+            )
+            .with_shoulder(shoulder),
             dehaze: r.effects.dehaze,
             haze,
             hdr: false,

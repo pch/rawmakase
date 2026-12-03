@@ -1337,6 +1337,104 @@ pub(in crate::app) const SLIDER_ROW: f32 = 42.;
 pub(in crate::app) const SLIDER_LABEL: f32 = 18.;
 /// Width of a slider's number field above its rail.
 const SLIDER_VALUE_WIDTH: f32 = 52.;
+/// A drag of a slider, along its rail or on its number. Along the rail the
+/// knob follows the pointer's movement rather than its position, so Shift can
+/// slow it mid-drag without a jump. One slider is dragged at a time, so the
+/// window keeps one, under [`slider_drag_id`].
+#[derive(Clone, Copy)]
+struct SliderDrag {
+    /// The slider, as the id of its row's `Ui`.
+    slider: egui::Id,
+    /// The value when the drag began, which Escape puts back.
+    from: f32,
+    /// Where on screen the knob would be without the rail's ends holding it;
+    /// unused while the number is dragged.
+    /// Kept unclamped during normal drags, so dragging past an end and back
+    /// returns the knob to the pointer; re-anchored when Shift is pressed, so
+    /// pulling back doesn't cross 10× the overshoot.
+    at: f32,
+    /// The pointer's x in the frame before.
+    pointer: f32,
+    /// Whether Shift was held in the frame before.
+    fine: bool,
+    /// The pass the slider last drew the drag in.
+    pass: u64,
+    cancel: DragCancel,
+}
+/// How far Escape has gone in cancelling a [`SliderDrag`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DragCancel {
+    /// The drag goes on.
+    No,
+    /// Escape was pressed this pass, for the slider to put its value back.
+    Asked,
+    /// The value is back; the slider ignores the pointer until it is let go.
+    Done,
+}
+fn slider_drag_id() -> egui::Id {
+    egui::Id::new("rawmakase-slider-drag")
+}
+fn slider_cancelled_id() -> egui::Id {
+    egui::Id::new("rawmakase-slider-drag-cancelled")
+}
+/// Takes an Escape pressed during a slider drag, before the frame's keys are
+/// read, so that it cancels the drag and doesn't also close a tool, Masking
+/// or the whole-window mode. egui itself drops the drag on Escape; the slider
+/// puts its value back as it is drawn.
+pub(in crate::app) fn take_slider_escape(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    let Some(mut drag) = ctx.data(|d| d.get_temp::<SliderDrag>(slider_drag_id())) else {
+        return;
+    };
+    // Escape before the button is let go: the release may come in the same
+    // frame, after it.
+    let before_release = ctx.input(|i| {
+        let escape = i.events.iter().position(|e| {
+            matches!(
+                e,
+                egui::Event::Key {
+                    key: egui::Key::Escape,
+                    pressed: true,
+                    ..
+                }
+            )
+        });
+        let release = i.events.iter().position(|e| {
+            matches!(
+                e,
+                egui::Event::PointerButton {
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    ..
+                }
+            )
+        });
+        match (escape, release) {
+            (Some(escape), Some(release)) => escape < release,
+            (Some(_), None) => i.pointer.primary_down(),
+            (None, _) => false,
+        }
+    });
+    // A drag the slider drew in the pass before: one whose slider is no longer
+    // drawn holds nothing.
+    if drag.cancel == DragCancel::No
+        && drag.pass + 1 == pass
+        && before_release
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        drag.cancel = DragCancel::Asked;
+        ctx.data_mut(|d| d.insert_temp(slider_drag_id(), drag));
+    }
+}
+/// Whether a slider drag was cancelled with Escape in this pass, for the edit
+/// frame to put back what else the drag changed with
+/// [`crate::edit_session::EditSession::cancel_gesture`].
+pub(in crate::app) fn slider_drag_cancelled(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<u64>(slider_cancelled_id())) == Some(pass)
+}
+/// How much of the pointer's movement a Shift-dragged slider follows.
+const SLIDER_FINE_DRAG: f32 = 0.1;
 /// Lightroom-style slider. Normalized ranges within ±1 display as integers
 /// (×100), matching Lightroom's numbers while the recipe keeps its units.
 pub(in crate::app) fn slider(
@@ -1363,6 +1461,9 @@ pub(in crate::app) enum SliderEvent {
     /// Its label held: the value is its default for this frame, for
     /// [`PeekScope`]'s owner to show and put back.
     Peeked,
+    /// Its rail held down with Alt (Option), clicked or dragged: what Lightroom
+    /// shows a slider's Alt view for, each frame it stays held.
+    AltHeld,
 }
 /// A press on a slider's label released within this many seconds is a click, and
 /// held longer is none. Only a press held longer peeks.
@@ -1569,6 +1670,10 @@ pub(in crate::app) struct SliderStyle<'a> {
     pub scale: params::Scale,
     /// What dragging snaps to, as Exposure's 0.05 EV; typed values stay exact.
     pub drag_step: Option<f32>,
+    /// What the number beside the rail steps by, in shown units: per arrow key
+    /// while it is being typed in, per screen-reader step, and per point it is
+    /// dragged. A 500th of the rail when `None`.
+    pub number_step: Option<f32>,
     /// A hue wheel of 0–360° as the rail.
     pub hue_rail: bool,
     /// What a typed value may be, `(low, high)`, when wider than the rail: a
@@ -1678,6 +1783,7 @@ fn descriptor_slider<Id>(
         gradient,
         scale: d.scale(),
         drag_step: d.drag_step,
+        number_step: None,
         hue_rail: false,
         typed: Some((*d.valid.start(), *d.valid.end())),
         selected,
@@ -1732,6 +1838,7 @@ pub(in crate::app) fn slider_styled(
         gradient,
         scale: rail_scale,
         drag_step: snap,
+        number_step,
         hue_rail,
         typed,
         selected,
@@ -1779,7 +1886,34 @@ pub(in crate::app) fn slider_styled(
         rail_scale.value_at(t, &(start..=end))
     };
     let before = *value;
+    // Put back by Escape this frame: no History step is named for it.
+    let mut cancelled = false;
     ui.push_id(label, |ui| {
+        let pass = ui.ctx().cumulative_pass_nr();
+        let drag = ui
+            .data(|d| d.get_temp::<SliderDrag>(slider_drag_id()))
+            .filter(|d| d.slider == ui.id());
+        // Escaped: back where the drag began, and still until let go. Handled
+        // before the number field draws so it shows the restored value in the
+        // same frame as the knob. Only in the pass Escape came in, so a slider
+        // drawn again later never puts back a stale value.
+        let mut drag_cancelled = false;
+        if let Some(mut drag) = drag
+            && drag.cancel != DragCancel::No
+        {
+            if drag.cancel == DragCancel::Asked && drag.pass + 1 == pass {
+                *value = drag.from;
+                cancelled = true;
+                ui.data_mut(|d| d.insert_temp(slider_cancelled_id(), pass));
+            }
+            drag.cancel = DragCancel::Done;
+            if ui.input(|i| i.pointer.primary_down()) {
+                ui.data_mut(|d| d.insert_temp(slider_drag_id(), drag));
+            } else {
+                ui.data_mut(|d| d.remove::<SliderDrag>(slider_drag_id()));
+            }
+            drag_cancelled = true;
+        }
         ui.add_space(SLIDER_GAP);
         let (row, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), SLIDER_ROW), Sense::hover());
@@ -1818,12 +1952,14 @@ pub(in crate::app) fn slider_styled(
                 palette.tone(Tone::SOFT),
             );
         }
-        event = label_event(ui, &label_response);
-        if event == SliderEvent::Reset && auto && shift {
-            event = SliderEvent::Auto;
-        }
-        if matches!(event, SliderEvent::Reset | SliderEvent::Peeked) {
-            *value = default.clamp(start, end);
+        if !drag_cancelled {
+            event = label_event(ui, &label_response);
+            if event == SliderEvent::Reset && auto && shift {
+                event = SliderEvent::Auto;
+            }
+            if matches!(event, SliderEvent::Reset | SliderEvent::Peeked) {
+                *value = default.clamp(start, end);
+            }
         }
         let value_rect = Rect::from_min_max(
             Pos2::new(row.right() - SLIDER_VALUE_WIDTH, row.top()),
@@ -1910,16 +2046,23 @@ pub(in crate::app) fn slider_styled(
                             egui::DragValue::new(&mut displayed)
                                 .range(typed_low * scale..=typed_high * scale)
                                 .clamp_existing_to_range(false)
-                                .speed(span * scale / 500.)
+                                .speed(number_step.unwrap_or(span * scale / 500.))
                                 .custom_formatter(move |v, _| format_value(v, decimals, signed))
-                                .custom_parser(|s| s.trim().trim_start_matches('+').parse().ok()),
+                                // NaN parses, but egui's limits would make it a range end.
+                                .custom_parser(|s| {
+                                    s.trim()
+                                        .trim_start_matches('+')
+                                        .parse()
+                                        .ok()
+                                        .filter(|n: &f64| !n.is_nan())
+                                }),
                         ),
                         name.unwrap_or(label),
                     )
                 },
             )
             .inner;
-        if value_response.changed() {
+        if !drag_cancelled && value_response.changed() {
             // Dragging the number, the arrow keys stepping it while it has focus, or a
             // screen reader stepping it, move it relative to where it was; anything
             // else was typed.
@@ -1936,6 +2079,26 @@ pub(in crate::app) fn slider_styled(
                 start..=end,
                 (typed_low, typed_high),
             );
+        }
+        // Dragging the number is a drag Escape puts back, as one of the rail is.
+        if !drag_cancelled && value_response.dragged() {
+            let started = value_response.drag_started();
+            let mut drag = ui
+                .data(|d| d.get_temp::<SliderDrag>(slider_drag_id()))
+                .filter(|d| d.slider == ui.id() && !started)
+                .unwrap_or(SliderDrag {
+                    slider: ui.id(),
+                    from: before,
+                    at: 0.,
+                    pointer: 0.,
+                    fine: false,
+                    pass: 0,
+                    cancel: DragCancel::No,
+                });
+            if drag.cancel == DragCancel::No {
+                drag.pass = ui.ctx().cumulative_pass_nr();
+                ui.data_mut(|d| d.insert_temp(slider_drag_id(), drag));
+            }
         }
         let area = Rect::from_min_max(Pos2::new(row.left(), row.top() + SLIDER_LABEL), row.max);
         let response = ui.interact(area, ui.id().with("rail"), Sense::click_and_drag());
@@ -2004,7 +2167,9 @@ pub(in crate::app) fn slider_styled(
                 Stroke::new(1., palette.tone(Tone::DISABLED)),
             );
         }
-        if response.double_clicked() && auto && shift {
+        if drag_cancelled {
+            // Handled above before the number field drew.
+        } else if response.double_clicked() && auto && shift {
             event = SliderEvent::Auto;
         } else if response.double_clicked() {
             *value = default.clamp(start, end);
@@ -2015,14 +2180,71 @@ pub(in crate::app) fn slider_styled(
         } else if (response.dragged() || response.clicked() && !(auto && shift))
             && let Some(p) = response.interact_pointer_pos()
         {
-            let v = from_rail(p.x, travel);
-            let v = snap.map_or(v, |snap| (v / snap).round() * snap);
-            *value = v.clamp(start, end);
+            let fine = ui.input(|i| i.modifiers.shift);
+            let knob = to_rail(*value, travel);
+            // A press on the knob holds it where it is; one beside it jumps it there.
+            let grab = |x: f32| {
+                if (x - knob).abs() <= SLIDER_KNOB_HOVERED {
+                    knob
+                } else {
+                    x
+                }
+            };
+            let at = if response.dragged() {
+                let mut drag = drag
+                    .filter(|_| !response.drag_started())
+                    .unwrap_or_else(|| {
+                        let origin = ui.input(|i| i.pointer.press_origin()).map_or(p.x, |o| o.x);
+                        SliderDrag {
+                            slider: ui.id(),
+                            from: before,
+                            at: grab(origin),
+                            pointer: origin,
+                            fine: false,
+                            pass,
+                            cancel: DragCancel::No,
+                        }
+                    });
+                if fine && !drag.fine {
+                    drag.at = drag.at.clamp(travel.left(), travel.right());
+                }
+                drag.fine = fine;
+                drag.pass = pass;
+                let delta = p.x - drag.pointer;
+                drag.pointer = p.x;
+                drag.at += if fine {
+                    delta * SLIDER_FINE_DRAG
+                } else {
+                    delta
+                };
+                ui.data_mut(|d| d.insert_temp(slider_drag_id(), drag));
+                drag.at
+            } else {
+                grab(p.x)
+            };
+            if at != knob {
+                let v = from_rail(at, travel);
+                let v = snap.map_or(v, |snap| (v / snap).round() * snap);
+                *value = v.clamp(start, end);
+            }
         } else if let Some(nudge) = hovered_nudge(ui, row) {
             // Lightroom's keys over a hovered slider: Up and Down move it by its
             // smallest shown step, ten with Shift.
             let unit = snap.unwrap_or(10f32.powi(-(decimals as i32)) / scale);
             *value = crate::model::params::nudged(*value, nudge * unit, start..=end);
+        }
+        if drag.is_some_and(|d| d.cancel == DragCancel::No)
+            && !response.dragged()
+            && !value_response.dragged()
+        {
+            ui.data_mut(|d| d.remove::<SliderDrag>(slider_drag_id()));
+        }
+        if !drag_cancelled
+            && event == SliderEvent::None
+            && response.is_pointer_button_down_on()
+            && ui.input(|i| i.focused && i.pointer.primary_down() && i.modifiers.alt)
+        {
+            event = SliderEvent::AltHeld;
         }
         let x = to_rail(*value, travel);
         if gradient.is_none() {
@@ -2063,17 +2285,18 @@ pub(in crate::app) fn slider_styled(
         };
         response.on_hover_text(if peek_allowed(ui) {
             format!(
-                "Drag to adjust · double-click to reset{auto_tip} · hold the name to see it at \
-                 its default. Drag or type the number for precise edits."
+                "Drag to adjust (Shift: finely, Esc: cancel) · double-click to reset{auto_tip} · \
+                 hold the name to see it at its default. Drag or type the number for precise \
+                 edits."
             )
         } else {
             format!(
-                "Drag to adjust · double-click to reset{auto_tip}. Drag or type the number for \
-                 precise edits."
+                "Drag to adjust (Shift: finely, Esc: cancel) · double-click to reset{auto_tip}. \
+                 Drag or type the number for precise edits."
             )
         });
     });
-    if *value != before {
+    if *value != before && !cancelled {
         let context = edit_context(ui);
         let name = if label.is_empty() {
             context
@@ -3390,6 +3613,15 @@ mod slider_tests {
         assert_eq!(type_into_exposure(0., "-7.5"), -7.5);
         assert_eq!(type_into_exposure(0., "9"), 8.);
         assert_eq!(type_into_exposure(0., "1.25"), 1.25);
+    }
+
+    #[test]
+    fn typed_nan_changes_nothing() {
+        // NaN parses as a number, which egui's limits would make a range end.
+        for typed in ["nan", "NaN", "+nan", "-nan", "inf"] {
+            let expected = if typed == "inf" { 8. } else { 1.5 };
+            assert_eq!(type_into_exposure(1.5, typed), expected, "{typed}");
+        }
     }
 
     /// Exposure's number field dragged by `dx` points from `start`.

@@ -320,6 +320,7 @@ names where they have one. Fixed commands keep their keys.
 | `merge_hdr` | Merge the selected photos to HDR |
 | `merge_panorama` | Merge the selected photos to a panorama |
 | `edit_in` | Edit in the first external editor (Cmd+E, in the Library and Develop) |
+| `metadata:save` | Save Metadata to Files (Cmd+S) |
 | `rotate_left` | Rotate left |
 | `rotate_right` | Rotate right |
 | `reset_crop` | Reset the crop, straightening, rotation and flips (Cmd+Alt+R, in Develop) |

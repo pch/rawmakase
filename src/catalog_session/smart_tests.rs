@@ -48,6 +48,7 @@ fn members(
     let mut found = evaluate(
         session.catalog(),
         &[(id, Ok(group.clone()))],
+        &HashSet::new(),
         &clock(),
         synonyms,
         &AtomicBool::new(false),
@@ -228,6 +229,7 @@ fn edit_facts_are_read_when_a_rule_asks() -> Result<()> {
     let found = evaluate(
         session.catalog(),
         &[(id, Ok(recent))],
+        &HashSet::new(),
         &today,
         &no,
         &AtomicBool::new(false),
@@ -244,6 +246,7 @@ fn an_unsupported_rule_lists_no_photos_with_its_reason() -> Result<()> {
     let found = evaluate(
         session.catalog(),
         &[(CollectionId(1), Ok(likes)), (CollectionId(2), Ok(five))],
+        &HashSet::new(),
         &clock(),
         &Synonyms::new(),
         &AtomicBool::new(false),
@@ -369,6 +372,7 @@ fn a_superseded_job_is_cancelled_not_doubled() -> Result<()> {
             CollectionId(9),
             Ok(rule("rating", ">=", Some(Value::Number(0.)))),
         )],
+        &HashSet::new(),
         &clock(),
         &Synonyms::new(),
         &AtomicBool::new(true),
@@ -511,6 +515,7 @@ fn smart_collections_at_100k() -> Result<()> {
         let found = evaluate(
             session.catalog(),
             &smart,
+            &HashSet::new(),
             &clock(),
             &Synonyms::new(),
             &AtomicBool::new(false),
@@ -522,5 +527,35 @@ fn smart_collections_at_100k() -> Result<()> {
             .sum();
         println!("100k photos, 20 smart collections: {took:?} ({total} memberships)");
     }
+    Ok(())
+}
+
+#[test]
+fn notes_are_searched_except_by_rules_imported_from_lightroom() -> Result<()> {
+    let (_dir, mut session, ids) = session()?;
+    session.edit_descriptive(
+        &[ids[0]],
+        DescriptiveEdit::Note("Ask Anna about the print".into()),
+    )?;
+    let anna = rule("all", "any", text("anna"));
+    let (made_here, imported) = (CollectionId(1), CollectionId(2));
+    let found = evaluate(
+        session.catalog(),
+        &[(made_here, Ok(anna.clone())), (imported, Ok(anna))],
+        &HashSet::from([imported]),
+        &clock(),
+        &Synonyms::new(),
+        &AtomicBool::new(false),
+    )?;
+    assert_eq!(
+        found[&made_here].as_ref().unwrap(),
+        &HashSet::from([ids[0]])
+    );
+    assert!(found[&imported].as_ref().unwrap().is_empty());
+    let noted = rule(crate::collection_rules::NOTE, "notEmpty", None);
+    assert_eq!(
+        members(&session, &noted, &Synonyms::new())?,
+        HashSet::from([ids[0]])
+    );
     Ok(())
 }

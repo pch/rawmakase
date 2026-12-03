@@ -117,6 +117,11 @@ pub(crate) struct CatalogSession {
     smart: smart::Smart,
     /// Each smart collection's rules, by collection.
     smart_rules: HashMap<CollectionId, crate::catalog::SmartRules>,
+    /// Per-catalog XMP sidecar writing preferences cached from `meta`.
+    sidecar_settings: crate::catalog::SidecarSettings,
+    /// Set whenever a metadata mutation ran while automatic XMP sidecar writing
+    /// is enabled so [`crate::app::library::Library`] nudges its writer.
+    sidecar_dirty: bool,
 }
 
 /// The last structural generation given out, by any session: unique across
@@ -307,9 +312,7 @@ impl CatalogSession {
     /// Orders the photos by capture time, then file name and id, as the
     /// catalog lists them, after capture times were filled in or read again.
     pub(crate) fn sort_photos_by_capture_time(&mut self) {
-        self.photos.sort_by(|a, b| {
-            (&a.captured, &a.filename, a.id).cmp(&(&b.captured, &b.filename, b.id))
-        });
+        self.photos.sort_by(crate::catalog::sort::capture_order);
     }
     /// Forgets the photos, folders, roots, collection members and Previous
     /// Import when the catalog could not be read again after a change made
@@ -374,6 +377,8 @@ impl CatalogSession {
             query_revision: 0,
             smart: Default::default(),
             smart_rules: HashMap::new(),
+            sidecar_settings: Default::default(),
+            sidecar_dirty: false,
         };
         session.reload()?;
         Ok(Opened {
@@ -420,11 +425,42 @@ impl CatalogSession {
     pub(crate) fn wake_with(&mut self, wake: Wake) {
         self.wake = wake;
     }
+    /// Per-catalog XMP sidecar writing settings.
+    pub(crate) fn sidecar_settings(&self) -> crate::catalog::SidecarSettings {
+        self.sidecar_settings
+    }
+    /// Updates per-catalog XMP sidecar writing settings in the catalog and cache.
+    pub(crate) fn set_sidecar_settings(
+        &mut self,
+        settings: crate::catalog::SidecarSettings,
+    ) -> Result<()> {
+        self.catalog.set_sidecar_settings(settings)?;
+        self.sidecar_settings = settings;
+        if !settings.auto_write {
+            self.sidecar_dirty = false;
+        }
+        Ok(())
+    }
+    /// Number of master photos queued in `sidecar_pending`.
+    pub(crate) fn pending_sidecar_count(&self) -> Result<usize> {
+        self.catalog.pending_sidecar_count()
+    }
+    /// Returns and clears whether a metadata mutation ran while automatic
+    /// sidecar writing is enabled.
+    pub(crate) fn take_sidecar_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.sidecar_dirty)
+    }
+    pub(super) fn note_sidecar_dirty(&mut self) {
+        if self.sidecar_settings.auto_write {
+            self.sidecar_dirty = true;
+        }
+    }
     /// Sets rating, flag and label in the catalog, in one transaction, then
     /// in `photos`.
     pub(crate) fn set_ratings(&mut self, values: &[(PhotoId, i32, i32, String)]) -> Result<()> {
         self.changed();
         self.catalog.set_metadata_of(values)?;
+        self.note_sidecar_dirty();
         for (id, rating, flag, label) in values {
             if let Some(p) = self.photos.iter_mut().find(|p| p.id == *id) {
                 p.rating = *rating;
@@ -537,6 +573,7 @@ impl CatalogSession {
         let keywords = self.catalog.keyword_list()?;
         let recent_keywords = self.catalog.recent_keywords()?;
         let smart_rules = self.catalog.smart_rules()?;
+        let sidecar_settings = self.catalog.sidecar_settings()?;
         self.photos = photos;
         self.set_keywords(keywords);
         self.recent_keywords = recent_keywords;
@@ -547,6 +584,7 @@ impl CatalogSession {
         self.roots = roots;
         self.overrides = overrides;
         self.smart_rules = smart_rules;
+        self.sidecar_settings = sidecar_settings;
         self.count_checksums();
         Ok(())
     }

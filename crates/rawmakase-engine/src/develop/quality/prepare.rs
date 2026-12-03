@@ -38,6 +38,17 @@ pub(crate) fn resolve_hdr<'a>(image: &CameraImage, recipe: &'a ValidRecipe<'_>) 
 }
 
 impl Resolved<'_> {
+    /// Checks that the recipe's camera profile matches `image` and primes Auto CA when
+    /// enabled. Run before any stage (CPU or GPU-only) reads `image`.
+    pub(crate) fn prepare_image(&self, image: &CameraImage) -> Result<()> {
+        if let Some(p) = &self.recipe.profile {
+            p.ensure_camera(&image.metadata)?;
+        }
+        if self.recipe.lens_ca {
+            crate::lens::auto_ca::prime(image);
+        }
+        Ok(())
+    }
     /// The source the stages sample: the camera check (a profile made for another
     /// camera is an error), Auto CA's measurement primed, and the recovered image with
     /// noise reduction, AI Denoise, red eye and spots (`retouched`), from `cache` when
@@ -49,10 +60,12 @@ impl Resolved<'_> {
         cancel: Cancel<'_>,
         cache: Option<&mut develop::retouch::RetouchCache>,
     ) -> Result<Retouched> {
-        self.source_with_backend(image, ai, cancel, cache, None)
+        self.source_with_backend(image, ai, cancel, cache, None, false)
     }
     /// As [`Self::source`], using `backend`'s shared GPU pyramid runner for noise reduction
-    /// when available.
+    /// when available. `keep_resident` controls whether an existing GPU-only denoised buffer
+    /// read back to the CPU is re-keyed into `Resident` (true only when this render will
+    /// bind the unretouched full-resolution CPU denoised photo in `render_resident`).
     pub(crate) fn source_with_backend(
         &self,
         image: &CameraImage,
@@ -60,13 +73,17 @@ impl Resolved<'_> {
         cancel: Cancel<'_>,
         cache: Option<&mut develop::retouch::RetouchCache>,
         backend: Option<&mut develop::preview_renderer::Backend>,
+        keep_resident: bool,
     ) -> Result<Retouched> {
-        if let Some(p) = &self.recipe.profile {
-            p.ensure_camera(&image.metadata)?;
-        }
-        if self.recipe.lens_ca {
-            crate::lens::auto_ca::prime(image);
-        }
-        retouched_with_backend(image, &self.recipe, ai, cancel, cache, backend)
+        self.prepare_image(image)?;
+        retouched_with_backend(
+            image,
+            &self.recipe,
+            ai,
+            cancel,
+            cache,
+            backend,
+            keep_resident,
+        )
     }
 }

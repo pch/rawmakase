@@ -14,9 +14,9 @@ use crate::fsops::{self, EntryKind, FileId};
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 
-/// Held for a whole execution or recovery.
+/// Held for a whole execution, recovery, or one sidecar write.
 #[must_use]
-pub(super) struct OperationLock {
+pub(in crate::catalog) struct OperationLock {
     _file: File,
 }
 
@@ -85,4 +85,11 @@ pub(super) fn acquire(catalog: &Catalog) -> Result<OperationLock, FileOpError> {
         ));
     }
     Ok(OperationLock { _file: file })
+}
+
+/// Acquires the operation lock for one XMP sidecar write.
+pub(in crate::catalog) fn try_acquire_for_sidecar(
+    catalog: &Catalog,
+) -> Result<OperationLock, FileOpError> {
+    acquire(catalog)
 }

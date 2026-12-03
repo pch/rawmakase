@@ -335,6 +335,7 @@ static GENERAL: &[Row] = &[
         "Fold / open Presets, Looks and History",
     ),
     row(&[Keys(&b::VIRTUAL_COPY)], "Create virtual copy"),
+    row(&[Keys(&b::SAVE_METADATA)], "Save metadata to files"),
     row(&[Keys(&b::EDIT_IN)], "Edit in the first external editor"),
     row(
         &[Keys(&b::IMPORT_PHOTOS)],
@@ -537,6 +538,8 @@ static DEVELOP: &[Row] = &[
     row(&[Keys(&b::DEVELOP_EXPORT)], "Export…"),
     row(&[Keys(&b::DEVELOP_EXPORT_PREVIOUS)], "Export with previous"),
     row(&[Text("double-click")], "Reset a slider or grading wheel"),
+    row(&[Text("Shift+drag")], "Slider: fine adjustment"),
+    row(&[Text("Esc")], "Slider: cancel the drag under way"),
     row(
         &[Text("Shift+drag")],
         "Grading wheel: hue or saturation only",
@@ -554,6 +557,10 @@ static DEVELOP: &[Row] = &[
     row(
         &[Text("right-click")],
         "Point curve: remove a point (or double-click), or the curve's menu",
+    ),
+    row(
+        &[Text("Option+drag")],
+        "Sharpening slider: grayscale view while held",
     ),
     row(&[Text("Up / Down")], "Nudge the hovered slider (Shift: 10)"),
     row(

@@ -7,7 +7,7 @@
 //! as the session lists them; the worker reads everything else the rules see
 //! from the catalog: the photos, their folders' paths, the static
 //! collections they are in, their keywords with ancestors and synonyms, their
-//! title, caption, copyright and creators, photo info, and (only when a rule asks) when
+//! title, caption, copyright, creators and note, photo info, and (only when a rule asks) when
 //! each edit was saved and what it does. Each photo or virtual copy is one
 //! [`Entry`]. A result for an older revision or another day is dropped, and a
 //! new job starts; a failed read keeps no members and shows its error until
@@ -71,6 +71,7 @@ impl CatalogSession {
     /// is called.
     pub(crate) fn smart_status(&mut self, clock: &Clock) -> SmartStatus<'_> {
         let smart = self.smart_rules_listed();
+        let lightroom = self.smart_rules_from_lightroom();
         if smart.is_empty() {
             return SmartStatus::None;
         }
@@ -111,6 +112,7 @@ impl CatalogSession {
                 self.smart.job = Some(start(
                     self.catalog.location().clone(),
                     smart,
+                    lightroom,
                     *clock,
                     at,
                     self.wake.clone(),
@@ -150,12 +152,23 @@ impl CatalogSession {
             })
             .collect()
     }
+    /// The smart collections whose rules were imported from Lightroom: their
+    /// Any Searchable Text and Metadata keep Lightroom's meaning, which never
+    /// took in a note.
+    pub(crate) fn smart_rules_from_lightroom(&self) -> HashSet<CollectionId> {
+        self.smart_rules
+            .iter()
+            .filter(|(_, rules)| rules.lightroom().is_some())
+            .map(|(id, _)| *id)
+            .collect()
+    }
 }
 
 /// Starts working out `smart`'s members on a thread of its own.
 fn start(
     location: CatalogLocation,
     smart: Vec<(CollectionId, Result<Group, Unsupported>)>,
+    lightroom: HashSet<CollectionId>,
     clock: Clock,
     at: (u64, Date),
     wake: super::Wake,
@@ -167,7 +180,7 @@ fn start(
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let catalog = crate::environment::catalogs().open(location)?;
             let synonyms = catalog.keyword_synonyms()?;
-            evaluate(&catalog, &smart, &clock, &synonyms, &cancelled)
+            evaluate(&catalog, &smart, &lightroom, &clock, &synonyms, &cancelled)
         }));
         let result = match result {
             Ok(result) => result.map_err(|e| format!("Smart collections could not be read: {e}")),
@@ -184,11 +197,12 @@ fn start(
 }
 
 /// The members of `smart` collections in `catalog` as it is now, relative
-/// dates taken from `clock`. Stops early, with an empty result, once
-/// `cancel` is set.
+/// dates taken from `clock`; those in `lightroom` don't search notes. Stops
+/// early, with an empty result, once `cancel` is set.
 pub(crate) fn evaluate(
     catalog: &Catalog,
     smart: &[(CollectionId, Result<Group, Unsupported>)],
+    lightroom: &HashSet<CollectionId>,
     clock: &Clock,
     synonyms: &Synonyms,
     cancel: &AtomicBool,
@@ -225,10 +239,17 @@ pub(crate) fn evaluate(
                 return None;
             }
             let entry = inputs.entry(photo);
+            let without_note = Entry { note: "", ..entry };
             let hits: Vec<usize> = matchers
                 .iter()
                 .enumerate()
-                .filter(|(_, (_, m))| m.matches(&entry))
+                .filter(|(_, (id, m))| {
+                    m.matches(if lightroom.contains(id) {
+                        &without_note
+                    } else {
+                        &entry
+                    })
+                })
                 .map(|(at, _)| at)
                 .collect();
             (!hits.is_empty()).then_some((photo.id, hits))
@@ -365,6 +386,7 @@ impl Inputs {
             keyword_terms: self.keywords.get(&p.id).map_or("", String::as_str),
             title: text.map_or("", |(t, _)| t.title.as_str()),
             caption: text.map_or("", |(t, _)| t.caption.as_str()),
+            note: text.map_or("", |(t, _)| t.note.as_str()),
             copyright: text.map_or("", |(t, _)| t.copyright.as_str()),
             creator: text.map_or("", |(_, creators)| creators.as_str()),
             info: self.infos.get(&p.id),

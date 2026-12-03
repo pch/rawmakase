@@ -357,6 +357,8 @@ pub(crate) struct Library {
     reread: Option<descriptive::Reread>,
     /// Read Metadata from Files finished since the editor last asked.
     reread_finished: bool,
+    /// Background XMP sidecar writer for automatic sync and manual Save Metadata to Files.
+    sidecar_writer: sidecar_writer::SidecarWriter,
     /// What photos without an edit are previewed with (see `set_defaults`).
     defaults: PreviewDefaults,
 }
@@ -396,6 +398,8 @@ impl Library {
         map.keep_tiles_in(libraries.cache_dir.as_deref());
         let mut sets = keyword_sets::KeywordSetPanel::default();
         sets.set_store(keyword_sets.clone());
+        let sidecar_writer =
+            sidecar_writer::SidecarWriter::new(session.catalog().location().clone(), ctx.clone());
         let mut s = Self {
             session,
             selection: Default::default(),
@@ -473,9 +477,16 @@ impl Library {
             editable_previews: HashMap::new(),
             reread: None,
             reread_finished: false,
+            sidecar_writer,
         };
         s.reloaded();
         s.check_files();
+        if let Ok(pending) = s.session.pending_sidecar_count()
+            && pending > 0
+            && s.session.sidecar_settings().auto_write
+        {
+            s.sidecar_writer.nudge_auto();
+        }
         if let Some(upgraded) = upgraded {
             s.messages.note(upgrade_note(&upgraded));
         }
@@ -650,6 +661,9 @@ impl Library {
         self.attached = Some(attached);
         if returned {
             self.availability.start(self.session.photos(), &self.ctx);
+            if self.session.sidecar_settings().auto_write {
+                self.sidecar_writer.retry_offline();
+            }
         }
     }
     /// Checks again, in the background, which photos are online when one
@@ -812,7 +826,9 @@ impl Library {
         // A custom order is read again each time: a drag or Undo changes it.
         if sort == sort::Sort::Custom || self.sort_keys.as_ref().is_none_or(|(of, _)| *of != sort) {
             let collection = self.filters.collection;
-            self.sort_keys = Some((sort, sort.keys(self.session.catalog(), collection)));
+            // Keys that can't be read leave the photos alike, in capture order.
+            let keys = sort.keys(self.session.catalog(), collection);
+            self.sort_keys = Some((sort, keys.unwrap_or_default()));
         }
 
         if self.filters.needs_facets() {
@@ -1336,6 +1352,7 @@ impl Library {
     /// them again until [`Self::resume_background_reads`].
     pub(in crate::app) fn suspend_background_reads(&mut self) {
         self.reads_suspended = true;
+        self.sidecar_writer.set_paused(true);
         self.cancel_reread();
         self.stop_background_reads();
         self.session.bump_generation();
@@ -1351,10 +1368,111 @@ impl Library {
     /// capture times, photo info and checksums, for what is still missing.
     pub(in crate::app) fn resume_background_reads(&mut self) {
         self.reads_suspended = false;
+        self.sidecar_writer.set_paused(false);
+        if self.session.sidecar_settings().auto_write {
+            self.sidecar_writer.nudge_auto();
+        }
         self.start_capture_times();
         self.start_photo_info();
         self.start_import_stacks();
         self.start_checksums();
+    }
+    /// Shared pause gate for `file_ops` and Read Metadata from Files to wait
+    /// off the UI thread for any in-flight sidecar write to finish.
+    pub(in crate::app) fn sidecar_pause_gate(&self) -> std::sync::Arc<sidecar_writer::PauseGate> {
+        self.sidecar_writer.pause_gate()
+    }
+    /// Manually writes all catalog-owned metadata of the masters among `ids` to
+    /// their XMP sidecars (Cmd+S / Ctrl+S or thumbnail menu).
+    pub(in crate::app) fn save_metadata_to_files(&mut self, ids: &[PhotoId]) {
+        let wanted: HashSet<PhotoId> = ids.iter().copied().collect();
+        let masters: Vec<PhotoId> = self
+            .session
+            .photos()
+            .iter()
+            .filter(|p| wanted.contains(&p.id) && p.master.is_none())
+            .map(|p| p.id)
+            .collect();
+        if masters.is_empty() {
+            self.messages
+                .warn("Virtual copies do not write XMP sidecars");
+            return;
+        }
+        if let Err(why) = self.sidecar_writer.save_manual(masters) {
+            self.messages.warn(why);
+        }
+    }
+    pub(in crate::app) fn cancel_sidecar_save(&mut self) {
+        self.sidecar_writer.cancel_manual();
+    }
+    pub(in crate::app) fn sidecar_writer_busy(&self) -> bool {
+        self.sidecar_writer.busy()
+    }
+    pub(in crate::app) fn sidecar_manual_running(&self) -> bool {
+        self.sidecar_writer.manual_running()
+    }
+    pub(in crate::app) fn sidecar_progress(&self) -> Option<(bool, usize, usize)> {
+        self.sidecar_writer.progress()
+    }
+    pub(in crate::app) fn sidecar_deferred_count(&self) -> usize {
+        self.sidecar_writer.deferred_count()
+    }
+    pub(in crate::app) fn set_sidecar_settings(
+        &mut self,
+        settings: crate::catalog::SidecarSettings,
+    ) -> Result<()> {
+        self.session.set_sidecar_settings(settings)?;
+        if !settings.auto_write {
+            self.sidecar_writer.clear_deferred();
+        }
+        Ok(())
+    }
+    pub(in crate::app) fn retry_pending_sidecars(&mut self) {
+        self.sidecar_writer.retry_all();
+    }
+    pub(in crate::app) fn close_sidecar_writer(&mut self) -> crate::app::task::Stopping {
+        self.sidecar_writer.stop()
+    }
+    pub(in crate::app) fn poll_sidecar_writer(&mut self) {
+        if self.session.take_sidecar_dirty() {
+            if self.session.pending_sidecar_count().ok() == Some(0) {
+                self.sidecar_writer.clear_deferred();
+            }
+            self.sidecar_writer.nudge_auto();
+        }
+        for event in self.sidecar_writer.poll() {
+            match event {
+                sidecar_writer::SidecarFinished::Manual(report) => {
+                    let summary = report.manual_summary();
+                    let details = report.details();
+                    if report.has_problems() {
+                        self.messages.warn_with_detail(summary, details);
+                    } else if report.cancelled {
+                        self.messages.note(summary);
+                    } else {
+                        self.messages.done(summary);
+                    }
+                }
+                sidecar_writer::SidecarFinished::AutoFailed(report) => {
+                    let n = report.failed.len();
+                    let summary = format!(
+                        "Could not write {} XMP {}",
+                        n,
+                        if n == 1 { "sidecar" } else { "sidecars" }
+                    );
+                    self.messages.warn_with_detail(summary, report.details());
+                }
+                sidecar_writer::SidecarFinished::Panicked(message) => {
+                    self.messages.fail(message);
+                }
+            }
+        }
+    }
+    #[cfg(test)]
+    pub(in crate::app) fn sidecar_writer_mut_for_tests(
+        &mut self,
+    ) -> &mut sidecar_writer::SidecarWriter {
+        &mut self.sidecar_writer
     }
     /// The grid's latest request for the photo's edited thumbnail, if any.
     pub(in crate::app) fn edited_ticket(&self, id: PhotoId) -> Option<u64> {
@@ -1676,6 +1794,7 @@ impl Library {
         self.poll_import_stacks();
         self.poll_checksums();
         self.poll_reread();
+        self.poll_sidecar_writer();
         self.cache.poll(ctx);
         self.screen.poll(ctx);
         for e in self.screen.take_failures() {
@@ -1881,6 +2000,21 @@ impl Library {
         self.sync_fields();
         self.fields.keyword_entry.clone()
     }
+    /// Types `text` into the Metadata panel's Note field for the photos shown,
+    /// without leaving the field.
+    #[cfg(test)]
+    pub(in crate::app) fn type_note_for_tests(&mut self, text: &str) {
+        self.sync_fields();
+        self.fields.drafts.note = text.into();
+        self.fields.mark_note_edited_for_tests();
+    }
+    /// Draws the Metadata panel's editable fields for one frame, running the
+    /// same reload and draft-commit path the UI runs.
+    #[cfg(test)]
+    pub(in crate::app) fn draw_metadata_fields_for_tests(&mut self, ctx: &egui::Context) {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| self.metadata_fields(ui));
+        output.textures_delta.clear();
+    }
     #[cfg(test)]
     pub(in crate::app) fn set_copy_name_draft(&mut self, id: PhotoId, name: &str) {
         self.copy_names.draft = Some((id, name.into()));
@@ -2082,6 +2216,7 @@ mod rows;
 mod screen;
 mod selection;
 mod sidebar;
+pub(in crate::app) mod sidecar_writer;
 pub(in crate::app) mod smart;
 pub(in crate::app) mod smart_editor;
 #[cfg(test)]

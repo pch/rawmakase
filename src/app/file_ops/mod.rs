@@ -1399,6 +1399,7 @@ impl Editor {
         if !self.activity.begin_file_change() {
             return;
         }
+        let pause_gate = self.library.as_ref().map(|l| l.sidecar_pause_gate());
         if let Some(library) = &mut self.library {
             library.suspend_background_reads();
         }
@@ -1412,9 +1413,12 @@ impl Editor {
             self.tx.clone(),
             ctx,
             move |tx| {
-                let planned = crate::environment::catalogs()
-                    .open(&location)
-                    .map_err(|e| format!("{e:#}"))
+                let planned = wait_for_sidecar_idle(pause_gate.as_deref())
+                    .and_then(|()| {
+                        crate::environment::catalogs()
+                            .open(&location)
+                            .map_err(|e| format!("{e:#}"))
+                    })
                     .and_then(|catalog| {
                         // The Trash runs put files in, which is asked
                         // which drives have none.
@@ -1689,13 +1693,17 @@ impl Editor {
         let confirmed = plan.confirm();
         let failed_batch = batch.clone();
         let system_trash = self.file_ops.trash.clone();
+        let pause_gate = self.library.as_ref().map(|l| l.sidecar_pause_gate());
         crate::app::task::spawn(
             self.tx.clone(),
             self.context.clone(),
             move |tx| {
-                let done = crate::environment::catalogs()
-                    .open(&catalog)
-                    .map_err(|e| format!("{e:#}"))
+                let done = wait_for_sidecar_idle(pause_gate.as_deref())
+                    .and_then(|()| {
+                        crate::environment::catalogs()
+                            .open(&catalog)
+                            .map_err(|e| format!("{e:#}"))
+                    })
                     .and_then(|mut catalog| {
                         file_ops::execute(
                             &mut catalog,
@@ -2074,6 +2082,18 @@ impl Editor {
             self.messages.restore_line(line);
         }
     }
+}
+
+/// Waits off the UI thread for at most one in-flight XMP sidecar write to
+/// finish and drop its operation lock before a file operation touches files.
+pub(super) fn wait_for_sidecar_idle(
+    gate: Option<&crate::app::library::sidecar_writer::PauseGate>,
+) -> Result<(), String> {
+    if let Some(gate) = gate {
+        gate.wait_idle(crate::app::library::sidecar_writer::PAUSE_WAIT_TIMEOUT)
+            .map_err(str::to_string)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

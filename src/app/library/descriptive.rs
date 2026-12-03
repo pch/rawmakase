@@ -1,4 +1,4 @@
-//! Title, caption, creator, copyright, location and keyword changes made in
+//! Title, caption, note, creator, copyright, location and keyword changes made in
 //! the Metadata and Keywording panels: to every photo selected in the Grid,
 //! else to the active one. Each is one transaction where it can be, and one
 //! command for the shared undo log, which puts back each photo's rows as they
@@ -139,16 +139,26 @@ impl Library {
             return Ok(());
         }
         let place_before = place.clone().unwrap_or_else(|| self.place());
+        let text_name = |field| match field {
+            TextField::Title => "Title",
+            TextField::Caption => "Caption",
+            TextField::Copyright => "Copyright",
+        };
         let what = match &edit {
-            DescriptiveEdit::Text(TextField::Title, _) => "Title",
-            DescriptiveEdit::Text(TextField::Caption, _) => "Caption",
-            DescriptiveEdit::Text(TextField::Copyright, _) => "Copyright",
-            DescriptiveEdit::Creators(_) => "Creator",
-            DescriptiveEdit::ClearLocation => "Location cleared",
-            DescriptiveEdit::AddKeywords(_) => "Keywords added",
-            DescriptiveEdit::AddKeyword(_) => "Keyword added",
-            DescriptiveEdit::RemoveKeyword(_) => "Keyword removed",
-            DescriptiveEdit::ShiftCapture(_) => "Capture time",
+            DescriptiveEdit::Text(field, _) => text_name(*field).to_string(),
+            DescriptiveEdit::Creators(_) => "Creator".into(),
+            DescriptiveEdit::ClearLocation => "Location cleared".into(),
+            DescriptiveEdit::AddKeywords(_) => "Keywords added".into(),
+            DescriptiveEdit::AddKeyword(_) => "Keyword added".into(),
+            DescriptiveEdit::RemoveKeyword(_) => "Keyword removed".into(),
+            DescriptiveEdit::ShiftCapture(_) => "Capture time".into(),
+            DescriptiveEdit::Note(_) => "Note".into(),
+            DescriptiveEdit::Fields { texts, note } => texts
+                .iter()
+                .map(|(field, _)| text_name(*field))
+                .chain(note.as_ref().map(|_| "Note"))
+                .collect::<Vec<_>>()
+                .join(", "),
         };
         let resort = matches!(edit, DescriptiveEdit::ShiftCapture(_));
         let crate::catalog_session::DescriptiveChange {
@@ -164,7 +174,7 @@ impl Library {
             return listed;
         }
         let summary = match ids.len() {
-            1 => what.to_string(),
+            1 => what,
             n => format!("{n} photos · {what}"),
         };
         self.messages.note(summary.clone());
@@ -231,12 +241,26 @@ impl Library {
                 .warn("Still reading metadata from files; try again when it's done");
             return Ok(());
         }
+        // Pause SidecarWriter immediately (non-blocking) and wait for at most
+        // one in-flight sidecar write off the UI thread before reading files.
+        self.sidecar_writer.set_paused(true);
+        let pause_gate = self.sidecar_writer.pause_gate();
+        let wait_result =
+            std::sync::Arc::new(std::sync::OnceLock::<Result<(), &'static str>>::new());
         self.reread = Some(Reread {
             paths: photos.iter().cloned().collect(),
             reader: crate::catalog_session::background::Reader::start(
                 photos,
                 self.wake(),
-                |path| {
+                move |path| {
+                    let waited = wait_result.get_or_init(|| {
+                        pause_gate.wait_idle(super::sidecar_writer::PAUSE_WAIT_TIMEOUT)
+                    });
+                    if let Err(why) = waited {
+                        let mut report = crate::catalog::SidecarReport::default();
+                        report.unreadable.push((path.to_path_buf(), (*why).into()));
+                        return ((None, report), None);
+                    }
                     let read = crate::catalog_session::read_file_metadata(path);
                     // The file is opened again only when the camera's counts.
                     let location =
@@ -258,6 +282,12 @@ impl Library {
     /// change that may give photos' ids to others.
     pub(in crate::app) fn cancel_reread(&mut self) {
         if self.reread.take().is_some() {
+            if !self.reads_suspended {
+                self.sidecar_writer.set_paused(false);
+                if self.session.sidecar_settings().auto_write {
+                    self.sidecar_writer.nudge_auto();
+                }
+            }
             self.messages
                 .note("Read Metadata from Files stopped; nothing was read");
             self.reread_finished = true;
@@ -293,6 +323,12 @@ impl Library {
         let reread = self.reread.take().unwrap();
         if let Err(e) = self.finish_reread(reread) {
             self.messages.fail(format!("Metadata not read: {e:#}"));
+        }
+        if !self.reads_suspended {
+            self.sidecar_writer.set_paused(false);
+            if self.session.sidecar_settings().auto_write {
+                self.sidecar_writer.nudge_auto();
+            }
         }
         self.reread_finished = true;
     }

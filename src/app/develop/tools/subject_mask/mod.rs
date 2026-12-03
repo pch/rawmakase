@@ -22,9 +22,10 @@ use crate::app::Editor;
 use crate::app::extensions::mask_generator::{self, Offer};
 use crate::app::extensions::viewer_input::Collector;
 use crate::app::task::{Stopping, Task};
+use crate::edit_session::EditSession;
 use crate::model::masks::{
     BITMAP_SAMPLING, BitmapMask, BitmapSource, FEATURE_SKY, FEATURE_SUBJECT, MaskComponent,
-    MaskGroup, MaskOp, MaskShape,
+    MaskGroup, MaskId, MaskOp, MaskShape,
 };
 use crate::model::recipe::Recipe;
 use rawmakase_extensions::protocol::RemoteError;
@@ -56,15 +57,28 @@ pub(in crate::app) fn feature_of(b: &BitmapMask, invert: bool) -> Feature {
     }
 }
 
-/// What a finished selection does to the edit.
+/// What a finished selection does to the edit. A mask is named by its
+/// identity in the edit session, so a request kept for later (on a card,
+/// while aiming, during a setup) joins the mask it was made for wherever
+/// that mask is then, or none once it is gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum Target {
     /// A new mask holding the selection.
     NewMask,
     /// A component of the selected mask, combined with `op`.
-    Component { mask: usize, op: MaskOp },
-    /// Replace the raster of one generated component, keeping everything else.
-    Regenerate { mask: usize, component: usize },
+    Component { mask: MaskId, op: MaskOp },
+    /// Replace the raster of one generated component, keeping everything
+    /// else. The component is named by its place in its mask.
+    Regenerate { mask: MaskId, component: usize },
+}
+impl Target {
+    /// The mask it names, if it names one.
+    fn mask(self) -> Option<MaskId> {
+        match self {
+            Self::NewMask => None,
+            Self::Component { mask, .. } | Self::Regenerate { mask, .. } => Some(mask),
+        }
+    }
 }
 
 /// A request, as it was made: the generator it asks, through one of its
@@ -129,96 +143,91 @@ pub(crate) struct Done {
 pub(in crate::app) struct Failed {
     pub(in crate::app) request: Request,
     pub(in crate::app) failure: Failure,
-    /// The masks as they were when it started, which the request's indices
-    /// name.
+    /// What it found when it started, which must still hold for it to name
+    /// the same mask.
     guard: Guard,
+    /// The clicks and box it carried, which Try again sends again
+    /// ([`Pending::input`]).
+    input: Option<ViewerInput>,
+    /// It was the open aiming's ([`Pending::aimed`]).
+    aimed: bool,
 }
 
-/// The masks as a selection, aiming, a failed selection's card or a setup
-/// found them: what must still hold for a result to be applied
-/// ([`Guard::holds`]), or for a request kept for later to name the same mask
-/// ([`Guard::still_names`]).
-///
-/// Masks have no persistent identity, so the structure hash stands in for
-/// it, and errs both ways. It refuses after any shape edit, a gradient's
-/// handle moved or a brush stroke on another mask among them. And it can
-/// accept masks that only hash the same: a Duplicate, then the original
-/// deleted, leaves the copy at the same place with the same structure.
+/// What a selection, aiming, a failed selection's card or a setup found:
+/// what must still hold for a result to be applied ([`Guard::holds`]), or
+/// for a request kept for later to name the same component
+/// ([`Guard::still_names`]). The mask a request names is its own identity
+/// ([`Target`]), whatever was done to the other masks meanwhile.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) struct Guard {
-    /// The masks' structure: how many, with which components. Any addition, removal,
-    /// reordering or replacement (Undo, a snapshot) changes it; sliders, names and
-    /// visibility do not.
-    structure: u64,
     /// The spots and red eye the model saw. Different ones select different content.
     content: u64,
-    /// For a regeneration, the component's shape when it was asked for.
-    expected: Option<MaskShape>,
+    /// For a regeneration, the component as it was when asked for.
+    expected: Option<Asked>,
+}
+/// What tells a regenerated component from the others of its mask: how it
+/// combines, whether it is inverted, and its shape. Subject and Background
+/// made from one selection share their raster and differ only in the rest.
+#[derive(Clone, Debug, PartialEq)]
+struct Asked {
+    op: MaskOp,
+    invert: bool,
+    shape: MaskShape,
+}
+impl Asked {
+    fn of(c: &MaskComponent) -> Self {
+        Self {
+            op: c.op,
+            invert: c.invert,
+            shape: c.shape.clone(),
+        }
+    }
 }
 impl Guard {
-    fn of(recipe: &Recipe, target: Target) -> Self {
+    fn of(edit: &EditSession, target: Target) -> Self {
         let expected = match target {
-            Target::Regenerate { mask, component } => recipe
-                .masks
-                .get(mask)
-                .and_then(|m| m.components.get(component))
-                .map(|c| c.shape.clone()),
+            Target::Regenerate { mask, component } => {
+                component_of(edit, mask, component).map(Asked::of)
+            }
             _ => None,
         };
         Self {
-            structure: structure(&recipe.masks),
-            content: content(recipe),
+            content: content(edit.recipe()),
             expected,
         }
     }
-    fn holds(&self, recipe: &Recipe, target: Target) -> bool {
-        self.same_target(recipe, target) && self.content == content(recipe)
+    fn holds(&self, edit: &EditSession, target: Target) -> bool {
+        self.same_target(edit, target) && self.content == content(edit.recipe())
     }
     /// Whether a request kept for later (on a card, while aiming, during a
     /// setup) still names what it named: a new mask always does; a mask or
-    /// component, by place, only while [`Guard::same_target`] holds. It runs
-    /// afresh, so the spots may have changed.
-    fn still_names(&self, recipe: &Recipe, target: Target) -> bool {
-        target == Target::NewMask || self.same_target(recipe, target)
+    /// component only while [`Guard::same_target`] holds. It runs afresh, so
+    /// the spots may have changed.
+    fn still_names(&self, edit: &EditSession, target: Target) -> bool {
+        target == Target::NewMask || self.same_target(edit, target)
     }
-    /// Whether `target`'s indices still name the mask and component they
-    /// named: the masks' structure is as it was, and a regenerated
-    /// component's shape too. The spots may have changed.
-    fn same_target(&self, recipe: &Recipe, target: Target) -> bool {
-        let same_shape = match target {
+    /// Whether `target` still names what it named: its mask is still there,
+    /// and a regenerated component, by its place in that mask, combines,
+    /// inverts and has the shape as it did ([`Asked`]). The spots may have
+    /// changed.
+    fn same_target(&self, edit: &EditSession, target: Target) -> bool {
+        match target {
+            Target::NewMask => true,
+            Target::Component { mask, .. } => edit.mask_index(mask).is_some(),
             Target::Regenerate { mask, component } => {
-                recipe
-                    .masks
-                    .get(mask)
-                    .and_then(|m| m.components.get(component))
-                    .map(|c| &c.shape)
-                    == self.expected.as_ref()
-                    && self.expected.is_some()
+                self.expected.is_some()
+                    && component_of(edit, mask, component).map(Asked::of) == self.expected
             }
-            _ => true,
-        };
-        same_shape && self.structure == structure(&recipe.masks)
-    }
-}
-/// The masks' structure, not their values.
-fn structure(masks: &[MaskGroup]) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    masks.len().hash(&mut h);
-    for g in masks {
-        g.invert.hash(&mut h);
-        g.components.len().hash(&mut h);
-        for c in &g.components {
-            // Every shape value and how it combines: Undo or a snapshot that puts a
-            // different mask of the same kind at the same place is a different mask.
-            serde_json::to_string(&(&c.shape, c.op, c.invert))
-                .unwrap_or_default()
-                .hash(&mut h);
         }
     }
-    h.finish()
 }
-/// Why a request for a mask or component by its place is refused once the
-/// masks changed since it was made: that place may name another one now.
+/// Component `component` of the mask with identity `mask`, if both are there.
+fn component_of(edit: &EditSession, mask: MaskId, component: usize) -> Option<&MaskComponent> {
+    let m = edit.mask_index(mask)?;
+    edit.recipe().masks[m].components.get(component)
+}
+/// Why a request for a mask or component is refused once that mask is gone,
+/// or the component is no longer the one asked for.
 fn masks_changed(generator: &Offer) -> String {
     format!(
         "The masks changed. Start {} again from the mask you want.",
@@ -276,6 +285,10 @@ struct Pending {
     /// not, nor one of an aiming that has since been replaced
     /// ([`Selection::begin_prompting`]).
     aimed: bool,
+    /// The clicks and box it carried, if aiming made it, whether or not
+    /// that aiming is still open: a request made by hand is never run
+    /// without them ([`Resume::Aim`]).
+    input: Option<ViewerInput>,
     /// From its input rendered until its answer is kept.
     call: Call,
 }
@@ -323,12 +336,15 @@ pub(in crate::app) enum Prompt {
     },
 }
 
-/// What a request that waited for its generator's setup does once set up.
+/// What a request that waited for its generator's setup does once set up,
+/// as the request was made: whether it carried clicks, not whether aiming
+/// was open when it needed the setup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum Resume {
     /// Runs again, automatic as it was.
     Select,
-    /// Goes back to aiming, as it was being aimed.
+    /// Goes back to aiming at what it was aimed at: it carried clicks, so a
+    /// raster refined by hand is never found again by itself.
     Aim,
     /// Nothing: it was being aimed, and the user has left the Mask tool
     /// since. The generator is ready the next time they aim.
@@ -348,16 +364,15 @@ pub(in crate::app) struct Prompting {
     pub(in crate::app) request: Request,
     pub(in crate::app) input: Collector,
     /// The mask and component the first result made (or the one being regenerated).
-    applied: Option<(usize, usize)>,
-    /// The masks as they were when aiming began, or the latest result was
-    /// applied: the mask list and Undo stay live while aiming, and the
-    /// indices above name a mask by place.
+    applied: Option<(MaskId, usize)>,
+    /// What aiming found when it began, or the latest result was applied:
+    /// the mask list and Undo stay live while aiming.
     guard: Guard,
 }
 impl Prompting {
-    fn new(request: Request, applied: Option<(usize, usize)>, recipe: &Recipe) -> Self {
+    fn new(request: Request, applied: Option<(MaskId, usize)>, edit: &EditSession) -> Self {
         Self {
-            guard: Guard::of(recipe, aimed_target(request.target, applied)),
+            guard: Guard::of(edit, aimed_target(request.target, applied)),
             request,
             input: Collector::default(),
             applied,
@@ -370,7 +385,7 @@ impl Prompting {
 }
 /// What a click or box does while aiming at `asked`: makes it, or, once a
 /// result was `applied`, refines that.
-fn aimed_target(asked: Target, applied: Option<(usize, usize)>) -> Target {
+fn aimed_target(asked: Target, applied: Option<(MaskId, usize)>) -> Target {
     match applied {
         Some((mask, component)) => Target::Regenerate { mask, component },
         None => asked,
@@ -481,21 +496,7 @@ impl Editor {
     pub(in crate::app) fn request_selection(&mut self, request: Request) {
         // The frame that shows what a click did comes after it: ask for one.
         self.context.request_repaint();
-        // A second click on a tile while its selection runs is not another request.
-        if self.selection.pending.is_some() {
-            return;
-        }
-        if let Some(why) = self.selection_unavailable() {
-            self.messages.warn(why);
-            return;
-        }
-        // Asked before aiming too, so a full photo is not aimed at.
-        if let Err(why) = self.room_for(&request) {
-            self.messages.warn(why);
-            return;
-        }
-        if let Err(why) = self.extensions.mask_ready(&request.generator) {
-            self.messages.warn(why);
+        if self.refused(&request) {
             return;
         }
         // A generator that only aims is aimed with.
@@ -506,13 +507,38 @@ impl Editor {
         self.selection.prompt = None;
         self.selection.failure = None;
         // The models find the subject and the sky by themselves; clicks only refine.
-        self.start_selection(request, None);
+        self.start_selection(request, None, false);
+    }
+    /// Whether `request` can't run now, saying why: one is running, the
+    /// photo can't take a selection, the masks have no room for it (asked
+    /// before aiming too, so a full photo is not aimed at) or its extension
+    /// can't run.
+    fn refused(&mut self, request: &Request) -> bool {
+        // A second click on a tile while its selection runs is not another request.
+        if self.selection.pending.is_some() {
+            return true;
+        }
+        let why = match self.selection_unavailable() {
+            Some(why) => Some(why.to_owned()),
+            None => self
+                .room_for(request)
+                .and_then(|()| self.extensions.mask_ready(&request.generator))
+                .err(),
+        };
+        match why {
+            Some(why) => {
+                self.messages.warn(why);
+                true
+            }
+            None => false,
+        }
     }
     /// Whether the masks have room for what `request` adds (another mask, or
     /// another component of the mask it names) and still have the mask or
     /// component it names. `Err` is the sentence to show.
     fn room_for(&self, request: &Request) -> Result<(), String> {
-        let masks = &self.document.edit.recipe().masks;
+        let edit = &self.document.edit;
+        let masks = &edit.recipe().masks;
         // A mask or component that is gone was deleted since the request
         // was made, as a failed selection's card keeps it: the photo may
         // well have room.
@@ -521,47 +547,62 @@ impl Editor {
             Target::NewMask => {
                 crate::model::masks::room_for_another(masks).map_err(|f| f.message())
             }
-            Target::Component { mask, .. } => match masks.get(mask) {
-                Some(group) => group.room_for_another().map_err(|f| f.message()),
+            Target::Component { mask, .. } => match edit.mask_index(mask) {
+                Some(m) => masks[m].room_for_another().map_err(|f| f.message()),
                 None => Err(changed()),
             },
             // Only a raster is refined; another shape there is another
             // component than the one asked for.
-            Target::Regenerate { mask, component } => masks
-                .get(mask)
-                .and_then(|m| m.components.get(component))
+            Target::Regenerate { mask, component } => component_of(edit, mask, component)
                 .filter(|c| matches!(c.shape, MaskShape::Bitmap(_)))
                 .map(|_| ())
                 .ok_or_else(changed),
         }
     }
-    /// The failed request on the drawer's card, to try again. Its indices
-    /// name a mask by its place, so when the masks changed since (a mask
-    /// deleted, Undo) the card goes and the user is asked to choose again,
-    /// rather than the selection joining whatever mask is there now.
+    /// The failed request on the drawer's card, to try again. When the mask
+    /// it names is gone since (deleted, undone away), or the component it
+    /// refines changed, the card goes and the user is asked to choose again.
     pub(in crate::app) fn take_failed_request(&mut self) -> Option<Request> {
         let failed = self.selection.failure.as_ref()?;
         let request = &failed.request;
         if !failed
             .guard
-            .still_names(self.document.edit.recipe(), request.target)
+            .still_names(&self.document.edit, request.target)
         {
             let why = masks_changed(&request.generator);
+            // The open aiming's own request names what aiming does: every
+            // click would be refused the same way.
+            if failed.aimed {
+                self.selection.end_prompting();
+            }
             self.selection.failure = None;
             self.messages.warn(why);
             return None;
         }
         Some(request.clone())
     }
-    /// The card's Try again. A failed click is retried with its clicks, not
-    /// as an automatic selection.
+    /// Try again, on the drawer's card and on the aiming card alike: runs
+    /// the request that failed again, as it was made. An automatic one runs
+    /// by itself; one that carried clicks runs with them, as the open
+    /// aiming's own when it was that aiming's (its result is what aiming
+    /// refines next), so a raster refined by hand is never found again by
+    /// itself.
     pub(in crate::app) fn retry_failed_selection(&mut self) {
-        if self.selection.prompting.is_some() {
-            self.selection.failure = None;
-            self.run_prompt();
-        } else if let Some(request) = self.take_failed_request() {
-            self.selection.failure = None;
-            self.request_selection(request);
+        let Some(request) = self.take_failed_request() else {
+            return;
+        };
+        let Some(Failed { input, aimed, .. }) = self.selection.failure.take() else {
+            return;
+        };
+        match input {
+            None => self.request_selection(request),
+            Some(input) => {
+                self.context.request_repaint();
+                if !self.refused(&request) {
+                    let aimed = aimed && self.selection.prompting.is_some();
+                    self.start_selection(request, Some(input), aimed);
+                }
+            }
         }
     }
     /// Whether `generator` can be aimed with now: it takes clicks, and its
@@ -571,10 +612,17 @@ impl Editor {
     }
     /// Aims at the subject by hand, for what the models do not know (a sign, a car, a
     /// rocket): the clicks make the mask, a new one or the one `request` names.
+    /// A photo or a mask with no room for what `request` adds starts no
+    /// aiming, whether a tile, a failed selection's card or a finished setup
+    /// begins it: each click would be refused.
     pub(in crate::app) fn begin_aiming(&mut self, request: Request) {
         self.context.request_repaint();
         if self.selection_unavailable().is_some() || !self.can_aim(&request.generator) {
             self.request_selection(request);
+            return;
+        }
+        if let Err(why) = self.room_for(&request) {
+            self.messages.warn(why);
             return;
         }
         self.selection.failure = None;
@@ -583,7 +631,7 @@ impl Editor {
             Target::Regenerate { mask, component } => Some((mask, component)),
             _ => None,
         };
-        let prompting = Prompting::new(request, applied, self.document.edit.recipe());
+        let prompting = Prompting::new(request, applied, &self.document.edit);
         self.selection.begin_prompting(prompting);
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
         self.messages.note(hint);
@@ -616,20 +664,22 @@ impl Editor {
         if !generator.takes_prompt() {
             return;
         }
+        let Some(id) = self.document.edit.mask_id(mask) else {
+            return;
+        };
         let request = Request {
             generator,
-            target: Target::Regenerate { mask, component },
+            target: Target::Regenerate {
+                mask: id,
+                component,
+            },
         };
         if self.selection_unavailable().is_some() || !self.can_aim(&request.generator) {
             self.request_selection(request);
             return;
         }
         self.selection.failure = None;
-        let prompting = Prompting::new(
-            request,
-            Some((mask, component)),
-            self.document.edit.recipe(),
-        );
+        let prompting = Prompting::new(request, Some((id, component)), &self.document.edit);
         self.selection.begin_prompting(prompting);
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
         self.messages
@@ -687,7 +737,7 @@ impl Editor {
         if self.selection.pending.is_some() {
             return;
         }
-        let masks = &self.document.edit.recipe().masks;
+        let edit = &self.document.edit;
         let Some(p) = &mut self.selection.prompting else {
             return;
         };
@@ -696,7 +746,7 @@ impl Editor {
         let applied = p.applied;
         let extent = || {
             let (m, c) = applied?;
-            match &masks.get(m)?.components.get(c)?.shape {
+            match &component_of(edit, m, c)?.shape {
                 MaskShape::Bitmap(b) => raster_extent(&b.id),
                 _ => None,
             }
@@ -718,10 +768,13 @@ impl Editor {
         }
     }
     /// Forgets the clicks and box, so the next click starts the selection over (the
-    /// mask made so far is replaced by it).
+    /// mask made so far is replaced by it), and the failure they ended in.
     pub(in crate::app) fn clear_prompt(&mut self) {
         if let Some(p) = &mut self.selection.prompting {
             p.input.clear();
+            // What the clicks ended in goes with them: Try again would send
+            // them again.
+            self.selection.failure = None;
         }
     }
     /// Runs the model on the clicks and box so far.
@@ -733,12 +786,9 @@ impl Editor {
             generator: p.request.generator.clone(),
             target: p.target(),
         };
-        // Clicks, boxes and Try again alike: a mask named by place is the
-        // same one only while the masks are as they were.
-        if !p
-            .guard
-            .still_names(self.document.edit.recipe(), request.target)
-        {
+        // Clicks, boxes and Try again alike: the mask aimed at must still be
+        // there, and a component refined still the one aimed at.
+        if !p.guard.still_names(&self.document.edit, request.target) {
             self.selection.end_prompting();
             self.selection.failure = None;
             self.messages.warn(masks_changed(&request.generator));
@@ -746,14 +796,15 @@ impl Editor {
         }
         let input = p.input.input();
         self.selection.failure = None;
-        self.start_selection(request, Some(input));
+        self.start_selection(request, Some(input), true);
     }
-    /// Starts `request`, automatic or with the clicks and box of `input`: the
-    /// worker thread renders its input, which is then handed back to be sent.
+    /// Starts `request`, automatic or with the clicks and box of `input`, as
+    /// the open aiming's own when `aimed` ([`Pending::aimed`]): the worker
+    /// thread renders its input, which is then handed back to be sent.
     /// Every start is checked against the limits, as the masks can change
     /// while aiming; the result then applies only to the masks as they were
     /// here ([`Guard`]).
-    fn start_selection(&mut self, request: Request, input: Option<ViewerInput>) {
+    fn start_selection(&mut self, request: Request, input: Option<ViewerInput>, aimed: bool) {
         if let Err(why) = self.room_for(&request) {
             self.messages.warn(why);
             return;
@@ -780,8 +831,9 @@ impl Editor {
         let (generation, cancel) = self.selection.task.start();
         let recipe = self.document.edit.recipe().clone();
         self.selection.pending = Some(Pending {
-            guard: Guard::of(&recipe, request.target),
-            aimed: input.is_some(),
+            guard: Guard::of(&self.document.edit, request.target),
+            aimed,
+            input: input.clone(),
             request,
             call: Call {
                 load,
@@ -1037,7 +1089,7 @@ impl Editor {
                 self.messages.done(format!("{what} installed"));
                 if let Some((request, _, guard, then)) = waiting {
                     self.selection.prompt = None;
-                    if !guard.still_names(self.document.edit.recipe(), request.target) {
+                    if !guard.still_names(&self.document.edit, request.target) {
                         self.messages.warn(format!(
                             "The masks changed while setting up. Start {} again from the mask you want.",
                             request.generator.name()
@@ -1111,7 +1163,7 @@ impl Editor {
             Ok(generated) => generated,
             Err(Failure::Cancelled) => return,
             Err(Failure::NeedsSetup(setup)) => {
-                let then = if self.selection.prompting.is_some() {
+                let then = if pending.input.is_some() {
                     Resume::Aim
                 } else {
                     Resume::Select
@@ -1131,6 +1183,8 @@ impl Editor {
                     request,
                     failure,
                     guard: pending.guard,
+                    input: pending.input,
+                    aimed,
                 });
                 return;
             }
@@ -1143,10 +1197,7 @@ impl Editor {
             self.discard_generated(Some(generated));
             return;
         }
-        if !pending
-            .guard
-            .holds(self.document.edit.recipe(), request.target)
-        {
+        if !pending.guard.holds(&self.document.edit, request.target) {
             self.messages
                 .warn("The masks changed while selecting; nothing was added");
             self.discard_generated(Some(generated));
@@ -1183,9 +1234,13 @@ impl Editor {
             Target::Regenerate { .. } => format!("Refine {name}"),
             _ => format!("Select {name}"),
         };
-        // `start_selection` asked for room, and the guard held the masks as
-        // they were then, so the masks take it; the model refuses past the
-        // limits all the same. `Err(None)`: the mask it was for is gone.
+        // `start_selection` asked for room, and the guard held its mask, so
+        // the masks take it; the model refuses past the limits all the same.
+        // `Err(None)`: the mask it was for is gone.
+        let at = request
+            .target
+            .mask()
+            .map(|id| self.document.edit.mask_index(id));
         let added =
             self.change_edit(
                 Some(crate::app::history::Step::new(step, "")),
@@ -1194,7 +1249,7 @@ impl Editor {
                         let mut component = MaskComponent::new(shape);
                         component.invert = invert;
                         let group = MaskGroup {
-                            name: name.clone(),
+                            name: crate::model::masks::fit_name(&name).to_owned(),
                             components: vec![component],
                             ..Default::default()
                         };
@@ -1202,8 +1257,9 @@ impl Editor {
                             .map(|m| (m, 0))
                             .map_err(|full| Some(full.message()))
                     }
-                    Target::Component { mask, op } => {
-                        let group = r.masks.get_mut(mask).ok_or(None)?;
+                    Target::Component { op, .. } => {
+                        let mask = at.flatten().ok_or(None)?;
+                        let group = &mut r.masks[mask];
                         let mut component = MaskComponent::new(shape);
                         component.op = op;
                         component.invert = invert;
@@ -1212,12 +1268,9 @@ impl Editor {
                             .map(|c| (mask, c))
                             .map_err(|full| Some(full.message()))
                     }
-                    Target::Regenerate { mask, component } => {
-                        let c = r
-                            .masks
-                            .get_mut(mask)
-                            .and_then(|m| m.components.get_mut(component))
-                            .ok_or(None)?;
+                    Target::Regenerate { component, .. } => {
+                        let mask = at.flatten().ok_or(None)?;
+                        let c = r.masks[mask].components.get_mut(component).ok_or(None)?;
                         c.shape = shape;
                         Ok((mask, component))
                     }
@@ -1236,15 +1289,16 @@ impl Editor {
             // Not added: nothing refers to the raster.
             self.discard_raster(&id);
         }
-        if let Some((mask, component)) = selected {
+        if let Some((mask, component)) = selected
+            && let Some(id) = self.document.edit.mask_id(mask)
+        {
             if aimed && let Some(p) = &mut self.selection.prompting {
-                p.applied = Some((mask, component));
-                p.guard = Guard::of(self.document.edit.recipe(), p.target());
+                p.applied = Some((id, component));
+                p.guard = Guard::of(&self.document.edit, p.target());
             }
-            let list = self.document.edit.mask_list();
             self.view
                 .masking
-                .select_after_selection(mask, component, list);
+                .select_after_selection(id, component, &self.context);
             // The render the edit started was scheduled before the new mask was
             // selected, so it draws no overlay; with neutral sliders nothing else would
             // show the mask until some later change. Render again, now with it.

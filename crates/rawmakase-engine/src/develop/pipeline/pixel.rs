@@ -21,7 +21,7 @@ pub(super) fn process_pixel(
         return scene;
     }
     let scene = if lut.output == PixelOutput::AutoBasis {
-        auto_basis(scene, r)
+        auto_basis(scene, r, lut)
     } else {
         scene_stage(scene, clarity_lum, r, lut, pos, local)
     };
@@ -165,10 +165,11 @@ pub(super) fn scene_stage(
 }
 /// In place of S3 for Auto tone's measurement (`PixelOutput::AutoBasis`): the DNG SDK's
 /// exposure ramp at its default Shadows, with its black at 0.0015 × 2^exposure (none
-/// under a profile whose DefaultBlackRender is None), as RAWmakase rendered the default
-/// before the scene tone stage.
-fn auto_basis(pro: [f32; 3], r: &Recipe) -> [f32; 3] {
+/// under a profile whose DefaultBlackRender is None, or for a print), as RAWmakase
+/// rendered the default before the scene tone stage.
+fn auto_basis(pro: [f32; 3], r: &Recipe, lut: &CurveSet) -> [f32; 3] {
     let black = match r.profile.as_ref().map(|p| p.black_render()) {
+        _ if lut.print => 0.,
         Some(crate::camera_profiles::BlackRender::None) => 0.,
         _ => 0.0015 * (r.exposure + r.camera_exposure).exp2(),
     };
@@ -195,13 +196,20 @@ fn auto_basis(pro: [f32; 3], r: &Recipe) -> [f32; 3] {
 /// S4: RAW SDR Saturation, the profile's look tables, RAW SDR Vibrance and the
 /// profile's tone curve, from linear ProPhoto RGB to linear sRGB-primaries display
 /// RGB. Without a profile, a scene-referred shoulder anchored at 18% middle gray,
-/// on luminance.
+/// on luminance. A print ([`CurveSet::print`]) gets neither curve.
 pub(super) fn profile_stage(pro: [f32; 3], r: &Recipe, lut: &CurveSet) -> [f32; 3] {
     let pro = crate::develop::color_mixer::apply_raw_saturation(pro, lut.raw_saturation);
     let vibrance = |p: [f32; 3]| lut.raw_vibrance.as_ref().map_or(p, |v| v.apply(p));
     match &r.profile {
+        Some(profile) if lut.print => profile.finish_without_tone(pro, vibrance),
         Some(profile) if lut.rendered_tone => profile.finish_rendered(pro),
         Some(profile) => profile.finish_with(pro, vibrance),
+        // Held to 0–1 as `finish_without_tone` holds it, so a print renders as through
+        // the camera matrix's profile.
+        None if lut.print => mul(
+            crate::camera_profiles::PRO_TO_RGB,
+            vibrance(pro).map(|v| v.clamp(0., 1.)),
+        ),
         None => {
             let rgb = mul(crate::camera_profiles::PRO_TO_RGB, vibrance(pro));
             let y = crate::color::luminance(rgb).max(1e-8);

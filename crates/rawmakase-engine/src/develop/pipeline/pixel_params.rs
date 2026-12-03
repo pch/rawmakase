@@ -39,6 +39,9 @@ pub(crate) mod slot {
         // `GlobalTone::gpu_keys`.
         SCENE_TABLES: 1,
         SCENE_KEYS: 6,
+        // A print's shoulder (`GlobalTone::gpu_shoulder`): its knee and curvature; 0
+        // without one.
+        SCENE_PRINT: 2,
         // Global Dehaze slider amount (`SceneTone::dehaze`).
         DEHAZE: 1,
         // Dehaze's haze model (`scene_tone::Dehazing`): its density's table, or -1, the
@@ -57,8 +60,12 @@ pub(crate) mod slot {
         // An HDR master's look channel curves (`tone::LookChannels`): their samples,
         // or -1 each.
         ENH_CHANNELS: 3,
+        // The profile's tone curve: its points, and how many.
         TONE: 1,
         TONE_COUNT: 1,
+        // 1 when the SDR profile stage applies that curve, 0 for a print, which leaves
+        // it out (`CurveSet::print`).
+        PROFILE_TONE: 1,
         // 1 for SDR rendered files using PV2012's profile tone operator, else 0.
         RENDERED_TONE: 1,
         LOCAL: 1,
@@ -596,6 +603,7 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
     p.set(slot::SCENE_SHADOW_BLACK, &shadow_black);
     p.set(slot::SCENE_BLACKS, &[blacks]);
     p.set(slot::SCENE_KEYS, &global.gpu_keys());
+    p.set(slot::SCENE_PRINT, &global.gpu_shoulder());
     p.set(slot::SCENE_TABLES, &[-1.]);
     p.set(slot::DEHAZE, &[lut.scene.dehaze]);
     match &lut.scene.haze {
@@ -639,6 +647,7 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
     let tone = p.push(t.tone.iter().flatten().copied());
     p.set(slot::TONE, &[tone]);
     p.set(slot::TONE_COUNT, &[t.tone.len() as f32]);
+    p.set(slot::PROFILE_TONE, &[!lut.print as u8 as f32]);
     p.set(slot::RENDERED_TONE, &[lut.rendered_tone as u8 as f32]);
     p.set(slot::EXPOSURE_EV, &[r.exposure + r.camera_exposure]);
     p.set(slot::GLOBAL_SH, &[r.shadows, r.highlights]);

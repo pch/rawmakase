@@ -102,6 +102,7 @@ pub(super) const GENERAL: &[Shortcut] = &[
     ("F7 / F8 / F6", "Left panel / right panel / filmstrip"),
     ("Shift+F8", "Fold / open Presets, Looks and History"),
     ("Cmd+'", "Create virtual copy"),
+    ("Cmd+S", "Save metadata to files"),
     ("Cmd+E", "Edit in the first external editor"),
     ("Cmd+Shift+I", "Import photos from a card or folder"),
     ("Cmd+,", "Preferences"),
@@ -190,6 +191,8 @@ pub(super) const DEVELOP: &[Shortcut] = &[
     ("Cmd+Shift+E", "Export…"),
     ("Cmd+Alt+Shift+E", "Export with previous"),
     ("double-click", "Reset a slider or grading wheel"),
+    ("Shift+drag", "Slider: fine adjustment"),
+    ("Esc", "Slider: cancel the drag under way"),
     ("Shift+drag", "Grading wheel: hue or saturation only"),
     ("Cmd+drag", "Grading wheel: fine adjustment"),
     ("Shift+drag", "Point curve: move a point up or down only"),
@@ -198,6 +201,10 @@ pub(super) const DEVELOP: &[Shortcut] = &[
     (
         "right-click",
         "Point curve: remove a point (or double-click), or the curve's menu",
+    ),
+    (
+        "Option+drag",
+        "Sharpening slider: grayscale view while held",
     ),
     ("Up / Down", "Nudge the hovered slider (Shift: 10)"),
     (". / ,", "Select the next / previous Basic slider"),

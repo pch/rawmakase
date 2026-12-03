@@ -1643,3 +1643,40 @@ fn by_original_folders_from_a_drive_s_root_says_why_nothing_goes() -> Result<()>
     );
     Ok(())
 }
+
+#[test]
+fn apply_during_import_enqueues_matching_sidecar_fields() -> Result<()> {
+    let mut fx = fixture(&["keep.dng"]);
+    fx.cat
+        .set_sidecar_settings(crate::catalog::SidecarSettings {
+            auto_write: true,
+            naming: crate::catalog::SidecarNaming::FullExtension,
+        })?;
+    let dir = card(&fx, &["CARD_001.ARW"]);
+    let library = fx.root.join("imports");
+    std::fs::create_dir(&library)?;
+    let mut req = request(
+        &library,
+        vec![source(&dir.join("CARD_001.ARW"), None)],
+        into_one(),
+    );
+    req.apply = ImportMetadata {
+        creator: "Jane Doe".into(),
+        copyright: "© 2026 Jane".into(),
+        keywords: vec![vec!["Trip".into()]],
+    };
+    let (imported, _) = ran(import_on(&mut fx, &req, &Faulty::default()));
+    assert_eq!(imported.len(), 1);
+    let snap = fx
+        .cat
+        .sidecar_snapshot(imported[0], "RAWmakase", "2026-12-02T12:00:00Z")?
+        .unwrap();
+    let (_, fields) = snap.pending.expect("Apply During Import must enqueue");
+    assert_eq!(
+        fields,
+        crate::xmp::sidecar::SidecarFields::CREATOR
+            | crate::xmp::sidecar::SidecarFields::COPYRIGHT
+            | crate::xmp::sidecar::SidecarFields::KEYWORDS
+    );
+    Ok(())
+}

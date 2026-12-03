@@ -533,6 +533,45 @@ fn searchable_text_covers_the_fields_rawmakase_keeps() {
 }
 
 #[test]
+fn the_note_rule_and_searchable_text_find_a_note() {
+    let entries = [
+        Entry {
+            caption: "Harbour at dawn",
+            note: "Ask Anna about the print",
+            ..Entry::default()
+        },
+        Entry {
+            caption: "Harbour at dusk",
+            ..Entry::default()
+        },
+    ];
+    let notes = |operation: &str, value: Option<Value>| {
+        matching(&one_rule(super::NOTE, operation, value), &entries)
+    };
+    assert_eq!(notes("any", text("anna")), [0]);
+    assert_eq!(notes("noneOf", text("anna")), [1]);
+    assert_eq!(notes("beginsWith", text("ask")), [0]);
+    assert_eq!(notes("endsWith", text("print")), [0]);
+    assert_eq!(notes("empty", None), [1]);
+    assert_eq!(notes("notEmpty", None), [0]);
+    for criteria in ["all", "metadata"] {
+        assert_eq!(
+            matching(&one_rule(criteria, "any", text("anna")), &entries),
+            [0],
+            "{criteria}"
+        );
+    }
+    // The editor offers it with Caption's operations, under Other Metadata.
+    let field = super::super::fields::field_of(super::NOTE).unwrap();
+    assert_eq!(field.section, Some("Other Metadata"));
+    assert_eq!(field.operations.len(), 8);
+    assert!(
+        super::criteria_name(super::NOTE).is_none(),
+        "not Lightroom's"
+    );
+}
+
+#[test]
 fn rules_rawmakase_cannot_answer_are_unsupported() {
     for (criteria, operation, value) in [
         ("likes", "isTrue", Some(Value::Bool(true))),

@@ -36,7 +36,8 @@ impl Editor {
         }
         if self.selection.prompting.is_some() {
             self.prompting_card(ui);
-            // The clicking card says why the clicks failed, with Try again.
+            // The clicking card says why the last selection failed, with
+            // the Try again the drawer's card has.
             return Said {
                 failure: true,
                 ..Said::default()
@@ -220,8 +221,7 @@ impl Editor {
                         self.clear_prompt();
                     }
                     if failure.is_some() && ui.button("Try again").clicked() {
-                        self.selection.failure = None;
-                        self.run_prompt();
+                        self.retry_failed_selection();
                     }
                 });
             });
@@ -471,7 +471,9 @@ impl Editor {
                 Some(why) => response.on_disabled_hover_text(why),
                 None => response,
             };
-            if response.clicked() {
+            if response.clicked()
+                && let Some(mask) = self.document.edit.mask_id(mask)
+            {
                 self.request_selection(Request {
                     generator,
                     target: Target::Component { mask, op },
@@ -517,6 +519,7 @@ impl Editor {
                 };
                 if regenerate.clicked()
                     && let Ok(generator) = &generator
+                    && let Some(mask) = self.document.edit.mask_id(mask)
                 {
                     self.request_selection(Request {
                         generator: generator.clone(),

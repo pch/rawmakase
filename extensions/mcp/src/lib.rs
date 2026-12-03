@@ -95,6 +95,18 @@ struct CollectionPhotos {
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct PhotoText {
+    /// Catalog photo id from find_photos.
+    photo_id: i64,
+    /// Title; empty clears it, omit to leave it.
+    title: Option<String>,
+    /// Caption, written to exported files; empty clears it, omit to leave it.
+    caption: Option<String>,
+    /// Private note, kept in the catalog and never exported; empty removes it, omit to leave it.
+    note: Option<String>,
+}
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct OpenPhoto {
     id: i64,
 }
@@ -407,6 +419,18 @@ impl Server {
         let request = Request::RemoveFromCollection {
             collection_id: p.collection_id,
             photo_ids: p.photo_ids,
+        };
+        self.send(request, None).await
+    }
+    #[tool(
+        description = "Set a catalog photo's title, caption or note (at least one) as one undoable step. The note stays in the catalog and is never written to exported files. Acts on the photo named only, never the selection. Returns the fields it set, as they are now."
+    )]
+    async fn set_photo_metadata(&self, Parameters(p): Parameters<PhotoText>) -> CallToolResult {
+        let request = Request::SetPhotoMetadata {
+            photo_id: p.photo_id,
+            title: p.title,
+            caption: p.caption,
+            note: p.note,
         };
         self.send(request, None).await
     }

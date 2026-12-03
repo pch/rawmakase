@@ -16,6 +16,13 @@ impl Editor {
         rect: Rect,
         area: Rect,
     ) -> bool {
+        // A shape that no longer waits goes first, spending the press made
+        // to draw it; then the spent press is followed once a frame, whatever
+        // tool is open, so its release zooms nothing once Masking is closed.
+        if self.view.is(Tool::Mask) && self.selection.prompting.is_none() {
+            self.drop_stale_shape();
+        }
+        let spent = self.view.masking.spent.frame(ui.ctx());
         // Holding Space pans instead, as in Lightroom.
         let taken = ui.input(|i| i.key_down(egui::Key::Space)) || self.view.compare.shows_before();
         // A mask drag the hand, Before or another tool takes over ends where it is,
@@ -28,12 +35,12 @@ impl Editor {
             if self.view.targeted.is_some() && !ui.input(|i| i.pointer.primary_down()) {
                 self.end_targeted_drag();
             }
-            return false;
+            return spent;
         }
         if self.command_input_overlay(ui, response, rect, area) {
             return true;
         }
-        match self.view.tool() {
+        let owns = match self.view.tool() {
             Tool::None
             | Tool::Crop
             | Tool::WhiteBalance
@@ -48,7 +55,7 @@ impl Editor {
                 self.red_eye_overlay(ui, response, rect);
                 true
             }
-            Tool::Mask => self.mask_overlay(ui, response, rect, area),
+            Tool::Mask => self.mask_overlay(ui, response, rect, area, spent),
             Tool::Guided => {
                 self.guided_overlay(ui, response, rect, area);
                 true
@@ -57,7 +64,8 @@ impl Editor {
                 self.targeted_overlay(ui, response, rect, target);
                 true
             }
-        }
+        };
+        owns || spent
     }
 }
 

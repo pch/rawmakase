@@ -456,3 +456,30 @@ fn shots_of_smart_collections() -> Result<()> {
     );
     Ok(())
 }
+
+/// Rules imported from Lightroom and saved unchanged keep the Lightroom
+/// text they came from: their Any Searchable Text still leaves notes out.
+#[test]
+fn lightroom_rules_saved_unchanged_keep_their_meaning() -> Result<()> {
+    let lightroom = "s = {\n\t{\n\t\tcriteria = \"all\",\n\t\toperation = \"any\",\n\t\tvalue = \"anna\",\n\t},\n\tcombine = \"intersect\",\n}\n";
+    let (_d, mut library, smart) = library_with(&[("Anna", Err(lightroom))])?;
+    let photo = library.session.photos()[0].id;
+    library.edit_descriptive(
+        &[photo],
+        crate::catalog_session::DescriptiveEdit::Note("Ask Anna".into()),
+    )?;
+    library.edit_smart_collection(smart[0]);
+    let dialog = library.smart_editor.take().unwrap();
+    library.save_smart_editor(&dialog)?;
+    assert_eq!(
+        library
+            .session
+            .smart_rules_of(smart[0])
+            .unwrap()
+            .lightroom(),
+        Some(lightroom)
+    );
+    settle(&mut library);
+    assert_eq!(library.smart_counts()[&smart[0]], SmartCount::Photos(0));
+    Ok(())
+}

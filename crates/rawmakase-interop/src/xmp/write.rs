@@ -3,6 +3,7 @@
 //! packet back reproduces the edit.
 use crate::camera_profiles::look_source;
 use crate::model::camera_raw as crs;
+use crate::model::color_grading::Region;
 use crate::xml::{
     self, escape_text,
     ns::{AUX, CRS, DC, LR, PHOTOSHOP, XMP, XMP_MM},
@@ -373,35 +374,25 @@ pub(super) fn settings(r: &Recipe, shown: &Metadata, photo: Option<Frame<'_>>) -
             s.put(*slider, value, 0, true);
         }
     }
-    // The shadows are grading[0], the highlights grading[2].
-    for (n, i) in [0, 2].into_iter().enumerate() {
-        s.put(crs::SPLIT_TONING_HUE[n], r.grading[i][0], 0, false);
-        s.put(crs::SPLIT_TONING_SATURATION[n], r.grading[i][1], 0, false);
-        s.put(crs::COLOR_GRADE_LUM[n], r.grading[i][2], 0, true);
+    for (n, region) in [Region::Shadows, Region::Highlights]
+        .into_iter()
+        .enumerate()
+    {
+        let [hue, saturation, luminance] = *region.grade(r);
+        s.put(crs::SPLIT_TONING_HUE[n], hue, 0, false);
+        s.put(crs::SPLIT_TONING_SATURATION[n], saturation, 0, false);
+        s.put(crs::COLOR_GRADE_LUM[n], luminance, 0, true);
     }
     s.put(crs::SPLIT_TONING_BALANCE, r.effects.balance, 0, true);
-    s.put(crs::COLOR_GRADE_MIDTONE_HUE, r.grading[1][0], 0, false);
-    s.put(crs::COLOR_GRADE_MIDTONE_SAT, r.grading[1][1], 0, false);
-    s.put(crs::COLOR_GRADE_MIDTONE_LUM, r.grading[1][2], 0, true);
+    let [hue, saturation, luminance] = *Region::Midtones.grade(r);
+    s.put(crs::COLOR_GRADE_MIDTONE_HUE, hue, 0, false);
+    s.put(crs::COLOR_GRADE_MIDTONE_SAT, saturation, 0, false);
+    s.put(crs::COLOR_GRADE_MIDTONE_LUM, luminance, 0, true);
     s.put(crs::COLOR_GRADE_BLENDING, r.effects.blending, 0, false);
-    s.put(
-        crs::COLOR_GRADE_GLOBAL[0],
-        r.effects.global_grade[0],
-        0,
-        false,
-    );
-    s.put(
-        crs::COLOR_GRADE_GLOBAL[1],
-        r.effects.global_grade[1],
-        0,
-        false,
-    );
-    s.put(
-        crs::COLOR_GRADE_GLOBAL[2],
-        r.effects.global_grade[2],
-        0,
-        true,
-    );
+    let [hue, saturation, luminance] = *Region::Global.grade(r);
+    s.put(crs::COLOR_GRADE_GLOBAL[0], hue, 0, false);
+    s.put(crs::COLOR_GRADE_GLOBAL[1], saturation, 0, false);
+    s.put(crs::COLOR_GRADE_GLOBAL[2], luminance, 0, true);
     for (sliders, primary) in crs::CALIBRATION.iter().zip(r.effects.calibration) {
         s.put(sliders[0], primary[0], 0, true);
         s.put(sliders[1], primary[1], 0, true);

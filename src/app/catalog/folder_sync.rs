@@ -587,8 +587,12 @@ impl Editor {
                 plan.choices
                     .iter()
                     .flat_map(|c| c.options.iter().map(|m| m.photo)),
-            );
+            )
+            .collect::<Vec<_>>();
+        // A note is in the catalog only: removing its photo loses it.
+        let notes = session.catalog().notes_of(&photos).unwrap_or_default();
         photos
+            .into_iter()
             .map(|id| {
                 let copies = session
                     .photos()
@@ -612,6 +616,9 @@ impl Editor {
                 }
                 if keywords {
                     parts.push("Keywords".into());
+                }
+                if notes.get(&id).is_some_and(|n| !n.is_empty()) {
+                    parts.push("Note".into());
                 }
                 if collections > 0 {
                     parts.push(crate::app::ui::widgets::plural(
@@ -2481,6 +2488,27 @@ mod tests {
         let losses = review.removal_losses();
         assert_eq!(losses.len(), 1);
         assert!(losses[0].contains("Keywords"), "{losses:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn removing_a_photo_with_only_a_note_asks_first() -> anyhow::Result<()> {
+        let (_dir, mut e, trip) = editor()?;
+        let a = id(&e, "a.dng");
+        let library = e.library.as_mut().unwrap();
+        library
+            .session
+            .catalog_mut_for_tests()
+            .set_note(&[a], "Print for the hotel")?;
+        library.session.reload()?;
+        std::fs::remove_file(trip.join("a.dng"))?;
+        e.start_folder_sync(SyncScope::All, "trip".into());
+        scanned(&mut e);
+        let review = e.folder_sync.review.as_mut().expect("a review");
+        review.removals.iter_mut().for_each(|r| *r = true);
+        let losses = review.removal_losses();
+        assert_eq!(losses.len(), 1);
+        assert!(losses[0].contains("Note"), "{losses:?}");
         Ok(())
     }
 

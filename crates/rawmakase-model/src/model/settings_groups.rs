@@ -396,7 +396,15 @@ impl SettingGroup {
                 to.straighten_auto = from.auto_straighten();
                 to.constrain_crop = from.constrain_crop;
             }
-            Masking => to.masks = from.masks.clone(),
+            Masking => {
+                // Copies: masks of their own wherever they are pasted, even
+                // on the photo they came from, so they carry no identity
+                // from its edit session.
+                to.masks = from.masks.clone();
+                for mask in &mut to.masks {
+                    mask.id = None;
+                }
+            }
             NegativeConversion => to.negative = from.negative.clone(),
         }
         if let Some(panel) = self.panel() {

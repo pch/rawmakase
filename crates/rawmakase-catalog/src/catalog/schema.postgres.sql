@@ -263,6 +263,11 @@ CREATE TABLE IF NOT EXISTS photo_location (
     cleared BIGINT NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS photo_notes (
+    photo BIGINT PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+    text TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS keywords_parent_name ON keywords(parent, name);
 
 CREATE TABLE IF NOT EXISTS keyword_export (
@@ -350,4 +355,10 @@ CREATE INDEX IF NOT EXISTS stack_photos_stack ON stack_photos(stack);
 CREATE TABLE IF NOT EXISTS photo_uuids (
     photo BIGINT PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
     uuid TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS sidecar_pending (
+    photo BIGINT PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+    seq BIGINT NOT NULL,
+    fields BIGINT NOT NULL
 );

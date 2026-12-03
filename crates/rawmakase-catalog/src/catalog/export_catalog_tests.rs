@@ -84,6 +84,8 @@ fn an_exported_folder_keeps_everything_of_its_photos_and_nothing_of_others() -> 
     let copy = c.create_virtual_copy(s.a1)?;
     c.add_keywords(&[s.a1], &[vec!["Places".into(), "Paris".into()]])?;
     c.add_keywords(&[s.b1], &[vec!["Secret".into()]])?;
+    c.set_note(&[s.a1], "Hero shot")?;
+    c.set_note(&[s.b1], "Hidden note")?;
     let quick = c.quick_collection()?;
     c.change_collection(quick, &[s.a1, s.b1], &[])?;
     let destination = s.dir.join("out/Shoot A.rawmakase");
@@ -129,8 +131,11 @@ fn an_exported_folder_keeps_everything_of_its_photos_and_nothing_of_others() -> 
         count(&out, "SELECT count(*) FROM photos WHERE filename='b1.ARW'")?,
         0
     );
+    // A note is the catalog's, and goes with its photo.
+    assert_eq!(out.note(s.a1)?, "Hero shot");
     let bytes = std::fs::read(&destination)?;
     assert!(!bytes.windows(6).any(|w| w == b"Secret"));
+    assert!(!bytes.windows(11).any(|w| w == b"Hidden note"));
     // This catalog is as it was, and nothing else was left beside the export.
     assert_eq!(c.photos()?.len(), 4);
     assert_eq!(std::fs::read_dir(s.dir.join("out"))?.count(), 1);

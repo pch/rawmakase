@@ -13,12 +13,53 @@ use crate::app::shell::panels::WorkspacePanel;
 use crate::app::ui::design::{self, Tone, inset, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{TOP_BAR_SEGMENTS, segment_bar};
-use crate::app::work::{AUTO_SYNC, FILE_CHANGE, FOLDER_CHANGE, OUTPUT, SENDING};
+use crate::app::work::{AUTO_SYNC, FILE_CHANGE, FOLDER_CHANGE, OUTPUT, SENDING, SIDECAR_SAVE};
 use crate::catalog::PhotoId;
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use std::time::{Duration, Instant};
 
 impl Editor {
+    /// Flushes any active Library text field being typed and saves all
+    /// catalog-owned metadata of `ids` (masters only) to their XMP sidecars.
+    pub(in crate::app) fn save_metadata_to_files(&mut self, ids: Vec<PhotoId>) {
+        let Some(library) = &mut self.library else {
+            return;
+        };
+        if let Err(e) = library.commit_drafts() {
+            self.messages.fail(format!("Metadata not saved: {e:#}"));
+            return;
+        }
+        library.save_metadata_to_files(&ids);
+    }
+
+    /// Top-bar progress and Stop button while a manual Save Metadata to Files
+    /// batch is running.
+    fn sidecar_write_progress(&mut self, ui: &mut egui::Ui) {
+        let Some((true, done, total)) = self.library.as_ref().and_then(|l| l.sidecar_progress())
+        else {
+            return;
+        };
+        if total == 0 {
+            return;
+        }
+        let palette = theme::palette(ui.ctx());
+        ui.label(
+            egui::RichText::new(format!("Saving metadata to files ({done} / {total})"))
+                .size(text::LABEL)
+                .color(palette.tone(Tone::SOFT)),
+        );
+        ui.add_space(space::S);
+        if ui
+            .small_button("Stop")
+            .on_hover_text("Stop after the file under way")
+            .clicked()
+            && let Some(library) = &mut self.library
+        {
+            library.cancel_sidecar_save();
+        }
+        ui.add_space(space::M);
+    }
+
     pub(in crate::app) fn workspace_modal(&self) -> bool {
         self.preferences.open
             || self.export_modal()
@@ -86,6 +127,7 @@ impl Editor {
                     self.modal = Some(crate::app::Modal::RemoveFolder(removal))
                 }
                 Request::Export(request) => self.export_as_catalog(request),
+                Request::SaveMetadata(ids) => self.save_metadata_to_files(ids),
                 Request::Read(ids) => self.modal = Some(crate::app::Modal::ReadMetadata(ids)),
                 Request::ExportPhotos(ids, previous) => self.export_photos(ids, previous),
                 Request::MergeHdr(ids) => self.open_merge_hdr(ids),
@@ -390,6 +432,7 @@ impl Editor {
         self.chrome_view(entered);
         // Before any of the frame's keys are read.
         crate::app::library::take_folder_filter_escape(&ctx);
+        crate::app::ui::widgets::take_slider_escape(&ctx);
         // Preferences is modal: keys go to it, not to the photo behind.
         #[cfg(target_os = "macos")]
         self.native_menu_actions(&ctx);
@@ -696,6 +739,12 @@ impl Editor {
         }
     }
     fn workspace_shortcuts(&mut self, ctx: &egui::Context) {
+        if !self.activity.is_busy() && self.keys(ctx).take(&bindings::SAVE_METADATA).is_some() {
+            let ids = self.preview_command_scope();
+            if !ids.is_empty() {
+                self.save_metadata_to_files(ids);
+            }
+        }
         if !self.activity.is_busy() && !ctx.text_edit_focused() {
             // The Loupe zooms with Develop's keys, whatever the photo; a menu
             // or popup takes the keys first.
@@ -1179,6 +1228,7 @@ impl Editor {
                     self.file_op_progress(ui);
                     self.merge_hdr_progress(ui);
                     self.merge_pano_progress(ui);
+                    self.sidecar_write_progress(ui);
                     self.messages.work_ui(ui);
                     self.messages.line_ui(ui, ui.cursor().left() > start);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1263,17 +1313,19 @@ impl Editor {
             });
             return;
         }
-        // Develop's tools, Before view, clipping warning and preset preview
-        // stay in Develop.
+        // Develop's tools, Before view, clipping warning, Sharpening view and
+        // preset preview stay in Develop.
         if self.view.tool() != Tool::None
             || self.view.compare.shows_before()
             || self.view.compare == crate::app::develop::before_after::Compare::CameraThumbnail
             || self.view.clipping != Default::default()
+            || self.view.sharpening_preview.is_some()
             || self.presets.preview.is_some()
         {
             self.view.set_tool(Tool::None);
             self.view.compare = Default::default();
             self.view.clipping.clear();
+            self.view.sharpening_preview = None;
             self.presets.preview = None;
             self.looks.hover = None;
             self.schedule();
@@ -1298,10 +1350,11 @@ impl Editor {
         }
         // As in Lightroom, a double-click goes back to the grid; its first
         // click's zoom is undone.
-        // egui counts a click soon after a double-click as a triple one.
+        // egui counts a click soon after a double-click as a triple one, and
+        // a spent press's release as a click, which this leaves out.
         // Use the viewport's response so modals, overlapping windows and
         // disabled UI keep their clicks instead of reaching the photo behind.
-        let double = response.double_clicked() || response.triple_clicked();
+        let double = self.view.masking.spent.repeated_click(&response);
         if double && let Some(before) = library.loupe_double_click() {
             self.view.zoom = before;
         }
@@ -1761,6 +1814,12 @@ impl Editor {
     }
     pub(in crate::app) fn develop_shortcuts(&mut self, ctx: &egui::Context) {
         self.view.masking.expire_rename(ctx.cumulative_pass_nr());
+        if !self.activity.is_busy() && self.keys(ctx).take(&bindings::SAVE_METADATA).is_some() {
+            let ids = self.preview_command_scope();
+            if !ids.is_empty() {
+                self.save_metadata_to_files(ids);
+            }
+        }
         if !self.activity.is_busy() && !ctx.text_edit_focused() {
             self.zoom_keys(ctx);
             self.develop_delete_key(ctx);
@@ -1931,7 +1990,7 @@ impl Editor {
                 self.view.toggle(Tool::Remove);
             }
             if self.keys(ctx).take(&b::MASK).is_some() {
-                self.view.toggle(Tool::Mask);
+                self.toggle_masking();
             }
             if self.keys(ctx).take(&b::GUIDED_UPRIGHT).is_some() {
                 self.toggle_guided_tool();
@@ -2471,7 +2530,9 @@ impl Editor {
                 // What only runs without its own way to stop it: closing anyway
                 // must stay possible should it stall on a network share.
                 let anyway = match waits_for.as_deref() {
-                    Some(OUTPUT | MERGE_HDR | MERGE_PANO) => Some("Cancel it and close"),
+                    Some(OUTPUT | MERGE_HDR | MERGE_PANO | SIDECAR_SAVE) => {
+                        Some("Cancel it and close")
+                    }
                     Some(FOLDER_CHANGE | FILE_CHANGE | AUTO_SYNC) => Some("Close anyway"),
                     Some(SENDING) => Some("Stop sending and close"),
                     _ => None,
@@ -2483,6 +2544,9 @@ impl Editor {
                     self.cancel_merge_hdr();
                     self.cancel_merge_pano();
                     self.stop_all_deliveries();
+                    if let Some(library) = &mut self.library {
+                        library.cancel_sidecar_save();
+                    }
                     // Only when it is Auto Sync that closing goes without: the
                     // steps not written yet then stay on the open photo alone.
                     // Behind other work, they are still written before closing.

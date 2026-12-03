@@ -142,6 +142,24 @@ fn messages(request: &Value) -> commands::Result<Vec<Msg>> {
             photos: photo_ids.into_iter().map(PhotoId).collect(),
             add: false,
         },
+        Request::SetPhotoMetadata {
+            photo_id,
+            title,
+            caption,
+            note,
+        } => {
+            if title.is_none() && caption.is_none() && note.is_none() {
+                return Err(invalid(
+                    "set_photo_metadata requires title, caption or note",
+                ));
+            }
+            Operation::PhotoText {
+                photo: PhotoId(photo_id),
+                title,
+                caption,
+                note,
+            }
+        }
         Request::Presets { group } => Operation::Presets { group },
         Request::Preset { id, name, group } => Operation::Preset(match (id, name) {
             (Some(id), _) => PresetTarget::Id(id),
