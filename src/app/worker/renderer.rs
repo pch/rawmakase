@@ -1059,7 +1059,8 @@ fn whole_histogram(
         same(&s.image, &s.ai, &s.recipe, s.measure_crop)
             && !matches!(s.overlay, super::Overlay::Sharpening(_))
             && match &s.out {
-                Shot::Pixels(..) => true,
+                // A threshold view's pixels are the view's: no vectorscope of the photo.
+                Shot::Pixels(..) => !s.overlay.replaces_photo() || !job.scope,
                 Shot::Frame { scope, .. } => wanted(scope),
             }
     });
@@ -2142,7 +2143,7 @@ mod tests {
             });
         };
         let mut engine = develop::PreviewRenderer::default();
-        let Ok(Output::Pixels(_, judged)) =
+        let Ok(Output::Pixels(photo, judged)) =
             engine.render_to(&image, &recipe, 60, None, Cancel::NEVER, None)
         else {
             panic!("pixels");
@@ -2192,9 +2193,16 @@ mod tests {
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
                     Event::Histogram {
-                        id: i, histogram, ..
+                        id: i,
+                        histogram,
+                        scope,
                     } if i == id => {
                         assert_eq!(histogram, judged.histogram, "{overlay:?}");
+                        // The photo's vectorscope, never one of the view kept at Fit.
+                        if overlay == Overlay::None {
+                            let scope = scope.expect("the photo's vectorscope");
+                            assert_eq!(scope.pixels, scope_frame(&photo).pixels);
+                        }
                         break;
                     }
                     Event::Failed { error, .. } => panic!("{error}"),
