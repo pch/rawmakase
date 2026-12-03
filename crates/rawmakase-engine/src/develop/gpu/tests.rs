@@ -5724,3 +5724,141 @@ fn a_threshold_view_leaves_no_cpu_denoised_copy_behind() -> Result<()> {
     presented(&mut gpu, &more);
     Ok(())
 }
+
+/// The threshold view of an edit with HDR on, judged on its HDR master
+/// (`PreviewRenderer::set_threshold_hdr`): where the GPU port can't render it, the
+/// CPU's master of the 100% region or of the whole photo within the edge, as
+/// `threshold::view_hdr` judges it, light within the headroom and beyond it both
+/// marked; the shadows' view too.
+#[test]
+fn an_hdr_threshold_view_judges_the_cpu_master() -> Result<()> {
+    use crate::develop::threshold::view_hdr;
+    use crate::develop::{HdrThreshold, PreviewRenderer, render_hdr_preview, render_hdr_region};
+    use crate::rendered::{ClipSide, HdrLight};
+    let (image, _) = hdr_fixture();
+    let recipe = hdr_recipes(&image)[1].clone();
+    let valid = recipe.checked()?;
+    let judge = HdrThreshold {
+        headroom: 2.,
+        visualize: false,
+    };
+    let mut renderer = PreviewRenderer::default();
+    renderer.set_threshold_hdr(Some(judge));
+    for side in ClipSide::BOTH {
+        renderer.set_threshold(Some(side));
+        for (edge, region) in [(64, None), (0, Some([37, 3, 150, 9]))] {
+            let master = match region {
+                None => render_hdr_preview(&image, &valid, None, edge, Cancel::NEVER)?,
+                Some(r) => render_hdr_region(&image, &valid, None, r, Cancel::NEVER)?,
+            };
+            let master = crate::rendered::Rendered {
+                width: master.width,
+                height: master.height,
+                pixels: master.pixels,
+            };
+            let expected = view_hdr(master, side, judge, recipe.hdr.peak());
+            let view = renderer.render(&image, &recipe, edge, region, Cancel::NEVER)?;
+            assert_eq!(view.pixels, expected.pixels, "{side:?} {region:?}");
+            if side == ClipSide::Highlights {
+                let shade = |c: [u8; 3]| c.map(|v| f32::from(v) / 255.);
+                for want in [
+                    [0.; 3],
+                    shade(HdrLight::WITHIN_COLOR),
+                    shade(HdrLight::BEYOND_COLOR),
+                ] {
+                    assert!(view.pixels.contains(&want), "{want:?} in {region:?}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// On the GPU, the threshold view of an HDR master reads the master back after
+/// sharpening and the limit, and judges it as the CPU's master is judged: at full
+/// size and in a 100% region, in place of the photo, with nothing presented.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn an_hdr_threshold_view_on_the_gpu_judges_the_cpu_master() -> Result<()> {
+    use crate::develop::threshold::view_hdr;
+    use crate::develop::{HdrThreshold, PreviewRenderer, render_hdr, render_hdr_region};
+    use crate::rendered::ClipSide;
+    let (image, _) = hdr_fixture();
+    let mut renderer = PreviewRenderer::with_gpu(&Default::default());
+    let display = super::Display {
+        slot: super::Slot::Whole,
+        clipping: Default::default(),
+        monitor: None,
+        navigator: None,
+        thumbnail: None,
+        scope: None,
+        samples: false,
+        pixels: false,
+        drawn: Vec::new(),
+    };
+    let mut recipes = hdr_recipes(&image);
+    recipes[1].sharpening = 0.6;
+    for visualize in [false, true] {
+        let judge = HdrThreshold {
+            headroom: 2.,
+            visualize,
+        };
+        renderer.set_threshold_hdr(Some(judge));
+        for (i, recipe) in recipes.iter().enumerate() {
+            let valid = recipe.checked()?;
+            for side in ClipSide::BOTH {
+                renderer.set_threshold(Some(side));
+                for region in [None, Some([37, 3, 150, 9])] {
+                    let master = match region {
+                        None => render_hdr(&image, &valid, None, 0, Cancel::NEVER)?,
+                        Some(r) => render_hdr_region(&image, &valid, None, r, Cancel::NEVER)?,
+                    };
+                    let master = crate::rendered::Rendered {
+                        width: master.width,
+                        height: master.height,
+                        pixels: master.pixels,
+                    };
+                    let expected = view_hdr(master, side, judge, recipe.hdr.peak());
+                    let view = match renderer.render_to(
+                        &image,
+                        recipe,
+                        0,
+                        region,
+                        Cancel::NEVER,
+                        Some(&display),
+                    )? {
+                        crate::develop::quality::Output::Pixels(view) => view,
+                        _ => panic!("recipe {i}: a threshold view is pixels"),
+                    };
+                    assert!(
+                        renderer.used_gpu(),
+                        "recipe {i}: {:?}",
+                        renderer.fallback_reason()
+                    );
+                    assert_eq!((view.width, view.height), (expected.width, expected.height));
+                    // Pixels at a threshold may land on either side of it.
+                    let differ = (view.pixels.iter().zip(&expected.pixels))
+                        .filter(|(a, b)| a != b)
+                        .count();
+                    eprintln!(
+                        "recipe {i}, {side:?}, {region:?}, visualize {visualize}: {differ} differ"
+                    );
+                    assert!(
+                        differ * 200 <= view.pixels.len(),
+                        "recipe {i}, {side:?}, {region:?}: {differ} of {} differ",
+                        view.pixels.len()
+                    );
+                }
+                // Fit, from the pyramid, on the GPU too.
+                let fit =
+                    renderer.render_to(&image, recipe, 64, None, Cancel::NEVER, Some(&display))?;
+                let crate::develop::quality::Output::Pixels(fit) = fit else {
+                    panic!("recipe {i}: a threshold view is pixels");
+                };
+                assert_eq!((fit.width, fit.height), (64, 4));
+                assert!(renderer.used_gpu(), "recipe {i}: Fit");
+            }
+        }
+    }
+    Ok(())
+}

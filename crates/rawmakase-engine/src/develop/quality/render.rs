@@ -243,6 +243,11 @@ fn render_resident(
     };
     let input = develop::gpu::Input::Device(&samples);
     Ok(match stages.hdr {
+        Some(_) if backend.master => backend
+            .run(cancel, |gpu| {
+                gpu.master_hdr(input, &params, r, finish, cancel)
+            })
+            .map(Rendering::Master),
         Some(headroom) => backend
             .run(cancel, |gpu| {
                 gpu.present_hdr(input, &params, r, finish, display, headroom, cancel)

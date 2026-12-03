@@ -5,7 +5,20 @@
 //! saturated beyond sRGB is clipped only by the conversion to sRGB, not by the tone
 //! controls, so it shows as unclipped, as it does in Lightroom.
 use crate::color::{OutputSpace, srgb_decode};
-use crate::rendered::{ClipSide, HIGHLIGHT_CLIP, Rendered, SHADOW_CLIP};
+use crate::rendered::{
+    ClipSide, HDR_STOP_COLORS, HIGHLIGHT_CLIP, HdrLight, Rendered, SHADOW_CLIP, hdr_stop_color,
+};
+
+/// How the threshold view of an edit with HDR on judges its HDR master's highlights,
+/// as Lightroom Classic 15.6 does while its SDR preview is off.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HdrThreshold {
+    /// The display's headroom now (linear, 1 = none): light above graphics white up
+    /// to it shows in one color, light beyond it in another.
+    pub headroom: f32,
+    /// Color light above white by its stop, as Visualize HDR does, instead.
+    pub visualize: bool,
+}
 
 /// The view of `side` for `prophoto`, a render encoded in ProPhoto (ROMM RGB), as
 /// encoded sRGB. The highlights' is black, with each pixel's clipping channels at full
@@ -26,6 +39,43 @@ pub(crate) fn view(prophoto: Rendered, side: ClipSide) -> Rendered {
             ClipSide::Highlights => lit(v >= high),
             ClipSide::Shadows => lit(v > low),
         });
+    }
+    out
+}
+
+/// The view of `side` for `master`, an HDR master's pixels (linear ProPhoto, 1 =
+/// graphics white, after the limit's `peak`), as encoded sRGB. The highlights' is
+/// black, with each pixel whose brightest channel is above white in
+/// [`HdrLight::color`] for the display's `judge.headroom`, or with Visualize HDR's
+/// color of its stop: Lightroom marks light above white this way, not each channel
+/// at SDR white, and judges the channels in ProPhoto primaries. The shadows' is
+/// [`view`]'s, on the master's channels.
+pub(crate) fn view_hdr(
+    master: Rendered,
+    side: ClipSide,
+    judge: HdrThreshold,
+    peak: f32,
+) -> Rendered {
+    let low = srgb_decode(SHADOW_CLIP);
+    let color = |rgb: [u8; 3]| rgb.map(|c| f32::from(c) / 255.);
+    let mut out = master;
+    for p in &mut out.pixels {
+        *p = match side {
+            ClipSide::Highlights => {
+                let top = p
+                    .iter()
+                    .copied()
+                    .filter(|v| v.is_finite())
+                    .fold(0f32, f32::max);
+                let shown = match judge.visualize {
+                    true => hdr_stop_color(top.max(f32::MIN_POSITIVE).log2())
+                        .map(|k| HDR_STOP_COLORS[k]),
+                    false => HdrLight::of(top, judge.headroom, peak).map(HdrLight::color),
+                };
+                shown.map_or([0.; 3], color)
+            }
+            ClipSide::Shadows => p.map(|v| if v > low { 1. } else { 0. }),
+        };
     }
     out
 }
@@ -98,5 +148,72 @@ mod tests {
             view(rendered(&pixels), ClipSide::Shadows).pixels,
             [[1.; 3], [1.; 3], [0.; 3], [1.; 3]]
         );
+    }
+
+    /// `rgb` as the view's encoded sRGB color.
+    fn shade(rgb: [u8; 3]) -> [f32; 3] {
+        rgb.map(|c| f32::from(c) / 255.)
+    }
+    const NO_HDR: HdrThreshold = HdrThreshold {
+        headroom: 2.,
+        visualize: false,
+    };
+
+    /// An HDR edit's highlights view, as Lightroom Classic 15.6 shows it: black, and
+    /// each pixel whose brightest channel is above graphics white in the display's
+    /// headroom color or, beyond the headroom or at the HDR limit, the other one.
+    #[test]
+    fn an_hdr_master_shows_its_light_above_white_by_the_headroom() {
+        let pixels = [
+            [0.9, 0.5, 0.2],
+            [1.5, 0.2, 0.1],
+            [0.3, 3.0, 0.2],
+            [3.9, 3.9, 3.9],
+        ];
+        let view = view_hdr(rendered(&pixels), ClipSide::Highlights, NO_HDR, 4.).pixels;
+        assert_eq!(
+            view,
+            [
+                [0.; 3],
+                shade(HdrLight::WITHIN_COLOR),
+                shade(HdrLight::BEYOND_COLOR),
+                shade(HdrLight::BEYOND_COLOR),
+            ]
+        );
+    }
+
+    /// The brightest channel is the master's, in ProPhoto primaries, as Lightroom
+    /// judges it: an sRGB red whose linear sRGB red is far above white but whose
+    /// ProPhoto red isn't stays black (measured in Lightroom on a synthetic red).
+    #[test]
+    fn an_hdr_master_is_judged_in_prophoto() {
+        let red = crate::color::mul(OutputSpace::ProPhoto.from_linear_srgb(), [1.7, 0., 0.]);
+        assert!(red[0] < 1., "{red:?}");
+        let view = view_hdr(rendered(&[red]), ClipSide::Highlights, NO_HDR, 4.).pixels;
+        assert_eq!(view, [[0.; 3]]);
+    }
+
+    /// With Visualize HDR on, the light above white takes its stop's color, as
+    /// Lightroom's view does then.
+    #[test]
+    fn visualize_hdr_colors_the_view_by_stop() {
+        let visualize = HdrThreshold {
+            visualize: true,
+            ..NO_HDR
+        };
+        let pixels = [[0.5; 3], [1.5, 0., 0.], [3., 0., 0.], [12., 0., 0.]];
+        let view = view_hdr(rendered(&pixels), ClipSide::Highlights, visualize, 16.).pixels;
+        let stop = |k: usize| shade(HDR_STOP_COLORS[k]);
+        assert_eq!(view, [[0.; 3], stop(0), stop(1), stop(3)]);
+    }
+
+    /// The shadows' view of an HDR master is the SDR one: white, with each channel
+    /// at or below the Melissa threshold taken out.
+    #[test]
+    fn an_hdr_master_shows_its_shadows_per_channel() {
+        let low = srgb_decode(SHADOW_CLIP);
+        let pixels = [[2., 0.5, 0.2], [0.5, 0.5, low], [low; 3]];
+        let view = view_hdr(rendered(&pixels), ClipSide::Shadows, NO_HDR, 4.).pixels;
+        assert_eq!(view, [[1.; 3], [1., 1., 0.], [0.; 3]]);
     }
 }

@@ -29,6 +29,10 @@ pub struct PreviewRenderer {
     /// The threshold view the next renders show in place of the photo
     /// ([`Self::set_threshold`]).
     threshold: Option<crate::rendered::ClipSide>,
+    /// How a threshold view judges an edit with HDR on: its HDR master, as Lightroom's
+    /// does while its SDR preview is off, or its SDR rendition when `None`
+    /// ([`Self::set_threshold_hdr`]).
+    threshold_hdr: Option<super::HdrThreshold>,
     /// Whether a threshold view's render made the CPU noise-reduced copy `retouch`
     /// holds: a view reads the photo back where a presented render keeps it on the
     /// GPU alone, and the copy goes when the view ends.
@@ -121,6 +125,9 @@ pub(crate) struct Backend {
     /// set while a threshold view shows, which reads it back only for as long as it
     /// shows, so the photo's renders after it don't run noise reduction again.
     pub(crate) keep_denoised: bool,
+    /// Read an HDR master back after its limit instead of presenting it
+    /// ([`quality::Rendering::Master`]): set while a threshold view judges one.
+    pub(crate) master: bool,
 }
 /// What preview stages keep between renders: the stage cache and the GPU backend, and
 /// the display a render may be presented to.
@@ -380,11 +387,25 @@ impl PreviewRenderer {
         self.threshold = side;
         self.backend.keep_denoised = side.is_some();
     }
-    /// The space the stages render in: ProPhoto for a threshold view.
+    /// Judges the threshold views of the next renders on the edit's HDR master, as
+    /// `hdr` says ([`super::threshold::view_hdr`]), or on its SDR rendition when
+    /// `None`. The caller asks for it only where the master renders
+    /// (`model::hdr::check_for`). The master renders on the GPU and is read back
+    /// where the port covers it, otherwise on the CPU (`render_hdr_preview`,
+    /// `render_hdr_region`).
+    pub fn set_threshold_hdr(&mut self, hdr: Option<super::HdrThreshold>) {
+        self.threshold_hdr = hdr;
+    }
+    /// The HDR master's judgment of the threshold view the next renders show.
+    fn hdr_threshold(&self) -> Option<super::HdrThreshold> {
+        self.threshold.and(self.threshold_hdr)
+    }
+    /// The space the stages render in: ProPhoto for a threshold view of the SDR
+    /// rendition. An HDR master renders in its own.
     fn space(&self) -> crate::color::OutputSpace {
         match self.threshold {
-            Some(_) => crate::color::OutputSpace::ProPhoto,
-            None => crate::color::OutputSpace::Srgb,
+            Some(_) if self.threshold_hdr.is_none() => crate::color::OutputSpace::ProPhoto,
+            _ => crate::color::OutputSpace::Srgb,
         }
     }
     /// The recipe a render shows: a threshold view judges the swatches as they
@@ -406,15 +427,27 @@ impl PreviewRenderer {
     /// A render's view: the photo, or its threshold view. `denoised` is the CPU
     /// noise-reduced copy kept before the render ([`super::retouch::RetouchCache::denoised_count`]):
     /// a threshold view's render that made another one notes it.
-    fn viewed(&mut self, out: Result<Rendering>, denoised: Option<u64>) -> Result<Rendering> {
+    fn viewed(
+        &mut self,
+        out: Result<Rendering>,
+        denoised: Option<u64>,
+        peak: f32,
+    ) -> Result<Rendering> {
         let now = self.retouch.denoised_count();
         if self.threshold.is_some() && now.is_some() && now != denoised {
             self.threshold_denoised = true;
         }
-        match self.threshold {
-            None => out,
-            Some(side) => Ok(Rendering::pixels(super::threshold::view(
-                out?.into_pixels()?,
+        match (self.threshold, out?) {
+            (None, out) => Ok(out),
+            (Some(side), Rendering::Master(master)) => {
+                let judge = (self.hdr_threshold())
+                    .ok_or_else(|| anyhow::anyhow!("An HDR master without its judgment"))?;
+                Ok(Rendering::pixels(super::threshold::view_hdr(
+                    master, side, judge, peak,
+                )))
+            }
+            (Some(side), out) => Ok(Rendering::pixels(super::threshold::view(
+                out.into_pixels()?,
                 side,
             ))),
         }
@@ -549,21 +582,54 @@ impl PreviewRenderer {
         let (display, hdr) = self.unpresented(display, hdr)?;
         let recipe = self.shown(recipe);
         let denoised = self.retouch.denoised_count();
+        self.backend.master = self.hdr_threshold().is_some();
         let out = self.render_view(image, &recipe, max_edge, region, cancel, display, hdr);
+        let out = self.or_cpu_master(out, image, &recipe, region.ok_or(max_edge), cancel);
+        self.backend.master = false;
         self.forget_gone();
-        self.viewed(out, denoised)
+        self.viewed(out, denoised, recipe.hdr.peak())
     }
-    /// The display and HDR headroom a render may use: neither for a threshold view,
-    /// whose pixels are read back to be drawn. An HDR master has no threshold view.
+    /// `out`, or for a threshold view of an HDR master the GPU port doesn't render,
+    /// the CPU's master of the 100% region, or of the whole photo within the edge.
+    fn or_cpu_master(
+        &self,
+        out: Result<Rendering>,
+        image: &CameraImage,
+        recipe: &Recipe,
+        part: std::result::Result<[u32; 4], u32>,
+        cancel: Cancel<'_>,
+    ) -> Result<Rendering> {
+        match out {
+            Err(e) if e.is::<quality::HdrNotOnGpu>() && self.hdr_threshold().is_some() => {
+                let recipe = recipe.checked()?;
+                let ai = self.ai.as_ref();
+                let master = match part {
+                    Ok(region) => super::render_hdr_region(image, &recipe, ai, region, cancel)?,
+                    Err(edge) => super::render_hdr_preview(image, &recipe, ai, edge, cancel)?,
+                };
+                Ok(Rendering::Master(Rendered {
+                    width: master.width,
+                    height: master.height,
+                    pixels: master.pixels,
+                }))
+            }
+            out => out,
+        }
+    }
+    /// The display and HDR headroom a render may use: for a threshold view, whose
+    /// pixels are read back to be drawn, no display for the SDR rendition, and the
+    /// display's GPU for an HDR master, which is read back rather than presented.
+    /// An HDR master presented for the window has no threshold view.
     fn unpresented<'a>(
         &self,
         display: Option<&'a gpu::Display>,
         hdr: Option<f32>,
     ) -> Result<(Option<&'a gpu::Display>, Option<f32>)> {
-        match self.threshold {
-            None => Ok((display, hdr)),
-            Some(_) if hdr.is_some() => Err(quality::HdrNotOnGpu.into()),
-            Some(_) => Ok((None, None)),
+        match (self.threshold, self.hdr_threshold()) {
+            (None, _) => Ok((display, hdr)),
+            (Some(_), _) if hdr.is_some() => Err(quality::HdrNotOnGpu.into()),
+            (Some(_), Some(judge)) => Ok((display, Some(judge.headroom))),
+            (Some(_), None) => Ok((None, None)),
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -757,9 +823,13 @@ impl PreviewRenderer {
         let (display, hdr) = self.unpresented(display, hdr)?;
         let recipe = self.shown(recipe);
         let denoised = self.retouch.denoised_count();
+        self.backend.master = self.hdr_threshold().is_some();
         let out = self.region_preview_view(image, &recipe, region, cancel, display, hdr);
+        // The CPU master has no reduced preview; the region's, at full size, stands in.
+        let out = self.or_cpu_master(out, image, &recipe, Ok(region), cancel);
+        self.backend.master = false;
         self.forget_gone();
-        self.viewed(out, denoised)
+        self.viewed(out, denoised, recipe.hdr.peak())
     }
     fn region_preview_view(
         &mut self,
@@ -1123,6 +1193,22 @@ impl Backend {
                 display,
                 cancel,
             )
+        })
+    }
+    /// An HDR master's pixels read back, as [`gpu::Processor::master_hdr`] reads them.
+    pub(crate) fn master_hdr(
+        &mut self,
+        samples: &Arc<super::pipeline::Samples>,
+        params: &super::pipeline::pixel_params::PixelParams,
+        recipe: &Recipe,
+        finish: &gpu::Finish,
+        cancel: Cancel<'_>,
+    ) -> Option<Rendered> {
+        if !self.fits_frame(samples, params, finish) {
+            return None;
+        }
+        self.run(cancel, |gpu| {
+            gpu.master_hdr(gpu::Input::Cpu(samples), params, recipe, finish, cancel)
         })
     }
     /// As [`Self::present`] for an HDR master's parameters, held to `headroom`.

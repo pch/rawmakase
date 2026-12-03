@@ -62,6 +62,7 @@ pub(crate) mod sdr_rendition;
 mod sdr_rendition_data;
 mod stage_cache;
 mod threshold;
+pub use threshold::HdrThreshold;
 pub mod thumbnails;
 
 pub use crate::color::{mul, srgb_encode};

@@ -206,6 +206,10 @@ pub(crate) fn render_display(
         cancel,
     )?;
     Ok(match stages.hdr {
+        Some(_) if stages.backend.master => stages
+            .backend
+            .master_hdr(&samples, &params, finished, finish, cancel)
+            .map(Rendering::Master),
         Some(headroom) => stages
             .backend
             .present_hdr(

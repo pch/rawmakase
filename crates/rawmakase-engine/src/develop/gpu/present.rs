@@ -10,7 +10,7 @@ use crate::develop::{
     quality,
 };
 use crate::model::recipe::Recipe;
-use crate::rendered::{ClipOverlay, Histogram};
+use crate::rendered::{ClipOverlay, Histogram, Rendered};
 use anyhow::{Context, Result, ensure};
 use rawmakase_cancel::Cancel;
 use std::{
@@ -102,6 +102,18 @@ pub struct HdrFrame {
     pub generation: u64,
     /// Textures dropped since the previous frame; nothing draws them any more.
     pub released: Vec<wgpu::Texture>,
+}
+/// Where [`Processor::present_hdr_inner`] puts the master.
+#[derive(Clone, Copy)]
+enum HdrTo<'a> {
+    /// Presented for the window, held to the display's headroom.
+    Window { display: &'a Display, headroom: f32 },
+    /// Read back, after the limit, for a threshold view.
+    Master,
+}
+enum HdrDone {
+    Frame(HdrFrame),
+    Master(Rendered),
 }
 /// The sRGB-to-monitor transform sampled on a lattice of 8-bit values, so the shader
 /// applies it itself. Built once per profile, from the transform the caller supplies
@@ -514,21 +526,57 @@ impl Processor {
             self.fits_present(width, height, finish.crop),
             "Preview exceeds GPU texture limits"
         );
+        let to = HdrTo::Window { display, headroom };
+        self.scoped(|gpu| gpu.present_hdr_inner(input, params, recipe, finish, to, cancel))
+            .map(|done| match done {
+                HdrDone::Frame(frame) => frame,
+                HdrDone::Master(_) => unreachable!("a window's frame was asked for"),
+            })
+    }
+    /// As [`Self::present_hdr`], read back instead of presented: the master's pixels
+    /// in `finish.crop` after sharpening and the limit of `recipe` (linear ProPhoto,
+    /// 1 = graphics white), for a threshold view to judge. Nothing the window draws
+    /// is written.
+    pub(crate) fn master_hdr(
+        &mut self,
+        input: Input,
+        params: &PixelParams,
+        recipe: &Recipe,
+        finish: &Finish,
+        cancel: Cancel<'_>,
+    ) -> Result<Rendered> {
+        ensure!(
+            params.get(crate::develop::pipeline::pixel_params::slot::HDR)[0] >= 0.,
+            "Not an HDR master's parameters"
+        );
+        self.check_develop(input, params, cancel)?;
+        let (width, height) = input.size();
+        let [x, y, w, h] = finish.crop;
+        ensure!(
+            w > 0 && h > 0 && x + w <= width && y + h <= height,
+            "Invalid preview crop"
+        );
+        ensure!(
+            self.fits_present(width, height, finish.crop),
+            "Preview exceeds GPU texture limits"
+        );
         self.scoped(|gpu| {
-            gpu.present_hdr_inner(input, params, recipe, finish, display, headroom, cancel)
+            gpu.present_hdr_inner(input, params, recipe, finish, HdrTo::Master, cancel)
+        })
+        .map(|done| match done {
+            HdrDone::Master(master) => master,
+            HdrDone::Frame(_) => unreachable!("the master was asked for"),
         })
     }
-    #[allow(clippy::too_many_arguments)]
     fn present_hdr_inner(
         &mut self,
         input: Input,
         params: &PixelParams,
         recipe: &Recipe,
         finish: &Finish,
-        display: &Display,
-        headroom: f32,
+        to: HdrTo,
         cancel: Cancel<'_>,
-    ) -> Result<HdrFrame> {
+    ) -> Result<HdrDone> {
         let device = self.device.clone();
         let mut encoder = device.create_command_encoder(&Default::default());
         let pixels = self.record_develop(input, params, &mut encoder);
@@ -575,7 +623,11 @@ impl Processor {
             halo: sharpener.halo,
             dark: sharpener.dark,
             peak: recipe.hdr.peak(),
-            headroom,
+            headroom: match to {
+                HdrTo::Window { headroom, .. } => headroom,
+                HdrTo::Master => 1.,
+            },
+            master: matches!(to, HdrTo::Master) as u32,
             m00: m[0][0],
             m01: m[0][1],
             m02: m[0][2],
@@ -592,8 +644,31 @@ impl Processor {
             contents: bytemuck::bytes_of(&values),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        let photo = presenter.target(&device, Kind::Hdr(display.slot), cw, ch, &display.drawn);
-        let (texture, generation) = (photo.texture.clone(), photo.generation);
+        // The master is written back into `pixels`; the texture bound is a stand-in.
+        let (texture, generation) = match to {
+            HdrTo::Window { display, .. } => {
+                let photo =
+                    presenter.target(&device, Kind::Hdr(display.slot), cw, ch, &display.drawn);
+                (photo.texture.clone(), photo.generation)
+            }
+            HdrTo::Master => (
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("HDR master stand-in"),
+                    size: wgpu::Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    usage: wgpu::TextureUsages::STORAGE_BINDING,
+                    view_formats: &[],
+                }),
+                0,
+            ),
+        };
         let view = texture.create_view(&Default::default());
         let scratch = presenter.scratch.clone().unwrap();
         let buffers = [&pixels, &scratch, &weights, &uniform];
@@ -629,16 +704,54 @@ impl Processor {
             pass.set_pipeline(&present);
             pass.dispatch_workgroups(cw.div_ceil(16), ch.div_ceil(16), 1);
         }
+        let staging = matches!(to, HdrTo::Master).then(|| {
+            let staging = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("HDR master readback"),
+                size: n * 12,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            encoder.copy_buffer_to_buffer(&pixels, 0, &staging, 0, n * 12);
+            staging
+        });
         cancel.check("Render superseded")?;
         let submission = super::submit(&self.queue, encoder);
         super::develop::submitted(&mut self.kept);
+        let Some(staging) = staging else {
+            super::wait(&device, submission)?;
+            cancel.check("Render superseded")?;
+            return Ok(HdrDone::Frame(HdrFrame {
+                texture,
+                generation,
+                released: std::mem::take(&mut presenter.released),
+            }));
+        };
+        let (tx, rx) = mpsc::channel();
+        staging
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = tx.send(result);
+            });
         super::wait(&device, submission)?;
+        rx.recv_timeout(Duration::from_secs(1))
+            .context("GPU readback timed out")??;
+        let pixels = {
+            let bytes = staging.slice(..).get_mapped_range()?;
+            let all = bytemuck::cast_slice::<u8, [f32; 3]>(&bytes);
+            (cy..cy + ch)
+                .flat_map(|row| {
+                    let start = (row * width + cx) as usize;
+                    all[start..start + cw as usize].iter().copied()
+                })
+                .collect()
+        };
+        staging.unmap();
         cancel.check("Render superseded")?;
-        Ok(HdrFrame {
-            texture,
-            generation,
-            released: std::mem::take(&mut presenter.released),
-        })
+        Ok(HdrDone::Master(Rendered {
+            width: cw,
+            height: ch,
+            pixels,
+        }))
     }
     /// The generation of `texture` if it is still a preview target, to tell whether a
     /// frame's pixels are still in it.

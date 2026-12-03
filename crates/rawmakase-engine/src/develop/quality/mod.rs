@@ -97,6 +97,10 @@ pub enum Output {
 pub(crate) enum Rendering {
     Sdr(Output),
     Hdr(Box<develop::gpu::HdrFrame>),
+    /// An HDR master's pixels read back after its limit (linear ProPhoto, 1 =
+    /// graphics white), for `PreviewRenderer`'s threshold view to judge: never
+    /// shown as they are.
+    Master(Rendered),
 }
 impl Rendering {
     pub(crate) fn pixels(pixels: Rendered) -> Self {
@@ -106,7 +110,9 @@ impl Rendering {
     pub(crate) fn sdr(self) -> Result<Output> {
         match self {
             Self::Sdr(out) => Ok(out),
-            Self::Hdr(_) => Err(anyhow::anyhow!("An SDR render gave an HDR master")),
+            Self::Hdr(_) | Self::Master(_) => {
+                Err(anyhow::anyhow!("An SDR render gave an HDR master"))
+            }
         }
     }
     /// The pixels of a render made without a display, which is never a frame.

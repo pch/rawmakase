@@ -109,7 +109,9 @@ uniform! {
         /// The HDR limit's peak and the display's headroom, over graphics white.
         peak: f32,
         headroom: f32,
-        pad0: u32,
+        /// 1 writes the master, after the limit, back into the developed pixels
+        /// instead of the window's texture ([`super::Processor::master_hdr`]).
+        master: u32,
         pad1: u32,
         /// Linear ProPhoto to linear sRGB primaries, row by row.
         m00: f32,

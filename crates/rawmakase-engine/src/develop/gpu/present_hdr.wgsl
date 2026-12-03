@@ -9,8 +9,9 @@ struct Params {
     width: u32, height: u32, crop_x: u32, crop_y: u32,
     crop_w: u32, crop_h: u32, radius: u32, sharpen: u32,
     amount: f32, threshold: f32, halo: f32, dark: f32,
-    // The HDR limit's peak and the display's headroom, both over graphics white.
-    peak: f32, headroom: f32, pad0: u32, pad1: u32,
+    // The HDR limit's peak and the display's headroom, both over graphics white;
+    // `master` writes the limited master back into `pixels` instead of the window's.
+    peak: f32, headroom: f32, master: u32, pad1: u32,
     // Linear ProPhoto to linear sRGB primaries, row by row.
     m00: f32, m01: f32, m02: f32, m10: f32,
     m11: f32, m12: f32, m20: f32, m21: f32,
@@ -110,6 +111,14 @@ fn present(@builtin(global_invocation_id) id: vec3<u32>) {
         c = vec3(srgb_decode(max(c.r, 0.0)), srgb_decode(max(c.g, 0.0)), srgb_decode(max(c.b, 0.0)));
     }
     c = vec3(roll_off(c.r, p.peak), roll_off(c.g, p.peak), roll_off(c.b, p.peak));
+    if p.master != 0u {
+        // Each invocation reads and writes its own pixel only.
+        let i = 3u * ((p.crop_y + id.y) * p.width + p.crop_x + id.x);
+        pixels[i] = c.r;
+        pixels[i + 1u] = c.g;
+        pixels[i + 2u] = c.b;
+        return;
+    }
     let s = vec3(
         p.m00 * c.r + p.m01 * c.g + p.m02 * c.b,
         p.m10 * c.r + p.m11 * c.g + p.m12 * c.b,
