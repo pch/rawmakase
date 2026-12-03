@@ -1035,6 +1035,8 @@ type WholeHistogram = (
     Option<Origin>,
     Recipe,
     Option<develop::MeasureCrop>,
+    // The Fit size it was measured at.
+    u32,
     Histogram,
     Option<ScopeFrame>,
 );
@@ -1051,23 +1053,26 @@ fn whole_histogram(
     tx: &Sender<Event>,
     ctx: &egui::Context,
 ) -> anyhow::Result<()> {
+    // The same edit, measured at the same Fit size.
     let same = |image: &Origin,
                 ai: &Option<Origin>,
                 recipe: &Recipe,
-                measure_crop: Option<develop::MeasureCrop>| {
+                measure_crop: Option<develop::MeasureCrop>,
+                max_edge: u32| {
         image.is(&job.image)
             && Origin::is_ai(ai, &job.ai)
             && *recipe == job.recipe
             && measure_crop == job.measure_crop
+            && max_edge == job.max_edge
     };
     let wanted = |scope: &Option<ScopeFrame>| scope.is_some() || !job.scope;
     let kept = whole
         .as_ref()
-        .filter(|(i, a, r, mc, _, scope)| same(i, a, r, *mc) && wanted(scope));
+        .filter(|(i, a, r, mc, edge, _, scope)| same(i, a, r, *mc, *edge) && wanted(scope));
     // A sharpening view renders the edit's own recipe, but is no measure of it; a
     // threshold view's histogram is the photo's.
     let fitted = fit.as_ref().filter(|s| {
-        same(&s.image, &s.ai, &s.recipe, s.measure_crop)
+        same(&s.image, &s.ai, &s.recipe, s.measure_crop, s.max_edge)
             && !matches!(s.overlay, super::Overlay::Sharpening(_))
             && match &s.out {
                 // A threshold view's pixels are the view's: no vectorscope of the photo.
@@ -1107,6 +1112,7 @@ fn whole_histogram(
         Origin::of_ai(&job.ai),
         job.recipe.clone(),
         job.measure_crop,
+        job.max_edge,
         histogram.clone(),
         scope.clone(),
     ));
@@ -1706,6 +1712,81 @@ mod tests {
                 _ => {}
             }
         }
+    }
+    /// The whole photo's histogram a 100% region gets is measured at the region's
+    /// Fit size: a Fit render or a histogram kept at another size isn't taken for it.
+    #[test]
+    fn the_whole_histogram_follows_the_fit_size() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = renderer(tx, egui::Context::default());
+        let image = image();
+        let recipe = Recipe::default();
+        let total = |edge: u32| {
+            let Ok(Output::Pixels(_, judged)) = develop::PreviewRenderer::default().render_to(
+                &image,
+                &recipe,
+                edge,
+                None,
+                Cancel::NEVER,
+                None,
+            ) else {
+                panic!("pixels");
+            };
+            judged.histogram.total()
+        };
+        assert_ne!(total(60), total(80));
+        let histogram = |id: u64, max_edge: u32, region: Option<[u32; 4]>| {
+            worker.submit(RenderJob {
+                id,
+                pane: Pane::After,
+                image: image.clone(),
+                max_edge,
+                cancel: Arc::new(AtomicBool::new(false)),
+                recipe: recipe.clone(),
+                region,
+                monitor: None,
+                clipping: crate::rendered::ClipOverlay::NONE,
+                navigator: false,
+                thumbnail: false,
+                samples: false,
+                scope: false,
+                overlay: Default::default(),
+                ai: None,
+                drawn: Vec::new(),
+                hdr: None,
+                measure_crop: None,
+                seen: 0,
+            });
+            loop {
+                match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+                    Event::Rendered {
+                        id: i,
+                        histogram,
+                        stage,
+                        ..
+                    } if i == id && region.is_none() && stage != RenderStage::Draft => {
+                        return histogram;
+                    }
+                    Event::Histogram {
+                        id: i, histogram, ..
+                    } if i == id => return histogram,
+                    Event::Failed { error, .. } => panic!("{error}"),
+                    _ => {}
+                }
+            }
+        };
+        let region = Some([10, 10, 80, 60]);
+        assert_eq!(histogram(1, 60, None).total(), total(60));
+        assert_eq!(
+            histogram(2, 80, region).total(),
+            total(80),
+            "not the Fit kept"
+        );
+        assert_eq!(
+            histogram(3, 60, region).total(),
+            total(60),
+            "not the histogram kept"
+        );
     }
     /// Pixels rendered on the CPU are judged only where a histogram or warnings show:
     /// a 100% region's own histogram is never shown (the whole photo's is), nor is
