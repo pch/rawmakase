@@ -334,7 +334,8 @@ linear sRGB red was 1.7 but whose ProPhoto red was 0.875 stayed black, and a pix
 whose red alone was above white was marked. HDR Limit 2.3 and 1.0 marked the same
 pixels; a limit below the headroom wasn't tested, as that display's headroom stops at
 the shortest limit, 1 stop. Preview for SDR display brings back the SDR rendition's
-view, judged per channel, as here.
+view, judged per channel, as here. Lightroom's HDR histogram stays live while the slider is
+held; so does RAWmakase's, which measures the edit's master, never the view.
 
 The view describes the master, so it shows wherever the master renders, on an SDR
 display too (all light above white red, as at headroom 1). It renders the master as
