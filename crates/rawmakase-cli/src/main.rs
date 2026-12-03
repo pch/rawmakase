@@ -22,7 +22,7 @@ struct Args {
 enum Command {
     /// Develop one photo file with an edit (`--recipe`, `--xmp`, or raw
     /// defaults) and write the rendered output. Files only; no catalogs.
-    Render(Render),
+    Render(Box<Render>),
     /// Render one RAW with several XMP sidecars, developing it once. `jobs` is
     /// a JSON list of {"xmp", "output", "max_edge", "color_space"}; existing
     /// outputs are skipped. A job's `color_space` (srgb, adobe-rgb or prophoto)
@@ -253,16 +253,13 @@ mod tests {
             "--gpu",
         ])
         .unwrap();
-        assert!(matches!(
-            parsed.command,
-            Command::Render(Render {
-                color_space: OutputSpace::ProPhoto,
-                overwrite: true,
-                gpu: true,
-                catalog: None,
-                ..
-            })
-        ));
+        let Command::Render(render) = parsed.command else {
+            panic!("expected Render command");
+        };
+        assert_eq!(render.color_space, OutputSpace::ProPhoto);
+        assert!(render.overwrite);
+        assert!(render.gpu);
+        assert_eq!(render.catalog, None);
     }
 
     #[test]
