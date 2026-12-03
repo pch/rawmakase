@@ -347,8 +347,19 @@ A perfectly flat maximum is a degenerate case for Camera Raw. Texture of 0.03 st
 the brightest patch alone adds about 0.4 EV of Shadows lift to every dark patch and
 removes the two-valued Highlights collapse; texture elsewhere, or a brighter spot,
 does nothing. Flat charts and two-valued probes therefore never predicted photos; the
-training mosaics carry a faint blob texture, and the rule's two texture inputs are
-clamped so it cannot extrapolate on amplitude.
+unclipped training mosaics (including `sky-00..05` with `a = 0.01`), synthetic scenes
+and gap probes carry non-zero variation below ceiling so they do not collapse at a flat
+3-channel maximum, and the rule's two texture inputs are clamped so it cannot
+extrapolate on amplitude. Those unclipped mosaics, scenes and gap probes are also
+written with realistic camera white-balance headroom (`AsShotNeutral = (0.5, 1.0, 0.7)`):
+neutral `(1, 1, 1)` DNGs pull Camera Raw's `Highlights −100` `0.25–1.4 EV` deeper near
+sensor white than real cameras (whose channel ratios saturate on the
+`min(AsShotNeutral) ≤ 0.5` plateau), while `Shadows +100` is invariant. The dedicated clipped-patch mosaic families keep constant squares as designed (`clip-00..17`
+at neutral `(1, 1, 1)` because its `all` (`1.3`), `green` (`[0.6, 1.3, 0.6]`) and `near`
+(`0.95`) patches assume `sensor_white = 1.0` — `pks[0] >= WHITE` censors the `all` and
+`green` top patches, while the 6 `near` mosaics stay uncensored around `0.95` and pull
+`−0.99` to `−1.18 EV` rather than collapsing; `clipwb`, `clipwb2` and `partial` cover
+clipped and near-white patches under non-neutral white balance).
 
 The rule is an ensemble of four small networks (24 inputs, two hidden layers of 64,
 two outputs; fitted from different seeds and averaged, since one fit's gain at a level

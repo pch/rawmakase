@@ -38,8 +38,11 @@ with the four more; Shadows −100 0.216 and 0.215, its worst tenth 0.54 and 0.4
                               the second ensemble on everything and writes the JSON and
                               crates/rawmakase-engine/src/develop/local_tone_rule_ext_data.rs;
                               with --first it refits the first ensemble too and writes
-                              local_tone_rule_data.rs (both refitted 2026-11-23 on 436
-                              mosaics, 467 photos, 4,000 scenes and 128 gap probes)
+                              local_tone_rule_data.rs (second ensemble refitted 2026-11-25;
+                              first ensemble refitted 2026-12-03 on 438 mosaics, 494 photos,
+                              2,498 scenes and 128 gap probes with real-camera AsShotNeutral
+                              and non-flat synthetic maxima; re-running from an older folder
+                              requires deleting prior probes/, scenes/, gaps/ and their maps/)
   pair ROOT [--cv]            fits how Shadows and Highlights act together (`Pair` in
                               local_tone_rule.rs) on the photos' renders of the four
                               pairs and writes local_tone_rule_pair_data.rs
@@ -65,14 +68,21 @@ only or just under white (Highlights pulls them all alike), smooth skies of vary
 cloud texture and extent over textured ground, dark regions of varying texture under a
 fixed sky (Camera Raw lifts a smooth dark region far less than a rough one at the same
 depth, which no histogram can see: hence the per-level texture inputs), colored
-patches of equal luminance (the pull is color-blind), and three families under a
-non-neutral AsShotNeutral so that clipped patches reconstruct above the sensor's
-white, as a photo's do: a square of 0.05 to 12% of the frame either fully clipped or
-just under white (`clipwb`: the square adds only 0.05 EV of deep lift either way, so
-the rule reads a reconstructed top like an unclipped one), 10 to 35% of the patches
-clipped in every channel or in green (`clipwb2`), and a square of 0.2 to 12% at four
-levels from just under white to clipped in every channel (`partial`: Camera Raw's lift
-hardly depends on how many channels clip, 2026-10-30).
+patches of equal luminance (the pull is color-blind), and three clipped-patch families
+under a non-neutral AsShotNeutral (`NEUTRAL['A']` or `NEUTRAL['B']`) so that clipped
+patches reconstruct above the sensor's white, as a photo's do: a square of 0.05 to 12%
+of the frame either fully clipped or just under white (`clipwb`: the square adds only
+0.05 EV of deep lift either way, so the rule reads a reconstructed top like an unclipped
+one), 10 to 35% of the patches clipped in every channel or in green (`clipwb2`), and a
+square of 0.2 to 12% at four levels from just under white to clipped in every channel
+(`partial`: Camera Raw's lift hardly depends on how many channels clip, 2026-10-30). All
+unclipped mosaic families, synthetic scenes and gap probes also use `NEUTRAL['A'] =
+(0.5, 1.0, 0.7)` (2026-12-03), since neutral `(1, 1, 1)` DNGs pull Camera Raw's
+Highlights −100 0.25–1.4 EV deeper near sensor white than real cameras; only `clip-`
+stays at `(1, 1, 1)` because its `all` (`1.3`), `green` (`[0.6, 1.3, 0.6]`) and `near`
+(`0.95`) patch values are written in neutral `sensor_white = 1.0` units (`pks[0] >= WHITE`
+censors the `all` and `green` top patches while the 6 `near` mosaics remain uncensored
+around `0.95` and pull −0.99 to −1.18 EV rather than collapsing).
 
 Scenes (`scene`, 2026-11-22) are Camera Raw questioned on input that is known exactly:
 a training photo's own map as a grey picture, or two joined, through a random tone
@@ -542,12 +552,17 @@ def probe_jobs(root, photos_dir=None, images=True):
     make = (lambda image: image()) if images else (lambda image: None)
     for k in range(20):
         out.append((f'deep-{k:02d}', 128, make(lambda: rgb(mosaic(deep(np.random.default_rng(5000 + k), k), 128, k, 0.05, blobs(4, 5))))))
+    # `clip-00..17` stays at neutral (1, 1, 1) because its `all` (1.3), `green` ([0.6, 1.3, 0.6])
+    # and `near` (0.95) patches assume `sensor_white = 1.0` (`pks[0] >= WHITE` censors `all` and
+    # `green` top patches, while the 6 `near` mosaics stay uncensored around 0.95 and pull
+    # −0.99 to −1.18 EV rather than collapsing); `clipwb`/`clipwb2`/`partial` cover clipped and
+    # near-white patches under real-camera WB.
     for k in range(18):
-        out.append((f'clip-{k:02d}', 128, make(lambda: clipped(np.random.default_rng(6000 + k), k))))
+        out.append((f'clip-{k:02d}', 128, make(lambda: clipped(np.random.default_rng(6000 + k), k)), (1., 1., 1.)))
     for k in range(16):
         out.append((f'bimodal-{k:02d}', 128, make(lambda: rgb(mosaic(bimodal(np.random.default_rng(7000 + k)), 128, k, 0.05, blobs(4, 5))))))
     k = 0
-    for amps, fracs, depths in (([0.0, 0.02, 0.05, 0.1, 0.2, 0.4], [0.25, 0.45, 0.65], [3.0, 5.0]),
+    for amps, fracs, depths in (([0.01, 0.02, 0.05, 0.1, 0.2, 0.4], [0.25, 0.45, 0.65], [3.0, 5.0]),
                                 ([0.6, 0.9, 1.3], [0.15, 0.35, 0.55], [2.0, 4.0])):
         for a in amps:
             for f in fracs:
@@ -609,7 +624,10 @@ def probe_jobs(root, photos_dir=None, images=True):
                 levels = np.quantile(q, (np.arange(n) + 0.5) / n) - ph.top + np.log2(rng.uniform(0.15, 0.5))
                 image = rgb(mosaic(levels, patch, int(npz.stem[5:]), amp, blobs(sigma, 300 + sigma)))
             out.append((f'photo-{npz.stem[5:]}-a{amp}', patch, image))
-    return [job if len(job) == 4 else (*job, (1., 1., 1.)) for job in out]
+    # Use real-camera white-balance headroom (NEUTRAL['A'] = (0.5, 1.0, 0.7)) by default:
+    # Camera Raw's Highlights -100 shifts -0.25 to -1.4 EV darker under neutral (1, 1, 1)
+    # white balance near sensor white, while saturating on real cameras' WB plateau (min <= 0.5).
+    return [job if len(job) == 4 else (*job, NEUTRAL['A']) for job in out]
 
 
 def probes(args):
@@ -659,9 +677,11 @@ def scene(root, idx):
     One photo's map (ROOT/maps/photoNN.npz, its log2 luminance), or two joined along a
     random straight line with the second up to 3 stops off the first; through a random
     monotone tone curve about the scene's key (a slope of 0.5 to 1.74 for each stop);
-    exposed −1.5 to +1 stop; with 1% noise a pixel in half of the scenes; clipped at the
-    sensor's top, which is 0.65, 1, 1.5 or 2 stops over white (the DNG's baseline
-    exposure, `head`). Everything is drawn from `idx` alone."""
+    exposed −1.5 to +1 stop; capped below `2^head` (`head` in 0.65, 1, 1.5 or 2 stops,
+    the DNG's baseline exposure) before adding 1% pixel noise (half of scenes) or
+    0.03-stop smooth blobs (the other half) so no capped or smooth scene has a flat
+    3-channel maximum, then clamped to `[FLOOR, 2^head]` and written with
+    `as_shot_neutral = NEUTRAL['A']`. Everything is drawn from `idx` alone."""
     from PIL import Image
     names = sorted(p.stem[5:] for p in (root / 'maps').glob('photo[0-9]*.npz'))
     rng = np.random.default_rng(900000 + idx)
@@ -696,10 +716,19 @@ def scene(root, idx):
     head = float(rng.choice([0.65, 1., 1.5, 2., 2.]))
     noise = float(rng.choice([0., 0.01]))
     big = resize(np.exp2(out), l.shape[1] * 2, l.shape[0] * 2)
+    # Cap below 2^head before adding pixel noise or smooth low-amplitude blobs so clipped
+    # or noiseless scenes never produce a perfectly flat 3-channel maximum, which triggers
+    # Camera Raw's degenerate flat-maximum Highlights -100 collapse.
     if noise:
+        big = np.clip(big, FLOOR, 0.94 * (2. ** head))
         big = big * (1 + noise * rng.normal(0, 1, big.shape))
+    else:
+        big = np.clip(big, FLOOR, 0.90 * (2. ** head))
+        t = probe_scenes._blur(rng.normal(0, 1, big.shape), 32)
+        big = big * (2.0 ** (0.03 * t / max(float(t.std()), 1e-6)))
     big = np.clip(big, FLOOR, 2. ** head)
-    par.update(ev=float(ev), head=head, noise=noise, slopes=[float(v) for v in slopes])
+    par.update(ev=float(ev), head=head, noise=noise, slopes=[float(v) for v in slopes],
+               as_shot_neutral=list(NEUTRAL['A']))
     return np.repeat(big[..., None], 3, -1), big.reshape(l.shape[0], 2, l.shape[1], 2).mean((1, 3)), par
 
 
@@ -713,8 +742,10 @@ def gap_plan():
     jittered lattice, covering `share` of a 1024 × 680 frame. `bright`: a field 6.3
     stops under white with spots at `level` (0.7 over white, 1.3 or 3.3 under);
     `dark`: a field a stop under white with spots 6 stops under. The field is the slow
-    sinusoid of ±0.7 stop of tests/color/scene_probes.rs's dark scene (`smooth`), or
-    that with 0.15-stop blobs and 1% noise (`tex`)."""
+    sinusoid of ±0.7 stop of tests/color/scene_probes.rs's dark scene with 0.5% pixel
+    noise (`smooth`, preventing flat-spot collapse), or that with 0.15-stop blobs and
+    1% noise (`tex`), capped at 1.94 before noise and clipped to 1.99 under
+    `NEUTRAL['A']`."""
     w, h = GAP_SIZE
     count = lambda r, share: int(round(share * w * h / (np.pi * r * r)))
     plan = []
@@ -760,8 +791,10 @@ def gap_scene(idx):
             cover[y0:y1, x0:x1] = np.maximum(cover[y0:y1, x0:x1], np.clip(r + 0.5 - d, 0, 1))
     lin = np.exp2(f) * (1 - cover) + np.exp2(p['level']) * cover
     if p['field'] == 'tex':
-        lin = lin * (1 + 0.01 * rng.normal(0, 1, lin.shape))
-    return np.clip(lin, FLOOR, 2.), cover > 0.5
+        lin = np.minimum(lin, 1.94) * (1 + 0.01 * rng.normal(0, 1, lin.shape))
+    else:
+        lin = np.minimum(lin, 1.94) * (1 + 0.005 * rng.normal(0, 1, lin.shape))
+    return np.clip(lin, FLOOR, 1.99), cover > 0.5
 
 
 def capture(folder, todo, make, digits):
@@ -776,7 +809,7 @@ def capture(folder, todo, make, digits):
             image, keep, head, factor = make(i)
             kept[i] = (image.shape[:2], keep, factor)
             source = folder / f'{name(i)}.dng'
-            probe_dng.write(source, image, baseline_exposure=head, black_render=1)
+            probe_dng.write(source, image, baseline_exposure=head, black_render=1, as_shot_neutral=NEUTRAL['A'])
             jobs += [dict(source=str(source), settings=st, out=str(folder / f'{name(i)}-{n}.tif')) for n, st in SETTINGS.items()]
         failures = camera_raw.render(jobs, work=folder / 'work')
         if failures:
@@ -814,7 +847,8 @@ def gaps(args):
     folder = args.root / 'gaps'
     def make(i):
         lum, mask = gap_scene(i)
-        keep = dict(lum=lum.astype(np.float32), mask=mask, par=json.dumps(dict(gap_plan()[i], idx=i)))
+        keep = dict(lum=lum.astype(np.float32), mask=mask,
+                    par=json.dumps(dict(gap_plan()[i], idx=i, as_shot_neutral=list(NEUTRAL['A']))))
         return np.repeat(lum[..., None], 3, -1), keep, 1., 1
     capture(folder, [i for i in range(len(gap_plan())) if not (folder / f'{i:03d}.npz').exists()], make, 3)
 
@@ -891,10 +925,12 @@ def taps(args):
         engine_curves(args.rawmakase, dng, args.root / 'curves' / f'photo{dng.stem}.npz', settings)
     # A scene's DNG is not kept: it is written again from the scene's number.
     dng = Path(f'/tmp/rule-scene-{os.getpid()}.dng')
-    for name, _, image, _ in scene_sets(args.root):
+    for name, renders, image, _ in scene_sets(args.root):
         if not (out / f'{name}.npz').exists():
+            par = json.loads(str(np.load(renders)['par']))
+            neutral = tuple(par.get('as_shot_neutral', (1., 1., 1.)))
             pixels, head = image()
-            probe_dng.write(dng, pixels, baseline_exposure=head, black_render=1)
+            probe_dng.write(dng, pixels, baseline_exposure=head, black_render=1, as_shot_neutral=neutral)
             engine_map(args.rawmakase, dng, out / f'{name}.npz', {})
     dng.unlink(missing_ok=True)
 
@@ -1096,16 +1132,19 @@ def infer_sensor_white(m, key=None, par=None, sensor_map=None):
     if sensor_map and key in sensor_map:
         return float(sensor_map[key])
     if par is not None:
-        return float(par['head']) if 'head' in par else 1.0
+        base = float(par['head']) if 'head' in par else 1.0
+        neutral = par.get('as_shot_neutral')
+        wb = float(-np.log2(min(neutral))) if neutral is not None else 0.0
+        return base + wb
     if key:
-        if key.startswith(('clipwb-', 'partial-')):
-            return float(-np.log2(min(NEUTRAL['A'])))
+        if key.startswith('clip-'):
+            return 0.0
         if key.startswith('clipwb2-'):
             k = int(key.split('-')[1])
             neutral = NEUTRAL['B'] if k % 3 == 1 else NEUTRAL['A']
             return float(-np.log2(min(neutral)))
         if not key.startswith('photo'):
-            return 0.0
+            return float(-np.log2(min(NEUTRAL['A'])))
     raise ValueError(
         f'{key}: missing sensor_white (`measures` absent from map and key absent from sensor_whites.json); '
         're-run `taps` with a current build so maps include `.measures`'
@@ -1609,8 +1648,8 @@ def rust(g, ext=False):
              '//! The global Shadows/Highlights rule (`G_base(b) + G_pix(l)`): dual ensembles of small\n'
              '//! networks from exposure-invariant histogram and per-level texture descriptors to the\n'
              '//! log2 gain at Shadows +100 and Highlights −100, fitted from different seeds to Camera\n'
-             '//! Raw 18.7 on textured flat-patch mosaics, linear-profile training photos and scenes\n'
-             "//! made from those photos' maps, from the engine's own measurement maps\n")
+             '//! Raw 18.7/19.0 on textured flat-patch mosaics, linear-profile training photos and\n'
+             "//! scenes made from those photos' maps, from the engine's own measurement maps\n")
     head = (about +
             '//! (scripts/corpus/scene-tone-rule.py). Generated; do not edit.\n'
             '#![allow(\n    clippy::excessive_precision,\n    clippy::approx_constant,\n    clippy::unreadable_literal\n)]\n'
