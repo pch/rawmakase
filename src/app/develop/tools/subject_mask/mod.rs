@@ -409,6 +409,11 @@ pub(in crate::app) struct Selection {
     /// Extensions' requests given up on, by extension and ticket, for the host
     /// to cancel at its next poll.
     withdrawn: Vec<(String, u64)>,
+    /// [`MaskTool::exits`] as aiming last saw it: once it has moved,
+    /// Masking was left since, and aiming begun before ended with it.
+    ///
+    /// [`MaskTool::exits`]: crate::app::develop::tools::mask_tool::MaskTool::exits
+    masking_exits: u64,
 }
 
 impl Selection {
@@ -615,10 +620,21 @@ impl Editor {
     /// A photo or a mask with no room for what `request` adds starts no
     /// aiming, whether a tile, a failed selection's card or a finished setup
     /// begins it: each click would be refused.
+    ///
+    /// One that can't be aimed with now runs by itself if its generator
+    /// can, as [`Self::request_selection`] runs it; any other is refused
+    /// here, with [`Self::refused`]'s reason when it has one (a generator
+    /// taking neither input, which no manifest declares, has none).
+    /// [`Self::request_selection`] sends here only a generator that can't
+    /// run by itself, so neither sends a request back to the other.
     pub(in crate::app) fn begin_aiming(&mut self, request: Request) {
         self.context.request_repaint();
         if self.selection_unavailable().is_some() || !self.can_aim(&request.generator) {
-            self.request_selection(request);
+            if request.generator.takes_none() {
+                self.request_selection(request);
+            } else {
+                self.refused(&request);
+            }
             return;
         }
         if let Err(why) = self.room_for(&request) {
@@ -626,6 +642,9 @@ impl Editor {
             return;
         }
         self.selection.failure = None;
+        // What an earlier stay in Masking left goes first: this aiming is
+        // this stay's.
+        self.end_aiming_off_mask();
         let hint = request.generator.aim_hint();
         let applied = match request.target {
             Target::Regenerate { mask, component } => Some((mask, component)),
@@ -679,22 +698,28 @@ impl Editor {
             return;
         }
         self.selection.failure = None;
+        self.end_aiming_off_mask();
         let prompting = Prompting::new(request, Some((id, component)), &self.document.edit);
         self.selection.begin_prompting(prompting);
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
         self.messages
             .note("Click the part of the photo to add, Alt-click to leave out");
     }
-    /// Aiming belongs to the Mask tool: once Develop switches to another
-    /// (Crop, a key, a panel's tool), aiming has ended, and going back to Mask
-    /// doesn't take up the old clicks again. Runs every pass.
-    /// Aiming that waits for its generator's setup ends the same way: the
-    /// download goes on, but once it is done aiming doesn't start again over
-    /// the tool the user switched to.
+    /// Aiming belongs to one stay in Masking: once Develop switches to
+    /// another tool (Crop, a key, a panel's tool, Done), aiming has ended,
+    /// and going back to Mask doesn't take up the old clicks again, even
+    /// when Masking is open again before this runs. Runs every pass, and
+    /// again before aiming begins and before Masking's keys, panel and
+    /// photo read it, as Masking may have been left and opened again
+    /// earlier in the same pass (two keys, or a key and the rail). Aiming
+    /// that waits for its generator's setup ends the same way: the download
+    /// goes on, but once it is done aiming doesn't start again over the
+    /// tool the user switched to.
     pub(in crate::app) fn end_aiming_off_mask(&mut self) {
-        if self.view.tool() == crate::app::develop::state::Tool::Mask {
+        if !self.masking_left_since_aiming() {
             return;
         }
+        self.selection.masking_exits = self.view.masking.exits();
         if self.selection.prompting.is_some() {
             self.selection.end_prompting();
         }
@@ -703,6 +728,13 @@ impl Editor {
         {
             *then = Resume::Nothing;
         }
+    }
+    /// Whether aiming begun now would not be the aiming already open (or
+    /// waiting for a setup): Mask isn't the tool, or Masking was left
+    /// since that aiming began.
+    fn masking_left_since_aiming(&self) -> bool {
+        self.view.tool() != crate::app::develop::state::Tool::Mask
+            || self.view.masking.exits() != self.selection.masking_exits
     }
     /// The generator a generated component's raster came from, by the
     /// provenance it saved: Subject, Sky and Background (an inverted Subject)
@@ -1095,10 +1127,10 @@ impl Editor {
                             request.generator.name()
                         ));
                     } else {
-                        // The tool is checked here too, not only by each
-                        // pass's cleanup: a setup finishing in the pass the
-                        // user left Mask in is handled before the cleanup.
-                        let on_mask = self.view.tool() == crate::app::develop::state::Tool::Mask;
+                        // Checked here too, not only by each pass's
+                        // cleanup: a setup finishing in the pass the user
+                        // left Masking in is handled before the cleanup.
+                        let on_mask = !self.masking_left_since_aiming();
                         // A selection started meanwhile (a component's Refine
                         // or Regenerate, which the setup card leaves shown)
                         // holds the worker, and a request made now would be
@@ -1228,7 +1260,8 @@ impl Editor {
             sampling: BITMAP_SAMPLING,
             source: Some(generated.source),
         });
-        let name = request.generator.name().to_string();
+        // The mask and its History step are named as a mask holds the name.
+        let name = crate::model::masks::fit_name(request.generator.name()).to_owned();
         let invert = request.generator.invert;
         let step = match request.target {
             Target::Regenerate { .. } => format!("Refine {name}"),
@@ -1249,7 +1282,7 @@ impl Editor {
                         let mut component = MaskComponent::new(shape);
                         component.invert = invert;
                         let group = MaskGroup {
-                            name: crate::model::masks::fit_name(&name).to_owned(),
+                            name: name.clone(),
                             components: vec![component],
                             ..Default::default()
                         };

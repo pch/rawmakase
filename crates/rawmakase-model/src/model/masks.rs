@@ -567,11 +567,18 @@ pub fn duplicate(groups: &mut Vec<MaskGroup>, index: usize) -> Result<usize, Mas
     Ok(index + 1)
 }
 /// `name` as a mask holds it: cut to [`MAX_NAME_BYTES`] at a character's
-/// start. Rename and the XMP import keep a longer name this way rather than
-/// refuse it. A name saved by an earlier release fits already: those
-/// stopped at 64 characters, at most 256 bytes.
+/// start, with no white space left at the end of a cut. Rename, the XMP
+/// import and the mask generators keep a longer name this way rather than
+/// refuse it. A name that fits is kept as it is: one saved by an earlier
+/// release fits already, as those stopped at 64 characters, at most 256
+/// bytes.
 pub fn fit_name(name: &str) -> &str {
-    cut(name, MAX_NAME_BYTES)
+    let fit = cut(name, MAX_NAME_BYTES);
+    if fit.len() < name.len() {
+        fit.trim_end()
+    } else {
+        fit
+    }
 }
 /// `name` cut to at most `bytes` bytes, at a character's start.
 fn cut(name: &str, bytes: usize) -> &str {
@@ -648,6 +655,14 @@ mod tests {
         assert_eq!(saved.name.len(), MAX_NAME_BYTES);
         assert!(saved.validate().is_ok());
         assert_eq!(fit_name(&saved.name), saved.name);
+    }
+    /// A cut that ends on white space leaves none at the end; a name that
+    /// fits keeps its own.
+    #[test]
+    fn a_cut_ending_on_a_space_leaves_none_at_the_end() {
+        let spaced = format!("{} b", "a".repeat(MAX_NAME_BYTES - 1));
+        assert_eq!(fit_name(&spaced), "a".repeat(MAX_NAME_BYTES - 1));
+        assert_eq!(fit_name("Sky "), "Sky ");
     }
     #[test]
     fn a_duplicate_goes_after_its_mask_named_as_a_copy() {

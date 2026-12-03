@@ -4152,14 +4152,15 @@ fn a_negative_conversion_is_never_written_to_xmp_and_survives_applying_it() -> R
 
 /// Lightroom's correction names come in whole up to the longest a mask
 /// holds; a longer one is cut there, at a character's start, and its mask
-/// still comes in.
+/// still comes in. A cut that ends on a space leaves none at the end.
 #[test]
 fn lightroom_mask_names_are_cut_only_past_the_longest_a_mask_holds() -> Result<()> {
     use crate::model::masks::MAX_NAME_BYTES;
     let hundred = "a".repeat(100);
     // "é" is two bytes, across the limit.
     let over = format!("{}é and more", "b".repeat(MAX_NAME_BYTES - 1));
-    let corrections: String = [&hundred, &over]
+    let spaced = format!("{} c", "d".repeat(MAX_NAME_BYTES - 1));
+    let corrections: String = [&hundred, &over, &spaced]
         .iter()
         .map(|name| {
             format!(
@@ -4192,7 +4193,14 @@ fn lightroom_mask_names_are_cut_only_past_the_longest_a_mask_holds() -> Result<(
     )?;
     assert!(skipped.is_empty(), "{skipped:?}");
     let names: Vec<&str> = r.masks.iter().map(|m| m.name.as_str()).collect();
-    assert_eq!(names, [hundred.as_str(), &over[..MAX_NAME_BYTES - 1]]);
+    assert_eq!(
+        names,
+        [
+            hundred.as_str(),
+            &over[..MAX_NAME_BYTES - 1],
+            &spaced[..MAX_NAME_BYTES - 1]
+        ]
+    );
     Ok(())
 }
 

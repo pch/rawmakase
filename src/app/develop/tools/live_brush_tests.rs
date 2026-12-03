@@ -555,6 +555,52 @@ fn a_stroke_stays_drawn_while_the_next_is_painted() {
     assert_eq!(drawn(&editor), 0);
 }
 
+/// Every way out of Masking lets go of the strokes drawn as painted, and of
+/// the stroke being painted: another tool's key or the rail as much as Done,
+/// Escape or Shift+W. Back in Masking, the press still held paints nothing.
+#[test]
+fn every_way_out_of_masking_lets_go_of_the_strokes() {
+    use crate::app::develop::state::Tool;
+    type Exit = (&'static str, fn(&mut Editor));
+    let exits: [Exit; 3] = [
+        ("Done", |e| e.close_masking()),
+        ("another tool", |e| e.view.set_tool(Tool::Remove)),
+        ("the rail", |e| e.view.toggle(Tool::Mask)),
+    ];
+    for (exit, leave) in exits {
+        let ctx = egui::Context::default();
+        let mut editor = editor(&ctx);
+        assert!(editor.view.is(Tool::Mask));
+        let (a, b) = (Pos2::new(40., 80.), Pos2::new(200., 80.));
+        paint(&ctx, &mut editor, a, b, true);
+        paint(
+            &ctx,
+            &mut editor,
+            a + Vec2::Y * 80.,
+            b + Vec2::Y * 80.,
+            false,
+        );
+        assert_eq!(drawn(&editor), 2, "{exit}");
+        leave(&mut editor);
+        assert_ne!(editor.view.tool(), Tool::Mask, "{exit}");
+        assert_eq!(drawn(&editor), 0, "{exit}");
+        let left = editor.document.edit.recipe().clone();
+        editor.view.set_tool(Tool::Mask);
+        frame(
+            &ctx,
+            &mut editor,
+            vec![egui::Event::PointerMoved(Pos2::new(120., 200.))],
+        );
+        frame(
+            &ctx,
+            &mut editor,
+            vec![button(Pos2::new(120., 200.), false, false)],
+        );
+        assert_eq!(*editor.document.edit.recipe(), left, "{exit}");
+        assert_eq!(drawn(&editor), 0, "{exit}");
+    }
+}
+
 /// A stroke whose coverage doesn't simply add to its mask's (a component
 /// subtracted or intersected, inverted, or an inverted mask) shows with its
 /// render, as the overlay would otherwise show the opposite of what it does.

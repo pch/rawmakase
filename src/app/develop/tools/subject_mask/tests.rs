@@ -377,22 +377,31 @@ fn draw_masking_panel(e: &mut Editor) {
     e.finish_edit_frame(frame, &ctx);
 }
 
-/// A generator's name longer than a mask holds names its mask cut short at
-/// a character's start, as Rename and the XMP import cut theirs.
+/// A generator's name longer than a mask holds names its mask, and its
+/// History step, cut short at a character's start, as Rename and the XMP
+/// import cut theirs; a cut that ends on a space leaves none at the end.
 #[test]
 fn a_generators_long_name_is_cut_to_the_longest_a_mask_holds() {
     use crate::model::masks::MAX_NAME_BYTES;
     let mut f = fixture(0.2);
     let e = &mut f.editor;
     e.view.set_tool(crate::app::develop::state::Tool::Mask);
-    let mut request = subject(e);
+    let cut = "S".repeat(MAX_NAME_BYTES - 1);
     // "é" is two bytes, across the limit.
-    request.generator.name = format!("{}é and more", "S".repeat(MAX_NAME_BYTES - 1));
-    let g = begin(e, request);
-    finish(e, g, Ok(generated(10)));
-    let masks = &e.document.edit.recipe().masks;
-    assert_eq!(masks.len(), 1);
-    assert_eq!(masks[0].name, "S".repeat(MAX_NAME_BYTES - 1));
+    for (n, name) in [format!("{cut}é and more"), format!("{cut} and more")]
+        .into_iter()
+        .enumerate()
+    {
+        let mut request = subject(e);
+        request.generator.name = name;
+        let g = begin(e, request);
+        finish(e, g, Ok(generated(10 + n as u8)));
+        let masks = &e.document.edit.recipe().masks;
+        assert_eq!(masks.len(), n + 1);
+        assert_eq!(masks[n].name, cut);
+        let (steps, _) = e.document.edit.history().steps();
+        assert_eq!(steps.last().unwrap().name, format!("Select {cut}"));
+    }
 }
 
 #[test]
@@ -1047,6 +1056,8 @@ fn a_new_aiming_takes_up_nothing_of_an_earlier_aimings_result() {
     let mut f = fixture(0.27);
     let e = &mut f.editor;
     three_masks(e, [true, true]);
+    // The click that asked for the setup was made aiming, in Masking.
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
     let waiting = subject(e);
     e.selection.prompt = Some(Prompt::Setup {
         request: waiting.clone(),
@@ -2418,6 +2429,43 @@ fn switching_tools_ends_aiming() {
     e.prompt_click([0.6, 0.6], true);
     assert!(settled(e));
     assert_eq!(asked(e).len(), 1);
+}
+
+/// Masking left for another tool and opened again before a pass has run
+/// ends aiming all the same, as Done would: aiming belongs to one stay in
+/// Masking, not to the tool being Mask whenever a pass looks.
+#[test]
+fn leaving_masking_and_coming_back_in_one_pass_ends_aiming() {
+    use crate::app::develop::state::Tool;
+    let mut f = fixture(0.23);
+    let e = &mut f.editor;
+    aim(e, subject(e));
+    let ctx = e.context.clone();
+    e.view.toggle(Tool::Crop);
+    e.view.toggle(Tool::Mask);
+    e.background(&ctx);
+    assert!(e.view.is(Tool::Mask));
+    assert!(e.selection.prompting.is_none(), "the old aiming came back");
+    // Aiming begun again after it is kept.
+    aim(e, subject(e));
+    e.background(&ctx);
+    assert!(e.selection.prompting.is_some());
+    // Left and opened again later in a frame whose pass has run already
+    // (two keys, or a key and the rail): the panel drawn next doesn't show
+    // the old aiming, nor do its keys and the photo take it up.
+    e.view.toggle(Tool::Crop);
+    e.view.toggle(Tool::Mask);
+    draw_masking_panel(e);
+    assert!(
+        e.selection.prompting.is_none(),
+        "the panel showed the old aiming"
+    );
+    // Aiming begun in that frame, before any pass, is this stay's.
+    e.view.toggle(Tool::Crop);
+    e.view.toggle(Tool::Mask);
+    aim(e, subject(e));
+    e.background(&ctx);
+    assert!(e.selection.prompting.is_some(), "the new aiming was ended");
 }
 
 /// Without the models, each selection asks for its own before it runs, as
