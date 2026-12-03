@@ -2277,8 +2277,10 @@ pub(in crate::app) fn slider_styled(
         {
             ui.data_mut(|d| d.remove::<SliderDrag>(slider_drag_id()));
         }
+        // A disabled slider (Before alone) keeps a press it had, but shows no view.
         if !drag_cancelled
             && event == SliderEvent::None
+            && response.enabled()
             && response.is_pointer_button_down_on()
             && ui.input(|i| i.focused && i.pointer.primary_down() && i.modifiers.alt)
         {

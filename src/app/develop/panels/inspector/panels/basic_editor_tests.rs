@@ -69,3 +69,53 @@ fn a_tone_slider_held_with_alt_shows_its_threshold_view_while_held() {
         frame(&ctx, &mut e, modifiers, button(at, false, modifiers));
     }
 }
+
+/// Before alone shows the photo's defaults and its sliders are disabled: a slider
+/// already held when Before was turned on shows no threshold view when Alt is
+/// pressed, which would replace Before's photo with the view. The whole window is
+/// drawn, as it disables the panels.
+#[test]
+fn a_disabled_slider_held_with_alt_shows_no_threshold_view() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    let (mut e, _) = crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+    e.module = crate::app::Module::Develop;
+    e.onboarding.visible = false;
+    let window = |e: &mut crate::app::Editor, modifiers, events: Vec<egui::Event>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 4000.),
+                )),
+                events: std::iter::once(egui::Event::ModifiersChanged(modifiers))
+                    .chain(events)
+                    .collect(),
+                ..Default::default()
+            },
+            |ui| e.draw(ui),
+        );
+        output.textures_delta.clear();
+        output
+            .platform_output
+            .accesskit_update
+            .expect("accessibility is on")
+    };
+    let (alt, none) = (egui::Modifiers::ALT, egui::Modifiers::NONE);
+    window(&mut e, none, vec![]);
+    let tree = window(&mut e, none, vec![]);
+    let exposure = on_rail(labelled(&tree, "Exposure").expect("Exposure"));
+    window(&mut e, alt, button(exposure, true, alt));
+    assert_eq!(
+        e.overlay(),
+        Overlay::Threshold(ClipSide::Highlights),
+        "the edit"
+    );
+    window(&mut e, none, vec![]);
+    e.view.compare = crate::app::develop::before_after::Compare::BeforeOnly;
+    window(&mut e, alt, vec![]);
+    window(&mut e, alt, vec![]);
+    assert_eq!(e.overlay(), Overlay::None, "Before alone");
+    window(&mut e, none, button(exposure, false, none));
+}
