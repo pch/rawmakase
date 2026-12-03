@@ -1399,7 +1399,7 @@ fn shots_of_the_preview_status_line() {
 /// its tag, so its previews aren't made again. The review's case: 0.10.0's previews
 /// of a negative, without the black point, were shown in the Library under the same
 /// tag as before; and so were those of the rendering before the print, through the
-/// profile's tone curve.
+/// profile's tone curve, and those of the print before its toe and upper lift.
 #[test]
 fn a_converted_negatives_previews_follow_its_rendering() -> anyhow::Result<()> {
     use std::hash::{Hash, Hasher};
@@ -1433,23 +1433,30 @@ fn a_converted_negatives_previews_follow_its_rendering() -> anyhow::Result<()> {
         EditSource::saved(negative.clone()).tag(),
         at(&negative, Some(crate::develop::negatives_rendered()))
     );
-    // A thumbnail kept by the rendering before the print (#1477's) isn't found, in a
-    // preview cache as in name; a photo without a conversion finds its own.
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("scan.dng");
-    std::fs::write(&path, b"scan")?;
-    let stamp = Stamp::read(&path)?;
-    let mut cache = PreviewCache::open(&dir.path().join("previews.sqlite3"))?;
+    // A thumbnail kept by the rendering before the print (#1477's), or by the print
+    // before its toe and upper lift (0.11.0's), isn't found, in a preview cache as in
+    // name; a photo without a conversion finds its own.
     let image = image::RgbImage::new(4, 3);
-    for (r, kept) in [(&plain, true), (&negative, false)] {
-        let earlier = if r.negative.is_some() {
-            at(r, Some("rawmakase-negative 2"))
-        } else {
-            before(r)
-        };
-        cache.store_tagged(&path, &earlier, &format!("{earlier}-fit"), &stamp, &image)?;
-        let now = EditSource::saved(r.clone()).preview_tag(PreviewAi::Off);
-        assert_eq!(cache.load_tagged(&path, &now)?.is_some(), kept, "{now}");
+    for rendered in ["rawmakase-negative 2", "rawmakase-negative 3"] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("scan.dng");
+        std::fs::write(&path, b"scan")?;
+        let stamp = Stamp::read(&path)?;
+        let mut cache = PreviewCache::open(&dir.path().join("previews.sqlite3"))?;
+        for (r, kept) in [(&plain, true), (&negative, false)] {
+            let earlier = if r.negative.is_some() {
+                at(r, Some(rendered))
+            } else {
+                before(r)
+            };
+            cache.store_tagged(&path, &earlier, &format!("{earlier}-fit"), &stamp, &image)?;
+            let now = EditSource::saved(r.clone()).preview_tag(PreviewAi::Off);
+            assert_eq!(
+                cache.load_tagged(&path, &now)?.is_some(),
+                kept,
+                "{rendered}: {now}"
+            );
+        }
     }
     Ok(())
 }

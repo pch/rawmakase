@@ -42,8 +42,10 @@ use rawmakase_cancel::Cancel;
 /// off into the white point, and a converted rendered scan's Highlights as a RAW's.
 /// 3: a print ([`renders_as_print`]): without the profile's tone curve or the scene
 /// tone stage's default white point and black, with a shoulder above white.
+/// 4: the print curve ([`crate::develop::scene_tone::print::PrintCurve`]) adds a toe to
+/// a paper black and lifts a dim frame's upper tones.
 pub fn negatives_rendered() -> &'static str {
-    "rawmakase-negative 3"
+    "rawmakase-negative 4"
 }
 
 /// The smallest camera value the conversion reads, so the logarithm stays finite: a
