@@ -136,15 +136,16 @@ pub fn watermarks() -> crate::watermark::Watermarks {
     crate::watermark::Watermarks::in_data_dir(&data_dir()).with_fonts(fonts())
 }
 
+mod font_dirs;
+#[cfg(test)]
+pub(crate) use font_dirs::font_directories;
+
 /// The fonts text watermarks draw with on this computer: the platform's
 /// system font, looked up when a face is first drawn, and installed fonts
-/// in the folders the interface finds them in.
+/// in the platform's font folders.
 pub fn fonts() -> crate::watermark::fonts::Fonts {
     use crate::watermark::fonts::{Fonts, SystemFont};
-    Fonts::new(
-        SystemFont::Lookup(system_face),
-        fastframe_fonts::system::font_directories(),
-    )
+    Fonts::new(SystemFont::Lookup(system_face), font_dirs::font_directories())
 }
 
 /// The file and collection index of the platform's interface font at
