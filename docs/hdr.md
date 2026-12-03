@@ -323,7 +323,9 @@ white in the readout's colors, orange where the display's headroom now shows it,
 beyond it or flattened at the HDR limit (`rendered::HdrLight`). With Visualize HDR
 on, the light takes its stop's color instead, as in Lightroom. Shadows and Blacks take
 the master's channels at or below the Melissa threshold out of white, as in SDR. Each
-pixel is lit or not, with no ramp.
+pixel is lit or not, with no ramp. The corners a transform leaves outside the photo show
+unclipped in both, as in SDR ([color pipeline](color-pipeline.md#display)), though
+grain and sharpening take their white above graphics white in the master.
 
 Measured in Lightroom on DSCF2959 and a synthetic sRGB TIFF: the view lit the same
 pixels the clipping warning (J) lights in HDR, all of them, and nothing for a channel
@@ -335,7 +337,9 @@ whose red alone was above white was marked. HDR Limit 2.3 and 1.0 marked the sam
 pixels; a limit below the headroom wasn't tested, as that display's headroom stops at
 the shortest limit, 1 stop. Preview for SDR display brings back the SDR rendition's
 view, judged per channel, as here. Lightroom's HDR histogram stays live while the slider is
-held; so does RAWmakase's, which measures the edit's master, never the view.
+held; so does RAWmakase's, which measures the edit's master, never the view. The
+view's frames are not judged in Melissa RGB, so the SDR histogram keeps the photo's
+while it shows.
 
 The view describes the master, so it shows wherever the master renders, on an SDR
 display too (all light above white red, as at headroom 1). It renders the master as
