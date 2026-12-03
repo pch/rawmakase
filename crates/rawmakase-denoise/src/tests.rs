@@ -1766,6 +1766,15 @@ fn worker_lost_notifies_running_jobs_original_develop_listener() {
         saw_failed,
         "worker_lost must notify the running job's original Develop listener"
     );
+    // While the worker thread is still winding down after worker_lost cleared
+    // `served`, unload() must return promptly instead of waiting 5 seconds.
+    let started = std::time::Instant::now();
+    f.service.unload();
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "unload() waited {:?} even though worker_lost already cleared served",
+        started.elapsed()
+    );
     f.service.signal_stop();
     drop(gate);
     assert!(f.service.stop_within(Duration::from_secs(5)));

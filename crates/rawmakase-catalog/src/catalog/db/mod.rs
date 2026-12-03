@@ -207,7 +207,7 @@ impl Db {
                 megabytes(size)
             )));
         }
-        publish_backup(&staging, backup)?;
+        let exclusive_backup = publish_backup(&staging, backup)?;
         #[cfg(test)]
         if let Some(hook) = faults::BEFORE_UPGRADE_TX.with(|h| h.borrow_mut().take()) {
             hook(&path_of(db));
@@ -224,9 +224,9 @@ impl Db {
             tx.execute_batch(&format!("PRAGMA user_version={target}"))?;
         }
         tx.commit()?;
-        if !migrated {
+        if !migrated && exclusive_backup {
             // Another connection finished the upgrade before this transaction
-            // began; remove only the backup file this call exclusively created.
+            // began; remove only a backup file this call exclusively created.
             let _ = std::fs::remove_file(backup);
         }
         Ok(migrated)
@@ -443,12 +443,14 @@ fn backup_staging_path(backup: &Path) -> std::path::PathBuf {
     backup.with_file_name(format!(".{name}.{pid}.{seq}.tmp"))
 }
 
-/// Publishes `staging` to `backup` without ever overwriting or deleting a
-/// pre-existing `backup`. Always cleans up `staging` on failure.
-fn publish_backup(staging: &Path, backup: &Path) -> Result<()> {
+/// Publishes `staging` to `backup`, cleaning up `staging` on failure. Returns
+/// `true` when `backup` was created exclusively (`rename_exclusive` or
+/// `hard_link`), or `false` when it fell back to checking existence before
+/// `rename` on file systems without exclusive rename or hard links.
+fn publish_backup(staging: &Path, backup: &Path) -> Result<bool> {
     use crate::fsops::{FsError, rename_exclusive};
     match rename_exclusive(staging, backup) {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(true),
         Err(FsError::AlreadyExists) => {
             let _ = std::fs::remove_file(staging);
             anyhow::bail!("A backup already exists: {}", backup.display());
@@ -456,7 +458,7 @@ fn publish_backup(staging: &Path, backup: &Path) -> Result<()> {
         Err(FsError::Unsupported) => match std::fs::hard_link(staging, backup) {
             Ok(()) => {
                 let _ = std::fs::remove_file(staging);
-                Ok(())
+                Ok(true)
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 let _ = std::fs::remove_file(staging);
@@ -471,7 +473,7 @@ fn publish_backup(staging: &Path, backup: &Path) -> Result<()> {
                     let _ = std::fs::remove_file(staging);
                     return Err(e.into());
                 }
-                Ok(())
+                Ok(false)
             }
         },
         Err(e) => {

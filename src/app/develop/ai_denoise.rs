@@ -307,7 +307,9 @@ impl crate::app::Editor {
                 self.document.ai.complete = true;
                 self.document.ai.failed = false;
                 self.document.ai.requested = None;
-                self.document.ai.loading = None;
+                if let Some(cancel) = self.document.ai.loading.take() {
+                    cancel.store(true, Ordering::Relaxed);
+                }
             }
             State::Failed(_) => {
                 self.document.ai.failed = true;

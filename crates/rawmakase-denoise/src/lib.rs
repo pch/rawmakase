@@ -1349,7 +1349,7 @@ impl Service {
             .as_ref()
             .is_some_and(|t| !t.is_finished());
         let mut queue = self.queue();
-        if !alive {
+        if !alive || !queue.served {
             return;
         }
         queue.unload = true;
@@ -1358,7 +1358,7 @@ impl Service {
         }
         self.shared.changed.notify_all();
         let until = std::time::Instant::now() + Duration::from_secs(5);
-        while queue.unload && !queue.stopped && std::time::Instant::now() < until {
+        while queue.unload && queue.served && !queue.stopped && std::time::Instant::now() < until {
             queue = self
                 .shared
                 .changed
