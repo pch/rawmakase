@@ -18,8 +18,8 @@ const WIDTH: f32 = 300.;
 
 enum Request {
     Check { manual: bool },
-    Download(Release),
-    Install,
+    Download { generation: u64, release: Release },
+    Install { generation: u64 },
 }
 enum Reply {
     Checked {
@@ -27,9 +27,19 @@ enum Reply {
         installable: Result<(), Unsupported>,
         manual: bool,
     },
-    Progress(u64, u64),
-    Downloaded(Result<(), String>),
-    Installing(Result<(), String>),
+    Progress {
+        generation: u64,
+        received: u64,
+        total: u64,
+    },
+    Downloaded {
+        generation: u64,
+        result: Result<(), String>,
+    },
+    Installing {
+        generation: u64,
+        result: Result<(), String>,
+    },
 }
 
 /// Where a release is on its way to being installed.
@@ -55,6 +65,10 @@ pub(in crate::app) struct Updates {
     /// Why this copy cannot replace itself, e.g. a package manager owns it.
     unsupported: Option<Unsupported>,
     download: Download,
+    /// Monotonic generation of the active download/install cycle, bumped on
+    /// every new download or available-release change so stale replies from an
+    /// earlier release cannot apply to a newer one.
+    download_generation: u64,
     /// Closed for this launch; a newer release shows it again.
     dismissed: bool,
     /// Check Now: None until pressed, then the check's result.
@@ -146,7 +160,7 @@ fn worker(
         sent
     };
     let mut next = Instant::now() + FIRST_CHECK;
-    let mut prepared: Option<Prepared> = None;
+    let mut prepared: Option<(u64, Prepared)> = None;
     loop {
         let request = match incoming.recv_timeout(next.saturating_duration_since(Instant::now())) {
             Ok(request) => request,
@@ -165,19 +179,33 @@ fn worker(
                 installable: updater.installation().map(|_| ()),
                 manual,
             }),
-            Request::Download(release) => {
+            Request::Download {
+                generation,
+                release,
+            } => {
+                prepared = None;
                 let result = updater.download(&release, |received, total| {
-                    reply(Reply::Progress(received, total));
+                    reply(Reply::Progress {
+                        generation,
+                        received,
+                        total,
+                    });
                 });
-                let result = result.map(|p| prepared = Some(p));
-                reply(Reply::Downloaded(result.map_err(|e| format!("{e:#}"))))
+                let result = result.map(|p| prepared = Some((generation, p)));
+                reply(Reply::Downloaded {
+                    generation,
+                    result: result.map_err(|e| format!("{e:#}")),
+                })
             }
-            Request::Install => {
-                let result = match prepared.take() {
-                    Some(p) => updater.handoff(p, Vec::new()),
+            Request::Install { generation } => {
+                let result = match prepared.take().filter(|(g, _)| *g == generation) {
+                    Some((_, p)) => updater.handoff(p, Vec::new()),
                     None => Err(anyhow::anyhow!("The update is no longer ready")),
                 };
-                reply(Reply::Installing(result.map_err(|e| format!("{e:#}"))))
+                reply(Reply::Installing {
+                    generation,
+                    result: result.map_err(|e| format!("{e:#}")),
+                })
             }
         };
         if !sent {
@@ -231,12 +259,21 @@ impl Editor {
                     match &found {
                         Ok(Some(release)) => {
                             if updates.available.as_ref() != Some(release) {
+                                updates.download_generation =
+                                    updates.download_generation.wrapping_add(1);
                                 updates.dismissed = false;
                                 updates.download = Download::Idle;
                             }
                             updates.available = Some(release.clone());
                         }
-                        Ok(None) => updates.available = None,
+                        Ok(None) => {
+                            if updates.available.is_some() {
+                                updates.download_generation =
+                                    updates.download_generation.wrapping_add(1);
+                                updates.download = Download::Idle;
+                            }
+                            updates.available = None;
+                        }
                         // Offline or GitHub unreachable: keep what we knew.
                         Err(_) => {}
                     }
@@ -245,17 +282,31 @@ impl Editor {
                         updates.manual = Some(Some(found.map(|_| ())));
                     }
                 }
-                Reply::Progress(received, total) => {
-                    updates.download = Download::Downloading(received, total);
+                Reply::Progress {
+                    generation,
+                    received,
+                    total,
+                } => {
+                    if generation == updates.download_generation {
+                        updates.download = Download::Downloading(received, total);
+                    }
                 }
-                Reply::Downloaded(result) => {
-                    updates.download = match result {
-                        Ok(()) => Download::Ready,
-                        Err(e) => Download::Failed(e),
-                    };
+                Reply::Downloaded { generation, result } => {
+                    if generation == updates.download_generation {
+                        updates.download = match result {
+                            Ok(()) => Download::Ready,
+                            Err(e) => Download::Failed(e),
+                        };
+                    }
                 }
-                Reply::Installing(Ok(())) => install = true,
-                Reply::Installing(Err(e)) => updates.download = Download::Failed(e),
+                Reply::Installing { generation, result } => {
+                    if generation == updates.download_generation {
+                        match result {
+                            Ok(()) => install = true,
+                            Err(e) => updates.download = Download::Failed(e),
+                        }
+                    }
+                }
             }
         }
         if install {
@@ -325,8 +376,13 @@ impl Editor {
     }
 
     fn download_update(&mut self, release: Release) {
+        self.updates.download_generation = self.updates.download_generation.wrapping_add(1);
+        let generation = self.updates.download_generation;
         self.updates.download = Download::Downloading(0, 0);
-        self.updates.send(Request::Download(release));
+        self.updates.send(Request::Download {
+            generation,
+            release,
+        });
     }
 
     fn install_update(&mut self) {
@@ -348,8 +404,9 @@ impl Editor {
         if !self.flush() {
             return;
         }
+        let generation = self.updates.download_generation;
         self.updates.download = Download::Installing;
-        self.updates.send(Request::Install);
+        self.updates.send(Request::Install { generation });
     }
 
     /// The version row's controls in Preferences > General: Check Now and
@@ -585,7 +642,12 @@ mod tests {
         let t0 = Instant::now();
         let (tx, rx) = mpsc::channel();
         e.updates.replies = Some(rx);
-        tx.send(Reply::Progress(10, 100)).unwrap();
+        tx.send(Reply::Progress {
+            generation: e.updates.download_generation,
+            received: 10,
+            total: 100,
+        })
+        .unwrap();
 
         e.tick(HostState::occluded(t0));
         assert!(
@@ -598,5 +660,95 @@ mod tests {
             matches!(e.updates.download, Download::Downloading(10, 100)),
             "visible tick must drain update replies"
         );
+    }
+
+    #[test]
+    fn stale_download_replies_after_newer_release_check_are_ignored() {
+        let ctx = egui::Context::default();
+        let mut e = Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        let (requests, incoming) = mpsc::channel();
+        let (outgoing, replies) = mpsc::channel();
+        e.updates.requests = Some(requests);
+        e.updates.replies = Some(replies);
+
+        let v2 = Release {
+            version: "0.12.0".into(),
+            url: "https://example.test/v0.12.0".into(),
+            published_at: None,
+        };
+        let v3 = Release {
+            version: "0.13.0".into(),
+            url: "https://example.test/v0.13.0".into(),
+            published_at: None,
+        };
+
+        e.updates.available = Some(v2.clone());
+        e.download_update(v2);
+        let Request::Download {
+            generation: v2_gen, ..
+        } = incoming.try_recv().unwrap()
+        else {
+            panic!("expected Request::Download");
+        };
+
+        // A newer release arrives while v2 is still downloading.
+        outgoing
+            .send(Reply::Checked {
+                found: Ok(Some(v3.clone())),
+                installable: Ok(()),
+                manual: false,
+            })
+            .unwrap();
+        // Late replies from v2's in-flight download then arrive.
+        outgoing
+            .send(Reply::Progress {
+                generation: v2_gen,
+                received: 50,
+                total: 100,
+            })
+            .unwrap();
+        outgoing
+            .send(Reply::Downloaded {
+                generation: v2_gen,
+                result: Ok(()),
+            })
+            .unwrap();
+
+        e.poll_updates(&ctx);
+        assert_eq!(e.updates.available, Some(v3));
+        assert!(
+            matches!(e.updates.download, Download::Idle),
+            "stale replies from v2 must not mark v3 Ready"
+        );
+
+        // Checking and finding no update clears any pending download state too.
+        e.download_update(e.updates.available.clone().unwrap());
+        let Request::Download {
+            generation: v3_gen, ..
+        } = incoming.try_recv().unwrap()
+        else {
+            panic!("expected Request::Download");
+        };
+        outgoing
+            .send(Reply::Checked {
+                found: Ok(None),
+                installable: Ok(()),
+                manual: false,
+            })
+            .unwrap();
+        outgoing
+            .send(Reply::Downloaded {
+                generation: v3_gen,
+                result: Ok(()),
+            })
+            .unwrap();
+        e.poll_updates(&ctx);
+        assert!(e.updates.available.is_none());
+        assert!(matches!(e.updates.download, Download::Idle));
     }
 }
