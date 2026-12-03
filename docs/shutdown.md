@@ -228,12 +228,12 @@ The close guard refuses to close while an export, a Send To delivery, a batch
 edit, a folder change, a merge to HDR, a panorama's stitch or a command output job runs, and asks before closing when the edit cannot be
 saved. winit's app menu binds Quit to
 `terminate:`, which skips it, so at launch the app points that item at the key
-window's `performClose:` instead (`platform/quit.rs`): Cmd-Q and the menu's Quit
+window's `performClose:` instead (`window_platform/quit.rs`): Cmd-Q and the menu's Quit
 then close the window as its close button does, and the guard runs.
 
 Quitting from the Dock or by logging out still sends `terminate:`. winit's app
 delegate has no `applicationShouldTerminate:`, so the app adds one
-(`platform/quit.rs`). While any of that work runs, or an edit, Copy Name or
+(`window_platform/quit.rs`). While any of that work runs, or an edit, Copy Name or
 metadata field is not saved yet (pending, being saved or failed), it cancels the
 quit and closes the window instead, so the close guard saves first and asks if
 that fails, restoring a minimized window to show its question. With nothing

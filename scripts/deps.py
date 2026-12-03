@@ -41,8 +41,8 @@ another module's types are not paths, so they are not seen.
   `window_platform`. Unlisted files may not inherent-`impl` or foreign/listed-trait
   `impl` types defined in listed files (including through glob imports, type
   aliases, `dyn Trait`, and fundamental wrappers `Box`/`Pin`). Textual
-  `macro_rules!` inherited from an unlisted parent module without a path are a
-  known static-analysis limit.
+  `macro_rules!` inherited from an unlisted parent module without a path and
+  function-body-local `type` aliases are known static-analysis limits.
 """
 import re
 import sys
@@ -791,12 +791,16 @@ def _extract_use_items(code):
         yield m.start(), end + 1, bool(m.group("pub")), entries
 
 
-def _resolve_segments(segs, leading_colons, file_mod_path, inline_stack, module_files):
+def _resolve_segments(
+    segs, leading_colons, file_mod_path, inline_stack, module_files, crate_aliases=None
+):
     """Resolve a path tuple to `("crate_abs", abs_tuple)` or `("external", crate_name)`."""
     if not segs:
         return None, ()
     if leading_colons:
         return "external", segs
+    if crate_aliases and segs[0] in crate_aliases:
+        segs = ("crate",) + segs[1:]
     head = segs[0]
     cur = file_mod_path + inline_stack
     if head == "crate":
@@ -815,6 +819,11 @@ def _resolve_segments(segs, leading_colons, file_mod_path, inline_stack, module_
     return "external", segs
 
 
+def _is_ancestor_or_same(target_mod, current_mod):
+    """Return True if `target_mod` is `current_mod` or one of its ancestor modules."""
+    return len(target_mod) <= len(current_mod) and current_mod[: len(target_mod)] == target_mod
+
+
 def _target_file_for_abs(abs_segs, module_files):
     """Return `(file_path, remaining_item_segs)` for the longest matching module prefix."""
     for length in range(len(abs_segs), 0, -1):
@@ -825,27 +834,32 @@ def _target_file_for_abs(abs_segs, module_files):
 
 
 def _collect_app_defs_and_reexports(tree):
-    """Collect module-level type/trait definitions, `type` aliases, and `use` items in `src/app/`."""
+    """Collect module-level type/trait definitions, `type` aliases, inline modules,
+    `use` items, and per-file crate-root aliases in `src/app/`."""
+    module_files = tree["module_files"]
     file_module = tree["file_module"]
     # (file_path, inline_stack, name) -> kind ("type" | "trait")
     defs = {}
-    # file_path -> {name: kind} for top-level (inline_stack == ())
-    top_defs = defaultdict(dict)
     # (file_path, inline_stack, name) -> rhs_expr for `type Name = Rhs;`
     type_aliases = {}
-    # file_path -> {name: rhs_expr} for top-level (inline_stack == ())
-    top_type_aliases = defaultdict(dict)
+    # file_path -> set of inline_stack tuples (non-empty) declared in the file
+    inline_mods = defaultdict(set)
     # file_path -> list of (inline_stack, segs, alias, is_glob, leading_colons) for pub use
     pub_uses = defaultdict(list)
     # file_path -> list of (inline_stack, segs, alias, is_glob, leading_colons) for all use
     all_uses = defaultdict(list)
+    # file_path -> set of identifiers aliased to the crate root (`use crate as root;`)
+    file_crate_aliases = defaultdict(set)
 
     def_pat = re.compile(r"\b(struct|enum|union|trait)\s+(\w+)\b")
     type_alias_pat = re.compile(r"\btype\s+(\w+)(?:\s*<[^;{]*?>)?\s*=\s*([^;]+);")
-    for file_path, _mod_path in file_module.items():
+    for file_path, mod_path in file_module.items():
         code = read_stripped(file_path)
         code_no_pub_in = _PUB_IN.sub(lambda m: blank(m.group(0)), code)
         events = _scan_inline_modules(code_no_pub_in)
+        for _pos, stack, _depth in events:
+            if stack:
+                inline_mods[file_path].add(stack)
         for m in def_pat.finditer(code_no_pub_in):
             stack, depth = _state_at(events, m.start())
             if depth != len(stack):
@@ -853,8 +867,6 @@ def _collect_app_defs_and_reexports(tree):
             kind = "trait" if m.group(1) == "trait" else "type"
             name = m.group(2)
             defs[(file_path, stack, name)] = kind
-            if not stack:
-                top_defs[file_path][name] = kind
         for m in type_alias_pat.finditer(code_no_pub_in):
             stack, depth = _state_at(events, m.start())
             if depth != len(stack):
@@ -862,8 +874,6 @@ def _collect_app_defs_and_reexports(tree):
             name = m.group(1)
             rhs = m.group(2).strip()
             type_aliases[(file_path, stack, name)] = rhs
-            if not stack:
-                top_type_aliases[file_path][name] = rhs
         for pos, _end, is_pub, entries in _extract_use_items(code_no_pub_in):
             stack, depth = _state_at(events, pos)
             for segs, alias, is_glob, leading_colons in entries:
@@ -871,7 +881,23 @@ def _collect_app_defs_and_reexports(tree):
                 all_uses[file_path].append(rec)
                 if is_pub and depth == len(stack):
                     pub_uses[file_path].append(rec)
-    return defs, top_defs, type_aliases, top_type_aliases, pub_uses, all_uses
+        # Fixed-point pass for crate-root aliases (`use crate as r1; use r1 as r2;`).
+        aliases = set()
+        changed = True
+        while changed:
+            changed = False
+            for stack, segs, alias, is_glob, leading_colons in all_uses[file_path]:
+                if is_glob or not alias or alias == "crate" or alias in aliases:
+                    continue
+                kind, resolved = _resolve_segments(
+                    segs, leading_colons, mod_path, stack, module_files, aliases
+                )
+                if kind == "crate_abs" and not resolved:
+                    aliases.add(alias)
+                    changed = True
+        if aliases:
+            file_crate_aliases[file_path] = aliases
+    return defs, type_aliases, inline_mods, pub_uses, all_uses, file_crate_aliases
 
 
 def _resolve_item_owner(
@@ -880,71 +906,84 @@ def _resolve_item_owner(
     want_kind,
     tree,
     defs,
-    top_defs,
     type_aliases,
-    top_type_aliases,
+    inline_mods,
     pub_uses,
     all_uses,
+    file_crate_aliases,
+    inline_stack=(),
     include_private=False,
     seen=None,
 ):
     """Find the file inside `src/app/` that defines `item_name` (of `want_kind`: 'type' or 'trait'),
-    following `type` aliases and re-exports in `module_file`."""
+    following `type` aliases and re-exports in `(module_file, inline_stack)`."""
     if seen is None:
         seen = set()
-    key = (module_file, item_name, want_kind, include_private)
+    key = (module_file, inline_stack, item_name, want_kind, include_private)
     if key in seen or len(seen) > 24:
         return None
     seen.add(key)
-    if top_defs.get(module_file, {}).get(item_name) == want_kind:
+    if defs.get((module_file, inline_stack, item_name)) == want_kind:
         return module_file
-    if want_kind == "type" and item_name in top_type_aliases.get(module_file, {}):
-        rhs = top_type_aliases[module_file][item_name]
-        owner = _resolve_symbol_def(
-            module_file,
-            (),
-            rhs,
-            "type",
-            tree,
-            defs,
-            top_defs,
-            type_aliases,
-            top_type_aliases,
-            pub_uses,
-            all_uses,
-            seen=seen,
-        )
-        if owner is not None:
-            return owner
+    if want_kind == "type" and (module_file, inline_stack, item_name) in type_aliases:
+        rhs = type_aliases[(module_file, inline_stack, item_name)]
+        for cand_expr, cand_kind in _extract_impl_target_candidates(rhs):
+            owner = _resolve_symbol_def(
+                module_file,
+                inline_stack,
+                cand_expr,
+                cand_kind,
+                tree,
+                defs,
+                type_aliases,
+                inline_mods,
+                pub_uses,
+                all_uses,
+                file_crate_aliases,
+                seen=seen,
+            )
+            if owner is not None:
+                return owner
     mod_path = tree["file_module"].get(module_file)
     if mod_path is None:
         return None
     module_files = tree["module_files"]
+    crate_aliases = file_crate_aliases.get(module_file)
     uses_list = all_uses.get(module_file, ()) if include_private else pub_uses.get(module_file, ())
+    cur_mod = mod_path + inline_stack
     for stack, segs, alias, is_glob, leading_colons in uses_list:
-        if stack:
+        if stack != inline_stack:
             continue
         if not is_glob and alias != item_name:
             continue
-        kind, resolved = _resolve_segments(segs, leading_colons, mod_path, (), module_files)
+        kind, resolved = _resolve_segments(
+            segs, leading_colons, mod_path, inline_stack, module_files, crate_aliases
+        )
         if kind != "crate_abs" or not resolved or resolved[0] != "app":
             continue
         target_file, rem = _target_file_for_abs(resolved, module_files)
         if target_file is None:
             continue
-        next_name = item_name if is_glob else (rem[-1] if rem else segs[-1])
-        next_private = bool(is_glob and segs and segs[0] == "super")
+        if is_glob:
+            next_stack = rem
+            next_name = item_name
+        else:
+            next_stack = rem[:-1] if len(rem) > 1 else ()
+            next_name = rem[-1] if rem else segs[-1]
+        target_mod = tree["file_module"][target_file] + next_stack
+        next_private = bool(is_glob and _is_ancestor_or_same(target_mod, cur_mod))
         owner = _resolve_item_owner(
             target_file,
             next_name,
             want_kind,
             tree,
             defs,
-            top_defs,
             type_aliases,
-            top_type_aliases,
+            inline_mods,
             pub_uses,
             all_uses,
+            file_crate_aliases,
+            inline_stack=next_stack,
             include_private=next_private,
             seen=seen,
         )
@@ -1190,11 +1229,11 @@ def _resolve_symbol_def(
     want_kind,
     tree,
     defs,
-    top_defs,
     type_aliases,
-    top_type_aliases,
+    inline_mods,
     pub_uses,
     all_uses,
+    file_crate_aliases,
     seen=None,
 ):
     """Resolve a type/trait expression in `file_path` to its defining file inside `src/app/`, or None."""
@@ -1205,6 +1244,8 @@ def _resolve_symbol_def(
         return None
     mod_path = tree["file_module"][file_path]
     module_files = tree["module_files"]
+    crate_aliases = file_crate_aliases.get(file_path)
+    cur_mod = mod_path + inline_stack
     if len(segs) == 1 and not leading_colons:
         name = segs[0]
         # Defined directly in this file (at current inline stack or file top level)?
@@ -1227,11 +1268,11 @@ def _resolve_symbol_def(
                             cand_kind,
                             tree,
                             defs,
-                            top_defs,
                             type_aliases,
-                            top_type_aliases,
+                            inline_mods,
                             pub_uses,
                             all_uses,
+                            file_crate_aliases,
                             seen=seen,
                         )
                         if owner is not None:
@@ -1247,54 +1288,75 @@ def _resolve_symbol_def(
                     continue
                 if not is_glob and alias != name:
                     continue
-                kind, resolved = _resolve_segments(u_segs, u_leading, mod_path, u_stack, module_files)
+                kind, resolved = _resolve_segments(
+                    u_segs, u_leading, mod_path, u_stack, module_files, crate_aliases
+                )
                 if kind != "crate_abs" or not resolved or resolved[0] != "app":
                     continue
                 target_file, rem = _target_file_for_abs(resolved, module_files)
                 if target_file is None:
                     continue
-                lookup = name if is_glob else (rem[-1] if rem else u_segs[-1])
-                include_private = bool(is_glob and u_segs and u_segs[0] == "super")
+                if is_glob:
+                    next_stack = rem
+                    lookup = name
+                else:
+                    next_stack = rem[:-1] if len(rem) > 1 else ()
+                    lookup = rem[-1] if rem else u_segs[-1]
+                target_mod = tree["file_module"][target_file] + next_stack
+                include_private = bool(is_glob and _is_ancestor_or_same(target_mod, cur_mod))
                 owner = _resolve_item_owner(
                     target_file,
                     lookup,
                     want_kind,
                     tree,
                     defs,
-                    top_defs,
                     type_aliases,
-                    top_type_aliases,
+                    inline_mods,
                     pub_uses,
                     all_uses,
+                    file_crate_aliases,
+                    inline_stack=next_stack,
                     include_private=include_private,
                     seen=seen,
                 )
                 if owner is not None:
                     return owner
         return None
-    # Multi-segment path: resolve head via `use` alias, glob-imported module/alias, or module path.
-    kind, resolved = _resolve_segments(segs, leading_colons, mod_path, inline_stack, module_files)
+    # Multi-segment path: resolve head via crate alias, inline module, `use` alias, glob, or module path.
+    kind, resolved = _resolve_segments(
+        segs, leading_colons, mod_path, inline_stack, module_files, crate_aliases
+    )
     if kind == "external" and not leading_colons:
         head = segs[0]
+        # 0. Inline module declared in this file (`mod inner { ... } impl inner::A {}`).
+        if inline_stack + (head,) in inline_mods.get(file_path, ()):
+            resolved = mod_path + inline_stack + segs
+            kind = "crate_abs"
+        elif inline_stack and (head,) in inline_mods.get(file_path, ()):
+            resolved = mod_path + segs
+            kind = "crate_abs"
         # 1. Exact `use ... as head;` alias in this file.
-        for u_stack, u_segs, alias, is_glob, u_leading in all_uses.get(file_path, ()):
-            if is_glob or alias != head:
-                continue
-            if u_stack and not (
-                len(inline_stack) >= len(u_stack) and inline_stack[: len(u_stack)] == u_stack
-            ):
-                continue
-            ukind, uresolved = _resolve_segments(u_segs, u_leading, mod_path, u_stack, module_files)
-            if ukind == "crate_abs":
-                if not uresolved:
-                    resolved = segs[1:]
-                    kind = "crate_abs"
-                    break
-                if uresolved[0] == "app":
-                    resolved = uresolved + segs[1:]
-                    kind = "crate_abs"
-                    break
-        # 2. Glob import (e.g., `use super::*;` exposing child `mod core;` or a `use` alias in parent).
+        if kind != "crate_abs":
+            for u_stack, u_segs, alias, is_glob, u_leading in all_uses.get(file_path, ()):
+                if is_glob or alias != head:
+                    continue
+                if u_stack and not (
+                    len(inline_stack) >= len(u_stack) and inline_stack[: len(u_stack)] == u_stack
+                ):
+                    continue
+                ukind, uresolved = _resolve_segments(
+                    u_segs, u_leading, mod_path, u_stack, module_files, crate_aliases
+                )
+                if ukind == "crate_abs":
+                    if not uresolved:
+                        resolved = segs[1:]
+                        kind = "crate_abs"
+                        break
+                    if uresolved[0] == "app":
+                        resolved = uresolved + segs[1:]
+                        kind = "crate_abs"
+                        break
+        # 2. Glob import (e.g., `use super::*;` or `use crate::app::*;` exposing child `mod core;` or a `use` alias).
         if kind != "crate_abs":
             for u_stack, u_segs, _alias, is_glob, u_leading in all_uses.get(file_path, ()):
                 if not is_glob:
@@ -1303,27 +1365,38 @@ def _resolve_symbol_def(
                     len(inline_stack) >= len(u_stack) and inline_stack[: len(u_stack)] == u_stack
                 ):
                     continue
-                ukind, uresolved = _resolve_segments(u_segs, u_leading, mod_path, u_stack, module_files)
+                ukind, uresolved = _resolve_segments(
+                    u_segs, u_leading, mod_path, u_stack, module_files, crate_aliases
+                )
                 if ukind != "crate_abs" or not uresolved or uresolved[0] != "app":
                     continue
-                gfile, _grem = _target_file_for_abs(uresolved, module_files)
+                gfile, grem = _target_file_for_abs(uresolved, module_files)
                 if gfile is None:
                     continue
                 gmod = tree["file_module"][gfile]
-                if gmod + (head,) in module_files:
-                    resolved = gmod + segs
+                target_mod = gmod + grem
+                if target_mod + (head,) in module_files or grem + (head,) in inline_mods.get(gfile, ()):
+                    resolved = target_mod + segs
                     kind = "crate_abs"
                     break
-                include_private = bool(u_segs and u_segs[0] == "super")
+                include_private = _is_ancestor_or_same(target_mod, cur_mod)
                 g_uses = all_uses.get(gfile, ()) if include_private else pub_uses.get(gfile, ())
+                g_crate_aliases = file_crate_aliases.get(gfile)
                 for gu_stack, gu_segs, gu_alias, gu_glob, gu_leading in g_uses:
-                    if gu_stack or gu_glob or gu_alias != head:
+                    if gu_stack != grem or gu_glob or gu_alias != head:
                         continue
-                    gukind, guresolved = _resolve_segments(gu_segs, gu_leading, gmod, (), module_files)
-                    if gukind == "crate_abs" and guresolved and guresolved[0] == "app":
-                        resolved = guresolved + segs[1:]
-                        kind = "crate_abs"
-                        break
+                    gukind, guresolved = _resolve_segments(
+                        gu_segs, gu_leading, gmod, grem, module_files, g_crate_aliases
+                    )
+                    if gukind == "crate_abs":
+                        if not guresolved:
+                            resolved = segs[1:]
+                            kind = "crate_abs"
+                            break
+                        if guresolved[0] == "app":
+                            resolved = guresolved + segs[1:]
+                            kind = "crate_abs"
+                            break
                 if kind == "crate_abs":
                     break
     if kind != "crate_abs" or not resolved or resolved[0] != "app":
@@ -1331,17 +1404,19 @@ def _resolve_symbol_def(
     target_file, rem = _target_file_for_abs(resolved, module_files)
     if target_file is None or not rem:
         return None
+    next_stack = rem[:-1] if len(rem) > 1 else ()
     return _resolve_item_owner(
         target_file,
         rem[-1],
         want_kind,
         tree,
         defs,
-        top_defs,
         type_aliases,
-        top_type_aliases,
+        inline_mods,
         pub_uses,
         all_uses,
+        file_crate_aliases,
+        inline_stack=next_stack,
         seen=seen,
     )
 
@@ -1352,11 +1427,11 @@ def _resolve_impl_target_def(
     target_expr,
     tree,
     defs,
-    top_defs,
     type_aliases,
-    top_type_aliases,
+    inline_mods,
     pub_uses,
     all_uses,
+    file_crate_aliases,
 ):
     """Resolve an `impl` target expression (including `dyn Trait` and `Box`/`Pin` wrappers)
     to its defining file inside `src/app/`, or None."""
@@ -1368,11 +1443,11 @@ def _resolve_impl_target_def(
             cand_kind,
             tree,
             defs,
-            top_defs,
             type_aliases,
-            top_type_aliases,
+            inline_mods,
             pub_uses,
             all_uses,
+            file_crate_aliases,
         )
         if owner is not None:
             return owner
@@ -1468,7 +1543,7 @@ def check_app_core(root=ROOT, src=SRC, list_path=APP_CORE, report_errors=True):
     def effective_owner(p):
         return test_owner.get(p, p)
 
-    defs, top_defs, type_aliases, top_type_aliases, pub_uses, all_uses = (
+    defs, type_aliases, inline_mods, pub_uses, all_uses, file_crate_aliases = (
         _collect_app_defs_and_reexports(tree)
     )
 
@@ -1478,6 +1553,7 @@ def check_app_core(root=ROOT, src=SRC, list_path=APP_CORE, report_errors=True):
         owner = effective_owner(file_path)
         owner_tag = "" if file_path == owner else f" (test of {rel(owner)})"
         mod_path = file_module[file_path]
+        crate_root_aliases = file_crate_aliases.get(file_path, set())
         # Submodules declared by a listed file: non-test submodules must also be listed.
         for _name, child_path, is_cfg_test, line in children.get(file_path, ()):
             if not is_cfg_test and effective_owner(child_path) not in listed:
@@ -1488,34 +1564,33 @@ def check_app_core(root=ROOT, src=SRC, list_path=APP_CORE, report_errors=True):
         code = _PUB_IN.sub(lambda m: blank(m.group(0)), raw_code)
         events = _scan_inline_modules(code)
 
-        # Scan all `use` statements (production AND `#[cfg(test)]`).
+        # Scan all `use` statements (production AND `#[cfg(test)]`), resolving any
+        # crate-root aliases (`use crate as root; use root::...;`) collected above.
         use_spans = []
-        crate_root_aliases = set()
         for pos, end, _is_pub, entries in _extract_use_items(code):
             use_spans.append((pos, end))
             stack, _depth = _state_at(events, pos)
             line = code.count("\n", 0, pos) + 1
-            for segs, alias, is_glob, leading_colons in entries:
-                kind, resolved = _resolve_segments(segs, leading_colons, mod_path, stack, module_files)
+            for segs, _alias, _is_glob, leading_colons in entries:
+                kind, resolved = _resolve_segments(
+                    segs, leading_colons, mod_path, stack, module_files, crate_root_aliases
+                )
                 if kind == "external":
                     if resolved and resolved[0] in FORBIDDEN_APP_CORE_CRATES:
                         errors.append(
                             f"{rel(file_path)}:{line}{owner_tag}: listed file must not use GUI crate `{resolved[0]}`"
                         )
-                elif kind == "crate_abs":
-                    if not resolved and not is_glob and alias and alias != "crate":
-                        crate_root_aliases.add(alias)
-                    elif resolved:
-                        if resolved[0] in FORBIDDEN_APP_CORE_MODULES:
+                elif kind == "crate_abs" and resolved:
+                    if resolved[0] in FORBIDDEN_APP_CORE_MODULES:
+                        errors.append(
+                            f"{rel(file_path)}:{line}{owner_tag}: listed file must not use `{resolved[0]}`"
+                        )
+                    elif resolved[0] == "app":
+                        target_file, _rem = _target_file_for_abs(resolved, module_files)
+                        if target_file is not None and effective_owner(target_file) not in listed:
                             errors.append(
-                                f"{rel(file_path)}:{line}{owner_tag}: listed file must not use `{resolved[0]}`"
+                                f"{rel(file_path)}:{line}{owner_tag}: listed file imports unlisted {rel(target_file)}"
                             )
-                        elif resolved[0] == "app":
-                            target_file, _rem = _target_file_for_abs(resolved, module_files)
-                            if target_file is not None and effective_owner(target_file) not in listed:
-                                errors.append(
-                                    f"{rel(file_path)}:{line}{owner_tag}: listed file imports unlisted {rel(target_file)}"
-                                )
 
         # Blank `use` statements before scanning inline paths so nothing is double-reported.
         non_use = list(code)
@@ -1547,10 +1622,10 @@ def check_app_core(root=ROOT, src=SRC, list_path=APP_CORE, report_errors=True):
         for pat in inline_pats:
             for m in pat.finditer(inline_code):
                 segs = tuple(part.strip() for part in m.group(0).split("::"))
-                if segs[0] in crate_root_aliases:
-                    segs = ("crate",) + segs[1:]
                 stack, _depth = _state_at(events, m.start())
-                kind, resolved = _resolve_segments(segs, False, mod_path, stack, module_files)
+                kind, resolved = _resolve_segments(
+                    segs, False, mod_path, stack, module_files, crate_root_aliases
+                )
                 if kind != "crate_abs" or not resolved:
                     continue
                 line = inline_code.count("\n", 0, m.start()) + 1
@@ -1581,11 +1656,11 @@ def check_app_core(root=ROOT, src=SRC, list_path=APP_CORE, report_errors=True):
                 target_expr,
                 tree,
                 defs,
-                top_defs,
                 type_aliases,
-                top_type_aliases,
+                inline_mods,
                 pub_uses,
                 all_uses,
+                file_crate_aliases,
             )
             trait_def = (
                 _resolve_symbol_def(
@@ -1595,11 +1670,11 @@ def check_app_core(root=ROOT, src=SRC, list_path=APP_CORE, report_errors=True):
                     "trait",
                     tree,
                     defs,
-                    top_defs,
                     type_aliases,
-                    top_type_aliases,
+                    inline_mods,
                     pub_uses,
                     all_uses,
+                    file_crate_aliases,
                 )
                 if trait_expr is not None
                 else None

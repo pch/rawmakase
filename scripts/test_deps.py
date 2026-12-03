@@ -292,13 +292,63 @@ class AppCoreRatchetTests(unittest.TestCase):
     def test_listed_file_crate_alias_bypass_is_rejected(self):
         errors, _ = self.run_check(
             {
-                "src/app/mod.rs": "mod core_a;\n",
-                "src/app/core_a.rs": "use crate as root;\nfn f() { root::window_platform::bad(); }\n",
+                "src/app/mod.rs": "mod core_a;\nmod ui;\n",
+                "src/app/ui.rs": "pub struct Ui;\n",
+                "src/app/core_a.rs": (
+                    "use crate as root;\n"
+                    "use root::window_platform::bad_use;\n"
+                    "use root::app::ui::Ui;\n"
+                    "fn f() { root::window_platform::bad(); }\n"
+                ),
+            },
+            ["src/app/core_a.rs"],
+        )
+        self.assertEqual(len(errors), 3, errors)
+        self.assertTrue(any("window_platform" in e for e in errors), errors)
+        self.assertTrue(any("src/app/ui.rs" in e for e in errors), errors)
+
+    def test_unlisted_impl_via_crate_alias_use_is_rejected(self):
+        errors, _ = self.run_check(
+            {
+                "src/app/mod.rs": "mod core_a;\nmod ui;\n",
+                "src/app/core_a.rs": "pub struct Alpha;\n",
+                "src/app/ui.rs": (
+                    "use crate as root;\n"
+                    "use root::app::core_a::Alpha;\n"
+                    "impl Alpha { fn bad(&self) {} }\n"
+                ),
             },
             ["src/app/core_a.rs"],
         )
         self.assertEqual(len(errors), 1, errors)
-        self.assertIn("window_platform", errors[0])
+        self.assertIn("src/app/core_a.rs", errors[0])
+
+    def test_unlisted_impl_through_absolute_ancestor_glob_is_rejected(self):
+        errors, _ = self.run_check(
+            {
+                "src/app/mod.rs": "mod core_a;\nmod ui;\nuse core_a::Alpha;\n",
+                "src/app/core_a.rs": "pub struct Alpha;\n",
+                "src/app/ui.rs": "use crate::app::*;\nimpl Alpha { fn bad(&self) {} }\n",
+            },
+            ["src/app/core_a.rs"],
+        )
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("src/app/core_a.rs", errors[0])
+
+    def test_unlisted_impl_through_inline_module_type_alias_is_rejected(self):
+        errors, _ = self.run_check(
+            {
+                "src/app/mod.rs": "mod core_a;\nmod ui;\n",
+                "src/app/core_a.rs": "pub struct Alpha;\n",
+                "src/app/ui.rs": (
+                    "mod inner { pub type Alias = crate::app::core_a::Alpha; }\n"
+                    "impl inner::Alias { fn bad(&self) {} }\n"
+                ),
+            },
+            ["src/app/core_a.rs"],
+        )
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("src/app/core_a.rs", errors[0])
 
 
 if __name__ == "__main__":
