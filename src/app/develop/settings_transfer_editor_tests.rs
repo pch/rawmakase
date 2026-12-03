@@ -201,6 +201,89 @@ fn shots_of_copy_settings() {
     );
 }
 
+/// Synchronize Settings with Auto Levels per Photo under Negative Conversion: off
+/// (as it starts), on, and disabled with Negative Conversion left out, for
+/// `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]).
+#[test]
+fn shots_of_synchronize_settings() {
+    use crate::model::settings_groups::{GroupInclusion, SettingGroup};
+    for (name, on, negative) in [
+        ("synchronize-settings", false, GroupInclusion::Included),
+        (
+            "synchronize-settings-auto-levels",
+            true,
+            GroupInclusion::Included,
+        ),
+        (
+            "synchronize-settings-no-negative",
+            true,
+            GroupInclusion::Excluded,
+        ),
+    ] {
+        crate::app::ui::shots::shot(
+            name,
+            egui::vec2(900., 900.),
+            |e, _| {
+                e.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::Sync);
+                if let Some(Modal::CopySettings(dialog)) = &mut e.modal {
+                    dialog.level_negative = on;
+                    dialog
+                        .groups
+                        .set(SettingGroup::NegativeConversion, negative);
+                }
+            },
+            |e, ctx| e.copy_dialog_window(ctx),
+        );
+    }
+}
+
+/// Copy Settings has no Auto Levels per Photo: Paste sets the open photo's settings
+/// at once, with nothing to measure.
+#[test]
+fn only_synchronize_offers_auto_levels_per_photo() {
+    use crate::app::develop::settings_transfer::{LEVEL_NEGATIVE, Transfer};
+    use crate::model::settings_groups::{GroupInclusion, SettingGroup};
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut editor = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    // Two frames: a modal's first only sizes it.
+    let tree = |editor: &mut Editor| {
+        let mut updates = (0..2).map(|_| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 900.))),
+                    ..Default::default()
+                },
+                |ui| editor.draw(ui),
+            );
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update
+        });
+        updates.nth(1).flatten().expect("accessibility is on")
+    };
+    editor.open_copy_dialog(Transfer::Copy);
+    assert!(crate::app::testing::labelled(&tree(&mut editor), LEVEL_NEGATIVE).is_none());
+    editor.modal = None;
+    editor.open_copy_dialog(Transfer::Sync);
+    let found = tree(&mut editor);
+    let option = crate::app::testing::labelled(&found, LEVEL_NEGATIVE).expect("the option");
+    assert!(!option.is_disabled());
+    // Left out with Negative Conversion, it can't be checked.
+    if let Some(Modal::CopySettings(dialog)) = &mut editor.modal {
+        dialog
+            .groups
+            .set(SettingGroup::NegativeConversion, GroupInclusion::Excluded);
+    }
+    let found = tree(&mut editor);
+    let option = crate::app::testing::labelled(&found, LEVEL_NEGATIVE).expect("the option");
+    assert!(option.is_disabled());
+}
+
 /// Masks pasted with Masking are the copied photo's, not masks of the open
 /// photo's own, even pasted onto the photo they were copied from: once a
 /// selection was added to the mask copied, Paste keeps that mask (it holds

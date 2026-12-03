@@ -396,3 +396,173 @@ fn undoing_the_first_rules_of_a_smart_collection_leaves_it_without() -> anyhow::
     assert!(has_rules(&e));
     Ok(())
 }
+
+/// A frame of the whole window given `events`, and its accessibility tree.
+fn window(e: &mut Editor, events: Vec<egui::Event>) -> egui::accesskit::TreeUpdate {
+    let ctx = e.context.clone();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400., 900.),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ui| e.draw(ui),
+    );
+    output.textures_delta.clear();
+    output
+        .platform_output
+        .accesskit_update
+        .expect("accessibility is on")
+}
+
+/// A roll in the Library: the active frame's black & white conversion, its base
+/// picked, synced with Auto Levels per Photo checked in Synchronize Settings. Each
+/// other frame gets the film and base and its own levels; a flat frame is named in
+/// the status line and left as it was; the batch ends, one Undo takes it back, and
+/// the next Synchronize starts with the option checked.
+#[test]
+fn library_sync_with_auto_levels_per_photo_levels_each_frame() -> anyhow::Result<()> {
+    use crate::app::develop::settings_transfer::{CopyChoice, LEVEL_NEGATIVE, Transfer};
+    use crate::model::negative::{FilmType, MID_GREY, NegativeConversion};
+    use crate::model::settings_groups::{GroupInclusion, GroupSelection, SettingGroup};
+    let d = tempfile::tempdir()?;
+    let folder = d.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    // Scans of black & white negatives, of different densities; one is flat.
+    for (name, thin, dense) in [
+        ("a.png", 0.1, 0.8),
+        ("b.png", 0.4, 1.8),
+        ("c.png", 0.6, 0.6),
+        ("d.png", 0.2, 1.2),
+    ] {
+        image::ImageBuffer::<image::Rgb<u16>, _>::from_fn(96, 64, |x, y| {
+            let t = 0.8 * x as f32 / 95. + 0.2 * y as f32 / 63.;
+            let v = 0.85 * 10f32.powf(-(thin + (dense - thin) * t));
+            image::Rgb([(65535. * v.powf(1. / 2.2)) as u16; 3])
+        })
+        .save(folder.join(name))?;
+    }
+    let path = d.path().join("test.rawmakase");
+    let mut catalog = crate::catalog::Catalog::create(&path)?;
+    catalog.add_folder(&folder)?;
+    let photos = catalog.photos()?;
+    let id = |name: &str| {
+        let p = photos.iter().find(|p| p.filename == name).unwrap();
+        (p.id, p.path.clone())
+    };
+    let (source, a, b, flat) = (id("d.png"), id("a.png"), id("b.png"), id("c.png"));
+    let opened = crate::photo::open_source(
+        &source.1,
+        &crate::photo::LensProfiles::none(),
+        rawmakase_cancel::Cancel::NEVER,
+    )?;
+    let mut recipe = crate::model::recipe::Recipe::with_profiles(opened.metadata(), &[]);
+    let conversion = NegativeConversion::from_levels(FilmType::BlackWhite, [0.3; 3], [1.1; 3])
+        .with_base([0.8; 3], MID_GREY);
+    recipe.negative = Some(conversion.clone());
+    catalog.save_edit(
+        source.0,
+        &source.1,
+        &crate::storage::Identity::read(&source.1)?,
+        &recipe,
+        &Default::default(),
+        crate::catalog::HistoryUpdate::Keep,
+    )?;
+    drop(catalog);
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.library = Some(Box::new(crate::app::library::Library::load(
+        &path,
+        ctx.clone(),
+    )?));
+    e.module = Module::Library;
+    e.onboarding.visible = false;
+    let library = e.library.as_mut().unwrap();
+    library.select_all();
+    library.make_active(source.0);
+    assert_eq!(e.sync_target_count(), 3);
+    let saved = |e: &Editor, (id, path): &(crate::catalog::PhotoId, std::path::PathBuf)| {
+        let library = e.library.as_ref().unwrap();
+        library.session.catalog().load_edit(*id, path).unwrap()
+    };
+
+    // Off by default: checked, under Negative Conversion, as the user checks it.
+    e.open_copy_dialog(Transfer::Sync);
+    let Some(Modal::CopySettings(dialog)) = &mut e.modal else {
+        panic!("Synchronize Settings is open");
+    };
+    assert!(!dialog.level_negative);
+    dialog.groups = GroupSelection::none();
+    dialog
+        .groups
+        .set(SettingGroup::NegativeConversion, GroupInclusion::Included);
+    // The modal's first frame only sizes it.
+    window(&mut e, Vec::new());
+    let tree = window(&mut e, Vec::new());
+    let option = labelled(&tree, LEVEL_NEGATIVE).expect("the option");
+    assert!(!option.is_disabled());
+    let [down, up] = press_and_release(centre(option));
+    window(&mut e, down);
+    window(&mut e, up);
+    assert!(matches!(&e.modal, Some(Modal::CopySettings(d)) if d.level_negative));
+    let undo = e.undo_log.len().0;
+    e.close_copy_dialog(CopyChoice::Confirm);
+    assert!(e.activity.is_syncing(), "{}", e.messages.line());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while e.activity.is_syncing() {
+        assert!(
+            std::time::Instant::now() < until,
+            "the batch never finished"
+        );
+        e.events(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!e.activity.is_busy());
+    let line = e.messages.line().to_owned();
+    assert!(
+        line.contains("2 photos changed") && line.contains("c.png not changed: Negative Auto"),
+        "{line}"
+    );
+    let levels: Vec<_> = [&a, &b]
+        .into_iter()
+        .map(|photo| {
+            let edit = saved(&e, photo).expect("synced");
+            let history = e
+                .library
+                .as_ref()
+                .unwrap()
+                .session
+                .catalog()
+                .load_history(photo.0)
+                .readable()
+                .unwrap()
+                .unwrap();
+            assert_eq!(history.steps.len(), 1);
+            let n = edit.recipe.negative.unwrap();
+            assert_eq!((n.film, n.base), (conversion.film, conversion.base));
+            assert_ne!((n.dmin, n.dmax), (conversion.dmin, conversion.dmax));
+            (n.dmin, n.dmax)
+        })
+        .collect();
+    assert_ne!(levels[0], levels[1]);
+    assert!(saved(&e, &flat).is_none());
+    // One Undo for the batch.
+    assert_eq!(e.undo_log.len().0, undo + 1);
+    e.undo();
+    assert!(saved(&e, &a).is_none() && saved(&e, &b).is_none());
+    // Remembered, as the groups are.
+    assert!(e.session.sync_level_negative);
+    e.open_copy_dialog(Transfer::Sync);
+    assert!(matches!(&e.modal, Some(Modal::CopySettings(d)) if d.level_negative));
+    Ok(())
+}

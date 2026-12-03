@@ -29,6 +29,10 @@ pub(in crate::app) struct Clipboard {
 pub(in crate::app) struct CopyDialog {
     pub(in crate::app) purpose: Transfer,
     pub(in crate::app) groups: GroupSelection,
+    /// Synchronize's Auto Levels per Photo: with Negative Conversion chosen, each
+    /// photo's levels are measured on it rather than copied
+    /// ([`crate::app::library::sync::BatchChange::sync_settings`]).
+    pub(in crate::app) level_negative: bool,
     /// New Develop Preset's name and group.
     pub(in crate::app) preset: PresetForm,
 }
@@ -104,7 +108,8 @@ impl Editor {
         self.messages.note("Settings copied");
     }
     /// Opens Copy Settings, or Synchronize Settings, with the groups chosen last time:
-    /// Synchronize with the ones it applied, which Auto Sync applies too.
+    /// Synchronize with the ones it applied, which Auto Sync applies too, and its
+    /// Auto Levels per Photo as it was.
     pub(in crate::app) fn open_copy_dialog(&mut self, purpose: Transfer) {
         let groups = match purpose {
             Transfer::Sync => self.sync_groups(),
@@ -113,6 +118,7 @@ impl Editor {
         self.modal = Some(crate::app::Modal::CopySettings(CopyDialog {
             purpose,
             groups,
+            level_negative: self.session.sync_level_negative,
             preset: PresetForm::default(),
         }));
     }
@@ -164,6 +170,7 @@ impl Editor {
                                                 section,
                                                 &mut dialog.groups,
                                                 dialog.purpose,
+                                                &mut dialog.level_negative,
                                             );
                                         }
                                     });
@@ -214,14 +221,13 @@ impl Editor {
             self.session.copy_groups = dialog.groups.clone();
             if dialog.purpose == Transfer::Sync {
                 self.session.sync_groups = Some(dialog.groups.clone());
+                self.session.sync_level_negative = dialog.level_negative;
             }
             let _ = self.save_session();
         }
         match dialog.purpose {
             Transfer::Copy => self.copy_settings(dialog.groups),
-            Transfer::Sync => self.start_sync(crate::app::library::sync::BatchChange::Settings(
-                dialog.groups,
-            )),
+            Transfer::Sync => self.start_sync(self.sync_change()),
             Transfer::NewPreset => self.create_preset(&dialog.preset, &dialog.groups),
         }
     }
@@ -230,9 +236,7 @@ impl Editor {
         match click {
             TransferClick::Copy => self.open_copy_dialog(Transfer::Copy),
             TransferClick::Paste => self.paste_settings(),
-            TransferClick::Sync if self.session.auto_sync => self.start_sync(
-                crate::app::library::sync::BatchChange::Settings(self.sync_groups()),
-            ),
+            TransferClick::Sync if self.session.auto_sync => self.start_sync(self.sync_change()),
             TransferClick::Sync => self.open_copy_dialog(Transfer::Sync),
             TransferClick::AutoSync => self.toggle_auto_sync(),
         }
@@ -478,13 +482,18 @@ const COLUMN: f32 = 230.;
 const GAP: f32 = 28.;
 const LEFT_SECTIONS: usize = 8;
 
+/// Synchronize's option under Negative Conversion.
+pub(in crate::app) const LEVEL_NEGATIVE: &str = "Auto Levels per Photo";
+
 /// A section's checkbox, which checks or clears all of it, and one indented checkbox per
-/// group when it has several.
+/// group when it has several. Synchronize's Negative Conversion has
+/// [`LEVEL_NEGATIVE`] under it, `level_negative`.
 fn section_checkboxes(
     ui: &mut egui::Ui,
     section: &settings_groups::Section,
     groups: &mut GroupSelection,
     purpose: Transfer,
+    level_negative: &mut bool,
 ) {
     // A preset never carries one photo's Upright correction: it names the mode only.
     // Nor AI Denoise, nor a negative conversion, which Lightroom has no setting for and
@@ -533,6 +542,19 @@ fn section_checkboxes(
                     groups.set(*group, inclusion);
                 }
             }
+        });
+    }
+    // Shown disabled, rather than hidden, while Negative Conversion is left out: the
+    // column doesn't move as it is checked, and the option stays where it is found.
+    if purpose == Transfer::Sync && shown.contains(&SettingGroup::NegativeConversion) {
+        let enabled = groups.contains(SettingGroup::NegativeConversion);
+        ui.indent(LEVEL_NEGATIVE, |ui| {
+            ui.add_enabled(enabled, egui::Checkbox::new(level_negative, LEVEL_NEGATIVE))
+                .on_hover_text(
+                    "Measure each photo's levels with the Negative panel's Auto, \
+                     instead of taking this photo's",
+                )
+                .on_disabled_hover_text("Check Negative Conversion to measure its levels");
         });
     }
     ui.add_space(space::S);

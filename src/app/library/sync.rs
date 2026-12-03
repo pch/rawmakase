@@ -125,6 +125,11 @@ pub(in crate::app) struct SyncCommand {
 pub(crate) enum BatchChange {
     /// Sync Settings: the open photo's settings in these groups.
     Settings(GroupSelection),
+    /// Sync Settings with Negative Conversion, each photo's levels then measured on
+    /// its own frame by the Negative panel's Auto rather than copied: a roll's frames
+    /// share their film and base, not their levels. Made by
+    /// [`BatchChange::sync_settings`], only with Negative Conversion chosen.
+    SettingsLevellingNegative(GroupSelection),
     /// Lightroom's Match Total Exposures: each photo's Exposure set so that its
     /// aperture, shutter speed and ISO end up as bright as the open photo.
     #[default]
@@ -172,10 +177,21 @@ pub(crate) struct BatchPreset {
     pub name: String,
 }
 impl BatchChange {
+    /// Sync Settings of `groups`; with `level_negative`, and Negative Conversion
+    /// among them, each photo's negative levels are measured on it.
+    pub(crate) fn sync_settings(groups: GroupSelection, level_negative: bool) -> Self {
+        if level_negative && groups.contains(settings_groups::SettingGroup::NegativeConversion) {
+            BatchChange::SettingsLevellingNegative(groups)
+        } else {
+            BatchChange::Settings(groups)
+        }
+    }
     /// The Undo name, and what the status line calls it.
     pub(crate) fn name(&self) -> String {
         match self {
-            BatchChange::Settings(_) => "Synchronize Settings".into(),
+            BatchChange::Settings(_) | BatchChange::SettingsLevellingNegative(_) => {
+                "Synchronize Settings".into()
+            }
             BatchChange::MatchTotalExposures => "Match Total Exposures".into(),
             BatchChange::AutoSettings => "Auto Settings".into(),
             BatchChange::AutoSync(c) => match c.measure {
@@ -216,7 +232,10 @@ impl BatchChange {
     pub(crate) fn has_source(&self) -> bool {
         matches!(
             self,
-            BatchChange::Settings(_) | BatchChange::MatchTotalExposures | BatchChange::AutoSync(_)
+            BatchChange::Settings(_)
+                | BatchChange::SettingsLevellingNegative(_)
+                | BatchChange::MatchTotalExposures
+                | BatchChange::AutoSync(_)
         )
     }
 }
@@ -743,7 +762,7 @@ fn prepare(
     let identity = crate::storage::Identity::read(&target.path)?;
     // A proposal, a Sync or a turn sets settings and measures nothing: a RAW's
     // header is all it reads, unless an Upright or Straighten Auto has to be
-    // analysed.
+    // analysed. A Sync levelling the negative measures each photo in full.
     let sets_only = match change {
         BatchChange::Proposed(_) | BatchChange::Settings(_) | BatchChange::Turn(_) => true,
         BatchChange::AutoSync(c) => c.measure.is_none(),
@@ -800,7 +819,7 @@ fn prepare(
         crate::develop::upright::complete(&mut start, photo.image(decoding, cancel)?);
     }
     let transferred = match change {
-        BatchChange::Settings(groups) => {
+        BatchChange::Settings(groups) | BatchChange::SettingsLevellingNegative(groups) => {
             let source = source()?;
             settings_groups::transfer(
                 Source {
@@ -980,6 +999,14 @@ fn prepare(
         {
             notes.push(issue.message().into());
         }
+    }
+    // Levelled through the conversion and crop the photo now has, as Develop's Auto
+    // would level it once the Sync landed; a photo left with no conversion has no
+    // levels. A frame Auto can't level fails whole, rather than keep the source's
+    // levels the Sync was asked not to take.
+    if matches!(change, BatchChange::SettingsLevellingNegative(_)) && after.negative.is_some() {
+        level_negative(photo.image(decoding, cancel)?, &mut after, cancel)
+            .context("Negative Auto can't level it")?;
     }
     let before_recipe = before.recipe().clone();
     if after == before_recipe {
@@ -2251,6 +2278,196 @@ mod tests {
         assert!(saving.begin_saving());
         assert!(!saving.cancel());
         assert_eq!(saving.stage(), BatchStage::Saving);
+        Ok(())
+    }
+
+    /// A scan of a black & white negative as a 16-bit PNG: a negative of a ramp from
+    /// `thin` to `dense` density above the film base, all one value (a flat frame,
+    /// which Auto can't level) when the two are the same.
+    fn negative(path: &Path, thin: f32, dense: f32) -> Result<()> {
+        image::ImageBuffer::<image::Rgb<u16>, _>::from_fn(96, 64, |x, y| {
+            let t = 0.8 * x as f32 / 95. + 0.2 * y as f32 / 63.;
+            let v = 0.85 * 10f32.powf(-(thin + (dense - thin) * t));
+            image::Rgb([(65535. * v.powf(1. / 2.2)) as u16; 3])
+        })
+        .save(path)?;
+        Ok(())
+    }
+    /// Negatives `frames` (name, thin and dense density), added to the fixture's
+    /// catalog, as targets.
+    fn negatives(f: &mut Fixture, frames: &[(&str, f32, f32)]) -> Result<Vec<SyncTarget>> {
+        let folder = f.photos[0].1.parent().unwrap().to_path_buf();
+        for (name, thin, dense) in frames {
+            negative(&folder.join(name), *thin, *dense)?;
+        }
+        f.catalog.add_folder(&folder)?;
+        let photos = f.catalog.photos()?;
+        Ok(frames
+            .iter()
+            .map(|(name, ..)| {
+                let p = photos.iter().find(|p| p.filename == *name).unwrap();
+                target(p.id, &p.path)
+            })
+            .collect())
+    }
+    /// The open photo a roll is synced from: a frame like the targets, its black &
+    /// white conversion levelled for itself and its film base picked.
+    fn negative_source(frame: &Path) -> Result<SyncSource> {
+        use crate::model::negative::{FilmType, MID_GREY, NegativeConversion};
+        let opened =
+            crate::photo::open_source(frame, &crate::photo::LensProfiles::none(), Cancel::NEVER)?;
+        let metadata = opened.metadata().clone();
+        let mut recipe = Recipe::with_profiles(&metadata, &[]);
+        recipe.negative = Some(
+            NegativeConversion::from_levels(FilmType::BlackWhite, [0.3; 3], [1.1; 3])
+                .with_base([0.8; 3], MID_GREY),
+        );
+        Ok(SyncSource::Open(Box::new(Settings { recipe, metadata })))
+    }
+    fn negative_conversion_only() -> GroupSelection {
+        let mut groups = GroupSelection::none();
+        groups.set(
+            settings_groups::SettingGroup::NegativeConversion,
+            settings_groups::GroupInclusion::Included,
+        );
+        groups
+    }
+    fn sync_from(
+        c: &mut Catalog,
+        source: &SyncSource,
+        change: &BatchChange,
+        targets: &[SyncTarget],
+    ) -> SyncResult {
+        synchronize(
+            c,
+            Some(source),
+            change,
+            targets,
+            &DevelopDefaults::default(),
+            &Decoding::default(),
+            &BatchProgress::new(change.name(), targets.len()),
+        )
+    }
+    /// The frame at `path` as Develop decodes it.
+    fn decoded(path: &Path) -> Result<crate::camera_data::CameraImage> {
+        match crate::photo::open_source(path, &crate::photo::LensProfiles::none(), Cancel::NEVER)? {
+            crate::photo::Opened::Rendered(image) => Ok(image),
+            crate::photo::Opened::Raw(_) => anyhow::bail!("not a rendered file"),
+        }
+    }
+
+    /// Sync Settings with Auto Levels per Photo: each frame of a roll takes the
+    /// source's film and picked base, then the levels the Negative panel's Auto
+    /// measures on that frame through them, as one History step that one Undo takes
+    /// back with the others.
+    #[test]
+    fn sync_levelling_the_negative_measures_each_frame() -> Result<()> {
+        let mut f = catalog()?;
+        let targets = negatives(
+            &mut f,
+            &[
+                ("thin.png", 0.1, 0.8),
+                ("mid.png", 0.3, 1.4),
+                ("dense.png", 0.5, 2.0),
+            ],
+        )?;
+        let source = negative_source(&targets[0].path)?;
+        let SyncSource::Open(settings) = &source else {
+            unreachable!()
+        };
+        let from = settings.recipe.negative.clone().unwrap();
+        let change = BatchChange::sync_settings(negative_conversion_only(), true);
+        let result = sync_from(&mut f.catalog, &source, &change, &targets);
+        assert!(result.failed.is_empty(), "{:?}", result.failed);
+        assert_eq!(result.synced.len(), targets.len());
+        let mut levels = Vec::new();
+        for t in &targets {
+            let saved = f.catalog.load_edit(t.id, &t.path)?.unwrap().recipe;
+            let n = saved.negative.clone().unwrap();
+            assert_eq!((n.film, n.base), (from.film, from.base), "{}", t.name);
+            // Auto's levels for this frame through the source's film and base.
+            let auto = crate::develop::auto_negative(&decoded(&t.path)?, &saved, Cancel::NEVER)?;
+            assert_eq!(
+                (n.dmin, n.dmax),
+                (auto.conversion.dmin, auto.conversion.dmax),
+                "{}",
+                t.name
+            );
+            assert_ne!((n.dmin, n.dmax), (from.dmin, from.dmax), "{}", t.name);
+            let history = f.catalog.load_history(t.id).readable().unwrap().unwrap();
+            assert_eq!(history.steps.len(), 1, "{}", t.name);
+            assert_eq!(history.steps[0].name, "Synchronize Settings");
+            levels.push((n.dmin, n.dmax));
+        }
+        assert!(
+            levels[0] != levels[1] && levels[1] != levels[2] && levels[0] != levels[2],
+            "{levels:?}"
+        );
+        // One Undo: none of them has an edit again.
+        let path = |id: PhotoId| targets.iter().find(|t| t.id == id).map(|t| t.path.clone());
+        let mut session = open_session(&f._dir)?;
+        restore(&mut session, &result.synced, SyncSide::Before, path, &[])?;
+        for t in &targets {
+            assert!(f.catalog.load_edit(t.id, &t.path)?.is_none(), "{}", t.name);
+        }
+        Ok(())
+    }
+
+    /// Without Auto Levels per Photo, every frame takes the source's conversion as it
+    /// is, levels and all, as Sync always has; nor is it asked for without Negative
+    /// Conversion.
+    #[test]
+    fn sync_without_levelling_copies_the_source_levels() -> Result<()> {
+        let mut f = catalog()?;
+        let targets = negatives(&mut f, &[("thin.png", 0.1, 0.8), ("dense.png", 0.5, 2.0)])?;
+        let source = negative_source(&targets[0].path)?;
+        let SyncSource::Open(settings) = &source else {
+            unreachable!()
+        };
+        let change = BatchChange::sync_settings(negative_conversion_only(), false);
+        assert_eq!(change, BatchChange::Settings(negative_conversion_only()));
+        let result = sync_from(&mut f.catalog, &source, &change, &targets);
+        assert!(result.failed.is_empty(), "{:?}", result.failed);
+        for t in &targets {
+            let saved = f.catalog.load_edit(t.id, &t.path)?.unwrap().recipe;
+            assert_eq!(saved.negative, settings.recipe.negative, "{}", t.name);
+        }
+        assert_eq!(
+            BatchChange::sync_settings(GroupSelection::none(), true),
+            BatchChange::Settings(GroupSelection::none())
+        );
+        Ok(())
+    }
+
+    /// A frame Auto can't level (flat), or that can't be decoded, is reported and
+    /// left as it was, never with the source's conversion and its levels; the
+    /// others are synced.
+    #[test]
+    fn sync_levelling_the_negative_reports_a_frame_it_cannot_level() -> Result<()> {
+        let mut f = catalog()?;
+        let mut targets = negatives(&mut f, &[("good.png", 0.2, 1.2), ("flat.png", 0.6, 0.6)])?;
+        targets.push(target(f.photos[3].0, &f.photos[3].1));
+        let source = negative_source(&targets[0].path)?;
+        let change = BatchChange::sync_settings(negative_conversion_only(), true);
+        let result = sync_from(&mut f.catalog, &source, &change, &targets);
+        let synced: Vec<_> = result.synced.iter().map(|s| s.id).collect();
+        assert_eq!(synced, [targets[0].id]);
+        let failed: Vec<_> = result.failed.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(failed, ["flat.png", "d.dng"]);
+        assert!(
+            result.failed[0].reason.contains("Negative Auto")
+                && result.failed[0].reason.contains("flat"),
+            "{:?}",
+            result.failed[0]
+        );
+        for t in &targets[1..] {
+            assert!(f.catalog.load_edit(t.id, &t.path)?.is_none(), "{}", t.name);
+            assert!(
+                f.catalog.load_history(t.id).readable()?.is_none(),
+                "{}",
+                t.name
+            );
+        }
         Ok(())
     }
 

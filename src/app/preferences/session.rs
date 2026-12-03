@@ -218,6 +218,15 @@ pub(crate) struct Session {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub auto_sync: bool,
+    /// Synchronize Settings' Auto Levels per Photo, as last applied: Negative
+    /// Conversion's levels measured on each photo rather than copied. Written only
+    /// when on; a release without it reads the session as before.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub sync_level_negative: bool,
     /// Whether Copy Settings includes AI Denoise, apart from `copy_groups`.
     #[serde(
         default,
@@ -631,6 +640,9 @@ pub(in crate::app) struct SessionState {
     /// Synchronize; None until it has been used.
     pub(in crate::app) sync_groups: Option<crate::model::settings_groups::GroupSelection>,
     pub(in crate::app) auto_sync: bool,
+    /// Whether Synchronize measured Negative Conversion's levels on each photo last
+    /// time, for Auto Sync's Sync button and the next Synchronize.
+    pub(in crate::app) sync_level_negative: bool,
     pub(in crate::app) first_conversion: crate::app::develop::treatment::FirstConversion,
     /// The zoom level, as last saved; see [`Session::zoom_level`].
     pub(in crate::app) zoom_level: Option<f32>,
@@ -676,6 +688,7 @@ impl SessionState {
             copy_groups,
             sync_groups: session.sync_groups.clone(),
             auto_sync: session.auto_sync,
+            sync_level_negative: session.sync_level_negative,
             first_conversion: if session.no_auto_black_white_mix {
                 crate::app::develop::treatment::FirstConversion::KeepMix
             } else {
@@ -749,6 +762,7 @@ impl SessionState {
                 copy_groups: Some(self.copy_groups.clone()),
                 sync_groups: self.sync_groups.clone(),
                 auto_sync: self.auto_sync,
+                sync_level_negative: self.sync_level_negative,
                 copy_ai_denoise: Some(
                     self.copy_groups
                         .contains(crate::model::settings_groups::SettingGroup::AiDenoise),
@@ -1195,6 +1209,27 @@ mod compatibility_tests {
         e.session.set_file(Some(path.clone()));
         e.save_session().unwrap();
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
+    }
+
+    /// Synchronize's Auto Levels per Photo: off in a session without it (every earlier
+    /// release's), not written while off, and read back on once it was applied on. An
+    /// earlier release reading it skips the name and keeps it ([`Unknown`]).
+    #[test]
+    fn synchronize_auto_levels_per_photo_is_remembered_when_on() {
+        let saved = saved_through_the_editor(later_release_session());
+        assert!(saved.get("sync_level_negative").is_none(), "{saved}");
+        let mut session = later_release_session();
+        session["sync_level_negative"] = json!(true);
+        let saved = saved_through_the_editor(session);
+        assert_eq!(saved["sync_level_negative"], true);
+        let back: Session = serde_json::from_value(saved).unwrap();
+        assert!(back.sync_level_negative);
+        // A value it can't read is off, and the rest of the session stays.
+        let mut session = later_release_session();
+        session["sync_level_negative"] = json!("yes");
+        let saved = saved_through_the_editor(session);
+        assert!(saved.get("sync_level_negative").is_none(), "{saved}");
+        assert_eq!(saved["onboarding_done"], true);
     }
 
     /// Fields a later release wrote survive this one loading and saving the session,

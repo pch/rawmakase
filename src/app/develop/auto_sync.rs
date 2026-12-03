@@ -87,6 +87,14 @@ impl Editor {
             .clone()
             .unwrap_or_else(|| self.session.copy_groups.clone())
     }
+    /// Synchronize Settings as it was applied last time: [`Self::sync_groups`], with
+    /// Negative Conversion's levels measured on each photo if it measured them.
+    pub(in crate::app) fn sync_change(&self) -> crate::app::library::sync::BatchChange {
+        crate::app::library::sync::BatchChange::sync_settings(
+            self.sync_groups(),
+            self.session.sync_level_negative,
+        )
+    }
     /// Turns Auto Sync on or off, as Lightroom's switch on the Sync button; the
     /// session keeps it. Steps made while it was on still go.
     pub(in crate::app) fn toggle_auto_sync(&mut self) {
