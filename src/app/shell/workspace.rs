@@ -405,7 +405,7 @@ impl Editor {
         self.host = host;
         self.tick_ungated(host, ctx);
         if host.visible {
-            self.tick_visible_before_frame(ctx);
+            self.tick_visible_before_frame();
             self.tick_visible_after_frame();
         }
         let schedule = self.schedule.drain(host.now);
@@ -435,8 +435,8 @@ impl Editor {
         self.pace_editable_builds();
     }
     /// `host.visible`-gated polls that run before the Develop frame.
-    fn tick_visible_before_frame(&mut self, ctx: &egui::Context) {
-        self.poll_update_replies(ctx);
+    fn tick_visible_before_frame(&mut self) {
+        self.poll_update_replies();
         self.themes.poll_state();
         // Bursts of photos added are stacked in the Library alone, with
         // nothing over it and nothing else changing the catalog.
@@ -521,7 +521,7 @@ impl Editor {
             library.publish_shown();
             library.poll_previews(&ctx);
         }
-        self.tick_visible_before_frame(&ctx);
+        self.tick_visible_before_frame();
         self.themes.apply_if_dirty(&ctx);
         // Entering a module draws its chrome: the whole-window mode belongs to
         // the module it was turned on in.
@@ -2559,40 +2559,137 @@ impl Editor {
     pub(in crate::app) fn keep_editing(&mut self) {
         self.close.keep_editing();
     }
+
+    /// Evaluates a host window-close event (`CloseRequested`) through the close
+    /// guard, returning whether the host should allow closing or defer with a
+    /// confirmation modal.
+    pub(in crate::app) fn on_close_requested(
+        &mut self,
+        now: Instant,
+    ) -> crate::app::shell::close::QuitDecision {
+        use crate::app::shell::close::{CloseDecision, CloseOutcome, PendingModal, QuitDecision};
+        match self.close.on_close_requested() {
+            // Ask before quitting, when chosen: before the guard below saves anything.
+            CloseDecision::AskQuit => QuitDecision::Defer(PendingModal::ConfirmQuit),
+            CloseDecision::Evaluate { anyway } => {
+                let until = now + crate::app::shell::exit::DEADLINE;
+                // A file operation stops after the photo under way; closing
+                // waits for it, or goes anyway, saving nothing while it holds
+                // the catalog (the open edit was saved before it began, and the
+                // journal leaves what it cut short to recovery).
+                self.file_ops.stop();
+                let outcome = if !anyway && self.closing_waits_for().is_some() {
+                    CloseOutcome::WaitingForWork
+                } else if anyway && self.activity.is_changing_files() {
+                    CloseOutcome::Ready
+                } else {
+                    match self.flush_by(until) {
+                        Flushed::Saved => CloseOutcome::Ready,
+                        Flushed::Late => CloseOutcome::SaveLate,
+                        Flushed::Failed => CloseOutcome::SaveFailed,
+                    }
+                };
+                self.close.evaluate_decision(outcome, until)
+            }
+        }
+    }
+
+    /// Evaluates a host application-quit event (`QuitRequested`, such as Dock
+    /// quit, Cmd+Q, or logout) through the same close guard as
+    /// [`Self::on_close_requested`].
+    #[allow(dead_code)]
+    pub(in crate::app) fn on_quit_requested(
+        &mut self,
+        now: Instant,
+    ) -> crate::app::shell::close::QuitDecision {
+        self.on_close_requested(now)
+    }
+
+    /// Records the user's answer to `"Quit RAWmakase?"`, returning
+    /// [`crate::app::shell::close::QuitDecision::ExitNow`] when the host should
+    /// now close the window.
+    pub(in crate::app) fn answer_quit_prompt(
+        &mut self,
+        quit: bool,
+    ) -> Option<crate::app::shell::close::QuitDecision> {
+        self.close
+            .answer_quit(quit)
+            .then_some(crate::app::shell::close::QuitDecision::ExitNow)
+    }
+
+    /// Cancels blocking work for the `"Close anyway"` / `"Cancel it and close"`
+    /// / `"Stop sending and close"` modal action and tells the host to close.
+    pub(in crate::app) fn close_anyway_from_pending_work(
+        &mut self,
+    ) -> crate::app::shell::close::QuitDecision {
+        let waits_for = self.closing_waits_for();
+        self.automation.cancel_outputs();
+        self.cancel_merge_hdr();
+        self.cancel_merge_pano();
+        self.stop_all_deliveries();
+        if let Some(library) = &mut self.library {
+            library.cancel_sidecar_save();
+        }
+        // Only when it is Auto Sync that closing goes without: the
+        // steps not written yet then stay on the open photo alone.
+        // Behind other work, they are still written before closing.
+        if waits_for.as_deref() == Some(AUTO_SYNC) {
+            self.abandon_auto_sync();
+        }
+        self.close.request_close_anyway();
+        crate::app::shell::close::QuitDecision::ExitNow
+    }
+
+    /// Drops unsaved edits and library drafts for the `"Close without saving"`
+    /// modal action and tells the host to close.
+    pub(in crate::app) fn close_without_saving_from_pending_work(
+        &mut self,
+    ) -> crate::app::shell::close::QuitDecision {
+        self.document.edit.forget_unsaved_changes();
+        if let Some(library) = &mut self.library {
+            library.discard_drafts();
+        }
+        self.close.close_without_saving();
+        crate::app::shell::close::QuitDecision::ExitNow
+    }
+
+    /// Polls whether the editor core wants the host to close the window now
+    /// (for example after Restart to Update finished staging, File ▸ Close, or
+    /// once blocking work and autosave finished while waiting to close).
+    pub(in crate::app) fn poll_quit_decision(
+        &mut self,
+    ) -> Option<crate::app::shell::close::QuitDecision> {
+        if self.close.take_host_close_request() {
+            return Some(crate::app::shell::close::QuitDecision::ExitNow);
+        }
+        if self.close.is_waiting_for_work()
+            && self.closing_waits_for().is_none()
+            && !self.autosave.busy()
+        {
+            self.close.finish_waiting_for_work();
+            return Some(crate::app::shell::close::QuitDecision::ExitNow);
+        }
+        None
+    }
+
+    /// Translates any pending [`Self::poll_quit_decision`] into egui viewport
+    /// commands.
+    pub(in crate::app) fn apply_pending_quit_decision(&mut self, ctx: &egui::Context) {
+        if let Some(decision) = self.poll_quit_decision() {
+            apply_quit_decision(ctx, decision);
+        }
+    }
+
     pub(in crate::app) fn pending_work(&mut self, ctx: &egui::Context) {
-        use crate::app::shell::close::{CloseDecision, CloseOutcome};
+        use crate::app::shell::close::PendingModal;
         // After this pass's edits, which `background` ran before.
         self.save_when_due(ctx);
         let closing = ctx.input(|i| i.viewport().close_requested());
         if closing {
-            match self.close.on_close_requested() {
-                // Ask before quitting, when chosen: before the guard below saves anything.
-                CloseDecision::AskQuit => refuse_close(ctx),
-                CloseDecision::Evaluate { anyway } => {
-                    let until = Instant::now() + crate::app::shell::exit::DEADLINE;
-                    // A file operation stops after the photo under way; closing
-                    // waits for it, or goes anyway, saving nothing while it holds
-                    // the catalog (the open edit was saved before it began, and the
-                    // journal leaves what it cut short to recovery).
-                    self.file_ops.stop();
-                    let outcome = if !anyway && self.closing_waits_for().is_some() {
-                        CloseOutcome::WaitingForWork
-                    } else if anyway && self.activity.is_changing_files() {
-                        CloseOutcome::Ready
-                    } else {
-                        match self.flush_by(until) {
-                            Flushed::Saved => CloseOutcome::Ready,
-                            Flushed::Late => CloseOutcome::SaveLate,
-                            Flushed::Failed => CloseOutcome::SaveFailed,
-                        }
-                    };
-                    if !self.close.finish_close_evaluation(outcome, until) {
-                        refuse_close(ctx);
-                    }
-                }
-            }
+            let decision = self.on_close_requested(Instant::now());
+            apply_quit_decision(ctx, decision);
         }
-        if self.close.is_asking_to_quit()
+        if self.close.pending_modal() == Some(PendingModal::ConfirmQuit)
             && let Some(quit) = crate::app::ui::widgets::confirm_modal(
                 ctx,
                 "confirm-quit",
@@ -2602,18 +2699,12 @@ impl Editor {
                 &[("Cancel", false), ("Quit", true)],
                 false,
             )
-            && self.close.answer_quit(quit)
+            && let Some(decision) = self.answer_quit_prompt(quit)
         {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            apply_quit_decision(ctx, decision);
         }
-        if self.close.is_waiting_for_work()
-            && self.closing_waits_for().is_none()
-            && !self.autosave.busy()
-        {
-            self.close.finish_waiting_for_work();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-        if self.close.is_confirming_work() {
+        self.apply_pending_quit_decision(ctx);
+        if self.close.pending_modal() == Some(PendingModal::PendingWork) {
             let waits_for = self.closing_waits_for();
             egui::Window::new("Work still pending").show(ctx, |ui| {
                 ui.label(if let Some(work) = &waits_for {
@@ -2641,29 +2732,12 @@ impl Editor {
                 if let Some(label) = anyway
                     && ui.button(label).clicked()
                 {
-                    self.automation.cancel_outputs();
-                    self.cancel_merge_hdr();
-                    self.cancel_merge_pano();
-                    self.stop_all_deliveries();
-                    if let Some(library) = &mut self.library {
-                        library.cancel_sidecar_save();
-                    }
-                    // Only when it is Auto Sync that closing goes without: the
-                    // steps not written yet then stay on the open photo alone.
-                    // Behind other work, they are still written before closing.
-                    if waits_for.as_deref() == Some(AUTO_SYNC) {
-                        self.abandon_auto_sync();
-                    }
-                    self.close.request_close_anyway();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    let decision = self.close_anyway_from_pending_work();
+                    apply_quit_decision(ctx, decision);
                 }
                 if waits_for.is_none() && ui.button("Close without saving").clicked() {
-                    self.document.edit.forget_unsaved_changes();
-                    if let Some(library) = &mut self.library {
-                        library.discard_drafts();
-                    }
-                    self.close.close_without_saving();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    let decision = self.close_without_saving_from_pending_work();
+                    apply_quit_decision(ctx, decision);
                 }
             });
         }
@@ -3032,6 +3106,18 @@ pub(in crate::app) fn apply_tick_schedule(
         ctx.request_repaint();
     } else if let Some(after) = schedule.next_deadline {
         ctx.request_repaint_after(after);
+    }
+}
+
+/// Translates a core [`crate::app::shell::close::QuitDecision`] into egui
+/// viewport commands.
+fn apply_quit_decision(ctx: &egui::Context, decision: crate::app::shell::close::QuitDecision) {
+    match decision {
+        crate::app::shell::close::QuitDecision::Allow => {}
+        crate::app::shell::close::QuitDecision::Defer(_) => refuse_close(ctx),
+        crate::app::shell::close::QuitDecision::ExitNow => {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 }
 

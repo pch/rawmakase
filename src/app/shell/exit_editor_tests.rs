@@ -901,3 +901,77 @@ fn close_guard_phases_control_modals_menus_and_report_issue() {
         );
     }
 }
+
+#[test]
+fn host_quit_api_drives_close_guard_without_viewport_commands() -> anyhow::Result<()> {
+    use crate::app::shell::close::{PendingModal, QuitDecision};
+
+    let (_d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let now = std::time::Instant::now();
+
+    // Ask before quitting defers with ConfirmQuit, then answering Quit returns ExitNow.
+    e.close.set_confirm_quit(true);
+    assert_eq!(
+        e.on_quit_requested(now),
+        QuitDecision::Defer(PendingModal::ConfirmQuit)
+    );
+    assert_eq!(e.close.pending_modal(), Some(PendingModal::ConfirmQuit));
+    assert_eq!(e.answer_quit_prompt(false), None);
+    assert_eq!(e.close.pending_modal(), None);
+
+    assert_eq!(
+        e.on_close_requested(now),
+        QuitDecision::Defer(PendingModal::ConfirmQuit)
+    );
+    assert_eq!(e.answer_quit_prompt(true), Some(QuitDecision::ExitNow));
+
+    // Pending work defers with PendingWork; finishing work causes poll_quit_decision -> ExitNow.
+    assert!(e.activity.begin_folder_change());
+    assert_eq!(
+        e.on_close_requested(now),
+        QuitDecision::Defer(PendingModal::PendingWork)
+    );
+    assert_eq!(e.poll_quit_decision(), None);
+    e.activity.finish_dialog();
+    assert_eq!(e.poll_quit_decision(), Some(QuitDecision::ExitNow));
+
+    // Next close proceeds with Allow and records the shared exit deadline.
+    assert_eq!(e.on_close_requested(now), QuitDecision::Allow);
+    let until = e.close.take_deadline().expect("deadline recorded on Allow");
+    let waited = e.exit_by(until);
+    assert_eq!(waited.detached, 0);
+    Ok(())
+}
+
+#[test]
+fn host_quit_api_close_anyway_and_restart_to_update() {
+    use crate::app::shell::close::{PendingModal, QuitDecision};
+
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+    let now = std::time::Instant::now();
+
+    // Close anyway cancels work and allows the following close without re-prompting.
+    e.close.set_confirm_quit(true);
+    assert!(e.activity.begin_folder_change());
+    assert_eq!(
+        e.on_close_requested(now),
+        QuitDecision::Defer(PendingModal::ConfirmQuit)
+    );
+    assert_eq!(e.answer_quit_prompt(true), Some(QuitDecision::ExitNow));
+    assert_eq!(
+        e.on_close_requested(now),
+        QuitDecision::Defer(PendingModal::PendingWork)
+    );
+    assert_eq!(e.close_anyway_from_pending_work(), QuitDecision::ExitNow);
+    assert_eq!(e.on_close_requested(now), QuitDecision::Allow);
+
+    // Core-initiated Restart to Update triggers ExitNow on poll and skips AskQuit.
+    let mut e2 = Editor::with_context(&ctx, None, Default::default(), None);
+    e2.close.set_confirm_quit(true);
+    e2.close.confirm_for_restart();
+    e2.close.request_host_close();
+    assert_eq!(e2.poll_quit_decision(), Some(QuitDecision::ExitNow));
+    assert_eq!(e2.poll_quit_decision(), None);
+    assert_eq!(e2.on_close_requested(now), QuitDecision::Allow);
+}

@@ -207,7 +207,7 @@ impl Editor {
     }
 
     /// Polls replies from the background update checker/downloader.
-    pub(in crate::app) fn poll_update_replies(&mut self, ctx: &egui::Context) {
+    pub(in crate::app) fn poll_update_replies(&mut self) {
         let updates = &mut self.updates;
         let Some(replies) = &updates.replies else {
             return;
@@ -263,14 +263,14 @@ impl Editor {
             // relaunches. Quitting goes through the usual close, which saves;
             // Restart to Update was the answer, so Ask before quitting doesn't ask.
             self.close.confirm_for_restart();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.close.request_host_close();
         }
     }
 
     #[cfg(test)]
-    pub(in crate::app) fn poll_updates(&mut self, ctx: &egui::Context) {
+    pub(in crate::app) fn poll_updates(&mut self, _ctx: &egui::Context) {
         self.acknowledge_update_receipt();
-        self.poll_update_replies(ctx);
+        self.poll_update_replies();
     }
 
     /// Lightroom-style notice under the toolbar on the right, over the panels
