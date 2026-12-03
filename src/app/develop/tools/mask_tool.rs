@@ -169,12 +169,12 @@ pub(in crate::app) struct MaskTool {
     box_source: Option<BoxSource>,
 }
 /// What a box is sampled from: the photo it was made for, reduced to
-/// [`BOX_SOURCE_EDGE`], its active AI Denoise source, and a renderer keeping
-/// its stages between boxes. A render of the whole photo instead takes seconds
-/// on the UI thread.
+/// [`BOX_SOURCE_EDGE`], the identity of its active AI Denoise source, and a
+/// renderer keeping its stages between boxes. A render of the whole photo
+/// instead takes seconds on the UI thread.
 struct BoxSource {
     photo: std::sync::Weak<crate::camera_data::CameraImage>,
-    ai: Option<crate::develop::AiSource>,
+    ai: Option<std::sync::Weak<crate::camera_data::CameraImage>>,
     reduced: crate::camera_data::CameraImage,
     renderer: crate::develop::PreviewRenderer,
 }
@@ -1195,6 +1195,15 @@ impl Editor {
         let ai = self
             .shown_ai_source(&im, &recipe.ai_denoise)
             .filter(|a| a.fits(&im));
+        let same_ai = |kept: &Option<std::sync::Weak<crate::camera_data::CameraImage>>| match (
+            kept.as_ref(),
+            ai.as_ref(),
+        ) {
+            (None, None) => true,
+            (Some(w), Some(a)) => std::ptr::eq(w.as_ptr(), Arc::as_ptr(a.image())),
+            _ => false,
+        };
+        let ai_weak = || ai.as_ref().map(|a| Arc::downgrade(a.image()));
         let kept = &mut self.view.masking.box_source;
         if !kept
             .as_ref()
@@ -1206,17 +1215,17 @@ impl Editor {
             renderer.set_ai(ai.as_ref().map(|a| a.reduced(BOX_SOURCE_EDGE)));
             *kept = Some(BoxSource {
                 photo: Arc::downgrade(&im),
-                ai,
+                ai: ai_weak(),
                 reduced: crate::develop::preview(&im, BOX_SOURCE_EDGE),
                 renderer,
             });
         } else if let Some(source) = kept.as_mut()
-            && source.ai != ai
+            && !same_ai(&source.ai)
         {
             source
                 .renderer
                 .set_ai(ai.as_ref().map(|a| a.reduced(BOX_SOURCE_EDGE)));
-            source.ai = ai;
+            source.ai = ai_weak();
         }
         let source = kept.as_mut().expect("kept above");
         let Ok(out) = source.renderer.render(

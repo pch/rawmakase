@@ -67,12 +67,14 @@ pub(in crate::catalog) const HDR: i64 = 6;
 /// ([`Opener::open`](super::Opener::open)), and new ones are created at it.
 ///
 /// It is also the first that may hold generated spots (an edit, a History state or
-/// a snapshot with a generated patch), which releases before it can't render and
-/// would drop when saving. No release opened version 7 before generated spots,
-/// so it needs no version of its own. Builds between can't read such a recipe (a
-/// `Generate` mode and a `patch` field they don't know): one in the edit or its
-/// History protects the edit, and one in a snapshot leaves that snapshot out of
-/// the list; either way its rows stay as stored, the spot never dropped.
+/// a snapshot with a generated patch) or Color Range area samples (dragged boxes,
+/// stored as `{"area": ...}`), which releases before them can't render and would
+/// drop when saving. No release opened version 7 before generated spots, so
+/// neither needs a version of its own. Earlier version-7 builds can't read such a
+/// recipe (a `Generate` mode and `patch` field, or an area sample object in place
+/// of `[L, a, b]`): one in the edit or its History protects the edit, and one in
+/// a snapshot leaves that snapshot out of the list; either way its rows stay as
+/// stored, never dropped.
 pub(in crate::catalog) const PROFILE_ASSETS: i64 = 7;
 /// The newest version this release opens, and the one it creates and upgrades
 /// catalogs to.
