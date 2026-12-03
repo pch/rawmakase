@@ -377,6 +377,22 @@ impl PreviewRenderer {
             None => crate::color::OutputSpace::Srgb,
         }
     }
+    /// The recipe a render shows: a threshold view judges the swatches as they
+    /// adjust the photo, as an export does, since Visualize Range draws on sRGB
+    /// values.
+    fn shown<'a>(&self, recipe: &'a Recipe) -> std::borrow::Cow<'a, Recipe> {
+        use crate::model::point_color::{SwatchView, without_visualization};
+        let visualized = recipe
+            .point_colors
+            .iter()
+            .any(|p| p.view != SwatchView::Adjust);
+        if self.threshold.is_none() || !visualized {
+            return std::borrow::Cow::Borrowed(recipe);
+        }
+        let mut recipe = recipe.clone();
+        without_visualization(&mut recipe.point_colors);
+        std::borrow::Cow::Owned(recipe)
+    }
     /// A render's view: the photo, or its threshold view.
     fn viewed(&self, out: Result<Rendering>) -> Result<Rendering> {
         match self.threshold {
@@ -508,7 +524,8 @@ impl PreviewRenderer {
         hdr: Option<f32>,
     ) -> Result<Rendering> {
         let (display, hdr) = self.unpresented(display, hdr)?;
-        let out = self.render_view(image, recipe, max_edge, region, cancel, display, hdr);
+        let recipe = self.shown(recipe);
+        let out = self.render_view(image, &recipe, max_edge, region, cancel, display, hdr);
         self.forget_gone();
         self.viewed(out)
     }
@@ -714,7 +731,8 @@ impl PreviewRenderer {
         hdr: Option<f32>,
     ) -> Result<Rendering> {
         let (display, hdr) = self.unpresented(display, hdr)?;
-        let out = self.region_preview_view(image, recipe, region, cancel, display, hdr);
+        let recipe = self.shown(recipe);
+        let out = self.region_preview_view(image, &recipe, region, cancel, display, hdr);
         self.forget_gone();
         self.viewed(out)
     }
@@ -1174,6 +1192,55 @@ mod tests {
         r.effects.clarity = -0.6;
         assert!(crate::model::hdr::check_for(&r, &im.metadata).is_err());
         assert!(!gpu(&r));
+    }
+    /// Point Color's Visualize Range draws on sRGB values: a threshold view, which
+    /// renders in ProPhoto, judges the swatches as they adjust the photo, as an export
+    /// does, at Fit, at 100% and in a region's drag preview.
+    #[test]
+    fn a_threshold_view_judges_the_photo_without_visualize_range() {
+        use crate::model::point_color::{PointColor, visualize_range};
+        use crate::rendered::ClipSide;
+        let mut im = image(48, 32, 0.4);
+        // Every level from black to beyond white, in three tints; the red one's blue
+        // is crushed in ProPhoto too.
+        for (i, p) in im.pixels.iter_mut().enumerate() {
+            let v = (i % 48) as f32 / 47. * 1.5;
+            *p = [
+                [v, v * 0.05, v * 0.03],
+                [v * 0.3, v, v * 0.5],
+                [v * 0.4, v * 0.5, v],
+            ][i / 48 % 3];
+        }
+        let mut recipe = Recipe {
+            saturation: 0.5,
+            ..Recipe::default()
+        };
+        recipe.point_colors = vec![PointColor::sampled([0.3, 0.5, 0.4])];
+        let mut shown = recipe.clone();
+        shown.point_colors = visualize_range(&recipe.point_colors, 0).unwrap();
+        let mut p = PreviewRenderer::default();
+        let photo = |r: &Recipe| {
+            PreviewRenderer::default()
+                .render(&im, r, 0, None, Cancel::NEVER)
+                .unwrap()
+                .pixels
+        };
+        assert_ne!(photo(&shown), photo(&recipe), "Visualize Range shows");
+        for side in ClipSide::BOTH {
+            p.set_threshold(Some(side));
+            let mut views = |r: &Recipe| {
+                [
+                    p.render(&im, r, 0, None, Cancel::NEVER).unwrap(),
+                    p.render(&im, r, 24, None, Cancel::NEVER).unwrap(),
+                    p.render(&im, r, 0, Some([4, 4, 20, 16]), Cancel::NEVER)
+                        .unwrap(),
+                    p.render_region_preview(&im, r, [0, 0, 48, 32], Cancel::NEVER)
+                        .unwrap(),
+                ]
+                .map(|out| out.pixels)
+            };
+            assert_eq!(views(&shown), views(&recipe), "{side:?}");
+        }
     }
     /// A threshold view is the edit rendered in ProPhoto, as an export in ProPhoto
     /// renders it, judged in Melissa RGB; a 100% region is the same part of it. A

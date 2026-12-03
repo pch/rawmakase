@@ -1663,3 +1663,39 @@ fn a_render_of_a_view_left_mid_drag_never_shows() {
         "the threshold view's render is dropped"
     );
 }
+
+/// Leaving Develop while a slider's Alt view shows (E pressed as Alt is let go)
+/// renders the photo again and drops the view's render: the Library's Loupe
+/// draws through the same viewport, and would keep showing the view.
+#[test]
+fn leaving_develop_mid_view_renders_the_photo_again() {
+    use crate::app::develop::{clipping::ClipSide, state::AltView};
+    let ctx = egui::Context::default();
+    let (mut e, _) = editor_with_blue_photo(
+        &ctx,
+        crate::app::preferences::session::Session::default(),
+        true,
+    );
+    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    let (taken_tx, taken) = std::sync::mpsc::channel();
+    let (_release, release) = std::sync::mpsc::channel();
+    e.renderer = worker::holding(taken_tx, release);
+    e.view.viewport = Vec2::new(40., 40.);
+    in_edit_frame(&ctx, &mut e, |e| {
+        e.view.alt_view = Some(AltView::Threshold(ClipSide::Highlights));
+    });
+    let view = e.preview.task.id();
+    assert_eq!(
+        taken.recv_timeout(std::time::Duration::from_secs(5)),
+        Ok(view)
+    );
+    e.module = Module::Library;
+    e.left_develop();
+    assert_eq!(e.view.alt_view, None);
+    assert_eq!(e.overlay(), worker::Overlay::None);
+    assert!(e.preview.task.id() > view, "the photo renders again");
+    assert!(
+        e.preview.request(view).is_none(),
+        "the view's render is dropped"
+    );
+}
