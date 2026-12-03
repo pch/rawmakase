@@ -137,7 +137,7 @@ fn a_held_slider_shows_no_tooltip() {
         tree.nodes.iter().any(|(_, n)| {
             n.value()
                 .or(n.label())
-                .is_some_and(|t| t.contains("Option-drag to show clipping alone"))
+                .is_some_and(|t| t.contains("-drag to show clipping alone"))
         })
     };
     frame(&ctx, &mut e, none, vec![egui::Event::PointerMoved(whites)]);

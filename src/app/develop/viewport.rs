@@ -130,25 +130,25 @@ impl Editor {
             self.view.set_tool(Tool::None);
         }
     }
-    /// Before the first image arrives: the Library preview of the photo being
-    /// opened with a spinner, or without one if it could not be opened, or a
-    /// hint when nothing is open.
     /// Why the placeholder shows no photo when nothing is still coming: the photo
-    /// couldn't be opened, or its render failed with nothing left to show (the
-    /// error is in the top bar). `None` while it is opening.
+    /// couldn't be opened, or its render failed with nothing left to show, while no
+    /// other render runs and no full-size decode is still to replace a half-size
+    /// one. `None` while it is opening.
     pub(in crate::app) fn placeholder_failure(&self) -> Option<&'static str> {
         if self.document.failed.is_some() {
             Some("Couldn't open this photo")
-        } else if self
-            .messages
-            .says(crate::app::shell::messages::Topic::Render)
+        } else if self.preview.failed
             && !self.preview.task.is_running()
+            && !self.document.full().is_some_and(|im| im.fast)
         {
             Some("Couldn't show this photo")
         } else {
             None
         }
     }
+    /// Before the first image arrives: the Library preview of the photo being
+    /// opened with a spinner, or without one if it could not be opened, or a
+    /// hint when nothing is open.
     fn loading_placeholder(&self, ui: &mut egui::Ui, area: Rect) {
         let palette = theme::palette(ui.ctx());
         // A photo counts as opening until its first render arrives, even after

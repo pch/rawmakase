@@ -409,6 +409,7 @@ impl Editor {
                     }
                     // Zoomed in, only regions render: a whole frame of an Alt view under
                     // the photo's first region would show wherever panning uncovers it.
+                    self.preview.failed = false;
                     if !region {
                         self.preview.texture_alt_view = request.alt_view;
                     } else {
@@ -487,6 +488,7 @@ impl Editor {
                     error,
                 } if id == self.preview.task.id() => {
                     self.messages.fail_on(Topic::Render, error);
+                    self.preview.failed = true;
                     // The photo's render that was to replace a slider's Alt view
                     // failed: the view's frames go rather than stay as the photo.
                     if !self.preview.pending.alt_view {

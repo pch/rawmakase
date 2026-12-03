@@ -1890,5 +1890,34 @@ fn a_failed_render_after_an_alt_view_leaves_none_of_its_frames() {
             Some("Couldn't show this photo"),
             "the canvas says so, not that it is loading"
         );
+        // Dismissing the top bar's error leaves the canvas saying it.
+        e.messages
+            .settle(crate::app::shell::messages::Topic::Render);
+        assert_eq!(e.placeholder_failure(), Some("Couldn't show this photo"));
     }
+    // A failed render of the half-size decode, with the full-size one to come, is
+    // no reason to stop saying the photo is loading.
+    let fast = Arc::new(CameraImage {
+        fast: true,
+        ..(*crate::app::testing::blue_image()).clone()
+    });
+    e.document.set_image(fast);
+    in_edit_frame(&ctx, &mut e, |e| {
+        e.document.edit.recipe_mut().exposure = 0.5
+    });
+    fail(&mut e);
+    assert_eq!(
+        e.placeholder_failure(),
+        None,
+        "the full-size photo is coming"
+    );
+    // A frame of the photo ends it.
+    e.document.set_image(crate::app::testing::blue_image());
+    in_edit_frame(&ctx, &mut e, |e| {
+        e.document.edit.recipe_mut().exposure = 0.6
+    });
+    fail(&mut e);
+    assert!(e.placeholder_failure().is_some());
+    land(&mut e, worker::RenderStage::Fit);
+    assert_eq!(e.placeholder_failure(), None, "shown");
 }

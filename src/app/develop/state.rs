@@ -313,6 +313,9 @@ pub(in crate::app) struct PreviewState {
     pub(in crate::app) region: Option<Picture>,
     /// Whether `region` is a slider's Alt view rather than the photo.
     pub(in crate::app) region_alt_view: bool,
+    /// The photo's last render failed and no frame has landed since: what the canvas
+    /// says when it has nothing to show (`Editor::placeholder_failure`).
+    pub(in crate::app) failed: bool,
     /// Small copy of the last whole-photo render for the minimap.
     pub(in crate::app) navigator: Option<Picture>,
     pub(in crate::app) histogram: crate::rendered::Histogram,
@@ -390,6 +393,7 @@ impl Default for PreviewState {
             texture_alt_view: false,
             region: None,
             region_alt_view: false,
+            failed: false,
             navigator: None,
             histogram: crate::rendered::Histogram::EMPTY,
             scope: None,
@@ -989,6 +993,7 @@ impl PreviewState {
         self.texture_alt_view = false;
         self.region = None;
         self.region_alt_view = false;
+        self.failed = false;
         self.navigator = None;
         self.histogram = crate::rendered::Histogram::EMPTY;
         self.scope = None;
