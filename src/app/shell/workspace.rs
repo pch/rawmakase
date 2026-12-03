@@ -150,6 +150,19 @@ impl Editor {
                     to_root,
                     to,
                 }) => self.request_folder_move(root, from, to_root, to),
+                Request::File(FileRequest::ChooseParents { folders }) => {
+                    self.choose_parents_for(folders)
+                }
+                Request::File(FileRequest::MoveFolders {
+                    folders,
+                    to_root,
+                    to,
+                }) => self.request_folders_move(folders, to_root, to),
+                Request::File(FileRequest::MoveBeside {
+                    folders,
+                    dir,
+                    drive,
+                }) => self.request_folders_beside(folders, dir, drive),
                 Request::File(FileRequest::RenameFolder { root, logical }) => {
                     self.rename_folder(root, logical)
                 }

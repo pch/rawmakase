@@ -818,9 +818,7 @@ fn commit(w: &mut Write<'_>, cx: &Cx<'_>, item: &Item, copy: &TreeCopy) -> Resul
         .file_name()
         .and_then(OsStr::to_str)
         .context("not a name the catalog keeps")?;
-    let mut up: Vec<&str> = names(&state.to).collect();
-    up.pop();
-    let to = join(&up.join("/"), top_name);
+    let to = state.to_after(top_name);
     // Each folder below the folder copied it was planned to be in, as the
     // disk spells that there, then its own names; one not planned (none
     // should be) by its logical path.
@@ -864,7 +862,7 @@ fn commit(w: &mut Write<'_>, cx: &Cx<'_>, item: &Item, copy: &TreeCopy) -> Resul
             &[filename, photo, photo],
         )?;
     }
-    super::tree::follow(w, state, &paths)?;
+    super::tree::follow(w, state, &paths, at)?;
     for (ordinal, now) in &copies {
         journal::set_copy_identity(w, item.id, *ordinal as i64, now)?;
     }

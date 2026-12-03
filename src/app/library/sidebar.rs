@@ -102,6 +102,35 @@ impl Library {
         });
         roots.chain(folders).collect()
     }
+    /// The attached drives folders can be moved onto, each by name with the
+    /// folder beside its root folders where they go ([`volumes::beside_roots`]),
+    /// as the Folders panel shows the drives.
+    pub(in crate::app) fn drives_beside(&self) -> Vec<(String, std::path::PathBuf)> {
+        let roots: Vec<std::path::PathBuf> = self
+            .anchors()
+            .into_iter()
+            .filter(|(_, logical, _)| logical.is_empty())
+            .map(|(.., path)| path)
+            .collect();
+        let drives = self.volumes.drives(roots.iter().map(|p| p.as_path()));
+        let online = self.volumes.snapshot().online;
+        let mut by_drive: Vec<(crate::platform::volume::Volume, Vec<std::path::PathBuf>)> =
+            Vec::new();
+        for (drive, root) in drives.into_iter().zip(roots) {
+            match by_drive.iter_mut().find(|(d, _)| *d == drive) {
+                Some((_, roots)) => roots.push(root),
+                None => by_drive.push((drive, vec![root])),
+            }
+        }
+        by_drive
+            .into_iter()
+            .filter(|(drive, _)| drive.mount.is_none() || online.get(drive).is_some_and(|s| s.0))
+            .filter_map(|(drive, roots)| {
+                let dir = volumes::beside_roots(&drive, &roots)?;
+                Some((drive.name, dir))
+            })
+            .collect()
+    }
     /// Where the folders of root `root` located apart from it are, by
     /// logical path.
     fn located(&self, root: RootId) -> HashMap<&str, &std::path::Path> {
@@ -363,12 +392,38 @@ impl Library {
                                 // A drive folded away still shows the rows filtering
                                 // finds on it, and stays folded once the text is gone.
                                 let collapsed = filter.is_none() && self.expanded.contains(&key);
-                                if volumes::volume_row(
-                                    ui, volume, attached, space, photos, !collapsed,
-                                )
-                                .clicked()
-                                    && filter.is_none()
+                                // Folders dropped on a drive go beside its root
+                                // folders, each a root of its own.
+                                let roots: Vec<std::path::PathBuf> = drive
+                                    .trees
+                                    .iter()
+                                    .filter(|t| t.root.is_some())
+                                    .map(|t| t.path.clone())
+                                    .collect();
+                                let beside = (attached == Some(true))
+                                    .then(|| volumes::beside_roots(volume, &roots))
+                                    .flatten();
+                                let takes = |d: &super::DraggedFolder| {
+                                    beside.is_some()
+                                        && d.folders.iter().all(|(_, from)| !from.is_empty())
+                                };
+                                let row = volumes::volume_row(
+                                    ui, volume, attached, space, photos, !collapsed, &takes,
+                                );
+                                if let Some(dir) = &beside
+                                    && let Some(dragged) =
+                                        super::tree::released::<super::DraggedFolder>(&row)
+                                    && takes(&dragged)
                                 {
+                                    self.ask(super::outbox::Request::File(
+                                        super::FileRequest::MoveBeside {
+                                            folders: dragged.folders.clone(),
+                                            dir: dir.clone(),
+                                            drive: volume.name.clone(),
+                                        },
+                                    ));
+                                }
+                                if row.clicked() && filter.is_none() {
                                     if collapsed {
                                         self.expanded.remove(&key);
                                     } else {
@@ -422,6 +477,22 @@ impl Library {
                                                 },
                                             ))
                                         }
+                                        Some(TreeAction::MoveFolders { folders }) => {
+                                            self.ask(super::outbox::Request::File(
+                                                super::FileRequest::ChooseParents { folders },
+                                            ))
+                                        }
+                                        Some(TreeAction::DropFolders {
+                                            folders,
+                                            to_root,
+                                            to,
+                                        }) => self.ask(super::outbox::Request::File(
+                                            super::FileRequest::MoveFolders {
+                                                folders,
+                                                to_root,
+                                                to,
+                                            },
+                                        )),
                                         Some(TreeAction::TrashFolder { root, logical }) => self
                                             .ask(super::outbox::Request::File(
                                                 super::FileRequest::TrashFolder { root, logical },

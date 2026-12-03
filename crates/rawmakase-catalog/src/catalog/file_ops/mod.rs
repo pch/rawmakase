@@ -52,6 +52,7 @@ mod folder;
 mod import;
 mod journal;
 mod lock;
+mod merge;
 mod names;
 mod plan;
 mod preconditions;
@@ -72,6 +73,7 @@ pub use import::{
 };
 pub use journal::OperationId;
 pub(in crate::catalog) use lock::{OperationLock, opening, try_acquire_for_sidecar};
+pub use merge::{Collisions, Duplicates, Hashing, MergeChoice, MergeCounts, MergeWith};
 pub use names::{NameProblem, photo_name_problem};
 pub use plan::plan;
 pub use recover::{
@@ -149,6 +151,32 @@ pub enum FileOp {
         folder: String,
         to_root: RootId,
         parent: String,
+    },
+    /// Moves several folders, each at its root and logical path, into
+    /// logical folder `parent` of `to_root` in one run, each as
+    /// [`Self::MoveFolder`] moves one and journalled as its own item. The
+    /// set is checked whole first: a folder inside another of them, a root
+    /// folder (which moves only on its own) or a destination that is gone
+    /// refuse them all. A folder whose own move is refused stays where it
+    /// is, the others going without it; one that turns out not to move when
+    /// its turn comes stays too, and the run goes on with the next.
+    MoveFolders {
+        folders: Vec<(RootId, String)>,
+        to_root: RootId,
+        parent: String,
+    },
+    /// Moves several folders (or one), each at its root and logical path,
+    /// out of their roots into directory `dir`, beside the catalog's roots
+    /// (the folder a drive's root folders are in): each becomes a root of
+    /// the catalog, named as it is, its catalog folders keeping their ids.
+    /// On the same drive by one rename, onto another by a copy of its whole
+    /// tree. Checked as [`Self::MoveFolders`] is: a folder that can't go
+    /// stays, and one whose name a root folder of the catalog has there may
+    /// be merged with it. A folder of a root nested in another can't go,
+    /// nor one into a directory inside a root.
+    MoveFoldersBeside {
+        folders: Vec<(RootId, String)>,
+        dir: PathBuf,
     },
     /// Moves root folder `root` into logical folder `parent` of another
     /// root, `to_root` (#586), with every catalog folder of it: on its
@@ -342,8 +370,19 @@ pub struct Summary {
     /// Whether another computer uses the catalog, whose copies of the files
     /// don't move with them.
     pub other_computers: bool,
-    /// The folder it makes, by name.
+    /// The folder it makes, renames or moves, by name: when it is one.
     pub folder: Option<String>,
+    /// The folders it renames or moves, by name, in order.
+    pub folders: Vec<String>,
+    /// How many of [`Self::folders`] are copied to another drive (see
+    /// [`Self::across`]); the others are renamed on their own.
+    pub folders_across: usize,
+    /// Of several folders moved together, those that stay where they are,
+    /// by name, with why: the others move without them.
+    pub stays: Vec<(String, String)>,
+    /// The folders whose name a folder there has, which are merged with it
+    /// when the user chooses to ([`Plan::choose`]), with what each holds.
+    pub merges: Vec<MergeCounts>,
     /// The photos' file names and the names they are given, in order.
     pub renames: Vec<(String, String)>,
     /// What it copies to another drive, when the destination is on one.
@@ -406,10 +445,13 @@ pub struct Plan {
     kind: journal::Kind,
     /// The folder it makes before its moves, if any.
     create: Option<folder::NewFolder>,
-    /// The folder it renames, if it renames one.
-    tree: Option<tree::TreeMove>,
+    /// The folders it renames or moves, in order: one, or several moved
+    /// together.
+    trees: Vec<tree::TreeMove>,
     /// The folder it puts in the Trash, if it trashes one.
     trash_tree: Option<tree_trash::TrashTree>,
+    /// The folders it may merge with folders of their names.
+    merges: merge::Merges,
     items: Vec<plan::Item>,
     skipped: Vec<Skipped>,
     summary: Summary,
@@ -428,11 +470,12 @@ impl Plan {
     }
     /// Every catalog photo the plan would change.
     pub fn photos(&self) -> Vec<PhotoId> {
-        self.items
+        let mut photos: Vec<PhotoId> = self
+            .items
             .iter()
             .flat_map(|i| i.preconditions.rows.iter().copied())
             .chain(
-                self.tree
+                self.trees
                     .iter()
                     .flat_map(|t| t.state.photos.iter().copied()),
             )
@@ -441,22 +484,50 @@ impl Plan {
                     .iter()
                     .flat_map(|t| t.state.photos.iter().copied()),
             )
-            .collect()
+            .collect();
+        if let Some(choice) = self.merges.choice {
+            for m in &self.merges.moves {
+                let (moves, trash) = m.chosen(choice);
+                photos.extend(m.trees.iter().flat_map(|t| t.state.photos.iter().copied()));
+                photos.extend(
+                    moves
+                        .into_iter()
+                        .chain(trash.into_iter().map(|(item, _)| item))
+                        .flat_map(|i| i.preconditions.rows.iter().copied()),
+                );
+            }
+        }
+        photos
     }
-    /// How many items it runs: each family, and the folder it makes,
-    /// renames or puts in the Trash.
+    /// How many items it runs: each family, the folder it makes or puts
+    /// in the Trash, each it renames or moves, and of each merge its
+    /// folders, photos and the folder it empties.
     pub fn steps(&self) -> usize {
+        let merges: usize = match self.merges.choice {
+            Some(choice) => self
+                .merges
+                .moves
+                .iter()
+                .map(|m| {
+                    let (moves, trash) = m.chosen(choice);
+                    m.trees.len() + moves.len() + trash.len() + 1
+                })
+                .sum(),
+            None => 0,
+        };
         self.items.len()
             + usize::from(self.create.is_some())
-            + usize::from(self.tree.is_some())
+            + self.trees.len()
             + usize::from(self.trash_tree.is_some())
+            + merges
     }
     /// Whether there is anything to do.
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
             && self.create.is_none()
-            && self.tree.is_none()
+            && self.trees.is_empty()
             && self.trash_tree.is_none()
+            && (self.merges.choice.is_none() || self.merges.moves.is_empty())
     }
     /// The user's confirmation, which only the confirming dialog's action
     /// gives: it enforces the order of plan, confirm, execute, not that a
@@ -592,6 +663,36 @@ fn size(bytes: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
+/// Plans `op` in `catalog` on this computer, as [`plan_with_trash`] does,
+/// stopping once `cancel` is set. A move of folders where folders of their
+/// names are compares the files they hold with those there, counting the
+/// bytes read in `hashing`.
+pub fn plan_watched(
+    catalog: &super::Catalog,
+    op: FileOp,
+    trash: &dyn Trash,
+    cancel: rawmakase_cancel::Cancel<'_>,
+    hashing: &Hashing,
+) -> Result<Plan, FileOpError> {
+    let watch = merge::Watch {
+        cancel,
+        hashing: Some(hashing),
+    };
+    match op {
+        op @ (FileOp::MoveFolder { .. }
+        | FileOp::MoveFolders { .. }
+        | FileOp::MoveFoldersBeside { .. }) => plan::plan_as(
+            catalog,
+            op,
+            &disk::Real,
+            Some(trash),
+            plan::new_batch()?,
+            watch,
+        ),
+        op => plan_with_trash(catalog, op, trash),
+    }
+}
+
 /// Plans `op` in `catalog` on this computer, as [`plan`](fn@plan) does, with the
 /// `trash` it would run with: the only way to plan [`FileOp::TrashFolder`],
 /// which refuses a drive `trash` says has none, and
@@ -654,6 +755,8 @@ pub struct ItemOutcome {
     /// Of a folder put in the Trash, what it also took that was added after
     /// it was checked, when that can be read.
     pub note: Option<String>,
+    /// Of a folder renamed or moved, its root and the logical path it had.
+    pub folder: Option<(RootId, String)>,
 }
 
 /// An original a move to another drive left at its source.
@@ -689,6 +792,8 @@ mod arrive_tests;
 #[cfg(test)]
 mod batch_tests;
 #[cfg(test)]
+mod beside_tests;
+#[cfg(test)]
 mod copy_tests;
 #[cfg(test)]
 mod delete_tests;
@@ -703,7 +808,11 @@ mod journal_tests;
 #[cfg(test)]
 mod lock_tests;
 #[cfg(test)]
+mod merge_tests;
+#[cfg(test)]
 mod move_folder_tests;
+#[cfg(test)]
+mod move_folders_tests;
 #[cfg(test)]
 mod move_root_tests;
 #[cfg(test)]

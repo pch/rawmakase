@@ -81,6 +81,12 @@ stored! {
         /// with no Trash, then its rows (#1273). An older release can't
         /// read the kind, and fails closed on an unfinished one.
         DeletePhotos = "delete_photos",
+        /// A folder moves out of its root into a folder beside the
+        /// catalog's roots, and becomes a root of its own: the catalog's
+        /// folders of it join the new root. An older release can't read
+        /// the kind, and fails closed on an unfinished one rather than take
+        /// it for a move within its root.
+        NewRoot = "new_root",
     }
 }
 
@@ -918,12 +924,14 @@ fn read(db: &impl Reads, row: ItemRow) -> Result<Item> {
     let kind: Kind = row.kind.parse()?;
     let subject = match kind {
         Kind::CreateFolder => Subject::Folder(serde_json::from_str(&row.preconditions)?),
-        Kind::RenameFolder | Kind::MoveFolder | Kind::MoveRoot => {
+        Kind::RenameFolder | Kind::MoveFolder | Kind::MoveRoot | Kind::NewRoot => {
             let tree: TreeState = serde_json::from_str(&row.preconditions)?;
             // A root's move is journalled as one alone: the other kinds
-            // never move a whole root, nor it a folder.
+            // never move a whole root, nor it a folder; and a folder that
+            // becomes a root is journalled as one alone too.
             anyhow::ensure!(
-                tree.moves_root() == (kind == Kind::MoveRoot),
+                tree.moves_root() == (kind == Kind::MoveRoot)
+                    && tree.new_root.is_some() == (kind == Kind::NewRoot),
                 "file operation {} is a {} of {:?}, which this release never journals",
                 row.id,
                 kind.as_str(),
@@ -958,6 +966,18 @@ pub(super) fn item(db: &impl Reads, id: OperationId) -> Result<Option<Item>> {
             "SELECT id, batch, computer, kind, state, preconditions, error FROM file_operations WHERE id=?"
         ),
         &[&id.0],
+    )?;
+    row.map(|row| read(db, row)).transpose()
+}
+
+/// The item of `batch` journalled last, if any.
+pub(super) fn last_of_batch(db: &impl Reads, batch: &str) -> Result<Option<Item>> {
+    let row: Option<ItemRow> = db.read_optional(
+        sql!(
+            "SELECT id, batch, computer, kind, state, preconditions, error FROM file_operations
+             WHERE batch=? ORDER BY id DESC LIMIT 1"
+        ),
+        &[&batch],
     )?;
     row.map(|row| read(db, row)).transpose()
 }

@@ -303,9 +303,64 @@ pub(super) fn spawn_volume_check<T: PartialEq + Send + 'static>(
     });
     true
 }
+/// Where folders moved onto drive `volume`'s row go, beside its root
+/// folders, given where those roots are (`roots`): the folder they are all
+/// in, or, where they are in several, the deepest folder holding them all;
+/// never above the drive's top (a root at the top of the drive is the whole
+/// drive, and nothing goes beside it), nor the top of the startup disk or
+/// of Windows' system drive, nor a folder right in that top, such as
+/// `Users`.
+/// `None` when there is no such folder.
+pub(crate) fn beside_roots(volume: &Volume, roots: &[PathBuf]) -> Option<PathBuf> {
+    // Windows keeps a root folder canonical (`\\?\D:\Photos`) but names its
+    // drive without that prefix (`D:\`), so both are compared in the plain
+    // form.
+    let roots: Vec<PathBuf> = roots
+        .iter()
+        .map(|r| crate::platform::volume::plain(r))
+        .collect();
+    let mut parents = roots.iter().filter_map(|r| r.parent());
+    let first = parents.next()?.to_path_buf();
+    let common = parents.try_fold(first, |common, p| {
+        let mut c = common.as_path();
+        while !p.starts_with(c) {
+            c = c.parent()?;
+        }
+        Some(c.to_path_buf())
+    })?;
+    let system = crate::platform::volume::system_drive();
+    let fits = fits_on(volume.mount.as_deref(), &common, system.as_deref());
+    // A root that is that folder, or holds it, would have it inside.
+    let inside_a_root = roots.iter().any(|r| common.starts_with(r));
+    (fits && !inside_a_root).then_some(common)
+}
+
+/// Whether folder `common` can take folders beside root folders on the
+/// drive mounted at `mount` (`None` for the startup disk), where `system`
+/// names Windows' system drive (`C:`).
+fn fits_on(mount: Option<&Path>, common: &Path, system: Option<&str>) -> bool {
+    // A drive letter is one drive in either case, with or without its `\`.
+    let plain = |p: &str| p.trim_end_matches(['\\', '/']).to_ascii_lowercase();
+    let is_system = |mount: &Path| {
+        system.is_some_and(|system| plain(&mount.to_string_lossy()) == plain(system))
+    };
+    match mount {
+        // The startup disk's top holds the system, not photos, and so does
+        // Windows' system drive's: two folders down at least, as
+        // `/Users/me` or `C:\Users\me`.
+        Some(mount) if is_system(mount) => common
+            .strip_prefix(mount)
+            .is_ok_and(|below| below.components().count() >= 2),
+        Some(mount) => common.starts_with(mount),
+        None => common.parent().is_some_and(|up| up.parent().is_some()),
+    }
+}
+
 /// A volume's header in the folder tree: a dot lit green when the drive is
 /// attached, its name, its free space (or Offline) and a disclosure chevron
-/// on the right. Clicking it folds its folders away.
+/// on the right. Clicking it folds its folders away. While folders are
+/// dragged over it that can go beside its root folders (`takes`), it is lit
+/// as a folder row is.
 pub(super) fn volume_row(
     ui: &mut egui::Ui,
     volume: &Volume,
@@ -313,13 +368,25 @@ pub(super) fn volume_row(
     space: Option<(u64, u64)>,
     photos: usize,
     open: bool,
+    takes: &dyn Fn(&super::DraggedFolder) -> bool,
 ) -> egui::Response {
     let palette = theme::palette(ui.ctx());
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.), egui::Sense::click());
     let painter = ui.painter();
     let hovered = response.hovered();
-    if hovered {
+    let dropping = response
+        .dnd_hover_payload::<super::DraggedFolder>()
+        .is_some_and(|d| takes(&d));
+    if dropping {
+        painter.rect_filled(rect, radius::CONTROL, palette.selected_row());
+        painter.rect_stroke(
+            rect.shrink(0.5),
+            3.,
+            egui::Stroke::new(1., palette.selected_marker()),
+            egui::StrokeKind::Inside,
+        );
+    } else if hovered {
         painter.rect_filled(rect, radius::CONTROL, palette.tone(Tone::CARD));
     }
     let y = rect.center().y;
@@ -389,6 +456,11 @@ pub(super) fn volume_row(
     let space_text = space
         .map(|(free, total)| format!(" · {:.0} of {:.0} GB free", gb(free), gb(total)))
         .unwrap_or_default();
+    // No tip while something is dragged over it: it would cover the
+    // folders below.
+    if egui::DragAndDrop::has_any_payload(ui.ctx()) {
+        return response;
+    }
     response.on_hover_text(match (&volume.mount, attached) {
         (None, _) => format!("Startup disk · {photos} photos{space_text}"),
         (Some(mount), Some(false)) => format!("{} is not attached", mount.display()),
@@ -428,6 +500,50 @@ mod tests {
             "/tmp/rmk590-mnt" => Some((40, 50)),
             _ => None,
         }
+    }
+
+    /// Roots in no folder together have nowhere beside them to go: not the
+    /// top of the first one's drive.
+    #[test]
+    fn roots_with_nothing_holding_them_all_have_no_folder_beside_them() {
+        let p = PathBuf::from;
+        // A relative path shares no folder with an absolute one anywhere.
+        assert_eq!(
+            beside_roots(&drive("Top", "/"), &[p("/a/x"), p("b/y")]),
+            None
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            beside_roots(
+                &drive("Images (D:)", r"D:\"),
+                &[p(r"D:\Photos\2023"), p(r"E:\Photos\2024")]
+            ),
+            None
+        );
+    }
+
+    /// Windows' system drive is the startup disk there: what goes beside
+    /// root folders on it goes two folders down at least, never into its
+    /// top or `Users`.
+    #[test]
+    fn the_system_drive_takes_folders_only_two_folders_down() {
+        let fits = |mount: &str, common: &str| {
+            fits_on(Some(Path::new(mount)), Path::new(common), Some("/C"))
+        };
+        assert!(!fits("/C", "/C"));
+        assert!(!fits("/C", "/C/Users"));
+        assert!(fits("/C", "/C/Users/me"));
+        assert!(fits("/C/", "/C/Users/me/Pictures"));
+        // Another drive takes them anywhere on it.
+        assert!(fits("/D", "/D"));
+        assert!(fits("/D", "/D/Photos"));
+        assert!(!fits("/D", "/C/Users/me"));
+        // The letter is the same drive in either case.
+        assert!(!fits_on(
+            Some(Path::new("/c")),
+            Path::new("/c/Photos"),
+            Some("/C")
+        ));
     }
 
     /// A drive mounted outside /Volumes holds its folders, with its own free

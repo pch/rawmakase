@@ -34,6 +34,10 @@
 //! A plan that makes a folder makes it first, as its own item (see
 //! [`super::folder`]); its moves go on only once the catalog has it.
 //!
+//! Folders moved together are each an item of their own, run one after
+//! another; one that doesn't move (left unchanged, or for recovery) stops
+//! the run, and those after it are not journalled and untouched.
+//!
 //! Cancelling stops between items (between batches, for those batched),
 //! and between the chunks of a copy, whose item is then undone.
 use super::super::db::{Write, sql};
@@ -45,10 +49,11 @@ use super::folder::{self, Made, NewFolder};
 use super::journal::{
     self, Item as Journalled, ItemState, Kind, Member, MemberState, OperationId, Subject,
 };
+use super::merge::{MergeChoice, MergeMove};
 use super::plan::{Folders, Item, occupied, shared};
 use super::proof::Proof;
 use super::tree::TreeMove;
-use super::{Confirmed, FileOpError, Outcome, Trash};
+use super::{BatchId, Confirmed, FileOpError, Outcome, Trash};
 use crate::fsops::{EntryKind, FileId, FsError};
 use anyhow::{Context, Result};
 use rawmakase_cancel::Cancel;
@@ -73,7 +78,7 @@ pub fn execute(
 /// [`execute`] on `disk`.
 pub(super) fn execute_with(
     catalog: &mut Catalog,
-    Confirmed(plan): Confirmed,
+    Confirmed(mut plan): Confirmed,
     trash: &dyn Trash,
     cancel: Cancel<'_>,
     disk: &dyn Disk,
@@ -98,6 +103,7 @@ pub(super) fn execute_with(
         | Kind::RenameFolder
         | Kind::MoveFolder
         | Kind::MoveRoot
+        | Kind::NewRoot
         | Kind::TrashFolder
         | Kind::ImportCopy => {
             let lock = super::lock::acquire(catalog)?;
@@ -111,6 +117,69 @@ pub(super) fn execute_with(
             (Some(lock), busy)
         }
     };
+    // Merges are planned again under the lock, every file compared again,
+    // and nothing runs unless that plan is the one confirmed. A folder
+    // merged with that the catalog has no root for becomes one first: the
+    // plan made again merges into that root, and its steps are the ones
+    // that run. When it doesn't run, the roots added are taken out again.
+    let mut adopted = Vec::new();
+    if let (Some(choice), Some(request)) = (plan.merges.choice, plan.merges.request.clone()) {
+        let watch = super::merge::Watch {
+            cancel,
+            hashing: None,
+        };
+        let Some(added) = super::merge::adopt(catalog, &plan.merges.moves)? else {
+            return Err(FileOpError::Destination(MERGE_CHANGED.into()));
+        };
+        let again = super::plan::plan_as(
+            catalog,
+            request,
+            disk,
+            Some(trash),
+            plan.batch.clone(),
+            watch,
+        )
+        .map(|mut again| {
+            again.choose(Some(choice));
+            super::merge::adopted(&mut again.merges.moves, &added);
+            again
+        });
+        match again {
+            Ok(again) if again.merge_key() == plan.merge_key() => {
+                if !added.is_empty() {
+                    plan.merges.moves = again.merges.moves;
+                }
+                adopted = added;
+            }
+            again => {
+                super::merge::unadopt(catalog, &added, &plan.batch)?;
+                again.map(drop)?;
+                return Err(FileOpError::Destination(MERGE_CHANGED.into()));
+            }
+        }
+    }
+    let batch = plan.batch.clone();
+    let run = run_confirmed(catalog, plan, &busy, trash, cancel, disk);
+    // A folder made a root that nothing was merged into (Stop, an error, a
+    // folder before it left unfinished) is taken out again.
+    let unadopted = super::merge::unadopt(catalog, &adopted, &batch);
+    let mut outcome = run?;
+    if let Err(e) = unadopted {
+        outcome.stopped.get_or_insert_with(|| format!("{e:#}"));
+    }
+    Ok(outcome)
+}
+
+/// Runs confirmed `plan`, its merges planned again already, with `busy`
+/// the photos an unfinished operation involves.
+fn run_confirmed(
+    catalog: &mut Catalog,
+    plan: super::Plan,
+    busy: &HashSet<PhotoId>,
+    trash: &dyn Trash,
+    cancel: Cancel<'_>,
+    disk: &dyn Disk,
+) -> Result<Outcome, FileOpError> {
     let computer = catalog.opener.computer.id.clone();
     let folders = Folders::index(&catalog.db.snapshot(|s| locate_folders(s, &computer))?);
     let run = Run {
@@ -137,10 +206,31 @@ pub(super) fn execute_with(
             }
         }
     }
-    if let Some(tree) = &plan.tree
-        && let Err(e) = run.tree(catalog, tree, &busy, cancel)
-    {
-        stopped = Some(format!("{e:#}"));
+    // Folders moved together go one after another; one that doesn't move
+    // stays, its own work undone as its item says, and the next one goes.
+    let mut go_on = match run.trees(catalog, &plan.trees, busy, cancel) {
+        Ok(go_on) => go_on,
+        Err(e) => {
+            stopped = Some(format!("{e:#}"));
+            false
+        }
+    };
+    // Then the folders merged with folders of their names, each whole
+    // before the next: its folders, its photos, its duplicates, and itself
+    // once emptied.
+    if let Some(choice) = plan.merges.choice {
+        for merge in &plan.merges.moves {
+            if !go_on || cancel.is_cancelled() {
+                break;
+            }
+            go_on = match run.merge(catalog, merge, choice, busy, cancel) {
+                Ok(go_on) => go_on,
+                Err(e) => {
+                    stopped = Some(format!("{e:#}"));
+                    false
+                }
+            };
+        }
     }
     if let Some(tree) = &plan.trash_tree {
         let cx = super::tree_trash::Cx {
@@ -154,49 +244,17 @@ pub(super) fn execute_with(
             stopped = Some(format!("{e:#}"));
         }
     }
-    let mut items = items.into_iter().peekable();
-    while let Some(item) = items.next() {
-        if cancel.is_cancelled() {
-            break;
-        }
-        let result = if run.batches(&item) {
-            let mut batch = vec![item];
-            while batch.len() < BATCH
-                && let Some(next) = items.next_if(|i| run.batches(i))
-            {
-                batch.push(next);
-            }
-            run.renames(catalog, &batch, &busy)
-        } else if item.preconditions.rows.iter().any(|r| busy.contains(r)) {
-            run.unchanged(catalog, &item, UNFINISHED)
-        } else {
-            match run.kind {
-                Kind::RemoveFromCatalog => run.remove(catalog, &item),
-                Kind::MovePhotos
-                | Kind::TrashPhotos
-                | Kind::DeletePhotos
-                | Kind::CreateFolder
-                | Kind::RenamePhotos => run.files(catalog, &item, cancel),
-                // A folder rename, move or Trash has no photo items.
-                // Nor does a plan import: imports run as `import` runs them.
-                Kind::RenameFolder
-                | Kind::MoveFolder
-                | Kind::MoveRoot
-                | Kind::TrashFolder
-                | Kind::ImportCopy => Ok(()),
-            }
-        };
-        // A catalog that can't be written stops the run; what was
-        // journalled stands, and the rest is untouched.
-        if let Err(e) = result {
-            stopped = Some(format!("{e:#}"));
-            break;
-        }
+    if let Err(e) = run.items(catalog, items, busy, cancel) {
+        stopped = Some(format!("{e:#}"));
     }
     let mut outcome = super::outcome(catalog, &plan.batch)?;
     outcome.stopped = stopped;
     Ok(outcome)
 }
+
+/// Why a merge confirmed isn't run.
+const MERGE_CHANGED: &str =
+    "Something in the folders changed since you were asked, so nothing was moved. Try again.";
 
 /// Why a photo an unfinished file operation involves is left alone.
 pub(super) const UNFINISHED: &str = "an unfinished file operation involves it";
@@ -227,6 +285,7 @@ fn rebase(items: &mut [Item], made: &Made) {
 }
 
 /// What every item of a run shares.
+#[derive(Clone, Copy)]
 struct Run<'a> {
     batch: &'a str,
     computer: &'a str,
@@ -237,6 +296,158 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
+    /// Runs photo `items` one after another, those within their drives in
+    /// batches, until `cancel` is set. An `Err` is a catalog that can't be
+    /// written: what was journalled stands, and the rest is untouched.
+    fn items(
+        &self,
+        catalog: &mut Catalog,
+        items: Vec<Item>,
+        busy: &HashSet<PhotoId>,
+        cancel: Cancel<'_>,
+    ) -> Result<()> {
+        let mut items = items.into_iter().peekable();
+        while let Some(item) = items.next() {
+            if cancel.is_cancelled() {
+                break;
+            }
+            if self.batches(&item) {
+                let mut batch = vec![item];
+                while batch.len() < BATCH
+                    && let Some(next) = items.next_if(|i| self.batches(i))
+                {
+                    batch.push(next);
+                }
+                self.renames(catalog, &batch, busy)?;
+            } else if item.preconditions.rows.iter().any(|r| busy.contains(r)) {
+                self.unchanged(catalog, &item, UNFINISHED)?;
+            } else {
+                match self.kind {
+                    Kind::RemoveFromCatalog => self.remove(catalog, &item)?,
+                    Kind::MovePhotos
+                    | Kind::TrashPhotos
+                    | Kind::DeletePhotos
+                    | Kind::CreateFolder
+                    | Kind::RenamePhotos => self.files(catalog, &item, cancel)?,
+                    // A folder rename, move or Trash has no photo items.
+                    // Nor does a plan import: imports run as `import` runs them.
+                    Kind::RenameFolder
+                    | Kind::MoveFolder
+                    | Kind::MoveRoot
+                    | Kind::NewRoot
+                    | Kind::TrashFolder
+                    | Kind::ImportCopy => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Moves folders `trees` one after another, until `cancel` is set: one
+    /// that doesn't move stays, and the next one goes; one left unfinished,
+    /// for recovery to decide, stops them, so nothing else moves beside it
+    /// (`false`).
+    fn trees(
+        &self,
+        catalog: &mut Catalog,
+        trees: &[TreeMove],
+        busy: &HashSet<PhotoId>,
+        cancel: Cancel<'_>,
+    ) -> Result<bool> {
+        for tree in trees {
+            if cancel.is_cancelled() {
+                break;
+            }
+            self.tree(catalog, tree, busy, cancel)?;
+            // This folder's item, journalled last: read alone, so a run of
+            // many folders reads the journal once for each.
+            let last = journal::last_of_batch(&catalog.db, self.batch)?;
+            let unfinished = last.is_some_and(|item| {
+                let outcome = super::recover::outcome_of(&item);
+                outcome.folder == Some((tree.state.root, tree.state.from.clone()))
+                    && matches!(
+                        outcome.result,
+                        super::ItemResult::NeedsRecovery(_) | super::ItemResult::Interrupted
+                    )
+            });
+            if unfinished {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Merges folder `merge` into the folder of its name as `choice` says:
+    /// the folders in it that move whole, its photos (those whose names
+    /// are free there, and with [`super::Collisions::KeepBoth`] the others
+    /// under free names), its duplicates to the Trash with
+    /// [`super::Duplicates::Trash`] (each while the files there are still the
+    /// ones compared), and then the folder itself to the Trash when nothing
+    /// but the files the system writes is left in it.
+    /// `false` when a folder in it was left unfinished, which stops the run.
+    fn merge(
+        &self,
+        catalog: &mut Catalog,
+        merge: &MergeMove,
+        choice: MergeChoice,
+        busy: &HashSet<PhotoId>,
+        cancel: Cancel<'_>,
+    ) -> Result<bool> {
+        if !self.trees(catalog, &merge.trees, busy, cancel)? {
+            return Ok(false);
+        }
+        let (moves, trash) = merge.chosen(choice);
+        let moving = Run {
+            kind: Kind::MovePhotos,
+            ..*self
+        };
+        moving.items(catalog, moves.into_iter().cloned().collect(), busy, cancel)?;
+        let trashing = Run {
+            kind: Kind::TrashPhotos,
+            ..*self
+        };
+        // Each duplicate goes only while the files there are still the ones
+        // compared, read again whole: one changed or replaced since keeps it
+        // where it is.
+        for (item, there) in trash {
+            if cancel.is_cancelled() {
+                break;
+            }
+            match there.iter().all(|t| t.still_the_same(self.disk)) {
+                true => trashing.items(catalog, vec![item.clone()], busy, cancel)?,
+                false => trashing.unchanged(catalog, item, super::merge::THERE_CHANGED)?,
+            }
+        }
+        if cancel.is_cancelled() {
+            return Ok(true);
+        }
+        // Emptied, each folder merged goes to the Trash, those inside it
+        // first, as a folder copied to another drive does once copied.
+        let cx = super::tree_trash::Cx {
+            batch: self.batch,
+            computer: self.computer,
+            disk: self.disk,
+            trash: self.trash,
+        };
+        for folder in &merge.merged {
+            if cancel.is_cancelled() {
+                break;
+            }
+            let emptied = super::tree_trash::plan_emptied(
+                catalog,
+                self.disk,
+                self.trash,
+                merge.root,
+                folder,
+                BatchId(self.batch.to_string()),
+            );
+            if let Some(tree) = emptied {
+                super::tree_trash::run(&cx, catalog, &tree, false, cancel)?;
+            }
+        }
+        Ok(true)
+    }
+
     /// Journals `item` as left unchanged, for `reason`.
     fn unchanged(&self, catalog: &mut Catalog, item: &Item, reason: &str) -> Result<()> {
         catalog.db.write(|w| {
@@ -314,13 +525,20 @@ impl Run<'_> {
             return Ok(());
         }
         let involved = tree.state.photos.iter().any(|p| busy.contains(p));
+        // A folder that becomes a root is journalled as its own kind; one
+        // a merge moves whole into a root's folder as a folder move.
+        let kind = match (&tree.state.new_root, self.kind) {
+            (Some(_), _) => Kind::NewRoot,
+            (None, Kind::NewRoot) => Kind::MoveFolder,
+            (None, kind) => kind,
+        };
         // To another volume, its tree is copied.
         if let Some(copy) = &tree.copy {
             return super::tree_copy::run(
                 &self.cx(),
                 catalog,
                 self.batch,
-                self.kind,
+                kind,
                 tree,
                 copy,
                 involved,
@@ -342,7 +560,7 @@ impl Run<'_> {
                 w,
                 self.batch,
                 self.computer,
-                self.kind,
+                kind,
                 state,
                 &tree.state,
                 (&tree.source, &tree.destination, tree.id),
@@ -1463,6 +1681,7 @@ pub(super) fn complete(
             | Kind::RenameFolder
             | Kind::MoveFolder
             | Kind::MoveRoot
+            | Kind::NewRoot
             | Kind::TrashFolder
             | Kind::ImportCopy => Some("not a photo operation".into()),
         },

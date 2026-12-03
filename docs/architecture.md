@@ -780,7 +780,26 @@ Some features span several owners; each module's docs describe its part:
   another root moves as a folder does, and leaves the catalog's roots, with
   its locations on every computer, in the transaction that re-keys its
   folders; it is journalled as its own kind (`move_root`), which earlier
-  releases fail closed on. Import Photos copies photos into the library as
+  releases fail closed on. A folder moved out of its root beside the
+  catalog's roots becomes a root of its own: the root is added and the
+  folder's subtree re-keyed into it in the transaction that completes the
+  move, journalled as its own kind (`new_root`), which earlier releases fail
+  closed on too. A folder merged with the folder of its name
+  (`file_ops::merge`) is made only of those steps (folders moved whole,
+  photos moved, duplicates and emptied folders put in the Trash), each
+  journalled and recovered as it is on its own; its plan is made again under
+  the lock, every file compared again, and nothing runs unless that plan is
+  the one confirmed. A folder moved beside the roots may be merged with a
+  folder of its name there that the catalog has no root for: under the lock
+  that folder is added as a root, with nothing in it read or added, and the
+  merge planned again into that root, so its steps are a root merge's and no
+  journal kind is new; when that plan isn't the one confirmed, or the run
+  ends with nothing merged into it, the root is taken out again (a process
+  ending in between leaves it, an empty root, as it isn't journalled). A
+  duplicate goes to the Trash only when its bytes are proven the file's
+  there by SHA-256, while that file is still the one compared, and never
+  when it has work in the catalog the Trash would lose.
+  Import Photos copies photos into the library as
   `import_copy` items, each file copied as a move to another drive copies it
   and named by an exclusive rename; a copy written whole is never removed, the
   source is never written, and the catalog adds a photo only once every file of

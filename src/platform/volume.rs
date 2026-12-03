@@ -113,7 +113,7 @@ pub(crate) fn volume_of(path: &Path) -> Volume {
 /// `\\?\UNC\nas\share\x` is `\\nas\share\x`), so a drive or share is
 /// one drive however its path is written: a root folder is kept canonical,
 /// a folder located in it as it was chosen. Any other path is as it is.
-pub(super) fn plain(path: &Path) -> PathBuf {
+pub(crate) fn plain(path: &Path) -> PathBuf {
     let mut parts = path.components();
     let start = match parts.next() {
         Some(Component::Prefix(prefix)) => match prefix.kind() {
@@ -435,6 +435,12 @@ fn gvfs_share(gvfs: &Path, path: &Path) -> Option<(PathBuf, String)> {
         .or_else(|| value("server"))
         .unwrap_or_else(|| folder.clone());
     Some((gvfs.join(&folder), name))
+}
+/// Windows' system drive (`SystemDrive`, `C:` where it isn't set), whose
+/// top holds the system as the startup disk's does elsewhere; `None`
+/// elsewhere, where the startup disk has no drive letter.
+pub(crate) fn system_drive() -> Option<String> {
+    cfg!(windows).then(|| std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()))
 }
 /// The startup disk's name: on macOS the /Volumes entry that links to "/"
 /// (usually "Macintosh HD").

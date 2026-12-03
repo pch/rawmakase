@@ -18,9 +18,10 @@
 //! above it (a root's own), so no other `folder_locations` row (on any
 //! computer) nor legacy `folder_mappings` row needs to change; a subtree
 //! with a location of its own is refused, and a root is only ever moved
-//! whole into another. Folders are never merged: a
+//! whole into another. A folder is never merged here: a
 //! destination the disk or the catalog has (a missing catalog folder too)
-//! is refused. Nothing else of the catalog may resolve into the subtree,
+//! is refused, and a folder of that name on disk is merged with, if the user
+//! chooses, by [`super::merge`] of the steps this and the photo moves are. Nothing else of the catalog may resolve into the subtree,
 //! such as another root over a folder in it, nor may the catalog itself or
 //! RAWmakase's own folders be in it.
 use super::super::db::{Reads, Write, sql};
@@ -65,6 +66,22 @@ pub(in crate::catalog) struct TreeState {
     /// items that rename it, as 0.4.2 journalled them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub across: Option<super::tree_copy::TreeAcross>,
+    /// The root folder it becomes, when it leaves its root for a folder
+    /// beside the catalog's roots (journalled as `new_root`, which earlier
+    /// releases fail closed on): `to` is then `""`, and `into` absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_root: Option<NewRoot>,
+}
+
+/// A root folder a folder moved out of its root becomes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(in crate::catalog) struct NewRoot {
+    /// Where it is added from on this computer: its directory there.
+    pub path: PathBuf,
+    /// Where the other computers that located the root it leaves find it:
+    /// beside that root, as it is here.
+    #[serde(default)]
+    pub elsewhere: Vec<(String, PathBuf)>,
 }
 
 /// A folder change planned: its state, and its directory as captured.
@@ -175,6 +192,17 @@ impl TreeState {
         self.moves_root().then_some(self.root)
     }
 
+    /// Its logical path once moved, its directory named `name` there: the
+    /// new root's own (`""`) for one that becomes a root.
+    pub(super) fn to_after(&self, name: &str) -> String {
+        if self.new_root.is_some() {
+            return String::new();
+        }
+        let mut up: Vec<&str> = names(&self.to).collect();
+        up.pop();
+        join(&up.join("/"), name)
+    }
+
     /// Why the folder can't be renamed now, read in `db` on `computer`: its
     /// subtree changed in the catalog, it or its destination resolves
     /// elsewhere, a folder in it has a location of its own, or the catalog
@@ -184,7 +212,10 @@ impl TreeState {
             return Ok(Some(CHANGED.into()));
         }
         let from = logical_location(db, computer, self.root, &self.from)?;
-        let to = logical_location(db, computer, self.to_root(), &self.to)?;
+        let to = match &self.new_root {
+            Some(_) => Some(self.to_path.clone()),
+            None => logical_location(db, computer, self.to_root(), &self.to)?,
+        };
         if from.as_ref() != Some(&self.from_path) || to.as_ref() != Some(&self.to_path) {
             return Ok(Some(RELOCATED.into()));
         }
@@ -196,6 +227,13 @@ impl TreeState {
         // have been added inside since.
         if let Some(why) = overlapped(db, computer, &ids, self.leaving(), &[&self.from_path])? {
             return Ok(Some(why.into()));
+        }
+        // Becoming a root, no root of the catalog may be there, around it
+        // or in it.
+        if self.new_root.is_some() {
+            return Ok(root_around(db, computer, &self.to_path, true)?.map(|name| {
+                format!("The catalog has a root folder there or around it ({name}).")
+            }));
         }
         if located(db, self.to_root(), &self.to, &[])? {
             return Ok(Some(
@@ -214,6 +252,30 @@ impl TreeState {
         }
         Ok(None)
     }
+}
+
+/// The name of a root of the catalog that resolves on `computer` at `path`
+/// or around it, or (with `inner`) inside it, if one does.
+pub(super) fn root_around(
+    db: &impl Reads,
+    computer: &str,
+    path: &Path,
+    inner: bool,
+) -> Result<Option<String>> {
+    let roots: Vec<RootId> = db.read(sql!("SELECT id FROM roots ORDER BY id"), &[])?;
+    for root in roots {
+        let Some(at) = logical_location(db, computer, root, "")? else {
+            continue;
+        };
+        if inside(path, &at) || (inner && inside(&at, path)) {
+            let name = at.file_name().map_or_else(
+                || at.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
 }
 
 /// Whether a folder of `root` at logical path `logical` or below it has a
@@ -278,7 +340,7 @@ pub(super) fn rename(
     if to == folder {
         return Err(refuse("It has that name already."));
     }
-    plan_to(catalog, disk, root, folder, root, &to)
+    plan_to(catalog, disk, root, folder, Dest::Folder(root, &to))
 }
 
 /// Refuses the folder at logical path `folder` of `root` unless the
@@ -323,7 +385,203 @@ pub(super) fn relocate(
     if same && caseless(OsStr::new(&to)) == caseless(OsStr::new(folder)) {
         return Err(refuse("It is in that folder already."));
     }
-    plan_to(catalog, disk, root, folder, to_root, &to)
+    plan_to(catalog, disk, root, folder, Dest::Folder(to_root, &to))
+}
+
+/// Plans moving the folder at logical path `folder` of `root` out of its
+/// root into directory `dir`, beside the catalog's roots, where it becomes
+/// a root of its own (`new_root`), on this computer.
+pub(super) fn relocate_beside(
+    catalog: &Catalog,
+    disk: &dyn Disk,
+    root: RootId,
+    folder: &str,
+    dir: &Path,
+) -> Result<TreeMove, FileOpError> {
+    known(catalog, root, folder)?;
+    plan_to(catalog, disk, root, folder, Dest::NewRoot(dir))
+}
+
+/// Why a root folder isn't moved with other folders.
+const ROOT_WITH_OTHERS: &str = "A root folder is moved on its own, with Move Folder… in its menu. Choose only folders inside root folders to move several at once.";
+
+/// A folder of several moved together that stays where it is, and why.
+#[derive(Clone, Debug)]
+pub(super) struct Stay {
+    pub folder: String,
+    pub why: String,
+}
+
+/// Where several folders go: into logical folder `.1` of root `.0`, or into
+/// directory `.0` beside the catalog's roots, each a root of its own.
+#[derive(Clone, Copy)]
+pub(super) enum Where<'a> {
+    Into(RootId, &'a str),
+    Beside(&'a Path),
+}
+
+/// Several folders planned to move together: those that move whole, those
+/// that stay, and those to merge with folders of their names.
+pub(super) type Several = (Vec<TreeMove>, Vec<Stay>, Vec<super::merge::Clash>);
+
+/// Plans moving several folders, each of its root at its logical path,
+/// into logical folder `parent` of `to_root`, on this computer: each as
+/// [`relocate`] plans one, in the order given (a folder given twice once).
+/// A folder whose own move is refused (its name taken there, a folder in
+/// it located on its own…) stays where it is, with why, and the others
+/// still go; of two that would have one name there, the first goes. What
+/// concerns the whole set refuses them all: a folder inside another of
+/// them, a root folder, a destination that is gone, too little room on its
+/// drive for them together, or no folder that can go (said with the first
+/// one's name and why). A folder whose name a folder there has is returned
+/// apart, to be merged with it if the user chooses ([`super::merge`]).
+pub(super) fn relocate_several(
+    catalog: &Catalog,
+    disk: &dyn Disk,
+    folders: &[(RootId, String)],
+    to: Where<'_>,
+) -> Result<Several, FileOpError> {
+    let refuse = |why: String| FileOpError::Destination(why);
+    let name_of = |logical: &str| names(logical).last().unwrap_or_default().to_string();
+    let mut chosen: Vec<&(RootId, String)> = Vec::new();
+    for folder in folders {
+        if !chosen.contains(&folder) {
+            chosen.push(folder);
+        }
+    }
+    if chosen.is_empty() {
+        return Err(refuse("No folder was chosen to move.".into()));
+    }
+    if matches!(to, Where::Into(..)) && chosen.iter().any(|(_, logical)| logical.is_empty()) {
+        return Err(refuse(ROOT_WITH_OTHERS.into()));
+    }
+    // A folder moves with the one it is in, which would move it again;
+    // which of them was meant isn't guessed.
+    for (root, inner) in &chosen {
+        if let Some((_, outer)) = chosen
+            .iter()
+            .find(|(r, outer)| r == root && outer != inner && below_caseless(inner, outer))
+        {
+            return Err(refuse(format!(
+                "“{}” is inside “{}”, which is moved too. Choose one of them.",
+                name_of(inner),
+                name_of(outer)
+            )));
+        }
+    }
+    match to {
+        Where::Into(to_root, parent) => destination_folder(catalog, disk, to_root, parent)?,
+        Where::Beside(dir) => {
+            if !disk
+                .entry(dir)
+                .is_ok_and(|e| e.kind == EntryKind::Directory)
+            {
+                return Err(refuse("The destination is offline or missing.".into()));
+            }
+        }
+    }
+    let mut trees: Vec<TreeMove> = Vec::new();
+    let mut stays: Vec<Stay> = Vec::new();
+    let mut clashes: Vec<super::merge::Clash> = Vec::new();
+    // The names they take there, by `sidecar::caseless`.
+    let mut taken: Vec<String> = Vec::new();
+    for (root, folder) in chosen {
+        let stay = |why: String| Stay {
+            folder: folder.clone(),
+            why,
+        };
+        let name = name_of(folder);
+        if taken.contains(&caseless(OsStr::new(&name))) {
+            stays.push(stay(format!(
+                "Another of the folders is named {name} too, and only one of them can go there."
+            )));
+            continue;
+        }
+        let planned = match to {
+            Where::Into(to_root, parent) => relocate(catalog, disk, *root, folder, to_root, parent),
+            Where::Beside(_) if folder.is_empty() => {
+                Err(refuse("It is a root folder already.".into()))
+            }
+            Where::Beside(dir) => relocate_beside(catalog, disk, *root, folder, dir),
+        };
+        match planned {
+            Ok(tree) => trees.push(tree),
+            Err(FileOpError::Destination(why)) => {
+                // Only a folder of the catalog is merged.
+                match known(catalog, *root, folder) {
+                    Err(FileOpError::Destination(why)) if !folder.is_empty() => {
+                        stays.push(stay(why));
+                        continue;
+                    }
+                    Err(e) if !folder.is_empty() => return Err(e),
+                    _ => {}
+                }
+                let clash = match to {
+                    Where::Into(to_root, parent) => {
+                        super::merge::clash_at(catalog, disk, *root, folder, to_root, parent)?
+                    }
+                    Where::Beside(dir) => {
+                        super::merge::root_clash_at(catalog, disk, *root, folder, dir)?
+                    }
+                };
+                match clash {
+                    Some(clash) => clashes.push(clash),
+                    None => {
+                        stays.push(stay(why));
+                        continue;
+                    }
+                }
+            }
+            Err(e) => return Err(e),
+        }
+        taken.push(caseless(OsStr::new(&name)));
+    }
+    if trees.is_empty()
+        && clashes.is_empty()
+        && let Some(first) = stays.first()
+    {
+        return Err(refuse(format!(
+            "“{}”: {}",
+            name_of(&first.folder),
+            first.why
+        )));
+    }
+    // Each fits there on its own; together they must too.
+    let copies: Vec<&super::tree_copy::TreeCopy> =
+        trees.iter().filter_map(|t| t.copy.as_ref()).collect();
+    if let Some(available) = copies.iter().map(|c| c.available).min() {
+        let needed = copies
+            .iter()
+            .fold(0u64, |sum, c| sum.saturating_add(c.bytes));
+        if needed.saturating_add(super::plan::SPARE) > available {
+            return Err(FileOpError::NoSpace { needed, available });
+        }
+    }
+    Ok((trees, stays, clashes))
+}
+
+/// Refuses logical folder `logical` of `root` as where folders go unless
+/// it resolves here to a folder on disk: a destination gone refuses every
+/// folder moved there, not each on its own.
+fn destination_folder(
+    catalog: &Catalog,
+    disk: &dyn Disk,
+    root: RootId,
+    logical: &str,
+) -> Result<(), FileOpError> {
+    let refuse = |why: &str| FileOpError::Destination(why.to_string());
+    let computer = &catalog.opener.computer.id;
+    let (anchor, path) = logical_anchored(&catalog.db, computer, root, logical)?
+        .ok_or_else(|| refuse("The destination is offline or missing."))?;
+    if let Err(FsError::NotFound) = disk.entry(&path) {
+        return Err(refuse("The destination is offline or missing."));
+    }
+    let dir = plain(&anchor, &path)?;
+    match disk.entry(&dir) {
+        Ok(e) if e.kind == EntryKind::Directory => Ok(()),
+        Ok(_) => Err(refuse("The destination is not a folder on disk.")),
+        Err(e) => Err(refuse(&e.to_string())),
+    }
 }
 
 /// Plans moving root `root` into logical folder `parent` of another root,
@@ -355,7 +613,13 @@ pub(super) fn nest(
     if let Some(problem) = folder_name_problem(name) {
         return Err(refuse(problem));
     }
-    plan_to(catalog, disk, root, "", to_root, &join(parent, name))
+    plan_to(
+        catalog,
+        disk,
+        root,
+        "",
+        Dest::Folder(to_root, &join(parent, name)),
+    )
 }
 
 /// Plans moving the folder at logical path `from` of `root` to logical
@@ -367,8 +631,7 @@ fn plan_to(
     disk: &dyn Disk,
     root: RootId,
     from: &str,
-    to_root: RootId,
-    to: &str,
+    dest: Dest<'_>,
 ) -> Result<TreeMove, FileOpError> {
     let refuse = |why: &str| FileOpError::Destination(why.to_string());
     let computer = &catalog.opener.computer.id;
@@ -416,13 +679,25 @@ fn plan_to(
     // The guards below compare paths by their bytes: they hold for either
     // spelling.
     let spellings = [&listed, &source];
-    // Where it goes: below its new parent, as the catalog places it.
-    let mut up: Vec<&str> = names(to).collect();
-    let name = up.pop().context("no folder name")?.to_string();
-    let to_parent = up.join("/");
-    let (parent_anchor, parent_path) = logical_anchored(db, computer, to_root, &to_parent)?
-        .ok_or_else(|| refuse("The destination is offline or missing."))?;
-    let dir = plain(&parent_anchor, &parent_path)?;
+    // Where it goes: below its new parent, as the catalog places it, or
+    // into a folder beside the roots, named as it is.
+    let (to_root, to, name, parent_path, dir) = match dest {
+        Dest::Folder(to_root, to) => {
+            let mut up: Vec<&str> = names(to).collect();
+            let name = up.pop().context("no folder name")?.to_string();
+            let to_parent = up.join("/");
+            let (parent_anchor, parent_path) = logical_anchored(db, computer, to_root, &to_parent)?
+                .ok_or_else(|| refuse("The destination is offline or missing."))?;
+            let dir = plain(&parent_anchor, &parent_path)?;
+            (Some(to_root), to.to_string(), name, parent_path, dir)
+        }
+        Dest::NewRoot(dir) => {
+            let name = names(&from).last().context("no folder name")?.to_string();
+            let dir = std::fs::canonicalize(dir)
+                .map_err(|_| refuse("The destination is offline or missing."))?;
+            (None, String::new(), name, dir.clone(), dir)
+        }
+    };
     let at = disk.entry(&dir).map_err(|e| refuse(&e.to_string()))?;
     if at.kind != EntryKind::Directory {
         return Err(refuse("The destination is not a folder on disk."));
@@ -446,23 +721,43 @@ fn plan_to(
         return Err(refuse("The folder's volume is read-only."));
     }
     let to_path = parent_path.join(&name);
-    if logical_location(db, computer, to_root, to)?.as_ref() != Some(&to_path) {
-        return Err(refuse(
-            "The catalog places a folder of that name elsewhere.",
-        ));
-    }
+    let new_root = match to_root {
+        Some(to_root) => {
+            if logical_location(db, computer, to_root, &to)?.as_ref() != Some(&to_path) {
+                return Err(refuse(
+                    "The catalog places a folder of that name elsewhere.",
+                ));
+            }
+            None
+        }
+        None => {
+            if from.is_empty() {
+                return Err(refuse("It is a root folder already."));
+            }
+            if let Some(name) = root_around(db, computer, &dir, false)? {
+                return Err(FileOpError::Destination(format!(
+                    "That folder is inside the root folder {name}: move it into {name} instead."
+                )));
+            }
+            Some(NewRoot {
+                path: to_path.clone(),
+                elsewhere: elsewhere(db, computer, root, &from_path, &dir, &name)?,
+            })
+        }
+    };
     let listing = disk.list(&dir).map_err(|e| refuse(&e.to_string()))?;
     let planned = TreeMove {
         state: TreeState {
             root,
             from: from.clone(),
-            to: to.to_string(),
-            into: (to_root != root).then_some(to_root),
+            to,
+            into: to_root.filter(|t| *t != root),
             folders: subtree(db, root, &from)?,
             photos: Vec::new(),
             from_path,
             to_path,
             across: None,
+            new_root,
         },
         destination: dir.join(&name),
         source,
@@ -473,7 +768,7 @@ fn plan_to(
     };
     // Another root over its own directory, or one nested in its root, can
     // name where it is already by another logical path.
-    if to_root != root
+    if to_root != Some(root)
         && caseless(planned.destination.as_os_str()) == caseless(planned.source.as_os_str())
     {
         return Err(refuse("It is in that folder already."));
@@ -506,6 +801,58 @@ fn plan_to(
         planned.copy = Some(copy);
     }
     Ok(planned)
+}
+
+/// Where a folder goes: into logical folder `.1` of root `.0`, or into
+/// directory `.0` beside the catalog's roots, as a root of its own.
+#[derive(Clone, Copy)]
+pub(super) enum Dest<'a> {
+    Folder(RootId, &'a str),
+    NewRoot(&'a Path),
+}
+
+/// Where the other computers that located root `root` find the folder at
+/// `from_path` once it is a root at `dir`/`name`: beside their location of
+/// `root`, when `dir` holds that root here. Where `dir` is elsewhere, none
+/// is known, and they locate it themselves; so does a computer whose
+/// location is written as another system writes paths (this one would
+/// read it by its own rules) or is the top of a drive.
+fn elsewhere(
+    db: &impl Reads,
+    computer: &str,
+    root: RootId,
+    from_path: &Path,
+    dir: &Path,
+    name: &str,
+) -> Result<Vec<(String, PathBuf)>> {
+    let Some(here) = logical_location(db, computer, root, "")? else {
+        return Ok(Vec::new());
+    };
+    let beside = std::fs::canonicalize(parent(&here)).is_ok_and(|p| p == dir);
+    if !beside || !from_path.starts_with(&here) {
+        return Ok(Vec::new());
+    }
+    row! {
+        struct Location {
+            computer: String,
+            path: String,
+        }
+    }
+    let rows: Vec<Location> = db.read(
+        sql!(
+            "SELECT computer, path FROM folder_locations
+             WHERE root=? AND relative_path='' AND computer<>?"
+        ),
+        &[&root, &computer],
+    )?;
+    Ok(rows
+        .into_iter()
+        .filter(|l| super::super::locations::is_windows_path(&l.path) == cfg!(windows))
+        .filter_map(|l| {
+            let up = Path::new(&l.path).parent()?;
+            (!up.as_os_str().is_empty()).then(|| (l.computer, up.join(name)))
+        })
+        .collect())
 }
 
 /// `path`, below `anchor` with no link or mount point between, canonical.
@@ -656,12 +1003,12 @@ pub(super) fn unfinished(db: &impl Reads, planned: &TreeMove) -> Result<bool> {
 /// Re-keys the subtree of `state` to logical path `to` of its destination
 /// root in `w`'s transaction: each folder's root and logical path, and the
 /// form releases before logical paths read. Each folder keeps its id.
-pub(super) fn rekey(w: &mut Write<'_>, state: &TreeState, to: &str) -> Result<()> {
+pub(super) fn rekey(w: &mut Write<'_>, state: &TreeState, to: &str, at: &Path) -> Result<()> {
     let mut paths = Vec::new();
     for (folder, logical) in &state.folders {
         paths.push((*folder, state.moved(logical, to)?));
     }
-    follow(w, state, &paths)
+    follow(w, state, &paths, at)
 }
 
 impl TreeState {
@@ -678,14 +1025,37 @@ impl TreeState {
 /// Moves the subtree of `state` to `paths` of its destination root in `w`'s
 /// transaction ([`set_paths`]), and a root moved whole leaves the catalog's
 /// roots with it, with its own locations on every computer: nothing is
-/// left of it. Fails, writing nothing that stays, when a folder of it is
-/// left behind.
+/// left of it. A folder that becomes a root, its directory at `at` as the
+/// disk names it, is added to the catalog's roots there first, with where
+/// the other computers find it. Fails, writing nothing that stays, when a
+/// folder of it is left behind.
 pub(super) fn follow(
     w: &mut Write<'_>,
     state: &TreeState,
     paths: &[(FolderId, String)],
+    at: &Path,
 ) -> Result<()> {
-    set_paths(w, state.to_root(), paths)?;
+    let root = match &state.new_root {
+        Some(new) => {
+            let path = super::journal::text(at)?;
+            let root: RootId = w.insert_returning_id(
+                sql!("INSERT INTO roots(original_path) VALUES(?) RETURNING id"),
+                &[&path],
+            )?;
+            for (computer, location) in &new.elsewhere {
+                w.execute(
+                    sql!(
+                        "INSERT INTO folder_locations(root, relative_path, computer, path)
+                         VALUES (?, '', ?, ?)"
+                    ),
+                    &[&root, computer, &super::journal::text(location)?],
+                )?;
+            }
+            root
+        }
+        None => state.to_root(),
+    };
+    set_paths(w, root, paths)?;
     if let Some(root) = state.leaving() {
         let left: Option<FolderId> =
             w.read_optional(sql!("SELECT id FROM folders WHERE root=?"), &[&root])?;
@@ -751,9 +1121,7 @@ pub(super) fn complete(
                     .file_name()
                     .and_then(OsStr::to_str)
                     .context("not a name the catalog keeps")?;
-                let mut up: Vec<&str> = names(&state.to).collect();
-                up.pop();
-                rekey(w, state, &join(&up.join("/"), name))?;
+                rekey(w, state, &state.to_after(name), at)?;
                 None
             }
             _ => Some("the folder isn't where it was moved".into()),

@@ -126,7 +126,7 @@ pub(super) const MAY_BE_IN_TRASH: &str = "it may be in the Trash";
 const SYSTEM_FILES: [&str; 3] = [".ds_store", "thumbs.db", "desktop.ini"];
 
 /// Whether `rel`, a file of the tree, is one the system writes on its own.
-fn exempt(rel: &Path) -> bool {
+pub(super) fn exempt(rel: &Path) -> bool {
     rel.file_name()
         .and_then(OsStr::to_str)
         .is_some_and(|n| SYSTEM_FILES.contains(&n.to_ascii_lowercase().as_str()))
@@ -154,11 +154,54 @@ pub(super) fn plan(
     folder: &str,
     batch: BatchId,
 ) -> Result<Plan, FileOpError> {
-    let refuse = |why: &str| FileOpError::Destination(why.to_string());
     if folder.is_empty() {
-        return Err(refuse(ROOT));
+        return Err(FileOpError::Destination(ROOT.into()));
     }
     known(catalog, root, folder)?;
+    plan_known(catalog, disk, trash, root, folder, batch)
+}
+
+/// Plans putting the folder at logical path `folder` of `root` in `trash`
+/// once a merge emptied it ([`super::merge`]): as [`plan`] does, but for a
+/// folder the catalog may have no folder of its own at or below any more
+/// (its folders moved whole into the folder it was merged with). `None`
+/// when it holds anything but the files the system writes on its own: a
+/// photo of the catalog, any other file, or a folder, which is one the
+/// merge left where it is (the catalog doesn't know it, or a file there has
+/// its name); or when it can't go to the Trash. The folders merged into it
+/// are planned first, deepest first, so those emptied are gone by then.
+pub(super) fn plan_emptied(
+    catalog: &Catalog,
+    disk: &dyn Disk,
+    trash: &dyn Trash,
+    root: RootId,
+    folder: &str,
+    batch: BatchId,
+) -> Option<TrashTree> {
+    if folder.is_empty() {
+        return None;
+    }
+    let plan = plan_known(catalog, disk, trash, root, folder, batch).ok()?;
+    let tree = plan.trash_tree?;
+    let empty = tree.state.photos.is_empty()
+        && tree.state.folders.iter().all(|(_, l)| l == folder)
+        && tree
+            .entries
+            .iter()
+            .all(|e| e.rel.as_os_str().is_empty() || (e.identity.is_some() && exempt(&e.rel)));
+    empty.then_some(tree)
+}
+
+/// [`plan`], for a folder whose root is known.
+fn plan_known(
+    catalog: &Catalog,
+    disk: &dyn Disk,
+    trash: &dyn Trash,
+    root: RootId,
+    folder: &str,
+    batch: BatchId,
+) -> Result<Plan, FileOpError> {
+    let refuse = |why: &str| FileOpError::Destination(why.to_string());
     let computer = &catalog.opener.computer.id;
     let db = &catalog.db;
     let (anchor, from_path) = logical_anchored(db, computer, root, folder)?
@@ -269,8 +312,9 @@ pub(super) fn plan(
         computer: computer.clone(),
         kind: Kind::TrashFolder,
         create: None,
-        tree: None,
+        trees: Vec::new(),
         trash_tree: Some(planned),
+        merges: Default::default(),
         items: Vec::new(),
         skipped: Vec::new(),
         summary,

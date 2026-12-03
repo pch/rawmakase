@@ -253,6 +253,25 @@ const ADDED_SINCE: &str = "photo_notes";
 #[cfg(test)]
 pub(in crate::catalog) const UNHASHED_PHOTO_TABLES: [&str; 1] = ["sidecar_pending"];
 
+/// Whether photo `id` has rows in a table [`user_state`] covers, but the
+/// tables named in `except`: what was made of it beyond its `photos` row.
+pub(in crate::catalog) fn has_user_rows(
+    db: &impl Reads,
+    id: PhotoId,
+    except: &[&str],
+) -> Result<bool> {
+    for (name, one, _) in &PHOTO_TABLES {
+        if BACKGROUND_TABLES.contains(name) || *name == FILLED_IN_ON_OPEN || except.contains(name) {
+            continue;
+        }
+        let found: Vec<Encoded> = db.read(*one, &[&id])?;
+        if !found.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The `photos` columns [`user_state`] covers: all but where the photo is
 /// (`folder`, `filename`, which [`placement`] covers) and `captured`, the
 /// sort key background reads fill in.

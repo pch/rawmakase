@@ -133,6 +133,26 @@ pub(crate) enum FileRequest {
         to_root: crate::catalog::RootId,
         to: String,
     },
+    /// Move Folders…: where several folders, by root and logical path, go
+    /// is to be chosen.
+    ChooseParents {
+        folders: Vec<(crate::catalog::RootId, String)>,
+    },
+    /// Moves several folders, by root and logical path, into logical
+    /// folder `to` of `to_root` (a drop).
+    MoveFolders {
+        folders: Vec<(crate::catalog::RootId, String)>,
+        to_root: crate::catalog::RootId,
+        to: String,
+    },
+    /// Moves folders, by root and logical path, out of their roots into
+    /// folder `dir` beside the root folders of drive `drive`, each a root of
+    /// its own (dropped on the drive's row).
+    MoveBeside {
+        folders: Vec<(crate::catalog::RootId, String)>,
+        dir: std::path::PathBuf,
+        drive: String,
+    },
     /// Rename Folder… for the folder of `root` at logical path `logical`.
     RenameFolder {
         root: crate::catalog::RootId,
@@ -163,12 +183,12 @@ pub(crate) enum FileRequest {
         inside: bool,
     },
 }
-/// A folder being dragged in the Folders panel: the folder of `root` at
-/// logical path `from` ("" for the root itself), named `name`.
+/// Folders being dragged in the Folders panel, by root and logical path
+/// ("" for a root itself): one, or several chosen together; named `name`
+/// as the pointer shows them.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DraggedFolder {
-    pub root: crate::catalog::RootId,
-    pub from: String,
+    pub folders: Vec<(crate::catalog::RootId, String)>,
     pub name: String,
 }
 /// A collection or set being dragged in the Collections panel, with the
@@ -232,10 +252,10 @@ pub(crate) struct Library {
     folder_filter: String,
     /// A folder row to scroll into view once it is drawn, by key.
     scroll_to_folder: Option<String>,
-    /// A folder renamed or moved: its tree key there as planned, and its
-    /// catalog folders by the keys that gave them, until the catalog is
+    /// Folders renamed or moved: each one's tree key there as planned, and
+    /// its catalog folders by the keys that gave them, until the catalog is
     /// read again and names them as the disk does there.
-    following: Option<(String, Vec<(FolderId, String)>)>,
+    following: Vec<(String, Vec<(FolderId, String)>)>,
     /// The tree key of the folder New Folder Inside was last asked in,
     /// unfolded once the folder is made.
     new_folder_in: Option<String>,
@@ -416,7 +436,7 @@ impl Library {
             expanded: HashSet::new(),
             folder_filter: String::new(),
             scroll_to_folder: None,
-            following: None,
+            following: Vec::new(),
             new_folder_in: None,
             thumb_size: 190.,
             cell_style: Default::default(),
@@ -609,7 +629,7 @@ impl Library {
                 self.filters.members.clear();
             }
         }
-        if let Some((to, folders)) = self.following.take() {
+        for (to, folders) in std::mem::take(&mut self.following) {
             self.follow_catalog_names(&to, &folders);
         }
         // The folders shown as the catalog has them now: one may have
@@ -927,6 +947,11 @@ impl Library {
         custom.dedup();
         labels.extend(custom);
         labels
+    }
+    /// Waits for the drives check the Folders panel started.
+    #[cfg(test)]
+    pub(in crate::app) fn wait_for_drives(&self) {
+        self.volumes.wait();
     }
     #[cfg(test)]
     pub(in crate::app) fn show_unflagged(&mut self) {
@@ -1263,7 +1288,10 @@ impl Library {
             "" => format!("root:{root}"),
             from => format!("root:{root}/{from}"),
         };
-        let to = format!("root:{to_root}/{to}");
+        let to = match to {
+            "" => format!("root:{to_root}"),
+            to => format!("root:{to_root}/{to}"),
+        };
         // Named as planned now; as the disk spelled it there (composed, on
         // FAT, exFAT and SMB shares) once the catalog is read again.
         let folders = self
@@ -1277,7 +1305,7 @@ impl Library {
                 Some((f.id, format!("{to}{rest}")))
             })
             .collect();
-        self.following = Some((to.clone(), folders));
+        self.following.push((to.clone(), folders));
         self.selected_folders.rekey(&from, &to);
         self.expanded = std::mem::take(&mut self.expanded)
             .into_iter()
@@ -1340,6 +1368,22 @@ impl Library {
         if let Some(key) = self.new_folder_in.take() {
             self.expanded.insert(key);
         }
+    }
+    /// Chooses the folders with tree keys `keys` in the Folders panel, as
+    /// Cmd-clicks do.
+    #[cfg(test)]
+    pub(in crate::app) fn select_folders_for_tests(&mut self, keys: &[&str]) {
+        self.selected_folders.clear();
+        for key in keys {
+            self.selected_folders
+                .click(key, folder_selection::Click::Toggle, &[]);
+        }
+        self.filters.folder_scope = self.folders_scope(&self.selected_folders);
+    }
+    /// The tree keys of the folders chosen in the Folders panel.
+    #[cfg(test)]
+    pub(in crate::app) fn selected_folder_keys(&self) -> Vec<String> {
+        self.selected_folders.keys().to_vec()
     }
     /// Whether the folder tree shows the rows below tree key `key`.
     #[cfg(test)]

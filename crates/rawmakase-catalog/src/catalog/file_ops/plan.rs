@@ -6,7 +6,7 @@
 //! changed.
 use super::super::db::{Reads, sql};
 use super::super::folder_sync::Located;
-use super::super::locations::{join, logical_anchored, logical_location};
+use super::super::locations::{join, logical_anchored, logical_location, names};
 use super::super::sidecar::caseless;
 use super::super::value::row;
 use super::super::{Catalog, FolderId, Opener, PhotoId, RootId};
@@ -15,11 +15,12 @@ use super::conflicts::{Destination, Names};
 use super::disk::Disk;
 use super::folder::{FolderState, NewFolder, folder_name_problem};
 use super::journal::{Kind, NewMember};
+use super::merge::Watch;
 use super::preconditions::Preconditions;
 use super::tree::TreeMove;
 use super::{BatchId, FileOp, FileOpError, Plan, Refusal, Skip, Skipped, Summary};
 use crate::fsops::{self, Containment, EntryKind, FileId, FsError, VolumeId};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -93,6 +94,21 @@ row! {
     }
 }
 
+impl PhotoRow {
+    pub(super) fn id(&self) -> PhotoId {
+        self.id
+    }
+    pub(super) fn folder(&self) -> FolderId {
+        self.folder
+    }
+    pub(super) fn master(&self) -> Option<PhotoId> {
+        self.master
+    }
+    pub(super) fn filename(&self) -> &str {
+        &self.filename
+    }
+}
+
 /// A chosen family, before its files are looked at.
 pub(super) struct Family {
     pub master: PhotoId,
@@ -123,7 +139,20 @@ fn plan_on(
     disk: &dyn Disk,
     trash: Option<&dyn super::Trash>,
 ) -> Result<Plan, FileOpError> {
-    let batch = new_batch()?;
+    plan_as(catalog, op, disk, trash, new_batch()?, Watch::NONE)
+}
+
+/// [`plan_on`] as run `batch`, a merge's comparing of files told when to
+/// stop and where to say how far it is by `watch`.
+pub(super) fn plan_as(
+    catalog: &Catalog,
+    op: FileOp,
+    disk: &dyn Disk,
+    trash: Option<&dyn super::Trash>,
+    batch: BatchId,
+    watch: Watch<'_>,
+) -> Result<Plan, FileOpError> {
+    let request = op.clone();
     let mut stems = HashMap::new();
     let (kind, chosen, to, create) = match op {
         FileOp::RemoveFromCatalog { photos } => (Kind::RemoveFromCatalog, photos, None, None),
@@ -171,8 +200,63 @@ fn plan_on(
             to_root,
             parent,
         } => {
-            let tree = super::tree::relocate(catalog, disk, root, &folder, to_root, &parent)?;
-            return tree_plan(catalog, Kind::MoveFolder, tree, batch);
+            // Where a folder of its name is, it may be merged with it.
+            let clash = match super::tree::relocate(catalog, disk, root, &folder, to_root, &parent)
+            {
+                Ok(tree) => return tree_plan(catalog, Kind::MoveFolder, tree, batch),
+                Err(FileOpError::Destination(why)) => {
+                    // Only a folder of the catalog is merged.
+                    if !folder.is_empty() {
+                        super::tree::known(catalog, root, &folder)?;
+                    }
+                    match super::merge::clash_at(catalog, disk, root, &folder, to_root, &parent)? {
+                        Some(clash) => clash,
+                        None => return Err(FileOpError::Destination(why)),
+                    }
+                }
+                Err(e) => return Err(e),
+            };
+            let plan = merging_plan(
+                catalog,
+                (disk, trash),
+                (Vec::new(), Vec::new(), vec![clash]),
+                Kind::MoveFolder,
+                (batch, watch),
+                request,
+            )?;
+            // One folder that can't be merged either is refused.
+            if let Some((_, why)) = plan.merges.stays.first() {
+                return Err(FileOpError::Destination(why.clone()));
+            }
+            return Ok(plan);
+        }
+        FileOp::MoveFolders {
+            folders,
+            to_root,
+            parent,
+        } => {
+            let to = super::tree::Where::Into(to_root, &parent);
+            let planned = super::tree::relocate_several(catalog, disk, &folders, to)?;
+            return merging_plan(
+                catalog,
+                (disk, trash),
+                planned,
+                Kind::MoveFolder,
+                (batch, watch),
+                request,
+            );
+        }
+        FileOp::MoveFoldersBeside { folders, dir } => {
+            let to = super::tree::Where::Beside(&dir);
+            let planned = super::tree::relocate_several(catalog, disk, &folders, to)?;
+            return merging_plan(
+                catalog,
+                (disk, trash),
+                planned,
+                Kind::NewRoot,
+                (batch, watch),
+                request,
+            );
         }
         FileOp::MoveRoot {
             root,
@@ -246,7 +330,7 @@ fn plan_on(
             }
             if let Some(destination) = &destination {
                 arrivals(disk, destination, &mut items, &mut skipped);
-                across = copies(&batch, destination, &mut items)?;
+                across = copies(&batch, destination, &mut items, 0)?;
             }
             items
         }
@@ -257,6 +341,7 @@ fn plan_on(
         Kind::RenameFolder
         | Kind::MoveFolder
         | Kind::MoveRoot
+        | Kind::NewRoot
         | Kind::TrashFolder
         | Kind::ImportCopy => Vec::new(),
     };
@@ -273,8 +358,9 @@ fn plan_on(
         computer: catalog.opener.computer.id.clone(),
         kind,
         create: made,
-        tree: None,
+        trees: Vec::new(),
         trash_tree: None,
+        merges: Default::default(),
         items,
         skipped,
         summary,
@@ -339,49 +425,58 @@ fn by_trash(
 /// ([`super::proof::no_trash`]), or one `trash` says can't take it. One
 /// that can't be told has one: its photos stay out of a permanent
 /// deletion, and the Trash still fails closed when it runs.
-fn without_trash(disk: &dyn Disk, trash: &dyn super::Trash, dir: &Path, file: &Path) -> bool {
+pub(super) fn without_trash(
+    disk: &dyn Disk,
+    trash: &dyn super::Trash,
+    dir: &Path,
+    file: &Path,
+) -> bool {
     disk.volume_facts(dir)
         .is_ok_and(|f| super::proof::no_trash(&f))
         || trash.supports(file) == super::TrashSupport::No
 }
 
-/// The plan of folder change `tree`, of `kind`, run as `batch`. A folder
-/// copied to another volume is built in a hidden folder named for it.
+/// The plan of folder change `tree`, of `kind`, run as `batch`.
 fn tree_plan(
     catalog: &Catalog,
     kind: Kind,
-    mut tree: TreeMove,
+    tree: TreeMove,
+    batch: BatchId,
+) -> Result<Plan, FileOpError> {
+    trees_plan(catalog, kind, vec![tree], batch)
+}
+
+/// The plan of folder changes `trees`, of `kind`, run as `batch` in that
+/// order. A folder copied to another volume is built in a hidden folder
+/// named for it and its place in the run.
+fn trees_plan(
+    catalog: &Catalog,
+    kind: Kind,
+    mut trees: Vec<TreeMove>,
     batch: BatchId,
 ) -> Result<Plan, FileOpError> {
     let computers: i64 = catalog
         .db
         .read_one(sql!("SELECT count(*) FROM computers"), &[])?;
-    let name = tree.destination.file_name().unwrap_or_default().to_owned();
-    let dir = super::disk::parent(&tree.destination).to_path_buf();
-    let destination = tree.destination.clone();
-    let across = tree.copy.as_mut().map(|copy| {
-        // Where the volume can't rename exclusively, it is built at its
-        // name (#573).
-        copy.hidden = match copy.proofs.direct {
-            true => destination.clone(),
-            false => dir.join(temp_name(&name, &batch, 0, 0)),
-        };
-        super::Across {
-            files: copy.files(),
-            companions: 0,
-            bytes: copy.bytes,
-            volume: copy.top.clone(),
-            available: copy.available,
-            originals_stay: usize::from(copy.originals_stay),
-        }
-    });
+    hide_copies(&mut trees, &batch, 0);
+    let mut across: Option<super::Across> = None;
+    for tree in &trees {
+        add_across(&mut across, tree);
+    }
+    let folders: Vec<String> = trees
+        .iter()
+        .filter_map(|t| t.destination.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .collect();
     let summary = Summary {
-        photos: tree.state.photos.len(),
+        photos: trees.iter().map(|t| t.state.photos.len()).sum(),
         other_computers: computers > 1,
-        folder: tree
-            .destination
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned()),
+        folder: match folders.as_slice() {
+            [one] => Some(one.clone()),
+            _ => None,
+        },
+        folders,
+        folders_across: trees.iter().filter(|t| t.copy.is_some()).count(),
         across,
         ..Summary::default()
     };
@@ -391,12 +486,148 @@ fn tree_plan(
         computer: catalog.opener.computer.id.clone(),
         kind,
         create: None,
-        tree: Some(tree),
+        trees,
         trash_tree: None,
+        merges: Default::default(),
         items: Vec::new(),
         skipped: Vec::new(),
         summary,
     })
+}
+
+/// Names the hidden folders `trees` copied to another volume are built in,
+/// each for its folder and its place in the run, counted from `index`; how
+/// many places they took.
+pub(super) fn hide_copies(trees: &mut [TreeMove], batch: &BatchId, index: usize) -> usize {
+    for (n, tree) in trees.iter_mut().enumerate() {
+        let name = tree.destination.file_name().unwrap_or_default().to_owned();
+        let dir = super::disk::parent(&tree.destination).to_path_buf();
+        let destination = tree.destination.clone();
+        let Some(copy) = tree.copy.as_mut() else {
+            continue;
+        };
+        // Where the volume can't rename exclusively, it is built at its
+        // name (#573).
+        copy.hidden = match copy.proofs.direct {
+            true => destination,
+            false => dir.join(temp_name(&name, batch, index + n, 0)),
+        };
+    }
+    trees.len()
+}
+
+/// Counts what `tree` copies to another volume into `across`. Folders moved
+/// together go into one folder, so onto one volume.
+pub(super) fn add_across(across: &mut Option<super::Across>, tree: &TreeMove) {
+    let Some(copy) = &tree.copy else {
+        return;
+    };
+    let all = across.get_or_insert_with(|| super::Across {
+        files: 0,
+        companions: 0,
+        bytes: 0,
+        volume: copy.top.clone(),
+        available: copy.available,
+        originals_stay: 0,
+    });
+    all.files += copy.files();
+    all.bytes = all.bytes.saturating_add(copy.bytes);
+    all.available = all.available.min(copy.available);
+    all.originals_stay += usize::from(copy.originals_stay);
+}
+
+/// Counts what `item` copies into `across`, onto the volume `to` says, as
+/// [`copies`] counted it there.
+pub(super) fn add_item_across(across: &mut Option<super::Across>, item: &Item, to: &super::Across) {
+    let Some(copy) = &item.copy else {
+        return;
+    };
+    let all = across.get_or_insert_with(|| super::Across {
+        files: 0,
+        companions: 0,
+        bytes: 0,
+        volume: to.volume.clone(),
+        available: to.available,
+        originals_stay: 0,
+    });
+    all.files += 1;
+    all.companions += item.members.len().saturating_sub(1);
+    all.bytes = all.bytes.saturating_add(copy.bytes);
+    all.available = all.available.min(to.available);
+    all.originals_stay += usize::from(copy.originals_stay);
+}
+
+/// Adds `more`, copied to the same volume, to `across`.
+pub(super) fn combine(across: &mut Option<super::Across>, more: super::Across) {
+    match across {
+        None => *across = Some(more),
+        Some(all) => {
+            all.files += more.files;
+            all.companions += more.companions;
+            all.bytes = all.bytes.saturating_add(more.bytes);
+            all.available = all.available.min(more.available);
+            all.originals_stay += more.originals_stay;
+        }
+    }
+}
+
+/// The plan of moving folders that may be merged: `planned`'s folders that
+/// move whole, those that stay, and those whose name a folder there has,
+/// which are merged with it once the user chooses to ([`Plan::choose`]).
+/// Until then they stay. Copied to another volume, everything a merge may
+/// copy must fit there with the folders that move whole.
+fn merging_plan(
+    catalog: &Catalog,
+    (disk, trash): (&dyn Disk, Option<&dyn super::Trash>),
+    planned: super::tree::Several,
+    kind: Kind,
+    (batch, watch): (BatchId, Watch<'_>),
+    request: FileOp,
+) -> Result<Plan, FileOpError> {
+    let (trees, stays, clashes) = planned;
+    let mut index = trees.len();
+    let (merges, merge_stays) =
+        super::merge::plan(catalog, (disk, trash), clashes, &batch, &mut index, watch)?;
+    let name = |folder: &str| names(folder).last().unwrap_or_default().to_string();
+    let stays: Vec<(String, String)> = stays
+        .into_iter()
+        .chain(merge_stays)
+        .map(|s| (name(&s.folder), s.why))
+        .collect();
+    if trees.is_empty()
+        && merges.is_empty()
+        && let Some((folder, why)) = stays.first()
+    {
+        return Err(FileOpError::Destination(format!("“{folder}”: {why}")));
+    }
+    let mut plan = trees_plan(catalog, kind, trees, batch)?;
+    // Everything the merges may copy must fit, whatever is chosen; the
+    // summary counts what the choice copies ([`Plan::choose`]).
+    let mut across = plan.summary.across.clone();
+    for m in &merges {
+        for tree in &m.trees {
+            add_across(&mut across, tree);
+        }
+        if let Some(more) = m.across.clone() {
+            combine(&mut across, more);
+        }
+    }
+    if let Some(all) = &across
+        && all.bytes.saturating_add(SPARE) > all.available
+    {
+        return Err(FileOpError::NoSpace {
+            needed: all.bytes,
+            available: all.available,
+        });
+    }
+    plan.merges = super::merge::Merges {
+        moves: merges,
+        choice: None,
+        request: Some(request),
+        stays,
+    };
+    plan.choose(None);
+    Ok(plan)
 }
 
 /// Seconds since 1970.
@@ -416,7 +647,7 @@ pub(super) fn new_batch() -> anyhow::Result<BatchId> {
 /// The families `chosen` stands for, as `db` has them: a master with every
 /// copy of it; a copy whose master isn't chosen alone, for Remove from
 /// Catalog, and left out (it has no file of its own) otherwise.
-fn expand(
+pub(super) fn expand(
     db: &impl Reads,
     kind: Kind,
     chosen: &BTreeSet<PhotoId>,
@@ -841,20 +1072,23 @@ pub(super) struct Target {
     /// Where the folder resolves on this computer, as the catalog places it.
     resolved: PathBuf,
     /// Its canonical path, which members' destinations are in.
-    dir: PathBuf,
+    pub dir: PathBuf,
     volume: VolumeId,
     /// Where its volume is mounted, and the bytes free there.
     top: PathBuf,
     available: Option<u64>,
     /// How its volume proves which file a name is, if it can at all.
-    proof: Option<super::proof::Proof>,
+    pub proof: Option<super::proof::Proof>,
     /// Whether its volume can rename only where nothing has the name.
     exclusive_rename: bool,
-    names: Vec<OsString>,
-    rules: Names,
-    /// Filenames of the catalog's photos in it, through any folder over the
-    /// same directory, by `sidecar::caseless`.
-    catalog: HashSet<String>,
+    pub names: Vec<OsString>,
+    pub rules: Names,
+    /// The catalog's photos in it, through any folder over the same
+    /// directory, by their filenames as `sidecar::caseless` gives them.
+    pub catalog: HashMap<String, PhotoId>,
+    /// The catalog's masters in it, through any folder over the same
+    /// directory, with their filenames as the catalog spells them.
+    pub masters: Vec<(OsString, PhotoId)>,
 }
 
 /// The files side of planning: what is on disk, read once per folder and
@@ -883,7 +1117,7 @@ pub(super) struct Files<'a> {
 }
 
 impl<'a> Files<'a> {
-    fn new(
+    pub(super) fn new(
         catalog: &'a Catalog,
         located: &'a HashMap<FolderId, Located>,
         disk: &'a dyn Disk,
@@ -1040,7 +1274,11 @@ impl<'a> Files<'a> {
     /// The folder at logical path `logical` of `root`, checked to take
     /// files: a catalog folder, or a directory of the root the catalog has
     /// no folder for, which it gains as the photos arrive.
-    fn destination(&mut self, root: RootId, logical: &str) -> Result<Target, FileOpError> {
+    pub(super) fn destination(
+        &mut self,
+        root: RootId,
+        logical: &str,
+    ) -> Result<Target, FileOpError> {
         let refuse = |why: &str| FileOpError::Destination(why.to_string());
         let own = self
             .located
@@ -1069,6 +1307,25 @@ impl<'a> Files<'a> {
             return Err(refuse("The catalog has another folder there."));
         }
         target.place = Some((root, logical.to_string()));
+        Ok(target)
+    }
+
+    /// The folder at logical path `logical` below directory `dir`, beside
+    /// the catalog's roots, that the catalog has no root for, as where
+    /// files go: as [`Self::destination`] has it once `dir` is a root,
+    /// without the root to add the catalog's folder to.
+    pub(super) fn destination_in(
+        &mut self,
+        dir: &Path,
+        logical: &str,
+    ) -> Result<Target, FileOpError> {
+        let path = names(logical).fold(dir.to_path_buf(), |path, name| path.join(name));
+        let target = self.destination_at(None, &path, dir)?;
+        if !self.folders.over(&target.dir).is_empty() {
+            return Err(FileOpError::Destination(
+                "The catalog has another folder there.".into(),
+            ));
+        }
         Ok(target)
     }
 
@@ -1129,7 +1386,8 @@ impl<'a> Files<'a> {
             exclusive_rename: at.exclusive_rename,
             names: Vec::new(),
             rules: at.rules,
-            catalog: HashSet::new(),
+            catalog: HashMap::new(),
+            masters: Vec::new(),
         };
         Ok((new, target))
     }
@@ -1180,13 +1438,31 @@ impl<'a> Files<'a> {
         let names = names.names().to_vec();
         let mut over = self.folders.over(&dir);
         over.extend(to);
-        let mut catalog = HashSet::new();
+        row! {
+            struct There {
+                id: PhotoId,
+                filename: String,
+                master: bool,
+            }
+        }
+        let mut catalog = HashMap::new();
+        let mut masters = Vec::new();
         for folder in over {
-            let filenames: Vec<String> = self.catalog.db.read(
-                sql!("SELECT filename FROM photos WHERE folder=?"),
+            let photos: Vec<There> = self.catalog.db.read(
+                // Masters last, so a name is its master's rather than a
+                // virtual copy's, which has the same name.
+                sql!(
+                    "SELECT id, filename, master_id IS NULL AS master FROM photos
+                     WHERE folder=? ORDER BY master_id IS NULL, id"
+                ),
                 &[&folder],
             )?;
-            catalog.extend(filenames.iter().map(|f| caseless(OsStr::new(f))));
+            for p in photos {
+                if p.master {
+                    masters.push((OsString::from(&p.filename), p.id));
+                }
+                catalog.insert(caseless(OsStr::new(&p.filename)), p.id);
+            }
         }
         let facts = self.volume(found.id.volume(), &dir);
         let available = facts.map(|v| v.available);
@@ -1205,6 +1481,7 @@ impl<'a> Files<'a> {
             exclusive_rename,
             names,
             catalog,
+            masters,
         })
     }
 
@@ -1440,7 +1717,12 @@ const UNKNOWN: Names = Names(fsops::NameRules {
 /// Refuses the items whose files can't arrive at `target`: a name taken
 /// there, a name two of them would have, or a companion one of them brings
 /// that another file there would read (or one there its photo would).
-fn arrivals(disk: &dyn Disk, target: &Target, items: &mut Vec<Item>, skipped: &mut Vec<Skipped>) {
+pub(super) fn arrivals(
+    disk: &dyn Disk,
+    target: &Target,
+    items: &mut Vec<Item>,
+    skipped: &mut Vec<Skipped>,
+) {
     let dest = Destination {
         dir: &target.dir,
         names: &target.names,
@@ -1508,10 +1790,11 @@ fn arrivals(disk: &dyn Disk, target: &Target, items: &mut Vec<Item>, skipped: &m
 /// Names the partial copies of the items copied to `target`'s volume, and
 /// what they copy there; refuses the whole move when that volume hasn't
 /// room for it.
-fn copies(
+pub(super) fn copies(
     batch: &BatchId,
     target: &Target,
     items: &mut [Item],
+    offset: usize,
 ) -> Result<Option<super::Across>, FileOpError> {
     let (mut bytes, mut files, mut companions, mut originals_stay) = (0u64, 0, 0, 0);
     for (index, item) in items.iter_mut().enumerate() {
@@ -1533,7 +1816,9 @@ fn copies(
                 _ => {
                     let at = m.destination.as_deref().unwrap_or(&m.source);
                     let name = at.file_name().unwrap_or_default();
-                    target.dir.join(temp_name(name, batch, index, ordinal))
+                    target
+                        .dir
+                        .join(temp_name(name, batch, offset + index, ordinal))
                 }
             })
             .collect();

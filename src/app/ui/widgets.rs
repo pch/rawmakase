@@ -3169,6 +3169,23 @@ pub(in crate::app) fn destructive_choice_warned(
     cancel: &str,
     actions: &[&str],
 ) -> Option<Option<usize>> {
+    destructive_choice_with(ctx, id, title, warning, lines, &mut |_| {}, cancel, actions)
+}
+
+/// [`destructive_choice_warned`], with `choices` drawn below its lines and
+/// above its buttons: options the action is taken with. They come before
+/// Cancel, so Tab from Cancel still goes to the actions.
+#[allow(clippy::too_many_arguments, reason = "one dialog's parts")]
+pub(in crate::app) fn destructive_choice_with(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    warning: Option<&str>,
+    lines: &[String],
+    choices: &mut dyn FnMut(&mut egui::Ui),
+    cancel: &str,
+    actions: &[&str],
+) -> Option<Option<usize>> {
     /// The keys down when the dialog first showed, until all are released.
     #[derive(Clone, Default)]
     struct Opened {
@@ -3219,30 +3236,36 @@ pub(in crate::app) fn destructive_choice_warned(
                         .color(palette.tone(Tone::SECONDARY)),
                 );
             }
+            choices(ui);
             ui.add_space(space::XXL);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().button_padding = button::DIALOG;
-                let cancelled = ui.button(cancel);
-                // Cancel has the focus at first, and keeps it while a key
-                // held from before is down (egui moves focus on Tab before
-                // anything here sees the key).
-                if !opened.focused || !opened.held.is_empty() {
-                    cancelled.request_focus();
-                    opened.focused = true;
-                }
-                if cancelled.clicked() {
-                    choice = Some(None);
-                }
-                for (i, action) in actions.iter().enumerate() {
-                    let clicked = if i + 1 == actions.len() {
-                        primary_button(ui, action).clicked()
-                    } else {
-                        ui.button(*action).clicked()
-                    };
-                    if clicked {
-                        choice = Some(Some(i));
+            // Ids of their own, so the focus stays on Cancel when the
+            // choices above them change.
+            let row = egui::UiBuilder::new().id(egui::Id::new(id).with("actions"));
+            ui.scope_builder(row, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().button_padding = button::DIALOG;
+                    let cancelled = ui.button(cancel);
+                    // Cancel has the focus at first, and keeps it while a key
+                    // held from before is down (egui moves focus on Tab before
+                    // anything here sees the key).
+                    if !opened.focused || !opened.held.is_empty() {
+                        cancelled.request_focus();
+                        opened.focused = true;
                     }
-                }
+                    if cancelled.clicked() {
+                        choice = Some(None);
+                    }
+                    for (i, action) in actions.iter().enumerate() {
+                        let clicked = if i + 1 == actions.len() {
+                            primary_button(ui, action).clicked()
+                        } else {
+                            ui.button(*action).clicked()
+                        };
+                        if clicked {
+                            choice = Some(Some(i));
+                        }
+                    }
+                })
             });
         });
     let choice = choice.or(response.should_close().then_some(None));
