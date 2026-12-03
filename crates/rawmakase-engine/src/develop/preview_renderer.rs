@@ -1339,13 +1339,20 @@ mod tests {
         (camera.make, camera.model) = ("Made".into(), "For".into());
         made.profile = CameraProfile::camera_matrix_default(&camera).map(Arc::new);
         refused(&other, &made.checked().unwrap());
+        // An HDR file's own starting recipe, on a working copy that holds no light.
         let mut file = im;
+        file.metadata.source = crate::camera_data::Source::Rendered;
         file.metadata.hdr_source = Some(crate::camera_data::HdrSource {
             peak: 4.,
             transfer: crate::color::hdr_output::HdrTransfer::Pq,
             gain_map: false,
         });
-        refused(&file, &valid);
+        let mut own = Recipe::for_rendered(&file.metadata);
+        own.hdr.enabled = true;
+        let own = own.checked().unwrap();
+        let why = super::super::check_hdr_master(&file, &own).unwrap_err();
+        assert_eq!(why.to_string(), "This HDR file's light was not decoded");
+        refused(&file, &own);
     }
     /// Point Color's Visualize Range draws on sRGB values: a threshold view, which
     /// renders in ProPhoto, judges the swatches as they adjust the photo, as an export
