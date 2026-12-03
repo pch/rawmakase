@@ -615,11 +615,7 @@ impl Editor {
                     crop: geometry.crop(),
                     ai: rendered_ai,
                     alt_view: overlay.replaces_photo(),
-                    measures: !matches!(
-                        overlay,
-                        crate::app::worker::Overlay::Sharpening(_)
-                            | crate::app::worker::Overlay::Threshold(_, Some(_))
-                    ),
+                    measures: overlay.measures(),
                     threshold_hdr: threshold_hdr(overlay),
                 },
             );

@@ -536,6 +536,14 @@ impl Overlay {
     /// Whether it is shown in place of the photo, so the render is no measure of the
     /// edit: no thumbnail, minimap, samples or vectorscope come from it, and no
     /// clipping warnings show. A threshold view's histogram is still the photo's.
+    /// Whether a render with it measures the edit: its histogram is the photo's. Not
+    /// a Sharpening view's, which renders the photo before sharpening, nor an HDR
+    /// master's threshold view's, which comes unjudged as the HDR histogram measures
+    /// the master apart. A threshold view of the SDR rendition is judged from the
+    /// render it shows, so the histogram stays live while it is held.
+    pub(crate) fn measures(self) -> bool {
+        !matches!(self, Self::Sharpening(_) | Self::Threshold(_, Some(_)))
+    }
     pub(crate) fn replaces_photo(self) -> bool {
         matches!(self, Self::Sharpening(_) | Self::Threshold(..))
     }
