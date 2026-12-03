@@ -555,14 +555,6 @@ impl Editor {
             self.yield_magnifier();
             let region = self.region();
             self.preview.last_region = region;
-            // A whole-photo frame of a slider's Alt view that has ended is no picture
-            // of the photo. Zoomed in, only the region renders, so it would stay
-            // under it where panning uncovers it; at Fit this render replaces it.
-            if region.is_some() && self.preview.texture_alt_view && !self.overlay().replaces_photo()
-            {
-                self.preview.texture = None;
-                self.preview.texture_alt_view = false;
-            }
             let geometry = Geometry::new(&image, &self.effective_recipe(), 0);
             let RenderEdges { fit, max_edge } = self.render_edges(&geometry);
             self.preview.last_fit_edge = fit;
@@ -691,6 +683,7 @@ impl Editor {
         }
         Picture::upload(&mut self.preview.texture, ctx, "photo", image);
         oriented(&mut self.preview.texture, orientation);
+        self.preview.texture_alt_view = false;
         // A live render replaces the stored preview; the embedded JPEG sets this
         // again once shown.
         self.preview.embedded = false;
@@ -717,6 +710,7 @@ impl Editor {
             oriented(&mut self.preview.navigator, orientation);
         }
         self.preview.texture = picture;
+        self.preview.texture_alt_view = false;
         self.preview.embedded = false;
         self.preview.stand_in = None;
     }

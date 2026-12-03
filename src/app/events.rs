@@ -407,8 +407,13 @@ impl Editor {
                             hdr,
                         } => self.set_presented(region, (id, size), navigator, hdr, orientation),
                     }
+                    // Zoomed in, only regions render: a whole frame of an Alt view under
+                    // the photo's first region would show wherever panning uncovers it.
                     if !region {
                         self.preview.texture_alt_view = request.alt_view;
+                    } else if !request.alt_view && self.preview.texture_alt_view {
+                        self.preview.texture = None;
+                        self.preview.texture_alt_view = false;
                     }
                     // Pixels asked for by a hover or loupe that has since ended are
                     // not kept.

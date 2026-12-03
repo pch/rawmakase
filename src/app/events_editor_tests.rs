@@ -1701,11 +1701,12 @@ fn leaving_develop_mid_view_renders_the_photo_again() {
 }
 
 /// A whole-photo frame of a slider's Alt view is no picture of the photo once the
-/// view ends. Zoomed in, only the 100% region renders, so the frame would stay under
-/// it, showing where panning uncovers it: it goes. At Fit, the next render replaces
-/// it as it lands, and it stays until then.
+/// view ends. Zoomed in, only 100% regions render, so it would stay under them,
+/// showing wherever panning uncovers it: the first region of the photo to land over
+/// it lets it go. Until then it stays, so zooming in mid-drag never blanks the view,
+/// and the view's own regions keep it. A new document starts without it.
 #[test]
-fn an_alt_views_whole_frame_goes_once_the_view_ends_zoomed_in() {
+fn an_alt_views_whole_frame_goes_under_the_photos_first_region() {
     use crate::app::develop::{clipping::ClipSide, state::AltView};
     let ctx = egui::Context::default();
     let (mut e, _) = editor_with_blue_photo(
@@ -1718,7 +1719,7 @@ fn an_alt_views_whole_frame_goes_once_the_view_ends_zoomed_in() {
     let (_release, release) = std::sync::mpsc::channel();
     e.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(40., 40.);
-    let whole = |id| Event::Rendered {
+    let rendered = |id, stage| Event::Rendered {
         id,
         pane: worker::Pane::After,
         preview: worker::Preview::Pixels {
@@ -1734,23 +1735,47 @@ fn an_alt_views_whole_frame_goes_once_the_view_ends_zoomed_in() {
         thumbnail: None,
         samples: None,
         scope: None,
-        stage: worker::RenderStage::Fit,
+        stage,
         status: String::new(),
     };
-    let held = Some(AltView::Threshold(ClipSide::Highlights));
-    for zoomed in [false, true] {
-        in_edit_frame(&ctx, &mut e, |e| {
-            e.view.zoom.on = false;
-            e.view.alt_view = held;
-        });
-        e.tx.send(whole(e.preview.task.id())).unwrap();
+    let land = |e: &mut Editor, stage| {
+        e.tx.send(rendered(e.preview.task.id(), stage)).unwrap();
         e.events(&ctx);
-        assert!(e.preview.texture.is_some(), "the view shows");
-        in_edit_frame(&ctx, &mut e, |e| {
-            e.view.alt_view = None;
-            e.view.zoom.on = zoomed;
-            e.view.zoom.level = 4.;
-        });
-        assert_eq!(e.preview.texture.is_none(), zoomed, "zoomed in: {zoomed}");
-    }
+    };
+    let held = Some(AltView::Threshold(ClipSide::Highlights));
+    in_edit_frame(&ctx, &mut e, |e| e.view.alt_view = held);
+    land(&mut e, worker::RenderStage::Fit);
+    assert!(e.preview.texture_alt_view);
+    // Zoomed in while the slider stays held: the view's own region.
+    in_edit_frame(&ctx, &mut e, |e| {
+        e.view.zoom.on = true;
+        e.view.zoom.level = 4.;
+    });
+    assert!(e.preview.texture.is_some(), "zooming in blanks nothing");
+    land(&mut e, worker::RenderStage::Region);
+    assert!(e.preview.texture.is_some(), "the view's region keeps it");
+    // Let go: the photo's region renders, and until it lands the frame stays.
+    in_edit_frame(&ctx, &mut e, |e| e.view.alt_view = None);
+    assert!(
+        e.preview.texture.is_some(),
+        "nothing blanks while it renders"
+    );
+    land(&mut e, worker::RenderStage::Region);
+    assert!(e.preview.texture.is_none(), "the photo's region lets it go");
+    assert!(!e.preview.texture_alt_view);
+    // A whole frame of the photo, as an embedded JPEG's, is the photo's.
+    in_edit_frame(&ctx, &mut e, |e| {
+        e.view.zoom.on = false;
+        e.view.alt_view = held;
+    });
+    land(&mut e, worker::RenderStage::Fit);
+    assert!(e.preview.texture_alt_view);
+    e.set_pixels(&ctx, false, [1, 1], &[0; 3], None, None);
+    assert!(!e.preview.texture_alt_view, "an embedded JPEG is the photo");
+    land(&mut e, worker::RenderStage::Fit);
+    e.preview.clear_document();
+    assert!(
+        !e.preview.texture_alt_view,
+        "a new document starts without it"
+    );
 }

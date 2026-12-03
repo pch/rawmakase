@@ -305,8 +305,9 @@ pub(in crate::app) struct PreviewState {
     pub(in crate::app) task: crate::app::task::Task,
     /// The last whole-photo render, always drawn so zooming never shows a gap.
     pub(in crate::app) texture: Option<Picture>,
-    /// Whether `texture` is a slider's Alt view rather than the photo: a render
-    /// scheduled once the view has ended, zoomed in, lets it go.
+    /// Whether `texture` is a slider's Alt view rather than the photo: the first
+    /// region of the photo to land over it lets it go, as zoomed in nothing else
+    /// would replace it.
     pub(in crate::app) texture_alt_view: bool,
     /// The last 100% region render, drawn over `texture` while `mode` is a region.
     pub(in crate::app) region: Option<Picture>,
@@ -971,6 +972,7 @@ impl PreviewState {
     pub(crate) fn clear_document(&mut self) {
         self.task.invalidate();
         self.texture = None;
+        self.texture_alt_view = false;
         self.region = None;
         self.navigator = None;
         self.histogram = crate::rendered::Histogram::EMPTY;
