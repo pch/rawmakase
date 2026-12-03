@@ -40,11 +40,16 @@ pub(crate) struct Reading {
 
 impl Reading {
     /// A reading of `monitor` now.
+    #[allow(dead_code)]
     pub(crate) fn of(monitor: Monitor) -> Self {
+        Self::of_at(monitor, std::time::Instant::now())
+    }
+    /// A reading of `monitor` stamped at `now`.
+    pub(crate) fn of_at(monitor: Monitor, now: std::time::Instant) -> Self {
         Self {
             monitor,
             changes: change_count(),
-            at: std::time::Instant::now(),
+            at: now,
         }
     }
     pub(crate) fn monitor(&self) -> Monitor {

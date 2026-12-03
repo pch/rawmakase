@@ -31,7 +31,9 @@ impl Editor {
         self.exit_by(Instant::now() + deadline)
     }
     /// The exit sequence, done by `until`. The workers wind down while the edit saves.
-    fn exit_by(&mut self, until: Instant) -> task::Waited {
+    ///
+    /// Hosts invoke this (or [`Self::exit`]) before tearing down the GPU device.
+    pub(in crate::app) fn exit_by(&mut self, until: Instant) -> task::Waited {
         self.cancel_jobs();
         self.close_channels();
         let mut stopping = self.stop_workers(until);

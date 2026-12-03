@@ -2,13 +2,13 @@
 //! a catalog commit waits for the disk (fsync), which on a busy disk took long
 //! enough to stall the interface mid-edit. Saves before navigation stay
 //! synchronous, after waiting for the one in flight.
+use crate::app::shell::host::Wake;
 use crate::{
     catalog::{Catalog, CatalogLocation, PhotoId},
     edit_session::{Saving, save_state::SaveTicket},
     export_settings::ExportOptions,
     storage::Identity,
 };
-use eframe::egui;
 use std::{
     panic::{self, AssertUnwindSafe},
     path::PathBuf,
@@ -105,17 +105,17 @@ impl Default for Autosave {
 }
 impl Autosave {
     /// Starts saving `job`, or hands it back if the saver cannot run.
-    pub(crate) fn submit(&mut self, job: Job, ctx: &egui::Context) -> Result<(), Box<Job>> {
+    pub(crate) fn submit(&mut self, job: Job, wake: &Wake) -> Result<(), Box<Job>> {
         let worker = match std::mem::take(&mut self.saver) {
             Saver::Idle(worker) => worker,
             Saver::Stopped => {
                 let (jobs, rx) = mpsc::channel();
                 let (tx, completions) = mpsc::channel();
-                let ctx = ctx.clone();
+                let wake = wake.clone();
                 let write = self.write;
                 let spawned = std::thread::Builder::new()
                     .name("autosave".into())
-                    .spawn(move || run(rx, tx, ctx, write));
+                    .spawn(move || run(rx, tx, wake, write));
                 let Ok(thread) = spawned else {
                     return Err(Box::new(job));
                 };
@@ -208,7 +208,7 @@ impl Autosave {
     }
 }
 
-fn run(jobs: Receiver<Job>, completions: Sender<Completion>, ctx: egui::Context, write: Write) {
+fn run(jobs: Receiver<Job>, completions: Sender<Completion>, wake: Wake, write: Write) {
     let mut catalog = None;
     for job in jobs {
         let saved = panic::catch_unwind(AssertUnwindSafe(|| write(&mut catalog, &job)));
@@ -224,7 +224,7 @@ fn run(jobs: Receiver<Job>, completions: Sender<Completion>, ctx: egui::Context,
         if completions.send(completion).is_err() {
             return;
         }
-        ctx.request_repaint();
+        wake();
     }
 }
 
@@ -330,7 +330,7 @@ mod tests {
 
     #[test]
     fn a_panicking_save_fails_and_the_next_save_runs() {
-        let ctx = egui::Context::default();
+        let ctx = crate::app::shell::host::noop_wake();
         let mut autosave = Autosave {
             write: panics_on_photo_one,
             ..Autosave::default()
@@ -366,7 +366,7 @@ mod tests {
         assert!(!autosave.busy());
         assert!(matches!(autosave.saver, Saver::Stopped));
 
-        let ctx = egui::Context::default();
+        let ctx = crate::app::shell::host::noop_wake();
         assert!(autosave.submit(job(PhotoId(2)), &ctx).is_ok());
         assert!(matches!(finish(&mut autosave), Completion::Saved(_)));
     }
@@ -391,7 +391,7 @@ mod tests {
 
     #[test]
     fn waiting_for_a_stalled_save_gives_up_at_the_deadline() {
-        let ctx = egui::Context::default();
+        let ctx = crate::app::shell::host::noop_wake();
         let mut autosave = Autosave::stalled();
         assert!(autosave.submit(job(PhotoId(1)), &ctx).is_ok());
         let started = Instant::now();

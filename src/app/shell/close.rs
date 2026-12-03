@@ -3,6 +3,30 @@
 //! deadline (`docs/shutdown.md`).
 use std::time::Instant;
 
+/// Which confirmation UI the close guard wants the host to display while
+/// deferring a close or quit request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum PendingModal {
+    /// "Quit RAWmakase?" ("Ask before quitting" preference).
+    ConfirmQuit,
+    /// "Work still pending" (blocking work, save in flight, or save failed).
+    PendingWork,
+}
+
+/// Core decision returned to the host in response to a close/quit event,
+/// modal answer, or pending-work completion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum QuitDecision {
+    /// Closing may proceed now (no modal needed; proceed to exit hook).
+    Allow,
+    /// Refuse the close for now and present (or keep open) the given modal.
+    Defer(PendingModal),
+    /// Programmatically close the window now (after confirming Quit, choosing
+    /// Close anyway / Close without saving, Restart to Update staging, or
+    /// pending work finishing while waiting to close).
+    ExitNow,
+}
+
 /// What a viewport close request asks the editor to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum CloseDecision {
@@ -62,6 +86,9 @@ pub(in crate::app) struct CloseGuard {
     confirm_quit: bool,
     /// Whether the user already answered Quit (or chose Restart to Update).
     quit_answered: bool,
+    /// Whether the editor core requested that the host close the window
+    /// (for example Restart to Update or File ▸ Close).
+    host_close_requested: bool,
     phase: Phase,
 }
 
@@ -72,6 +99,7 @@ impl CloseGuard {
         Self {
             confirm_quit,
             quit_answered: false,
+            host_close_requested: false,
             phase: Phase::Idle,
         }
     }
@@ -100,6 +128,25 @@ impl CloseGuard {
     /// and autosave finish.
     pub(in crate::app) fn is_waiting_for_work(&self) -> bool {
         matches!(self.phase, Phase::WaitingForWork)
+    }
+
+    /// Which confirmation modal is currently open, if any.
+    pub(in crate::app) fn pending_modal(&self) -> Option<PendingModal> {
+        match self.phase {
+            Phase::AskingQuit => Some(PendingModal::ConfirmQuit),
+            Phase::WaitingForWork | Phase::SaveFailed => Some(PendingModal::PendingWork),
+            Phase::Idle | Phase::CloseAnyway | Phase::Closing { .. } => None,
+        }
+    }
+
+    /// Records a core-initiated request for the host to close the window.
+    pub(in crate::app) fn request_host_close(&mut self) {
+        self.host_close_requested = true;
+    }
+
+    /// Consumes any pending core-initiated request to close the window.
+    pub(in crate::app) fn take_host_close_request(&mut self) -> bool {
+        std::mem::take(&mut self.host_close_requested)
     }
 
     /// Whether a close is currently being confirmed, waited on or going ahead.
@@ -151,6 +198,20 @@ impl CloseGuard {
         }
     }
 
+    /// Records the result of evaluating pending work and flushing edits,
+    /// returning the host [`QuitDecision`].
+    pub(in crate::app) fn evaluate_decision(
+        &mut self,
+        outcome: CloseOutcome,
+        until: Instant,
+    ) -> QuitDecision {
+        if self.finish_close_evaluation(outcome, until) {
+            QuitDecision::Allow
+        } else {
+            QuitDecision::Defer(PendingModal::PendingWork)
+        }
+    }
+
     /// Records the user's answer to "Quit RAWmakase?".
     ///
     /// Returns `true` when the user chose Quit and the editor should re-request
@@ -187,6 +248,7 @@ impl CloseGuard {
     pub(in crate::app) fn keep_editing(&mut self) {
         self.phase = Phase::Idle;
         self.quit_answered = false;
+        self.host_close_requested = false;
     }
 
     /// Arms the one-shot "Close anyway" override ("Close anyway", "Cancel it and

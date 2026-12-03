@@ -1394,7 +1394,7 @@ impl Editor {
             return;
         };
         let catalog = library.session.catalog().location().clone();
-        let (tx, ctx) = (self.tx.clone(), self.context.clone());
+        let (tx, wake) = (self.tx.clone(), self.wake.clone());
         let defaults = self.raw_defaults.clone();
         let decoding = Decoding {
             demosaic: self.session.demosaic,
@@ -1434,7 +1434,7 @@ impl Editor {
                 &catalog,
             );
             let _ = tx.send(Event::Synced(Box::new(result)));
-            ctx.request_repaint();
+            wake();
         });
     }
     /// The open photo, when a Sync or its Undo wrote `ids`' edits, opens again with

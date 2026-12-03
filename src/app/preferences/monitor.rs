@@ -149,21 +149,30 @@ impl SystemProbe {
         &self.display
     }
     /// Refreshes the display, returning whether it changed.
+    #[allow(dead_code)]
     pub(crate) fn update(
         &mut self,
         window: &impl winit::raw_window_handle::HasWindowHandle,
     ) -> bool {
+        self.update_at(window, std::time::Instant::now())
+    }
+    /// [`Self::update`] evaluated at `now`.
+    pub(crate) fn update_at(
+        &mut self,
+        window: &impl winit::raw_window_handle::HasWindowHandle,
+        now: std::time::Instant,
+    ) -> bool {
         use crate::window_platform::display;
-        let now = display::Reading::of(display::monitor(window));
+        let reading = display::Reading::of_at(display::monitor(window), now);
         let failed = self.display == SystemDisplay::Unknown;
         if self
             .last
-            .is_some_and(|last| !last.outdated_by(&now, failed))
+            .is_some_and(|last| !last.outdated_by(&reading, failed))
         {
             return false;
         }
-        self.last = Some(now);
-        self.set(display::system_display(now.monitor()))
+        self.last = Some(reading);
+        self.set(display::system_display(reading.monitor()))
     }
     /// Records the display, returning whether it changed.
     pub(crate) fn set(&mut self, display: SystemDisplay) -> bool {

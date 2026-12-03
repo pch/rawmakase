@@ -27,7 +27,10 @@ fn frame(
         |ui| {
             let frame = e.begin_develop_frame();
             egui::CentralPanel::default().show(ui, |ui| e.controls(ui));
-            e.finish_edit_frame(frame, ui.ctx());
+            e.finish_edit_frame(
+                frame,
+                crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+            );
         },
     );
     output.textures_delta.clear();

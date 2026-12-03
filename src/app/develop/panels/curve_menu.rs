@@ -201,7 +201,10 @@ mod tests {
         let before = e.document.edit.recipe().clone();
         let frame = e.begin_edit_frame();
         e.choose_point_curve(CurveChoice::Builtin(BuiltinCurve::MediumContrast));
-        e.finish_edit_frame(frame, &ctx);
+        e.finish_edit_frame(
+            frame,
+            crate::app::develop::editing::frame_input_from_ctx(&ctx),
+        );
         let r = e.document.edit.recipe();
         assert_eq!(r.curve, BuiltinCurve::MediumContrast.curve());
         assert_eq!(r.panels.state(Panel::ToneCurve), PanelState::On);
@@ -223,7 +226,10 @@ mod tests {
             .set(Panel::ToneCurve, PanelState::Off);
         let frame = e.begin_edit_frame();
         e.choose_point_curve(CurveChoice::Builtin(BuiltinCurve::MediumContrast));
-        e.finish_edit_frame(frame, &ctx);
+        e.finish_edit_frame(
+            frame,
+            crate::app::develop::editing::frame_input_from_ctx(&ctx),
+        );
         let r = e.document.edit.recipe();
         assert_eq!(r.panels.state(Panel::ToneCurve), PanelState::On);
         let (steps, applied) = e.document.edit.history().steps();
@@ -232,11 +238,17 @@ mod tests {
         // own name.
         let frame = e.begin_edit_frame();
         e.choose_point_curve(CurveChoice::Builtin(BuiltinCurve::MediumContrast));
-        e.finish_edit_frame(frame, &ctx);
+        e.finish_edit_frame(
+            frame,
+            crate::app::develop::editing::frame_input_from_ctx(&ctx),
+        );
         assert_eq!(e.document.edit.history().steps().1, 1);
         let frame = e.begin_edit_frame();
         e.document.edit.setup_mut().exposure = 0.5;
-        e.finish_edit_frame(frame, &ctx);
+        e.finish_edit_frame(
+            frame,
+            crate::app::develop::editing::frame_input_from_ctx(&ctx),
+        );
         let (steps, applied) = e.document.edit.history().steps();
         assert_eq!(applied, 2);
         assert_ne!(steps[1].name, "Point Curve");
@@ -293,7 +305,10 @@ mod tests {
             .replace(crate::model::recipe::Recipe::default());
         let frame = e.begin_edit_frame();
         e.choose_point_curve(CurveChoice::Saved(saved[0].clone()));
-        e.finish_edit_frame(frame, &ctx);
+        e.finish_edit_frame(
+            frame,
+            crate::app::develop::editing::frame_input_from_ctx(&ctx),
+        );
         let r = e.document.edit.recipe();
         assert_eq!(r.curve, saved_recipe.curve);
         assert_eq!(r.effects.channels, saved_recipe.effects.channels);

@@ -56,14 +56,6 @@ pub(in crate::app) fn generator_id(provenance: &str) -> egui::Id {
 pub(in crate::app) fn tool_id(tool: Tool) -> egui::Id {
     egui::Id::new(("develop-rail-tool", format!("{tool:?}")))
 }
-/// Whether a tab was asked for while the window had no room for the panel.
-fn peek_id() -> egui::Id {
-    egui::Id::new("develop-tabs-peek")
-}
-/// Whether the window had room for the panel beside the photo last frame.
-fn room_id() -> egui::Id {
-    egui::Id::new("develop-tabs-room")
-}
 
 impl Editor {
     /// The rail, drawn first so it takes the window's right edge, outside
@@ -91,7 +83,7 @@ impl Editor {
         };
         let room = ui.available_width() - RAIL_WIDTH - adjustments - width("presets", PANEL_WIDTH)
             >= PHOTO_MIN;
-        ctx.data_mut(|d| d.insert_temp(room_id(), room));
+        self.view.develop_tabs_room = room;
         let click = self.develop_rail(ui, self.develop_tabs_open());
         match click {
             Some(TabClick::Open(tab)) => {
@@ -133,37 +125,24 @@ impl Editor {
     /// Whether the tab panel shows its tab: not folded, and with room beside
     /// the photo as last laid out, or asked for in a narrow window.
     fn develop_tabs_open(&self) -> bool {
-        let (room, peek) = self.context.data(|d| {
-            (
-                d.get_temp::<bool>(room_id()).unwrap_or(true),
-                d.get_temp::<bool>(peek_id()).unwrap_or(false),
-            )
-        });
-        self.panel_shown(WorkspacePanel::Presets) && (room || peek)
+        self.panel_shown(WorkspacePanel::Presets)
+            && (self.view.develop_tabs_room || self.view.develop_tabs_peek)
     }
     /// Opens the tab panel on its tab, in a narrow window too; false if the
     /// layout could not be saved.
     pub(in crate::app) fn open_develop_tabs(&mut self) -> bool {
-        let room = self
-            .context
-            .data(|d| d.get_temp::<bool>(room_id()).unwrap_or(true));
+        let room = self.view.develop_tabs_room;
         let shown = self.panel_shown(WorkspacePanel::Presets)
             || self.change_panels(PanelChange::Toggle(WorkspacePanel::Presets));
-        self.context.data_mut(|d| d.insert_temp(peek_id(), !room));
+        self.view.develop_tabs_peek = !room;
         shown
     }
     /// Folds the tab panel. One asked for in a narrow window folds back to
     /// fit and stays unfolded for a wider one; false if the layout could not
     /// be saved.
     fn fold_develop_tabs(&mut self) -> bool {
-        let (room, peek) = self.context.data(|d| {
-            (
-                d.get_temp::<bool>(room_id()).unwrap_or(true),
-                d.get_temp::<bool>(peek_id()).unwrap_or(false),
-            )
-        });
-        if peek && !room {
-            self.context.data_mut(|d| d.insert_temp(peek_id(), false));
+        if self.view.develop_tabs_peek && !self.view.develop_tabs_room {
+            self.view.develop_tabs_peek = false;
             true
         } else {
             self.change_panels(PanelChange::Toggle(WorkspacePanel::Presets))

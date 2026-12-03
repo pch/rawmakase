@@ -158,14 +158,20 @@ fn preset_amount_scales_the_preset_from_the_settings_before_it() {
     editor.document.edit.setup_mut().exposure = 0.2;
     let frame = editor.begin_edit_frame();
     editor.apply_preset(0).unwrap();
-    editor.finish_edit_frame(frame, &ctx);
+    editor.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert_eq!(editor.document.edit.recipe().exposure, 1.);
     // Each drag is one History step, computed again from the settings before the
     // preset, so going back and forth never drifts.
     for amount in [1.7, 0.3, 0.5] {
         let frame = editor.begin_edit_frame();
         editor.set_preset_amount(amount);
-        editor.finish_edit_frame(frame, &ctx);
+        editor.finish_edit_frame(
+            frame,
+            crate::app::develop::editing::frame_input_from_ctx(&ctx),
+        );
     }
     assert!((editor.document.edit.recipe().exposure - 0.6).abs() < 1e-6);
     assert!((editor.document.edit.recipe().contrast - 0.2).abs() < 1e-6);
@@ -177,23 +183,35 @@ fn preset_amount_scales_the_preset_from_the_settings_before_it() {
     let analysed = vec![[1., 0., 0., 0., 1., 0., 0., 0., 1.]; 2];
     editor.document.edit.setup_mut().upright.corrections = analysed.clone();
     let frame = editor.begin_edit_frame();
-    editor.finish_edit_frame(frame, &ctx);
+    editor.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert!(editor.presets.amount.is_some());
     let frame = editor.begin_edit_frame();
     editor.set_preset_amount(0.5);
-    editor.finish_edit_frame(frame, &ctx);
+    editor.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert_eq!(editor.document.edit.recipe().upright.corrections, analysed);
     // A new Upright mode is an edit of its own.
     let frame = editor.begin_edit_frame();
     editor.document.edit.setup_mut().upright.mode = crate::model::transform::UprightMode::Level;
-    editor.finish_edit_frame(frame, &ctx);
+    editor.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert!(editor.presets.amount.is_none());
     editor.apply_preset(0).unwrap();
     // Any other edit ends it, as Lightroom hides the slider, even with the Presets
     // panel closed.
     let frame = editor.begin_edit_frame();
     editor.document.edit.setup_mut().vibrance = 0.1;
-    editor.finish_edit_frame(frame, &ctx);
+    editor.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert!(editor.presets.amount.is_none());
     // A preset without an Amount shows it dimmed, so the list stays put.
     editor.apply_preset(1).unwrap();
@@ -221,17 +239,26 @@ fn preset_amount_scales_the_preset_from_the_settings_before_it() {
     });
     let frame = editor.begin_edit_frame();
     editor.apply_preset(0).unwrap();
-    editor.finish_edit_frame(frame, &ctx);
+    editor.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     let frame = editor.begin_edit_frame();
     // As the slider does while it moves.
     editor
         .step_name
         .name("Preset Amount".to_string(), "50".to_string());
     editor.set_preset_amount(0.5);
-    editor.finish_edit_frame(frame, &ctx);
+    editor.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     let frame = editor.begin_edit_frame();
     editor.document.edit.setup_mut().exposure = 0.9;
-    editor.finish_edit_frame(frame, &ctx);
+    editor.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert!(editor.presets.amount.is_none());
     editor.apply_preset(0).unwrap();
     let (steps, applied) = editor.document.edit.history().steps();
@@ -241,7 +268,10 @@ fn preset_amount_scales_the_preset_from_the_settings_before_it() {
     let mut recipe = editor.document.edit.recipe().clone();
     editor.document.edit.history_mut().undo(&mut recipe);
     editor.document.edit.replace(recipe);
-    editor.finish_edit_frame(frame, &ctx);
+    editor.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert!(editor.presets.amount.is_none());
     // An edit earlier in the frame the slider moves in (a mask's name kept as the
     // slider was clicked) ends it there, rather than being taken back by it.
@@ -252,7 +282,10 @@ fn preset_amount_scales_the_preset_from_the_settings_before_it() {
         editor.set_preset_amount(0.5),
         crate::app::presets::AmountChange::Same
     );
-    editor.finish_edit_frame(frame, &ctx);
+    editor.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert_eq!(editor.document.edit.recipe().vibrance, 0.3);
     assert!(editor.presets.amount.is_none());
 }

@@ -19,4 +19,6 @@ src/app/library/previews/render.rs
 src/app/library/previews/source.rs
 src/app/library/sort.rs
 src/app/library/thumbnails.rs
+src/app/shell/close.rs
+src/app/shell/host.rs
 src/app/worker/editable_preview.rs

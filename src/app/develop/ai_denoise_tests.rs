@@ -33,7 +33,10 @@ fn the_switch_is_an_edit_and_a_result_is_not() {
             |ui| {
                 let frame = editor.begin_edit_frame();
                 egui::CentralPanel::default().show(ui, |ui| editor.controls(ui));
-                editor.finish_edit_frame(frame, ui.ctx());
+                editor.finish_edit_frame(
+                    frame,
+                    crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+                );
             },
         );
         output.textures_delta.clear();

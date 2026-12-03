@@ -260,12 +260,12 @@ pub(in crate::app) fn holding(
 
 /// A CPU-only renderer, for headless tests.
 #[cfg(test)]
-pub(crate) fn renderer(tx: Sender<Event>, ctx: egui::Context) -> Renderer {
-    renderer_with_backend(tx, ctx, RenderBackend::Cpu)
+pub(crate) fn renderer(tx: Sender<Event>, wake: crate::app::shell::host::Wake) -> Renderer {
+    renderer_with_backend(tx, wake, RenderBackend::Cpu)
 }
 pub(in crate::app) fn renderer_with_backend(
     tx: Sender<Event>,
-    ctx: egui::Context,
+    wake: crate::app::shell::host::Wake,
     backend: RenderBackend,
 ) -> Renderer {
     let mut state = RendererState::default();
@@ -273,7 +273,7 @@ pub(in crate::app) fn renderer_with_backend(
         let pane = job.pane;
         let id = job.id;
         let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            render(&mut state, &backend, &tx, &ctx, job)
+            render(&mut state, &backend, &tx, &wake, job)
         }));
         if let Err(panic) = rendered {
             // Whatever the panic interrupted is suspect: start over from nothing.
@@ -284,14 +284,14 @@ pub(in crate::app) fn renderer_with_backend(
                 let ids = ids.into_values().collect();
                 send(
                     &tx,
-                    &ctx,
+                    &wake,
                     Event::RendererReset(RetiredTextures { state: gpu, ids }),
                 );
             }
             state = RendererState::default();
             send(
                 &tx,
-                &ctx,
+                &wake,
                 Event::Failed {
                     id,
                     task: TaskKind::Render(pane),
@@ -341,7 +341,7 @@ fn render(
     state: &mut RendererState,
     backend: &RenderBackend,
     tx: &Sender<Event>,
-    ctx: &egui::Context,
+    ctx: &crate::app::shell::host::Wake,
     mut job: RenderJob,
 ) {
     // A sharpening view is drawn from the photo before sharpening, grain and
@@ -916,7 +916,7 @@ fn whole_histogram(
     fit: &Option<Shown>,
     whole: &mut Option<WholeHistogram>,
     tx: &Sender<Event>,
-    ctx: &egui::Context,
+    ctx: &crate::app::shell::host::Wake,
 ) -> anyhow::Result<()> {
     let same = |image: &Origin,
                 ai: &Option<Origin>,
@@ -1128,7 +1128,7 @@ mod tests {
     #[test]
     fn a_photo_left_is_freed_though_panes_last_showed_it() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let worker = renderer(tx, crate::app::shell::host::noop_wake());
         let recipe = Recipe::default();
         let region = Some([10, 10, 80, 60]);
         let first = image();
@@ -1156,7 +1156,7 @@ mod tests {
     #[test]
     fn ai_denoise_changes_at_100_percent_show_no_reduced_preview() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let worker = renderer(tx, crate::app::shell::host::noop_wake());
         let image = image();
         let ai = develop::AiSource::recover((*image_of(240, 160)).clone(), Cancel::NEVER).unwrap();
         let mut recipe = Recipe::default();
@@ -1196,7 +1196,7 @@ mod tests {
     #[test]
     fn the_whole_histogram_at_100_percent_follows_the_ai_result() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let worker = renderer(tx, crate::app::shell::host::noop_wake());
         let image = image();
         let brighter = Arc::new(CameraImage {
             pixels: image.pixels.iter().map(|p| p.map(|v| v * 2.)).collect(),
@@ -1238,7 +1238,7 @@ mod tests {
     #[test]
     fn switching_views_shows_the_previous_images_without_drafts() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let worker = renderer(tx, crate::app::shell::host::noop_wake());
         let image = image();
         let mut recipe = Recipe::default();
         let region = Some([10, 10, 80, 60]);
@@ -1264,7 +1264,7 @@ mod tests {
     #[test]
     fn editing_the_whole_photo_shows_a_reduced_preview_first() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let worker = renderer(tx, crate::app::shell::host::noop_wake());
         let image = image_of(1800, 1200);
         let mut recipe = Recipe::default();
         let fit = |id, recipe: &Recipe, edge| {
@@ -1303,7 +1303,7 @@ mod tests {
     #[test]
     fn before_renders_beside_the_edit_keep_the_edits_views() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let worker = renderer(tx, crate::app::shell::host::noop_wake());
         let image = image();
         let mut recipe = Recipe::default();
         let before = Recipe {
@@ -1367,7 +1367,7 @@ mod tests {
     #[test]
     fn a_panicking_render_fails_and_the_next_one_succeeds() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let worker = renderer(tx, crate::app::shell::host::noop_wake());
         let recipe = Recipe::default();
         // Fewer pixels than its size says: indexing it panics.
         let mut broken = (*image()).clone();
@@ -1407,7 +1407,7 @@ mod tests {
     #[test]
     fn the_histogram_describes_the_whole_photo_at_100_percent() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let worker = renderer(tx, crate::app::shell::host::noop_wake());
         let image = image();
         let mut recipe = Recipe::default();
         let region = Some([10, 10, 80, 60]);
@@ -1465,7 +1465,7 @@ mod tests {
     fn a_sharpening_view_replaces_the_photo_with_its_gray_view() {
         use crate::develop::sharpening::SharpeningPreview;
         let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let worker = renderer(tx, crate::app::shell::host::noop_wake());
         let image = image();
         let recipe = Recipe {
             sharpening: 0.8,
@@ -1554,7 +1554,7 @@ mod tests {
     fn a_sharpening_view_makes_no_thumbnail() {
         use crate::develop::sharpening::SharpeningPreview;
         let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let worker = renderer(tx, crate::app::shell::host::noop_wake());
         let image = image();
         let mut id = 0;
         let mut thumbnail = |overlay: crate::app::worker::Overlay| {
@@ -1603,7 +1603,7 @@ mod tests {
     fn a_sharpening_view_of_a_region_matches_the_whole_photos() {
         use crate::develop::sharpening::SharpeningPreview;
         let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let worker = renderer(tx, crate::app::shell::host::noop_wake());
         let image = image();
         let recipe = Recipe {
             sharpening: 0.8,
@@ -1668,7 +1668,7 @@ mod tests {
         use crate::app::worker::Overlay;
         use crate::develop::sharpening::SharpeningPreview;
         let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let worker = renderer(tx, crate::app::shell::host::noop_wake());
         let image = image();
         let region = Some([10, 10, 80, 60]);
         let mut id = 0;
@@ -1755,7 +1755,7 @@ mod tests {
         use crate::app::worker::Overlay;
         use crate::develop::sharpening::SharpeningPreview;
         let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let worker = renderer(tx, crate::app::shell::host::noop_wake());
         let image = image();
         let mut recipe = Recipe {
             sharpening: 0.8,
@@ -1858,7 +1858,7 @@ mod tests {
         use crate::develop::sharpening::SharpeningPreview;
         use crate::model::masks::{LocalAdjust, MaskComponent, MaskGroup, MaskShape};
         let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let worker = renderer(tx, crate::app::shell::host::noop_wake());
         let image = image();
         let plain = Recipe {
             sharpening: 0.8,
@@ -1927,7 +1927,7 @@ mod tests {
         use crate::app::worker::Overlay;
         use crate::develop::sharpening::SharpeningPreview;
         let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let worker = renderer(tx, crate::app::shell::host::noop_wake());
         worker.submit(RenderJob {
             id: 1,
             pane: Pane::After,
@@ -1965,7 +1965,7 @@ mod tests {
     #[test]
     fn the_scope_frame_comes_with_the_whole_photo() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let worker = renderer(tx, crate::app::shell::host::noop_wake());
         let image = image();
         let recipe = Recipe::default();
         let region = Some([10, 10, 80, 60]);

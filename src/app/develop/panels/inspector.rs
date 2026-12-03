@@ -674,13 +674,14 @@ impl Editor {
             .document
             .metadata
             .as_ref()
-            .map(|m| egui::Id::new(("adobe-profiles", &m.make, &m.model)));
-        let adobe: Vec<std::path::PathBuf> = match (adobe_key, &self.document.metadata) {
+            .map(|m| (m.make.clone(), m.model.clone()));
+        let adobe: Vec<std::path::PathBuf> = match (&adobe_key, &self.document.metadata) {
             // A JPEG, TIFF or PNG has its Embedded profile only.
-            (Some(key), Some(m)) if !m.is_rendered() => ui.ctx().data_mut(|d| {
-                d.get_temp_mut_or_insert_with(key, || profiles.adobe_installed(m))
-                    .clone()
-            }),
+            (Some(key), Some(m)) if !m.is_rendered() => self
+                .adobe_profiles
+                .entry(key.clone())
+                .or_insert_with(|| profiles.adobe_installed(m))
+                .clone(),
             _ => Vec::new(),
         };
         // Community profiles from the catalogue: matched here, measured once per camera.
@@ -814,7 +815,7 @@ impl Editor {
         requests: panels::Requests,
         ui: &egui::Ui,
         adobe: &[std::path::PathBuf],
-        adobe_key: Option<egui::Id>,
+        adobe_key: Option<(String, String)>,
     ) {
         let panels::Requests {
             auto: auto_request,
@@ -936,13 +937,11 @@ impl Editor {
             };
             if let Some(key) = adobe_key {
                 // Imported or unreadable, none of them is worth offering again.
-                ui.ctx().data_mut(|d| {
-                    if result.is_ok() {
-                        d.insert_temp(key, Vec::<std::path::PathBuf>::new());
-                    } else {
-                        d.remove::<Vec<std::path::PathBuf>>(key);
-                    }
-                });
+                if result.is_ok() {
+                    self.adobe_profiles.insert(key, Vec::new());
+                } else {
+                    self.adobe_profiles.remove(&key);
+                }
             }
             match result {
                 Ok(done) => {

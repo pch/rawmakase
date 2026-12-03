@@ -133,10 +133,6 @@ pub(crate) enum Event {
     },
     /// A Synchronize Folder scan finished, or failed.
     FolderSyncScanned(Box<crate::app::catalog::folder_sync::Scanned>),
-    /// Find on Disk's file picked for a photo.
-    FileOnDiskPicked(crate::catalog::PhotoId, PathBuf),
-    /// Import from Another Catalog's catalog file picked by the user.
-    CatalogImportPicked(PathBuf),
     /// Applying a synchronization finished: the catalog opened again.
     FolderSyncApplied(Result<Box<crate::app::catalog::folder_sync::Synced>, String>),
     /// A folder change waiting for the user's answer.
@@ -196,6 +192,17 @@ pub(crate) enum Event {
         crate::catalog::file_ops::OperationId,
         Box<Result<crate::catalog::file_ops::ItemOutcome, String>>,
     ),
+    /// Outcome of a uniform [`crate::app::shell::host::HostRequest`] file dialog.
+    HostDialog {
+        id: crate::app::shell::host::DialogId,
+        result: crate::app::shell::host::HostDialogResult,
+    },
+    /// Starting directory resolved off the UI thread for Find Missing Folder.
+    CatalogFolderDirectory {
+        action: crate::app::shell::dialogs::FolderAction,
+        current: crate::catalog::CatalogLocation,
+        directory: Option<PathBuf>,
+    },
     Monitor(PathBuf),
     /// The folder chosen for decoded images.
     DecodeCacheFolder(PathBuf),
@@ -560,9 +567,9 @@ pub(crate) struct RenderJob {
 /// the preview and the vectorscope's job.
 pub(crate) type ScopeFrame = Arc<crate::rendered::Rendered>;
 
-fn send(tx: &Sender<Event>, ctx: &egui::Context, event: Event) {
+fn send(tx: &Sender<Event>, wake: &crate::app::shell::host::Wake, event: Event) {
     let _ = tx.send(event);
-    ctx.request_repaint();
+    wake();
 }
 
 pub(crate) mod editable_preview;

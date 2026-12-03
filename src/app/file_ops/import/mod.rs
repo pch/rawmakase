@@ -25,6 +25,8 @@ use crate::app::Editor;
 use crate::app::export::naming::editor::{NameEditor, Outcome as EditorOutcome};
 use crate::app::export::naming::menu::{self, Choice as NamingChoice};
 use crate::app::export::naming::presets::{Library, Preset};
+use crate::app::shell::dialogs::DialogPurpose;
+use crate::app::shell::host::HostRequest;
 use crate::app::ui::design::{self, Tone, button, inset, radius, size, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::widgets::{self, plural, pretty_path};
@@ -38,8 +40,8 @@ use eframe::egui::{self, Vec2};
 use rawmakase_cancel::Cancel;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 
 mod scan;
 mod settings;
@@ -82,7 +84,7 @@ enum Scan {
 
 /// A folder chooser open for the source or the destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Pick {
+pub(in crate::app) enum Pick {
     Source,
     Destination,
 }
@@ -124,8 +126,8 @@ pub(super) struct Importing {
     catalog_reader: Option<crate::catalog::Catalog>,
     /// The run found a plan other than the one shown, which is shown now.
     changed: bool,
-    picked: Arc<Mutex<Option<(Pick, PathBuf)>>>,
-    picking: Arc<AtomicBool>,
+    /// A host folder chooser is open for the source or destination.
+    picking: bool,
     /// The source is the folder last imported from, not one chosen here: a
     /// card found among the drives takes its place.
     remembered_source: bool,
@@ -404,35 +406,6 @@ impl Importing {
     fn rename_sample(&self) -> Option<(String, Vec<String>)> {
         (!self.rows.is_empty()).then(|| self.example(&self.settings.naming.name_template()))
     }
-
-    /// Opens the system folder chooser on its own thread, so the dialog
-    /// keeps drawing.
-    fn choose_folder(&self, pick: Pick, ctx: &egui::Context) {
-        if self.picking.swap(true, Ordering::Relaxed) {
-            return;
-        }
-        let (picked, picking, ctx) = (self.picked.clone(), self.picking.clone(), ctx.clone());
-        let start = match pick {
-            Pick::Source => self.settings.source.clone(),
-            Pick::Destination => self.settings.destination.clone(),
-        };
-        std::thread::spawn(move || {
-            let mut dialog = rfd::FileDialog::new().set_title(match pick {
-                Pick::Source => "Import photos from",
-                Pick::Destination => "Import photos into",
-            });
-            if let Some(start) = start {
-                dialog = dialog.set_directory(start);
-            }
-            if let Some(folder) = dialog.pick_folder()
-                && let Ok(mut slot) = picked.lock()
-            {
-                *slot = Some((pick, folder));
-            }
-            picking.store(false, Ordering::Relaxed);
-            ctx.request_repaint();
-        });
-    }
 }
 
 impl Drop for Importing {
@@ -482,8 +455,7 @@ impl Editor {
             planning: None,
             catalog_reader: None,
             changed: false,
-            picked: Default::default(),
-            picking: Default::default(),
+            picking: false,
             remembered_source: true,
         };
         // The folder last imported from is scanned at once: listing the
@@ -925,33 +897,12 @@ impl Editor {
             self.file_ops.state = State::Idle;
             return;
         }
-        // A folder chosen in the system chooser.
-        let picked = d.picked.lock().ok().and_then(|mut p| p.take());
-        let mut rescan = false;
-        match picked {
-            Some((Pick::Source, folder)) => {
-                d.settings.source = Some(folder);
-                d.remembered_source = false;
-                rescan = true;
-            }
-            Some((Pick::Destination, folder)) => {
-                d.settings.destination = Some(folder);
-                d.choices.clear();
-                d.changed = false;
-            }
-            None => {}
-        }
         let palette = crate::app::ui::theme::palette(ctx);
         let mut shown = Shown::default();
         let response = egui::Modal::new(egui::Id::new("import-photos"))
             .frame(widgets::modal_frame(&palette).inner_margin(design::margin_same(inset::DIALOG)))
             .show(ctx, |ui| draw(ui, d, &palette, &mut shown));
-        if shown.choose_source {
-            d.choose_folder(Pick::Source, ctx);
-        }
-        if shown.choose_destination {
-            d.choose_folder(Pick::Destination, ctx);
-        }
+        let mut rescan = false;
         if let Some(source) = shown.source.take() {
             d.settings.source = Some(source);
             d.remembered_source = false;
@@ -983,12 +934,84 @@ impl Editor {
             self.file_ops.state = State::Idle;
             return;
         }
+        if shown.choose_source {
+            self.choose_import_folder(Pick::Source);
+        }
+        if shown.choose_destination {
+            self.choose_import_folder(Pick::Destination);
+        }
         self.import_editor_window(ctx);
         if shown.import {
             self.run_import();
             return;
         }
         self.plan_import();
+    }
+
+    /// Opens the host folder chooser for Import Photos' source or destination.
+    pub(in crate::app) fn choose_import_folder(&mut self, pick: Pick) {
+        let State::Importing(d) = &mut self.file_ops.state else {
+            return;
+        };
+        if d.picking {
+            return;
+        }
+        d.picking = true;
+        let dialog = d.id;
+        let directory = match pick {
+            Pick::Source => d.settings.source.clone(),
+            Pick::Destination => d.settings.destination.clone(),
+        };
+        let title = match pick {
+            Pick::Source => "Import photos from",
+            Pick::Destination => "Import photos into",
+        };
+        self.request_file_dialog(
+            HostRequest::PickFolder {
+                title: Some(title.into()),
+                directory,
+            },
+            DialogPurpose::ImportFolder { dialog, pick },
+        );
+    }
+
+    /// Applies a host folder chooser result to the matching Import Photos dialog.
+    pub(in crate::app) fn finish_import_folder_pick(
+        &mut self,
+        dialog: u64,
+        pick: Pick,
+        folder: Option<PathBuf>,
+    ) {
+        let (events, context) = (self.tx.clone(), self.context.clone());
+        let State::Importing(d) = &mut self.file_ops.state else {
+            return;
+        };
+        if d.id != dialog {
+            return;
+        }
+        d.picking = false;
+        let Some(folder) = folder else {
+            return;
+        };
+        match pick {
+            Pick::Source => {
+                d.settings.source = Some(folder);
+                d.remembered_source = false;
+                d.rescan(&events, &context);
+            }
+            Pick::Destination => {
+                d.settings.destination = Some(folder);
+                d.choices.clear();
+                d.changed = false;
+            }
+        }
+    }
+
+    /// Chooses `folder` as the source, as the host folder chooser would.
+    #[cfg(test)]
+    pub(in crate::app) fn import_source(&mut self, folder: &Path) {
+        let dialog = self.file_ops.importing().id;
+        self.finish_import_folder_pick(dialog, Pick::Source, Some(folder.to_path_buf()));
     }
 }
 
@@ -2016,12 +2039,10 @@ impl super::FileOps {
     pub(in crate::app) fn import_running(&self) -> bool {
         matches!(self.state, State::ImportRunning(_))
     }
-    /// Chooses `folder` as the source, as the folder chooser would.
-    pub(in crate::app) fn import_source(&mut self, folder: &Path) {
-        *self.importing().picked.lock().unwrap() = Some((Pick::Source, folder.to_path_buf()));
+    pub(in crate::app) fn close_import_for_test(&mut self) {
+        self.state = State::Idle;
     }
-    /// Chooses `folder` as the destination (at once: a source may be
-    /// waiting in the chooser's slot).
+    /// Chooses `folder` as the destination.
     pub(in crate::app) fn import_destination(&mut self, folder: &Path) {
         let d = self.importing();
         d.settings.destination = Some(folder.to_path_buf());

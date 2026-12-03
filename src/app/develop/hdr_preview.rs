@@ -199,7 +199,7 @@ pub(in crate::app) struct HdrPreview {
 }
 
 impl HdrPreview {
-    pub(in crate::app) fn new(ctx: egui::Context) -> Self {
+    pub(in crate::app) fn new(wake: crate::app::shell::host::Wake) -> Self {
         let done: Arc<Mutex<[Option<Outcome>; SLOTS]>> = Arc::default();
         let out = done.clone();
         let worker = Latest::with_lanes(SLOTS, move |job: Job| {
@@ -211,7 +211,7 @@ impl HdrPreview {
             out.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)[job.slot.lane()] =
                 Some((job.attempt, result));
-            ctx.request_repaint();
+            wake();
         });
         Self {
             worker,
@@ -611,7 +611,7 @@ mod tests {
             crate::app::preferences::session::Session::default(),
             false,
         );
-        let mut preview = HdrPreview::new(ctx);
+        let mut preview = HdrPreview::new(crate::app::shell::host::noop_wake());
         let key = Key::new(&image, &hdr_recipe(), None, Part::Whole(16), 4.);
         preview.request(Slot::Whole, key.clone(), image.clone());
         let done = finished(&preview, Slot::Whole).1.expect("an HDR master");
@@ -636,7 +636,7 @@ mod tests {
         );
         let mut recipe = hdr_recipe();
         recipe.exposure = 3.;
-        let mut preview = HdrPreview::new(ctx);
+        let mut preview = HdrPreview::new(crate::app::shell::host::noop_wake());
         let key = Key::new(&image, &recipe, None, Part::Whole(16), 1.);
         preview.request(Slot::OverlayWhole, key.clone(), image.clone());
         preview.request(Slot::Whole, key, image);
@@ -659,7 +659,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (_, image) =
             crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), false);
-        let mut preview = HdrPreview::new(ctx);
+        let mut preview = HdrPreview::new(crate::app::shell::host::noop_wake());
         let key = Key::new(&image, &hdr_recipe(), None, Part::Region([4, 2, 10, 6]), 4.);
         preview.request(Slot::Region, key.clone(), image);
         let done = finished(&preview, Slot::Region).1.expect("an HDR region");
@@ -674,7 +674,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (_, image) =
             crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), false);
-        let mut preview = HdrPreview::new(ctx);
+        let mut preview = HdrPreview::new(crate::app::shell::host::noop_wake());
         // The worker is stopped, so the jobs stay queued and their flags can be read.
         let _ = preview.worker.stop();
         let key = |edge| Key::new(&image, &hdr_recipe(), None, Part::Whole(edge), 4.);
@@ -714,7 +714,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (_, image) =
             crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), false);
-        let mut preview = HdrPreview::new(ctx);
+        let mut preview = HdrPreview::new(crate::app::shell::host::noop_wake());
         let _ = preview.worker.stop();
         let key = Key::new(&image, &hdr_recipe(), None, Part::Region([0, 0, 8, 8]), 4.);
         preview.request(Slot::Region, key.clone(), image.clone());
@@ -743,7 +743,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (_, image) =
             crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), false);
-        let mut preview = HdrPreview::new(ctx);
+        let mut preview = HdrPreview::new(crate::app::shell::host::noop_wake());
         let _ = preview.worker.stop();
         let key = |part| Key::new(&image, &hdr_recipe(), None, part, 4.);
         for slot in Slot::ALL {
@@ -775,7 +775,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (_, image) =
             crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), false);
-        let mut preview = HdrPreview::new(ctx);
+        let mut preview = HdrPreview::new(crate::app::shell::host::noop_wake());
         let a = Key::new(&image, &hdr_recipe(), None, Part::Whole(16), 4.);
         let b = Key::new(&image, &hdr_recipe(), None, Part::Whole(24), 4.);
         let done = |key: &Key| Done {
@@ -821,7 +821,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (_, image) =
             crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), false);
-        let mut preview = HdrPreview::new(ctx);
+        let mut preview = HdrPreview::new(crate::app::shell::host::noop_wake());
         let key = Key::new(&image, &hdr_recipe(), None, Part::Whole(16), 4.);
         preview.request(Slot::Whole, key.clone(), image);
         let start = std::time::Instant::now();

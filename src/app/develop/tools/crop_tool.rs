@@ -88,6 +88,7 @@ impl crate::app::Editor {
         let r = self.document.edit.recipe_mut();
         r.crop = crop::swap_orientation(r.crop, photo.into());
         self.view.aspect = crop::swapped_aspect(self.view.aspect, photo.into());
+        self.fit_aspect();
     }
     /// The Crop tool's keys: X swaps the crop's orientation, A locks or unlocks its
     /// aspect, O cycles the guide overlay
@@ -149,6 +150,7 @@ impl crate::app::Editor {
         let shown = crop::aspect_shown(self.document.edit.recipe().crop, photo.into());
         self.view.aspect = shown;
         self.view.chosen_aspect = crop::chosen_aspect(shown);
+        self.fit_aspect();
         let _ = self.save_session();
     }
     /// Changes the guide overlay, saved in the session as a view preference.

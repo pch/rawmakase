@@ -6,6 +6,7 @@ use crate::catalog::PhotoId;
 use crate::export_settings::NameContext;
 use crate::export_settings::{Destination, Format};
 use name_read::{FileFields, Status};
+use std::sync::{Arc, Mutex};
 
 /// An editor on a catalog of two copies of the synthetic chart DNG and a JPEG.
 fn editor() -> anyhow::Result<(tempfile::TempDir, Editor, Vec<PhotoId>, egui::Context)> {

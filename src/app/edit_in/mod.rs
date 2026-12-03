@@ -716,7 +716,16 @@ impl Editor {
     /// With no change announced nothing is looked at and no pass is asked
     /// for: following costs nothing while the files rest. Called each pass,
     /// also while the window is behind another.
+    #[allow(dead_code)]
     pub(in crate::app) fn watch_sent(&mut self, ctx: &eframe::egui::Context) {
+        self.watch_sent_at(std::time::Instant::now(), ctx);
+    }
+
+    pub(in crate::app) fn watch_sent_at(
+        &mut self,
+        now: std::time::Instant,
+        ctx: &eframe::egui::Context,
+    ) {
         let library = self.library.as_deref();
         let open = library.map(|l| l.session.catalog().location());
         self.edit_in.sent.retain(|s| match (&s.catalog, s.photo) {
@@ -744,10 +753,9 @@ impl Editor {
             self.edit_in.due = None;
             return;
         }
-        let now = std::time::Instant::now();
         let due = *self.edit_in.due.get_or_insert(now);
         if due > now {
-            ctx.request_repaint_after(due - now);
+            self.schedule_at(due);
             return;
         }
         if self.edit_in.looking {

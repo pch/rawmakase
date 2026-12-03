@@ -285,7 +285,7 @@ impl Map {
             && let Some(root) = &self.root
         {
             let fetcher = self.fetcher.get_or_insert_with(|| {
-                Fetcher::new(root.clone(), self.net.clone(), ui.ctx().clone())
+                Fetcher::new(root.clone(), self.net.clone(), super::wake(ui.ctx()))
             });
             fetcher.want(&source.template, missing);
         }

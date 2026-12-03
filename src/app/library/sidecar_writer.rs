@@ -5,13 +5,13 @@
 //! connection, modeled on [`crate::app::develop::autosave`]: panics are caught
 //! per command and reset the connection, and a lost worker clears busy state
 //! and respawns on the next request.
+use crate::app::shell::host::Wake;
 use crate::app::ui::widgets::plural;
 use crate::catalog::{
     Catalog, CatalogLocation, PhotoId, SidecarAcquire, SidecarNaming, SidecarWriteOutcome,
     write_sidecar_file,
 };
 use crate::xmp::sidecar::{SidecarFields, SidecarMetadata};
-use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -264,7 +264,7 @@ struct WorkerHandle {
 /// Background XMP sidecar writer owned by [`super::Library`].
 pub(in crate::app) struct SidecarWriter {
     location: CatalogLocation,
-    ctx: egui::Context,
+    ctx: Wake,
     pause_gate: Arc<PauseGate>,
     stop_flag: Arc<AtomicBool>,
     manual_waiting: Arc<AtomicBool>,
@@ -278,7 +278,7 @@ pub(in crate::app) struct SidecarWriter {
 }
 
 impl SidecarWriter {
-    pub(in crate::app) fn new(location: CatalogLocation, ctx: egui::Context) -> Self {
+    pub(in crate::app) fn new(location: CatalogLocation, ctx: Wake) -> Self {
         Self {
             location,
             ctx,
@@ -734,7 +734,7 @@ fn worker_loop(
     location: CatalogLocation,
     rx: Receiver<Command>,
     tx: Sender<WorkerEvent>,
-    ctx: egui::Context,
+    ctx: Wake,
     pause_gate: Arc<PauseGate>,
     stop_flag: Arc<AtomicBool>,
     manual_waiting: Arc<AtomicBool>,
@@ -840,7 +840,7 @@ fn apply_auto_next(
     catalog: &mut Option<Catalog>,
     auto_deadline: &mut Option<Instant>,
     tx: &Sender<WorkerEvent>,
-    ctx: &egui::Context,
+    ctx: &Wake,
 ) {
     match res {
         Ok(Ok(AutoFlushNext::Done)) => {}
@@ -855,14 +855,14 @@ fn apply_auto_next(
             let _ = tx.send(WorkerEvent::Panicked(format!(
                 "Sidecar writer error: {e:#}"
             )));
-            ctx.request_repaint();
+            ctx();
         }
         Err(_) => {
             *catalog = None;
             let _ = tx.send(WorkerEvent::Panicked(
                 "Writing XMP sidecars stopped unexpectedly".into(),
             ));
-            ctx.request_repaint();
+            ctx();
         }
     }
 }
@@ -871,7 +871,7 @@ fn handle_panic_result(
     res: std::thread::Result<anyhow::Result<()>>,
     catalog: &mut Option<Catalog>,
     tx: &Sender<WorkerEvent>,
-    ctx: &egui::Context,
+    ctx: &Wake,
 ) {
     match res {
         Ok(Ok(())) => {}
@@ -880,14 +880,14 @@ fn handle_panic_result(
             let _ = tx.send(WorkerEvent::Panicked(format!(
                 "Sidecar writer error: {e:#}"
             )));
-            ctx.request_repaint();
+            ctx();
         }
         Err(_) => {
             *catalog = None;
             let _ = tx.send(WorkerEvent::Panicked(
                 "Writing XMP sidecars stopped unexpectedly".into(),
             ));
-            ctx.request_repaint();
+            ctx();
         }
     }
 }
@@ -901,7 +901,7 @@ fn run_auto_flush(
     stop_flag: &AtomicBool,
     manual_waiting: &AtomicBool,
     tx: &Sender<WorkerEvent>,
-    ctx: &egui::Context,
+    ctx: &Wake,
     write_fn: WriteFn,
 ) -> anyhow::Result<AutoFlushNext> {
     let catalog = ensure_catalog(catalog_slot, location)?;
@@ -912,7 +912,7 @@ fn run_auto_flush(
             deferred: 0,
             report: SidecarWriteReport::default(),
         });
-        ctx.request_repaint();
+        ctx();
         return Ok(AutoFlushNext::Done);
     }
 
@@ -930,7 +930,7 @@ fn run_auto_flush(
             deferred: deferred.count(),
             report: SidecarWriteReport::default(),
         });
-        ctx.request_repaint();
+        ctx();
         return Ok(AutoFlushNext::Done);
     }
 
@@ -940,7 +940,7 @@ fn run_auto_flush(
         manual: false,
         total,
     });
-    ctx.request_repaint();
+    ctx();
 
     let mut report = SidecarWriteReport::default();
     let mut next = AutoFlushNext::Done;
@@ -1002,14 +1002,14 @@ fn run_auto_flush(
             done: index + 1,
             total,
         });
-        ctx.request_repaint();
+        ctx();
     }
 
     let _ = tx.send(WorkerEvent::AutoFinished {
         deferred: deferred.count(),
         report,
     });
-    ctx.request_repaint();
+    ctx();
     Ok(next)
 }
 
@@ -1023,7 +1023,7 @@ fn run_manual_save(
     pause_gate: &Arc<PauseGate>,
     stop_flag: &AtomicBool,
     tx: &Sender<WorkerEvent>,
-    ctx: &egui::Context,
+    ctx: &Wake,
     write_fn: WriteFn,
 ) -> anyhow::Result<()> {
     let catalog = ensure_catalog(catalog_slot, location)?;
@@ -1034,7 +1034,7 @@ fn run_manual_save(
         manual: true,
         total,
     });
-    ctx.request_repaint();
+    ctx();
 
     let mut report = SidecarWriteReport::default();
     let creator_tool = format!("RAWmakase {}", env!("CARGO_PKG_VERSION"));
@@ -1085,14 +1085,14 @@ fn run_manual_save(
             done: index + 1,
             total,
         });
-        ctx.request_repaint();
+        ctx();
     }
 
     let _ = tx.send(WorkerEvent::ManualFinished {
         deferred: deferred.count(),
         report,
     });
-    ctx.request_repaint();
+    ctx();
     Ok(())
 }
 

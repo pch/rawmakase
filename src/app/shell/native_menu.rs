@@ -238,7 +238,10 @@ impl Editor {
             Action::ImportPhotos => self.request_import(),
             Action::Export => self.open_export_dialog(),
             Action::EditIn => self.edit_in_chosen(0),
-            Action::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Action::Close => {
+                self.close.request_host_close();
+                self.apply_pending_quit_decision(ctx);
+            }
             Action::Undo => self.undo(),
             Action::Redo => self.redo(),
             Action::Cut => ctx.send_viewport_cmd(egui::ViewportCommand::RequestCut),

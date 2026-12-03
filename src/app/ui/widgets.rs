@@ -162,6 +162,53 @@ pub(in crate::app) fn collapsed_adjustment_section(
 ) -> bool {
     section_header(ui, title, HeaderButton::Reset, None, false, step, contents)
 }
+/// Seeds egui's section open/collapsed/solo widget cache from session state.
+pub(in crate::app) fn seed_sections(
+    ctx: &egui::Context,
+    collapsed: &std::collections::BTreeSet<String>,
+    expanded: &std::collections::BTreeSet<String>,
+    solo: &std::collections::BTreeSet<String>,
+) {
+    ctx.data_mut(|d| {
+        d.insert_temp(collapsed_sections_id(), collapsed.clone());
+        d.insert_temp(expanded_sections_id(), expanded.clone());
+        d.insert_temp(solo_sections_id(), solo.clone());
+    });
+}
+
+/// Copies any section open/collapsed/solo changes back from egui's widget cache
+/// into the editor's session state, returning `true` if anything changed.
+pub(in crate::app) fn collect_sections(
+    ctx: &egui::Context,
+    collapsed: &mut std::collections::BTreeSet<String>,
+    expanded: &mut std::collections::BTreeSet<String>,
+    solo: &mut std::collections::BTreeSet<String>,
+) -> bool {
+    let mut changed = false;
+    if let Some(next) =
+        ctx.data(|d| d.get_temp::<std::collections::BTreeSet<String>>(collapsed_sections_id()))
+        && next != *collapsed
+    {
+        *collapsed = next;
+        changed = true;
+    }
+    if let Some(next) =
+        ctx.data(|d| d.get_temp::<std::collections::BTreeSet<String>>(expanded_sections_id()))
+        && next != *expanded
+    {
+        *expanded = next;
+        changed = true;
+    }
+    if let Some(next) =
+        ctx.data(|d| d.get_temp::<std::collections::BTreeSet<String>>(solo_sections_id()))
+        && next != *solo
+    {
+        *solo = next;
+        changed = true;
+    }
+    changed
+}
+
 /// Where the set of collapsed section titles lives in egui memory; the editor
 /// seeds it from the session and saves it back when it changes.
 pub(in crate::app) fn collapsed_sections_id() -> egui::Id {
