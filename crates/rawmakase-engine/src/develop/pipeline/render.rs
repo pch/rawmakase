@@ -62,7 +62,7 @@ pub(crate) fn render_base(
     space: crate::color::OutputSpace,
 ) -> Result<(Rendered, Option<Arc<MaskWeights>>)> {
     ensure!(
-        stages.as_ref().is_none_or(|s| s.space == space),
+        stages.as_ref().is_none_or(|s| s.space() == space),
         "A preview renders in its stages' space"
     );
     let mut base = r.clone();

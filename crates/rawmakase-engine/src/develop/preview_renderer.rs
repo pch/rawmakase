@@ -134,15 +134,18 @@ pub(crate) struct Stages<'a> {
     pub(crate) hdr: Option<f32>,
     /// Crop override for negative measurements while displaying the uncropped frame.
     pub(crate) measure_crop: Option<super::MeasureCrop>,
-    /// The space the pixels are encoded in: sRGB, or ProPhoto for a threshold view
-    /// ([`PreviewRenderer::set_threshold`]), which is never presented.
-    pub(crate) space: crate::color::OutputSpace,
+    /// The threshold view the render shows in place of the photo
+    /// ([`PreviewRenderer::set_threshold`]), if any.
+    pub(crate) threshold: Option<crate::rendered::ClipSide>,
 }
 impl Stages<'_> {
-    /// Whether the render is for a threshold view, which marks the pixels outside
-    /// the photo ([`super::threshold::mark_outside`]).
-    pub(crate) fn threshold(&self) -> bool {
-        self.space == crate::color::OutputSpace::ProPhoto
+    /// The space the pixels are encoded in: sRGB, or ProPhoto for a threshold view,
+    /// which is judged in Melissa RGB ([`super::threshold`]).
+    pub(crate) fn space(&self) -> crate::color::OutputSpace {
+        match self.threshold {
+            Some(_) => crate::color::OutputSpace::ProPhoto,
+            None => crate::color::OutputSpace::Srgb,
+        }
     }
 }
 /// Pixel budget of a reduced 100% drag preview.
@@ -386,13 +389,6 @@ impl PreviewRenderer {
         }
         self.threshold = side;
         self.backend.keep_denoised = side.is_some();
-    }
-    /// The space the stages render in: ProPhoto for a threshold view.
-    fn space(&self) -> crate::color::OutputSpace {
-        match self.threshold {
-            Some(_) => crate::color::OutputSpace::ProPhoto,
-            None => crate::color::OutputSpace::Srgb,
-        }
     }
     /// The recipe a render shows: a threshold view judges the swatches as they
     /// adjust the photo, as an export does, since Visualize Range draws on sRGB
@@ -652,13 +648,12 @@ impl PreviewRenderer {
             ai.as_ref(),
             max_edge,
             region,
-            stages.space,
+            stages.space(),
             cancel,
             Some(&mut stages),
         )
     }
     fn stages<'a>(&'a mut self, display: Option<&'a gpu::Display>) -> Stages<'a> {
-        let space = self.space();
         Stages {
             cache: &mut self.cache,
             retouch: &mut self.retouch,
@@ -666,7 +661,7 @@ impl PreviewRenderer {
             display,
             hdr: None,
             measure_crop: self.measure_crop,
-            space,
+            threshold: self.threshold,
         }
     }
     /// Fit and zoomed-out views from the smallest pyramid level with at least one
@@ -902,7 +897,7 @@ impl PreviewRenderer {
             display,
             hdr: Some(headroom),
             measure_crop: None,
-            space: crate::color::OutputSpace::Srgb,
+            threshold: None,
         };
         quality::render_level(
             &scene,

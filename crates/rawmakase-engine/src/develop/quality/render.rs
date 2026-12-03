@@ -371,8 +371,8 @@ pub(crate) fn render_level_for(
     if stages.hdr.is_some() {
         return Err(HdrNotOnGpu.into());
     }
-    let space = stages.space;
-    let threshold = stages.threshold();
+    let space = stages.space();
+    let threshold = stages.threshold.is_some();
     let (mut out, weights) = develop::render_base(
         &toned,
         &tonal_recipe,
@@ -620,7 +620,7 @@ pub(crate) fn render_preview(
     mut stages: Option<&mut Stages>,
 ) -> Result<Rendering> {
     ensure!(
-        stages.as_ref().is_none_or(|s| s.space == space),
+        stages.as_ref().is_none_or(|s| s.space() == space),
         "A preview renders in its stages' space"
     );
     cancel.check("Render superseded")?;
@@ -778,7 +778,7 @@ pub(crate) fn render_preview(
     // A threshold view's render is marked on the grid it sampled, which needs it
     // unresized: a Fit smaller than the photo comes from the pyramid
     // (`render_level_for`), and a resize would blend the marks into their neighbors.
-    if stages.as_ref().is_some_and(|s| s.threshold()) {
+    if stages.as_ref().is_some_and(|s| s.threshold.is_some()) {
         let mut out = crop(out, [x - left, y - top, w, h]);
         develop::threshold::mark_outside(&mut out, &source.image, r, &g, [x, y, w, h]);
         return Ok(Rendering::pixels(out));
