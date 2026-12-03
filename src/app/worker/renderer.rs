@@ -395,7 +395,10 @@ fn render(
         }
         edit
     });
-    let drafts = sharpened.is_none();
+    // An Alt view comes at full resolution alone (see the test
+    // `an_alt_view_shows_no_reduced_preview_while_its_slider_moves`), and its
+    // render, read back from the GPU, says nothing of how quick the photo's is.
+    let drafts = !replaced;
     let RendererState {
         processor,
         textures,
@@ -796,7 +799,9 @@ fn render(
                         zoomed_display.as_ref(),
                     )?;
                     // Only a frame presented on the GPU is finished when it returns.
-                    region_drafts.rendered(started.elapsed(), matches!(out, Output::Frame(_)));
+                    if drafts {
+                        region_drafts.rendered(started.elapsed(), matches!(out, Output::Frame(_)));
+                    }
                     out
                 };
                 let gpu = processor.used_gpu();
@@ -876,7 +881,9 @@ fn render(
                 Cancel::new(&job.cancel),
                 whole.as_ref(),
             )?;
-            fit_drafts.rendered(started.elapsed(), matches!(out, Output::Frame(_)));
+            if drafts {
+                fit_drafts.rendered(started.elapsed(), matches!(out, Output::Frame(_)));
+            }
             let gpu = processor.used_gpu();
             let hdr = hdr_frame(processor, &out, whole.as_ref(), &|p, headroom, display| {
                 p.render_hdr_to(
@@ -1678,12 +1685,12 @@ mod tests {
             .collect();
         assert_eq!(region, cropped);
     }
-    /// While a Sharpening slider is held with Alt, its view comes at full
-    /// resolution only: a reduced preview, sharpened at another scale, would
-    /// flash a different view while the slider moves. Moving the Sharpening
+    /// While a slider is held with Alt, its view comes at full resolution only: a
+    /// reduced preview, sharpened at another scale or judged on averaged pixels,
+    /// would flash a different view while the slider moves. Moving the Sharpening
     /// sliders redraws the view from the render already made.
     #[test]
-    fn a_sharpening_view_shows_no_reduced_preview_while_its_slider_moves() {
+    fn an_alt_view_shows_no_reduced_preview_while_its_slider_moves() {
         use crate::app::worker::Overlay;
         use crate::develop::sharpening::SharpeningPreview;
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1765,6 +1772,15 @@ mod tests {
             );
             last = next;
         }
+        // Alt pressed on Whites: the threshold view too comes at full resolution
+        // alone. A reduced one would average small clipped spots away, which then
+        // pop back in with the full frame.
+        let whites = Overlay::Threshold(crate::rendered::ClipSide::Highlights);
+        shown(&recipe, whites);
+        recipe.exposure = 0.8;
+        let held = shown(&recipe, whites);
+        assert_eq!(held.len(), 1, "the full region alone");
+        assert_eq!(held[0].0, RenderStage::Region);
     }
     /// A sharpening view is rendered from a stripped recipe (no sharpening,
     /// grain or post-crop vignette), so it must not overwrite the minimap,
