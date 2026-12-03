@@ -157,6 +157,12 @@ pub(in crate::app) struct Sent {
     announced: u64,
     /// Its latest launch, so an earlier launch's failure ends nothing.
     launch: u64,
+    /// True once at least one launch of this file succeeded, so a later failed
+    /// launch does not stop watching an editor that is already open.
+    opened: bool,
+    /// Launch ids still awaiting their result; a failed launch drops the watch
+    /// only when none succeeded and none remains in flight.
+    launching: Vec<u64>,
     /// Its version was taken up, but the photo shown is still to be opened
     /// again from it.
     reopen: bool,
@@ -629,6 +635,7 @@ impl Editor {
         // save not taken up yet is looked at.
         if let Some(sent) = self.edit_in.sent.iter_mut().find(|s| s.path == file) {
             sent.launch = launch;
+            sent.launching.push(launch);
             sent.pending = true;
             sent.announced += 1;
         } else {
@@ -644,6 +651,8 @@ impl Editor {
                     retries: 0,
                     announced: 0,
                     launch,
+                    opened: false,
+                    launching: vec![launch],
                     reopen: false,
                 }),
                 Err(e) => {
@@ -689,18 +698,38 @@ impl Editor {
         );
     }
 
-    /// The program for a file was started, or could not be: one that wasn't
-    /// is no longer followed.
+    /// The program for a file was started, or could not be: a file whose
+    /// launch fails is unwatched only if no earlier launch opened it and no
+    /// other launch for it is still in flight.
     pub(in crate::app) fn editor_launched(&mut self, launched: Launched) {
         let name = file_name(&launched.file);
         match launched.result {
-            Ok(()) => self
-                .messages
-                .done(format!("Opened {name} in {}", launched.program)),
-            Err(why) => {
-                self.edit_in
+            Ok(()) => {
+                if let Some(sent) = self
+                    .edit_in
                     .sent
-                    .retain(|s| s.path != launched.file || s.launch != launched.launch);
+                    .iter_mut()
+                    .find(|s| s.path == launched.file)
+                {
+                    sent.opened = true;
+                    sent.launching.retain(|&id| id != launched.launch);
+                }
+                self.messages
+                    .done(format!("Opened {name} in {}", launched.program));
+            }
+            Err(why) => {
+                if let Some(index) = self
+                    .edit_in
+                    .sent
+                    .iter()
+                    .position(|s| s.path == launched.file)
+                {
+                    let sent = &mut self.edit_in.sent[index];
+                    sent.launching.retain(|&id| id != launched.launch);
+                    if !sent.opened && sent.launching.is_empty() {
+                        self.edit_in.sent.remove(index);
+                    }
+                }
                 self.messages.warn(format!(
                     "{name} was saved, but not opened in {}: {why}",
                     launched.program
@@ -966,14 +995,10 @@ impl Editor {
                 .filter(|p| p.path == *path)
                 .map(|p| p.id)
                 .collect();
-            for id in &ids {
-                library
-                    .session
-                    .follow_rewritten_file(*id, was, now)
-                    .map_err(|e| {
-                        NotFollowed::Later(format!("its edit could not follow it: {e:#}"))
-                    })?;
-            }
+            library
+                .session
+                .follow_rewritten_files(&ids, was, now)
+                .map_err(|e| NotFollowed::Later(format!("its edit could not follow it: {e:#}")))?;
             library.file_rewritten(path);
             self.refresh_previews(&ids);
         }

@@ -1265,6 +1265,117 @@ fn stale_results_leave_newer_news_standing() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Re-launching a file already opened in an external editor must not stop
+/// following it if the second launch fails.
+#[test]
+fn a_failed_second_launch_keeps_following_an_already_opened_file() -> anyhow::Result<()> {
+    let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.JPG"])?;
+    e.edit_in.launched = Some(Vec::new());
+    let path = e
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(ids[0])
+        .unwrap()
+        .path
+        .clone();
+    let catalog = e
+        .library
+        .as_ref()
+        .unwrap()
+        .session
+        .catalog()
+        .location()
+        .clone();
+    e.launch_editor(dir.path(), &path, Some(&catalog), Some(ids[0]));
+    let first = e.edit_in.sent[0].launch;
+    e.editor_launched(Launched {
+        file: path.clone(),
+        launch: first,
+        program: "Editor 1".into(),
+        result: Ok(()),
+    });
+    e.launch_editor(dir.path(), &path, Some(&catalog), Some(ids[0]));
+    let second = e.edit_in.sent[0].launch;
+    e.editor_launched(Launched {
+        file: path,
+        launch: second,
+        program: "Editor 2".into(),
+        result: Err("not found".into()),
+    });
+    assert_eq!(
+        e.edit_in.sent.len(),
+        1,
+        "a failed second launch must not drop the watch for the already-running editor"
+    );
+    Ok(())
+}
+
+/// If the first (and only) launch fails, the file is no longer followed; if
+/// two launches are in flight, the first failing keeps the watch until the
+/// second resolves.
+#[test]
+fn a_failed_only_launch_stops_following_the_file() -> anyhow::Result<()> {
+    let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.JPG"])?;
+    e.edit_in.launched = Some(Vec::new());
+    let path = e
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(ids[0])
+        .unwrap()
+        .path
+        .clone();
+    let catalog = e
+        .library
+        .as_ref()
+        .unwrap()
+        .session
+        .catalog()
+        .location()
+        .clone();
+    e.launch_editor(dir.path(), &path, Some(&catalog), Some(ids[0]));
+    let first = e.edit_in.sent[0].launch;
+    e.editor_launched(Launched {
+        file: path.clone(),
+        launch: first,
+        program: "Editor".into(),
+        result: Err("not found".into()),
+    });
+    assert!(
+        e.edit_in.sent.is_empty(),
+        "single failed launch drops watch"
+    );
+
+    // Two concurrent launches: first failing keeps watch until second also fails.
+    e.launch_editor(dir.path(), &path, Some(&catalog), Some(ids[0]));
+    let l1 = e.edit_in.sent[0].launch;
+    e.launch_editor(dir.path(), &path, Some(&catalog), Some(ids[0]));
+    let l2 = e.edit_in.sent[0].launch;
+    e.editor_launched(Launched {
+        file: path.clone(),
+        launch: l2,
+        program: "Editor 2".into(),
+        result: Err("not found".into()),
+    });
+    assert_eq!(
+        e.edit_in.sent.len(),
+        1,
+        "watch must stay while earlier launch is still in flight"
+    );
+    e.editor_launched(Launched {
+        file: path,
+        launch: l1,
+        program: "Editor 1".into(),
+        result: Err("not found".into()),
+    });
+    assert!(
+        e.edit_in.sent.is_empty(),
+        "watch drops once every in-flight launch has failed"
+    );
+    Ok(())
+}
+
 /// The watching thread ends, dropping the system watcher, once asked; a
 /// folder on this computer's own drive gets no slow look.
 #[test]
