@@ -475,12 +475,12 @@ impl PreviewRenderer {
             Rendering::Frame(frame) => return Ok(Output::Frame(frame)),
             Rendering::Hdr(_) => anyhow::bail!("An SDR render gave an HDR master"),
         };
+        if self.unjudged {
+            return Ok(Output::Pixels(self.view(pixels), Default::default()));
+        }
         if self.threshold.is_some() {
             let judged = crate::rendered::Judged::of(&pixels.pixels);
             return Ok(Output::Pixels(self.view(pixels), judged));
-        }
-        if self.unjudged {
-            return Ok(Output::Pixels(pixels, Default::default()));
         }
         // Back to the photo's space after the render, even one that panics.
         struct Judging<'a>(&'a mut PreviewRenderer);
@@ -1425,6 +1425,26 @@ mod tests {
         p.set_threshold(None);
         let photo = p.render(&im, &recipe, 0, None, Cancel::NEVER).unwrap();
         assert_eq!(photo.pixels, srgb.pixels);
+    }
+    /// A renderer with no histogram or warnings to judge judges nothing, a threshold
+    /// view's pixels included: it shows the view and gives an empty judgement.
+    #[test]
+    fn an_unjudged_threshold_view_judges_nothing() {
+        use crate::rendered::{ClipSide, Judged};
+        let im = image(16, 12, 0.4);
+        let mut p = PreviewRenderer::default();
+        p.set_judged(false);
+        p.set_threshold(Some(ClipSide::Highlights));
+        let Ok(Output::Pixels(view, judged)) =
+            p.render_to(&im, &Recipe::default(), 0, None, Cancel::NEVER, None)
+        else {
+            panic!("pixels");
+        };
+        assert_eq!(judged, Judged::default());
+        assert!(
+            view.pixels.iter().flatten().all(|v| *v == 0. || *v == 1.),
+            "the view"
+        );
     }
     /// A judging render that panics leaves the renderer in the photo's space: its next
     /// render is sRGB again.
