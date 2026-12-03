@@ -1462,14 +1462,41 @@ impl crate::app::Editor {
             self.view.compare == before_after::Compare::CameraThumbnail,
             "the camera's thumbnail is shown",
         )?;
-        // Visualizations render into the SDR rendition: the clipping warning,
-        // Remove's spots, a mask's overlay and Point Color's range.
+        // Visualizations render into the SDR rendition: the clipping warning where
+        // the master doesn't judge it, Remove's spots, a mask's overlay and Point
+        // Color's range.
         refuse(
-            self.view.clipping.overlay().any()
+            self.sdr_clipping().any()
                 || self.overlay() != crate::app::worker::Overlay::None
                 || self.visualized_swatch().is_some(),
             "a visualization is shown",
         )
+    }
+    /// As [`Self::hdr_refused`], for a side beside the edit: the master's clipping
+    /// warning is drawn over the photo Develop renders alone, as Visualize HDR is, so
+    /// a side with the warning on shows its SDR rendition's.
+    pub(in crate::app) fn hdr_side_refused(&self) -> Result<(), &'static str> {
+        self.hdr_refused()?;
+        match self.view.clipping.overlay().any() {
+            true => Err("a visualization is shown"),
+            false => Ok(()),
+        }
+    }
+    /// Whether the clipping warning (J) judges the master of the photo Develop
+    /// renders, as Lightroom Classic 15.6's does while its SDR preview is off and as
+    /// a slider's threshold view does ([`Self::hdr_threshold`]): drawn over it by the
+    /// HDR preview's overlay slots ([`Self::hdr_overlay_due`]), not into the SDR
+    /// rendition.
+    pub(in crate::app) fn clipping_judges_master(&self) -> bool {
+        self.view.clipping.overlay().any() && self.hdr_threshold().is_some()
+    }
+    /// The clipping warnings the SDR rendition of the photo Develop renders draws:
+    /// none where the master judges them ([`Self::clipping_judges_master`]).
+    pub(in crate::app) fn sdr_clipping(&self) -> crate::rendered::ClipOverlay {
+        match self.clipping_judges_master() {
+            true => crate::rendered::ClipOverlay::NONE,
+            false => self.view.clipping.overlay(),
+        }
     }
     /// How a slider's threshold view judges the edit, as Lightroom's does: an edit with
     /// HDR on whose master renders, unless Preview for SDR display is on, by its
@@ -1554,13 +1581,23 @@ impl crate::app::Editor {
         let max_edge = self.render_edges(&g).max_edge;
         self.hdr_due_for(image, &recipe, self.region_in(&g), max_edge)
     }
-    /// Visualize HDR's overlay due over the photo Develop's viewport renders (the edit,
-    /// or Before alone), at its zoom: wherever its master renders, whatever the
-    /// display shows, as the histogram describes the edit, not the display. Its key
-    /// is the master's at no headroom, so a display change renders nothing.
+    /// The overlay due over the photo Develop's viewport renders (the edit, or Before
+    /// alone), at its zoom: Visualize HDR's, and the clipping warning's where the
+    /// master judges it ([`Self::clipping_judges_master`]). Wherever its master
+    /// renders, whatever the display shows, as the histogram describes the edit, not
+    /// the display. Its key is the master's at no headroom, so a display change
+    /// renders nothing, but for the warning's light above white without Visualize
+    /// HDR, which is judged by the display's headroom as the threshold view judges it.
     pub(in crate::app) fn hdr_overlay_due(&self) -> Result<HdrDue, &'static str> {
         let refuse = |no: bool, why| if no { Err(why) } else { Ok(()) };
-        refuse(!self.view.visualize_hdr, "Visualize HDR is off")?;
+        let marks = crate::app::develop::hdr_preview::Marks {
+            visualize: self.view.visualize_hdr,
+            clipping: match self.clipping_judges_master() {
+                true => self.view.clipping.overlay(),
+                false => crate::rendered::ClipOverlay::NONE,
+            },
+        };
+        refuse(marks == Default::default(), "Visualize HDR is off")?;
         refuse(self.module != Module::Develop, "HDR shows in Develop")?;
         refuse(
             self.view.compare == before_after::Compare::CameraThumbnail,
@@ -1576,9 +1613,19 @@ impl crate::app::Editor {
         hdr_master_refused(&recipe, image)?;
         let g = Geometry::new(image, &recipe, 0);
         let max_edge = self.render_edges(&g).max_edge;
-        self.hdr_due_at(image, &recipe, self.region_in(&g), max_edge, 1.)
+        let headroom = match marks.clipping.highlights && !marks.visualize {
+            true => self.hdr_threshold().map_or(1., |judge| judge.headroom),
+            false => 1.,
+        };
+        let due = self.hdr_due_at(image, &recipe, self.region_in(&g), max_edge, headroom)?;
+        Ok(HdrDue {
+            key: due.key.with_marks(marks),
+            under: due.under.map(|under| under.with_marks(marks)),
+            ..due
+        })
     }
-    /// Draws Visualize HDR's overlay over the photo drawn at `rect` with geometry `g`
+    /// Draws the HDR overlay ([`Self::hdr_overlay_due`]: Visualize HDR and the
+    /// master's clipping warning) over the photo drawn at `rect` with geometry `g`
     /// when it is due: the whole photo's, and over it the 100% region's once there.
     /// A view that is gone releases its slot when the frame ends.
     pub(in crate::app) fn hdr_overlay_ui(
@@ -1628,7 +1675,7 @@ impl crate::app::Editor {
             .side_submitted(side)
             .ok_or("nothing is beside the edit")?;
         hdr_master_refused(shown.recipe, shown.image)?;
-        self.hdr_refused()?;
+        self.hdr_side_refused()?;
         self.hdr_due_for(shown.image, shown.recipe, shown.region, shown.max_edge)
     }
     /// Renders the edit again when what its GPU render is to present of the HDR

@@ -196,7 +196,8 @@ are kept; the SDR rendition renders them within their measured ranges
 Beside the edit, the Basic panel's note also says what the other side shows, named
 (Before or Reference), so a comparison of brightness says when one side is SDR.
 Everything else shows the SDR rendition, and the Basic panel's note says why: the
-camera's thumbnail, visualizations drawn into the render (the clipping warning, a
+camera's thumbnail, visualizations drawn into the render (the clipping warning where
+the master doesn't judge it ([Clipping warning](#clipping-warning)), a
 slider's Alt view, which judges the master itself ([Threshold view](#threshold-view)), Remove's spots), a monitor profile chosen in RAWmakase (it converts the SDR rendition
 into device RGB, which has no extended range), the Library, other platforms, an SDR
 display, and an 8-bit surface (when wgpu offers no float format). A failed render is
@@ -314,6 +315,31 @@ size), keyed as the master is but without the display's headroom, so a headroom
 change renders nothing. While a 100% region's overlay renders, the whole photo's
 shows in its place. Where the master is refused nothing is drawn, and the Basic panel's note says
 why.
+
+### Clipping warning
+
+The clipping warning (J, or a histogram triangle clicked or hovered) of an edit with
+HDR on whose master renders, while Preview for SDR display is off, judges the master
+as a slider's threshold view does, as Lightroom Classic 15.6's does: each pixel whose
+brightest channel of the master, in ProPhoto primaries, is above graphics white is
+orange where the display's headroom now shows it and red beyond it or flattened at
+the HDR limit (`rendered::hdr_highlight`), and each pixel crushed in all three
+channels, judged in Melissa RGB as in SDR, is blue. With Visualize HDR on, the light
+takes its stop's color, as the view's does. The rest is left clear, and the master
+shows through: J no longer turns an HDR edit into its SDR rendition, whose render
+then draws no warning of its own (`Editor::sdr_clipping`).
+
+Like Visualize HDR's overlay, which it shares slots and a key with
+(`hdr_preview::Marks`), the warning describes the master, so it shows wherever the
+master renders, on an SDR display too (all light above white red, as at headroom 1),
+over the photo Develop renders (the edit, or Before alone); a side beside the edit
+shows its SDR rendition's warning (`Editor::hdr_side_refused`). Its key carries the
+display's headroom to a tenth of a stop, as the threshold view's does, while its
+highlights are judged by it. It is rendered on the CPU, so on a 40 MP photo the
+marks follow a slider about 1.4 s behind at Fit (Apple M1 Ultra, release build),
+and none show until the render for the edit as it is lands. Where Preview for SDR
+display is on, HDR is off or the master is refused (`check_hdr_master`), the warning
+is the SDR rendition's, as before.
 
 ### Threshold view
 

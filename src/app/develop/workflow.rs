@@ -638,7 +638,7 @@ impl Editor {
                 recipe,
                 region,
                 monitor: self.view.display_profile(),
-                clipping: self.view.clipping.overlay(),
+                clipping: self.sdr_clipping(),
                 navigator: !self.view.zoom.on || self.preview.navigator.is_none(),
                 thumbnail,
                 samples: self.wants_samples(),
