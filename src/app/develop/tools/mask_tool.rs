@@ -2100,7 +2100,10 @@ mod tests {
             },
         );
         output.textures_delta.clear();
-        e.finish_edit_frame(edit, &ctx);
+        e.finish_edit_frame(
+            edit,
+            crate::app::develop::editing::frame_input_from_ctx(&ctx),
+        );
     }
     fn key(key: egui::Key) -> egui::Event {
         egui::Event::Key {
@@ -2154,7 +2157,10 @@ mod tests {
         let ctx = e.context.clone();
         let edit = e.begin_edit_frame();
         e.document.edit.recipe_mut().exposure = 0.5;
-        e.finish_edit_frame(edit, &ctx);
+        e.finish_edit_frame(
+            edit,
+            crate::app::develop::editing::frame_input_from_ctx(&ctx),
+        );
         assert!(matches!(
             e.overlay(),
             crate::app::worker::Overlay::Mask { index: 0, .. }
@@ -2162,7 +2168,10 @@ mod tests {
         // The panel hidden (Tab, F8): the row is not drawn, nor its hover.
         let edit = e.begin_develop_frame();
         let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
-        e.finish_edit_frame(edit, &ctx);
+        e.finish_edit_frame(
+            edit,
+            crate::app::develop::editing::frame_input_from_ctx(&ctx),
+        );
         assert_eq!(e.overlay(), crate::app::worker::Overlay::None);
     }
     /// Moving a mask's slider hides its red overlay, as Lightroom does, so what the
@@ -2185,7 +2194,10 @@ mod tests {
                 |ui| e.mask_panel(ui),
             );
             output.textures_delta.clear();
-            e.finish_edit_frame(edit, &ctx);
+            e.finish_edit_frame(
+                edit,
+                crate::app::develop::editing::frame_input_from_ctx(&ctx),
+            );
             output
                 .platform_output
                 .accesskit_update
@@ -2305,7 +2317,10 @@ mod tests {
             let frame = e.begin_edit_frame();
             f(e, i);
             let ctx = e.context.clone();
-            e.finish_edit_frame(frame, &ctx);
+            e.finish_edit_frame(
+                frame,
+                crate::app::develop::editing::frame_input_from_ctx(&ctx),
+            );
         };
         let mut e = editor(&["A", "B", "C"]);
         assert_eq!(e.scope_pin(), None);

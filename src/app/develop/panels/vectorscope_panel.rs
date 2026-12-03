@@ -1729,7 +1729,10 @@ mod tests {
                 crate::app::ui::shots::panel(ui.ctx(), 330., |ui| {
                     let frame = e.begin_edit_frame();
                     e.scope_cards(ui, enabled);
-                    e.finish_edit_frame(frame, ui.ctx());
+                    e.finish_edit_frame(
+                        frame,
+                        crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+                    );
                 });
             },
         );
@@ -1748,7 +1751,10 @@ mod tests {
                 crate::app::ui::shots::panel(ui.ctx(), 330., |ui| {
                     let frame = e.begin_edit_frame();
                     e.scope_cards(ui, true);
-                    e.finish_edit_frame(frame, ui.ctx());
+                    e.finish_edit_frame(
+                        frame,
+                        crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+                    );
                 });
             },
         );
@@ -2402,7 +2408,10 @@ mod tests {
                     crate::app::ui::shots::panel(ui.ctx(), 330., |ui| {
                         let frame = e.begin_edit_frame();
                         e.scope_cards(ui, true);
-                        e.finish_edit_frame(frame, ui.ctx());
+                        e.finish_edit_frame(
+                            frame,
+                            crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+                        );
                     });
                 },
             );
@@ -2932,7 +2941,10 @@ mod tests {
                         );
                         let frame = e.begin_edit_frame();
                         e.scope_cards(ui, photo);
-                        e.finish_edit_frame(frame, ctx);
+                        e.finish_edit_frame(
+                            frame,
+                            crate::app::develop::editing::frame_input_from_ctx(ctx),
+                        );
                     });
                 },
             );
@@ -3212,7 +3224,10 @@ mod tests {
                                 );
                                 let frame = e.begin_edit_frame();
                                 e.scope_cards(ui, true);
-                                e.finish_edit_frame(frame, ctx);
+                                e.finish_edit_frame(
+                                    frame,
+                                    crate::app::develop::editing::frame_input_from_ctx(ctx),
+                                );
                             });
                         },
                     );

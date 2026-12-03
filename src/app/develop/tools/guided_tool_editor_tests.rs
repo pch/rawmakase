@@ -53,7 +53,10 @@ fn guided_upright_gestures_are_one_history_step_each() {
             },
         );
         output.textures_delta.clear();
-        e.finish_edit_frame(edit, &ctx);
+        e.finish_edit_frame(
+            edit,
+            crate::app::develop::editing::frame_input_from_ctx(&ctx),
+        );
     };
     let button = |p: Pos2, pressed| egui::Event::PointerButton {
         pos: p,
@@ -116,7 +119,10 @@ fn guided_upright_gestures_are_one_history_step_each() {
     // Selected by the drag, and deleted.
     let edit = e.begin_edit_frame();
     e.delete_guide();
-    e.finish_edit_frame(edit, &ctx);
+    e.finish_edit_frame(
+        edit,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert_eq!(e.document.edit.recipe().upright.guides.len(), 1);
     let (steps, applied) = e.document.edit.history().steps();
     let names: Vec<&str> = steps.iter().map(|s| s.name.as_str()).collect();
@@ -139,6 +145,9 @@ fn guided_upright_gestures_are_one_history_step_each() {
     e.view.set_tool(crate::app::develop::state::Tool::Guided);
     let edit = e.begin_edit_frame();
     e.document.edit.setup_mut().upright = Default::default();
-    e.finish_edit_frame(edit, &ctx);
+    e.finish_edit_frame(
+        edit,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert!(!e.view.is(crate::app::develop::state::Tool::Guided));
 }

@@ -417,6 +417,7 @@ impl Editor {
         self.control_commands_at(host.now, ctx);
         self.extensions_frame_at(host.now);
         self.events(ctx);
+        self.finish_pending_treatment();
         self.end_aiming_off_mask();
         self.end_command_input_when_stale();
         self.finish_paused_turn_at(host.now, host.focused && host.pointer_down);
@@ -433,9 +434,11 @@ impl Editor {
         // Work a request started (a command's output) slows the next photo,
         // whether or not the window is drawn.
         self.pace_editable_builds();
+        self.reconcile_view();
     }
     /// `host.visible`-gated polls that run before the Develop frame.
     fn tick_visible_before_frame(&mut self) {
+        self.ensure_aspect_read();
         self.poll_update_replies();
         self.themes.poll_state();
         // Bursts of photos added are stacked in the Library alone, with
@@ -637,7 +640,10 @@ impl Editor {
             // Last in the frame's edit: the steps move the photo the frame ends on.
             self.slider_key_steps(&ctx);
             self.slider_keys_label(&ctx);
-            self.finish_edit_frame(frame, &ctx);
+            self.finish_edit_frame(
+                frame,
+                crate::app::develop::editing::frame_input_from_ctx(&ctx),
+            );
         }
         // The sliders went (the Library, the panel hidden) with a label held.
         self.end_peek_not_drawn();
@@ -703,37 +709,12 @@ impl Editor {
         #[cfg(target_os = "macos")]
         self.update_native_menu(&ctx);
         crate::app::shell::panels::keep_resize_cursor(&ctx);
-        let collapsed = ctx.data(|d| {
-            d.get_temp::<std::collections::BTreeSet<String>>(
-                crate::app::ui::widgets::collapsed_sections_id(),
-            )
-        });
-        if let Some(collapsed) = collapsed
-            && collapsed != self.session.collapsed
-        {
-            self.session.collapsed = collapsed;
-            let _ = self.save_session();
-        }
-        let expanded = ctx.data(|d| {
-            d.get_temp::<std::collections::BTreeSet<String>>(
-                crate::app::ui::widgets::expanded_sections_id(),
-            )
-        });
-        if let Some(expanded) = expanded
-            && expanded != self.session.expanded
-        {
-            self.session.expanded = expanded;
-            let _ = self.save_session();
-        }
-        let solo = ctx.data(|d| {
-            d.get_temp::<std::collections::BTreeSet<String>>(
-                crate::app::ui::widgets::solo_sections_id(),
-            )
-        });
-        if let Some(solo) = solo
-            && solo != self.session.solo
-        {
-            self.session.solo = solo;
+        if crate::app::ui::widgets::collect_sections(
+            &ctx,
+            &mut self.session.collapsed,
+            &mut self.session.expanded,
+            &mut self.session.solo,
+        ) {
             let _ = self.save_session();
         }
         self.remember_maximized(&ctx);

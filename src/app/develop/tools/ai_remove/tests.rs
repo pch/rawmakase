@@ -572,7 +572,10 @@ fn ai_retouch_is_its_own_tool_with_its_own_spots() {
             });
         }
     }
-    e.finish_edit_frame(frame, &ctx);
+    e.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert_eq!(e.document.edit.recipe().retouch.len(), 2);
     assert_eq!(e.document.edit.recipe().retouch[1], before);
     e.view.set_tool(Tool::AiRetouch);
@@ -595,7 +598,10 @@ fn ai_retouch_is_its_own_tool_with_its_own_spots() {
     let ctx = e.context.clone();
     let frame = e.begin_edit_frame();
     e.reset_tool_spots();
-    e.finish_edit_frame(frame, &ctx);
+    e.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     let ops = &e.document.edit.recipe().retouch;
     assert_eq!(ops.len(), 1);
     assert!(ops[0].is_generated());
@@ -1063,7 +1069,10 @@ fn a_generated_spot_stays_where_its_patch_was_made() {
     let in_frame = |e: &mut Editor, f: &dyn Fn(&mut Editor)| {
         let frame = e.begin_edit_frame();
         f(e);
-        e.finish_edit_frame(frame, &ctx);
+        e.finish_edit_frame(
+            frame,
+            crate::app::develop::editing::frame_input_from_ctx(&ctx),
+        );
     };
     in_frame(e, &|e| e.step_retouch_size(true, false));
     in_frame(e, &|e| e.next_source());

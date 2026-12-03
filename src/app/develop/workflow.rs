@@ -547,6 +547,7 @@ impl Editor {
         self.schedule_render(Change::Pan);
     }
     fn schedule_render(&mut self, change: Change) {
+        self.view.last_scheduled_view = (self.render_modes(), self.overlay());
         let image = self.document.full().cloned();
         if let Some(image) = image {
             self.yield_sides();

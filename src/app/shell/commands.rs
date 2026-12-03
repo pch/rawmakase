@@ -772,6 +772,9 @@ impl Editor {
                 "This command does not operate on a mask",
             ));
         }
+        // Only after read-only commands and target/busy refusals have returned:
+        // a remembered crop aspect is an edit of its own before the command runs.
+        self.ensure_aspect_read();
         let turn = match operation {
             Operation::Adjust(param, _) | Operation::ControlValue(param, _) => Some(TurnScope(
                 source,
@@ -794,7 +797,7 @@ impl Editor {
         let mut frame = self.begin_edit_frame();
         frame.command_adjust = turn.is_some();
         let result = self.apply_command(operation, &target, ctx);
-        self.finish_edit_frame(frame, ctx);
+        self.finish_edit_frame(frame, self.command_frame_input());
         self.sync_undo();
         if save && result.is_ok() {
             if !self.flush()
@@ -1074,10 +1077,20 @@ impl Editor {
         if before != *self.document.edit.recipe() {
             self.step_name.name(name.to_string(), String::new());
         }
-        let ctx = self.context.clone();
-        self.finish_edit_frame(frame, &ctx);
+        self.finish_edit_frame(frame, self.command_frame_input());
         self.sync_undo();
         Ok(())
+    }
+
+    /// Host pointer state for a command-driven edit frame: preserves live host
+    /// pointer hold so a command arriving during a drag does not prematurely
+    /// close the gesture.
+    fn command_frame_input(&self) -> crate::app::shell::host::FrameInput {
+        crate::app::shell::host::FrameInput {
+            primary_down: self.host.pointer_down,
+            clicked: false,
+            drag_cancelled: false,
+        }
     }
     pub(in crate::app) fn execute_action(
         &mut self,

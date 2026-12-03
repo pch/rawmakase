@@ -432,7 +432,10 @@ mod tests {
                 editor.events(ui.ctx());
                 let edit = editor.begin_edit_frame();
                 editor.viewport_ui(ui);
-                editor.finish_edit_frame(edit, ui.ctx());
+                editor.finish_edit_frame(
+                    edit,
+                    crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+                );
             },
         );
         output.textures_delta.clear();

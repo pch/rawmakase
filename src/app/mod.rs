@@ -189,6 +189,9 @@ pub(crate) struct Editor {
     /// (`ProfileLibrary::fingerprint` of the editor's libraries): read at start and after every
     /// profile import, rather than scanned for each preview.
     profile_library: String,
+    /// Per-camera cache of installed Adobe camera profile paths so the Basic
+    /// panel scans Adobe's profile folders at most once per `(make, model)`.
+    adobe_profiles: std::collections::HashMap<(String, String), Vec<PathBuf>>,
     /// Shared automation queue and independently configured input adapters.
     controls: crate::app::shell::automation::Hub,
     automation: crate::app::shell::commands::Automation,
@@ -331,20 +334,12 @@ impl Editor {
         );
         // Cmd/Ctrl + and − zoom the photo, not the whole interface.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        ctx.data_mut(|d| {
-            d.insert_temp(
-                crate::app::ui::widgets::collapsed_sections_id(),
-                session.collapsed.clone(),
-            );
-            d.insert_temp(
-                crate::app::ui::widgets::expanded_sections_id(),
-                session.expanded.clone(),
-            );
-            d.insert_temp(
-                crate::app::ui::widgets::solo_sections_id(),
-                session.solo.clone(),
-            );
-        });
+        crate::app::ui::widgets::seed_sections(
+            ctx,
+            &session.collapsed,
+            &session.expanded,
+            &session.solo,
+        );
         ctx.all_styles_mut(|style| {
             style.spacing.item_spacing = Vec2::new(space::M, space::S);
             style.spacing.button_padding = button::PADDING;
@@ -647,6 +642,7 @@ impl Editor {
                     .with_lensfun(lensfun),
             ),
             profile_library,
+            adobe_profiles: std::collections::HashMap::new(),
             controls: crate::app::shell::automation::Hub::inactive(),
             automation: crate::app::shell::commands::Automation::default(),
             keymap: crate::app::shell::keymap::file::KeymapFile::defaults(),
@@ -663,6 +659,7 @@ impl Editor {
             #[cfg(test)]
             test_models: None,
         };
+        app.view.last_scheduled_view = (app.render_modes(), app.overlay());
         app.reload_presets(ctx);
         if skipped_last_photo {
             let _ = app.save_session();

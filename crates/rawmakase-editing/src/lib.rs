@@ -685,6 +685,7 @@ impl EditSession {
     }
     /// Starts a frame of the editor, which may edit the settings.
     pub fn begin(&mut self) -> Frame {
+        debug_assert!(!self.frame_open, "edit frames cannot overlap");
         self.identify_masks();
         self.frame_open = true;
         self.history.begin_frame();
@@ -1807,5 +1808,14 @@ mod tests {
         assert!(matches!(second.history_update(), HistoryUpdate::Replace(h) if h.steps.is_empty()));
         assert!(session.finish_save(second.ticket, Ok(())));
         assert!(!session.save_state().needs_save());
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "edit frames cannot overlap")]
+    fn overlapping_begin_panics_in_debug() {
+        let mut session = EditSession::default();
+        let _first = session.begin();
+        let _second = session.begin();
     }
 }

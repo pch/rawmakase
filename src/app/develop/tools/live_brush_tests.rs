@@ -62,7 +62,10 @@ fn frame(ctx: &egui::Context, editor: &mut Editor, events: Vec<egui::Event>) {
         |ui| {
             let frame = editor.begin_edit_frame();
             editor.viewport_ui(ui);
-            editor.finish_edit_frame(frame, ctx);
+            editor.finish_edit_frame(
+                frame,
+                crate::app::develop::editing::frame_input_from_ctx(ctx),
+            );
         },
     );
     output.textures_delta.clear();
@@ -374,7 +377,10 @@ fn each_step_uploads_only_what_it_reached() {
             |ui| {
                 let frame = editor.begin_edit_frame();
                 editor.viewport_ui(ui);
-                editor.finish_edit_frame(frame, &ctx);
+                editor.finish_edit_frame(
+                    frame,
+                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
+                );
             },
         );
         let full = editor.view.masking.live().map(|l| l.size());
@@ -511,7 +517,10 @@ fn shots_of_a_stroke_being_painted() {
                         ui.set_max_size(Vec2::new(480., 340.));
                         let frame = editor.begin_edit_frame();
                         editor.viewport_ui(ui);
-                        editor.finish_edit_frame(frame, ctx);
+                        editor.finish_edit_frame(
+                            frame,
+                            crate::app::develop::editing::frame_input_from_ctx(ctx),
+                        );
                     });
             },
         );

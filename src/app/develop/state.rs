@@ -531,6 +531,17 @@ pub(in crate::app) struct PointColorView {
     /// The Hue, Saturation and Luminance range controls are shown.
     pub(in crate::app) ranges: bool,
 }
+/// The view modes a render depends on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) struct RenderModes {
+    pub(in crate::app) crop: bool,
+    pub(in crate::app) clipping: crate::rendered::ClipOverlay,
+    pub(in crate::app) compare: crate::app::develop::before_after::Compare,
+    pub(in crate::app) zoom: bool,
+    /// The swatch Point Color's Visualize Range shows.
+    pub(in crate::app) visualized: Option<usize>,
+}
+
 pub(in crate::app) struct ViewState {
     /// Fit or a zoom level, and where; Develop's and the Library's.
     pub(in crate::app) zoom: crate::app::view::navigator::Zoom,
@@ -669,6 +680,16 @@ pub(in crate::app) struct ViewState {
     pub(in crate::app) shown_rect: Option<egui::Rect>,
     /// Where a minimap click or drag is moving the view.
     pub(in crate::app) glide: Option<crate::app::view::navigator::Glide>,
+    /// The view modes and overlay last scheduled for rendering, used by
+    /// [`crate::app::Editor::reconcile_view`] to schedule a re-render only when
+    /// view-only state changed.
+    pub(in crate::app) last_scheduled_view: (RenderModes, crate::app::worker::Overlay),
+    /// Whether the window had room for Develop's side tab panel beside the
+    /// photo as last laid out.
+    pub(in crate::app) develop_tabs_room: bool,
+    /// Whether a Develop side tab was explicitly opened while the window had no
+    /// room for it beside the photo.
+    pub(in crate::app) develop_tabs_peek: bool,
 }
 impl Default for ViewState {
     fn default() -> Self {
@@ -731,6 +752,9 @@ impl Default for ViewState {
             zoom_anim: None,
             shown_rect: None,
             glide: None,
+            last_scheduled_view: Default::default(),
+            develop_tabs_room: true,
+            develop_tabs_peek: false,
         }
     }
 }
