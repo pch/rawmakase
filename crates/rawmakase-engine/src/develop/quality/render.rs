@@ -372,6 +372,7 @@ pub(crate) fn render_level_for(
         return Err(HdrNotOnGpu.into());
     }
     let space = stages.space;
+    let threshold = stages.threshold();
     let (mut out, weights) = develop::render_base(
         &toned,
         &tonal_recipe,
@@ -393,10 +394,11 @@ pub(crate) fn render_level_for(
         space,
     );
     check_cancel(cancel)?;
-    Ok(Some(Rendering::pixels(crop(
-        out,
-        [x - left, y - top, w, h],
-    ))))
+    let mut out = crop(out, [x - left, y - top, w, h]);
+    if threshold {
+        develop::threshold::mark_outside(&mut out, level, r, &g, region);
+    }
+    Ok(Some(Rendering::pixels(out)))
 }
 /// Renders a level-0 Fit view (`k == 0`) directly from a GPU-only denoised buffer when
 /// the resident GPU path covers the recipe, avoiding a full-resolution CPU readback.
@@ -773,6 +775,13 @@ pub(crate) fn render_preview(
         space,
     );
     cancel.check("Render superseded")?;
+    // A threshold view's render is never resized, whose clipping would take the marks
+    // out: a Fit smaller than the photo comes from the pyramid (`render_level_for`).
+    if stages.as_ref().is_some_and(|s| s.threshold()) {
+        let mut out = crop(out, [x - left, y - top, w, h]);
+        develop::threshold::mark_outside(&mut out, &source.image, r, &g, [x, y, w, h]);
+        return Ok(Rendering::pixels(out));
+    }
     if region.is_some() {
         Ok(Rendering::pixels(crop(out, [x - left, y - top, w, h])))
     } else {

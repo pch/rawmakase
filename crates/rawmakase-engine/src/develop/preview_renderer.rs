@@ -138,6 +138,13 @@ pub(crate) struct Stages<'a> {
     /// ([`PreviewRenderer::set_threshold`]), which is never presented.
     pub(crate) space: crate::color::OutputSpace,
 }
+impl Stages<'_> {
+    /// Whether the render is for a threshold view, which marks the pixels outside
+    /// the photo ([`super::threshold::mark_outside`]).
+    pub(crate) fn threshold(&self) -> bool {
+        self.space == crate::color::OutputSpace::ProPhoto
+    }
+}
 /// Pixel budget of a reduced 100% drag preview.
 const PREVIEW_PIXELS: u64 = 600_000;
 /// The whole photo within `max_edge`, as Develop's Fit draws it (from the smallest
@@ -405,39 +412,19 @@ impl PreviewRenderer {
     }
     /// A render's view: the photo, or its threshold view. `denoised` is the CPU
     /// noise-reduced copy kept before the render ([`super::retouch::RetouchCache::denoised_count`]):
-    /// a threshold view's render that made another one notes it. `region` is the part
-    /// of `recipe`'s output `out` shows, or `None` for the whole frame.
-    fn viewed(
-        &mut self,
-        image: &CameraImage,
-        recipe: &Recipe,
-        region: Option<[u32; 4]>,
-        out: Result<Rendering>,
-        denoised: Option<u64>,
-    ) -> Result<Rendering> {
+    /// a threshold view's render that made another one notes it.
+    fn viewed(&mut self, out: Result<Rendering>, denoised: Option<u64>) -> Result<Rendering> {
         let now = self.retouch.denoised_count();
         if self.threshold.is_some() && now.is_some() && now != denoised {
             self.threshold_denoised = true;
         }
-        let Some(side) = self.threshold else {
-            return out;
-        };
-        let pixels = out?.into_pixels()?;
-        let shown = recipe.as_rendered();
-        let checked = shown.as_ref().checked()?;
-        let resolved = quality::resolve(image, &checked);
-        let g = &resolved.geometry;
-        let outside = super::pipeline::outside_photo(
-            image,
-            &resolved.recipe,
-            g,
-            region.unwrap_or([0, 0, g.width, g.height]),
-            pixels.width,
-            pixels.height,
-        );
-        Ok(Rendering::pixels(super::threshold::view(
-            pixels, side, &outside,
-        )))
+        match self.threshold {
+            None => out,
+            Some(side) => Ok(Rendering::pixels(super::threshold::view(
+                out?.into_pixels()?,
+                side,
+            ))),
+        }
     }
     /// Sets a crop override for negative measurements on the next renders, so an
     /// uncropped view (such as the Crop tool) still measures inside the active crop.
@@ -571,7 +558,7 @@ impl PreviewRenderer {
         let denoised = self.retouch.denoised_count();
         let out = self.render_view(image, &recipe, max_edge, region, cancel, display, hdr);
         self.forget_gone();
-        self.viewed(image, &recipe, region, out, denoised)
+        self.viewed(out, denoised)
     }
     /// The display and HDR headroom a render may use: neither for a threshold view,
     /// whose pixels are read back to be drawn. An HDR master has no threshold view.
@@ -779,7 +766,7 @@ impl PreviewRenderer {
         let denoised = self.retouch.denoised_count();
         let out = self.region_preview_view(image, &recipe, region, cancel, display, hdr);
         self.forget_gone();
-        self.viewed(image, &recipe, Some(region), out, denoised)
+        self.viewed(out, denoised)
     }
     fn region_preview_view(
         &mut self,
@@ -1324,7 +1311,6 @@ mod tests {
         let reference = super::super::threshold::view(
             export(crate::color::OutputSpace::ProPhoto),
             ClipSide::Shadows,
-            &[false; 64 * 48],
         );
         assert_eq!(reference.pixels[0], [1.; 3]);
 
@@ -1386,6 +1372,51 @@ mod tests {
                 );
             }
         }
+    }
+    /// The corners are those of the grid the render sampled: a Fit from a pyramid
+    /// level whose size isn't the photo's halved exactly, and a drag preview of a
+    /// region starting at an odd pixel, show no pixel outside the photo lit along the
+    /// photo's edge.
+    #[test]
+    fn a_threshold_view_finds_the_corners_on_the_grid_it_rendered() {
+        use crate::rendered::ClipSide;
+        let mut p = PreviewRenderer::default();
+        p.set_threshold(Some(ClipSide::Highlights));
+        let black = |out: Rendered, what: &str| {
+            let lit = out.pixels.iter().position(|p| *p != [0.; 3]);
+            assert_eq!(lit, None, "{what}: {}x{}", out.width, out.height);
+        };
+        let im = image(641, 480, 0.3);
+        let mut recipe = Recipe::default();
+        recipe.transform.rotate = 10.;
+        black(
+            p.render(&im, &recipe, 320, None, Cancel::NEVER).unwrap(),
+            "Fit",
+        );
+        let im = image(64, 48, 0.3);
+        let mut recipe = Recipe::default();
+        recipe.transform.offset_x = 0.025;
+        black(
+            p.render_region_preview(&im, &recipe, [1, 0, 24, 20], Cancel::NEVER)
+                .unwrap(),
+            "drag preview",
+        );
+        // A panorama whose right half has no image.
+        let mut im = image(64, 48, 0.3);
+        let values = (0..64 * 48)
+            .map(|i| if i % 64 < 32 { 255 } else { 0 })
+            .collect();
+        let coverage = crate::camera_data::Coverage::new(64, 48, values).unwrap();
+        im.metadata.coverage = Some(std::sync::Arc::new(coverage));
+        let photo = PreviewRenderer::default()
+            .render(&im, &Recipe::default(), 41, None, Cancel::NEVER)
+            .unwrap();
+        assert_eq!(photo.pixels[photo.width as usize - 1], [1.; 3], "no image");
+        black(
+            p.render(&im, &Recipe::default(), 41, None, Cancel::NEVER)
+                .unwrap(),
+            "panorama",
+        );
     }
     /// A render in a space other than its stages' never reaches the preview's GPU or
     /// caches: given them, it is refused before anything renders. The stages are sRGB's

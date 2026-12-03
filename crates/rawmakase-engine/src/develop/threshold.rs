@@ -4,7 +4,10 @@
 //! from a render that ends in ProPhoto instead of sRGB. A color the edit leaves
 //! saturated beyond sRGB is clipped only by the conversion to sRGB, not by the tone
 //! controls, so it shows as unclipped, as it does in Lightroom.
+use crate::camera_data::CameraImage;
 use crate::color::{OutputSpace, srgb_decode};
+use crate::develop::geometry::Geometry;
+use crate::model::recipe::Recipe;
 use crate::rendered::{ClipSide, HIGHLIGHT_CLIP, Rendered, SHADOW_CLIP};
 
 /// The view of `side` for `prophoto`, a render encoded in ProPhoto (ROMM RGB), as
@@ -13,24 +16,48 @@ use crate::rendered::{ClipSide, HIGHLIGHT_CLIP, Rendered, SHADOW_CLIP};
 /// white. The shadows' is white, with each crushed channel taken out, so a pixel
 /// crushed in all three is black. Each channel is clipped or not, with no ramp
 /// toward the threshold, as Lightroom Classic 15.6 shows it
-/// (docs/color-pipeline.md#display). A pixel `outside` the photo (one flag per pixel,
-/// [`crate::develop::pipeline::outside_photo`]) renders white but is not part of the
-/// photo, so it shows as unclipped: Lightroom leaves those corners out of the view.
-pub(crate) fn view(prophoto: Rendered, side: ClipSide, outside: &[bool]) -> Rendered {
+/// (docs/color-pipeline.md#display). A pixel [`mark_outside`] marked has no photo, so
+/// it shows as unclipped: Lightroom leaves those corners out of its view.
+pub(crate) fn view(prophoto: Rendered, side: ClipSide) -> Rendered {
     // The Melissa thresholds, [`HIGHLIGHT_CLIP`] and [`SHADOW_CLIP`] in the sRGB
     // curve, as ROMM-encoded values: both curves rise, so comparing them is the same.
     let romm = |melissa: f32| OutputSpace::ProPhoto.encode(srgb_decode(melissa));
     let (high, low) = (romm(HIGHLIGHT_CLIP), romm(SHADOW_CLIP));
     let lit = |on: bool| if on { 1. } else { 0. };
     let mut out = prophoto;
-    assert_eq!(out.pixels.len(), outside.len(), "One flag per pixel");
-    for (p, &outside) in out.pixels.iter_mut().zip(outside) {
+    for p in &mut out.pixels {
+        let outside = p.iter().all(|v| v.is_nan());
         *p = p.map(|v| match side {
             ClipSide::Highlights => lit(!outside && v >= high),
             ClipSide::Shadows => lit(outside || v > low),
         });
     }
     out
+}
+
+/// What a threshold view's render holds where there is no photo: NaN, which no render
+/// gives, where sharpening can take a value below 0 or above 1.
+const OUTSIDE: [f32; 3] = [f32::NAN; 3];
+
+/// Marks the pixels of `rendered`, the finished render of `region` of `g`'s output
+/// sampled from `im`, that lie outside the photo
+/// ([`crate::develop::pipeline::outside_photo`]). They render white, which [`view`]
+/// would take for clipped in every channel. Marking the finished render, on the grid
+/// it sampled, keeps sharpening and the effects from spreading the mark.
+pub(crate) fn mark_outside(
+    rendered: &mut Rendered,
+    im: &CameraImage,
+    r: &Recipe,
+    g: &Geometry,
+    region: [u32; 4],
+) {
+    let outside = crate::develop::pipeline::outside_photo(im, r, g, region);
+    debug_assert_eq!(outside.len(), rendered.pixels.len(), "One flag per pixel");
+    for (p, outside) in rendered.pixels.iter_mut().zip(outside) {
+        if outside {
+            *p = OUTSIDE;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -55,26 +82,25 @@ mod tests {
     fn each_clipping_channel_shows_in_its_own_color() {
         let pixels = [[0.5, 0.5, 0.5], [1.0, 0.5, 0.0], [1.0, 1.0, 1.0], [0.0; 3]];
         assert_eq!(
-            view(rendered(&pixels), ClipSide::Highlights, &[false; 4]).pixels,
+            view(rendered(&pixels), ClipSide::Highlights).pixels,
             [[0.; 3], [1., 0., 0.], [1.; 3], [0.; 3]]
         );
         assert_eq!(
-            view(rendered(&pixels), ClipSide::Shadows, &[false; 4]).pixels,
+            view(rendered(&pixels), ClipSide::Shadows).pixels,
             [[1.; 3], [1., 1., 0.], [1.; 3], [0.; 3]]
         );
     }
 
-    /// A pixel outside the photo renders white but shows unclipped in both views.
+    /// A pixel outside the photo shows unclipped in both views.
     #[test]
     fn a_pixel_outside_the_photo_is_not_clipped() {
-        let pixels = [[1.; 3], [1.; 3], [0.; 3]];
-        let outside = [true, false, false];
+        let pixels = [OUTSIDE, [1.; 3], [0.; 3]];
         assert_eq!(
-            view(rendered(&pixels), ClipSide::Highlights, &outside).pixels,
+            view(rendered(&pixels), ClipSide::Highlights).pixels,
             [[0.; 3], [1.; 3], [0.; 3]]
         );
         assert_eq!(
-            view(rendered(&pixels), ClipSide::Shadows, &outside).pixels,
+            view(rendered(&pixels), ClipSide::Shadows).pixels,
             [[1.; 3], [1.; 3], [0.; 3]]
         );
     }
@@ -88,11 +114,11 @@ mod tests {
         assert!(green.iter().all(|v| *v > 0.05), "{green:?}");
         let pixels = [green, romm([1.; 3]), romm([0.; 3])];
         assert_eq!(
-            view(rendered(&pixels), ClipSide::Shadows, &[false; 3]).pixels,
+            view(rendered(&pixels), ClipSide::Shadows).pixels,
             [[1.; 3], [1.; 3], [0.; 3]]
         );
         assert_eq!(
-            view(rendered(&pixels), ClipSide::Highlights, &[false; 3]).pixels,
+            view(rendered(&pixels), ClipSide::Highlights).pixels,
             [[0.; 3], [1.; 3], [0.; 3]]
         );
     }
@@ -109,11 +135,11 @@ mod tests {
             [melissa(0.004); 3],
         ];
         assert_eq!(
-            view(rendered(&pixels), ClipSide::Highlights, &[false; 4]).pixels,
+            view(rendered(&pixels), ClipSide::Highlights).pixels,
             [[1.; 3], [0.; 3], [0.; 3], [0.; 3]]
         );
         assert_eq!(
-            view(rendered(&pixels), ClipSide::Shadows, &[false; 4]).pixels,
+            view(rendered(&pixels), ClipSide::Shadows).pixels,
             [[1.; 3], [1.; 3], [0.; 3], [1.; 3]]
         );
     }
