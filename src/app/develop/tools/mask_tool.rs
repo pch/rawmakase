@@ -1445,11 +1445,20 @@ impl Editor {
         }
         // What a waiting tool wants is said beside Show Overlay, in a line that
         // is always there, so the panel does not jump.
-        let what = match pending.map(|p| p.kind) {
-            Some(Kind::Linear) => "Drag on the photo",
-            Some(Kind::Radial) => "Drag from its centre",
-            Some(_) => "Click or drag a box",
-            None => "",
+        let (what, all_of_it) = match pending.map(|p| p.kind) {
+            Some(Kind::Linear) => (
+                "Drag on the photo",
+                "Drag on the photo to draw the gradient",
+            ),
+            Some(Kind::Radial) => (
+                "Drag from centre",
+                "Drag on the photo from the centre outward",
+            ),
+            Some(_) => (
+                "Click or drag",
+                "Click a color on the photo, or drag a box over an area of it",
+            ),
+            None => ("", ""),
         };
         indented(ui, |ui| {
             if ui
@@ -1459,14 +1468,20 @@ impl Editor {
             {
                 self.view.masking.hidden_by_adjusting = false;
             }
-            ui.add(
+            // Short, and cut rather than wrapped in a wide font, where a second
+            // line would move the masks; its hover says all of it.
+            let label = ui.add(
                 egui::Label::new(
                     egui::RichText::new(what)
                         .size(text::MICRO)
                         .color(palette.tone(Tone::FAINT)),
                 )
-                .wrap(),
+                .truncate()
+                .show_tooltip_when_elided(false),
             );
+            if !all_of_it.is_empty() {
+                label.on_hover_text(all_of_it);
+            }
         });
     }
     /// The five Create tools, each `w` wide: Brush, the gradients and the ranges.

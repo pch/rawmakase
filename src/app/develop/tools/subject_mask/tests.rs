@@ -3294,21 +3294,62 @@ fn a_missing_extension_is_said_once() {
 }
 
 /// What a waiting tool wants done is said on Show Overlay's line, at the
-/// narrowest column too: the masks under it don't move.
+/// narrowest column too: the masks under it don't move. Nor do they with a
+/// wider interface font, as Linux's bundled Inter is next to the Mac's.
 #[test]
 fn a_waiting_tools_hint_moves_no_row() {
     use egui_kittest::kittest::Queryable;
-    let (_dir, mut harness) =
-        column_harness(crate::app::shell::workspace::ADJUSTMENTS_MIN, shot_sky_mask);
-    let top = harness.get_by_label("Sky mask actions").rect().top();
-    for tool in ["Linear Gradient", "Radial Gradient", "Color Range"] {
+    for wider in [1., 1.2] {
+        let (_dir, mut harness) =
+            column_harness(crate::app::shell::workspace::ADJUSTMENTS_MIN, shot_sky_mask);
+        let mut fonts = harness.ctx.fonts(|f| f.definitions().clone());
+        for font in fonts.font_data.values_mut() {
+            std::sync::Arc::make_mut(font).tweak.scale *= wider;
+        }
+        harness.ctx.set_fonts(fonts);
+        harness.run_steps(6);
+        let top = harness.get_by_label("Sky mask actions").rect().top();
+        for tool in ["Linear Gradient", "Radial Gradient", "Color Range"] {
+            harness.get_by_label(&format!("New {tool} mask")).click();
+            harness.run_steps(6);
+            assert_eq!(
+                harness.get_by_label("Sky mask actions").rect().top(),
+                top,
+                "{tool}, font {wider}"
+            );
+        }
+    }
+}
+
+/// The short hint beside Show Overlay says the whole of it on hover, the box
+/// a Color Range can be dragged from too.
+#[test]
+fn a_waiting_tools_hint_says_all_of_it_on_hover() {
+    use egui_kittest::kittest::Queryable;
+    for (tool, short, full) in [
+        (
+            "Linear Gradient",
+            "Drag on the photo",
+            "Drag on the photo to draw the gradient",
+        ),
+        (
+            "Radial Gradient",
+            "Drag from centre",
+            "Drag on the photo from the centre outward",
+        ),
+        (
+            "Color Range",
+            "Click or drag",
+            "Click a color on the photo, or drag a box over an area of it",
+        ),
+    ] {
+        let (_dir, mut harness) =
+            column_harness(crate::app::shell::workspace::ADJUSTMENTS_MIN, shot_sky_mask);
         harness.get_by_label(&format!("New {tool} mask")).click();
         harness.run_steps(6);
-        assert_eq!(
-            harness.get_by_label("Sky mask actions").rect().top(),
-            top,
-            "{tool}"
-        );
+        harness.get_by_label(short).hover();
+        harness.run_steps(40);
+        assert!(harness.query_by_label(full).is_some(), "{tool}");
     }
 }
 
