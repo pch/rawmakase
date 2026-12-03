@@ -1219,3 +1219,76 @@ fn leased_after_end(e: &mut Editor) -> u64 {
     pump(e, "the ended programs' buffers", |e| leased(e) == 0);
     leased(e)
 }
+
+/// With more generators than fit beside the five Create tools, the New row's
+/// Select buttons take rows of their own above the tools, none overlapping
+/// another, and the tools stay one row.
+#[test]
+fn the_new_row_makes_room_for_an_extensions_tiles() {
+    use egui_kittest::kittest::Queryable;
+    let mut f = fixture(0.13);
+    f.editor.change_edit(None, |r| {
+        r.masks.push(crate::model::masks::MaskGroup {
+            components: vec![crate::model::masks::MaskComponent::new(
+                crate::model::masks::MaskShape::Brush {
+                    strokes: Vec::new(),
+                },
+            )],
+            ..Default::default()
+        });
+    });
+    let names: Vec<String> = super::ui::ordered(f.editor.extensions.mask_tiles())
+        .into_iter()
+        .map(|(o, _)| format!("Select {}", o.name))
+        .collect();
+    assert!(names.len() > 3, "{names:?}");
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(330., 1000.))
+        .build_ui_state(
+            |ui, f: &mut Fixture| {
+                let _labels = crate::app::ui::widgets::LabelColumn::enter(
+                    ui,
+                    crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+                );
+                let frame = f.editor.begin_edit_frame();
+                f.editor.mask_panel(ui);
+                f.editor.finish_edit_frame(frame, ui.ctx());
+            },
+            f,
+        );
+    harness.run_steps(4);
+    let selects: Vec<_> = names
+        .iter()
+        .map(|n| harness.get_by_label(n).rect())
+        .collect();
+    let tools: Vec<_> = [
+        "Brush",
+        "Linear Gradient",
+        "Radial Gradient",
+        "Color Range",
+        "Luminance Range",
+    ]
+    .iter()
+    .map(|name| harness.get_by_label(&format!("New {name} mask")).rect())
+    .collect();
+    assert!(
+        tools
+            .iter()
+            .all(|t| (t.center().y - tools[0].center().y).abs() < 0.5),
+        "{tools:?}"
+    );
+    for (i, a) in selects.iter().enumerate() {
+        assert!(a.bottom() <= tools[0].top(), "{}: {a:?}", names[i]);
+        assert!(
+            a.right() <= harness.ctx.content_rect().right(),
+            "{}",
+            names[i]
+        );
+        for b in &selects[i + 1..] {
+            assert!(
+                !a.intersects(*b) || a.intersect(*b).area() < 0.01,
+                "{a:?} {b:?}"
+            );
+        }
+    }
+}

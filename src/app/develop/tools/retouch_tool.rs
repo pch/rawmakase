@@ -866,6 +866,20 @@ pub(in crate::app) fn indented(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui
         add(ui);
     });
 }
+/// As [`indented`], `inset` further in, for buttons that may not fit on one
+/// line: they are a little narrower than elsewhere, and wrap at the drawer's
+/// edge, lined up, instead of pushing it out.
+pub(in crate::app) fn indented_wrapped(
+    ui: &mut egui::Ui,
+    inset: f32,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    indented(ui, |ui| {
+        ui.add_space(inset);
+        ui.spacing_mut().button_padding.x = space::XS;
+        ui.horizontal_wrapped(add);
+    });
+}
 pub(in crate::app) fn hint(ui: &mut egui::Ui, text: &str) {
     indented(ui, |ui| {
         ui.add(

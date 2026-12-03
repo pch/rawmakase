@@ -934,7 +934,11 @@ fn a_selections_status_is_said_once_with_a_generated_component_selected() {
     finish(e, g, Ok(generated(41)));
     let mask = e.document.edit.mask_id(0).expect("the mask");
     e.view.masking.select_after_selection(mask, 0, &e.context);
-    assert_eq!(said(e, "Regenerate"), 1, "the component is shown");
+    let source = masking_panel_texts(e)
+        .into_iter()
+        .filter(|t| t.starts_with("Found by"))
+        .count();
+    assert_eq!(source, 1, "the component is shown");
 
     // A new mask's selection failed.
     e.selection.failure = Some(Failed {
@@ -1007,6 +1011,48 @@ fn a_selections_status_is_said_once_with_a_generated_component_selected() {
         1
     );
     assert_eq!(said(e, "Try again"), 1);
+}
+
+/// A generated component's Regenerate and Refine with Clicks… are in the menu
+/// on its row's "…", and ask for the component, not a new mask.
+#[test]
+fn regenerate_and_refine_are_in_the_generated_components_menu() {
+    use egui_kittest::kittest::Queryable;
+    let mut f = fixture(0.43);
+    let e = &mut f.editor;
+    let g = begin(e, subject(e));
+    finish(e, g, Ok(generated(43)));
+    e.select_mask(Some(0), Some(0));
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(360., 1400.))
+        .with_step_dt(0.05)
+        .build_ui_state(
+            |ui, f: &mut Fixture| {
+                let frame = f.editor.begin_edit_frame();
+                f.editor.mask_panel(ui);
+                f.editor.finish_edit_frame(frame, ui.ctx());
+            },
+            f,
+        );
+    harness.run_steps(4);
+    let open = |h: &mut egui_kittest::Harness<'_, Fixture>, item: &str| {
+        h.get_by_label("Subject component actions").click();
+        h.run_steps(4);
+        h.get_by_label(item).click();
+        h.run_steps(4);
+    };
+    open(&mut harness, "Regenerate");
+    let e = &mut harness.state_mut().editor;
+    let mask = e.document.edit.mask_id(0).expect("the mask");
+    let target = e.selection.running().map(|r| r.target);
+    let regenerate = Target::Regenerate { mask, component: 0 };
+    assert_eq!(target, Some(regenerate));
+    harness.state_mut().editor.cancel_selection();
+    harness.run_steps(4);
+
+    open(&mut harness, "Refine with Clicks…");
+    let prompting = harness.state().editor.selection.prompting.as_ref();
+    assert_eq!(prompting.and_then(|p| p.applied), Some((mask, 0)));
 }
 
 #[test]
@@ -2819,4 +2865,897 @@ fn the_real_model_selects_through_the_extension_and_the_mask_changes_the_render(
     assert!((0.01..0.9).contains(&share), "mask covers {share}");
     // And it survives a save.
     assert!(e.flush());
+}
+
+/// The right column's width in the shots, in points: the width the Masking
+/// drawer was reported at, inside the column's own margins.
+const SHOT_COLUMN: f32 = 360.;
+/// How far down the column a 14-inch laptop's full-height window ends, in
+/// points from the column's top: where scrolling starts. An assumption for
+/// the shots, drawn as a dashed line; the histogram card's height is in it.
+const SHOT_FOLD: f32 = 840.;
+/// What the histogram card above the drawer takes, in points, drawn as a
+/// placeholder so the drawer starts where it does in the app.
+const SHOT_SCOPES: f32 = 170.;
+
+/// A synthetic photo for the shots: a sky over hills with a figure, `w` by `h`.
+fn landscape(w: usize, h: usize) -> Arc<CameraImage> {
+    let metadata = Metadata {
+        width: w as u32,
+        height: h as u32,
+        wb: [1.; 3],
+        daylight_wb: [1.; 3],
+        matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        ..Default::default()
+    };
+    let pixels: Vec<[f32; 3]> = (0..w * h)
+        .map(|i| {
+            let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
+            if shot_figure(x, y) > 0.5 {
+                [0.12, 0.08, 0.07]
+            } else if y < shot_horizon(x) {
+                [0.18 + 0.2 * y, 0.32 + 0.2 * y, 0.62]
+            } else {
+                [0.10 + 0.1 * y, 0.22 + 0.08 * y, 0.06]
+            }
+        })
+        .collect();
+    Arc::new(CameraImage {
+        recovered: Default::default(),
+        width: w as u32,
+        height: h as u32,
+        pixels: pixels.into(),
+        metadata,
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    })
+}
+fn shot_horizon(x: f32) -> f32 {
+    0.52 + 0.08 * (x * 7.).sin()
+}
+/// A standing figure, right of centre.
+fn shot_figure(x: f32, y: f32) -> f32 {
+    let head = ((x - 0.66).powi(2) * 9. + (y - 0.42).powi(2) * 4.) < 0.0016;
+    let body = (x - 0.66).abs() < 0.035 + 0.03 * (y - 0.47).max(0.) && (0.46..0.95).contains(&y);
+    if head || body { 1. } else { 0. }
+}
+/// A raster of `w` by `h` from `coverage`, as a selection registers one.
+fn shot_raster(feature: &str, w: u32, h: u32, coverage: impl Fn(f32, f32) -> f32) -> Generated {
+    let data = (0..w * h)
+        .map(|i| {
+            let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
+            (coverage(x, y).clamp(0., 1.) * 255.) as u8
+        })
+        .collect();
+    let id = mask_assets::register(Bitmap {
+        width: w,
+        height: h,
+        channels: 1,
+        depth: 1,
+        data,
+    })
+    .unwrap();
+    Generated {
+        id,
+        width: w,
+        height: h,
+        source: BitmapSource {
+            feature: feature.into(),
+            model: "shot@0".into(),
+            input: "shot".into(),
+        },
+    }
+}
+fn shot_stroke(points: &[[f32; 2]], radius: f32, erase: bool) -> crate::model::masks::BrushStroke {
+    crate::model::masks::BrushStroke {
+        points: points.to_vec().into(),
+        radius,
+        feather: 0.5,
+        flow: 1.,
+        density: 1.,
+        erase,
+        auto_mask: false,
+    }
+}
+fn shot_component(op: MaskOp, shape: MaskShape) -> crate::model::masks::MaskComponent {
+    crate::model::masks::MaskComponent {
+        op,
+        ..crate::model::masks::MaskComponent::new(shape)
+    }
+}
+fn shot_mask(name: &str, shapes: Vec<crate::model::masks::MaskComponent>) -> MaskGroup {
+    MaskGroup {
+        name: name.into(),
+        components: shapes,
+        ..Default::default()
+    }
+}
+
+/// Prepares `e` as [`fixture_with`] does, in `dir`, with the landscape: a
+/// catalog photo, decoded, the bundled AI masks with their models, Masking open.
+fn shot_editor(e: &mut Editor, ctx: &egui::Context, dir: &Path) {
+    let photos = dir.join("photos");
+    std::fs::create_dir(&photos).unwrap();
+    let photo = photos.join("image.ARW");
+    std::fs::write(&photo, b"shot fixture").unwrap();
+    let catalog = dir.join("test.rawmakase");
+    let mut c = crate::catalog::Catalog::create(&catalog).unwrap();
+    c.add_folder(&photos).unwrap();
+    drop(c);
+    let library = crate::app::library::Library::load(&catalog, ctx.clone()).unwrap();
+    let id = library.session.photos()[0].id;
+    e.library = Some(Box::new(library));
+    e.document.catalog_photo = Some(id);
+    e.document.opened_at(photo);
+    e.document.set_image(landscape(96, 64));
+    let local = dir.join("local");
+    rawmakase_ai_masks::fake::install_all(&local);
+    e.extensions = Host::with_bundled_for_tests(
+        &dir.join("data"),
+        ID,
+        program(&local, None, None),
+        rawmakase_extensions::session::QUEUE,
+    );
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+}
+
+/// A sky mask made by Select Sky, with a brush taken away from it and a
+/// gradient it is limited to: its Sky component selected.
+fn shot_sky_mask(e: &mut Editor) {
+    let g = begin(e, sky(e));
+    finish(
+        e,
+        g,
+        Ok(shot_raster(FEATURE_SKY, 96, 64, |x, y| {
+            if y < shot_horizon(x) { 1. } else { 0. }
+        })),
+    );
+    e.change_edit(None, |r| {
+        let m = &mut r.masks[0];
+        m.adjust.exposure = -0.45;
+        m.adjust.highlights = -0.3;
+        m.adjust.dehaze = 0.15;
+        m.components.push(shot_component(
+            MaskOp::Subtract,
+            MaskShape::Brush {
+                strokes: vec![shot_stroke(
+                    &[[0.1, 0.3], [0.3, 0.25], [0.42, 0.32]],
+                    0.05,
+                    false,
+                )],
+            },
+        ));
+        m.components.push(shot_component(
+            MaskOp::Intersect,
+            MaskShape::Linear {
+                from: [0.5, 0.05],
+                to: [0.5, 0.55],
+            },
+        ));
+    });
+    e.select_mask(Some(0), Some(0));
+}
+
+/// Nine masks of every kind, the fourth selected.
+fn shot_many_masks(e: &mut Editor) {
+    let g = begin(e, subject(e));
+    finish(e, g, Ok(shot_raster(FEATURE_SUBJECT, 96, 64, shot_figure)));
+    let g = begin(e, sky(e));
+    finish(
+        e,
+        g,
+        Ok(shot_raster(FEATURE_SKY, 96, 64, |x, y| {
+            if y < shot_horizon(x) { 1. } else { 0. }
+        })),
+    );
+    e.change_edit(None, |r| {
+        let add = |shape| shot_component(MaskOp::Add, shape);
+        r.masks.push(shot_mask(
+            "Sky darker",
+            vec![add(MaskShape::Linear {
+                from: [0.5, 0.],
+                to: [0.5, 0.5],
+            })],
+        ));
+        r.masks.push(shot_mask(
+            "Vignette",
+            vec![MaskComponent {
+                invert: true,
+                ..add(MaskShape::Radial {
+                    center: [0.5, 0.5],
+                    radii: [0.45, 0.3],
+                    angle: 0.,
+                    feather: 0.6,
+                })
+            }],
+        ));
+        r.masks.push(shot_mask(
+            "",
+            vec![add(MaskShape::Brush {
+                strokes: vec![shot_stroke(
+                    &[[0.2, 0.7], [0.4, 0.8], [0.55, 0.75]],
+                    0.06,
+                    false,
+                )],
+            })],
+        ));
+        r.masks.push(shot_mask(
+            "Grass",
+            vec![add(MaskShape::ColorRange {
+                samples: vec![crate::model::masks::ColorSample::point([0.45, -0.05, 0.08])],
+                amount: 0.5,
+            })],
+        ));
+        r.masks.push(shot_mask(
+            "Shadows",
+            vec![add(MaskShape::LuminanceRange {
+                low: 0.,
+                high: 0.3,
+                falloff: [0., 0.15],
+            })],
+        ));
+        r.masks.push(shot_mask(
+            "Face light",
+            vec![add(MaskShape::Radial {
+                center: [0.66, 0.42],
+                radii: [0.05, 0.06],
+                angle: 0.,
+                feather: 0.5,
+            })],
+        ));
+        r.masks.push(shot_mask(
+            "Horizon burn",
+            vec![
+                add(MaskShape::Linear {
+                    from: [0.5, 0.4],
+                    to: [0.5, 0.6],
+                }),
+                shot_component(
+                    MaskOp::Subtract,
+                    MaskShape::Brush {
+                        strokes: vec![shot_stroke(&[[0.6, 0.5], [0.7, 0.55]], 0.05, false)],
+                    },
+                ),
+            ],
+        ));
+    });
+    e.select_mask(Some(3), Some(0));
+}
+
+/// A new Subject mask that found no subject.
+fn shot_failure(e: &mut Editor) {
+    e.selection.failure = Some(Failed {
+        request: subject(e),
+        failure: Failure::NoSubject,
+        guard: Guard::of(&e.document.edit, Target::NewMask),
+        input: None,
+        aimed: false,
+    });
+}
+
+/// Subject aimed with clicks, the photo's masks as they are.
+fn shot_aiming(e: &mut Editor) {
+    shot_sky_mask(e);
+    let request = subject(e);
+    e.begin_aiming(request);
+    assert!(e.selection.prompting.is_some());
+}
+
+/// Subject waiting for its model to be downloaded.
+fn shot_setup(e: &mut Editor) {
+    shot_sky_mask(e);
+    e.selection.prompt = Some(Prompt::Setup {
+        request: subject(e),
+        setup: NeedsSetup {
+            what: "the Subject model".into(),
+            bytes: 176_000_000,
+        },
+        guard: Guard::of(&e.document.edit, Target::NewMask),
+        then: Resume::Select,
+    });
+}
+
+/// A shot of the drawer: its name, how the editor is set up for it, what is
+/// clicked once it is drawn, and what the pointer then rests on.
+type Situation = (
+    &'static str,
+    fn(&mut Editor),
+    &'static [&'static str],
+    Option<&'static str>,
+);
+
+/// The Masking drawer in an adjustments column of `column` points, `situate`d.
+fn column_harness(
+    column: f32,
+    situate: fn(&mut Editor),
+) -> (
+    tempfile::TempDir,
+    egui_kittest::Harness<'static, Option<Editor>>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(column, 1500.))
+        .with_step_dt(0.05)
+        .build_ui_state(
+            move |ui, editor: &mut Option<Editor>| {
+                let ctx = ui.ctx().clone();
+                let e = editor.get_or_insert_with(|| {
+                    crate::app::install_fonts(&ctx, &fastframe_text::detect());
+                    crate::app::ui::icons::install(&ctx);
+                    let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+                    shot_editor(&mut e, &ctx, &path);
+                    situate(&mut e);
+                    e
+                });
+                crate::app::ui::shots::panel(&ctx, column - 16., |ui| {
+                    let _side = crate::app::ui::widgets::SectionSide::enter(
+                        ui,
+                        crate::app::ui::widgets::SectionGroup::DevelopRight,
+                    );
+                    let _labels = crate::app::ui::widgets::LabelColumn::enter(
+                        ui,
+                        crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+                    );
+                    let frame = e.begin_edit_frame();
+                    e.tool_drawer(ui);
+                    e.finish_edit_frame(frame, &ctx);
+                });
+            },
+            None,
+        );
+    harness.run_steps(6);
+    (dir, harness)
+}
+
+/// Nothing in the Masking drawer reaches past the adjustments column, at its
+/// usual width and the narrowest it can be dragged to, whatever the drawer
+/// says above the masks: a row too wide would push every row below it, and
+/// each mask's "…" with it, under the column's edge.
+#[test]
+fn the_masking_drawer_fits_its_column() {
+    let masked: fn(&mut Editor) = shot_sky_mask;
+    let failed: fn(&mut Editor) = |e| {
+        shot_sky_mask(e);
+        shot_failure(e);
+    };
+    let running: fn(&mut Editor) = |e| {
+        shot_sky_mask(e);
+        begin(e, subject(e));
+    };
+    let narrow = crate::app::shell::workspace::ADJUSTMENTS_MIN;
+    for column in [SHOT_COLUMN, narrow] {
+        for (what, situate, extra) in [
+            ("masks", masked, "Intersect"),
+            ("a failed selection", failed, "Dismiss"),
+            ("a running selection", running, "Cancel"),
+            ("aiming", shot_aiming, "Start over"),
+            ("a setup", shot_setup, "Not now"),
+            (
+                "a long setup",
+                |e| {
+                    shot_setup(e);
+                    if let Some(Prompt::Setup { setup, .. }) = &mut e.selection.prompt {
+                        setup.what = "the very detailed foreground and people model".into();
+                    }
+                },
+                "Not now",
+            ),
+        ] {
+            use egui_kittest::kittest::Queryable;
+            let (_dir, harness) = column_harness(column, situate);
+            // The usual width has room for a row's buttons on one line.
+            if column == SHOT_COLUMN && extra == "Dismiss" {
+                let y = |label| harness.get_by_label(label).rect().center().y;
+                assert_eq!(y("Dismiss"), y("Try again"));
+            }
+            if column == SHOT_COLUMN && extra == "Cancel" {
+                let y = |label| harness.get_by_label(label).rect().center().y;
+                let off = y("Cancel") - y("Finding the subject…");
+                assert!(off.abs() < 1., "Cancel is {off} below its text");
+            }
+            for label in [
+                extra,
+                "Sky mask actions",
+                "New Luminance Range mask",
+                "Intersect",
+            ] {
+                let right = harness.get_by_label(label).rect().right();
+                assert!(
+                    right <= column - 16.,
+                    "{what} at {column}: {label} ends at {right}"
+                );
+            }
+        }
+    }
+}
+
+/// A component made by an extension that isn't installed says so once.
+#[test]
+fn a_missing_extension_is_said_once() {
+    let mut f = fixture(0.5);
+    let e = &mut f.editor;
+    let g = begin(e, sky(e));
+    finish(e, g, Ok(generated(50)));
+    e.change_edit(None, |r| {
+        if let MaskShape::Bitmap(b) = &mut r.masks[0].components[0].shape
+            && let Some(source) = &mut b.source
+        {
+            source.feature = "dev.someone.gone/people".into();
+        }
+    });
+    e.select_mask(Some(0), Some(0));
+    assert_eq!(
+        said(e, "Made by dev.someone.gone, which isn't installed"),
+        1
+    );
+}
+
+/// What a waiting tool wants done is said on Show Overlay's line, at the
+/// narrowest column too: the masks under it don't move.
+#[test]
+fn a_waiting_tools_hint_moves_no_row() {
+    use egui_kittest::kittest::Queryable;
+    let (_dir, mut harness) =
+        column_harness(crate::app::shell::workspace::ADJUSTMENTS_MIN, shot_sky_mask);
+    let top = harness.get_by_label("Sky mask actions").rect().top();
+    for tool in ["Linear Gradient", "Radial Gradient", "Color Range"] {
+        harness.get_by_label(&format!("New {tool} mask")).click();
+        harness.run_steps(6);
+        assert_eq!(
+            harness.get_by_label("Sky mask actions").rect().top(),
+            top,
+            "{tool}"
+        );
+    }
+}
+
+/// The Masking drawer, at the right column's width under a placeholder for the
+/// histogram, in the situations it is seen in most, for `RAWMAKASE_UI_SHOTS`
+/// ([`crate::app::ui::shots`]). The dashed line is where a 14-inch laptop's
+/// window ends.
+#[test]
+fn shots_of_the_masking_drawer() {
+    let situations: [Situation; 19] = [
+        ("masking-1-no-masks", |_| {}, &[], None),
+        ("masking-2-components", shot_sky_mask, &[], None),
+        ("masking-3-failed", shot_failure, &[], None),
+        (
+            "masking-4-failed-with-sky-selected",
+            |e| {
+                shot_sky_mask(e);
+                shot_failure(e);
+            },
+            &[],
+            None,
+        ),
+        ("masking-5-many", shot_many_masks, &[], None),
+        (
+            "masking-6-brush",
+            |e| {
+                shot_sky_mask(e);
+                e.select_mask(Some(0), Some(1));
+            },
+            &[],
+            None,
+        ),
+        (
+            "masking-7-mask-menu",
+            shot_many_masks,
+            &["Vignette mask actions"],
+            None,
+        ),
+        (
+            "masking-8-component-menu",
+            shot_sky_mask,
+            &["Sky component actions"],
+            None,
+        ),
+        (
+            "masking-9-component-menu-while-selecting",
+            |e| {
+                shot_sky_mask(e);
+                begin(e, subject(e));
+            },
+            &["Sky component actions"],
+            None,
+        ),
+        (
+            "masking-10-new-row-hover",
+            shot_sky_mask,
+            &[],
+            Some("Select Subject"),
+        ),
+        (
+            "masking-11-selecting-with-masks",
+            |e| {
+                shot_sky_mask(e);
+                begin(e, subject(e));
+            },
+            &[],
+            Some("Select Sky"),
+        ),
+        (
+            "masking-12-drawing-a-radial",
+            shot_sky_mask,
+            &["New Radial Gradient mask"],
+            None,
+        ),
+        (
+            "masking-13-unavailable",
+            |e| {
+                shot_sky_mask(e);
+                e.library = None;
+            },
+            &[],
+            None,
+        ),
+        (
+            "masking-14-picking-a-color",
+            shot_sky_mask,
+            &["New Color Range mask"],
+            None,
+        ),
+        (
+            "masking-15-experimental-note",
+            shot_sky_mask,
+            &[],
+            Some("Experimental · early version"),
+        ),
+        ("masking-16-aiming", shot_aiming, &[], Some("Select Sky")),
+        ("masking-17-setup", shot_setup, &[], Some("Select Sky")),
+        // The other drawers whose caption says they are experimental.
+        (
+            "drawer-remove",
+            |e| e.view.set_tool(crate::app::develop::state::Tool::Remove),
+            &[],
+            None,
+        ),
+        (
+            "drawer-red-eye",
+            |e| e.view.set_tool(crate::app::develop::state::Tool::RedEye),
+            &[],
+            None,
+        ),
+    ];
+    // Also at the narrowest the adjustments column can be dragged to.
+    let narrow = crate::app::shell::workspace::ADJUSTMENTS_MIN;
+    for ((name, situate, clicks, hover), (column, suffix)) in situations
+        .into_iter()
+        .flat_map(|s| [(s, (SHOT_COLUMN, "")), (s, (narrow, "-narrow"))])
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        crate::app::ui::shots::shot_clicking(
+            &format!("{name}{suffix}"),
+            egui::vec2(column, 1500.),
+            clicks,
+            hover,
+            move |e, ctx| {
+                shot_editor(e, ctx, &path);
+                situate(e);
+            },
+            |e, ctx| {
+                crate::app::ui::shots::panel(ctx, column - 16., |ui| {
+                    let _side = crate::app::ui::widgets::SectionSide::enter(
+                        ui,
+                        crate::app::ui::widgets::SectionGroup::DevelopRight,
+                    );
+                    let _labels = crate::app::ui::widgets::LabelColumn::enter(
+                        ui,
+                        crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+                    );
+                    let (scopes, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), SHOT_SCOPES),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter()
+                        .rect_filled(scopes.shrink(2.), 4., egui::Color32::from_gray(30));
+                    ui.painter().text(
+                        scopes.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "histogram",
+                        egui::FontId::proportional(11.),
+                        egui::Color32::from_gray(90),
+                    );
+                    let frame = e.begin_edit_frame();
+                    e.tool_drawer(ui);
+                    e.finish_edit_frame(frame, ctx);
+                });
+                let painter = ctx.layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::new("fold"),
+                ));
+                let y = SHOT_FOLD;
+                painter.add(egui::Shape::dashed_line(
+                    &[egui::pos2(0., y), egui::pos2(column, y)],
+                    egui::Stroke::new(1.5, egui::Color32::from_rgb(240, 90, 90)),
+                    6.,
+                    4.,
+                ));
+                painter.text(
+                    egui::pos2(column - 6., y + 3.),
+                    egui::Align2::RIGHT_TOP,
+                    "window ends (14-inch laptop)",
+                    egui::FontId::proportional(10.),
+                    egui::Color32::from_rgb(240, 90, 90),
+                );
+            },
+        );
+        drop(dir);
+    }
+}
+
+/// A harness drawing the Masking drawer over `f`'s editor.
+fn panel_harness(f: Fixture) -> egui_kittest::Harness<'static, Fixture> {
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(360., 1400.))
+        .with_step_dt(0.05)
+        .build_ui_state(
+            |ui, f: &mut Fixture| {
+                let frame = f.editor.begin_edit_frame();
+                f.editor.mask_panel(ui);
+                f.editor.finish_edit_frame(frame, ui.ctx());
+            },
+            f,
+        );
+    harness.run_steps(4);
+    harness
+}
+
+/// Clicks `label` and returns what the selection it started asks for, then
+/// cancels it.
+fn clicked_request(harness: &mut egui_kittest::Harness<'static, Fixture>, label: &str) -> Request {
+    use egui_kittest::kittest::Queryable;
+    harness.get_by_label(label).click();
+    harness.run_steps(4);
+    let request = harness
+        .state()
+        .editor
+        .selection
+        .running()
+        .cloned()
+        .unwrap_or_else(|| panic!("{label} started no selection"));
+    harness.state_mut().editor.cancel_selection();
+    harness.run_steps(4);
+    request
+}
+
+/// With no masks, Subject, Sky and Background are large tiles over the
+/// Create row. Once the photo has a mask they are small buttons in one New
+/// row with the five Create tools, with the same accessible names, and each
+/// asks for what its tile asked for: a new mask from the same generator.
+#[test]
+fn the_tiles_become_the_new_rows_buttons_once_the_photo_has_a_mask() {
+    use egui_kittest::kittest::Queryable;
+    const SELECTS: [&str; 3] = ["Select Subject", "Select Sky", "Select Background"];
+    const TOOLS: [&str; 5] = [
+        "New Brush mask",
+        "New Linear Gradient mask",
+        "New Radial Gradient mask",
+        "New Color Range mask",
+        "New Luminance Range mask",
+    ];
+    let mut f = fixture(0.47);
+    let tiles = masking_panel_texts(&mut f.editor);
+    assert!(tiles.iter().any(|t| t == "Create") && !tiles.iter().any(|t| t == "New"));
+    let mut harness = panel_harness(f);
+    let tall = harness.get_by_label("Select Subject").rect();
+    assert!(tall.height() > 40., "a tile: {tall:?}");
+    let from_tiles: Vec<Request> = SELECTS
+        .iter()
+        .map(|label| clicked_request(&mut harness, label))
+        .collect();
+    assert!(
+        harness
+            .state()
+            .editor
+            .document
+            .edit
+            .recipe()
+            .masks
+            .is_empty()
+    );
+
+    let mut f = harness.into_state();
+    let request = sky(&f.editor);
+    let g = begin(&mut f.editor, request);
+    finish(&mut f.editor, g, Ok(generated(47)));
+    let texts = masking_panel_texts(&mut f.editor);
+    assert!(texts.iter().any(|t| t == "New") && !texts.iter().any(|t| t == "Create"));
+    assert!(
+        !texts.iter().any(|t| t == "Background"),
+        "no tile names: {texts:?}"
+    );
+    let mut harness = panel_harness(f);
+    let row: Vec<_> = SELECTS
+        .iter()
+        .chain(&TOOLS)
+        .map(|label| harness.get_by_label(label).rect())
+        .collect();
+    for (rect, label) in row.iter().zip(SELECTS.iter().chain(&TOOLS)) {
+        assert!(rect.height() < 30., "{label}: {rect:?}");
+        assert!(
+            (rect.center().y - row[0].center().y).abs() < 0.5,
+            "{label} is in the row"
+        );
+    }
+    assert!(
+        row.windows(2).all(|w| w[0].right() <= w[1].left()),
+        "Subject, Sky, Background, then the tools: {row:?}"
+    );
+    for (label, tile) in SELECTS.iter().zip(&from_tiles) {
+        let asked = clicked_request(&mut harness, label);
+        assert_eq!(asked.target, Target::NewMask, "{label}");
+        assert_eq!(asked.target, tile.target, "{label}");
+        assert_eq!(asked.generator, tile.generator, "{label}");
+    }
+}
+
+/// While a card at the top stands in for the Select actions, the New row's
+/// Select buttons are disabled and the card is said once; a failure is said
+/// once, above the row.
+#[test]
+fn the_new_row_waits_for_the_selection_said_once_above_it() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut f = fixture(0.48);
+    let e = &mut f.editor;
+    let g = begin(e, sky(e));
+    finish(e, g, Ok(generated(48)));
+    let g = begin(e, subject(e));
+    assert_eq!(said(e, "Finding the subject…"), 1);
+    let mut harness = panel_harness(f);
+    let finding = harness.get_by_label("Cancel").rect();
+    for label in ["Select Subject", "Select Sky", "Select Background"] {
+        let button = harness.get_by_label(label);
+        assert!(button.accesskit_node().is_disabled(), "{label}");
+        assert!(
+            finding.bottom() <= button.rect().top(),
+            "the card is above the row"
+        );
+    }
+    harness.get_by_label("Select Sky").hover();
+    harness.run_steps(12);
+    assert!(
+        harness
+            .query_by_label("Select Sky\nAnother selection is running")
+            .is_some()
+    );
+    let mut f = harness.into_state();
+    let e = &mut f.editor;
+    finish(e, g, Err(Failure::Cancelled));
+    shot_failure(e);
+    assert_eq!(said(e, "No person or animal found"), 1);
+    assert_eq!(said(e, "Try again"), 1);
+    let harness = panel_harness(f);
+    let failed = harness.get_by_label("Dismiss").rect();
+    assert!(failed.bottom() <= harness.get_by_label("Select Sky").rect().top());
+    assert!(
+        !harness
+            .get_by_label("Select Sky")
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+/// While a selection is aimed or waits for its setup, too, the New row's
+/// Select buttons are disabled and say what to finish first.
+#[test]
+fn the_new_row_waits_while_aiming_and_for_a_setup() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let aiming: fn(&mut Editor) = shot_aiming;
+    let cases = [
+        (aiming, "Finish clicking first: Done or Escape"),
+        (shot_setup, "Set up or dismiss the selection above first"),
+    ];
+    for (situate, why) in cases {
+        let (_dir, mut harness) = column_harness(SHOT_COLUMN, situate);
+        let sky = harness.get_by_label("Select Sky");
+        assert!(sky.accesskit_node().is_disabled(), "{why}");
+        sky.hover();
+        harness.run_steps(12);
+        harness.get_by_label(&format!("Select Sky\n{why}"));
+    }
+}
+
+/// A row's right-click menu stays open when a selection ends and its card
+/// above the rows goes.
+#[test]
+fn a_rows_menu_stays_open_as_a_selection_ends() {
+    use egui_kittest::kittest::Queryable;
+    for (row, item) in [("Sky", "Duplicate"), ("− Brush", "Remove")] {
+        let mut f = fixture(0.49);
+        shot_sky_mask(&mut f.editor);
+        let request = subject(&f.editor);
+        begin(&mut f.editor, request);
+        let mut harness = panel_harness(f);
+        // The mask's row comes before its component's of the same name.
+        harness
+            .get_all_by_label(row)
+            .next()
+            .unwrap()
+            .click_secondary();
+        harness.run_steps(4);
+        harness.get_by_label(item);
+        harness.state_mut().editor.cancel_selection();
+        harness.run_steps(4);
+        assert!(harness.query_by_label(item).is_some(), "{row}");
+    }
+}
+
+/// With no enabled extension offering a selection, the drawer doesn't say why
+/// none can be made, with masks or without.
+#[test]
+fn without_generators_the_drawer_gives_no_reason_for_them() {
+    use egui_kittest::kittest::Queryable;
+    for masks in [true, false] {
+        let mut f = fixture(0.49);
+        let e = &mut f.editor;
+        if masks {
+            let g = begin(e, sky(e));
+            finish(e, g, Ok(generated(49)));
+        }
+        e.library = None;
+        let ids: Vec<String> = e
+            .select_offers()
+            .iter()
+            .map(|(offer, _)| offer.extension.clone())
+            .collect();
+        for id in ids {
+            e.extensions.set_enabled(&id, false).unwrap();
+        }
+        assert!(e.select_offers().is_empty());
+        let harness = panel_harness(f);
+        assert!(
+            harness
+                .query_by_label("Add this photo to a catalog to use AI masks")
+                .is_none(),
+            "masks: {masks}"
+        );
+    }
+}
+
+/// The New row's Select buttons are disabled for the reasons the tiles were,
+/// and say so, with their name, on hover; the Create tools beside them are
+/// not.
+#[test]
+fn the_new_rows_select_buttons_say_why_they_are_disabled() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut f = fixture(0.49);
+    let e = &mut f.editor;
+    let g = begin(e, sky(e));
+    finish(e, g, Ok(generated(49)));
+    // Not in a catalog: no AI masks.
+    e.library = None;
+    let mut harness = panel_harness(f);
+    for name in ["Subject", "Sky", "Background"] {
+        let label = format!("Select {name}");
+        assert!(
+            harness.get_by_label(&label).accesskit_node().is_disabled(),
+            "{label}"
+        );
+        harness.get_by_label(&label).hover();
+        harness.run_steps(12);
+        let tip = format!("{label}\nAdd this photo to a catalog to use AI masks");
+        assert!(harness.query_by_label(&tip).is_some(), "{tip}");
+    }
+    // In the drawer too, not only on hover.
+    assert!(
+        harness
+            .query_by_label("Add this photo to a catalog to use AI masks")
+            .is_some()
+    );
+    harness.get_by_label("Select Subject").click();
+    harness.run_steps(4);
+    let e = &harness.state().editor;
+    assert!(e.selection.running().is_none() && e.selection.prompt.is_none());
+    assert_eq!(e.document.edit.recipe().masks.len(), 1);
+    assert!(
+        !harness
+            .get_by_label("New Brush mask")
+            .accesskit_node()
+            .is_disabled()
+    );
 }

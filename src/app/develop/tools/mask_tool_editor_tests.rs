@@ -3119,3 +3119,532 @@ fn moving_a_gradient_by_its_pin_keeps_the_move_cursor() {
     );
     assert_eq!(icon, egui::CursorIcon::Move);
 }
+
+/// A harness drawing the Masking drawer over an editor with `masks`, Masking
+/// open and nothing selected.
+fn drawer_harness(
+    masks: Vec<crate::model::masks::MaskGroup>,
+) -> egui_kittest::Harness<'static, Option<Editor>> {
+    let mut masks = Some(masks);
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(eframe::egui::Vec2::new(360., 1400.))
+        .with_step_dt(0.05)
+        .build_ui_state(
+            move |ui, editor: &mut Option<Editor>| {
+                let editor = editor.get_or_insert_with(|| {
+                    let mut e = Editor::with_context(ui.ctx(), None, Default::default(), None);
+                    e.document.edit.setup_mut().masks = masks.take().unwrap_or_default();
+                    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+                    e
+                });
+                let frame = editor.begin_develop_frame();
+                // Before the drawer, as the workspace runs them.
+                editor.develop_shortcuts(ui.ctx());
+                editor.mask_panel(ui);
+                editor.finish_edit_frame(frame, ui.ctx());
+            },
+            None,
+        );
+    harness.run_steps(4);
+    harness
+}
+
+/// Clicks the widgets named `labels` in turn, a few frames apart.
+fn click_through(harness: &mut egui_kittest::Harness<'static, Option<Editor>>, labels: &[&str]) {
+    use egui_kittest::kittest::Queryable;
+    for label in labels {
+        harness.get_by_label(label).click();
+        harness.run_steps(4);
+    }
+}
+
+fn masks_of(
+    harness: &egui_kittest::Harness<'static, Option<Editor>>,
+) -> Vec<crate::model::masks::MaskGroup> {
+    harness
+        .state()
+        .as_ref()
+        .unwrap()
+        .document
+        .edit
+        .recipe()
+        .masks
+        .clone()
+}
+
+fn radial() -> crate::model::masks::MaskShape {
+    crate::model::masks::MaskShape::Radial {
+        center: [0.5, 0.5],
+        radii: [0.3, 0.2],
+        angle: 0.,
+        feather: 0.5,
+    }
+}
+
+fn named(
+    name: &str,
+    components: Vec<crate::model::masks::MaskComponent>,
+) -> crate::model::masks::MaskGroup {
+    crate::model::masks::MaskGroup {
+        name: name.into(),
+        components,
+        ..Default::default()
+    }
+}
+
+/// A mask's Rename, Duplicate, Invert and Delete are in the menu on its
+/// row's "…", each one step of History as the buttons they replace were.
+#[test]
+fn a_masks_menu_renames_duplicates_inverts_and_deletes_it() {
+    use crate::model::masks::MaskComponent;
+    let mut harness = drawer_harness(vec![
+        named("Sky", vec![MaskComponent::new(radial())]),
+        named("Face", vec![MaskComponent::new(radial())]),
+    ]);
+    click_through(&mut harness, &["Sky mask actions", "Invert"]);
+    assert!(masks_of(&harness)[0].invert);
+    assert!(!masks_of(&harness)[1].invert);
+    assert!(harness.state_mut().as_mut().unwrap().document.edit.undo());
+    harness.run_steps(4);
+    assert!(!masks_of(&harness)[0].invert, "Invert is a step of its own");
+
+    click_through(&mut harness, &["Face mask actions", "Duplicate"]);
+    let names: Vec<_> = masks_of(&harness).into_iter().map(|m| m.name).collect();
+    assert_eq!(names, ["Sky", "Face", "Face copy"]);
+    assert_eq!(harness.state().as_ref().unwrap().selected_mask(), Some(2));
+
+    click_through(&mut harness, &["Sky mask actions", "Rename"]);
+    let e = harness.state_mut().as_mut().unwrap();
+    assert_eq!(e.selected_mask(), Some(0), "the mask renamed is selected");
+    let renamed = e.view.masking.renaming.as_ref().map(|r| r.mask);
+    assert_eq!(renamed, e.document.edit.mask_id(0));
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(4);
+    assert!(!harness.state().as_ref().unwrap().view.masking.is_renaming());
+
+    click_through(&mut harness, &["Face copy mask actions", "Delete"]);
+    let names: Vec<_> = masks_of(&harness).into_iter().map(|m| m.name).collect();
+    assert_eq!(names, ["Sky", "Face"]);
+    assert!(harness.state_mut().as_mut().unwrap().document.edit.undo());
+    assert_eq!(masks_of(&harness).len(), 3, "Delete is undone in one step");
+}
+
+/// A component's Invert and Remove are in the menu on its row's "…";
+/// removing a mask's last component deletes the mask, as Remove did.
+#[test]
+fn a_components_menu_inverts_and_removes_it() {
+    use crate::model::masks::{MaskComponent, MaskOp, MaskShape};
+    let mut harness = drawer_harness(vec![named(
+        "Vignette",
+        vec![
+            MaskComponent::new(radial()),
+            MaskComponent {
+                op: MaskOp::Subtract,
+                ..MaskComponent::new(MaskShape::Brush {
+                    strokes: Vec::new(),
+                })
+            },
+        ],
+    )]);
+    click_through(
+        &mut harness,
+        &["Vignette", "Brush component actions", "Invert"],
+    );
+    let mask = &masks_of(&harness)[0];
+    assert!(mask.components[1].invert && !mask.components[0].invert);
+    assert!(!mask.invert, "the component is inverted, not the mask");
+
+    click_through(&mut harness, &["Brush component actions", "Remove"]);
+    assert_eq!(masks_of(&harness)[0].components.len(), 1);
+    assert_eq!(
+        harness.state().as_ref().unwrap().selected_component(),
+        Some((0, 0))
+    );
+
+    click_through(
+        &mut harness,
+        &["Radial Gradient component actions", "Remove"],
+    );
+    assert!(
+        masks_of(&harness).is_empty(),
+        "the mask goes with its last part"
+    );
+}
+
+/// The selected component's settings open right under its row, above the
+/// mask's other components and the masks after it, and the mask's
+/// adjustments come after the whole list.
+#[test]
+fn the_selected_components_settings_open_under_its_row() {
+    use crate::model::masks::{MaskComponent, MaskOp, MaskShape};
+    use egui_kittest::kittest::Queryable;
+    let mut harness = drawer_harness(vec![
+        named(
+            "Vignette",
+            vec![
+                MaskComponent::new(radial()),
+                MaskComponent {
+                    op: MaskOp::Intersect,
+                    ..MaskComponent::new(MaskShape::Linear {
+                        from: [0.5, 0.],
+                        to: [0.5, 0.5],
+                    })
+                },
+            ],
+        ),
+        named("Face", vec![MaskComponent::new(radial())]),
+    ]);
+    click_through(&mut harness, &["Vignette"]);
+    let top = |h: &egui_kittest::Harness<'static, Option<Editor>>, label: &str| {
+        h.get_by_label(label).rect()
+    };
+    let row = top(&harness, "Radial Gradient");
+    let feather = top(&harness, "Feather");
+    let next = top(&harness, "∩ Linear Gradient");
+    let face = top(&harness, "Face");
+    let amount = top(&harness, "Amount");
+    assert!(row.bottom() <= feather.top(), "{row:?} {feather:?}");
+    assert!(feather.bottom() <= next.top(), "{feather:?} {next:?}");
+    assert!(face.bottom() <= amount.top(), "{face:?} {amount:?}");
+}
+
+use super::{Kind, kind_of};
+
+/// What the New Brush, Linear, Radial, Color Range and Luminance Range
+/// buttons did: the kind of each mask's components, what waits for the
+/// photo, and the History steps taken.
+type Made = (
+    Vec<Vec<Kind>>,
+    Option<(Kind, Option<crate::model::masks::MaskOp>)>,
+    usize,
+);
+
+fn made(harness: &egui_kittest::Harness<'static, Option<Editor>>) -> Made {
+    let e = harness.state().as_ref().unwrap();
+    let kinds = e
+        .document
+        .edit
+        .recipe()
+        .masks
+        .iter()
+        .map(|m| m.components.iter().map(kind_of).collect())
+        .collect();
+    (
+        kinds,
+        e.view.masking.pending.map(|p| (p.kind, p.op)),
+        e.document.edit.history().steps().1,
+    )
+}
+
+/// Once the photo has a mask, the five Create tools are in the New row,
+/// and each makes what it made in the Create row: the same mask, or the
+/// same tool waiting for the photo, and as many History steps.
+#[test]
+fn the_new_rows_tools_make_what_the_create_rows_made() {
+    use crate::model::masks::MaskComponent;
+    for (kind, name, _) in Kind::ALL {
+        let label = format!("New {name} mask");
+        let mut first = drawer_harness(Vec::new());
+        let before = made(&first);
+        click_through(&mut first, &[&label]);
+        let (kinds, pending, steps) = made(&first);
+        let mut later = drawer_harness(vec![named("Sky", vec![MaskComponent::new(radial())])]);
+        let (kinds_before, _, steps_before) = made(&later);
+        click_through(&mut later, &[&label]);
+        let (later_kinds, later_pending, later_steps) = made(&later);
+        assert_eq!(later_pending, pending, "{name}");
+        assert_eq!(later_steps - steps_before, steps - before.2, "{name}");
+        assert_eq!(
+            later_kinds[..1],
+            kinds_before[..],
+            "{name}: the mask before stays"
+        );
+        assert_eq!(later_kinds[1..], kinds[..], "{name}");
+        assert!(
+            kind != Kind::Brush || !kinds.is_empty(),
+            "a brush mask is made at once"
+        );
+    }
+}
+
+/// With as many masks as a photo holds, a mask's menu says so under its
+/// disabled Duplicate, as the button's tooltip did.
+#[test]
+fn a_full_photos_duplicate_says_why_it_is_disabled() {
+    use crate::model::masks::{MAX_GROUPS, MaskComponent, MasksFull};
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let masks: Vec<_> = (0..MAX_GROUPS)
+        .map(|i| named(&format!("M{i}"), vec![MaskComponent::new(radial())]))
+        .collect();
+    let mut harness = drawer_harness(masks.clone());
+    click_through(&mut harness, &["M0 mask actions"]);
+    assert!(
+        harness
+            .get_by_label("Duplicate")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.get_by_label(&MasksFull.message());
+    assert_eq!(masks_of(&harness), masks);
+}
+
+/// A right-click, and Control-click on macOS, opens a row's menu and changes
+/// nothing else: neither which mask nor which component is selected.
+#[test]
+fn a_context_click_opens_a_rows_menu_and_keeps_the_selection() {
+    use crate::model::masks::MaskComponent;
+    use egui_kittest::kittest::Queryable;
+    let mut harness = drawer_harness(vec![named(
+        "Vignette",
+        vec![
+            MaskComponent::new(radial()),
+            MaskComponent::new(crate::model::masks::MaskShape::Brush {
+                strokes: Vec::new(),
+            }),
+        ],
+    )]);
+    click_through(&mut harness, &["Vignette"]);
+    let selected = |h: &egui_kittest::Harness<'static, Option<Editor>>| {
+        h.state().as_ref().unwrap().selected_component()
+    };
+    assert_eq!(selected(&harness), Some((0, 0)));
+    for (row, item) in [("Brush", "Remove"), ("Vignette", "Duplicate")] {
+        for control in [false, true] {
+            if control && !cfg!(target_os = "macos") {
+                continue;
+            }
+            let node = harness.get_by_label(row);
+            if control {
+                node.click_modifiers(egui::Modifiers::CTRL);
+            } else {
+                node.click_secondary();
+            }
+            harness.run_steps(4);
+            harness.get_by_label(item);
+            assert_eq!(selected(&harness), Some((0, 0)), "{row}, {control}");
+            harness.key_press(egui::Key::Escape);
+            harness.run_steps(4);
+            assert!(harness.query_by_label(item).is_none(), "{row}, {control}");
+        }
+    }
+}
+
+/// A menu's Invert, Duplicate, Delete and Remove are named in History as the
+/// edits they are.
+#[test]
+fn the_menus_steps_are_named_in_history() {
+    use crate::model::masks::MaskComponent;
+    let mut harness = drawer_harness(vec![named("Sky", vec![MaskComponent::new(radial())])]);
+    for (clicks, name) in [
+        (["Sky mask actions", "Invert"], "Sky"),
+        (["Sky mask actions", "Duplicate"], "Radial Gradient Mask"),
+        (
+            ["Radial Gradient component actions", "Remove"],
+            "Delete Mask",
+        ),
+        (["Sky mask actions", "Delete"], "Delete Mask"),
+    ] {
+        click_through(&mut harness, &clicks);
+        let (steps, at) = harness
+            .state()
+            .as_ref()
+            .unwrap()
+            .document
+            .edit
+            .history()
+            .steps();
+        assert_eq!(steps[at - 1].step().name, name, "{clicks:?}");
+    }
+}
+
+/// With a row's menu open, the keys are the menu's: Escape closes it and not
+/// Masking, and Delete deletes no mask, above all not the selected one when
+/// the menu is another's.
+#[test]
+fn an_open_row_menu_keeps_masking_and_its_masks_from_the_keys() {
+    use crate::model::masks::MaskComponent;
+    use egui_kittest::kittest::Queryable;
+    let masks: Vec<_> = ["A", "B", "C"]
+        .map(|name| named(name, vec![MaskComponent::new(radial())]))
+        .into();
+    let mut harness = drawer_harness(masks.clone());
+    click_through(&mut harness, &["A", "B mask actions"]);
+    harness.get_by_label("Duplicate");
+    harness.key_press(egui::Key::Delete);
+    harness.run_steps(4);
+    assert_eq!(masks_of(&harness), masks, "Delete left the masks");
+    if harness.query_by_label("Duplicate").is_none() {
+        click_through(&mut harness, &["B mask actions"]);
+    }
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(4);
+    assert!(harness.query_by_label("Duplicate").is_none(), "closed");
+    let e = harness.state().as_ref().unwrap();
+    assert!(e.view.is(crate::app::develop::state::Tool::Mask));
+    assert_eq!(e.selected_mask(), Some(0));
+    // Closed, Delete is the selected mask's again.
+    harness.key_press(egui::Key::Delete);
+    harness.run_steps(4);
+    assert_eq!(masks_of(&harness), masks[1..]);
+}
+
+/// Duplicating the mask before the selected one puts the copy where the
+/// selected one was: a gradient waiting for that one's Subtract is dropped,
+/// not drawn on the copy.
+#[test]
+fn duplicating_the_mask_before_the_selected_one_drops_its_waiting_shape() {
+    use crate::model::masks::{MaskComponent, MaskOp};
+    let mut harness = drawer_harness(vec![
+        named("A", vec![MaskComponent::new(radial())]),
+        named("B", vec![MaskComponent::new(radial())]),
+    ]);
+    click_through(&mut harness, &["B"]);
+    let ctx = harness.ctx.clone();
+    let e = harness.state_mut().as_mut().unwrap();
+    in_edit_frame(&ctx, e, |e| {
+        e.create_mask(Kind::Linear, Some(MaskOp::Subtract))
+    });
+    assert!(e.waiting_shape().is_some());
+    e.view.masking.overlay = true;
+    e.view.masking.adjusted();
+    click_through(&mut harness, &["A mask actions", "Duplicate"]);
+    let e = harness.state().as_ref().unwrap();
+    assert_eq!(mask_names(e), ["A", "A copy", "B"]);
+    assert_eq!(e.selected_mask(), Some(1));
+    assert!(
+        e.waiting_shape().is_none(),
+        "B's gradient is not the copy's"
+    );
+    assert!(e.view.masking.overlay, "the copy's overlay shows");
+}
+
+/// Removing a component that isn't selected keeps the selected one selected,
+/// wherever it is then; removing the selected one selects the first.
+#[test]
+fn removing_another_component_keeps_the_selected_one() {
+    use crate::model::masks::{MaskComponent, MaskShape};
+    for (selected, removed, then) in [
+        ("Brush", "Radial Gradient", 0),
+        ("Brush", "Linear Gradient", 1),
+        ("Linear Gradient", "Radial Gradient", 1),
+        ("Linear Gradient", "Linear Gradient", 0),
+    ] {
+        let mut harness = drawer_harness(vec![named(
+            "M",
+            vec![
+                MaskComponent::new(radial()),
+                MaskComponent::new(MaskShape::Brush {
+                    strokes: Vec::new(),
+                }),
+                MaskComponent::new(MaskShape::Linear {
+                    from: [0.5, 0.],
+                    to: [0.5, 0.5],
+                }),
+            ],
+        )]);
+        let actions = format!("{removed} component actions");
+        click_through(&mut harness, &["M", selected, &actions, "Remove"]);
+        assert_eq!(
+            harness.state().as_ref().unwrap().selected_component(),
+            Some((0, then)),
+            "{selected} selected, {removed} removed"
+        );
+    }
+}
+
+/// An inverted mask and component say so in their rows' names and in their
+/// menus' Invert, for assistive technology.
+#[test]
+fn an_inverted_row_says_so_to_assistive_technology() {
+    use crate::model::masks::MaskComponent;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut harness = drawer_harness(vec![named("Sky", vec![MaskComponent::new(radial())])]);
+    click_through(&mut harness, &["Sky"]);
+    for (row, actions) in [
+        ("Sky", "Sky mask actions"),
+        ("Radial Gradient", "Radial Gradient component actions"),
+    ] {
+        click_through(&mut harness, &[actions, "Invert"]);
+        harness.get_by_label(&format!("{row}, inverted"));
+        click_through(&mut harness, &[actions]);
+        assert_eq!(
+            harness.get_by_label("Invert").accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::True),
+            "{row}"
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(4);
+    }
+}
+
+/// Deleting a mask that isn't selected, from its menu, leaves the selected
+/// one selected, wherever it is then.
+#[test]
+fn deleting_another_mask_keeps_the_selected_one() {
+    use crate::model::masks::MaskComponent;
+    for (deleted, then) in [("A", Some(0)), ("C", Some(1)), ("B", None)] {
+        let mut harness = drawer_harness(
+            ["A", "B", "C"]
+                .map(|name| named(name, vec![MaskComponent::new(radial())]))
+                .into(),
+        );
+        let actions = format!("{deleted} mask actions");
+        click_through(&mut harness, &["B", &actions, "Delete"]);
+        let e = harness.state().as_ref().unwrap();
+        assert_eq!(masks_of(&harness).len(), 2, "{deleted}");
+        assert_eq!(e.selected_mask(), then, "{deleted}");
+    }
+}
+
+/// Renaming from its menu keeps the selected mask's selected component, with
+/// its settings and its brush; another mask is selected at its first one.
+#[test]
+fn renaming_the_selected_mask_from_its_menu_keeps_its_component() {
+    use crate::model::masks::{MaskComponent, MaskShape};
+    let components = || {
+        vec![
+            MaskComponent::new(radial()),
+            MaskComponent::new(MaskShape::Brush {
+                strokes: Vec::new(),
+            }),
+        ]
+    };
+    for (renamed, then) in [("A", (0, 1)), ("B", (1, 0))] {
+        let mut harness = drawer_harness(vec![named("A", components()), named("B", components())]);
+        let actions = format!("{renamed} mask actions");
+        click_through(&mut harness, &["A", "Brush", &actions, "Rename"]);
+        let e = harness.state().as_ref().unwrap();
+        assert!(e.view.masking.renaming.is_some(), "{renamed}");
+        assert_eq!(e.selected_component(), Some(then), "{renamed}");
+    }
+}
+
+/// A row chosen with the keyboard keeps it, though the settings that were
+/// open above it close: Tab goes on from there.
+#[test]
+fn a_row_chosen_with_the_keyboard_keeps_it() {
+    use crate::model::masks::{MaskComponent, MaskShape};
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let components = || {
+        vec![
+            MaskComponent::new(radial()),
+            MaskComponent::new(MaskShape::Brush {
+                strokes: Vec::new(),
+            }),
+        ]
+    };
+    for (row, then) in [("Brush", (0, 1)), ("B", (1, 0))] {
+        let mut harness = drawer_harness(vec![named("A", components()), named("B", components())]);
+        click_through(&mut harness, &["A"]);
+        harness.get_by_label(row).focus();
+        harness.run_steps(4);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(4);
+        let e = harness.state().as_ref().unwrap();
+        assert_eq!(e.selected_component(), Some(then), "{row}");
+        assert!(
+            harness.get_by_label(row).accesskit_node().is_focused(),
+            "{row}"
+        );
+    }
+}

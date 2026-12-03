@@ -8,9 +8,10 @@ use crate::app::develop::tools::mask_gradient::{
     new_shape, pivot, shifted,
 };
 use crate::app::develop::tools::overlay;
-use crate::app::develop::tools::retouch_tool::{control_label, hint, indented};
+use crate::app::develop::tools::retouch_tool::{control_label, hint, indented, indented_wrapped};
 use crate::app::develop::tools::spent_press::SpentPress;
-use crate::app::ui::design::{Tone, space, text};
+use crate::app::develop::tools::subject_mask::Said;
+use crate::app::ui::design::{Tone, radius, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{local_setting_slider, segmented, set_edit_context, slider_with};
@@ -427,10 +428,12 @@ impl Editor {
         let id = mask.and_then(|m| self.document.edit.mask_id(m));
         self.view.masking.scope_pin = id.map(|mask| ScopePin { mask });
     }
-    /// Deletes mask `m` and selects none.
+    /// Deletes mask `m`: selects none when it was selected, and otherwise
+    /// leaves the selected mask selected.
     fn delete_mask(&mut self, m: usize) {
         self.document.edit.recipe_mut().masks.remove(m);
-        self.select_mask(None, None);
+        // The deleted mask is gone from the masks: with it the selection.
+        self.settle_mask_selection();
     }
     /// Puts a copy of mask `i` after it and selects the copy; says why when
     /// the photo holds as many masks as it can.
@@ -568,7 +571,9 @@ impl Editor {
         use crate::app::shell::commands::registry::bindings as b;
         // Escape doesn't stop aiming of an earlier stay in Masking.
         self.end_aiming_off_mask();
-        if self.view.masking.renaming.is_some() {
+        // Nor with a menu open, whose keys they are then: Escape closes it, and
+        // Delete would delete the selected mask whichever mask's menu it is.
+        if self.view.masking.renaming.is_some() || egui::Popup::is_any_open(ctx) {
             return;
         }
         // Each key with the modifiers held for it; Shift feathers.
@@ -1354,7 +1359,7 @@ impl Editor {
         ui.add_space(space::XS);
         self.create_row(ui);
         ui.add_space(space::XS);
-        self.mask_list(ui);
+        self.mask_list(ui, said);
         let Some(m) = self.selected_mask() else {
             hint(
                 ui,
@@ -1363,8 +1368,6 @@ impl Editor {
             self.masking_done(ui);
             return;
         };
-        ui.add_space(space::XS);
-        self.component_settings(ui, m, said);
         ui.add_space(space::S);
         self.adjustment_sliders(ui, m);
         ui.add_space(space::S);
@@ -1373,8 +1376,9 @@ impl Editor {
     /// Closes the Masking tool, as Lightroom's Done: the masks and their adjustments stay.
     fn masking_done(&mut self, ui: &mut egui::Ui) {
         indented(ui, |ui| {
-            let done = egui::Button::new(egui::RichText::new("Done").strong())
-                .fill(egui::Color32::from_rgb(52, 98, 170));
+            let done =
+                egui::Button::new(egui::RichText::new("Done").strong().color(Color32::WHITE))
+                    .fill(egui::Color32::from_rgb(52, 98, 170));
             if ui
                 .add(done)
                 .on_hover_text("Close Masking · Shift+W or Escape")
@@ -1401,54 +1405,52 @@ impl Editor {
         self.view.set_tool(crate::app::develop::state::Tool::None);
         self.end_aiming_off_mask();
     }
+    /// The Create row's five tools; once the photo has masks, the New row: the
+    /// Select tiles and the five tools as one row of small buttons. Then Show
+    /// Overlay, with what a waiting tool wants done on the photo beside it.
     fn create_row(&mut self, ui: &mut egui::Ui) {
         let pending = self.waiting_shape();
         let palette = theme::palette(ui.ctx());
-        control_label(ui, "Create", |ui| {
-            let w = (ui.available_width() - 4. * 4.) / 5.;
-            for (kind, name, key) in Kind::ALL {
-                let active = pending.is_some_and(|p| p.kind == kind && p.op.is_none());
-                let (rect, response) = ui.allocate_exact_size(Vec2::new(w, 24.), Sense::click());
-                ui.painter().rect_filled(
-                    rect,
-                    3.,
-                    palette.tone(if active {
-                        Tone::PRESSED
-                    } else if response.hovered() {
-                        Tone::OUTLINE
-                    } else {
-                        Tone::PANEL
-                    }),
-                );
-                kind_icon(
-                    ui.painter(),
-                    rect.center(),
-                    kind,
-                    active || response.hovered(),
-                );
-                let tip = if key.is_empty() {
-                    format!("New {name} mask")
-                } else {
-                    format!("New {name} mask · {key}")
-                };
-                if response
-                    .on_hover_text(tip)
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    self.create_mask(kind, None);
-                }
+        let compact = !self.document.edit.recipe().masks.is_empty();
+        let offers = if compact {
+            self.select_offers()
+        } else {
+            Vec::new()
+        };
+        let gap = ui.spacing().item_spacing.x;
+        let room = ui.available_width() - crate::app::ui::widgets::control_left(ui);
+        let across = |n: usize, apart: f32| (room - (n - 1) as f32 * gap - apart) / n as f32;
+        let tools = Kind::ALL.len();
+        // The Select buttons are set a little apart from the tools.
+        let apart = space::S;
+        if offers.is_empty() {
+            control_label(ui, "Create", |ui| self.create_tools(ui, across(tools, 0.)));
+        } else if across(offers.len() + tools, apart) >= NEW_BUTTON_MIN {
+            control_label(ui, "New", |ui| {
+                let w = across(offers.len() + tools, apart);
+                self.select_buttons(ui, &offers, Vec2::new(w, 24.));
+                ui.add_space(apart);
+                self.create_tools(ui, w);
+            });
+        } else {
+            // More generators than fit beside the tools: they get rows of
+            // their own above them, each button as wide as a tool's.
+            let w = across(tools, 0.);
+            for (row, chunk) in offers.chunks(tools).enumerate() {
+                control_label(ui, if row == 0 { "New" } else { "" }, |ui| {
+                    self.select_buttons(ui, chunk, Vec2::new(w, 24.));
+                });
             }
-        });
-        // One line, always there, so the panel does not jump when a tool waits for
-        // the photo.
+            control_label(ui, "", |ui| self.create_tools(ui, w));
+        }
+        // What a waiting tool wants is said beside Show Overlay, in a line that
+        // is always there, so the panel does not jump.
         let what = match pending.map(|p| p.kind) {
-            Some(Kind::Linear) => "Drag on the photo to draw the gradient",
-            Some(Kind::Radial) => "Drag on the photo from the centre outward",
-            Some(_) => "Click a color on the photo, or drag a box over an area of it",
+            Some(Kind::Linear) => "Drag on the photo",
+            Some(Kind::Radial) => "Drag from its centre",
+            Some(_) => "Click or drag a box",
             None => "",
         };
-        hint(ui, what);
         indented(ui, |ui| {
             if ui
                 .checkbox(&mut self.view.masking.overlay, "Show Overlay")
@@ -1457,22 +1459,83 @@ impl Editor {
             {
                 self.view.masking.hidden_by_adjusting = false;
             }
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(what)
+                        .size(text::MICRO)
+                        .color(palette.tone(Tone::FAINT)),
+                )
+                .wrap(),
+            );
         });
     }
-    fn mask_list(&mut self, ui: &mut egui::Ui) {
+    /// The five Create tools, each `w` wide: Brush, the gradients and the ranges.
+    fn create_tools(&mut self, ui: &mut egui::Ui, w: f32) {
+        let pending = self.waiting_shape();
+        let palette = theme::palette(ui.ctx());
+        for (kind, name, key) in Kind::ALL {
+            let active = pending.is_some_and(|p| p.kind == kind && p.op.is_none());
+            let (rect, response) = ui.allocate_exact_size(Vec2::new(w, 24.), Sense::click());
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::Button,
+                    true,
+                    format!("New {name} mask"),
+                )
+            });
+            ui.painter().rect_filled(
+                rect,
+                3.,
+                palette.tone(if active {
+                    Tone::PRESSED
+                } else if response.hovered() {
+                    Tone::OUTLINE
+                } else {
+                    Tone::PANEL
+                }),
+            );
+            focus_ring(ui, rect, &response);
+            kind_icon(
+                ui.painter(),
+                rect.center(),
+                kind,
+                active || response.hovered(),
+            );
+            let tip = if key.is_empty() {
+                format!("New {name} mask")
+            } else {
+                format!("New {name} mask · {key}")
+            };
+            if response
+                .on_hover_text(tip)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                self.create_mask(kind, None);
+            }
+        }
+    }
+    /// The masks, each a row with its name, its eye and a menu of its actions
+    /// (also on a right-click). Under the selected mask, its components, each
+    /// with its own menu and, when selected, its settings right under it; then
+    /// the Add, Subtract and Intersect menus.
+    fn mask_list(&mut self, ui: &mut egui::Ui, said: Said) {
         let palette = theme::palette(ui.ctx());
         let selected = self.selected_mask();
         let mut select = None;
         let mut rename = None;
         let mut select_component = None;
+        // What a menu asked for, done once the list is drawn, so that no row
+        // is drawn from an index a Delete or Remove has moved.
+        let mut action = None;
         let masks = self.document.edit.recipe().masks.clone();
         let pass = ui.ctx().cumulative_pass_nr();
         self.view.masking.expire_rename(pass);
+        let room = crate::model::masks::room_for_another(&masks);
         for (i, mask) in masks.iter().enumerate() {
             indented(ui, |ui| {
                 let width = ui.available_width();
-                let (rect, response) =
-                    ui.allocate_exact_size(Vec2::new(width, 24.), Sense::click());
+                let (rect, response) = row(ui, Vec2::new(width, 24.), ("mask-row", i));
                 if response.hovered() {
                     self.view.masking.hovered_row = Some(i);
                 }
@@ -1482,7 +1545,7 @@ impl Editor {
                         egui::WidgetType::SelectableLabel,
                         true,
                         active,
-                        mask.display_name(i),
+                        row_name(&mask.display_name(i), mask.invert),
                     )
                 });
                 ui.painter().rect_filled(
@@ -1496,6 +1559,15 @@ impl Editor {
                         Tone::CARD
                     }),
                 );
+                let more = Rect::from_center_size(
+                    rect.right_center() - Vec2::new(13., 0.),
+                    Vec2::splat(20.),
+                );
+                let eye = Rect::from_center_size(
+                    rect.right_center() - Vec2::new(36., 0.),
+                    Vec2::splat(20.),
+                );
+                let name_at = rect.left_center() + Vec2::new(30., 0.);
                 if let Some(renaming) = self
                     .view
                     .masking
@@ -1505,8 +1577,12 @@ impl Editor {
                 {
                     // Known by its mask, so it keeps the keyboard wherever
                     // an Undo moves its row.
+                    let field = Rect::from_min_max(
+                        Pos2::new(name_at.x - 2., rect.top() + 2.),
+                        Pos2::new(eye.left() - 4., rect.bottom() - 2.),
+                    );
                     let edit = ui.put(
-                        rect.shrink2(Vec2::new(26., 2.)),
+                        field,
                         egui::TextEdit::singleline(&mut renaming.name)
                             .id_salt(("mask-name", renaming.mask))
                             .font(egui::FontId::proportional(text::SMALL)),
@@ -1528,14 +1604,17 @@ impl Editor {
                         self.view.masking.renaming = None;
                     }
                 } else {
-                    ui.painter().text(
-                        rect.left_center() + Vec2::new(26., 0.),
-                        egui::Align2::LEFT_CENTER,
-                        mask.display_name(i),
+                    row_label(
+                        ui,
+                        name_at,
+                        eye.left() - 6.,
+                        &mask.display_name(i),
+                        mask.invert,
                         egui::FontId::proportional(text::LABEL),
                         palette.tone(if mask.hidden { Tone::FAINT } else { Tone::TEXT }),
                     );
                 }
+                focus_ring(ui, rect, &response);
                 if let Some(c) = mask.components.first() {
                     kind_icon(
                         ui.painter(),
@@ -1544,22 +1623,44 @@ impl Editor {
                         active,
                     );
                 }
-                let eye = Rect::from_center_size(
-                    rect.right_center() - Vec2::new(14., 0.),
-                    Vec2::splat(20.),
-                );
                 let eye_response = ui.interact(eye, ui.id().with(("mask-eye", i)), Sense::click());
+                eye_response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::Checkbox,
+                        true,
+                        !mask.hidden,
+                        format!("Show {}", mask.display_name(i)),
+                    )
+                });
+                focus_ring(ui, eye, &eye_response);
                 eye_icon(
                     ui.painter(),
                     eye.center(),
                     !mask.hidden,
                     eye_response.hovered(),
                 );
+                let more = more_button(
+                    ui,
+                    more,
+                    ui.id().with(("mask-more", i)),
+                    &format!("{} mask actions", mask.display_name(i)),
+                )
+                .on_hover_text("Rename, duplicate, invert or delete");
+                let mut menu = |ui: &mut egui::Ui| {
+                    if let Some(a) = mask_menu(ui, i, mask, active, room) {
+                        action = Some(a);
+                        ui.close();
+                    }
+                };
+                egui::Popup::menu(&more).show(&mut menu);
+                crate::app::ui::widgets::context_menu(&response, &mut menu);
                 if eye_response
                     .on_hover_text("Show or hide this mask's effect")
                     .clicked()
                 {
                     self.document.edit.recipe_mut().masks[i].hidden ^= true;
+                } else if more.clicked() || crate::app::ui::widgets::context_clicked(&response) {
+                    // A menu opens; the selection stays as it is.
                 } else if response.double_clicked() {
                     // Its first click deselected a selected row; the mask being
                     // renamed stays selected.
@@ -1571,7 +1672,9 @@ impl Editor {
                         shown: pass,
                     });
                 } else if response
-                    .on_hover_text("Click to select or deselect · double-click to rename")
+                    .on_hover_text(
+                        "Click to select or deselect · double-click to rename · right-click for more",
+                    )
                     .clicked()
                 {
                     // Clicking the selected mask again selects none, for a clear
@@ -1579,53 +1682,19 @@ impl Editor {
                     select = Some((!active).then_some(i));
                 }
             });
-            if selected == Some(i) {
-                for (k, c) in mask.components.iter().enumerate() {
-                    indented(ui, |ui| {
-                        ui.add_space(space::XL);
-                        let width = ui.available_width();
-                        let (rect, response) =
-                            ui.allocate_exact_size(Vec2::new(width, 21.), Sense::click());
-                        let active = self.view.masking.component == Some(k);
-                        if active || response.hovered() {
-                            ui.painter().rect_filled(
-                                rect,
-                                3.,
-                                palette.tone(if active { Tone::OUTLINE } else { Tone::FIELD }),
-                            );
-                        }
-                        let op = match (k, c.op) {
-                            (0, _) | (_, MaskOp::Add) => "",
-                            (_, MaskOp::Subtract) => "− ",
-                            (_, MaskOp::Intersect) => "∩ ",
-                        };
-                        let invert = if c.invert { " (inverted)" } else { "" };
-                        let kind = match &c.shape {
-                            MaskShape::Bitmap(_) if c.shape.kind() == "Subject" && c.invert => {
-                                "Background".to_string()
-                            }
-                            shape => format!("{}{invert}", shape.kind()),
-                        };
-                        kind_icon(
-                            ui.painter(),
-                            rect.left_center() + Vec2::new(11., 0.),
-                            kind_of(c),
-                            active,
-                        );
-                        ui.painter().text(
-                            rect.left_center() + Vec2::new(24., 0.),
-                            egui::Align2::LEFT_CENTER,
-                            format!("{op}{kind}"),
-                            egui::FontId::proportional(text::SMALL),
-                            palette.tone(Tone::SOFT),
-                        );
-                        if response.clicked() {
-                            select_component = Some(k);
-                        }
-                    });
-                }
-                self.mask_actions(ui, i);
+            if selected != Some(i) {
+                continue;
             }
+            for (k, c) in mask.components.iter().enumerate() {
+                let on = self.view.masking.component == Some(k);
+                if let Some(a) = self.component_row(ui, i, k, c, on, &mut select_component) {
+                    action = Some(a);
+                }
+                if on {
+                    self.component_block(ui, i, said);
+                }
+            }
+            self.combine_menus(ui, i);
         }
         if let Some(i) = select {
             let component = i.filter(|i| !masks[*i].components.is_empty()).map(|_| 0);
@@ -1637,12 +1706,143 @@ impl Editor {
         if let Some(k) = select_component {
             self.view.masking.component = Some(k);
         }
+        match action {
+            None => {}
+            Some(ListAction::Rename(i)) => {
+                // The selected mask keeps its selected component.
+                if selected != Some(i) {
+                    let component = (!masks[i].components.is_empty()).then_some(0);
+                    self.select_mask(Some(i), component);
+                }
+                // Its name as it is now: this frame may have ended an earlier rename.
+                let name = self.document.edit.recipe().masks[i].name.clone();
+                self.view.masking.renaming = self.document.edit.mask_id(i).map(|mask| Renaming {
+                    mask,
+                    name,
+                    focused: false,
+                    shown: pass,
+                });
+            }
+            Some(ListAction::Duplicate(i)) => self.duplicate_mask(i),
+            Some(ListAction::Invert(i)) => self.document.edit.recipe_mut().masks[i].invert ^= true,
+            Some(ListAction::Delete(i)) => self.delete_mask(i),
+            Some(ListAction::InvertComponent(m, c)) => {
+                self.document.edit.recipe_mut().masks[m].components[c].invert ^= true;
+            }
+            Some(ListAction::RemoveComponent(m, c)) => self.remove_component(m, c),
+        }
     }
-    /// Add, Subtract and Intersect menus, invert, duplicate and delete for mask `i`.
-    fn mask_actions(&mut self, ui: &mut egui::Ui, i: usize) {
-        ui.add_space(space::XXS);
+    /// Component `k` of mask `i`, `on` when selected: its row, with how it
+    /// joins the ones above, and its menu. A click on the row selects it into
+    /// `select`; returns what its menu asked for.
+    fn component_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        i: usize,
+        k: usize,
+        c: &MaskComponent,
+        on: bool,
+        select: &mut Option<usize>,
+    ) -> Option<ListAction> {
+        let palette = theme::palette(ui.ctx());
+        let mut action = None;
         indented(ui, |ui| {
             ui.add_space(space::XL);
+            let width = ui.available_width();
+            let (rect, response) = row(ui, Vec2::new(width, 22.), ("component-row", i, k));
+            let op = match (k, c.op) {
+                (0, _) | (_, MaskOp::Add) => "",
+                (_, MaskOp::Subtract) => "− ",
+                (_, MaskOp::Intersect) => "∩ ",
+            };
+            let kind = match &c.shape {
+                MaskShape::Bitmap(_) if c.shape.kind() == "Subject" && c.invert => {
+                    "Background".to_string()
+                }
+                shape => shape.kind().to_string(),
+            };
+            // Background is the inverted Subject; it says so by its name.
+            let inverted = c.invert && kind != "Background";
+            let label = format!("{op}{kind}");
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::SelectableLabel,
+                    true,
+                    on,
+                    row_name(&label, inverted),
+                )
+            });
+            if on || response.hovered() {
+                ui.painter().rect_filled(
+                    rect,
+                    3.,
+                    palette.tone(if on { Tone::OUTLINE } else { Tone::FIELD }),
+                );
+            }
+            focus_ring(ui, rect, &response);
+            kind_icon(
+                ui.painter(),
+                rect.left_center() + Vec2::new(11., 0.),
+                kind_of(c),
+                on,
+            );
+            let more =
+                Rect::from_center_size(rect.right_center() - Vec2::new(13., 0.), Vec2::splat(20.));
+            row_label(
+                ui,
+                rect.left_center() + Vec2::new(28., 0.),
+                more.left() - 4.,
+                &label,
+                inverted,
+                egui::FontId::proportional(text::SMALL),
+                palette.tone(if on { Tone::TEXT } else { Tone::SOFT }),
+            );
+            let more = more_button(
+                ui,
+                more,
+                ui.id().with(("component-more", i, k)),
+                &format!("{kind} component actions"),
+            )
+            .on_hover_text(if matches!(c.shape, MaskShape::Bitmap(_)) {
+                "Regenerate, invert or remove this part of the mask"
+            } else {
+                "Invert or remove this part of the mask"
+            });
+            let mut menu = |ui: &mut egui::Ui| {
+                if let Some(a) = self.component_menu(ui, i, k, c) {
+                    action = Some(a);
+                    ui.close();
+                }
+            };
+            egui::Popup::menu(&more).show(&mut menu);
+            crate::app::ui::widgets::context_menu(&response, &mut menu);
+            if !more.clicked()
+                && !crate::app::ui::widgets::context_clicked(&response)
+                && response
+                    .on_hover_text("Click to select · right-click for more")
+                    .clicked()
+            {
+                *select = Some(k);
+            }
+        });
+        action
+    }
+    /// The selected component's settings, right under its row, in a frame of
+    /// the row's own tone that sets them apart from the rows below.
+    fn component_block(&mut self, ui: &mut egui::Ui, m: usize, said: Said) {
+        let palette = theme::palette(ui.ctx());
+        egui::Frame::new()
+            .stroke(Stroke::new(1., palette.tone(Tone::OUTLINE)))
+            .corner_radius(radius::CONTROL)
+            .inner_margin(crate::app::ui::design::margin_same(space::S))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.component_settings(ui, m, said);
+            });
+    }
+    /// The Add, Subtract and Intersect menus for mask `i`.
+    fn combine_menus(&mut self, ui: &mut egui::Ui, i: usize) {
+        indented_wrapped(ui, space::XL, |ui| {
             for (op, label) in [
                 (MaskOp::Add, "Add"),
                 (MaskOp::Subtract, "Subtract"),
@@ -1661,38 +1861,52 @@ impl Editor {
                 .on_hover_text(format!("{label} a brush, gradient or range"));
             }
         });
-        indented(ui, |ui| {
-            ui.add_space(space::XL);
-            ui.checkbox(
-                &mut self.document.edit.recipe_mut().masks[i].invert,
-                "Invert",
-            )
-            .on_hover_text("Apply the adjustment outside the mask");
-            let room = crate::model::masks::room_for_another(&self.document.edit.recipe().masks);
-            let duplicate = ui.add_enabled(room.is_ok(), egui::Button::new("Duplicate"));
-            let duplicate = match room {
-                Ok(()) => duplicate,
-                Err(full) => duplicate.on_disabled_hover_text(full.message()),
-            };
-            if duplicate.clicked() {
-                self.duplicate_mask(i);
-            }
-            if ui
-                .button("Delete")
-                .on_hover_text("Delete this mask · Delete")
-                .clicked()
-            {
-                self.delete_mask(i);
-            }
-        });
     }
-    /// Settings of the selected component: brush, gradient feather or ranges.
-    fn component_settings(
+    /// A component's menu: Regenerate and Refine with Clicks… for a generated
+    /// one, Invert and Remove.
+    fn component_menu(
         &mut self,
         ui: &mut egui::Ui,
-        m: usize,
-        said: crate::app::develop::tools::subject_mask::Said,
-    ) {
+        i: usize,
+        k: usize,
+        c: &MaskComponent,
+    ) -> Option<ListAction> {
+        use crate::app::ui::widgets::{menu_item, menu_separator, menu_width};
+        menu_width(ui, 190.);
+        if let MaskShape::Bitmap(b) = &c.shape {
+            let generator = self.raster_generator(b, c.invert);
+            if self.regenerate_menu_items(ui, i, k, generator) {
+                ui.close();
+            }
+            menu_separator(ui);
+        }
+        if menu_item(ui, "Invert", "", true, c.invert) {
+            return Some(ListAction::InvertComponent(i, k));
+        }
+        menu_separator(ui);
+        if menu_item(ui, "Remove", "", true, false) {
+            return Some(ListAction::RemoveComponent(i, k));
+        }
+        None
+    }
+    /// Removes component `c` of mask `m`, and the mask with its last one.
+    fn remove_component(&mut self, m: usize, c: usize) {
+        let mask = &mut self.document.edit.recipe_mut().masks[m];
+        mask.components.remove(c);
+        if mask.components.is_empty() {
+            self.delete_mask(m);
+        } else {
+            // Another component's removal leaves the selected one selected.
+            let t = &mut self.view.masking;
+            t.component = match t.component {
+                Some(selected) if selected != c => Some(selected - usize::from(selected > c)),
+                _ => Some(0),
+            };
+        }
+    }
+    /// Settings of the selected component: brush, gradient feather or ranges,
+    /// or what made a generated one.
+    fn component_settings(&mut self, ui: &mut egui::Ui, m: usize, said: Said) {
         let Some((_, c)) = self.selected_component() else {
             return;
         };
@@ -1773,7 +1987,7 @@ impl Editor {
             _ => None,
         };
         if let Some((source, generator)) = generated {
-            self.regenerate_ui(ui, m, c, generator, &source, said);
+            self.generated_ui(ui, generator, &source, said);
         }
         let percent = Some((100., 0));
         let component = &mut self.document.edit.recipe_mut().masks[m].components[c];
@@ -1867,23 +2081,6 @@ impl Editor {
             MaskShape::Bitmap(_) => {}
             MaskShape::Brush { .. } => {}
         }
-        let mut remove = false;
-        indented(ui, |ui| {
-            ui.checkbox(&mut component.invert, "Invert component");
-            remove = ui
-                .button("Remove")
-                .on_hover_text("Remove this part of the mask")
-                .clicked();
-        });
-        if remove {
-            let mask = &mut self.document.edit.recipe_mut().masks[m];
-            mask.components.remove(c);
-            if mask.components.is_empty() {
-                self.delete_mask(m);
-            } else {
-                self.view.masking.component = Some(0);
-            }
-        }
     }
     /// Amount and the local adjustment sliders, in Lightroom's order.
     fn adjustment_sliders(&mut self, ui: &mut egui::Ui, m: usize) {
@@ -1935,6 +2132,150 @@ impl Editor {
         if (mask.amount, mask.adjust) != before && !crate::app::ui::widgets::peeked(ui) {
             self.view.masking.adjusted();
         }
+    }
+}
+/// The narrowest a New row button may be, in points, before the Select
+/// buttons take a row of their own; their icons shrink to fit.
+const NEW_BUTTON_MIN: f32 = 20.;
+/// What a menu in the mask list asked for, done once the list is drawn.
+#[derive(Clone, Copy, Debug)]
+enum ListAction {
+    Rename(usize),
+    Duplicate(usize),
+    Invert(usize),
+    Delete(usize),
+    InvertComponent(usize, usize),
+    RemoveComponent(usize, usize),
+}
+/// Mask `i`'s menu: Rename, Duplicate (while the photo has `room` for another
+/// mask, and why not under it otherwise), Invert and Delete, with its key when
+/// the mask is `selected`, the only one the key deletes.
+fn mask_menu(
+    ui: &mut egui::Ui,
+    i: usize,
+    mask: &MaskGroup,
+    selected: bool,
+    room: Result<(), crate::model::masks::MasksFull>,
+) -> Option<ListAction> {
+    use crate::app::ui::widgets::{menu_item, menu_note, menu_separator, menu_width};
+    menu_width(ui, 190.);
+    if menu_item(ui, "Rename", "Double-click", true, false) {
+        return Some(ListAction::Rename(i));
+    }
+    if menu_item(ui, "Duplicate", "", room.is_ok(), false) {
+        return Some(ListAction::Duplicate(i));
+    }
+    if let Err(full) = room {
+        menu_note(ui, &full.message());
+    }
+    if menu_item(ui, "Invert", "", true, mask.invert) {
+        return Some(ListAction::Invert(i));
+    }
+    menu_separator(ui);
+    if menu_item(
+        ui,
+        "Delete",
+        if selected { "Delete" } else { "" },
+        true,
+        false,
+    ) {
+        return Some(ListAction::Delete(i));
+    }
+    None
+}
+/// The outline of a control the keyboard is on, as Library's filters draw it.
+pub(super) fn focus_ring(ui: &egui::Ui, rect: Rect, response: &egui::Response) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            radius::CONTROL,
+            Stroke::new(1., theme::palette(ui.ctx()).tone(Tone::OUTLINE_STRONG)),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+/// Room for a row that takes clicks, known by `salt`. An automatic id would
+/// follow its place among the drawer's widgets: the row would lose the
+/// keyboard, and its open menu, whenever something above it came or went.
+fn row(
+    ui: &mut egui::Ui,
+    size: Vec2,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+) -> (Rect, egui::Response) {
+    let (_, rect) = ui.allocate_space(size);
+    let id = ui.id().with(salt);
+    (rect, ui.interact(rect, id, Sense::click()))
+}
+/// The "…" at a row's right end that opens its menu, named `label` for
+/// assistive technology.
+fn more_button(ui: &mut egui::Ui, rect: Rect, id: egui::Id, label: &str) -> egui::Response {
+    let palette = theme::palette(ui.ctx());
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    if response.hovered() || open {
+        ui.painter()
+            .rect_filled(rect, radius::CONTROL, palette.tone(Tone::RAISED));
+    }
+    focus_ring(ui, rect, &response);
+    icons::paint_at(
+        ui.painter(),
+        Icon::More,
+        rect.center(),
+        14.,
+        palette.tone(if response.hovered() || open {
+            Tone::STRONG
+        } else {
+            Tone::SECONDARY
+        }),
+    );
+    response
+}
+/// A row's name for assistive technology, with the note [`row_label`] paints.
+fn row_name(name: &str, inverted: bool) -> String {
+    if inverted {
+        format!("{name}, inverted")
+    } else {
+        name.to_owned()
+    }
+}
+/// A row's name from `at` (its left middle) to no further than `right`, cut
+/// short with an ellipsis, and after it a quiet "inverted" when `inverted`:
+/// the Invert checkboxes that said so are in the menus now.
+fn row_label(
+    ui: &egui::Ui,
+    at: Pos2,
+    right: f32,
+    name: &str,
+    inverted: bool,
+    font: egui::FontId,
+    color: Color32,
+) {
+    let palette = theme::palette(ui.ctx());
+    let note = inverted.then(|| {
+        ui.painter().layout_no_wrap(
+            "inverted".into(),
+            egui::FontId::proportional(text::SMALL),
+            palette.tone(Tone::MUTED),
+        )
+    });
+    let note_width = note.as_ref().map_or(0., |n| n.size().x + space::S);
+    let mut job = egui::text::LayoutJob::single_section(
+        name.to_owned(),
+        egui::TextFormat::simple(font, color),
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width((right - at.x - note_width).max(0.));
+    let galley = ui.painter().layout_job(job);
+    let size = galley.size();
+    ui.painter()
+        .galley(at - Vec2::new(0., size.y / 2.), galley, color);
+    if let Some(note) = note {
+        let y = at.y - note.size().y / 2.;
+        ui.painter().galley(
+            Pos2::new(at.x + size.x + space::S, y),
+            note,
+            Color32::PLACEHOLDER,
+        );
     }
 }
 /// A mask's adjustment sliders, in Lightroom's groups.
@@ -2045,7 +2386,7 @@ fn kind_icon(painter: &egui::Painter, c: Pos2, kind: Kind, strong: bool) {
                 _ => crate::app::develop::tools::subject_mask::Feature::Subject,
             };
             crate::app::develop::tools::subject_mask::paint_feature_icon(
-                painter, c, feature, color,
+                painter, c, feature, color, 1.,
             );
         }
         Kind::Luminance => {

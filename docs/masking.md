@@ -13,7 +13,9 @@ implemented yet.
 
 Three tiles above the Create row (Subject, Sky, Background; also in each mask's Add,
 Subtract and Intersect menus) make a mask from the photo with one click, with models
-running on this computer. The result is one named mask and one History step with
+running on this computer. Once the photo has a mask, the tiles and the Create row are
+one **New** row of small buttons: Subject, Sky and Background, then the five Create
+tools, each named on hover. The result is one named mask and one History step with
 neutral sliders and its overlay shown.
 
 - **Subject** is the people and animals in the photo (as many as there are, up to
@@ -37,15 +39,16 @@ neutral sliders and its overlay shown.
   seam. "No sky found" when less than 1% of the frame is sky.
 - **Background** is the subject inverted as a component, so adding a brush to it still
   adds coverage.
-- **Regenerate** on a selected generated component finds it again, replacing only that
-  component's raster. **Refine with clicks…** (subject and background) lets you click the
+- **Regenerate**, in a generated component's **…** menu, finds it again, replacing only
+  that component's raster. **Refine with Clicks…** (subject and background) lets you click the
   photo: a click adds to the selection, **Alt-click** leaves something out, a dragged
   box starts from that box, **Start over** forgets the clicks, **Done** or Escape
   finishes. Each click is a History step ("Refine Subject"). Clean up further with
   ordinary Add or Subtract brush components.
 
-Setting up: the first use shows a card in place of the tiles with the steps that are
-left, in order, with the finished ones ticked: download the models.
+Setting up: the first use shows a card in place of the tiles (above the New row,
+whose Select buttons wait for it) with the steps that are left, in order, with the
+finished ones ticked: download the models.
 
 - **On this computer.** The models are downloaded on request, each feature's when it is
   first used: Subject and Background share Segment Anything 2.1 Hiera small (four files,
@@ -123,8 +126,9 @@ model's; removing the sky model removes it.
 
 ## Using it
 
-- **Create:** the drawer's Create row, or **K** (Brush), **M** (Linear Gradient),
-  **Shift+M** (Radial Gradient), **Shift+J** (Color Range). Gradients are drawn by
+- **Create:** the drawer's Create row (New, once the photo has a mask), or **K**
+  (Brush), **M** (Linear Gradient), **Shift+M** (Radial Gradient), **Shift+J** (Color
+  Range); what a waiting tool wants is said beside Show Overlay. Gradients are drawn by
   dragging on the photo. Color Range samples the color you click, or the colors in a
   box you drag over an object; with a Color Range selected, a click or box picks
   again, and with **Shift** adds a sample, up to five, as in Lightroom (a sixth is
@@ -133,10 +137,14 @@ model's; removing the sky model removes it.
   tone to select tones like it, or drag a box to select the tones in it.
 - **Mask list:** click to select, click the selected mask again to select none
   (a clear view of the photo without leaving Masking), double-click to rename, the
-  eye hides a mask's effect. The selected mask shows its components with **Add**,
-  **Subtract** and **Intersect** menus, **Invert**, **Duplicate** and **Delete**;
-  a shape waiting to be added to it is dropped when another mask, or none, is
-  selected.
+  eye hides a mask's effect. Each mask's **…** (or a right-click on its row) has
+  **Rename**, **Duplicate**, **Invert** and **Delete**. The selected mask shows its
+  components, each with its own **…** (or right-click): **Invert** and **Remove**,
+  and for a generated one **Regenerate** and **Refine with Clicks…**. The selected
+  component's settings open right under its row, and **Add**, **Subtract** and
+  **Intersect** menus follow the components. Deleting or removing one that isn't
+  selected leaves the selected one selected. A shape waiting to be added to the mask
+  is dropped when another mask, or none, is selected.
 - **Brush:** drag to paint; hold **Option/Alt** (or pick Erase) to erase. Size,
   Feather, Flow and Density per brush, brushes **A** and **B** (**/** switches),
   **Auto Mask** keeps the brush to colors like the one under its centre, **[ ]**

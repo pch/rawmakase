@@ -392,7 +392,12 @@ impl Editor {
         let Some(name) = self.drawer_caption() else {
             return;
         };
-        crate::app::ui::widgets::panel_caption(ui, &name);
+        let caption = crate::app::ui::widgets::panel_caption(ui, &name);
+        match self.view.tool() {
+            Tool::Remove | Tool::Mask => experimental(ui, caption, UNMEASURED),
+            Tool::RedEye => experimental(ui, caption, RED_EYE_NOTE),
+            _ => {}
+        }
         let drawer = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
             drawer_frame().show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::S);
@@ -401,24 +406,15 @@ impl Editor {
         };
         match self.view.tool() {
             Tool::Remove => {
-                return drawer(ui, &mut |ui| {
-                    experimental(ui, UNMEASURED);
-                    self.retouch_panel(ui)
-                });
+                return drawer(ui, &mut |ui| self.retouch_panel(ui));
             }
             // An extension's tool: what it says of itself is its panel's.
             Tool::AiRetouch => return drawer(ui, &mut |ui| self.retouch_panel(ui)),
             Tool::RedEye => {
-                return drawer(ui, &mut |ui| {
-                    experimental(ui, RED_EYE_NOTE);
-                    self.red_eye_panel(ui)
-                });
+                return drawer(ui, &mut |ui| self.red_eye_panel(ui));
             }
             Tool::Mask => {
-                return drawer(ui, &mut |ui| {
-                    experimental(ui, UNMEASURED);
-                    self.mask_panel(ui)
-                });
+                return drawer(ui, &mut |ui| self.mask_panel(ui));
             }
             Tool::Crop => {}
             _ => return,
@@ -1272,16 +1268,29 @@ const UNMEASURED: &str = "Not yet measured against Lightroom. Spots and masks ar
      from the rest of the edit, so older RAWmakase releases open the photo without them.";
 const RED_EYE_NOTE: &str = "Fitted to Camera Raw on synthetic eyes. Corrections are saved apart \
      from the rest of the edit, so older RAWmakase releases open the photo without them.";
-fn experimental(ui: &mut egui::Ui, note: &str) {
-    ui.horizontal(|ui| {
-        ui.add_space(label_column(ui));
-        ui.label(
-            egui::RichText::new("Experimental · early version")
-                .size(text::MICRO)
-                .color(theme::palette(ui.ctx()).warning()),
+/// The experimental label, at the right of the drawer's `caption`, so that
+/// it costs the drawer no row of its own; `note` says why on hover.
+fn experimental(ui: &mut egui::Ui, caption: egui::Rect, note: &str) {
+    let galley = ui.painter().layout_no_wrap(
+        "Experimental · early version".into(),
+        egui::FontId::proportional(text::MICRO),
+        theme::palette(ui.ctx()).warning(),
+    );
+    let at = egui::pos2(
+        caption.right() - 8. - galley.size().x,
+        caption.center().y - galley.size().y / 2.,
+    );
+    let rect = egui::Rect::from_min_size(at, galley.size());
+    let response = ui.interact(rect, ui.id().with("experimental"), egui::Sense::hover());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Label,
+            true,
+            "Experimental · early version",
         )
-        .on_hover_text(note);
     });
+    response.on_hover_text(note);
+    ui.painter().galley(at, galley, egui::Color32::PLACEHOLDER);
 }
 /// The app's tools whose drawers open in place of Develop's adjustments, as
 /// the rail lists them, with their tooltips and the drawer's caption. Red

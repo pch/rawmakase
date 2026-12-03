@@ -2884,12 +2884,19 @@ fn menu_row(
         },
     );
     fit_menu_row(ui, rect, needed);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
-    if enabled && response.hovered() {
+    response.widget_info(|| {
+        if checked {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, true, name)
+        } else {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name)
+        }
+    });
+    let lit = enabled && (response.hovered() || response.has_focus());
+    if lit {
         ui.painter()
             .rect_filled(rect, radius::CONTROL, palette.accent());
     }
-    let color = if enabled && response.hovered() {
+    let color = if lit {
         palette.on_accent_text(Tone::BRIGHT)
     } else {
         palette.tone(if enabled { Tone::TEXT } else { Tone::DISABLED })
@@ -2923,6 +2930,27 @@ const MENU_LABEL_INSET: f32 = 22.;
 const MENU_ICON_ROOM: f32 = 26.;
 /// A menu row's shortcut from the row's right edge.
 const MENU_SHORTCUT_INSET: f32 = 10.;
+/// A quiet line under a menu's rows, lined up with their labels: why the
+/// rows above it are disabled, say, which a disabled row can't show on hover.
+pub(in crate::app) fn menu_note(ui: &mut egui::Ui, note: &str) {
+    let palette = theme::palette(ui.ctx());
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: MENU_LABEL_INSET as i8,
+            right: MENU_SHORTCUT_INSET as i8,
+            ..Default::default()
+        })
+        .show(ui, |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(note)
+                        .size(text::SMALL)
+                        .color(palette.tone(Tone::MUTED)),
+                )
+                .wrap(),
+            );
+        });
+}
 pub(in crate::app) fn menu_separator(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 9.), Sense::hover());
     ui.painter().line_segment(

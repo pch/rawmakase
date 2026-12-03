@@ -5,14 +5,14 @@
 //! the icons, order and wording Select Subject always had.
 use super::{Failed, Failure, Feature, Prompt, Request, Target};
 use crate::app::Editor;
-use crate::app::develop::tools::retouch_tool::{control_label, hint, indented};
+use crate::app::develop::tools::retouch_tool::{control_label, hint, indented_wrapped};
 use crate::app::extensions::mask_generator::{Offer, Setup};
 use crate::app::extensions::viewer_input::Gesture;
 use crate::app::ui::design::{self, Tone, radius, space, text};
 use eframe::egui;
 
 /// What the top of the Masking drawer said about the selection this frame, so
-/// that a generated component's [`Editor::regenerate_ui`] says only the rest:
+/// that a generated component's [`Editor::generated_ui`] says only the rest:
 /// each status is said once.
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::app) struct Said {
@@ -22,10 +22,10 @@ pub(in crate::app) struct Said {
 }
 
 impl Editor {
-    /// The Select Subject and Select Background actions, with whatever the running or
-    /// failed selection has to say. While the first use is being set up, the actions
-    /// give way to a card that says what is needed, in order, and does it. Returns
-    /// what it said.
+    /// The top of the Masking drawer: the Select tiles while the photo has no
+    /// masks, and whatever the running or failed selection has to say. While
+    /// a selection runs, is aimed or is being set up, the tiles give way to a
+    /// card that says so, and does it. Returns what it said.
     pub(in crate::app) fn selection_actions(&mut self, ui: &mut egui::Ui) -> Said {
         if let Some(request) = self.selection.running().cloned() {
             self.selection_progress(ui, &request);
@@ -50,33 +50,28 @@ impl Editor {
                 ..Said::default()
             };
         }
+        // Once the photo has masks, the tiles are the New row's first buttons
+        // ([`Self::select_buttons`]); until then they are large, for a first use.
+        let tiles = self.select_offers();
         let reason = self.selection_unavailable();
-        // Three to a row, the first labelled.
-        let tiles = ordered(self.extensions.mask_tiles());
-        for (row, tiles) in tiles.chunks(3).enumerate() {
-            control_label(ui, if row == 0 { "Select" } else { "" }, |ui| {
-                let gap = 4.;
-                let w = (ui.available_width() - 2. * gap) / 3.;
-                for (offer, why) in tiles {
-                    let tip = match offer.feature() {
-                        Some(Feature::Subject) => "Mask the photo's main subject".to_string(),
-                        Some(Feature::Sky) => "Mask the sky".to_string(),
-                        Some(Feature::Background) => {
-                            "Mask everything but the photo's main subject".to_string()
+        if self.document.edit.recipe().masks.is_empty() {
+            // Three to a row, the first labelled.
+            for (row, tiles) in tiles.chunks(3).enumerate() {
+                control_label(ui, if row == 0 { "Select" } else { "" }, |ui| {
+                    let gap = 4.;
+                    let w = (ui.available_width() - 2. * gap) / 3.;
+                    for (offer, why) in tiles {
+                        let disabled = reason.or(why.as_deref());
+                        let tip = tile_tip(offer);
+                        if self.feature_tile(ui, &offer.name, offer.feature(), w, &tip, disabled) {
+                            self.select_new_mask(offer);
                         }
-                        None => format!("Mask with {}", offer.name),
-                    };
-                    let disabled = reason.or(why.as_deref());
-                    if self.feature_tile(ui, &offer.name, offer.feature(), w, &tip, disabled) {
-                        self.request_selection(Request {
-                            generator: offer.clone(),
-                            target: Target::NewMask,
-                        });
                     }
-                }
-            });
+                });
+            }
         }
-        if let Some(why) = reason {
+        // Only while something is offered that it disables.
+        if let Some(why) = reason.filter(|_| !tiles.is_empty()) {
             hint(ui, why);
         }
         let failure = self.selection.failure.clone();
@@ -89,6 +84,85 @@ impl Editor {
         Said {
             failure: failure.is_some(),
             ..Said::default()
+        }
+    }
+    /// The Select tiles' offers, in the order the drawer shows them.
+    pub(in crate::app) fn select_offers(&self) -> Vec<(Offer, Option<String>)> {
+        ordered(self.extensions.mask_tiles())
+    }
+    /// Asks for a new mask from `offer`, as its tile or its New row button.
+    fn select_new_mask(&mut self, offer: &Offer) {
+        self.request_selection(Request {
+            generator: offer.clone(),
+            target: Target::NewMask,
+        });
+    }
+    /// The Select tiles as the New row's first buttons, each `size`, once the
+    /// photo has masks: an icon, its name on hover, and the tile's accessible
+    /// name and reasons for being disabled. While a card at the top stands in
+    /// for the Select actions (a selection running, aiming or waiting for its
+    /// setup), they are disabled and say so.
+    pub(in crate::app) fn select_buttons(
+        &mut self,
+        ui: &mut egui::Ui,
+        offers: &[(Offer, Option<String>)],
+        size: egui::Vec2,
+    ) {
+        let palette = crate::app::ui::theme::palette(ui.ctx());
+        let busy = if self.selection.running().is_some() {
+            Some("Another selection is running")
+        } else if self.selection.prompting.is_some() {
+            Some("Finish clicking first: Done or Escape")
+        } else if self.selection.prompt.is_some() {
+            Some("Set up or dismiss the selection above first")
+        } else {
+            None
+        };
+        let reason = self.selection_unavailable().or(busy);
+        for (offer, why) in offers {
+            let disabled = reason.or(why.as_deref());
+            let sense = if disabled.is_some() {
+                egui::Sense::hover()
+            } else {
+                egui::Sense::click()
+            };
+            let (rect, response) = ui.allocate_exact_size(size, sense);
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::Button,
+                    disabled.is_none(),
+                    format!("Select {}", offer.name),
+                )
+            });
+            let hot = response.hovered() && disabled.is_none();
+            ui.painter().rect_filled(
+                rect,
+                3.,
+                palette.tone(if hot { Tone::OUTLINE } else { Tone::PANEL }),
+            );
+            let ink = palette.tone(match (disabled.is_some(), hot) {
+                (true, _) => Tone::DISABLED,
+                (false, true) => Tone::BRIGHT,
+                (false, false) => Tone::SOFT,
+            });
+            crate::app::develop::tools::mask_tool::focus_ring(ui, rect, &response);
+            // Smaller in a button too narrow for the icon and a margin.
+            let scale = ((size.x - 4.) / 22.).min(1.);
+            match offer.feature() {
+                Some(feature) => {
+                    paint_feature_icon(ui.painter(), rect.center(), feature, ink, scale);
+                }
+                None => paint_generator_icon(ui.painter(), rect.center(), ink, scale),
+            }
+            let response = match disabled {
+                Some(why) => response.on_hover_text(format!("Select {}\n{why}", offer.name)),
+                None => response
+                    .on_hover_text(format!("Select {}\n{}", offer.name, tile_tip(offer)))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand),
+            };
+            if response.clicked() {
+                self.select_new_mask(offer);
+            }
         }
     }
     /// One of the Select tiles: an icon over its name, as Lightroom's Add New Mask;
@@ -131,16 +205,22 @@ impl Editor {
         });
         let icon = rect.center_top() + egui::vec2(0., 20.);
         match feature {
-            Some(feature) => paint_feature_icon(ui.painter(), icon, feature, ink),
-            None => paint_generator_icon(ui.painter(), icon, ink),
+            Some(feature) => paint_feature_icon(ui.painter(), icon, feature, ink, 1.),
+            None => paint_generator_icon(ui.painter(), icon, ink, 1.),
         }
-        ui.painter().text(
-            rect.center_bottom() - egui::vec2(0., 9.),
-            egui::Align2::CENTER_CENTER,
-            name,
-            egui::FontId::proportional(text::SMALL),
+        // An extension's name may be longer than its tile.
+        let mut job = egui::text::LayoutJob::single_section(
+            name.to_owned(),
+            egui::TextFormat::simple(egui::FontId::proportional(text::SMALL), ink),
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+        let galley = ui.painter().layout_job(job);
+        ui.painter().galley(
+            rect.center_bottom() - egui::vec2(galley.size().x / 2., 9. + galley.size().y / 2.),
+            galley,
             ink,
         );
+        crate::app::develop::tools::mask_tool::focus_ring(ui, rect, &response);
         let response = match disabled {
             Some(why) => response.on_hover_text(why),
             None => response
@@ -185,6 +265,7 @@ impl Editor {
                 ui.label(
                     egui::RichText::new(format!("Select {name}: click it on the photo"))
                         .strong()
+                        .color(egui::Color32::WHITE)
                         .size(text::LABEL),
                 );
                 ui.add_space(space::XS);
@@ -208,8 +289,12 @@ impl Editor {
                 }
                 ui.add_space(space::XS);
                 ui.horizontal(|ui| {
-                    let done = egui::Button::new(egui::RichText::new("Done").strong())
-                        .fill(egui::Color32::from_rgb(52, 98, 170));
+                    let done = egui::Button::new(
+                        egui::RichText::new("Done")
+                            .strong()
+                            .color(egui::Color32::WHITE),
+                    )
+                    .fill(egui::Color32::from_rgb(52, 98, 170));
                     if ui.add(done).on_hover_text("Escape").clicked() {
                         self.selection.end_prompting();
                     }
@@ -281,6 +366,7 @@ impl Editor {
                 ui.label(
                     egui::RichText::new(format!("Before “Select {}” can run", offer.name))
                         .strong()
+                        .color(egui::Color32::WHITE)
                         .size(text::LABEL),
                 );
                 ui.add_space(space::XS);
@@ -294,11 +380,12 @@ impl Editor {
                             ("○", egui::Color32::GRAY)
                         };
                         ui.label(egui::RichText::new(mark).color(color).strong());
-                        ui.label(egui::RichText::new(text).color(if done {
+                        let text = egui::RichText::new(text).color(if done {
                             egui::Color32::GRAY
                         } else {
                             egui::Color32::WHITE
-                        }));
+                        });
+                        ui.add(egui::Label::new(text).wrap());
                     });
                 };
                 if let Some(setup) = &setup {
@@ -336,8 +423,14 @@ impl Editor {
                     }
                     None => {
                         ui.horizontal(|ui| {
-                            crate::app::ui::widgets::spinner(ui, 14.);
-                            ui.label(label);
+                            // Light in any theme, as the card is dark in any.
+                            let light = egui::Color32::LIGHT_GRAY;
+                            let (rect, _) = ui
+                                .allocate_exact_size(egui::Vec2::splat(14.), egui::Sense::hover());
+                            crate::app::ui::widgets::paint_spinner(ui, rect, Some(light));
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(label).color(light)).wrap(),
+                            );
                         });
                     }
                 }
@@ -377,8 +470,12 @@ impl Editor {
             ui.add_space(space::S);
         }
         ui.horizontal(|ui| {
-            let go = egui::Button::new(egui::RichText::new("Download").strong())
-                .fill(egui::Color32::from_rgb(52, 98, 170));
+            let go = egui::Button::new(
+                egui::RichText::new("Download")
+                    .strong()
+                    .color(egui::Color32::WHITE),
+            )
+            .fill(egui::Color32::from_rgb(52, 98, 170));
             if ui.add(go).clicked() {
                 self.setup_generator(offer);
             }
@@ -388,29 +485,38 @@ impl Editor {
         });
     }
     fn selection_progress(&mut self, ui: &mut egui::Ui, request: &Request) {
+        // Wrapped, so that neither a long name nor a worker's text pushes the
+        // drawer past its column.
         control_label(ui, "Select", |ui| {
-            crate::app::ui::widgets::spinner(ui, 14.);
-            // No percentage: the runtime reports none for a run. Where it
-            // runs, when the program says (a remote worker).
-            let where_at = self
-                .extensions
-                .mask_progress(&request.generator.extension)
-                .map(|text| format!(" ({text})"))
-                .unwrap_or_default();
-            ui.label(format!(
-                "Finding the {}…{where_at}",
-                request.generator.name().to_lowercase()
-            ))
-            .on_hover_text(
-                "The first selection on a photo takes a few seconds; the next ones are quick",
-            );
-            if ui
-                .button("Cancel")
-                .on_hover_text("Stop selecting; the photo is left as it was")
-                .clicked()
-            {
-                self.cancel_selection();
-            }
+            ui.horizontal_wrapped(|ui| {
+                // One control high, Cancel too, so that the label, the text and
+                // Cancel are on one middle.
+                ui.set_row_height(design::size::CONTROL);
+                ui.spacing_mut().interact_size.y = design::size::CONTROL;
+                ui.spacing_mut().button_padding.y = space::XXS;
+                crate::app::ui::widgets::spinner(ui, 14.);
+                // No percentage: the runtime reports none for a run. Where it
+                // runs, when the program says (a remote worker).
+                let where_at = self
+                    .extensions
+                    .mask_progress(&request.generator.extension)
+                    .map(|text| format!(" ({text})"))
+                    .unwrap_or_default();
+                ui.label(format!(
+                    "Finding the {}…{where_at}",
+                    request.generator.name().to_lowercase()
+                ))
+                .on_hover_text(
+                    "The first selection on a photo takes a few seconds; the next ones are quick",
+                );
+                if ui
+                    .button("Cancel")
+                    .on_hover_text("Stop selecting; the photo is left as it was")
+                    .clicked()
+                {
+                    self.cancel_selection();
+                }
+            });
         });
     }
     fn selection_failure(&mut self, ui: &mut egui::Ui, request: Request, failure: &Failure) {
@@ -424,7 +530,7 @@ impl Editor {
         }
         let aim = matches!(failure, Failure::NoSubject | Failure::NothingFound)
             && request.generator.takes_prompt();
-        indented(ui, |ui| {
+        indented_wrapped(ui, 0., |ui| {
             let label = if builtin {
                 "Click the subject…"
             } else {
@@ -433,8 +539,12 @@ impl Editor {
             if aim
                 && ui
                     .add(
-                        egui::Button::new(egui::RichText::new(label).strong())
-                            .fill(egui::Color32::from_rgb(52, 98, 170)),
+                        egui::Button::new(
+                            egui::RichText::new(label)
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(egui::Color32::from_rgb(52, 98, 170)),
                     )
                     .clicked()
                 && let Some(request) = self.take_failed_request()
@@ -482,66 +592,77 @@ impl Editor {
             }
         }
     }
-    /// The selected generated component's source, Regenerate and, for generators
-    /// that take clicks, aiming with them. When the generator that made it can't run
-    /// (its extension disabled or missing), both show disabled with why. Below them,
-    /// what the selection has to say that the drawer's top has not `said`.
-    pub(in crate::app) fn regenerate_ui(
+    /// Regenerate and, for generators that take clicks, Refine with Clicks…,
+    /// as rows of generated component `component`'s menu in `mask`. When they
+    /// can't run (the generator's extension disabled or missing, or another
+    /// selection under way), they show disabled with why under them. Returns
+    /// whether one was chosen.
+    pub(in crate::app) fn regenerate_menu_items(
         &mut self,
         ui: &mut egui::Ui,
         mask: usize,
         component: usize,
         generator: Result<Offer, String>,
-        source: &str,
-        said: Said,
-    ) {
-        hint(ui, source);
-        let reason = self
+    ) -> bool {
+        use crate::app::ui::widgets::menu_item;
+        let why = self
             .selection_unavailable()
             .map(str::to_string)
-            .or_else(|| generator.as_ref().err().cloned());
-        let busy = self.selection.running().is_some();
-        let free = reason.is_none() && !busy && self.selection.prompting.is_none();
+            .or_else(|| generator.as_ref().err().cloned())
+            .or_else(|| {
+                self.selection
+                    .running()
+                    .is_some()
+                    .then(|| "Another selection is running".to_string())
+            })
+            .or_else(|| {
+                self.selection
+                    .prompting
+                    .is_some()
+                    .then(|| "Finish clicking on the photo first".to_string())
+            });
         let (auto, prompt) = match &generator {
             Ok(g) => (g.takes_none(), g.takes_prompt()),
             // Shown, disabled, so the user learns why.
             Err(_) => (true, true),
         };
-        indented(ui, |ui| {
-            if auto {
-                let regenerate = ui.add_enabled(free, egui::Button::new("Regenerate"));
-                let regenerate = match &reason {
-                    Some(why) => regenerate.on_disabled_hover_text(why),
-                    None => regenerate.on_hover_text(
-                        "Find it again and replace only this part of the mask; its other parts \
-                         and the adjustments stay",
-                    ),
-                };
-                if regenerate.clicked()
-                    && let Ok(generator) = &generator
-                    && let Some(mask) = self.document.edit.mask_id(mask)
-                {
-                    self.request_selection(Request {
-                        generator: generator.clone(),
-                        target: Target::Regenerate { mask, component },
-                    });
-                }
-            }
-            if prompt {
-                let refine = ui.add_enabled(free, egui::Button::new("Refine with clicks…"));
-                let refine = match &reason {
-                    Some(why) => refine.on_disabled_hover_text(why),
-                    None => refine.on_hover_text(
-                        "Click on the photo to add to this selection, Alt-click to leave \
-                         something out",
-                    ),
-                };
-                if refine.clicked() {
-                    self.begin_refining(mask, component);
-                }
-            }
-        });
-        if let Some(why) = generator.as_ref().err() {
+        let free = why.is_none();
+        if auto
+            && menu_item(ui, "Regenerate", "", free, false)
+            && let Ok(generator) = &generator
+            && let Some(mask) = self.document.edit.mask_id(mask)
+        {
+            // Only this part of the mask is replaced; its other parts and the
+            // adjustments stay.
+            self.request_selection(Request {
+                generator: generator.clone(),
+                target: Target::Regenerate { mask, component },
+            });
+            return true;
+        }
+        if prompt && menu_item(ui, "Refine with Clicks…", "", free, false) {
+            self.begin_refining(mask, component);
+            return true;
+        }
+        if let Some(why) = why {
+            crate::app::ui::widgets::menu_note(ui, &why);
+        }
+        false
+    }
+    /// What made the selected generated component, why its generator can't run
+    /// when it can't, and below them what the selection has to say that the
+    /// drawer's top has not `said`. Regenerate and Refine with Clicks… are in
+    /// the component's menu ([`Self::regenerate_menu_items`]).
+    pub(in crate::app) fn generated_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        generator: Result<Offer, String>,
+        source: &str,
+        said: Said,
+    ) {
+        hint(ui, source);
+        // A missing extension's source says that it is missing already.
+        if let Some(why) = generator.as_ref().err().filter(|why| *why != source) {
             hint(ui, why);
         }
         if !said.progress
@@ -564,6 +685,16 @@ impl Editor {
     }
 }
 
+/// What a Select tile does, on hover.
+fn tile_tip(offer: &Offer) -> String {
+    match offer.feature() {
+        Some(Feature::Subject) => "Mask the photo's main subject".to_string(),
+        Some(Feature::Sky) => "Mask the sky".to_string(),
+        Some(Feature::Background) => "Mask everything but the photo's main subject".to_string(),
+        None => format!("Mask with {}", offer.name),
+    }
+}
+
 /// The tiles as the drawer shows them: Subject, Sky and Background first, in
 /// that order, then the others as their extensions list them.
 pub(super) fn ordered(mut tiles: Vec<(Offer, Option<String>)>) -> Vec<(Offer, Option<String>)> {
@@ -576,10 +707,11 @@ pub(super) fn ordered(mut tiles: Vec<(Offer, Option<String>)>) -> Vec<(Offer, Op
     tiles
 }
 
-/// A generator's icon: the dashed frame, with a spark in it.
-fn paint_generator_icon(painter: &egui::Painter, c: egui::Pos2, ink: egui::Color32) {
+/// A generator's icon: the dashed frame, with a spark in it, 22 by 19 points
+/// at `scale` 1.
+fn paint_generator_icon(painter: &egui::Painter, c: egui::Pos2, ink: egui::Color32, scale: f32) {
     let stroke = egui::Stroke::new(1.2, ink);
-    let (w, h) = (11., 9.5);
+    let (w, h) = (11. * scale, 9.5 * scale);
     let corners = [
         c + egui::vec2(-w, -h),
         c + egui::vec2(w, -h),
@@ -587,25 +719,32 @@ fn paint_generator_icon(painter: &egui::Painter, c: egui::Pos2, ink: egui::Color
         c + egui::vec2(-w, h),
         c + egui::vec2(-w, -h),
     ];
-    painter.add(egui::Shape::dashed_line(&corners, stroke, 2.2, 1.8));
-    painter.circle_filled(c, 2.4, ink);
+    painter.add(egui::Shape::dashed_line(
+        &corners,
+        stroke,
+        2.2 * scale,
+        1.8 * scale,
+    ));
+    painter.circle_filled(c, 2.4 * scale, ink);
     for i in 0..4 {
         let t = std::f32::consts::FRAC_PI_2 * i as f32;
         let d = egui::vec2(t.cos(), t.sin());
-        painter.line_segment([c + d * 4., c + d * 6.5], stroke);
+        painter.line_segment([c + d * 4. * scale, c + d * 6.5 * scale], stroke);
     }
 }
 
 /// An icon for each selection, in a dashed frame as Lightroom draws them: a head and
 /// shoulders, a sky over a hill, and the frame with the head and shoulders cut out.
+/// At `scale` 1 the frame is 22 by 19 points.
 pub(in crate::app) fn paint_feature_icon(
     painter: &egui::Painter,
     c: egui::Pos2,
     feature: Feature,
     ink: egui::Color32,
+    scale: f32,
 ) {
     let stroke = egui::Stroke::new(1.2, ink);
-    let (w, h) = (11., 9.5);
+    let (w, h) = (11. * scale, 9.5 * scale);
     let corners = [
         c + egui::vec2(-w, -h),
         c + egui::vec2(w, -h),
@@ -613,15 +752,20 @@ pub(in crate::app) fn paint_feature_icon(
         c + egui::vec2(-w, h),
         c + egui::vec2(-w, -h),
     ];
-    painter.add(egui::Shape::dashed_line(&corners, stroke, 2.2, 1.8));
+    painter.add(egui::Shape::dashed_line(
+        &corners,
+        stroke,
+        2.2 * scale,
+        1.8 * scale,
+    ));
     // A head and shoulders, centred a little low.
     let person = |color: egui::Color32| {
-        painter.circle_filled(c + egui::vec2(0., -2.6), 2.9, color);
+        painter.circle_filled(c + scale * egui::vec2(0., -2.6), 2.9 * scale, color);
         painter.add(egui::Shape::convex_polygon(
             (0..=12)
                 .map(|i| {
                     let t = std::f32::consts::PI * i as f32 / 12.;
-                    c + egui::vec2(-t.cos() * 5.8, 8.4 - t.sin() * 5.4)
+                    c + scale * egui::vec2(-t.cos() * 5.8, 8.4 - t.sin() * 5.4)
                 })
                 .collect(),
             color,
@@ -631,14 +775,14 @@ pub(in crate::app) fn paint_feature_icon(
     match feature {
         Feature::Subject => person(ink),
         Feature::Sky => {
-            painter.circle_filled(c + egui::vec2(5., -3.8), 1.9, ink);
+            painter.circle_filled(c + scale * egui::vec2(5., -3.8), 1.9 * scale, ink);
             painter.add(egui::Shape::convex_polygon(
                 vec![
-                    c + egui::vec2(-8., 7.),
-                    c + egui::vec2(-3., -1.),
-                    c + egui::vec2(0.5, 3.),
-                    c + egui::vec2(3., 0.),
-                    c + egui::vec2(8., 7.),
+                    c + scale * egui::vec2(-8., 7.),
+                    c + scale * egui::vec2(-3., -1.),
+                    c + scale * egui::vec2(0.5, 3.),
+                    c + scale * egui::vec2(3., 0.),
+                    c + scale * egui::vec2(8., 7.),
                 ],
                 ink,
                 egui::Stroke::NONE,
@@ -646,12 +790,15 @@ pub(in crate::app) fn paint_feature_icon(
         }
         Feature::Background => {
             painter.rect_filled(
-                egui::Rect::from_center_size(c, egui::vec2(2. * w - 3., 2. * h - 3.)),
+                egui::Rect::from_center_size(
+                    c,
+                    egui::vec2(2. * w - 3. * scale, 2. * h - 3. * scale),
+                ),
                 1.,
                 ink.gamma_multiply(0.55),
             );
             // The subject cut out of it: drawn in the tile's own color.
-            person(egui::Color32::from_gray(38));
+            person(crate::app::ui::theme::palette(painter.ctx()).tone(Tone::FIELD));
         }
     }
 }

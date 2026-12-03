@@ -35,7 +35,50 @@ pub(in crate::app) fn shot_hovering(
     size: egui::Vec2,
     pointer: Option<egui::Pos2>,
     setup: impl FnOnce(&mut Editor, &egui::Context),
+    draw: impl FnMut(&mut Editor, &egui::Context),
+) {
+    shot_acting(name, size, setup, draw, |harness| {
+        if let Some(at) = pointer {
+            harness.hover_at(at);
+            // A second at the harness's quarter-second steps: past a tooltip's
+            // delay.
+            harness.run_steps(4);
+        }
+    });
+}
+
+/// As [`shot`], after clicking the widgets named `labels` in turn, for a menu
+/// a click opens, and then with the pointer resting on the widget named
+/// `hover`, if any, for its tooltip.
+pub(in crate::app) fn shot_clicking(
+    name: &str,
+    size: egui::Vec2,
+    labels: &[&str],
+    hover: Option<&str>,
+    setup: impl FnOnce(&mut Editor, &egui::Context),
+    draw: impl FnMut(&mut Editor, &egui::Context),
+) {
+    use egui_kittest::kittest::Queryable;
+    shot_acting(name, size, setup, draw, |harness| {
+        for label in labels {
+            harness.get_by_label(label).click();
+            harness.run_steps(2);
+        }
+        if let Some(hover) = hover {
+            harness.get_by_label(hover).hover();
+            // Past a tooltip's delay, as in [`shot_hovering`].
+            harness.run_steps(4);
+        }
+    });
+}
+
+/// As [`shot`], with `act` done to the harness once the shot has settled.
+fn shot_acting(
+    name: &str,
+    size: egui::Vec2,
+    setup: impl FnOnce(&mut Editor, &egui::Context),
     mut draw: impl FnMut(&mut Editor, &egui::Context),
+    act: impl FnOnce(&mut egui_kittest::Harness<'_, Option<Editor>>),
 ) {
     let Some(dir) = folder() else {
         return;
@@ -64,12 +107,7 @@ pub(in crate::app) fn shot_hovering(
         );
     // The theme and fonts take effect on the frame after the first.
     harness.run_steps(6);
-    if let Some(at) = pointer {
-        harness.hover_at(at);
-        // A second at the harness's quarter-second steps: past a tooltip's
-        // delay.
-        harness.run_steps(4);
-    }
+    act(&mut harness);
     let image = harness
         .render()
         .unwrap_or_else(|e| panic!("{name}: wgpu could not draw the shot: {e}"));
