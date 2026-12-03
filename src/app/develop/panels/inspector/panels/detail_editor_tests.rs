@@ -286,7 +286,16 @@ fn a_threshold_view_render_keeps_the_histogram_live() {
     e.view.alt_view = Some(crate::app::develop::state::AltView::Threshold(
         crate::rendered::ClipSide::Highlights,
     ));
+    // Only the result sent here arrives: the renderer takes the job and holds it.
+    crate::app::task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    let (taken_tx, taken) = std::sync::mpsc::channel();
+    let (_release, release) = std::sync::mpsc::channel();
+    e.renderer = crate::app::worker::holding(taken_tx, release);
     e.schedule();
+    assert_eq!(
+        taken.recv_timeout(std::time::Duration::from_secs(5)),
+        Ok(e.preview.task.id())
+    );
     let id = e.preview.task.id();
     let mut held = crate::rendered::Histogram::EMPTY;
     held.add([1.; 3]);
