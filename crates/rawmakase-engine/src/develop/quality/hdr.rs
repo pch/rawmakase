@@ -4,24 +4,23 @@ use super::*;
 use rawmakase_cancel::Cancel;
 
 /// Whether `r`'s HDR master of `im` renders, checked before anything renders: HDR
-/// on, every adjustment measured in HDR (`model::hdr::check_for`), and a profile,
-/// as the master resolves it (an HDR file's included), whose HDR rendering is
-/// measured. The master refuses what this refuses, with the same reason.
+/// on, every adjustment measured in HDR (`model::hdr::check_for`), an HDR file's
+/// light decoded, and a profile, as the master resolves it, made for the camera and
+/// whose HDR rendering is measured. The master refuses what this refuses, with the
+/// same reason.
 pub fn check_hdr_master(im: &CameraImage, r: &ValidRecipe) -> Result<()> {
+    use anyhow::Context;
     ensure!(r.hdr.is_active(), "This edit has HDR off");
     crate::model::hdr::check_for(r, &im.metadata)?;
     let mut recipe = r.resolved_hdr(&im.metadata);
     if im.metadata.hdr_source.is_some() {
+        im.hdr().context("This HDR file's light was not decoded")?;
         hdr_file_recipe(recipe.to_mut(), &im.metadata);
     }
-    ensure!(
-        recipe
-            .profile
-            .as_ref()
-            .is_some_and(|p| p.hdr_tone().is_ok()),
-        "This photo's camera profile does not render in HDR"
-    );
-    Ok(())
+    let profile = (recipe.profile.as_ref())
+        .filter(|p| p.hdr_tone().is_ok())
+        .context("This photo's camera profile does not render in HDR")?;
+    profile.ensure_camera(&im.metadata)
 }
 
 /// The HDR master of an edit with HDR on, on the CPU: the whole photo within

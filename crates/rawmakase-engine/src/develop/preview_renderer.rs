@@ -1325,6 +1325,27 @@ mod tests {
         let valid = r.checked().unwrap();
         assert!(super::super::check_hdr_master(&im, &valid).is_ok());
         assert!(super::super::render_hdr(&im, &valid, None, 0, Cancel::NEVER).is_ok());
+        // A profile made for another camera, and an HDR file whose light isn't
+        // there (a working image), are refused for the master's reason too.
+        let refused = |im: &CameraImage, valid: &crate::model::valid::ValidRecipe<'_>| {
+            let why = super::super::check_hdr_master(im, valid).unwrap_err();
+            let failed = super::super::render_hdr(im, valid, None, 0, Cancel::NEVER).unwrap_err();
+            assert_eq!(why.to_string(), failed.to_string());
+        };
+        let mut other = im.clone();
+        (other.metadata.make, other.metadata.model) = ("Other".into(), "Camera".into());
+        let mut made = r.clone();
+        let mut camera = im.metadata.clone();
+        (camera.make, camera.model) = ("Made".into(), "For".into());
+        made.profile = CameraProfile::camera_matrix_default(&camera).map(Arc::new);
+        refused(&other, &made.checked().unwrap());
+        let mut file = im;
+        file.metadata.hdr_source = Some(crate::camera_data::HdrSource {
+            peak: 4.,
+            transfer: crate::color::hdr_output::HdrTransfer::Pq,
+            gain_map: false,
+        });
+        refused(&file, &valid);
     }
     /// Point Color's Visualize Range draws on sRGB values: a threshold view, which
     /// renders in ProPhoto, judges the swatches as they adjust the photo, as an export
