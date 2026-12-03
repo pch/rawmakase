@@ -879,14 +879,7 @@ fn prepare(
                         // Each frame's own levels, through its own conversion.
                         AutoKind::Negative => {
                             let mut recipe = start.clone();
-                            let auto = Recipe {
-                                negative: Some(
-                                    crate::develop::auto_negative(image, &start, cancel)?
-                                        .conversion,
-                                ),
-                                ..start.clone()
-                            };
-                            crate::app::develop::auto::apply_negative_levels(&auto, &mut recipe);
+                            level_negative(image, &mut recipe, cancel)?;
                             recipe
                         }
                     };
@@ -1021,6 +1014,25 @@ fn prepare(
         }),
         notes,
     })
+}
+
+/// The Negative panel's Auto measured on `image` through `recipe`'s own conversion
+/// and crop, as Develop measures the open photo, with only the levels it sets
+/// (`dmin`, `dmax`) taken onto `recipe`: the film and a picked base stay, the levels
+/// moved onto that base by [`crate::model::negative::NegativeConversion::with_base`].
+/// Fails, changing nothing, where Auto does: no conversion, a blank or flat frame, or
+/// a cancel.
+fn level_negative(
+    image: &crate::camera_data::CameraImage,
+    recipe: &mut Recipe,
+    cancel: Cancel<'_>,
+) -> Result<()> {
+    let auto = Recipe {
+        negative: Some(crate::develop::auto_negative(image, recipe, cancel)?.conversion),
+        ..recipe.clone()
+    };
+    crate::app::develop::auto::apply_negative_levels(&auto, recipe);
+    Ok(())
 }
 
 /// The settings of `photo`, a photo not open, as Develop would open it with (see
