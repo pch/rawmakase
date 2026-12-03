@@ -1966,6 +1966,15 @@ fn the_basic_note_names_the_hdr_threshold_view_shown() {
     e.schedule();
     land(&mut e);
     assert!(threshold(&e));
+    // Let go, the photo's render fails: the view's frames go, and the note with them.
+    e.view.alt_view = None;
+    e.schedule();
+    fail(&mut e);
+    assert!(!threshold(&e), "the view's frames let go");
+    e.view.alt_view = Some(AltView::Threshold(ClipSide::Highlights));
+    e.schedule();
+    land(&mut e);
+    assert!(threshold(&e));
     e.preview.clear_document();
     assert!(!threshold(&e), "the photo let go");
 }

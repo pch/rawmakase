@@ -988,6 +988,7 @@ impl PreviewState {
     }
     /// Lets go of the frames of a slider's Alt view, whole and region.
     pub(in crate::app) fn forget_alt_view_frames(&mut self) {
+        self.shown_threshold_hdr = None;
         if std::mem::take(&mut self.texture_alt_view) {
             self.texture = None;
         }
