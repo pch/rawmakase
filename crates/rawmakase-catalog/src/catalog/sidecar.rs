@@ -399,6 +399,19 @@ fn decode(bytes: &[u8]) -> Result<String> {
 pub fn read_file(file: &Path, raw_xmp: RawXmpReader) -> (Option<Read>, SidecarReport) {
     read_file_listed(file, raw_xmp, None)
 }
+/// [`read_file`] for Read Metadata from Files, which takes a file's metadata as it
+/// is now: a file that opens and has no XMP at all, its sidecar deleted say, reads
+/// as a packet with nothing in it, so [`apply`] with [`Merge::Overwrite`] takes the
+/// face regions read from it before away and leaves every other field alone. A file
+/// that doesn't open (offline, say), or whose XMP couldn't be read, still reads as
+/// `None`: its photo keeps what it had.
+pub fn reread_file(file: &Path, raw_xmp: RawXmpReader) -> (Option<Read>, SidecarReport) {
+    let (read, report) = read_file(file, raw_xmp);
+    if read.is_none() && report.unreadable.is_empty() && std::fs::File::open(file).is_ok() {
+        return (Some(Read::default()), report);
+    }
+    (read, report)
+}
 /// [`read_file`], with `listing` of `file`'s folder saying which sidecars
 /// exist where it can.
 pub(in crate::catalog) fn read_file_listed(
@@ -471,11 +484,26 @@ pub(super) fn apply(w: &mut Write<'_>, id: PhotoId, read: &Read, merge: Merge) -
     put(&mut d.location, &read.location, overwrite);
     super::descriptive::write(w, id, &d)?;
     if let Some(paths) = &read.keywords {
-        if overwrite {
-            w.execute(sql!("DELETE FROM photo_keywords WHERE photo=?"), &[&id])?;
-        }
+        let mut keywords = Vec::new();
         for path in paths {
-            let keyword = super::descriptive::keyword_at(w, path)?;
+            keywords.push(super::descriptive::keyword_at(w, path)?);
+        }
+        if overwrite {
+            // Only those the file doesn't have: one that stays is still naming's to
+            // take back (`face_keywords`), as when the file says it because RAWmakase
+            // wrote its sidecar.
+            let had: Vec<i64> = w.read(
+                sql!("SELECT keyword FROM photo_keywords WHERE photo=?"),
+                &[&id],
+            )?;
+            for keyword in had.iter().filter(|k| !keywords.contains(k)) {
+                w.execute(
+                    sql!("DELETE FROM photo_keywords WHERE photo=? AND keyword=?"),
+                    &[&id, keyword],
+                )?;
+            }
+        }
+        for keyword in keywords {
             super::descriptive::tag_photo(w, id, keyword)?;
         }
     }
@@ -490,6 +518,17 @@ pub(super) fn apply(w: &mut Write<'_>, id: PhotoId, read: &Read, merge: Merge) -
     }
     if let Some(flag) = read.flag {
         w.execute(sql!("UPDATE photos SET flag=? WHERE id=?"), &[&flag, &id])?;
+    }
+    // Read Metadata from Files takes the regions the file has now, none when it has
+    // none: they are hints, not a field the user set.
+    match &read.faces {
+        Some(regions) => {
+            super::people::import_regions(w, id, super::people::MWG, regions, overwrite)?;
+        }
+        None if overwrite => {
+            super::people::import_regions(w, id, super::people::MWG, &[], true)?;
+        }
+        None => {}
     }
     Ok(())
 }
@@ -507,7 +546,7 @@ impl Catalog {
             .into_iter()
             .filter(|p| ids.contains(&p.id) && p.master.is_none())
             .filter_map(|p| {
-                let (read, found) = read_file(&p.path, |_| None);
+                let (read, found) = reread_file(&p.path, |_| None);
                 report.add(found);
                 read.map(|r| (p.id, p.path, r))
             })
@@ -586,11 +625,15 @@ pub(super) fn copy_lightroom_metadata(lr: &mut LightroomWrite<'_>) -> Result<usi
         let Ok(found) = descriptive::read(&xmp) else {
             continue;
         };
+        // Keywords, ratings, labels and flags come from Lightroom's own tables,
+        // which its XMP only mirrors; its face regions are not brought, as the
+        // faces Lightroom keeps are in tables of its own that no import reads.
         let descriptive_only = Read {
             keywords: None,
             rating: None,
             label: None,
             flag: None,
+            faces: None,
             ..found
         };
         apply(lr.write(), id, &descriptive_only, Merge::FillEmpty)?;

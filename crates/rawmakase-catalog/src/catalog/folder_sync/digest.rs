@@ -15,7 +15,7 @@ use std::collections::HashMap;
 /// photo's rows and every row keyed by its photo, written out whole so the
 /// portable-SQL check reads them.
 /// `family_tables_cover_the_schema` checks it against `schema.sql`.
-pub(super) const PHOTO_TABLES: [(&str, Sql, Sql); 20] = [
+pub(super) const PHOTO_TABLES: [(&str, Sql, Sql); 23] = [
     (
         "photo_keywords",
         sql!("SELECT * FROM photo_keywords WHERE photo=?"),
@@ -116,6 +116,21 @@ pub(super) const PHOTO_TABLES: [(&str, Sql, Sql); 20] = [
         sql!("SELECT * FROM photo_notes WHERE photo=?"),
         sql!("SELECT photo, * FROM photo_notes"),
     ),
+    (
+        "faces",
+        sql!("SELECT * FROM faces WHERE photo=?"),
+        sql!("SELECT photo, * FROM faces"),
+    ),
+    (
+        "face_scans",
+        sql!("SELECT * FROM face_scans WHERE photo=?"),
+        sql!("SELECT photo, * FROM face_scans"),
+    ),
+    (
+        "face_keywords",
+        sql!("SELECT * FROM face_keywords WHERE photo=?"),
+        sql!("SELECT photo, * FROM face_keywords"),
+    ),
 ];
 
 /// SHA-256 of a family's photos and their rows.
@@ -198,7 +213,11 @@ impl PhotoRows {
         for ((name, ..), mut rows) in PHOTO_TABLES.iter().zip(self.tables) {
             // Not even its name when it has no rows, as [`user_state`] gives
             // it: the digest stays the one releases before it journalled.
-            if (*name == FILLED_IN_ON_OPEN || *name == ADDED_SINCE) && rows.is_empty() {
+            if (*name == FILLED_IN_ON_OPEN
+                || *name == ADDED_SINCE
+                || UNNAMED_WHEN_EMPTY.contains(name))
+                && rows.is_empty()
+            {
                 continue;
             }
             rows.sort();
@@ -224,16 +243,25 @@ fn combine(mut members: Vec<(PhotoId, [u8; 32])>) -> FamilyDigest {
 }
 
 /// The tables background reads write (checksums, photo info, sequences, the
-/// EXIF capture time of import facts) and the editable previews background
-/// builds record, which [`user_state`] leaves out so a queued read or build
-/// can't change it.
-pub(in crate::catalog) const BACKGROUND_TABLES: [&str; 5] = [
+/// EXIF capture time of import facts, faces found and their scans) and the
+/// editable previews background builds record, which [`user_state`] leaves out
+/// so a queued read or build can't change it. What the user decided about faces is
+/// theirs too: a merge asks for it apart before it sends a duplicate to the Trash.
+pub(in crate::catalog) const BACKGROUND_TABLES: [&str; 7] = [
     "editable_previews",
     "photo_checksums",
     "photo_info",
     "photo_sequences",
     "photo_import_facts",
+    "faces",
+    "face_scans",
 ];
+
+/// Tables added since releases journalled digests, whose names a digest
+/// leaves out while they hold none of a photo's rows, as [`FILLED_IN_ON_OPEN`]'s:
+/// so a family without faces has the digest those releases journalled, and
+/// [`user_state`], which leaves these background tables out, always does.
+const UNNAMED_WHEN_EMPTY: [&str; 3] = ["faces", "face_scans", "face_keywords"];
 
 /// A photo's UUID, which [`user_state`] leaves out too: the first open in a
 /// release that has them fills it in for every photo, and must not make an

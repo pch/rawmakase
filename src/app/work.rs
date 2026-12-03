@@ -57,6 +57,7 @@ pub(in crate::app) enum Kind {
     EditInWatch,
     LibraryPreviews,
     SidecarWrite,
+    FindPeople,
     MapTiles,
 }
 
@@ -604,6 +605,29 @@ const WORK: &[Row] = &[
                 .as_mut()
                 .map(|library| vec![library.close_sidecar_writer()])
                 .unwrap_or_default()
+        }),
+    },
+    // Finding people: its own progress in the top bar, with Stop. Closing doesn't
+    // wait: a photo not scanned is scanned next time. Its threads end after the step
+    // they are on, dropping what is still asked of them: the scan after its photo,
+    // grouping after its step, the People view's faces after the one being cut out;
+    // the face models' download is cancelled, to resume next time.
+    Row {
+        kind: Kind::FindPeople,
+        running: Some(|e| e.library.as_ref().is_some_and(|l| l.finding_people())),
+        closing: None,
+        status: None,
+        slows_previews: false,
+        pauses_checksums: false,
+        stop: Some(|e, _| {
+            let mut stopping = e.faces_model.stop();
+            stopping.extend(
+                e.library
+                    .as_mut()
+                    .map(|library| library.close_people())
+                    .unwrap_or_default(),
+            );
+            stopping
         }),
     },
     // Map tiles are fetched only while the map shows; no status or spinner.

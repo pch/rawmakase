@@ -324,10 +324,18 @@ impl Catalog {
                         &[&s.captured, &s.photo],
                     )?;
                 }
-                w.execute(
-                    sql!("DELETE FROM photo_keywords WHERE photo=?"),
+                // Only the difference: a keyword the photo keeps is never taken off
+                // and given again, which would forget that naming gave it.
+                let has: Vec<i64> = w.read(
+                    sql!("SELECT keyword FROM photo_keywords WHERE photo=?"),
                     &[&s.photo],
                 )?;
+                for keyword in has.iter().filter(|k| !s.keywords.contains(k)) {
+                    w.execute(
+                        sql!("DELETE FROM photo_keywords WHERE photo=? AND keyword=?"),
+                        &[&s.photo, keyword],
+                    )?;
+                }
                 for keyword in &s.keywords {
                     tag_photo(w, s.photo, *keyword)?;
                 }
@@ -462,7 +470,7 @@ pub(super) fn tag_photo(w: &mut Write<'_>, photo: PhotoId, keyword: i64) -> Resu
 /// Gives every photo of `ids` `keyword` as the user applied it, and when one
 /// did not have it, makes it the most recently applied keyword, as Lightroom
 /// stamps its keywords' `lastApplied`. Returns the photos that gained it.
-fn apply(w: &mut Write<'_>, ids: &[PhotoId], keyword: i64) -> Result<Vec<PhotoId>> {
+pub(super) fn apply(w: &mut Write<'_>, ids: &[PhotoId], keyword: i64) -> Result<Vec<PhotoId>> {
     let mut changed = Vec::new();
     for id in ids {
         if tag_photo(w, *id, keyword)? {

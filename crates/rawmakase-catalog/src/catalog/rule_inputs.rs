@@ -117,25 +117,7 @@ impl Catalog {
     }
     /// Every keyword, with its parent.
     pub fn keyword_tree(&self) -> Result<Vec<KeywordNode>> {
-        row! {
-            struct Node {
-                id: i64,
-                name: String,
-                parent: Option<i64>,
-            }
-        }
-        let nodes: Vec<Node> = self.db.read(
-            sql!("SELECT id, name, parent FROM keywords ORDER BY id"),
-            &[],
-        )?;
-        Ok(nodes
-            .into_iter()
-            .map(|n| KeywordNode {
-                id: n.id,
-                name: n.name,
-                parent: n.parent,
-            })
-            .collect())
+        keyword_tree(&self.db)
     }
     /// Every photo's keywords, as (photo, keyword id).
     pub fn photo_keyword_ids(&self) -> Result<Vec<(PhotoId, i64)>> {
@@ -203,6 +185,29 @@ impl Catalog {
             })
             .collect())
     }
+}
+
+/// [`Catalog::keyword_tree`], read through `db`.
+pub(super) fn keyword_tree(db: &impl Reads) -> Result<Vec<KeywordNode>> {
+    row! {
+        struct Node {
+            id: i64,
+            name: String,
+            parent: Option<i64>,
+        }
+    }
+    let nodes: Vec<Node> = db.read(
+        sql!("SELECT id, name, parent FROM keywords ORDER BY id"),
+        &[],
+    )?;
+    Ok(nodes
+        .into_iter()
+        .map(|n| KeywordNode {
+            id: n.id,
+            name: n.name,
+            parent: n.parent,
+        })
+        .collect())
 }
 
 #[cfg(test)]

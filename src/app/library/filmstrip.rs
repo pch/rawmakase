@@ -178,7 +178,7 @@ impl Library {
         };
         match self.view() {
             View::Compare => self.compare_pick(id),
-            View::Grid | View::Loupe | View::Survey => {
+            View::Grid | View::Loupe | View::Survey | View::People => {
                 self.click(id, modifiers);
                 // The grid follows a photo chosen below it.
                 self.scroll_to_active = true;

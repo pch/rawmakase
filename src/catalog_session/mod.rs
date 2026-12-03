@@ -7,6 +7,7 @@ mod collections;
 mod descriptive;
 mod entries;
 mod import_stacks;
+mod people;
 pub(crate) mod smart;
 mod stacks;
 
@@ -39,6 +40,17 @@ pub(crate) fn read_file_metadata(
 ) {
     crate::catalog::read_file_metadata(path, crate::photo::raw_xmp)
 }
+/// [`read_file_metadata`] as Read Metadata from Files reads it
+/// ([`crate::catalog::reread_file_metadata`]): a file that opens with no XMP at all
+/// reads as an empty packet, so the face regions read from it before go.
+pub(crate) fn reread_file_metadata(
+    path: &Path,
+) -> (
+    Option<crate::catalog::FileMetadata>,
+    crate::catalog::SidecarReport,
+) {
+    crate::catalog::reread_file_metadata(path, crate::photo::raw_xmp)
+}
 /// Where the camera's EXIF of the photo at `path` says it was taken
 /// ([`crate::exif::CameraExif::location`]), a CR3's, MRW's or X3F's found by
 /// the RAW decoders.
@@ -64,6 +76,7 @@ pub(crate) fn camera_location(
 pub(crate) use background::Wake;
 pub(crate) use descriptive::{Committed, DescriptiveChange, DescriptiveEdit, KeywordListEdit};
 pub(crate) use entries::entry;
+pub(crate) use people::PeopleEdit;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 

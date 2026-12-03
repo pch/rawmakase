@@ -1222,8 +1222,10 @@ fn trash_item(
 /// rating, a flag, a label, a rotation, export settings, or a row of its
 /// own in any table of what the user made of a photo
 /// ([`digest::has_user_rows`]: keywords, metadata typed in, collections, a
-/// stack…). What is read from the file in the background isn't such work,
-/// nor which import added it, which every photo has.
+/// stack…), or a decision about its faces (one confirmed, a person rejected,
+/// a region's name dismissed). What is read from the file in the background
+/// isn't such work (faces found, grouped or suggested among it), nor which
+/// import added it, which every photo has.
 ///
 /// A capture time or location is work only when photo `there`, whose file
 /// has the same bytes, doesn't have the same one: what was read from the
@@ -1247,6 +1249,17 @@ fn has_work(db: &impl Reads, master: PhotoId, there: Option<PhotoId>) -> anyhow:
             &["photo_imports", "photo_capture", "photo_location"],
         )?
     {
+        return Ok(true);
+    }
+    let decided: i64 = db.read_one(
+        sql!(
+            "SELECT count(*) FROM faces f WHERE f.photo=?
+             AND (f.state='confirmed' OR f.name=''
+                  OR EXISTS (SELECT 1 FROM face_rejections r WHERE r.face=f.id))"
+        ),
+        &[&master],
+    )?;
+    if decided > 0 {
         return Ok(true);
     }
     // A row of `master` that `there` has no equal of, column for column.

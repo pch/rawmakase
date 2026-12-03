@@ -328,6 +328,8 @@ names where they have one. Fixed commands keep their keys.
 | `select_none` | Select none |
 | `deselect_active` | Deselect the active photo |
 | `select_flagged` | Select the flagged photos (Cmd+Alt+A) |
+| `people:confirm` | Confirm the faces chosen, or name the groups chosen (People view; Return) |
+| `people:not_them` | Say the faces chosen are not this person (People view; Delete) |
 | `info` | Cycle photo info |
 | `compare_view:previous_candidate` | Previous candidate |
 | `compare_view:next_candidate` | Next candidate |

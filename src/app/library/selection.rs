@@ -352,6 +352,10 @@ impl Library {
         if ctx.text_edit_focused() {
             return;
         }
+        if self.people.open {
+            self.people_keys(&keys);
+            return;
+        }
         if self.survey.open {
             self.survey_keys(&keys, &presses);
         } else if self.compare.open {

@@ -305,6 +305,44 @@ mod scenarios {
         Ok(())
     }
 
+    /// A file moved outside RAWmakase and checked by its checksum is the file its
+    /// faces were found in: it isn't scanned again. One whose scan was of another
+    /// version still is.
+    #[test]
+    fn faces_found_follow_a_verified_move() -> Result<()> {
+        let mut f = fixture()?;
+        let (id, other) = (f.id("IMG_1001.dng"), f.id("IMG_1002.dng"));
+        let read = |path: &Path| crate::storage::Identity::read(path).unwrap();
+        let scan = |photo, identity| crate::catalog::FaceScan {
+            photo,
+            model: "m".into(),
+            identity,
+            size: (800, 600),
+            orientation: Some(1),
+            faces: vec![],
+        };
+        let older = crate::storage::Identity {
+            size: 1,
+            ..read(&f.path_of(other))
+        };
+        f.cat.set_finds_people(true)?;
+        f.cat
+            .save_face_scans(&[scan(id, read(&f.path_of(id))), scan(other, older.clone())])?;
+        for (name, to) in [("IMG_1001.dng", "a.dng"), ("IMG_1002.dng", "b.dng")] {
+            copy_then_delete(
+                &f.root.join("Lisbon").join(name),
+                &f.root.join("Lisbon").join(to),
+            )?;
+        }
+        let plan = f.plan(SyncScope::All)?;
+        assert!(plan.moves.iter().all(|m| m.verified));
+        f.apply(&plan, &plan.default_accepted())?;
+        let scans = f.cat.face_scans("m")?;
+        assert_eq!(scans[&id], read(&f.root.join("Lisbon/a.dng")));
+        assert_eq!(scans[&other], older);
+        Ok(())
+    }
+
     #[test]
     fn a_photo_renamed_into_a_new_folder_keeps_its_rating_keywords_and_edit() -> Result<()> {
         let mut f = fixture()?;
@@ -1206,5 +1244,12 @@ fn a_user_state_digest_is_what_releases_before_photo_uuids_journalled() -> Resul
              (2, '3f2504e0-4f89-41d3-9a0c-0305e82c3302');",
     )?;
     assert_eq!(hex(&cat)?, journalled, "once an open gave them theirs");
+    // Faces found in the background are no part of what the user made of it.
+    cat.db_for_tests().execute_batch(
+        "INSERT INTO face_scans(photo, model, identity) VALUES (1, 'm', '{}');
+         INSERT INTO faces(photo, model, x, y, w, h, score, pixels, landmarks, embedding,
+             state) VALUES (1, 'm', 0, 0, 1, 1, 1, 100, x'', x'', 'unnamed');",
+    )?;
+    assert_eq!(hex(&cat)?, journalled, "with faces found");
     Ok(())
 }
