@@ -153,8 +153,8 @@ impl Shown {
             && self.measure_crop == job.measure_crop
             && self.overlay == job.overlay;
         match &self.out {
-            // Pixels rendered unjudged can't show warnings.
-            Shot::Pixels(..) => same && (self.judged || !job.clipping.any()),
+            // Pixels rendered unjudged serve only a job that judges nothing either.
+            Shot::Pixels(..) => same && (self.judged || !judged(job)),
             Shot::Frame {
                 texture,
                 generation,
@@ -1875,6 +1875,62 @@ mod tests {
                 "{pane:?}: the warnings show"
             );
         }
+    }
+    /// A kept render serves the same job again, warnings on or off, unless it wasn't
+    /// judged and the job shows warnings: a view in place of the photo shows none, so
+    /// its kept render serves it with J on.
+    #[test]
+    fn a_kept_render_serves_its_job_unless_it_lacks_warnings_shown() {
+        use crate::app::worker::Overlay;
+        use crate::develop::sharpening::SharpeningPreview;
+        use crate::rendered::{ClipOverlay, ClipSide};
+        let job = |region: Option<[u32; 4]>, overlay: Overlay, clipping: ClipOverlay| RenderJob {
+            id: 1,
+            pane: Pane::After,
+            image: image(),
+            max_edge: 60,
+            cancel: Arc::new(AtomicBool::new(false)),
+            recipe: Recipe::default(),
+            region,
+            monitor: None,
+            clipping,
+            navigator: false,
+            thumbnail: false,
+            samples: false,
+            scope: false,
+            overlay,
+            ai: None,
+            drawn: Vec::new(),
+            hdr: None,
+            measure_crop: None,
+            seen: 0,
+        };
+        let warned = ClipOverlay {
+            highlights: true,
+            ..ClipOverlay::NONE
+        };
+        let pixels = || {
+            Shot::Pixels(
+                crate::rendered::Rendered {
+                    width: 1,
+                    height: 1,
+                    pixels: vec![[0.5; 3]],
+                },
+                Default::default(),
+            )
+        };
+        let region = Some([10, 10, 80, 60]);
+        for (region, overlay) in [
+            (None, Overlay::Sharpening(SharpeningPreview::Radius)),
+            (region, Overlay::Sharpening(SharpeningPreview::Radius)),
+            (region, Overlay::Threshold(ClipSide::Highlights)),
+        ] {
+            let asked = job(region, overlay, warned);
+            let kept = Shown::new(&asked, pixels());
+            assert!(kept.matches(&asked, None), "{region:?} {overlay:?}");
+        }
+        let unjudged = Shown::new(&job(region, Overlay::None, ClipOverlay::NONE), pixels());
+        assert!(!unjudged.matches(&job(region, Overlay::None, warned), None));
     }
     /// A threshold view at 100% shows no warnings, and its region's histogram is never
     /// shown: with J on, its pixels on the CPU aren't judged.
