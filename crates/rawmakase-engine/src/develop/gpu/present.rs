@@ -815,7 +815,9 @@ impl Processor {
                     Some(ClipSide::Shadows) => 2,
                 },
                 view_cutoff: threshold.map_or(0., ClipSide::romm_cutoff),
-                judge: (judged.is_some() && !judging) as u32,
+                // Only the shown image counts and carries warnings: the plain copy for
+                // the thumbnail, vectorscope and samples judges nothing.
+                judge: (shown && judged.is_some() && !judging) as u32,
                 high_cutoff: ClipSide::Highlights.romm_cutoff(),
                 low_cutoff: ClipSide::Shadows.romm_cutoff(),
                 ..Default::default()
