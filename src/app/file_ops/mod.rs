@@ -2807,8 +2807,9 @@ impl Editor {
 }
 
 /// Waits off the UI thread for at most one in-flight XMP sidecar write to
-/// finish and drop its operation lock before a file operation touches files.
-pub(super) fn wait_for_sidecar_idle(
+/// finish and drop its operation lock before a file operation or folder
+/// synchronization touches catalog rows or files.
+pub(in crate::app) fn wait_for_sidecar_idle(
     gate: Option<&crate::app::library::sidecar_writer::PauseGate>,
 ) -> Result<(), String> {
     if let Some(gate) = gate {
