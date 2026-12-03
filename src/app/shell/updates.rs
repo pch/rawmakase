@@ -299,12 +299,16 @@ impl Editor {
                         };
                     }
                 }
-                Reply::Installing { generation, result } => {
+                // A successful handoff already started the update helper waiting
+                // for this process to exit; honour it even if a concurrent
+                // check bumped the generation meanwhile.
+                Reply::Installing { result: Ok(()), .. } => install = true,
+                Reply::Installing {
+                    generation,
+                    result: Err(e),
+                } => {
                     if generation == updates.download_generation {
-                        match result {
-                            Ok(()) => install = true,
-                            Err(e) => updates.download = Download::Failed(e),
-                        }
+                        updates.download = Download::Failed(e);
                     }
                 }
             }
@@ -750,5 +754,78 @@ mod tests {
         e.poll_updates(&ctx);
         assert!(e.updates.available.is_none());
         assert!(matches!(e.updates.download, Download::Idle));
+    }
+
+    #[test]
+    fn checked_during_install_still_restarts_after_handoff_succeeds() {
+        let ctx = egui::Context::default();
+        let mut e = Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        let (requests, incoming) = mpsc::channel();
+        let (outgoing, replies) = mpsc::channel();
+        e.updates.requests = Some(requests);
+        e.updates.replies = Some(replies);
+
+        let v2 = Release {
+            version: "0.12.0".into(),
+            url: "https://example.test/v0.12.0".into(),
+            published_at: None,
+        };
+        let v3 = Release {
+            version: "0.13.0".into(),
+            url: "https://example.test/v0.13.0".into(),
+            published_at: None,
+        };
+
+        e.updates.available = Some(v2.clone());
+        e.download_update(v2);
+        let Request::Download {
+            generation: v2_gen, ..
+        } = incoming.try_recv().unwrap()
+        else {
+            panic!("expected Request::Download");
+        };
+        outgoing
+            .send(Reply::Downloaded {
+                generation: v2_gen,
+                result: Ok(()),
+            })
+            .unwrap();
+        e.poll_updates(&ctx);
+        assert!(matches!(e.updates.download, Download::Ready));
+
+        e.install_update();
+        let Request::Install {
+            generation: install_gen,
+        } = incoming.try_recv().unwrap()
+        else {
+            panic!("expected Request::Install");
+        };
+        assert_eq!(install_gen, v2_gen);
+
+        // An in-flight check discovers v3 just before the worker reports that
+        // the v2 handoff succeeded and spawned the updater helper.
+        outgoing
+            .send(Reply::Checked {
+                found: Ok(Some(v3)),
+                installable: Ok(()),
+                manual: false,
+            })
+            .unwrap();
+        outgoing
+            .send(Reply::Installing {
+                generation: install_gen,
+                result: Ok(()),
+            })
+            .unwrap();
+        e.poll_updates(&ctx);
+        assert!(
+            e.close.take_host_close_request(),
+            "a completed handoff must still close the app so the waiting helper can finish"
+        );
     }
 }

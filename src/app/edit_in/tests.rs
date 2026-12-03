@@ -1253,7 +1253,7 @@ fn stale_results_leave_newer_news_standing() -> anyhow::Result<()> {
         at: Instant::now(),
     });
     assert!(e.edit_in.sent[0].pending, "the newer change stands");
-    let first = e.edit_in.sent[0].launch;
+    let first = e.edit_in.launches;
     e.launch_editor(dir.path(), &path, Some(&catalog), Some(ids[0]));
     e.editor_launched(Launched {
         file: path.clone(),
@@ -1288,7 +1288,7 @@ fn a_failed_second_launch_keeps_following_an_already_opened_file() -> anyhow::Re
         .location()
         .clone();
     e.launch_editor(dir.path(), &path, Some(&catalog), Some(ids[0]));
-    let first = e.edit_in.sent[0].launch;
+    let first = e.edit_in.launches;
     e.editor_launched(Launched {
         file: path.clone(),
         launch: first,
@@ -1296,7 +1296,7 @@ fn a_failed_second_launch_keeps_following_an_already_opened_file() -> anyhow::Re
         result: Ok(()),
     });
     e.launch_editor(dir.path(), &path, Some(&catalog), Some(ids[0]));
-    let second = e.edit_in.sent[0].launch;
+    let second = e.edit_in.launches;
     e.editor_launched(Launched {
         file: path,
         launch: second,
@@ -1335,7 +1335,7 @@ fn a_failed_only_launch_stops_following_the_file() -> anyhow::Result<()> {
         .location()
         .clone();
     e.launch_editor(dir.path(), &path, Some(&catalog), Some(ids[0]));
-    let first = e.edit_in.sent[0].launch;
+    let first = e.edit_in.launches;
     e.editor_launched(Launched {
         file: path.clone(),
         launch: first,
@@ -1349,9 +1349,9 @@ fn a_failed_only_launch_stops_following_the_file() -> anyhow::Result<()> {
 
     // Two concurrent launches: first failing keeps watch until second also fails.
     e.launch_editor(dir.path(), &path, Some(&catalog), Some(ids[0]));
-    let l1 = e.edit_in.sent[0].launch;
+    let l1 = e.edit_in.launches;
     e.launch_editor(dir.path(), &path, Some(&catalog), Some(ids[0]));
-    let l2 = e.edit_in.sent[0].launch;
+    let l2 = e.edit_in.launches;
     e.editor_launched(Launched {
         file: path.clone(),
         launch: l2,

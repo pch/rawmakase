@@ -155,8 +155,6 @@ pub(in crate::app) struct Sent {
     /// Counts the changes announced, so a look started before the latest
     /// one can't settle it.
     announced: u64,
-    /// Its latest launch, so an earlier launch's failure ends nothing.
-    launch: u64,
     /// True once at least one launch of this file succeeded, so a later failed
     /// launch does not stop watching an editor that is already open.
     opened: bool,
@@ -634,7 +632,6 @@ impl Editor {
         // as the catalog's edit is bound to it until a save is taken up; a
         // save not taken up yet is looked at.
         if let Some(sent) = self.edit_in.sent.iter_mut().find(|s| s.path == file) {
-            sent.launch = launch;
             sent.launching.push(launch);
             sent.pending = true;
             sent.announced += 1;
@@ -650,7 +647,6 @@ impl Editor {
                     missing: None,
                     retries: 0,
                     announced: 0,
-                    launch,
                     opened: false,
                     launching: vec![launch],
                     reopen: false,
