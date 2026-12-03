@@ -3,6 +3,7 @@
 use crate::app::testing::{centre, controls_frame, in_edit_frame, press_and_release};
 use crate::app::*;
 use crate::camera_data::{CameraImage, Metadata};
+use crate::camera_profiles::{CameraProfile, open};
 use crate::model::negative::{FilmType, MID_GREY, NegativeConversion};
 use std::sync::Arc;
 
@@ -214,6 +215,157 @@ fn each_negative_panel_action_is_one_named_step() {
     );
     editor.undo();
     assert!(editor.document.edit.recipe().negative.is_some());
+}
+
+/// The photo's own profiles as the loader lists them, with RAWmakase Color chosen as
+/// the Profile menu chooses it (one History step); returns RAWmakase Color and
+/// RAWmakase Standard as listed.
+fn with_rawmakase_color(
+    ctx: &egui::Context,
+    editor: &mut Editor,
+) -> (Arc<CameraProfile>, Arc<CameraProfile>) {
+    let m = editor.document.metadata.clone().unwrap();
+    editor.document.profiles = crate::camera_profiles::listed_from(&[], &m).profiles;
+    let listed = |name: &str| {
+        editor
+            .document
+            .profiles
+            .iter()
+            .find(|p| p.name == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("{name} is listed"))
+    };
+    let (color, standard) = (listed(open::COLOR), listed(open::STANDARD));
+    in_edit_frame(ctx, editor, |e| {
+        e.document
+            .edit
+            .recipe_mut()
+            .choose_profile(Some(color.clone()), Some(&m));
+    });
+    (color, standard)
+}
+
+/// The profile the Profile menu shows, with Basic expanded.
+fn profile_shown(ctx: &egui::Context, editor: &mut Editor) -> String {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(
+            crate::app::ui::widgets::collapsed_sections_id(),
+        )
+        .remove("Basic");
+    });
+    let shown = controls_frame(ctx, editor, vec![]);
+    let names = [open::COLOR, open::STANDARD];
+    shown
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| {
+            n.role() == egui::accesskit::Role::ComboBox
+                && n.value().is_some_and(|v| names.contains(&v))
+        })
+        .and_then(|n| n.value().map(str::to_string))
+        .expect("the Profile menu")
+}
+
+/// Turning a colour conversion on over RAWmakase Color, the default look, chooses its
+/// neutral base, RAWmakase Standard, in the same History step: the Profile menu shows
+/// it at once, and Undo takes back both.
+#[test]
+fn turning_a_colour_conversion_on_over_rawmakase_color_starts_from_standard() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_scan(&ctx, false, true);
+    let (color, standard) = with_rawmakase_color(&ctx, &mut editor);
+    let before = editor.document.edit.recipe().clone();
+    let steps = last_step(&editor).2;
+    click(&ctx, &mut editor, "Color");
+    let r = editor.document.edit.recipe().clone();
+    assert_eq!(r.negative, Some(NegativeConversion::new(FilmType::Colour)));
+    assert_eq!(r.profile, Some(standard.clone()));
+    assert_eq!(
+        last_step(&editor),
+        ("Negative".into(), "Color".into(), steps + 1)
+    );
+    // White balance keeps its gains, Temp and Tint: the base has the same matrices.
+    assert_eq!(r.wb, before.wb);
+    assert!((r.temperature - before.temperature).abs() < 0.01);
+    assert!((r.tint - before.tint).abs() < 0.01);
+    assert_eq!(profile_shown(&ctx, &mut editor), open::STANDARD);
+    editor.undo();
+    let undone = editor.document.edit.recipe();
+    assert_eq!((&undone.negative, &undone.profile), (&None, &Some(color)));
+    editor.redo();
+    let redone = editor.document.edit.recipe();
+    assert_eq!(redone.profile, Some(standard));
+    assert!(redone.negative.is_some());
+}
+
+/// Only turning a colour conversion on chooses RAWmakase Standard. RAWmakase Color
+/// chosen again afterwards stays through Auto and the film base picker, and through
+/// black & white, Off and Reset Negative, which never change the profile; going from
+/// black & white to colour turns a colour conversion on.
+#[test]
+fn rawmakase_color_chosen_again_stays_until_a_colour_conversion_is_turned_on_again() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_scan(&ctx, false, true);
+    let (color, standard) = with_rawmakase_color(&ctx, &mut editor);
+    let m = editor.document.metadata.clone().unwrap();
+    let choose_color = |ctx: &egui::Context, editor: &mut Editor| {
+        in_edit_frame(ctx, editor, |e| {
+            e.document
+                .edit
+                .recipe_mut()
+                .choose_profile(Some(color.clone()), Some(&m));
+        });
+    };
+    let profile = |editor: &Editor| editor.document.edit.recipe().profile.clone();
+    // Black & white over RAWmakase Color keeps it.
+    click(&ctx, &mut editor, "B&W");
+    assert_eq!(profile(&editor), Some(color.clone()));
+    // Black & white to colour is a colour conversion turned on.
+    click(&ctx, &mut editor, "Color");
+    assert_eq!(profile(&editor), Some(standard.clone()));
+    choose_color(&ctx, &mut editor);
+    click(&ctx, &mut editor, "Auto levels");
+    finish_auto(&ctx, &mut editor);
+    assert!(
+        editor
+            .document
+            .edit
+            .recipe()
+            .negative
+            .as_ref()
+            .unwrap()
+            .levels_measured()
+    );
+    assert_eq!(profile(&editor), Some(color.clone()));
+    in_edit_frame(&ctx, &mut editor, |e| e.pick_film_base(8. / 64., 0.6));
+    assert!(
+        editor
+            .document
+            .edit
+            .recipe()
+            .negative
+            .as_ref()
+            .unwrap()
+            .base_picked()
+    );
+    assert_eq!(profile(&editor), Some(color.clone()));
+    click(&ctx, &mut editor, "B&W");
+    assert_eq!(profile(&editor), Some(color.clone()));
+    click(&ctx, &mut editor, "Color");
+    assert_eq!(profile(&editor), Some(standard.clone()));
+    // Off and Reset Negative leave the profile as it is, whichever it is.
+    click(&ctx, &mut editor, "Off");
+    assert_eq!(profile(&editor), Some(standard));
+    editor.undo();
+    choose_color(&ctx, &mut editor);
+    click(&ctx, &mut editor, "Off");
+    assert_eq!(profile(&editor), Some(color.clone()));
+    editor.undo();
+    assert!(editor.document.edit.recipe().negative.is_some());
+    click(&ctx, &mut editor, "Reset Negative");
+    assert_eq!(editor.document.edit.recipe().negative, None);
+    assert_eq!(profile(&editor), Some(color));
 }
 
 /// The mean of `editor`'s photo rendered with its edit, 0–1.
