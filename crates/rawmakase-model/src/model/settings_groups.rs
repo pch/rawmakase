@@ -623,9 +623,10 @@ pub fn transfer(
             .recorded(display_axes(&recipe, m));
     }
     // RAWmakase Standard over the target's RAWmakase Color at 100% only takes the
-    // look off (a colour negative conversion's start, `Recipe::set_negative_film`):
-    // the target takes its own Color's Standard and keeps its white balance and
-    // baseline exposure, which that profile shares.
+    // look off (a colour negative conversion's start, `Recipe::set_negative_film`),
+    // and over its RAWmakase Standard changes nothing: the target takes its own
+    // Color's Standard or keeps its own, and keeps its white balance and baseline
+    // exposure, which that profile shares.
     let look_off = (selection.contains(SettingGroup::TreatmentAndProfile)
         && !separate
         && to.profile_amount == 1.)

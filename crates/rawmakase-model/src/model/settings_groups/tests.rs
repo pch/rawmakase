@@ -1441,6 +1441,67 @@ fn rawmakase_standard_over_rawmakase_color_keeps_white_balance_and_baseline() {
     }
 }
 
+/// RAWmakase Standard brought over a raw of the same camera already on RAWmakase
+/// Standard (a frame converted before it) changes nothing of its profile: it keeps
+/// its own Standard, white balance (gains, Temp and Tint) and baseline exposure bit
+/// for bit, as one with RAWmakase Color does. (It used to take the source's
+/// Standard, reset the baseline and read Temp and Tint back, which moved gains the
+/// controls can't show.)
+#[test]
+fn rawmakase_standard_over_rawmakase_standard_keeps_white_balance_and_baseline() {
+    use crate::camera_profiles::open;
+    use crate::model::negative::FilmType;
+    use crate::model::recipe::ProfilePreference;
+    let fuji = camera("Fujifilm", "X100F");
+    let (source, selection, profiles) = colour_conversion_step(&fuji);
+    // A frame converted before, from Color, so its profile is its own Standard.
+    let converted = |m: &Metadata| {
+        let mut r = Recipe::with_profile_preference(m, &profiles, ProfilePreference::Rawmakase);
+        r.set_negative_film(Some(FilmType::Colour));
+        assert_eq!(r.profile.as_ref().unwrap().name, open::STANDARD);
+        r
+    };
+    let mut ordinary = converted(&fuji);
+    ordinary.temperature = 6500.;
+    ordinary.tint = -8.;
+    ordinary.update_wb(&fuji);
+    let far = Metadata {
+        wb: [8., 1., 1.],
+        ..fuji.clone()
+    };
+    let mut far_shot = converted(&far);
+    assert_eq!(far_shot.wb, [1.; 3]);
+    assert_ne!(far_shot.camera_exposure, 0.);
+    far_shot.camera_exposure = 0.;
+    // A Standard saved when the camera's matrix was another: kept, not today's.
+    let older = Metadata {
+        cam_xyz: [[0.8, -0.2, -0.1], [-0.3, 1.1, 0.2], [-0.1, 0.3, 0.7]],
+        ..fuji.clone()
+    };
+    let older_standard = Recipe {
+        profile: open::standard(&older).map(Arc::new),
+        ..ordinary.clone()
+    };
+    for (m, to) in [(&fuji, ordinary), (&far, far_shot), (&fuji, older_standard)] {
+        let out = transfer(
+            from(&source, &fuji),
+            &to,
+            &selection,
+            Target {
+                metadata: m,
+                profiles: &profiles,
+            },
+            &crate::lens::lensfun::installed::Handle::none(),
+        );
+        let want = Recipe {
+            negative: source.negative.clone(),
+            ..to
+        };
+        assert_eq!(out.recipe, want);
+        assert!(out.notes.is_empty(), "{:?}", out.notes);
+    }
+}
+
 /// Any other profile change goes on as before: the photo takes the camera's baseline
 /// and reads its gains as the new profile's Temp and Tint. That is a profile other
 /// than Standard over Color, and Standard over RAWmakase Color at another Amount.

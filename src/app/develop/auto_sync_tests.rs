@@ -665,7 +665,9 @@ fn click_negative_colour(e: &mut Editor) {
 /// camera with Auto Sync taking White Balance, Treatment & Profile and Negative
 /// Conversion: each takes the conversion and its own Color's Standard, and keeps its
 /// own white balance and baseline exposure exactly. (Treatment & Profile used to reset
-/// each one's baseline and read its gains back through Standard.)
+/// each one's baseline and read its gains back through Standard.) A frame converted
+/// before, already on RAWmakase Standard, keeps its own Standard, white balance and
+/// baseline too.
 #[test]
 fn a_colour_conversion_syncs_to_raws_keeping_their_white_balance() -> anyhow::Result<()> {
     use crate::camera_profiles::open;
@@ -697,25 +699,37 @@ fn a_colour_conversion_syncs_to_raws_keeping_their_white_balance() -> anyhow::Re
     e.library = Some(Box::new(library));
     e.module = Module::Develop;
     e.onboarding.visible = false;
-    // Each with RAWmakase Color; `b` with a white balance and a baseline of its own.
+    // Each with RAWmakase Color; `b` with a white balance and a baseline of its own,
+    // and `c` converted before, so on its own Standard, with its own as well.
     let color = |e: &Editor| Arc::new(open::color(e.document.metadata.as_ref().unwrap()).unwrap());
-    for (photo, own) in [(&photos[1], true), (&photos[2], false), (&photos[0], false)] {
+    for (photo, own) in [
+        (&photos[1], Some((6500., -8.))),
+        (&photos[2], Some((5200., 4.))),
+        (&photos[0], None),
+    ] {
         open(&mut e, photo);
         let m = e.document.metadata.clone().unwrap();
         assert!(!m.is_rendered());
         let color = color(&e);
+        let converted = photo.0 == photos[2].0;
         edit(&mut e, |r| {
             r.choose_profile(Some(color.clone()), Some(&m));
-            r.temperature = if own { 6500. } else { 4300. };
-            r.tint = if own { -8. } else { 12. };
+            let (temperature, tint) = own.unwrap_or((4300., 12.));
+            r.temperature = temperature;
+            r.tint = tint;
             r.update_wb(&m);
-            if own {
+            if own.is_some() {
                 r.camera_exposure += 0.3;
+            }
+            if converted {
+                r.set_negative_film(Some(crate::model::negative::FilmType::Colour));
             }
         });
         assert!(e.flush(), "{}", e.messages.line());
     }
     let other = saved(&e, &photos[1]);
+    let converted = saved(&e, &photos[2]);
+    assert_eq!(converted.profile.as_ref().unwrap().name, open::STANDARD);
     select(&mut e, &photos[0], &photos[2]);
     let mut chosen = GroupSelection::none();
     for group in [
@@ -749,6 +763,24 @@ fn a_colour_conversion_syncs_to_raws_keeping_their_white_balance() -> anyhow::Re
             other.temperature,
             other.tint,
             other.camera_exposure
+        )
+    );
+    let kept = saved(&e, &photos[2]);
+    assert_eq!(kept.negative, converted.negative);
+    assert_eq!(
+        (
+            &kept.profile,
+            kept.wb,
+            kept.temperature,
+            kept.tint,
+            kept.camera_exposure
+        ),
+        (
+            &converted.profile,
+            converted.wb,
+            converted.temperature,
+            converted.tint,
+            converted.camera_exposure
         )
     );
     Ok(())
