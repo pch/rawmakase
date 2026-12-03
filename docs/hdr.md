@@ -282,9 +282,11 @@ The display's current headroom is applied only where the histogram is drawn, so 
 change shows at once and renders nothing: what lies beyond it (all light above
 white on a display without HDR, or while the window shows the SDR rendition) is
 dimmed under a red bar, as Lightroom marks what the display can't show. The
-highlight triangle is yellow when light above white is all within the headroom and
-red when some is beyond it or flattened at the HDR limit; the shadow triangle works
-as in SDR.
+highlight triangle stays unlit, as Lightroom Classic 15.6's did in every HDR state
+measured (on DSCF2959 and on a synthetic TIFF whose light reached beyond the
+display's headroom), though Adobe's documentation says it lights yellow or red; a
+click or hover still shows its warning, which marks that light
+([Clipping warning](#clipping-warning)). The shadow triangle works as in SDR.
 
 The RGB readout under the histogram reads the master too: from the HDR preview shown
 there (its 100% region, or the whole photo, kept as half floats), otherwise from the

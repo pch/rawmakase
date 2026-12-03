@@ -265,31 +265,6 @@ impl crate::app::Editor {
     }
 }
 
-/// How the highlight triangle reads an HDR histogram on a display with `headroom`
-/// (linear, 1 = none), as Lightroom's: light above white that the display shows,
-/// or light it can't (beyond its headroom, or flattened at the HDR limit).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum HdrHighlights {
-    /// Nothing above graphics white.
-    None,
-    /// Light above white, all of it within the display's headroom.
-    Within,
-    /// Light beyond the display's headroom or at the HDR limit.
-    Beyond,
-}
-impl HdrHighlights {
-    pub(in crate::app) fn of(h: &HdrHistogram, headroom: f32) -> Self {
-        let any = |counts: [u32; 3]| counts.iter().any(|n| *n > 0);
-        if any(h.at_limit) || any(h.above(headroom.max(1.).log2())) {
-            Self::Beyond
-        } else if any(h.above(0.)) {
-            Self::Within
-        } else {
-            Self::None
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -466,28 +441,6 @@ mod tests {
             cancel,
         };
         assert!(render(&job).is_err());
-    }
-
-    /// The highlight triangle follows the display's headroom without a new render.
-    #[test]
-    fn the_highlight_reading_follows_the_headroom() {
-        let master = |pixels: Vec<[f32; 3]>| {
-            HdrImage {
-                width: pixels.len() as u32,
-                height: 1,
-                pixels,
-                peak: 16.,
-            }
-            .histogram()
-        };
-        let bright = master(vec![[0.5; 3], [3.; 3]]);
-        assert_eq!(HdrHighlights::of(&bright, 1.), HdrHighlights::Beyond);
-        assert_eq!(HdrHighlights::of(&bright, 2.), HdrHighlights::Beyond);
-        assert_eq!(HdrHighlights::of(&bright, 4.), HdrHighlights::Within);
-        let sdr = master(vec![[0.5; 3], [1.; 3]]);
-        assert_eq!(HdrHighlights::of(&sdr, 1.), HdrHighlights::None);
-        let limited = master(vec![[16.; 3]]);
-        assert_eq!(HdrHighlights::of(&limited, 64.), HdrHighlights::Beyond);
     }
 
     /// An HDR edit's histogram is its master's on any display, keyed by the photo
