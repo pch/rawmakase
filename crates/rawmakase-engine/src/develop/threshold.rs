@@ -11,8 +11,9 @@ use crate::rendered::{ClipSide, HIGHLIGHT_CLIP, Rendered, SHADOW_CLIP};
 /// encoded sRGB. The highlights' is black, with each pixel's clipping channels at full
 /// strength, so a pixel clipping in red alone is red and one clipping in all three
 /// white. The shadows' is white, with each crushed channel taken out, so a pixel
-/// crushed in all three is black. Each channel is clipped or not: Lightroom's own
-/// ramp toward the threshold isn't measured.
+/// crushed in all three is black. Each channel is clipped or not, with no ramp
+/// toward the threshold, as Lightroom Classic 15.6 shows it
+/// (docs/color-pipeline.md#display).
 pub(crate) fn view(prophoto: Rendered, side: ClipSide) -> Rendered {
     // The Melissa thresholds, [`HIGHLIGHT_CLIP`] and [`SHADOW_CLIP`] in the sRGB
     // curve, as ROMM-encoded values: both curves rise, so comparing them is the same.
