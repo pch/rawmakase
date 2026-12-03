@@ -245,8 +245,8 @@ fn combine(mut members: Vec<(PhotoId, [u8; 32])>) -> FamilyDigest {
 /// The tables background reads write (checksums, photo info, sequences, the
 /// EXIF capture time of import facts, faces found and their scans) and the
 /// editable previews background builds record, which [`user_state`] leaves out
-/// so a queued read or build can't change it. Faces' names are the user's, but
-/// no file operation depends on them.
+/// so a queued read or build can't change it. What the user decided about faces is
+/// theirs too: a merge asks for it apart before it sends a duplicate to the Trash.
 pub(in crate::catalog) const BACKGROUND_TABLES: [&str; 7] = [
     "editable_previews",
     "photo_checksums",
