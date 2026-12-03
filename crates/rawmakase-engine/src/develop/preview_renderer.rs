@@ -711,7 +711,13 @@ impl PreviewRenderer {
         self.backend.master = false;
         self.forget_gone();
         self.note_denoised(denoised);
-        out
+        out.and_then(|out| match out {
+            Rendering::Master(mut master) => {
+                mark_master_outside(&mut master, image, &recipe, max_edge, region)?;
+                Ok(Rendering::Master(master))
+            }
+            out => Ok(out),
+        })
     }
     /// `out`, or for a threshold view of an HDR master the GPU port doesn't render,
     /// the CPU's master of the 100% region, or of the whole photo within the edge
@@ -1164,6 +1170,35 @@ enum HdrFilePart {
     Region([u32; 4]),
     /// A 100% drag's reduced preview of this region.
     Preview([u32; 4]),
+}
+/// Marks the pixels of `master`, an HDR master read back for a threshold view (the
+/// whole photo within `max_edge`, or the 100% `region`), that lie outside the photo
+/// ([`super::threshold::mark_outside`]), as an SDR threshold view's are: they render
+/// white, which grain and sharpening take above white. The master's geometry is the
+/// SDR rendition's.
+fn mark_master_outside(
+    master: &mut Rendered,
+    image: &CameraImage,
+    recipe: &Recipe,
+    max_edge: u32,
+    region: Option<[u32; 4]>,
+) -> Result<()> {
+    let recipe = recipe.checked()?;
+    let resolved = quality::resolve_hdr(image, &recipe);
+    let mut g = resolved.geometry;
+    let region = match region {
+        Some(region) => region,
+        None => {
+            (g.width, g.height) = quality::output_size(g.width, g.height, max_edge);
+            [0, 0, g.width, g.height]
+        }
+    };
+    anyhow::ensure!(
+        [master.width, master.height] == [region[2], region[3]],
+        "An HDR master of another size than its view"
+    );
+    super::threshold::mark_outside(master, image, &resolved.recipe, &g, region);
+    Ok(())
 }
 /// An HDR render's frame, or `None` where the GPU port doesn't render it.
 fn hdr_frame(out: Result<Rendering>) -> Result<Option<gpu::HdrFrame>> {
@@ -1800,6 +1835,56 @@ mod tests {
                     "{side:?}, view {i}: {:?}",
                     view.pixels[0]
                 );
+            }
+        }
+    }
+    /// An HDR master's threshold view leaves the corners outside the photo unclipped
+    /// too, though grain takes their white above graphics white: black in the
+    /// highlights' view and white in the shadows', at full size, at Fit and at 100%.
+    #[test]
+    fn an_hdr_threshold_view_shows_the_corners_outside_the_photo_unclipped() {
+        use crate::camera_profiles::CameraProfile;
+        use crate::rendered::ClipSide;
+        // A dark photo, which grain keeps below white.
+        let mut im = image(64, 48, 0.02);
+        im.metadata.cam_xyz = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let mut recipe = Recipe {
+            profile: CameraProfile::camera_matrix_default(&im.metadata).map(Arc::new),
+            sharpening: 1.,
+            ..Default::default()
+        };
+        recipe.hdr.enabled = true;
+        recipe.transform.rotate = 10.;
+        recipe.transform.scale = 0.8;
+        recipe.effects.grain = 0.8;
+        let valid = recipe.checked().unwrap();
+        super::super::check_hdr_master(&im, &valid).expect("the master renders");
+        let master = super::super::render_hdr(&im, &valid, None, 0, Cancel::NEVER).unwrap();
+        assert!(
+            master.pixels.iter().flatten().any(|v| *v > 1.),
+            "grain takes the corners' white above white"
+        );
+        let mut p = PreviewRenderer::default();
+        p.set_threshold_hdr(Some(super::super::HdrThreshold {
+            headroom: 2.,
+            visualize: false,
+        }));
+        for (side, unclipped) in [(ClipSide::Highlights, 0.), (ClipSide::Shadows, 1.)] {
+            p.set_threshold(Some(side));
+            let views = [
+                p.render(&im, &recipe, 0, None, Cancel::NEVER).unwrap(),
+                p.render(&im, &recipe, 32, None, Cancel::NEVER).unwrap(),
+                p.render(&im, &recipe, 0, Some([0, 0, 24, 20]), Cancel::NEVER)
+                    .unwrap(),
+            ];
+            for (i, view) in views.iter().enumerate() {
+                // The dark photo's own channels crush; its corner, outside it, doesn't.
+                let judged = match side {
+                    ClipSide::Highlights => &view.pixels[..],
+                    ClipSide::Shadows => &view.pixels[..1],
+                };
+                let lit = judged.iter().flatten().filter(|v| **v != unclipped).count();
+                assert_eq!(lit, 0, "{side:?}, view {i}: {lit} lit");
             }
         }
     }
