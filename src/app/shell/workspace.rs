@@ -789,7 +789,12 @@ impl Editor {
         }
     }
     fn workspace_shortcuts(&mut self, ctx: &egui::Context) {
-        if !self.activity.is_busy() && self.keys(ctx).take(&bindings::SAVE_METADATA).is_some() {
+        // Over the People view the key is taken and does nothing: it would write the
+        // sidecars of the photos hidden behind it.
+        if !self.activity.is_busy()
+            && self.keys(ctx).take(&bindings::SAVE_METADATA).is_some()
+            && !self.people_hides_photos()
+        {
             let ids = self.preview_command_scope();
             if !ids.is_empty() {
                 self.save_metadata_to_files(ids);

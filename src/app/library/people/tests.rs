@@ -895,10 +895,13 @@ fn keys_dont_reach_the_hidden_grid() -> Result<()> {
         // Create Virtual Copy and Edit In act on the selection everywhere else.
         (Key::Quote, Modifiers::COMMAND),
         (Key::E, Modifiers::COMMAND),
+        // Save Metadata to Files writes the selection's sidecars.
+        (Key::S, Modifiers::COMMAND),
     ] {
         press(&mut e, key, modifiers);
     }
     let library = e.library.as_ref().unwrap();
+    assert!(!library.sidecar_writer_busy(), "sidecars are being written");
     assert!(library.people_open());
     assert_eq!(library.session.photos().len(), 3, "no virtual copy made");
     let a = library.photo(ids[0]).unwrap();

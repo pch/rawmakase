@@ -174,7 +174,7 @@ A Library view beside Grid, Loupe, Compare and Survey (its button in the toolbar
 under the photos; no key yet), as Lightroom Classic's People view is one, in place
 of the grid and with the panels as they are. No key acts on the photos it hides: the
 grid's keys (arrows, Select All, Delete), ratings, flags and labels, and Export, Sync,
-Auto Settings, Rotate, Edit In, Create Virtual Copy, Merge to HDR and Panorama and the
+Auto Settings, Rotate, Edit In, Save Metadata to Files, Create Virtual Copy, Merge to HDR and Panorama and the
 Keyword Set keys do nothing there; Undo and Redo work. In the macOS menu bar, Export…,
 Edit In, the merges and Auto Stack are off over it, and Select All chooses what the view
 shows, as Cmd+A does there.
