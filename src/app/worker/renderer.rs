@@ -90,7 +90,17 @@ struct Shown {
     monitor: Option<PathBuf>,
     navigator: bool,
     overlay: super::Overlay,
+    /// Whether its pixels were judged ([`judged`]).
+    judged: bool,
     out: Shot,
+}
+/// Whether a job's pixels are judged in Melissa RGB: for the edit's whole photo,
+/// whose histogram shows, and wherever clipping warnings show. A sharpening view
+/// shows no photo to judge; a region's histogram and Before's or the reference's
+/// are never shown.
+fn judged(job: &RenderJob) -> bool {
+    !matches!(job.overlay, super::Overlay::Sharpening(_))
+        && ((job.region.is_none() && job.pane == Pane::After) || job.clipping.any())
 }
 enum Shot {
     /// Pixels, and the photo judged in Melissa RGB.
@@ -128,6 +138,7 @@ impl Shown {
             monitor: job.monitor.clone(),
             navigator: job.navigator,
             overlay: job.overlay,
+            judged: judged(job),
             out,
         }
     }
@@ -141,10 +152,8 @@ impl Shown {
             && self.measure_crop == job.measure_crop
             && self.overlay == job.overlay;
         match &self.out {
-            // Pixels rendered unjudged, a region with no warnings, can't show them.
-            Shot::Pixels(..) => {
-                same && (!job.clipping.any() || self.region.is_none() || self.clipping.any())
-            }
+            // Pixels rendered unjudged can't show warnings.
+            Shot::Pixels(..) => same && (self.judged || !job.clipping.any()),
             Shot::Frame {
                 texture,
                 generation,
@@ -707,12 +716,7 @@ fn render(
             super::Overlay::Threshold(side) => Some(side),
             _ => None,
         });
-        // A sharpening view in place of the photo has no histogram or warnings to judge,
-        // and a region's own histogram is never shown: it is judged for its warnings.
-        processor.set_judged(
-            !matches!(job.overlay, super::Overlay::Sharpening(_))
-                && (job.region.is_none() || job.clipping.any()),
-        );
+        processor.set_judged(judged(&job));
         // The frames this job sends, protected from the next jobs' renders.
         let sent = std::cell::RefCell::new(&mut *published);
         let result = (|| -> anyhow::Result<()> {
@@ -1703,11 +1707,12 @@ mod tests {
             }
         }
     }
-    /// A 100% region rendered on the CPU is judged only for clipping warnings: its own
-    /// histogram is never shown (the whole photo's is), so with the warnings off it
-    /// renders once, unjudged. Kept and asked for again with them on, it is judged.
+    /// Pixels rendered on the CPU are judged only where a histogram or warnings show:
+    /// a 100% region's own histogram is never shown (the whole photo's is), nor is
+    /// Before's, so with the warnings off they render once, unjudged. Kept and asked
+    /// for again with the warnings on, they are judged.
     #[test]
-    fn a_region_is_judged_only_for_its_warnings() {
+    fn pixels_are_judged_only_where_they_are_measured() {
         let (tx, rx) = std::sync::mpsc::channel();
         let worker = renderer(tx, egui::Context::default());
         let image = image();
@@ -1716,15 +1721,17 @@ mod tests {
             blacks: -1.,
             ..Default::default()
         };
-        let region = Some([10, 10, 80, 60]);
         let warned = crate::rendered::ClipOverlay {
             shadows: true,
             ..crate::rendered::ClipOverlay::NONE
         };
-        let rendered = |id: u64, clipping: crate::rendered::ClipOverlay| {
+        let rendered = |id: u64,
+                        pane: Pane,
+                        region: Option<[u32; 4]>,
+                        clipping: crate::rendered::ClipOverlay| {
             worker.submit(RenderJob {
                 id,
-                pane: Pane::After,
+                pane,
                 image: image.clone(),
                 max_edge: 60,
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -1749,23 +1756,34 @@ mod tests {
                         id: i,
                         preview: Preview::Pixels { display_rgb, .. },
                         histogram,
-                        stage: RenderStage::Region,
+                        stage,
                         ..
-                    } if i == id => return (display_rgb, histogram),
+                    } if i == id && stage != RenderStage::Draft => {
+                        return (display_rgb, histogram);
+                    }
                     Event::Failed { error, .. } => panic!("{error}"),
                     _ => {}
                 }
             }
         };
-        let (_, unjudged) = rendered(1, crate::rendered::ClipOverlay::NONE);
-        assert_eq!(*unjudged, crate::rendered::Histogram::EMPTY, "not judged");
-        let (rgb, _) = rendered(2, warned);
-        assert!(
-            rgb.as_chunks::<3>()
-                .0
-                .contains(&crate::rendered::ClipOverlay::SHADOW_COLOR),
-            "the warnings show"
-        );
+        let mut id = 0;
+        for (pane, region) in [(Pane::After, Some([10, 10, 80, 60])), (Pane::Before, None)] {
+            id += 1;
+            let (_, unjudged) = rendered(id, pane, region, crate::rendered::ClipOverlay::NONE);
+            assert_eq!(
+                *unjudged,
+                crate::rendered::Histogram::EMPTY,
+                "{pane:?}: not judged"
+            );
+            id += 1;
+            let (rgb, _) = rendered(id, pane, region, warned);
+            assert!(
+                rgb.as_chunks::<3>()
+                    .0
+                    .contains(&crate::rendered::ClipOverlay::SHADOW_COLOR),
+                "{pane:?}: the warnings show"
+            );
+        }
     }
     /// A sharpening view is drawn, gray, from the photo as it renders without
     /// sharpening, in place of the photo and its clipping warnings.
