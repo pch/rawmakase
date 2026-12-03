@@ -1792,3 +1792,70 @@ fn the_straighten_rulers_grid_stays_upright_after_a_turned_spiral() {
         e.view.crop_guides.lines([300., 170.])
     );
 }
+
+/// A slider's threshold view of an edit with HDR on judges its master, as Lightroom
+/// Classic 15.6's does: by the display's headroom now, to a tenth of a stop (none
+/// where no HDR shows), and in Visualize HDR's colors while it is on. Under Preview
+/// for SDR display, with HDR off or where the master is refused, it judges the SDR
+/// rendition. While it shows, the window keeps asking for EDR, which the headroom
+/// it marks by needs on macOS.
+#[test]
+fn a_threshold_view_of_an_hdr_edit_judges_its_master() {
+    use crate::app::develop::state::AltView;
+    use crate::app::shell::display::HdrDisplay;
+    use crate::app::worker::Overlay;
+    use crate::develop::HdrThreshold;
+    use crate::rendered::ClipSide;
+    let ctx = egui::Context::default();
+    let mut e = hdr_editor(&ctx);
+    e.view.hdr_display.headroom = 2.9;
+    e.view.alt_view = Some(AltView::Threshold(ClipSide::Highlights));
+    let judged = |e: &crate::app::Editor| match e.overlay() {
+        Overlay::Threshold(ClipSide::Highlights, hdr) => hdr,
+        other => panic!("{other:?}"),
+    };
+    let master = judged(&e).expect("the master");
+    assert!((master.headroom - 1.5f32.exp2()).abs() < 1e-4, "{master:?}");
+    assert!(!master.visualize);
+    e.view.visualize_hdr = true;
+    assert!(judged(&e).unwrap().visualize, "Visualize HDR");
+    e.view.visualize_hdr = false;
+    e.view.hdr_display = HdrDisplay::default();
+    assert_eq!(
+        judged(&e),
+        Some(HdrThreshold {
+            headroom: 1.,
+            visualize: false
+        }),
+        "an SDR display"
+    );
+    e.view.hdr_display = HdrDisplay {
+        headroom: 4.,
+        potential: 16.,
+        float_surface: true,
+        ..HdrDisplay::default()
+    };
+    e.view.sdr_preview = true;
+    assert_eq!(judged(&e), None, "Preview for SDR display");
+    e.view.sdr_preview = false;
+    e.document.edit.setup_mut().highlights = 20.;
+    assert_eq!(judged(&e), None, "refused in HDR");
+    e.document.edit.setup_mut().highlights = 0.;
+    e.document.edit.setup_mut().hdr.enabled = false;
+    assert_eq!(judged(&e), None, "HDR off");
+    e.document.edit.setup_mut().hdr.enabled = true;
+
+    // EDR stays asked for while the view shows, though no master is due.
+    assert!(
+        e.hdr_preview_due().is_err(),
+        "a visualization replaces the master"
+    );
+    let g = crate::develop::Geometry::new(e.document.full().unwrap(), &e.effective_recipe(), 0);
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        let painter = ui.painter().clone();
+        let due = e.hdr_preview_due();
+        e.hdr_preview_ui(&painter, ui.max_rect(), &g, due, None, Default::default());
+    });
+    output.textures_delta.clear();
+    assert!(e.view.hdr_shown);
+}

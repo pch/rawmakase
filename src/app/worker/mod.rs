@@ -521,14 +521,19 @@ pub(crate) enum Overlay {
     /// of the photo.
     Sharpening(crate::develop::sharpening::SharpeningPreview),
     /// A Basic tone slider's threshold view of this end while it is held with
-    /// Alt, in place of the photo (`PreviewRenderer::set_threshold`).
-    Threshold(crate::rendered::ClipSide),
+    /// Alt, in place of the photo (`PreviewRenderer::set_threshold`), judging an
+    /// edit's HDR master as this says, or its SDR rendition when `None`
+    /// (`PreviewRenderer::set_threshold_hdr`).
+    Threshold(
+        crate::rendered::ClipSide,
+        Option<crate::develop::HdrThreshold>,
+    ),
 }
 impl Overlay {
     /// Whether it is shown in place of the photo, so the render is no measure of the
     /// edit: no thumbnail, minimap, samples, histogram or vectorscope come from it.
     pub(crate) fn replaces_photo(self) -> bool {
-        matches!(self, Self::Sharpening(_) | Self::Threshold(_))
+        matches!(self, Self::Sharpening(_) | Self::Threshold(..))
     }
 }
 pub(crate) struct RenderJob {

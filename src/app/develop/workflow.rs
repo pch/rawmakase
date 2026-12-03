@@ -478,7 +478,9 @@ impl Editor {
         };
         match self.view.alt_view {
             Some(AltView::Sharpening(view)) => return Overlay::Sharpening(view),
-            Some(AltView::Threshold(side)) => return Overlay::Threshold(side),
+            Some(AltView::Threshold(side)) => {
+                return Overlay::Threshold(side, self.hdr_threshold());
+            }
             None => {}
         }
         match self.view.tool() {

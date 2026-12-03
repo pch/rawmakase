@@ -589,7 +589,7 @@ fn render(
                     }
                 }
                 // The view is the render itself.
-                super::Overlay::Threshold(_) => {}
+                super::Overlay::Threshold(..) => {}
             }
             // The clipping warnings are of the photo, not of a view in its place.
             if !replaced {
@@ -625,10 +625,12 @@ fn render(
         // The AI Denoise source and negative measurement crop this job captured.
         processor.set_ai(job.ai.clone());
         processor.set_measure_crop(job.measure_crop);
-        processor.set_threshold(match job.overlay {
-            super::Overlay::Threshold(side) => Some(side),
-            _ => None,
-        });
+        let (side, hdr) = match job.overlay {
+            super::Overlay::Threshold(side, hdr) => (Some(side), hdr),
+            _ => (None, None),
+        };
+        processor.set_threshold(side);
+        processor.set_threshold_hdr(hdr);
         let result = (|| -> anyhow::Result<()> {
             if job.cancel.load(Ordering::Relaxed) {
                 return Ok(());
@@ -1775,7 +1777,7 @@ mod tests {
         // Alt pressed on Whites: the threshold view too comes at full resolution
         // alone. A reduced one would average small clipped spots away, which then
         // pop back in with the full frame.
-        let whites = Overlay::Threshold(crate::rendered::ClipSide::Highlights);
+        let whites = Overlay::Threshold(crate::rendered::ClipSide::Highlights, None);
         shown(&recipe, whites);
         recipe.exposure = 0.8;
         let held = shown(&recipe, whites);
@@ -1938,7 +1940,7 @@ mod tests {
             "the shadows crush"
         );
         assert!(view.pixels.contains(&[1.; 3]), "but not all of them");
-        submit(1, None, Overlay::Threshold(ClipSide::Shadows));
+        submit(1, None, Overlay::Threshold(ClipSide::Shadows, None));
         loop {
             match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
                 Event::Rendered {
