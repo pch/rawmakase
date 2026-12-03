@@ -148,6 +148,9 @@ pub(crate) struct Stages<'a> {
     /// warnings ([`PreviewRenderer::output`]): in ProPhoto, as a threshold view, but
     /// never presented.
     pub(crate) judging: bool,
+    /// Whether a presented frame of the whole photo counts its histogram, which a
+    /// caller with none to show turns off ([`PreviewRenderer::set_judged`]).
+    pub(crate) histogram: bool,
 }
 impl Stages<'_> {
     /// Whether the render is judged in Melissa RGB: a threshold view's, or the
@@ -409,10 +412,12 @@ impl PreviewRenderer {
         self.threshold = side;
         self.backend.keep_denoised = side.is_some();
     }
-    /// Whether the pixels [`Self::render_to`] gives come judged in Melissa RGB, as
-    /// they do unless this turns it off: judging the photo renders it once more, in
-    /// ProPhoto, which a caller with no histogram or clipping warnings doesn't need.
-    /// Unjudged pixels come with an empty [`crate::rendered::Judged`].
+    /// Whether the pixels [`Self::render_to`] gives come judged in Melissa RGB, and a
+    /// frame of the whole photo counts its histogram, as they do unless this turns it
+    /// off: judging the photo renders it once more, in ProPhoto, which a caller with
+    /// no histogram or clipping warnings doesn't need. Unjudged pixels come with an
+    /// empty [`crate::rendered::Judged`]; a frame with clipping warnings still judges
+    /// them.
     pub fn set_judged(&mut self, judged: bool) {
         self.unjudged = !judged;
     }
@@ -731,6 +736,7 @@ impl PreviewRenderer {
             measure_crop: self.measure_crop,
             threshold: self.threshold,
             judging: self.judging,
+            histogram: !self.unjudged,
         }
     }
     /// Fit and zoomed-out views from the smallest pyramid level with at least one
@@ -971,6 +977,7 @@ impl PreviewRenderer {
             measure_crop: None,
             threshold: None,
             judging: false,
+            histogram: true,
         };
         quality::render_level(
             &scene,
@@ -1186,6 +1193,7 @@ impl Backend {
         finish: &gpu::Finish,
         display: &gpu::Display,
         threshold: Option<crate::rendered::ClipSide>,
+        histogram: bool,
         cancel: Cancel<'_>,
     ) -> Option<gpu::Frame> {
         if !self.fits_frame(samples, params, finish) {
@@ -1199,6 +1207,7 @@ impl Backend {
                 finish,
                 display,
                 threshold,
+                histogram,
                 cancel,
             )
         })

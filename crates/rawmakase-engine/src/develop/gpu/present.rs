@@ -455,11 +455,12 @@ impl Processor {
                 <= limits.max_compute_workgroups_per_dimension
     }
     /// Develops `samples` and finishes them into a texture for `display`, reading back
-    /// the histogram and what `display` asks for. With a `threshold` view, `params`
-    /// develop in ProPhoto and the texture holds that view of them
-    /// ([`crate::develop::threshold::view`]) in place of the photo, with no histogram
-    /// or reduced copies: those are the photo's. Fails without side effects on the
-    /// CPU.
+    /// what `display` asks for and, for the whole photo when `histogram` is wanted,
+    /// its histogram in Melissa RGB. With a `threshold` view, `params` develop in
+    /// ProPhoto and the texture holds that view of them
+    /// ([`crate::develop::threshold::view`]) in place of the photo, with the photo's
+    /// histogram but no reduced copies: those are the photo's. Fails without side
+    /// effects on the CPU.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn present(
         &mut self,
@@ -469,6 +470,7 @@ impl Processor {
         finish: &Finish,
         display: &Display,
         threshold: Option<ClipSide>,
+        histogram: bool,
         cancel: Cancel<'_>,
     ) -> Result<Frame> {
         self.check_develop(input, params, cancel)?;
@@ -488,7 +490,9 @@ impl Processor {
             "Preview exceeds GPU texture limits"
         );
         self.scoped(|gpu| {
-            gpu.present_inner(input, params, recipe, finish, display, threshold, cancel)
+            gpu.present_inner(
+                input, params, recipe, finish, display, threshold, histogram, cancel,
+            )
         })
     }
     /// Develops `samples` with an HDR master's parameters (`pixel_params_hdr`) and
@@ -672,6 +676,7 @@ impl Processor {
         finish: &Finish,
         display: &Display,
         threshold: Option<ClipSide>,
+        histogram: bool,
         cancel: Cancel<'_>,
     ) -> Result<Frame> {
         let device = self.device.clone();
@@ -679,9 +684,10 @@ impl Processor {
         let (pixels, positions) = self.record_develop(input, params, &mut encoder);
         let (width, height) = input.size();
         let n = width as u64 * height as u64;
-        // The histogram is the whole photo's, never a region's: a threshold view's is
-        // the photo's too, counted from its own ProPhoto pixels.
-        let counting = display.slot == Slot::Whole;
+        // The histogram is the whole photo's, never a region's, and only for a caller
+        // that shows one: a threshold view's is the photo's too, counted from its own
+        // ProPhoto pixels.
+        let counting = histogram && display.slot == Slot::Whole;
         // The photo's histogram and clipping overlay judge it in Melissa RGB, as a
         // threshold view does: from a ProPhoto render of the same samples beside the
         // sRGB one shown (`rendered::Judged`).

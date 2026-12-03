@@ -5654,6 +5654,66 @@ fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
     Ok(())
 }
 
+/// A caller with no histogram to show ([`PreviewRenderer::set_judged`], as
+/// rawmakase-core) gets frames with none counted, and so no second render for it;
+/// clipping warnings it asks for are still judged.
+///
+/// [`PreviewRenderer::set_judged`]: crate::develop::PreviewRenderer::set_judged
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn an_unjudged_renderer_counts_no_histogram_but_keeps_its_warnings() -> Result<()> {
+    use crate::{
+        develop::{PreviewRenderer, quality::Output},
+        rendered::{ClipOverlay, ClipSide, Histogram},
+    };
+    let (image, profile) = threshold_photo();
+    let (recipe, _) = threshold_edit(&profile, ClipSide::Highlights, false);
+    let mut gpu = PreviewRenderer::with_gpu(&Default::default());
+    assert!(gpu.gpu().is_some(), "{:?}", gpu.fallback_reason());
+    gpu.set_judged(false);
+    let cancel = AtomicBool::new(false);
+    let mut frame = |clipping: ClipOverlay| {
+        let display = super::Display {
+            slot: super::Slot::Whole,
+            clipping,
+            monitor: None,
+            navigator: None,
+            thumbnail: None,
+            scope: None,
+            samples: false,
+            pixels: true,
+            drawn: Vec::new(),
+        };
+        match gpu.render_to(
+            &image,
+            &recipe,
+            0,
+            None,
+            Cancel::new(&cancel),
+            Some(&display),
+        ) {
+            Ok(Output::Frame(frame)) => frame,
+            _ => panic!("not presented"),
+        }
+    };
+    let plain = frame(ClipOverlay::NONE);
+    assert_eq!(*plain.histogram, Histogram::EMPTY);
+    let warned = frame(ClipOverlay {
+        highlights: true,
+        ..ClipOverlay::NONE
+    });
+    assert_eq!(*warned.histogram, Histogram::EMPTY);
+    let (_, _, rgba) = warned.pixels.as_ref().expect("the frame's pixels");
+    assert!(
+        rgba.as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| [p[0], p[1], p[2]] == ClipOverlay::HIGHLIGHT_COLOR),
+        "the warnings show"
+    );
+    Ok(())
+}
+
 /// Point Color's Visualize Range grays the photo shown, but the histogram and the
 /// clipping warnings judge the photo as its swatches adjust it, as an export and the
 /// threshold view do: a frame with the range shown counts and warns as one without.

@@ -243,7 +243,7 @@ fn render_resident(
         return Ok(None);
     };
     let input = develop::gpu::Input::Device(&samples);
-    let threshold = stages.threshold;
+    let (threshold, histogram) = (stages.threshold, stages.histogram);
     Ok(match stages.hdr {
         Some(headroom) => backend
             .run(cancel, |gpu| {
@@ -252,7 +252,9 @@ fn render_resident(
             .map(|f| Rendering::Hdr(Box::new(f))),
         None => backend
             .run(cancel, |gpu| {
-                gpu.present(input, &params, r, finish, display, threshold, cancel)
+                gpu.present(
+                    input, &params, r, finish, display, threshold, histogram, cancel,
+                )
             })
             .map(|f| Rendering::Frame(Box::new(f))),
     })

@@ -222,6 +222,7 @@ pub(crate) fn render_display(
                 finish,
                 display,
                 stages.threshold,
+                stages.histogram,
                 cancel,
             )
             .map(|f| Rendering::Frame(Box::new(f))),
