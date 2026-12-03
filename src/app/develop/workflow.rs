@@ -123,7 +123,7 @@ impl Editor {
         self.preview.clear_document();
         self.presets.clear_document();
         self.looks.clear_document();
-        self.view.next_document(another);
+        self.view.next_document();
         self.selection.clear_document();
         self.ai_remove.clear_document();
         if let Some(photo) = photo {
