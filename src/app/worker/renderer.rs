@@ -1093,6 +1093,15 @@ fn whole_histogram(
                 histogram, scope, ..
             } => (histogram.clone(), scope.clone()),
         }
+    } else if !job.scope {
+        // The histogram alone: the photo judged, with no sRGB render for a vectorscope.
+        let judged = processor.judge(
+            &job.image,
+            &job.recipe,
+            job.max_edge,
+            Cancel::new(&job.cancel),
+        )?;
+        (judged.histogram, None)
     } else {
         processor.set_judged(true);
         let Output::Pixels(out, judged) = processor.render_to(

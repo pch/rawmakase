@@ -482,20 +482,10 @@ impl PreviewRenderer {
             let judged = crate::rendered::Judged::of(&pixels.pixels);
             return Ok(Output::Pixels(self.view(pixels), judged));
         }
-        // Back to the photo's space after the render, even one that panics.
-        struct Judging<'a>(&'a mut PreviewRenderer);
-        impl Drop for Judging<'_> {
-            fn drop(&mut self) {
-                self.0.judging = false;
-            }
-        }
         // Whether the render used the GPU is the photo's: the judging render, which
         // may finish on the CPU, doesn't take that away.
         let used_gpu = self.backend.used_gpu;
-        let judging = Judging(self);
-        judging.0.judging = true;
-        let prophoto = judge(judging.0);
-        drop(judging);
+        let prophoto = self.judging(judge);
         self.backend.used_gpu |= used_gpu;
         let prophoto = prophoto?.into_pixels()?;
         anyhow::ensure!(
@@ -504,6 +494,38 @@ impl PreviewRenderer {
         );
         let judged = crate::rendered::Judged::of(&prophoto.pixels);
         Ok(Output::Pixels(pixels, judged))
+    }
+    /// `render`, a render of the photo in ProPhoto that judges it in Melissa RGB,
+    /// back in the photo's space afterwards, even after a panic.
+    fn judging<T>(&mut self, render: impl FnOnce(&mut Self) -> T) -> T {
+        struct Judging<'a>(&'a mut PreviewRenderer);
+        impl Drop for Judging<'_> {
+            fn drop(&mut self) {
+                self.0.judging = false;
+            }
+        }
+        let judging = Judging(self);
+        judging.0.judging = true;
+        render(judging.0)
+    }
+    /// The whole photo within `max_edge` judged in Melissa RGB, as [`Self::render_to`]
+    /// judges it, without rendering the sRGB photo: for a histogram alone.
+    pub fn judge(
+        &mut self,
+        image: &CameraImage,
+        recipe: &Recipe,
+        max_edge: u32,
+        cancel: Cancel<'_>,
+    ) -> Result<crate::rendered::Judged> {
+        let render = |p: &mut Self| p.render_in(image, recipe, max_edge, None, cancel, None, None);
+        // A threshold view's stages render in ProPhoto already.
+        let prophoto = match self.threshold {
+            Some(_) => render(self),
+            None => self.judging(render),
+        };
+        Ok(crate::rendered::Judged::of(
+            &prophoto?.into_pixels()?.pixels,
+        ))
     }
     /// Sets a crop override for negative measurements on the next renders, so an
     /// uncropped view (such as the Crop tool) still measures inside the active crop.
@@ -1449,6 +1471,31 @@ mod tests {
             view.pixels.iter().flatten().all(|v| *v == 0. || *v == 1.),
             "the view"
         );
+    }
+    /// Judging the photo alone judges it as rendering and judging it does, with or
+    /// without a threshold view, and leaves the renderer in sRGB.
+    #[test]
+    fn judging_alone_judges_as_rendering_does() {
+        use crate::rendered::ClipSide;
+        let im = image(48, 32, 0.6);
+        let recipe = Recipe {
+            exposure: 1.,
+            saturation: 0.6,
+            ..Recipe::default()
+        };
+        let mut p = PreviewRenderer::default();
+        for edge in [0, 24] {
+            let Ok(Output::Pixels(_, judged)) =
+                p.render_to(&im, &recipe, edge, None, Cancel::NEVER, None)
+            else {
+                panic!("pixels");
+            };
+            assert_eq!(p.judge(&im, &recipe, edge, Cancel::NEVER).unwrap(), judged);
+            assert_eq!(p.space(), crate::color::OutputSpace::Srgb);
+            p.set_threshold(Some(ClipSide::Shadows));
+            assert_eq!(p.judge(&im, &recipe, edge, Cancel::NEVER).unwrap(), judged);
+            p.set_threshold(None);
+        }
     }
     /// A judging render that panics leaves the renderer in the photo's space: its next
     /// render is sRGB again.
