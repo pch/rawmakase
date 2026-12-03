@@ -18,6 +18,7 @@ use super::db::{Reads, Write, sql};
 use super::value::row;
 use super::{Catalog, PhotoId};
 use crate::storage::Identity;
+use crate::xmp::sidecar::SidecarFields;
 use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -1037,7 +1038,7 @@ fn confirm(w: &mut Write<'_>, faces: &[FaceId], person: PersonId) -> Result<()> 
 /// it (`face_keywords`): only that is taken back when the face is unnamed. A photo
 /// that had it already keeps it as it was given.
 fn tag(w: &mut Write<'_>, photos: &[PhotoId], keyword: i64) -> Result<()> {
-    let mut any = false;
+    let mut tagged = Vec::new();
     for photo in photos {
         if super::descriptive::tag_photo(w, *photo, keyword)? {
             w.execute(
@@ -1047,13 +1048,13 @@ fn tag(w: &mut Write<'_>, photos: &[PhotoId], keyword: i64) -> Result<()> {
                 ),
                 &[photo, &keyword],
             )?;
-            any = true;
+            tagged.push(*photo);
         }
     }
-    if any {
+    if !tagged.is_empty() {
         super::keywords::stamp_applied(w, keyword)?;
     }
-    Ok(())
+    super::sidecar::enqueue_if_auto(w, &tagged, SidecarFields::KEYWORDS)
 }
 
 /// Set Copy as Master moved the faces of `old` to `new`: the keywords of the people
@@ -1086,6 +1087,7 @@ fn untag(w: &mut Write<'_>, photo: PhotoId, keyword: i64) -> Result<()> {
             sql!("DELETE FROM photo_keywords WHERE photo=? AND keyword=?"),
             &[&photo, &keyword],
         )?;
+        super::sidecar::enqueue_if_auto(w, &[photo], SidecarFields::KEYWORDS)?;
     }
     Ok(())
 }
@@ -1406,7 +1408,9 @@ fn put(w: &mut Write<'_>, rows: &PeopleRows) -> Result<Restored> {
             &[person, person],
         )?;
     }
+    let mut had = Vec::new();
     for photo in &photos {
+        had.push((*photo, keyword_ids(w, *photo)?));
         for keyword in &scope.keywords {
             w.execute(
                 sql!("DELETE FROM photo_keywords WHERE photo=? AND keyword=?"),
@@ -1440,6 +1444,15 @@ fn put(w: &mut Write<'_>, rows: &PeopleRows) -> Result<Restored> {
             &[photo, keyword],
         )?;
     }
+    // Only where keywords changed: a write for nothing would make a sidecar where there
+    // is none, or put back keywords another application changed in one.
+    let mut changed = Vec::new();
+    for (photo, had) in had {
+        if keyword_ids(w, photo)? != had {
+            changed.push(photo);
+        }
+    }
+    super::sidecar::enqueue_if_auto(w, &changed, SidecarFields::KEYWORDS)?;
     for photo in moved.iter().filter(|p| !photos.contains(p)) {
         for keyword in &scope.keywords {
             let named: i64 = w.read_one(
@@ -1460,6 +1473,16 @@ fn put(w: &mut Write<'_>, rows: &PeopleRows) -> Result<Restored> {
     photos.sort_unstable();
     photos.dedup();
     Ok(Restored { photos, took_over })
+}
+
+/// The keywords `photo` has.
+fn keyword_ids(w: &Write<'_>, photo: PhotoId) -> Result<BTreeSet<i64>> {
+    Ok(w.read::<i64>(
+        sql!("SELECT keyword FROM photo_keywords WHERE photo=?"),
+        &[&photo],
+    )?
+    .into_iter()
+    .collect())
 }
 
 /// Runs `change` on `faces` and `people` with their rows taken before and after it.

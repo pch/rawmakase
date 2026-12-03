@@ -38,6 +38,7 @@ impl CatalogSession {
             PeopleEdit::Merge { from, into } => self.catalog.merge_people(from, into)?,
             PeopleEdit::Delete(person) => self.catalog.delete_person(person)?,
         };
+        self.note_sidecar_dirty();
         let listed = self.relist_people(&change.before, &change.after, &[]);
         Ok(Committed {
             value: change,
@@ -56,6 +57,7 @@ impl CatalogSession {
         other: &PeopleRows,
     ) -> Result<Committed<bool>> {
         let restored = self.catalog.restore_people(rows)?;
+        self.note_sidecar_dirty();
         let listed = self.relist_people(rows, other, &restored.photos);
         Ok(Committed {
             value: restored.took_over,
@@ -155,6 +157,49 @@ mod tests {
         assert!(keywords(&session, copy).is_empty());
         session.restore_people(&named.after, &named.before)?;
         assert_eq!(keywords(&session, copy), ["Ann < People"]);
+        Ok(())
+    }
+
+    /// A name given or undone changes keywords, so the sidecar writer is told there is
+    /// something to write, rather than find it at the next unrelated change.
+    #[test]
+    fn naming_and_its_undo_wake_the_sidecar_writer() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let folder = directory.path().join("photos");
+        std::fs::create_dir(&folder)?;
+        image::RgbImage::new(8, 8).save(folder.join("a.jpg"))?;
+        let path = directory.path().join("library.rawmakase");
+        let mut catalog = Catalog::create(&path)?;
+        catalog.add_folder(&folder)?;
+        let photo = catalog.photos()?[0].id;
+        catalog.set_finds_people(true)?;
+        catalog.set_sidecar_settings(crate::catalog::SidecarSettings {
+            auto_write: true,
+            naming: crate::catalog::SidecarNaming::FullExtension,
+        })?;
+        let saved = catalog.save_face_scans(&[FaceScan {
+            photo,
+            model: "faces".into(),
+            identity: crate::storage::Identity::read(&folder.join("a.jpg"))?,
+            size: (8, 8),
+            orientation: Some(1),
+            faces: vec![FoundFace {
+                bbox: [0.1, 0.1, 0.5, 0.5],
+                score: 0.9,
+                pixels: 100.,
+                landmarks: [[0.2, 0.2]; 5],
+                embedding: vec![1., 0.],
+            }],
+        }])?;
+        drop(catalog);
+        let mut session = CatalogSession::open(&CatalogLocation::from(&path))?.session;
+        session.take_sidecar_dirty();
+        let change = session
+            .change_people(PeopleEdit::Name(saved.added, "Ann".into()))?
+            .value;
+        assert!(session.take_sidecar_dirty(), "named");
+        session.restore_people(&change.before, &change.after)?;
+        assert!(session.take_sidecar_dirty(), "undone");
         Ok(())
     }
 }

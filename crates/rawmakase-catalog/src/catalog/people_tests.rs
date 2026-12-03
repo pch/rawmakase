@@ -1921,3 +1921,103 @@ fn an_export_reads_its_photos_and_people_together() -> Result<()> {
     assert!(left_out.named_faces.is_empty());
     Ok(())
 }
+
+/// Naming, unnaming and their Undo change a photo's keywords, so with automatic XMP
+/// sidecars on they queue its sidecar as any keyword change does: a name given here
+/// otherwise never reaches the file, and one taken back stays in it.
+#[test]
+fn naming_and_unnaming_queue_the_photos_sidecar() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    cat.set_sidecar_settings(SidecarSettings {
+        auto_write: true,
+        naming: SidecarNaming::FullExtension,
+    })?;
+    let saved = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.4, 0.4)])])?;
+    let queued = |cat: &mut Catalog| -> Result<Vec<PhotoId>> {
+        let pending = cat.pending_sidecars()?;
+        for (photo, seq) in &pending {
+            cat.complete_sidecar_write(*photo, *seq)?;
+        }
+        Ok(pending.into_iter().map(|(p, _)| p).collect())
+    };
+    queued(&mut cat)?;
+    let (_, named) = cat.name_faces(&saved.added, "Ann")?;
+    assert_eq!(queued(&mut cat)?, [ids[0]], "named");
+    cat.restore_people(&named.before)?;
+    assert_eq!(queued(&mut cat)?, [ids[0]], "undone");
+    cat.restore_people(&named.after)?;
+    assert_eq!(queued(&mut cat)?, [ids[0]], "redone");
+    cat.unname_faces(&saved.added)?;
+    assert_eq!(queued(&mut cat)?, [ids[0]], "unnamed");
+    Ok(())
+}
+
+/// A change of people that changes no photo's keywords queues no sidecar, nor does its
+/// Undo: the write would make a sidecar beside a photo that has none, or put back
+/// keywords another application changed in one, for nothing.
+#[test]
+fn people_changes_that_change_no_keyword_queue_no_sidecar() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[
+        scan(ids[0], 1, vec![face(0.4, 0.4)]),
+        scan(ids[1], 1, vec![face(0.4, 0.4)]),
+    ])?;
+    let (ann, _) = cat.name_faces(&saved.added[..1], "Ann")?;
+    // The second photo has Ann's keyword by hand.
+    cat.add_keywords(&[ids[1]], &[vec!["People".into(), "Ann".into()]])?;
+    cat.set_sidecar_settings(SidecarSettings {
+        auto_write: true,
+        naming: SidecarNaming::FullExtension,
+    })?;
+    for (photo, seq) in cat.pending_sidecars()? {
+        cat.complete_sidecar_write(photo, seq)?;
+    }
+    let check = |cat: &mut Catalog, what: &str, change: PeopleChange| -> Result<()> {
+        assert!(cat.pending_sidecars()?.is_empty(), "{what}");
+        cat.restore_people(&change.before)?;
+        assert!(cat.pending_sidecars()?.is_empty(), "{what}, undone");
+        cat.restore_people(&change.after)?;
+        assert!(cat.pending_sidecars()?.is_empty(), "{what}, redone");
+        cat.restore_people(&change.before)?;
+        Ok(())
+    };
+    let rejected = cat.reject_faces(&saved.added[1..], ann)?;
+    check(&mut cat, "rejected", rejected)?;
+    let (_, named) = cat.name_faces(&saved.added[1..], "Ann")?;
+    check(&mut cat, "named where the keyword is the user's", named)?;
+    let removed = cat.delete_person(ann)?;
+    check(&mut cat, "person removed, keywords left", removed)?;
+    Ok(())
+}
+
+/// Read Metadata from Files on a photo whose file says the name naming gave (as its own
+/// sidecar does) leaves the keyword naming's to take back: unnaming the face still takes
+/// it off. A keyword the file doesn't have goes.
+#[test]
+fn reading_a_name_back_from_the_file_leaves_it_namings() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.4, 0.4)])])?;
+    cat.name_faces(&saved.added, "Ann")?;
+    cat.add_keywords(&[ids[0]], &[vec!["Gone".into()]])?;
+    let read = crate::xmp::descriptive::Read {
+        keywords: Some(vec![
+            vec!["People".into(), "Ann".into()],
+            vec!["Trip".into()],
+        ]),
+        ..Default::default()
+    };
+    cat.db
+        .write(|w| super::sidecar::apply(w, ids[0], &read, Merge::Overwrite))?;
+    let names = |cat: &Catalog| -> Result<BTreeSet<String>> {
+        Ok(cat.photo_records(&ids[..1])?[0]
+            .keywords
+            .iter()
+            .map(|k| k.path.join("|"))
+            .collect())
+    };
+    let set = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<BTreeSet<_>>();
+    assert_eq!(names(&cat)?, set(&["People|Ann", "Trip"]));
+    cat.unname_faces(&saved.added)?;
+    assert_eq!(names(&cat)?, set(&["Trip"]));
+    Ok(())
+}
