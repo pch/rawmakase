@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 /// On Linux: the directories fontconfig's configuration names, the XDG data
 /// directories' `fonts`, Flatpak's `/run/host/fonts`, `~/.fonts` and
 /// `$XDG_DATA_HOME/fonts`.
-pub(crate) fn font_directories() -> Vec<PathBuf> {
+pub fn font_directories() -> Vec<PathBuf> {
     let user = directories::UserDirs::new();
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut add = |dir: PathBuf| {

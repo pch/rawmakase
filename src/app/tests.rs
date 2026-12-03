@@ -132,3 +132,56 @@ fn session_default_thumbnail_cache_size_matches_catalog() {
         (crate::catalog::preview_cache::DEFAULT_THUMBNAIL_BUDGET >> 20) as u32
     );
 }
+
+/// The Desktop folder an export to it goes to, as the editor asks for it
+/// (`Editor::user_folders`, which every export destination calls), before
+/// and after user-dirs.dirs moves it, in one process, printed for
+/// [`a_desktop_moved_while_the_app_runs_is_followed`].
+#[test]
+#[ignore = "run by a_desktop_moved_while_the_app_runs_is_followed"]
+fn print_desktop_before_and_after_a_move() {
+    use crate::export_settings::Destination;
+    let config = std::path::PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap());
+    let desktop = || {
+        crate::app::Editor::user_folders(Destination::Desktop)
+            .desktop
+            .unwrap_or_default()
+    };
+    let before = desktop();
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("user-dirs.dirs"),
+        "XDG_DESKTOP_DIR=\"/srv/moved\"\n",
+    )
+    .unwrap();
+    println!("before={}", before.display());
+    println!("after={}", desktop().display());
+}
+
+/// The Desktop and Pictures destinations are asked for at each use, as
+/// they were before stage 1, so a folder the user moves while the app
+/// runs is where the next export goes: it fails if `Editor::user_folders`
+/// answers from a copy, as the editor did after stage 1.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_desktop_moved_while_the_app_runs_is_followed() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let out = std::process::Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "app::tests::print_desktop_before_and_after_a_move",
+        ])
+        .args(["--ignored", "--nocapture", "--test-threads=1"])
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join("config"))
+        .output()?;
+    let out = String::from_utf8(out.stdout)?;
+    let value = |key: &str| {
+        out.lines()
+            .find_map(|line| line.split_once(key).map(|(_, value)| value.to_owned()))
+    };
+    let desktop = home.path().join("Desktop").display().to_string();
+    assert_eq!(value("before=").as_deref(), Some(desktop.as_str()), "{out}");
+    assert_eq!(value("after=").as_deref(), Some("/srv/moved"), "{out}");
+    Ok(())
+}

@@ -61,6 +61,9 @@ pub use rawmakase_model::{
     camera_data, camera_profiles, cameras, collection_rules, color, dng, ids, lens, metadata,
     model, optics, rendered, storage, tiff, xml,
 };
+// Headless CLI library (crates/rawmakase-cli): environment policy, render/render-batch,
+// file-only commands and thumbnails shared with the standalone `rawmakase-cli` binary.
+pub use rawmakase_cli::{commands, environment, render_command, thumbnail};
 pub mod app;
 pub mod catalog_command;
 pub mod catalog_environment;
@@ -68,15 +71,12 @@ pub(crate) mod catalog_session;
 pub mod comparison;
 pub mod denoise_command;
 pub mod diagnostics;
-pub mod environment;
 pub mod merge_command;
 pub mod merge_hdr;
 pub mod merge_pano;
 pub mod pano_command;
 pub(crate) mod platform;
-pub mod render_command;
 pub mod session;
-pub mod thumbnail;
 pub(crate) mod window_platform;
 /// For headless commands: whether a path's volume is mounted.
 pub use platform::volume::mounted as volume_mounted;

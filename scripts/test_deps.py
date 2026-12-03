@@ -205,8 +205,8 @@ class AppCoreRatchetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             src = root / "src"
-            (src / "environment").mkdir(parents=True)
-            (src / "environment" / "mod.rs").write_text(
+            src.mkdir(parents=True)
+            (src / "session.rs").write_text(
                 "fn f() { let _ = fastframe_fonts::system::font_directories(); }\n",
                 encoding="utf-8",
             )
@@ -219,8 +219,8 @@ class AppCoreRatchetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             src = root / "src"
-            (src / "render_command").mkdir(parents=True)
-            (src / "render_command" / "mod.rs").write_text(
+            src.mkdir(parents=True)
+            (src / "denoise_command.rs").write_text(
                 "use rawmakase_catalog::catalog::Opener;\n",
                 encoding="utf-8",
             )

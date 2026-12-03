@@ -22,16 +22,22 @@
 //! balance and Auto. [`render_batch`] develops one photo once and renders each job
 //! with its own XMP over the photo's Adobe Default, skipping jobs whose output
 //! exists.
-use crate::color::OutputSpace;
-use crate::color::hdr_output::HdrOutput;
-use crate::export_settings::{ExportOptions, Format};
-use crate::library::{
-    AiDenoise, Context, Decode, Existing, ExportRequest, ExportSettings, GuidedUpright, Parameter,
-    RawDefaults,
-};
-use crate::{camera_data, develop};
 use anyhow::{Result, anyhow, ensure};
 use rawmakase_cancel::Cancel;
+use rawmakase_core::{
+    self as library, AiDenoise, Context, Decode, Existing, ExportRequest, ExportSettings,
+    GuidedUpright, Parameter, RawDefaults,
+};
+use rawmakase_decode::{camera_look, decode, libraries, photo};
+use rawmakase_denoise as ai_denoise;
+use rawmakase_engine::develop;
+use rawmakase_export::export;
+use rawmakase_interop::export_settings::{ExportOptions, Format};
+use rawmakase_interop::{edits, raw_defaults};
+use rawmakase_model::camera_data;
+use rawmakase_model::color::OutputSpace;
+use rawmakase_model::color::hdr_output::HdrOutput;
+use rawmakase_model::{model, rendered, storage};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -101,11 +107,10 @@ pub struct Render {
     // A native preset to start from, before every other source.
     #[arg(long)]
     pub recipe: Option<PathBuf>,
-    /// Start from the photo's edit in this RAWmakase catalog (a virtual copy's is
-    /// the master's): its saved edit, else its Lightroom edit, else the raw
-    /// defaults. Without it, a legacy sidecar, else the raw defaults chosen in
-    /// Preferences. `--recipe` comes before both.
-    #[arg(long)]
+    // Catalog lookup (`--catalog`), populated only by the desktop `rawmakase`
+    // binary; skipped in clap here so `rawmakase-cli render` is strictly
+    // file-only.
+    #[arg(skip)]
     pub catalog: Option<PathBuf>,
     /// Apply Auto tone, as the Basic panel's Auto button does; white balance is kept.
     /// Auto sets Exposure itself, so it cannot be combined with --exposure.
@@ -153,7 +158,7 @@ pub struct Render {
 impl Render {
     /// The HDR export `--hdr-export` and `--hdr-gamut` ask for.
     fn hdr_output(&self) -> Option<HdrOutput> {
-        use crate::color::hdr_output::{HdrGamut, HdrTransfer};
+        use rawmakase_model::color::hdr_output::{HdrGamut, HdrTransfer};
         self.hdr_export.map(|transfer| HdrOutput {
             transfer: match transfer {
                 HdrTransferArg::Pq => HdrTransfer::Pq,
@@ -217,11 +222,10 @@ pub fn check_output(output: &Path, space: OutputSpace) -> Result<()> {
 }
 
 /// Looks up a photo's stored edit in a catalog (`--catalog`).
-pub type CatalogEditFn<'a> =
-    &'a dyn Fn(&Path, &Path, &mut dyn Write) -> Result<crate::edits::EditRecord>;
+pub type CatalogEditFn<'a> = &'a dyn Fn(&Path, &Path, &mut dyn Write) -> Result<edits::EditRecord>;
 
 /// Loads a legacy `*.rawmakase.json` sidecar when `--catalog` is not given.
-pub type LegacySidecarFn<'a> = &'a dyn Fn(&Path) -> Result<Option<crate::model::recipe::Recipe>>;
+pub type LegacySidecarFn<'a> = &'a dyn Fn(&Path) -> Result<Option<model::recipe::Recipe>>;
 
 /// What the commands run in: the library's context, made from the desktop's
 /// folders, caches and GPU, and what else the desktop keeps that they use.
@@ -234,7 +238,7 @@ pub struct Desktop<'a> {
     /// library doesn't do: reading a catalog's or a legacy sidecar's edit,
     /// and the developer's outputs (`--tap`, `--hdr`, `--fast`), which are
     /// written on the engine.
-    pub libraries: &'a crate::libraries::Libraries,
+    pub libraries: &'a libraries::Libraries,
     /// The raw defaults chosen in Preferences, read only when a photo without
     /// an edit starts from them: reading them can read presets, and a preset
     /// on a stalled share must not hold up a render that doesn't use it.
@@ -249,16 +253,16 @@ pub struct Desktop<'a> {
 }
 
 /// The library's context for the command line's `render` and `render-batch`:
-/// the folders and caches [`environment::libraries`](crate::environment::libraries)
+/// the folders and caches [`crate::environment::libraries`]
 /// has, read with no decode added ([`with_desktops_cache`]); AI Denoise's model in this computer's own data
 /// folder and every runtime the environment finds, tried in order, and, with `gpu`, the GPU the
 /// desktop opens unless `RAWMAKASE_EXPORT_GPU=0` turns it off.
 pub fn context(
     folder: Option<&std::path::Path>,
-    limits: crate::library::CacheLimits,
+    limits: library::CacheLimits,
     gpu: bool,
-) -> anyhow::Result<crate::library::Context> {
-    use crate::library::{Context, Gpu};
+) -> anyhow::Result<library::Context> {
+    use library::{Context, Gpu};
     let off = crate::environment::export_gpu_off();
     let builder = with_desktops_cache(
         Context::builder().data_dirs(crate::environment::asset_dirs()),
@@ -287,12 +291,12 @@ pub fn context(
 /// decode added. A command renders a photo once, and a full decode is
 /// hundreds of megabytes the desktop's own entries would be evicted for.
 fn with_desktops_cache(
-    builder: crate::library::ContextBuilder,
+    builder: library::ContextBuilder,
     cache: std::path::PathBuf,
     build: &str,
     folder: Option<&std::path::Path>,
-    limits: crate::library::CacheLimits,
-) -> crate::library::ContextBuilder {
+    limits: library::CacheLimits,
+) -> library::ContextBuilder {
     let builder = builder.cache(cache, limits, build).keep_decodes(false);
     match folder {
         Some(folder) => builder.cache_folder(folder),
@@ -302,8 +306,8 @@ fn with_desktops_cache(
 
 /// The desktop's GPU options as the library takes them: the backends the desktop
 /// opens, in the library's order, and DirectX 12's compiler's folder.
-fn library_gpu() -> crate::library::GpuOptions {
-    use crate::library::{GpuBackend, GpuOptions, wgpu};
+fn library_gpu() -> library::GpuOptions {
+    use library::{GpuBackend, GpuOptions, wgpu};
     let options = crate::environment::gpu_options();
     // A backend the library gains later is one the desktop doesn't open.
     let backend = |b: GpuBackend| match b {
@@ -331,9 +335,9 @@ fn library_gpu() -> crate::library::GpuOptions {
 }
 
 /// The desktop's raw defaults, `desktop`, as the library's choices.
-pub fn library_raw_defaults(desktop: &crate::raw_defaults::RawDefaults) -> RawDefaults {
-    use crate::library::DefaultChoice;
-    use crate::raw_defaults::DefaultChoice as Desktop;
+pub fn library_raw_defaults(desktop: &raw_defaults::RawDefaults) -> RawDefaults {
+    use library::DefaultChoice;
+    use raw_defaults::DefaultChoice as Desktop;
     let choice = |c: &Desktop| match c {
         Desktop::Adobe => DefaultChoice::Adobe,
         Desktop::Rawmakase => DefaultChoice::Rawmakase,
@@ -353,7 +357,7 @@ pub fn library_raw_defaults(desktop: &crate::raw_defaults::RawDefaults) -> RawDe
         cameras: desktop
             .cameras
             .iter()
-            .map(|c| crate::library::CameraDefault {
+            .map(|c| library::CameraDefault {
                 camera: c.camera.clone(),
                 choice: choice(&c.choice),
             })
@@ -361,7 +365,7 @@ pub fn library_raw_defaults(desktop: &crate::raw_defaults::RawDefaults) -> RawDe
         styles: desktop
             .styles
             .iter()
-            .map(|s| crate::library::StyleDefault {
+            .map(|s| library::StyleDefault {
                 camera: s.camera.clone(),
                 style: s.style.clone(),
                 choice: choice(&s.choice),
@@ -451,7 +455,7 @@ pub fn render(
     // the export, which uses it. A developer's output decodes on the engine,
     // or reads the desktop's full decode from the cache when it has one.
     let decoded = std::cell::OnceCell::new();
-    let image = || -> Result<&crate::library::Image> {
+    let image = || -> Result<&library::Image> {
         if decoded.get().is_none() {
             let _ = decoded.set(photo.decode(decode, cancel)?);
         }
@@ -603,7 +607,7 @@ fn stored_edit(
     desktop: &Desktop<'_>,
     cancel: Cancel<'_>,
     err: &mut dyn Write,
-) -> Result<Option<crate::library::Recipe>> {
+) -> Result<Option<library::Recipe>> {
     let input = &o.input;
     let libraries = desktop.libraries;
     let recipe = match &o.catalog {
@@ -622,8 +626,8 @@ fn stored_edit(
             // A Lightroom edit is resolved against the photo's profiles, with
             // its fitted camera look when it has no color data, as the app
             // opens it.
-            let metadata = crate::photo::open(input, &libraries.lenses)?.metadata;
-            let profiles = crate::camera_look::with_default(
+            let metadata = photo::open(input, &libraries.lenses)?.metadata;
+            let profiles = camera_look::with_default(
                 input,
                 &libraries.lenses,
                 &libraries.fits,
@@ -632,12 +636,12 @@ fn stored_edit(
                 cancel,
             );
             // The record has an edit, so the raw defaults are never read.
-            let resolved = crate::edits::resolve(
+            let resolved = edits::resolve(
                 &record,
                 input,
                 &metadata,
                 &profiles,
-                &crate::raw_defaults::DevelopDefaults::default(),
+                &raw_defaults::DevelopDefaults::default(),
             )?;
             for warning in &resolved.warnings {
                 writeln!(err, "{warning}")?;
@@ -645,9 +649,9 @@ fn stored_edit(
             Some(resolved.recipe)
         }
     };
-    let saved = recipe.map(|r| crate::model::saved_format::to_text(&r));
+    let saved = recipe.map(|r| model::saved_format::to_text(&r));
     Ok(saved
-        .map(|text| crate::library::Recipe::from_json(&text))
+        .map(|text| library::Recipe::from_json(&text))
         .transpose()?)
 }
 
@@ -660,32 +664,28 @@ fn stored_edit(
 fn developer_output(
     o: &Render,
     desktop: &Desktop<'_>,
-    edit: &crate::library::Recipe,
+    edit: &library::Recipe,
     started: Instant,
     cancel: Cancel<'_>,
     console: &mut Console<'_>,
 ) -> Result<()> {
     let (input, output) = (&o.input, &o.output);
-    let edit = crate::model::saved_format::from_text(&edit.to_json())?;
+    let edit = model::saved_format::from_text(&edit.to_json())?;
     let libraries = desktop.libraries;
     // Read before decoding: AI Denoise's result must be of the same file.
-    let file = crate::storage::Identity::read(input)?;
+    let file = storage::Identity::read(input)?;
     let decode = if o.fast {
         camera_data::Decode::Half
     } else {
         camera_data::Decode::full(Default::default())
     };
-    let raw = crate::photo::open(input, &libraries.lenses)?;
+    let raw = photo::open(input, &libraries.lenses)?;
     // The desktop's full decode, when its cache has one: read from there
     // rather than decoded again.
     let cached = (!o.fast)
         .then(|| {
-            crate::decode::FullSize::of_version(
-                Some(&file),
-                Default::default(),
-                libraries.decoded.clone(),
-            )
-            .cached(&raw.metadata)
+            decode::FullSize::of_version(Some(&file), Default::default(), libraries.decoded.clone())
+                .cached(&raw.metadata)
         })
         .flatten();
     let im = match cached {
@@ -698,7 +698,7 @@ fn developer_output(
     let mut edit = edit;
     if !o.fast
         && let Some(issue) = develop::upright::complete(&mut edit, &im)
-        && edit.upright.mode == crate::model::transform::UprightMode::Guided
+        && edit.upright.mode == model::transform::UprightMode::Guided
     {
         writeln!(console.err, "{}: {}", output.display(), issue.message())?;
     }
@@ -731,7 +731,7 @@ fn developer_output(
     };
     if o.hdr {
         let out = backend.render_hdr(&im, &edit.checked()?, ai.as_ref(), o.max_edge, cancel)?;
-        let rendered = crate::rendered::Rendered {
+        let rendered = rendered::Rendered {
             width: out.width,
             height: out.height,
             pixels: out.pixels,
@@ -757,9 +757,9 @@ fn developer_output(
         ..Default::default()
     };
     let replace = if o.overwrite {
-        crate::export::Replace::Overwrite
+        export::Replace::Overwrite
     } else {
-        crate::export::Replace::NoClobber
+        export::Replace::NoClobber
     };
     if let Some(encoding) = o.hdr_output() {
         // `--fast --hdr-export`: the HDR export of the half-size decode, as
@@ -769,23 +769,21 @@ fn developer_output(
             let (master, base) =
                 backend.render_hdr_and_sdr(&im, &checked, ai.as_ref(), o.max_edge, cancel)?;
             let (w, h, peak) = (master.width, master.height, master.peak);
-            let pixels =
-                crate::export::Pixels::GainMap(crate::export::GainMapPixels::new(base, &master)?);
+            let pixels = export::Pixels::GainMap(export::GainMapPixels::new(base, &master)?);
             (w, h, peak, pixels)
         } else {
             let master = backend.render_hdr(&im, &checked, ai.as_ref(), o.max_edge, cancel)?;
             let (w, h, peak) = (master.width, master.height, master.peak);
-            let pixels =
-                crate::export::Pixels::Hdr(crate::export::HdrPixels::encode(&master, encoding));
+            let pixels = export::Pixels::Hdr(export::HdrPixels::encode(&master, encoding));
             (w, h, peak, pixels)
         };
-        crate::export::export_pixels(
+        export::export_pixels(
             output,
             input,
             &pixels,
             &im.metadata,
             &export_options,
-            &crate::export::Embed::default(),
+            &export::Embed::default(),
             replace,
             None,
         )?;
@@ -797,7 +795,7 @@ fn developer_output(
         return Ok(());
     }
     let target_format = Format::from_path(output).unwrap_or(Format::Jpeg);
-    let pixel_format = crate::export::job::pixel_format_for(target_format, false);
+    let pixel_format = export::job::pixel_format_for(target_format, false);
     let out = backend.render_export(
         &im,
         &edit.checked()?,
@@ -808,16 +806,16 @@ fn developer_output(
         cancel,
     )?;
     let rendered = started.elapsed() - developed;
-    crate::export::export_image(
+    export::export_image(
         output,
         input,
         &out,
         &im.metadata,
         &export_options,
-        &crate::export::Embed {
+        &export::Embed {
             camera: Some(
-                crate::photo::camera_exif(input)
-                    .unwrap_or_else(|| crate::export::job::stand_in(input, &im.metadata)),
+                photo::camera_exif(input)
+                    .unwrap_or_else(|| export::job::stand_in(input, &im.metadata)),
             ),
             ..Default::default()
         },
@@ -848,9 +846,9 @@ fn developer_output(
 fn ai_denoise_source(
     desktop: &Desktop<'_>,
     path: &Path,
-    file: &crate::storage::Identity,
+    file: &storage::Identity,
     image: &Arc<camera_data::CameraImage>,
-    edit: &crate::model::recipe::Recipe,
+    edit: &model::recipe::Recipe,
     cancel: Cancel<'_>,
 ) -> Result<Option<develop::AiSource>> {
     use rawmakase_decode::ai::denoise::AiBase;
@@ -863,10 +861,10 @@ fn ai_denoise_source(
     );
     let model = crate::environment::ai_denoise_model();
     ensure!(
-        crate::ai_denoise::pack::is_installed_in(&model),
+        ai_denoise::pack::is_installed_in(&model),
         "AI Denoise is on but its model is not installed"
     );
-    let service = crate::ai_denoise::Service::new(
+    let service = ai_denoise::Service::new(
         desktop.libraries.ai_denoise.clone(),
         crate::environment::onnx_runtime(),
     );
@@ -957,13 +955,8 @@ pub fn render_batch(
 /// protections: never over a RAW file or the `input` it was rendered from, never over
 /// an existing file unless `overwrite`, and encoded beside it before being put in
 /// place, so a failed write leaves the destination as it was.
-fn save_stage(
-    output: &Path,
-    input: &Path,
-    out: crate::rendered::Rendered,
-    overwrite: bool,
-) -> Result<()> {
-    use crate::storage::{RasterFormat, Replace, is_raw, write_atomic};
+fn save_stage(output: &Path, input: &Path, out: rendered::Rendered, overwrite: bool) -> Result<()> {
+    use storage::{RasterFormat, Replace, is_raw, write_atomic};
     ensure!(!is_raw(output), "A stage tap cannot overwrite a RAW file");
     ensure!(
         RasterFormat::of(output) == Some(RasterFormat::Tiff),

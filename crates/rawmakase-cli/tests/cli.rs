@@ -1,0 +1,248 @@
+//! End-to-end tests of the standalone `rawmakase-cli` binary across its
+//! file-only subcommands.
+use anyhow::Result;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_rawmakase-cli")
+}
+
+fn chart_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/charts/synthetic-d65.dng")
+}
+
+fn lensfun_archive() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/lensfun/good.tar.bz2")
+}
+
+fn cli(data: &Path, cache: &Path, local: &Path) -> Command {
+    let mut cmd = Command::new(bin());
+    cmd.env("RAWMAKASE_DATA_DIR", data)
+        .env("RAWMAKASE_CACHE_DIR", cache)
+        .env("XDG_DATA_HOME", local)
+        .env("LOCALAPPDATA", local);
+    cmd
+}
+
+#[test]
+fn version_matches_workspace_release() -> Result<()> {
+    let out = Command::new(bin()).arg("--version").output()?;
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout)?;
+    assert!(
+        text.contains(rawmakase_export::build_info::VERSION),
+        "unexpected --version: {text}"
+    );
+    Ok(())
+}
+
+#[test]
+fn render_and_render_batch_develop_files_and_refuse_catalog() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let data = temp.path().join("data");
+    let cache = temp.path().join("cache");
+    let local = temp.path().join("local");
+    let photo = temp.path().join("chart.dng");
+    std::fs::copy(chart_path(), &photo)?;
+
+    // Refuses `--catalog` at argument parsing time.
+    let denied = cli(&data, &cache, &local)
+        .args([
+            "render",
+            photo.to_str().unwrap(),
+            temp.path().join("denied.jpg").to_str().unwrap(),
+            "--catalog",
+            "photos.rawmakase",
+        ])
+        .output()?;
+    assert!(!denied.status.success());
+
+    // Single file render with `--exposure` and `--max-edge`.
+    let rendered = temp.path().join("out.jpg");
+    let out = cli(&data, &cache, &local)
+        .args([
+            "render",
+            photo.to_str().unwrap(),
+            rendered.to_str().unwrap(),
+            "--exposure",
+            "0.5",
+            "--max-edge",
+            "64",
+            "--quality",
+            "85",
+        ])
+        .output()?;
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(rendered.is_file());
+    let img = image::open(&rendered)?;
+    assert!(img.width().max(img.height()) <= 64);
+
+    // `render-batch` develops the photo once for multiple XMP presets.
+    let xmp = temp.path().join("bright.xmp");
+    std::fs::write(
+        &xmp,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:PresetType="Normal" crs:Version="15.0" crs:Exposure2012="+0.80"><crs:Name><rdf:Alt><rdf:li xml:lang="x-default">Bright</rdf:li></rdf:Alt></crs:Name></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+    )?;
+    let batch_out = temp.path().join("batch.png");
+    let jobs = temp.path().join("jobs.json");
+    std::fs::write(
+        &jobs,
+        serde_json::to_string(&serde_json::json!([{
+            "xmp": xmp,
+            "output": batch_out,
+            "max_edge": 64
+        }]))?,
+    )?;
+    let out = cli(&data, &cache, &local)
+        .args([
+            "render-batch",
+            photo.to_str().unwrap(),
+            jobs.to_str().unwrap(),
+        ])
+        .output()?;
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(batch_out.is_file());
+    Ok(())
+}
+
+#[test]
+fn inspect_prints_decoder_version_and_json_metadata() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let data = temp.path().join("data");
+    let cache = temp.path().join("cache");
+    let local = temp.path().join("local");
+    let out = cli(&data, &cache, &local)
+        .args(["inspect", chart_path().to_str().unwrap()])
+        .output()?;
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout)?;
+    let (version_line, json_part) = stdout
+        .split_once('\n')
+        .expect("inspect outputs decoder version followed by JSON");
+    assert!(!version_line.trim().is_empty());
+    let parsed: serde_json::Value = serde_json::from_str(json_part)?;
+    assert!(parsed.is_object(), "{parsed}");
+    Ok(())
+}
+
+#[test]
+fn import_profiles_lensfun_and_thumbnail_work_headless() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let data = temp.path().join("data");
+    let cache = temp.path().join("cache");
+    let local = temp.path().join("local");
+
+    // 1. import-profiles with a minimal 2x2x2 identity .cube LUT.
+    let cube = temp.path().join("Identity.cube");
+    std::fs::write(
+        &cube,
+        "TITLE \"Identity\"\nLUT_3D_SIZE 2\n\
+         0 0 0\n1 0 0\n0 1 0\n1 1 0\n\
+         0 0 1\n1 0 1\n0 1 1\n1 1 1\n",
+    )?;
+    let out = cli(&data, &cache, &local)
+        .args(["import-profiles", cube.to_str().unwrap()])
+        .output()?;
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(data.join("camera-profiles/Identity.xmp").is_file());
+
+    // 2. import-lens-profiles refuses invalid input cleanly.
+    let bad_lcp = temp.path().join("broken.lcp");
+    std::fs::write(&bad_lcp, b"not an lcp")?;
+    let out = cli(&data, &cache, &local)
+        .args(["import-lens-profiles", bad_lcp.to_str().unwrap()])
+        .output()?;
+    assert!(!out.status.success());
+
+    // 3. lensfun status -> install --from -> status -> remove.
+    let out = cli(&data, &cache, &local)
+        .args(["lensfun", "status"])
+        .output()?;
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Not installed"));
+
+    let out = cli(&data, &cache, &local)
+        .args([
+            "lensfun",
+            "install",
+            "--from",
+            lensfun_archive().to_str().unwrap(),
+        ])
+        .output()?;
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Installed version"));
+
+    let out = cli(&data, &cache, &local)
+        .args(["lensfun", "status"])
+        .output()?;
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Installed:"));
+
+    let out = cli(&data, &cache, &local)
+        .args(["lensfun", "remove"])
+        .output()?;
+    assert!(out.status.success());
+
+    // 4. thumbnail from a rendered JPEG.
+    let src_jpg = temp.path().join("photo.jpg");
+    image::RgbImage::from_pixel(320, 200, image::Rgb([120, 140, 160])).save(&src_jpg)?;
+    let thumb = temp.path().join("thumb.png");
+    let out = cli(&data, &cache, &local)
+        .args([
+            "thumbnail",
+            "--size",
+            "128",
+            src_jpg.to_str().unwrap(),
+            thumb.to_str().unwrap(),
+        ])
+        .output()?;
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let thumb_img = image::open(&thumb)?;
+    assert_eq!((thumb_img.width(), thumb_img.height()), (128, 80));
+
+    // 5. install-model --status reports cleanly and --from refuses an empty folder.
+    let out = cli(&data, &cache, &local)
+        .args(["install-model", "--status"])
+        .output()?;
+    assert!(out.status.success());
+    let status_text = String::from_utf8(out.stdout)?;
+    assert!(status_text.contains("Folder:"), "{status_text}");
+
+    let empty = temp.path().join("empty-pack");
+    std::fs::create_dir_all(&empty)?;
+    let out = cli(&data, &cache, &local)
+        .args(["install-model", "--from", empty.to_str().unwrap()])
+        .output()?;
+    assert!(!out.status.success());
+
+    Ok(())
+}

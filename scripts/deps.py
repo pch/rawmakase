@@ -87,12 +87,11 @@ FORBIDDEN_APP_CORE_MODULES = frozenset({"window_platform"})
 WINDOW_FREE_MODULES = (
     # Window-free OS services
     "platform",
-    # Catalog-free headless layer (`rawmakase-cli` path)
-    "environment",
+    # Remaining root-crate catalog-free modules (`environment`, `thumbnail`, and
+    # `render_command` live in `crates/rawmakase-cli`, enforced by Cargo and
+    # `scripts/crate-closures.sh`)
     "session",
-    "thumbnail",
     "denoise_command",
-    "render_command",
     # Window-free catalog layer
     "catalog_environment",
     "catalog_session",
@@ -107,14 +106,11 @@ WINDOW_FREE_MODULES = (
     "updates",
 )
 
-# Catalog-free headless top-level modules (`rawmakase-cli` path) whose
-# production code must never directly reference catalog or editing crates.
+# Catalog-free top-level modules remaining in the root crate whose production
+# code must never directly reference catalog or editing crates.
 CATALOG_FREE_MODULES = (
-    "environment",
     "session",
-    "thumbnail",
     "denoise_command",
-    "render_command",
 )
 
 FORBIDDEN_CATALOG_FREE_CRATES = frozenset({

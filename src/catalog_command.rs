@@ -122,3 +122,94 @@ pub fn legacy_sidecar(input: &Path) -> Result<Option<crate::model::recipe::Recip
             .map(|sidecar| sidecar.recipe),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::export_settings::ExportOptions;
+    use crate::model::recipe::Recipe;
+    use crate::render_command::{Console, Desktop, Render, render};
+    use rawmakase_cancel::Cancel;
+
+    /// Desktop `render` resolves real catalog edits (with `--catalog`) and real
+    /// legacy sidecars (without `--catalog`) through `catalog_edit` and
+    /// `legacy_sidecar` callbacks.
+    #[test]
+    fn render_resolves_real_catalog_and_legacy_sidecar_callbacks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos)?;
+        let chart =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/charts/synthetic-d65.dng");
+        let photo = photos.join("chart.dng");
+        std::fs::copy(&chart, &photo)?;
+
+        let catalog_path = dir.path().join("photos.rawmakase");
+        let mut c = crate::catalog::Catalog::create(&catalog_path)?;
+        c.add_folder(&photos)?;
+        let photo_id = photo_at(&c, &photo)?;
+        let metadata = crate::photo::open(&photo, &crate::photo::LensProfiles::none())?.metadata;
+        let catalog_recipe = Recipe {
+            exposure: 0.9,
+            ..Recipe::for_metadata(&metadata)
+        };
+        let identity = crate::storage::Identity::read(&photo)?;
+        c.save_edit(
+            photo_id,
+            &photo,
+            &identity,
+            &catalog_recipe,
+            &ExportOptions::default(),
+            crate::catalog::HistoryUpdate::Keep,
+        )?;
+        drop(c);
+
+        // Save a different exposure in a legacy sidecar beside the photo.
+        let sidecar_recipe = Recipe {
+            exposure: 0.35,
+            ..Recipe::for_metadata(&metadata)
+        };
+        crate::catalog::legacy_sidecar::save(
+            &photo,
+            &sidecar_recipe,
+            &ExportOptions::default(),
+            &crate::environment::data_dir(),
+        )?;
+
+        let ctx_fn = |_: bool| Ok(crate::library::Context::builder().build()?);
+        let run_render = |catalog: Option<&Path>, tag: &str| -> Result<f32> {
+            let saved = dir.path().join(format!("{tag}-recipe.json"));
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            render(
+                &Render {
+                    input: photo.clone(),
+                    output: dir.path().join(format!("{tag}.tif")),
+                    save_recipe: Some(saved.clone()),
+                    catalog: catalog.map(Path::to_path_buf),
+                    max_edge: 64,
+                    ..Default::default()
+                },
+                &Desktop {
+                    context: &ctx_fn,
+                    libraries: &Default::default(),
+                    raw_defaults: &Default::default,
+                    catalog_edit: Some(&catalog_edit),
+                    legacy_sidecar: Some(&legacy_sidecar),
+                },
+                Cancel::NEVER,
+                &mut Console {
+                    out: &mut out,
+                    err: &mut err,
+                },
+            )?;
+            Ok(crate::presets::load_preset(&saved)?.recipe.exposure)
+        };
+
+        // Without `--catalog`, the legacy sidecar wins.
+        assert!((run_render(None, "sidecar")? - 0.35).abs() < 1e-4);
+        // With `--catalog`, the catalog edit wins over the sidecar.
+        assert!((run_render(Some(&catalog_path), "catalog")? - 0.9).abs() < 1e-4);
+        Ok(())
+    }
+}
