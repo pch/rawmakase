@@ -592,14 +592,18 @@ pub(in crate::app) struct ViewState {
     pub(in crate::app) aspect: f32,
     /// Whether `aspect` was read from this photo's crop since the Crop tool opened.
     pub(in crate::app) aspect_read: bool,
-    /// The photo was loaded again with the Crop tool open: its aspect is read from
-    /// the edit loaded, which an uncropped photo keeps rather than taking the
-    /// chosen aspect.
-    pub(in crate::app) aspect_reloaded: bool,
-    /// The aspect last chosen from the Crop tool's menu, which an uncropped photo
-    /// opens with; saved in the session. Free (0) leaves every photo's aspect
-    /// unlocked; any other choice locks it.
+    /// The Crop tool stayed open onto this photo (another one, or the same one
+    /// loaded again) rather than being opened on it: reading it never edits it.
+    pub(in crate::app) aspect_carried: bool,
+    /// The aspect last chosen from the Crop tool's menu; saved in the session.
+    /// Free (0) leaves every photo's aspect unlocked; any other choice locks it.
+    /// An uncropped photo opens with it only when [`Self::remember_aspect`] is on.
     pub(in crate::app) chosen_aspect: f32,
+    /// Preferences > General: opening the Crop tool on an uncropped photo crops it
+    /// to [`Self::chosen_aspect`], as Capture One's "Use global aspect ratio" keeps
+    /// the last ratio. Off, an uncropped photo shows its own aspect, Original, as
+    /// Lightroom's does; saved in the session.
+    pub(in crate::app) remember_aspect: bool,
     /// The crop guide overlay; saved in the session.
     pub(in crate::app) crop_guides: crate::app::develop::tools::crop_tool::CropGuides,
     /// When the overlay was last changed; it shows for a moment after, even in Auto.
@@ -691,7 +695,8 @@ impl Default for ViewState {
             crop_turn: None,
             aspect: crate::edit_session::crop::ORIGINAL,
             aspect_read: false,
-            aspect_reloaded: false,
+            aspect_carried: false,
+            remember_aspect: false,
             chosen_aspect: crate::edit_session::crop::ORIGINAL,
             crop_guides: Default::default(),
             crop_guides_changed: None,
@@ -1185,18 +1190,16 @@ impl ViewState {
                 self.zoom.fit();
             }
             self.aspect_read = false;
-            self.aspect_reloaded = false;
+            self.aspect_carried = false;
         }
         self.ruler = Default::default();
         self.guided.drag = None;
     }
     /// Loads a photo in Develop or the Library's Loupe: as `clear_document`, but
     /// the zoom and its place and the Crop tool stay, as Lightroom's do from photo
-    /// to photo, so the next photo is compared as this one was. `another` photo's
-    /// aspect is read as if the tool were opened on it; the same photo loaded
-    /// again (after a Sync's Undo, say) reads the edit it loads, not cropped to
-    /// the chosen aspect.
-    pub(crate) fn next_document(&mut self, another: bool) {
+    /// to photo, so the next photo is compared as this one was. The photo's aspect
+    /// is read again, but as one the tool stayed open onto, which never crops it.
+    pub(crate) fn next_document(&mut self) {
         // Zoomed in meanwhile (the Loupe shares the zoom), the Crop tool cannot
         // stay open, as when Develop shows a photo already open. Zoomed out below
         // Fit, Crop stays open (and viewport_ui fits if the next photo is larger).
@@ -1210,7 +1213,7 @@ impl ViewState {
         if crop {
             self.set_tool(Tool::Crop);
             self.aspect_read = false;
-            self.aspect_reloaded = !another;
+            self.aspect_carried = true;
         }
     }
     pub(crate) fn clear_document(&mut self) {

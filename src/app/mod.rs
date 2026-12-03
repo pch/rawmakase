@@ -502,6 +502,7 @@ impl Editor {
                 ),
                 chosen_aspect: crate::edit_session::crop::aspect_from_key(&session.crop_aspect)
                     .unwrap_or(crate::edit_session::crop::ORIGINAL),
+                remember_aspect: session.crop_remember_aspect,
                 ..Default::default()
             },
             step_name: Default::default(),
@@ -725,6 +726,7 @@ impl Editor {
                 crop_aspect: crate::edit_session::crop::aspect_key(self.view.chosen_aspect)
                     .unwrap_or("original")
                     .into(),
+                crop_remember_aspect: self.view.remember_aspect,
                 raw_defaults: self.raw_defaults.settings().clone(),
                 standard_preview_size: Some(self.preview_builds.standard_size),
                 decoded_cache_size_gib: Some((self.libraries.decoded.limit() >> 30) as u32),

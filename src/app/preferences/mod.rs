@@ -105,7 +105,7 @@ pub(in crate::app) struct Preferences {
     /// The Shortcuts page's search and the key it waits for.
     shortcuts: shortcuts::Page,
     #[cfg(test)]
-    catalog_scroll_for_tests: Option<f32>,
+    scroll_for_tests: Option<f32>,
 }
 
 #[cfg(test)]
@@ -312,20 +312,18 @@ impl Editor {
                 content.spacing_mut().item_spacing = Vec2::new(space::M, space::L);
                 content.spacing_mut().button_padding = Vec2::new(space::L, space::S);
                 content.spacing_mut().interact_size.y = size::FIELD;
+                // A test can draw a long page scrolled down.
+                let scroll = egui::ScrollArea::vertical().auto_shrink(false);
+                #[cfg(test)]
+                let scroll = match self.preferences.scroll_for_tests {
+                    Some(y) => scroll.vertical_scroll_offset(y),
+                    None => scroll,
+                };
                 match self.preferences.tab {
                     Tab::General => {
-                        egui::ScrollArea::vertical()
-                            .auto_shrink(false)
-                            .show(&mut content, |ui| cards(ui, |ui| self.general_page(ui)));
+                        scroll.show(&mut content, |ui| cards(ui, |ui| self.general_page(ui)));
                     }
                     Tab::Catalog => {
-                        let scroll = egui::ScrollArea::vertical().auto_shrink(false);
-                        #[cfg(test)]
-                        let scroll = if let Some(y) = self.preferences.catalog_scroll_for_tests {
-                            scroll.vertical_scroll_offset(y)
-                        } else {
-                            scroll
-                        };
                         scroll.show(&mut content, |ui| cards(ui, |ui| self.catalog_page(ui)));
                     }
                     Tab::Profiles => {
@@ -562,6 +560,25 @@ impl Editor {
                 ui.add(egui::Label::new(egui::RichText::new(credit).size(text::SMALL)).wrap());
             });
         }
+        gap(ui);
+        group(ui, "Develop");
+        form_row(ui, "Crop", |ui| {
+            if ui
+                .checkbox(
+                    &mut self.view.remember_aspect,
+                    "Crop uncropped photos to the last aspect chosen",
+                )
+                .changed()
+            {
+                let _ = self.save_session();
+            }
+        });
+        form_row(ui, "", |ui| {
+            hint(
+                ui,
+                "Opening the Crop tool on an uncropped photo crops it to the aspect last picked from its menu. Moving to another photo with the tool open never crops it.",
+            );
+        });
         gap(ui);
         group(ui, "Locations");
         let data = crate::environment::data_dir();
@@ -1903,7 +1920,7 @@ mod tests {
         e.onboarding.visible = false;
         e.preferences.open = true;
         e.preferences.tab = Tab::Catalog;
-        e.preferences.catalog_scroll_for_tests = Some(360.);
+        e.preferences.scroll_for_tests = Some(360.);
         let input = || egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -1990,13 +2007,15 @@ mod tests {
         );
     }
     /// The Preferences pages with drop-downs, for `RAWMAKASE_UI_SHOTS`
-    /// ([`crate::app::ui::shots`]): Catalog's previews, Performance's
+    /// ([`crate::app::ui::shots`]): General with Crop's remembered aspect on,
+    /// Catalog's previews, Performance's
     /// thumbnail cache, Display's theme, Profiles' Raw Defaults with camera
     /// overrides on and a camera's default, and Shortcuts searched for Space.
     #[test]
     fn shots_of_preferences() {
         use crate::raw_defaults::{CameraDefault, DefaultChoice, DevelopDefaults, RawDefaults};
         for (name, tab) in [
+            ("preferences-general", Tab::General),
             ("preferences-catalog", Tab::Catalog),
             ("preferences-performance", Tab::Performance),
             // AI Denoise on the Neural Engine chosen (shown on Apple Silicon only).
@@ -2011,6 +2030,11 @@ mod tests {
                 name,
                 Vec2::new(1100., 900.),
                 move |e, _| {
+                    if tab == Tab::General {
+                        // Scrolled down to the Develop group.
+                        e.view.remember_aspect = true;
+                        e.preferences.scroll_for_tests = Some(330.);
+                    }
                     if name == "preferences-performance-neural-engine" {
                         e.ai_denoise.set_neural_engine(true);
                     }
@@ -2073,7 +2097,7 @@ mod tests {
                     e.onboarding.visible = false;
                     e.preferences.open = true;
                     e.preferences.tab = Tab::Catalog;
-                    e.preferences.catalog_scroll_for_tests = Some(360.);
+                    e.preferences.scroll_for_tests = Some(360.);
                 },
                 |e, ctx| e.preferences_window(ctx),
             );

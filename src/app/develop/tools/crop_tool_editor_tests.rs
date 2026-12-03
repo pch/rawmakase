@@ -63,6 +63,7 @@ fn crop_tool_stays_open_from_photo_to_photo() {
         None,
         crate::app::preferences::session::Session {
             crop_aspect: "1x1".into(),
+            crop_remember_aspect: true,
             ..Default::default()
         },
         None,
@@ -104,16 +105,14 @@ fn crop_tool_stays_open_from_photo_to_photo() {
     assert_eq!(next(&mut editor, xpan), 65. / 24.);
     assert_eq!(crop(&editor), xpan);
     assert!(!editor.document.edit.save_state().needs_save());
-    // An uncropped photo takes the chosen 1 x 1 as one undoable step.
+    // An uncropped photo shows its own aspect and stays uncropped, though 1 x 1 is
+    // remembered for opening the tool: moving through photos edits none of them.
     let full = [0., 0., 1., 1.];
     let before = steps(&editor);
-    assert_eq!(next(&mut editor, full), 1.);
-    let c = crop(&editor);
-    assert!(((c[2] - c[0]) * 300. / ((c[3] - c[1]) * 200.) - 1.).abs() < 1e-3);
-    assert_eq!(steps(&editor), before + 1);
-    assert!(editor.document.edit.save_state().needs_save());
-    assert!(editor.document.edit.undo());
+    assert_eq!(next(&mut editor, full), -1.);
     assert_eq!(crop(&editor), full);
+    assert_eq!(steps(&editor), before);
+    assert!(!editor.document.edit.save_state().needs_save());
     // The same photo loaded again (after a Sync's Undo, say) reads the edit it
     // loads: its own crop's aspect, and an uncropped one stays uncropped.
     let path = std::path::PathBuf::from("missing-crop-fixture.ARW");
@@ -135,6 +134,66 @@ fn crop_tool_stays_open_from_photo_to_photo() {
     // Removing the photo closes it.
     editor.close_removed_document();
     assert!(editor.view.is(crate::app::develop::state::Tool::None));
+}
+
+#[test]
+fn by_default_an_uncropped_photo_opens_at_its_own_aspect() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let session = dir.path().join("session.json");
+    let ctx = egui::Context::default();
+    let mut editor = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session {
+            crop_aspect: "4x5".into(),
+            ..Default::default()
+        },
+        None,
+    );
+    editor.session.set_file(Some(session.clone()));
+    editor.document.set_image(Arc::new(CameraImage {
+        recovered: Default::default(),
+        width: 300,
+        height: 200,
+        pixels: vec![[0.1; 3]; 60000].into(),
+        metadata: Metadata {
+            width: 300,
+            height: 200,
+            ..Default::default()
+        },
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    }));
+    let full = [0., 0., 1., 1.];
+    let open = |editor: &mut Editor| {
+        editor.view.set_tool(crate::app::develop::state::Tool::None);
+        editor.document.edit.setup_mut().crop = full;
+        editor.view.toggle(crate::app::develop::state::Tool::Crop);
+        let frame = editor.begin_edit_frame();
+        editor.finish_edit_frame(frame, &ctx);
+        editor.view.aspect
+    };
+    // 4 x 5 was chosen before, but Crop opens on an uncropped photo at Original, as
+    // Lightroom's does, locked and uncropped, with nothing recorded.
+    assert_eq!(open(&mut editor), -1.);
+    assert_eq!(editor.document.edit.recipe().crop, full);
+    assert_eq!(editor.document.edit.history().steps().0.len(), 0);
+    assert!(!editor.document.edit.save_state().needs_save());
+    // Choosing 4 x 5 from the menu still crops the photo at once.
+    let frame = editor.begin_edit_frame();
+    editor.choose_aspect(1.25);
+    editor.finish_edit_frame(frame, &ctx);
+    let c = editor.document.edit.recipe().crop;
+    assert!(((c[2] - c[0]) * 300. / ((c[3] - c[1]) * 200.) - 1.25).abs() < 1e-3);
+    // The preference is off unless turned on, and saved only when on.
+    editor.save_session()?;
+    let saved: crate::app::preferences::session::Session =
+        serde_json::from_slice(&std::fs::read(&session)?)?;
+    assert!(!saved.crop_remember_aspect);
+    assert!(!String::from_utf8(std::fs::read(&session)?)?.contains("crop_remember_aspect"));
+    Ok(())
 }
 
 #[test]
@@ -216,6 +275,7 @@ fn the_chosen_aspect_is_its_own_edit_before_the_next_operation() {
         None,
         crate::app::preferences::session::Session {
             crop_aspect: "1x1".into(),
+            crop_remember_aspect: true,
             ..Default::default()
         },
         None,
@@ -268,6 +328,7 @@ fn the_chosen_aspect_ends_a_held_slider_drag_first() {
         None,
         crate::app::preferences::session::Session {
             crop_aspect: "1x1".into(),
+            crop_remember_aspect: true,
             ..Default::default()
         },
         None,
@@ -308,7 +369,7 @@ fn the_chosen_aspect_ends_a_held_slider_drag_first() {
 }
 
 #[test]
-fn crop_tool_keeps_the_chosen_aspect_for_uncropped_photos() -> anyhow::Result<()> {
+fn a_remembered_aspect_crops_uncropped_photos_as_the_tool_opens() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let session = dir.path().join("session.json");
     let ctx = egui::Context::default();
@@ -348,7 +409,10 @@ fn crop_tool_keeps_the_chosen_aspect_for_uncropped_photos() -> anyhow::Result<()
         (c[2] - c[0]) * 300. / ((c[3] - c[1]) * 200.)
     };
     let steps = |editor: &Editor| editor.document.edit.history().steps().0.len();
-    let mut editor = new_editor(Default::default());
+    let mut editor = new_editor(crate::app::preferences::session::Session {
+        crop_remember_aspect: true,
+        ..Default::default()
+    });
     let full = [0., 0., 1., 1.];
     // Until one is chosen an uncropped photo shows Original, and stays uncropped.
     let before = steps(&editor);
@@ -397,6 +461,7 @@ fn crop_tool_keeps_the_chosen_aspect_for_uncropped_photos() -> anyhow::Result<()
     let saved: crate::app::preferences::session::Session =
         serde_json::from_slice(&std::fs::read(&session)?)?;
     assert_eq!(saved.crop_aspect, "16x9");
+    assert!(saved.crop_remember_aspect);
     let mut relaunched = new_editor(saved);
     assert_eq!(open(&mut relaunched, full), 16. / 9.);
     assert!((ratio(&relaunched) - 16. / 9.).abs() < 1e-3);

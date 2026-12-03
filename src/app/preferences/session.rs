@@ -300,10 +300,19 @@ pub(crate) struct Session {
     )]
     pub vectorscope: VectorscopeLayout,
     /// The Crop tool's aspect last chosen from its menu, by stable name ("original",
-    /// "free", "1x1", "4x5", …); an uncropped photo opens with it. A name this
+    /// "free", "1x1", "4x5", …): whether the crop is locked, and the aspect an
+    /// uncropped photo opens with when `crop_remember_aspect` is on. A name this
     /// version does not know reads as Original.
     #[serde(default, deserialize_with = "lenient")]
     pub crop_aspect: String,
+    /// Preferences > General: opening the Crop tool on an uncropped photo crops
+    /// it to `crop_aspect`. Off by default, so each photo opens at its own aspect.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub crop_remember_aspect: bool,
     /// Preferences > Raw Defaults: what photos without an edit start from.
     #[serde(default, deserialize_with = "crate::raw_defaults::lenient_settings")]
     pub raw_defaults: crate::raw_defaults::RawDefaults,

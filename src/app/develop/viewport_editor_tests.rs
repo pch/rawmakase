@@ -269,7 +269,7 @@ fn crop_stays_open_zoomed_out_and_closes_when_zoomed_in() {
     draw(&mut editor, 400.);
     editor.step_zoom(-1);
     assert!(editor.view.is(Tool::Crop) && editor.view.zoom.on);
-    editor.view.next_document(true);
+    editor.view.next_document();
     assert!(editor.view.is(Tool::Crop) && editor.view.zoom.on);
 }
 
@@ -1031,7 +1031,7 @@ fn the_last_fit_goes_with_the_photo_closed() {
         last_fit: Some(0.25),
         ..Default::default()
     };
-    view.next_document(true);
+    view.next_document();
     assert_eq!(view.last_fit, Some(0.25));
     view.clear_document();
     assert_eq!(view.last_fit, None);
@@ -1406,7 +1406,7 @@ fn a_click_places_the_photos_one_sample_point() {
         "kept while hidden"
     );
 
-    e.view.next_document(true);
+    e.view.next_document();
     assert!(e.view.sample_points.edit().is_empty());
     assert!(e.view.sample_points.on());
 }

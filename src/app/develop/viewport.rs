@@ -53,11 +53,14 @@ impl Editor {
     }
     /// Opening the Crop tool shows the photo's own aspect, as Lightroom does,
     /// rather than the last photo's: Original at the photo's ratio, a preset it
-    /// matches, or else its exact ratio as Custom. An uncropped photo takes the
-    /// aspect last chosen from the menu, and a preset crops it as an edit of its
-    /// own, recorded before any frame or command that follows; not when the photo
-    /// was loaded again with the tool open, which keeps the edit loaded. With Free
+    /// matches, or else its exact ratio as Custom. With [`ViewState::remember_aspect`]
+    /// on, opening the tool on an uncropped photo instead crops it to the aspect last
+    /// chosen from the menu, as an edit of its own recorded before any frame or
+    /// command that follows. A photo the tool stayed open onto, moving through photos
+    /// or loaded again, is only read, never cropped: browsing edits nothing. With Free
     /// chosen the aspect stays unlocked, whatever the crop.
+    ///
+    /// [`ViewState::remember_aspect`]: crate::app::develop::state::ViewState::remember_aspect
     pub(in crate::app) fn read_aspect(&mut self) {
         if !self.view.is(Tool::Crop) || self.view.aspect_read {
             return;
@@ -71,11 +74,8 @@ impl Editor {
         // never locks it, as Lightroom's open padlock stays open when Crop opens again
         // on its Custom crop.
         let free = self.view.chosen_aspect == crop::FREE;
-        if c == [0., 0., 1., 1.] && self.view.aspect_reloaded {
-            self.view.aspect = if free { crop::FREE } else { crop::ORIGINAL };
-            return;
-        }
-        if c == [0., 0., 1., 1.] {
+        if c == [0., 0., 1., 1.] && self.view.remember_aspect && !self.view.aspect_carried && !free
+        {
             self.view.aspect = self.view.chosen_aspect;
             if let Some(crop) = self.fitted_crop() {
                 // A drag still held (R pressed mid-drag) is a step of its own first.

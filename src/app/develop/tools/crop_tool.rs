@@ -119,8 +119,11 @@ impl crate::app::Editor {
         }
     }
     /// Picks `aspect` from the Crop tool's menu: the crop takes it now, even when an
-    /// uncropped photo already opened with it, and uncropped photos open with it, here
-    /// and after a relaunch.
+    /// uncropped photo already opened with it. It is kept, after a relaunch too, as
+    /// the lock, and as the aspect uncropped photos open with when
+    /// [`ViewState::remember_aspect`] is on.
+    ///
+    /// [`ViewState::remember_aspect`]: crate::app::develop::state::ViewState::remember_aspect
     pub(in crate::app) fn choose_aspect(&mut self, aspect: f32) {
         self.view.aspect = aspect;
         self.fit_aspect();
