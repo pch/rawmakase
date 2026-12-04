@@ -350,8 +350,13 @@ into it in the same pass (`PreviewRenderer::set_hdr_marks`, `present_hdr.wgsl`),
 photo: the edit's render asks for them (`Editor::hdr_job`) and renders again when
 they change, Visualize HDR included. The CPU's overlay isn't drawn where the master
 drawn carries them over all of the part due, nor while the render bringing them runs
-over a master drawn without them (`Editor::cpu_overlay_needed`); a master carrying
-other marks, stale ones after J is let go, isn't drawn as the master at all. Elsewhere (the SDR rendition shown, or the CPU's master) the CPU
+where the GPU presents the master, nor over a photo drawn with marks of its own (a
+kept whole frame under a 100% region not drawn yet), whose marks stand with the photo
+they mark until the region lands (`Editor::cpu_overlay_needed`). A master carrying
+other marks, stale ones after J is let go, isn't drawn as the master at all. The GPU
+replaces marked pixels before the viewport resamples them, as the SDR warning is
+drawn into its render, where the CPU's overlay is blended after: at a zoom between
+Fit and 100%, a mark's edge pixels may blend a little differently. Elsewhere (the SDR rendition shown, or the CPU's master) the CPU
 draws them over the photo as before (`hdr_preview::marks`), about 0.7 s per frame
 at Fit on a 40 MP photo, where the GPU's add nothing to the master's 3 ms (Apple M1
 Ultra, release build). Where Preview for SDR

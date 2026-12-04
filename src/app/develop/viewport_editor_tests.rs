@@ -637,6 +637,7 @@ fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
     let whole = |e: &crate::app::Editor| GpuHdr {
         whole: drawn(e, &e.preview.texture),
         region: None,
+        region_drawn: false,
     };
     let due = e.hdr_overlay_due().unwrap();
     let presented = |marks| {
@@ -715,10 +716,12 @@ fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
     let zoomed = |e: &crate::app::Editor| GpuHdr {
         whole: drawn(e, &e.preview.texture),
         region: drawn(e, &e.preview.region),
+        region_drawn: true,
     };
     assert!(e.gpu_marks_shown(&due, zoomed(&e)), "the region due");
     let held = GpuHdr {
         region: None,
+        region_drawn: false,
         ..zoomed(&e)
     };
     assert!(!e.gpu_marks_shown(&due, held), "a region a turn holds back");
@@ -727,6 +730,38 @@ fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
         !e.gpu_marks_shown(&due, zoomed(&e)),
         "a region rendered before a pan"
     );
+
+    // Where the CPU's overlay would take over, the photo under it carries no marks of
+    // its own, or its clear pixels would show stale ones: while the region due isn't
+    // drawn yet, a kept whole frame's marks stand, with the photo they mark.
+    e.preview.task.finish(e.preview.task.id());
+    e.preview.mode = TextureMode::Region(region);
+    e.preview.texture = presented(Some(marks));
+    let kept = GpuHdr {
+        whole: drawn(&e, &e.preview.texture),
+        region: None,
+        region_drawn: false,
+    };
+    assert!(
+        !e.cpu_overlay_needed(&due, kept),
+        "over a kept frame's marks"
+    );
+    // Once the region lands without them (the CPU's), the CPU draws them over it.
+    let fallen_back = GpuHdr {
+        region_drawn: true,
+        ..kept
+    };
+    assert!(
+        e.cpu_overlay_needed(&due, fallen_back),
+        "over an unmarked region"
+    );
+    // Under a whole frame without marks, the CPU draws them.
+    e.preview.texture = presented(None);
+    let plain = GpuHdr {
+        whole: drawn(&e, &e.preview.texture),
+        ..kept
+    };
+    assert!(e.cpu_overlay_needed(&due, plain));
 }
 
 /// Whether the master or the SDR rendition judges the clipping warning is a view
@@ -1064,6 +1099,7 @@ fn the_gpus_hdr_master_shows_where_it_was_presented_at_the_headroom_due() {
         let gpu = crate::app::develop::viewport::GpuHdr {
             whole: Some(hdr),
             region: None,
+            region_drawn: false,
         };
         let due = e.hdr_preview_due();
         e.hdr_preview_ui(&painter, ui.max_rect(), &g, due, None, gpu);

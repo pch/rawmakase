@@ -586,6 +586,7 @@ impl Editor {
             painter.add(turned_image(region.id(), turned, region_turns));
         }
         let mut gpu_region = None;
+        let mut region_drawn = false;
         // Nor over the whole render shown in Crop, while the region was rendered at
         // another angle: it would hide the turn (including when turning back to the whole
         // render's own angle). Below Fit, Crop renders only regions, so one at the angle
@@ -595,6 +596,7 @@ impl Editor {
         if let (Some(region), Some(at), false) = (&region_texture, region_rect, region_held) {
             let hdr = gpu_hdr(region);
             gpu_region = hdr;
+            region_drawn = true;
             for id in std::iter::once(region.id()).chain(hdr.map(|h| h.id)) {
                 painter.image(id, at, uv, Color32::WHITE);
             }
@@ -603,6 +605,7 @@ impl Editor {
             let gpu = GpuHdr {
                 whole: gpu_whole,
                 region: gpu_region,
+                region_drawn,
             };
             self.hdr_preview_ui(&painter, rect, g, due, None, gpu);
             self.hdr_overlay_ui(&painter, rect, g, gpu);
@@ -1362,6 +1365,8 @@ pub(in crate::app) fn gpu_hdr_for(
 pub(in crate::app) struct GpuHdr {
     pub(in crate::app) whole: Option<crate::app::worker::HdrTexture>,
     pub(in crate::app) region: Option<crate::app::worker::HdrTexture>,
+    /// Whether the 100% region was drawn at all, the GPU's master over it or not.
+    pub(in crate::app) region_drawn: bool,
 }
 
 /// Why a side shows its SDR rendition when its settings have HDR off.
@@ -1737,14 +1742,25 @@ impl crate::app::Editor {
             .is_some_and(|h| h.marks.is_some())
     }
     /// Whether the CPU's overlay `due` is to be drawn over the edit: not where the
-    /// GPU's master drawn carries its marks ([`Self::gpu_marks_shown`]), nor while the
-    /// edit's render asking for them is running over a GPU master drawn without them,
-    /// which brings them within a frame or two.
+    /// GPU's master drawn carries its marks ([`Self::gpu_marks_shown`]); nor while the
+    /// edit's render asking for them runs where the GPU presents the master, which
+    /// brings them within a frame or two; nor over a photo drawn with marks of its own
+    /// (a kept whole frame under a region not drawn yet), whose stale marks would show
+    /// through the overlay's clear pixels: those stand, with the photo they mark,
+    /// until the render for the part due lands.
     pub(in crate::app) fn cpu_overlay_needed(&self, due: &HdrDue, gpu: GpuHdr) -> bool {
+        use crate::app::develop::hdr_preview::Part;
         let coming = self.preview.task.is_running()
             && self.preview.last_hdr.and_then(|job| job.marks) == self.hdr_marks_due()
-            && self.gpu_master_over(due, gpu).is_some();
-        !coming && !self.gpu_marks_shown(due, gpu)
+            && (gpu.whole.is_some() || gpu.region.is_some());
+        let under = match (due.key.part(), self.preview.mode) {
+            (Part::Region(due), TextureMode::Region(drawn)) if due == drawn && gpu.region_drawn => {
+                gpu.region
+            }
+            _ => gpu.whole,
+        };
+        let marked_under = under.is_some_and(|h| h.marks.is_some());
+        !coming && !marked_under && !self.gpu_marks_shown(due, gpu)
     }
     /// The GPU's master drawn over all of the part the overlay `due` names.
     fn gpu_master_over(&self, due: &HdrDue, gpu: GpuHdr) -> Option<crate::app::worker::HdrTexture> {
