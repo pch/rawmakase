@@ -196,7 +196,7 @@ pub(in crate::app) struct CpuHdrFrame {
     pub(in crate::app) height: u32,
     /// Row-major IEEE 754 binary16 RGBA pixels (4 `u16` values per pixel).
     pub(in crate::app) rgba16f: Vec<u16>,
-    /// Whether this frame holds Visualize HDR's stop overlay rather than the master.
+    /// Whether this frame holds an overlay ([`Marks`]) rather than the master.
     pub(in crate::app) is_overlay: bool,
 }
 
@@ -735,6 +735,7 @@ mod tests {
     /// An overlay leaves the corners outside the photo clear, as the threshold view
     /// shows them unclipped, though grain takes their white above graphics white:
     /// the master it judges marks them, on the grid it rendered, at Fit and at 100%.
+    /// Unmarked, the same master would light some of them at each.
     #[test]
     fn an_overlay_leaves_the_corners_outside_the_photo_clear() {
         let image = blue_image();
@@ -754,12 +755,41 @@ mod tests {
             (Slot::OverlayWhole, Part::Whole(16)),
             (Slot::OverlayRegion, Part::Region([0, 0, 6, 4])),
         ];
+        let checked = recipe.checked().unwrap();
+        let cancel = rawmakase_cancel::Cancel::NEVER;
         for (slot, part) in parts {
+            let (judged, unmarked) = match part {
+                Part::Whole(edge) => (
+                    crate::develop::threshold_master(&image, &checked, None, Err(edge), cancel),
+                    crate::develop::render_hdr_preview(&image, &checked, None, edge, cancel),
+                ),
+                Part::Region(region) => (
+                    crate::develop::threshold_master(&image, &checked, None, Ok(region), cancel),
+                    crate::develop::render_hdr_region(&image, &checked, None, region, cancel),
+                ),
+            };
+            let (judged, unmarked) = (judged.unwrap(), unmarked.unwrap());
+            assert_eq!(judged.pixels.len(), unmarked.pixels.len(), "{part:?}");
+            let outside: Vec<usize> = (judged.pixels.iter().enumerate())
+                .filter(|(_, p)| p[0].is_nan())
+                .map(|(i, _)| i)
+                .collect();
             for marks in [all, VISUALIZE] {
+                let lit = super::marks(&unmarked.pixels, marks, 1., recipe.hdr.peak());
+                assert!(
+                    outside.iter().any(|&i| lit[i * 4..i * 4 + 4] != [0; 4]),
+                    "{part:?}, {marks:?}: grain lights a corner unmarked"
+                );
                 let key = Key::new(&image, &recipe, None, part, 1.).with_marks(marks);
                 preview.request(slot, key, image.clone());
                 let shown = finished(&preview, slot).1.expect("an overlay");
-                assert_eq!(shown.rgba[..4], [0; 4], "{part:?}, {marks:?}");
+                for &i in &outside {
+                    assert_eq!(
+                        shown.rgba[i * 4..i * 4 + 4],
+                        [0; 4],
+                        "{part:?}, {marks:?}, {i}"
+                    );
+                }
             }
         }
         let _ = preview.stop();
