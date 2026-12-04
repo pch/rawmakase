@@ -584,6 +584,90 @@ fn the_clipping_warning_of_an_hdr_edit_judges_its_master() {
     assert!(e.hdr_overlay_due().is_err());
 }
 
+/// The GPU draws the clipping warning (J) and Visualize HDR of an HDR edit into the
+/// master it presents for the window: the edit's render asks for the overlay's marks,
+/// judged as the overlay's key judges them, and renders again when they change. The
+/// CPU's overlay is left out only where the master shown carries exactly those marks:
+/// not over the SDR rendition, nor over a master with other marks or none.
+#[test]
+fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
+    use crate::app::develop::clipping::ClipSide;
+    use crate::app::develop::state::Picture;
+    use crate::app::shell::display::HdrDisplay;
+    use crate::app::worker::{HdrJob, HdrTexture};
+    use crate::develop::HdrMarks;
+    let ctx = egui::Context::default();
+    let (mut e, _) = crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+    e.preview.last_fit_edge = 64;
+    e.view.viewport = egui::Vec2::new(16., 12.);
+    e.view.hdr_display = HdrDisplay {
+        headroom: 4.,
+        potential: 16.,
+        float_surface: true,
+        ..HdrDisplay::default()
+    };
+    e.document.edit.setup_mut().hdr.enabled = true;
+    assert_eq!(e.hdr_job().unwrap().marks, None, "nothing to mark");
+    e.view.clipping.toggle(ClipSide::Highlights);
+    let marks = HdrMarks {
+        highlights: true,
+        shadows: false,
+        visualize: false,
+        headroom: 4.,
+    };
+    assert_eq!(
+        e.hdr_job(),
+        Some(HdrJob {
+            headroom: 4.,
+            marks: Some(marks),
+        })
+    );
+    e.schedule();
+    assert_eq!(e.preview.last_hdr, e.hdr_job(), "the render asks for them");
+    let id = e.preview.task.id();
+    e.follow_hdr_display();
+    assert_eq!(e.preview.task.id(), id, "nothing changed");
+
+    // A master presented with those marks: no CPU overlay over it.
+    let due = e.hdr_overlay_due().unwrap();
+    let presented = |marks| {
+        Some(Picture::presented_with(
+            egui::TextureId::User(1),
+            [16, 12],
+            Some(HdrTexture {
+                id: egui::TextureId::User(2),
+                size: [16, 12],
+                headroom: 4.,
+                marks,
+            }),
+        ))
+    };
+    e.preview.texture = presented(Some(marks));
+    assert!(e.gpu_marks_shown(&due));
+    // One without them, or the SDR rendition alone, still needs the CPU's.
+    e.preview.texture = presented(None);
+    assert!(!e.gpu_marks_shown(&due));
+    e.preview.texture = Some(Picture::presented(egui::TextureId::User(1), [16, 12]));
+    assert!(!e.gpu_marks_shown(&due));
+    e.preview.texture = presented(Some(marks));
+
+    // Visualize HDR changes the marks: the edit renders again, and until it lands the
+    // master shown carries the old ones.
+    e.view.visualize_hdr = true;
+    let due = e.hdr_overlay_due().unwrap();
+    assert!(!e.gpu_marks_shown(&due), "other marks");
+    e.follow_hdr_display();
+    assert_ne!(e.preview.task.id(), id, "Visualize HDR toggled");
+    assert_eq!(
+        e.preview.last_hdr.unwrap().marks,
+        Some(HdrMarks {
+            visualize: true,
+            headroom: 1.,
+            ..marks
+        })
+    );
+}
+
 /// Whether the master or the SDR rendition judges the clipping warning is a view
 /// change the SDR rendition renders again for, both ways, on an SDR display too,
 /// where the master shows in neither: its warning is drawn into that render.
@@ -890,6 +974,7 @@ fn the_gpus_hdr_master_shows_where_it_was_presented_at_the_headroom_due() {
         id: egui::TextureId::User(2),
         size: [16, 12],
         headroom,
+        marks: None,
     };
     e.preview.texture = Some(Picture::presented_with(
         egui::TextureId::User(1),
@@ -935,7 +1020,7 @@ fn an_hdr_edits_render_asks_for_the_master_at_the_headroom_due() {
     let mut e = hdr_editor(&ctx);
     e.schedule();
     let asked = e.preview.last_hdr.expect("the master is due");
-    assert!((asked - 4.).abs() < 0.1);
+    assert!((asked.headroom - 4.).abs() < 0.1);
     let id = e.preview.task.id();
     e.follow_hdr_display();
     assert_eq!(e.preview.task.id(), id, "nothing changed");
@@ -945,7 +1030,7 @@ fn an_hdr_edits_render_asks_for_the_master_at_the_headroom_due() {
     e.view.hdr_display.headroom = 8.;
     e.follow_hdr_display();
     assert_ne!(e.preview.task.id(), id);
-    assert!((e.preview.last_hdr.unwrap() - 8.).abs() < 0.1);
+    assert!((e.preview.last_hdr.unwrap().headroom - 8.).abs() < 0.1);
     e.document.edit.setup_mut().hdr.enabled = false;
     e.follow_hdr_display();
     assert_eq!(e.preview.last_hdr, None, "an SDR edit asks for no master");

@@ -600,7 +600,11 @@ impl Editor {
             ai: job.ai,
             drawn,
             seen: 0,
-            hdr: job.hdr,
+            // A side's master shows no marks: J beside the edit is its SDR rendition's.
+            hdr: job.hdr.map(|headroom| crate::app::worker::HdrJob {
+                headroom,
+                marks: None,
+            }),
             measure_crop: None,
         });
     }

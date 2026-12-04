@@ -179,7 +179,8 @@ impl Shown {
                     && held(texture, *generation)
                     && navigator.as_deref().is_none_or(|(t, g)| held(t, *g))
                     // The HDR master's preview at the headroom asked for, or none.
-                    && preview.hdr.map(|h| h.headroom) == job.hdr
+                    && preview.hdr.map(|h| (h.headroom, h.marks))
+                        == job.hdr.map(|h| (h.headroom, h.marks))
                     && hdr.as_deref().is_none_or(|(t, g)| held(t, *g))
             }
         }
@@ -718,6 +719,7 @@ fn render(
         };
         processor.set_threshold(side);
         processor.set_threshold_hdr(hdr);
+        processor.set_hdr_marks(job.hdr.and_then(|h| h.marks));
         processor.set_judged(judged(&job));
         // The frames this job sends, protected from the next jobs' renders.
         let sent = std::cell::RefCell::new(&mut *published);
@@ -750,10 +752,15 @@ fn render(
                     let (id, size) = textures.id(&frame.texture);
                     let hdr = hdr.and_then(|h| {
                         textures.release(h.released);
-                        let headroom = job.hdr?;
+                        let super::HdrJob { headroom, marks } = job.hdr?;
                         let (id, size) = textures.id(&h.texture);
                         Some((
-                            super::HdrTexture { id, size, headroom },
+                            super::HdrTexture {
+                                id,
+                                size,
+                                headroom,
+                                marks,
+                            },
                             (h.texture, h.generation),
                         ))
                     });
@@ -809,7 +816,7 @@ fn render(
                              sdr: &Output,
                              display: Option<&gpu::Display>,
                              render: HdrRender<'_>| {
-                let headroom = job.hdr?;
+                let headroom = job.hdr?.headroom;
                 let display = display?;
                 if !matches!(sdr, Output::Frame(_)) || job.cancel.load(Ordering::Relaxed) {
                     return None;

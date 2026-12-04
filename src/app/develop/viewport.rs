@@ -1646,6 +1646,10 @@ impl crate::app::Editor {
         let (Ok(due), Some(state)) = (self.hdr_overlay_due(), self.render_state.clone()) else {
             return;
         };
+        // The GPU drew the marks into the master it presented: nothing to draw over it.
+        if self.gpu_marks_shown(&due) {
+            return;
+        }
         let (slot, other) = match due.key.part() {
             Part::Region(_) => (Slot::OverlayRegion, Slot::OverlayWhole),
             Part::Whole(_) => (Slot::OverlayWhole, Slot::OverlayRegion),
@@ -1686,16 +1690,51 @@ impl crate::app::Editor {
         self.hdr_side_refused()?;
         self.hdr_due_for(shown.image, shown.recipe, shown.region, shown.max_edge)
     }
+    /// What the edit's GPU render is to present of the HDR master (`RenderJob::hdr`):
+    /// held to the display's headroom where its preview is due
+    /// ([`Self::hdr_preview_due`]), with the overlay due over it drawn into it
+    /// ([`Self::hdr_overlay_due`]: the clipping warning's and Visualize HDR's marks).
+    pub(in crate::app) fn hdr_job(&self) -> Option<crate::app::worker::HdrJob> {
+        let due = self.hdr_preview_due().ok()?;
+        let marks = self.hdr_overlay_due().ok().map(|overlay| {
+            let marks = overlay.key.marks();
+            crate::develop::HdrMarks {
+                highlights: marks.clipping.highlights,
+                shadows: marks.clipping.shadows,
+                visualize: marks.visualize,
+                headroom: overlay.key.headroom(),
+            }
+        });
+        Some(crate::app::worker::HdrJob {
+            headroom: due.key.headroom(),
+            marks,
+        })
+    }
+    /// Whether the GPU's HDR master preview shows the part of the edit the overlay
+    /// `due` names with its marks drawn in: then the CPU's overlay isn't needed.
+    pub(in crate::app) fn gpu_marks_shown(&self, due: &HdrDue) -> bool {
+        let Some(job) = self.hdr_job() else {
+            return false;
+        };
+        let Ok(preview) = self.hdr_preview_due() else {
+            return false;
+        };
+        preview.key.part() == due.key.part()
+            && job.marks.is_some()
+            && self
+                .gpu_hdr_texture(Some(&preview), None)
+                .is_some_and(|h| h.marks == job.marks)
+    }
     /// Renders the edit again when what its GPU render is to present of the HDR
-    /// master changed since it was asked for (`RenderJob::hdr`): the display's
-    /// headroom moved by a tenth of a stop (its brightness, or another monitor), or
-    /// the master became due or stopped being due. The sides beside the edit
+    /// master changed since it was asked for ([`Self::hdr_job`]): the display's
+    /// headroom moved by a tenth of a stop (its brightness, or another monitor), the
+    /// marks drawn into it changed, or the master became due or stopped being due. The sides beside the edit
     /// compare their own ([`Editor::schedule_sides`]). A view change, never an
     /// edit.
     pub(in crate::app) fn follow_hdr_display(&mut self) {
         if self.module == Module::Develop
             && self.document.full().is_some()
-            && (self.hdr_preview_due().ok().map(|due| due.key.headroom()) != self.preview.last_hdr
+            && (self.hdr_job() != self.preview.last_hdr
                 || crate::app::develop::workflow::threshold_hdr(self.overlay())
                     != self.preview.pending.threshold_hdr)
         {
@@ -1737,10 +1776,16 @@ impl crate::app::Editor {
     /// (the edit's, `None`): presented with the picture drawn there, at the
     /// headroom due.
     fn gpu_hdr_shown(&self, due: Option<&HdrDue>, side: Option<Side>) -> bool {
+        self.gpu_hdr_texture(due, side).is_some()
+    }
+    /// As [`Self::gpu_hdr_shown`], the GPU's HDR master preview shown there.
+    fn gpu_hdr_texture(
+        &self,
+        due: Option<&HdrDue>,
+        side: Option<Side>,
+    ) -> Option<crate::app::worker::HdrTexture> {
         use crate::app::develop::hdr_preview::Part;
-        let Some(due) = due else {
-            return false;
-        };
+        let due = due?;
         let (whole, region, mode) = if let Some(side) = side {
             let b = self.preview.side(side);
             (&b.texture, &b.region, b.mode)
@@ -1756,7 +1801,7 @@ impl crate::app::Editor {
             (Part::Region(_), TextureMode::Whole) => None,
             (Part::Whole(_), _) => whole.as_ref().or(region.as_ref()),
         };
-        gpu_hdr_for(picture, Some(due)).is_some()
+        gpu_hdr_for(picture, Some(due))
     }
     fn presentation_of(
         &self,

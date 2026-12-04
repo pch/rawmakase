@@ -399,6 +399,16 @@ pub(crate) struct HdrTexture {
     pub id: egui::TextureId,
     pub size: [usize; 2],
     pub headroom: f32,
+    /// The clipping warning's and Visualize HDR's marks drawn into it, if any.
+    pub marks: Option<crate::develop::HdrMarks>,
+}
+/// The HDR master's preview a render presents beside its SDR frame
+/// ([`RenderJob::hdr`]): held to the display's `headroom`, with `marks` drawn into it
+/// (`PreviewRenderer::set_hdr_marks`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HdrJob {
+    pub headroom: f32,
+    pub marks: Option<crate::develop::HdrMarks>,
 }
 pub(crate) struct LoadJob {
     pub id: u64,
@@ -580,9 +590,9 @@ pub(crate) struct RenderJob {
     /// after it may be about to be drawn, so this job writes none of them.
     /// [`Renderer::submit`](super::worker::Renderer::submit) sets it.
     pub seen: u64,
-    /// Also present the HDR master's preview, held to this display headroom: where
-    /// the viewport is due to show the master (`Editor::hdr_preview_due`).
-    pub hdr: Option<f32>,
+    /// Also present the HDR master's preview: where the viewport is due to show the
+    /// master (`Editor::hdr_preview_due`).
+    pub hdr: Option<HdrJob>,
     /// Crop override for negative measurements while the Crop tool renders uncropped.
     pub measure_crop: Option<crate::develop::MeasureCrop>,
 }

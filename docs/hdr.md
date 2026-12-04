@@ -311,7 +311,9 @@ same color along its foot. Like Preview for SDR display it is a view choice
 
 The overlay describes the edit, not the display, so it shows wherever the master
 renders: on an SDR display, under Preview for SDR display, and over the GPU's master
-or the SDR rendition alike. It is the master rendered on the CPU by the HDR preview's
+or the SDR rendition alike. Where the GPU presents the master, it draws the overlay
+into it, as it draws the clipping warning ([Clipping warning](#clipping-warning)).
+Elsewhere it is the master rendered on the CPU by the HDR preview's
 worker into slots of its own (`hdr_preview::Slot::OverlayWhole` and `OverlayRegion`),
 as the preview renders it (the whole photo at the view's size, a 100% region at full
 size), keyed as the master is but without the display's headroom, so a headroom
@@ -342,9 +344,15 @@ highlights are judged by it. Pixels outside the photo (a Transform or a panorama
 without a crop) are left clear, in Visualize HDR's overlay too, as the threshold view
 leaves them unclipped: the overlay's master marks them where it is made
 (`develop::threshold_master`), so grain or sharpening lifting their white above
-graphics white marks nothing. It is rendered on the CPU, so on a 40 MP photo the
-marks follow a slider about 1.4 s behind at Fit (Apple M1 Ultra, release build),
-and none show until the render for the edit as it is lands. Where Preview for SDR
+graphics white marks nothing. Where the GPU presents the master, it draws the marks
+into it in the same pass (`PreviewRenderer::set_hdr_marks`, `present_hdr.wgsl`), as
+`rendered::hdr_clipping_mark` marks each pixel, so they follow a slider with the
+photo: the edit's render asks for them (`Editor::hdr_job`) and renders again when
+they change, Visualize HDR included, and the CPU's overlay isn't drawn over a master
+that carries them. Elsewhere (the SDR rendition shown, or the CPU's master) the CPU
+draws them over the photo as before (`hdr_preview::marks`), about 0.7 s per frame
+at Fit on a 40 MP photo, where the GPU's add nothing to the master's 3 ms (Apple M1
+Ultra, release build). Where Preview for SDR
 display is on, HDR is off or the master is refused (`check_hdr_master`), the warning
 is the SDR rendition's, as before.
 

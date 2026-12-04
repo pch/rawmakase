@@ -359,9 +359,9 @@ pub(in crate::app) struct PreviewState {
     pub(in crate::app) status: String,
     pub(in crate::app) last_fit_edge: u32,
     pub(in crate::app) last_region: Option<[u32; 4]>,
-    /// The display headroom the last render of the edit asked for its HDR master's
-    /// GPU preview at (`RenderJob::hdr`): when what is due changes, it renders again.
-    pub(in crate::app) last_hdr: Option<f32>,
+    /// The HDR master's GPU preview the last render of the edit asked for
+    /// (`RenderJob::hdr`): when what is due changes, it renders again.
+    pub(in crate::app) last_hdr: Option<crate::app::worker::HdrJob>,
     pub(in crate::app) mode: TextureMode,
     /// The size of the (cropped) photo whose pixels the region in `mode` counts.
     /// A region rendered from a RAW's half-size draft counts the draft's, and is

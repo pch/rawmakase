@@ -124,7 +124,7 @@ impl Key {
     pub(in crate::app) fn with_marks(self, marks: Marks) -> Self {
         Self { marks, ..self }
     }
-    #[cfg(test)]
+    /// What this key's overlay slot draws.
     pub(in crate::app) fn marks(&self) -> Marks {
         self.marks
     }

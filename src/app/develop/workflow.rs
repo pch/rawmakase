@@ -622,7 +622,7 @@ impl Editor {
             self.request_ai_denoise(&image, &geometry, region);
             // After the view's edge and region above: what the HDR preview is due
             // for reads them.
-            let hdr = self.hdr_preview_due().ok().map(|due| due.key.headroom());
+            let hdr = self.hdr_job();
             self.preview.last_hdr = hdr;
             let measure_crop = self.measure_crop(&recipe);
             let replaced = self.renderer.submit(RenderJob {
