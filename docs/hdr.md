@@ -349,8 +349,9 @@ into it in the same pass (`PreviewRenderer::set_hdr_marks`, `present_hdr.wgsl`),
 `rendered::hdr_clipping_mark` marks each pixel, so they follow a slider with the
 photo: the edit's render asks for them (`Editor::hdr_job`) and renders again when
 they change, Visualize HDR included. The CPU's overlay isn't drawn where the master
-drawn carries them over all of the part due, nor while the render bringing them runs
-where the GPU presents the master, nor over a photo drawn with marks of its own (a
+drawn carries them over all of the part due, nor while the render bringing them is
+asked for or runs where the GPU presents the master (nor the CPU's master, when a
+master shown with marks no longer due waits for its render without them), nor over a photo drawn with marks of its own (a
 kept whole frame under a 100% region not drawn yet), whose marks stand with the photo
 they mark until the region lands (`Editor::cpu_overlay_needed`). A master carrying
 other marks, stale ones after J is let go, isn't drawn as the master at all. The GPU

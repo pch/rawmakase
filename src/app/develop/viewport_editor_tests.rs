@@ -733,7 +733,9 @@ fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
 
     // Where the CPU's overlay would take over, the photo under it carries no marks of
     // its own, or its clear pixels would show stale ones: while the region due isn't
-    // drawn yet, a kept whole frame's marks stand, with the photo they mark.
+    // drawn yet, a kept whole frame's marks stand, with the photo they mark. (The
+    // edit's render for the marks due was asked for and has landed.)
+    e.schedule();
     e.preview.task.finish(e.preview.task.id());
     e.preview.mode = TextureMode::Region(region);
     e.preview.texture = presented(Some(marks));
@@ -762,6 +764,85 @@ fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
         ..kept
     };
     assert!(e.cpu_overlay_needed(&due, plain));
+}
+
+/// A toggle of J or Visualize HDR, in the frame it happens, before the edit's render
+/// for it is asked for at the end of that frame: where the GPU presents the master,
+/// neither the CPU's overlay nor its master is asked for meanwhile, as the render
+/// brings both within a frame or two; once it lands without them, the CPU's are.
+#[test]
+fn a_toggle_of_hdr_marks_waits_for_the_gpus_render() {
+    use crate::app::develop::clipping::ClipSide;
+    use crate::app::develop::state::Picture;
+    use crate::app::develop::viewport::{GpuHdr, gpu_hdr_for};
+    use crate::app::shell::display::HdrDisplay;
+    use crate::app::worker::HdrTexture;
+    let ctx = egui::Context::default();
+    let (mut e, _) = crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+    e.preview.last_fit_edge = 64;
+    e.view.viewport = egui::Vec2::new(16., 12.);
+    e.view.hdr_display = HdrDisplay {
+        headroom: 4.,
+        potential: 16.,
+        float_surface: true,
+        ..HdrDisplay::default()
+    };
+    e.document.edit.setup_mut().hdr.enabled = true;
+    let presented = |marks| {
+        Some(Picture::presented_with(
+            egui::TextureId::User(1),
+            [16, 12],
+            Some(HdrTexture {
+                id: egui::TextureId::User(2),
+                size: [16, 12],
+                headroom: 4.,
+                marks,
+            }),
+        ))
+    };
+    let gpu = |e: &crate::app::Editor| GpuHdr {
+        whole: gpu_hdr_for(
+            e.preview.texture.as_ref(),
+            e.hdr_preview_due().ok().as_ref(),
+        ),
+        region: None,
+        region_drawn: false,
+    };
+    // The GPU's master, no marks, its render landed.
+    e.schedule();
+    e.preview.task.finish(e.preview.task.id());
+    e.preview.texture = presented(None);
+
+    // J pressed: this frame draws before the render for it is asked for.
+    e.view.clipping.toggle(ClipSide::Highlights);
+    let due = e.hdr_overlay_due().unwrap();
+    assert!(
+        !e.cpu_overlay_needed(&due, gpu(&e)),
+        "asked at the frame's end"
+    );
+    e.follow_hdr_display();
+    assert!(!e.cpu_overlay_needed(&due, gpu(&e)), "rendering");
+    e.preview.task.finish(e.preview.task.id());
+    assert!(e.cpu_overlay_needed(&due, gpu(&e)), "landed without them");
+
+    // The master shown carries J's marks; J let go: its master isn't drawn, and no
+    // CPU master is asked for while the render without them comes.
+    let marks = e.hdr_job().unwrap().marks;
+    e.preview.texture = presented(marks);
+    e.view.clipping.toggle(ClipSide::Highlights);
+    let preview = e.hdr_preview_due().unwrap();
+    assert_eq!(gpu(&e).whole, None, "stale marks");
+    assert!(
+        !e.cpu_master_needed(&preview, None, gpu(&e)),
+        "asked at the frame's end"
+    );
+    e.follow_hdr_display();
+    assert!(!e.cpu_master_needed(&preview, None, gpu(&e)), "rendering");
+    e.preview.task.finish(e.preview.task.id());
+    assert!(
+        e.cpu_master_needed(&preview, None, gpu(&e)),
+        "landed without one"
+    );
 }
 
 /// Whether the master or the SDR rendition judges the clipping warning is a view
