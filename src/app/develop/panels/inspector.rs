@@ -1520,7 +1520,7 @@ fn tinted(c: Color32) -> Color32 {
 /// dimmed ([`beyond_marked_from`]). While the clipping warning's highlights judge the
 /// master (`warned`), as Lightroom Classic 15.6's: tinted faintly in the warning's
 /// colors instead, [`WITHIN_HEADROOM`] up to the headroom and [`BEYOND_HEADROOM`] from
-/// it to the HDR limit, and dimmed past the limit, where no light lies.
+/// it to the HDR limit, and dimmed past the limit, where no neutral light reaches.
 fn hdr_sections(
     h: &crate::rendered::HdrHistogram,
     headroom: f32,
@@ -1853,6 +1853,16 @@ mod tests {
             hdr_sections(&far, 2., true),
             &[(0., 1., within), (1., HDR_SPAN, beyond)],
         );
+        // A headroom past the histogram's end: light piled in the last bar beyond it
+        // marks that bar red, as the dimming marks it; light within it, none.
+        let last = HDR_SPAN - 1. / crate::rendered::HDR_BINS_PER_STOP as f32;
+        let piled = master(vec![[0.5; 3], [40.; 3]], 8f32.exp2());
+        close(
+            hdr_sections(&piled, 32., true),
+            &[(0., last, within), (last, HDR_SPAN, beyond)],
+        );
+        let short = master(vec![[0.5; 3], [20.; 3]], 8f32.exp2());
+        close(hdr_sections(&short, 32., true), &[(0., HDR_SPAN, within)]);
     }
 
     /// Where the master judges the clipping warning, the highlight triangle lights

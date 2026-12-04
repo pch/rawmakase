@@ -305,7 +305,7 @@ While the clipping warning's highlights judge the master, the HDR section is tin
 as Lightroom Classic 15.6 tints it, faintly in the warning's colors: from white to the
 display's headroom in its color for light the display shows, from the headroom to the
 HDR limit in its color for light beyond it, in place of the dimming, and dimmed past
-the limit, where no light lies (`hdr_sections`). Measured on DSCF2959 at a headroom of
+the limit, where no neutral light reaches (`hdr_sections`). Measured on DSCF2959 at a headroom of
 one stop and none, HDR limit 2.3: about an eighth of the warning's color over the
 histogram's background; clicking the highlight triangle off takes the tint away.
 
