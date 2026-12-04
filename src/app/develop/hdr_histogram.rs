@@ -198,6 +198,14 @@ impl HdrHistograms {
             _ => Shown::Rendering,
         }
     }
+    /// Waits at most ten seconds for the latest request's result, for a shot to draw.
+    #[cfg(test)]
+    pub(in crate::app) fn wait_for_result(&self) {
+        let start = std::time::Instant::now();
+        while self.done.lock().unwrap().is_none() && start.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
     /// The master measured for exactly `key`, without taking a finished render.
     pub(in crate::app) fn current(&self, key: &Key) -> Option<&Measured> {
         self.measured.as_ref().filter(|m| &m.key == key)

@@ -260,10 +260,12 @@ region, and a Fit's mean to 2% of the CPU preview's
 ### Histogram and readout
 
 With HDR on, Develop's histogram is the HDR master's (`app::develop::hdr_histogram`),
-laid out as Lightroom's: the left 40% is SDR, from black to graphics white by the
-sRGB-encoded value as the SDR histogram bins its rendition; a solid line marks
-graphics white, and the rest is stops above it up to the edit's HDR limit, with a
-dashed line at each whole stop (`rendered::HdrHistogram`, 32 bins a stop). Channels
+laid out as Lightroom Classic 15.6's: the left half is SDR, from black to graphics
+white by the sRGB-encoded value as the SDR histogram bins its rendition; a solid line
+marks graphics white, and the rest is four stops above it whatever the HDR limit,
+with a dashed line at each whole stop and light past the fourth counted at the right
+end (`rendered::HdrHistogram`, 32 bins a stop; measured on DSCF2959 at limits 2.3,
+5.3 and 8). Channels
 are the master's in linear sRGB primaries, as the preview shows them; bars of any
 width are drawn as densities, so the two sections compare.
 
@@ -281,17 +283,15 @@ falls back on it where no HDR preview shows.
 The display's current headroom is applied only where the histogram is drawn, so a
 change shows at once and renders nothing: what lies beyond it (all light above
 white on a display without HDR, or while the window shows the SDR rendition) is
-dimmed under a red bar, as Lightroom marks what the display can't show. The
-highlight triangle stays unlit wherever the master judges the clipping warning,
-the SDR histogram shown while the HDR one renders included, as Lightroom Classic
-15.6's did for light within and beyond the display's headroom (on DSCF2959 and on a
-synthetic TIFF), though Adobe's documentation says it lights yellow or red; a click
-or hover still shows its warning, which marks that light
+dimmed under a red bar, as Lightroom marks what the display can't show. Wherever
+the master judges the clipping warning, the highlight triangle lights only for light
+past the histogram's four stops, by its channels (white when all three reach
+there), as Lightroom Classic 15.6's lit white at Exposure +3.45 with an HDR limit
+of 5.3 or 8 on DSCF2959; it stays unlit for light within and beyond the display's
+headroom, or flattened at a limit below four stops (2.3), and while the SDR
+histogram shows in the HDR one's place, as Lightroom's did, though Adobe's
+documentation says it lights yellow or red. A click or hover still shows its warning
 ([Clipping warning](#clipping-warning)). The shadow triangle works as in SDR.
-Lightroom's does light, white, in one state RAWmakase doesn't reach: its HDR
-histogram spans a fixed four stops or so whatever the limit, and with a limit
-above that (5.3 or 8 on DSCF2959 at Exposure +3.45) light past its right end lights
-the triangle; RAWmakase's histogram ends at the limit, where light is flattened.
 
 The RGB readout under the histogram reads the master too: from the HDR preview shown
 there (its 100% region, or the whole photo, kept as half floats), otherwise from the

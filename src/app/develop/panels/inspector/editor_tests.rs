@@ -1111,6 +1111,46 @@ fn shots_of_the_point_curve_and_its_menu() {
     }
 }
 
+/// The HDR histogram, laid out as Lightroom Classic 15.6's: SDR over half its width,
+/// then four stops above white whatever the HDR limit. With the limit at 8 and light
+/// past four stops, it piles at the right end and the highlight triangle lights; at
+/// a limit of 2.3 the light is flattened there and the triangle stays unlit.
+#[test]
+fn shots_of_the_hdr_histogram() {
+    for (name, exposure, limit) in [
+        ("hdr-histogram-light-past-four-stops", 5., 8.),
+        ("hdr-histogram-limit-2-3", 5., 2.3),
+    ] {
+        crate::app::ui::shots::shot(
+            name,
+            Vec2::new(300., 140.),
+            |e, ctx| {
+                *e = crate::app::testing::editor_with_blue_photo(ctx, Default::default(), true).0;
+                e.view.hdr_display = crate::app::shell::display::HdrDisplay {
+                    headroom: 4.,
+                    potential: 16.,
+                    float_surface: true,
+                    ..Default::default()
+                };
+                let r = e.document.edit.setup_mut();
+                r.hdr.enabled = true;
+                r.hdr.limit = limit;
+                r.exposure = exposure;
+                e.view.toggle_clipping_both();
+            },
+            |e, ctx| {
+                crate::app::ui::shots::panel(ctx, 280., |ui| {
+                    let _ = e.histogram_source();
+                    e.hdr_histogram.wait_for_result();
+                    let edit = e.begin_edit_frame();
+                    e.histogram_ui(ui);
+                    e.finish_edit_frame(edit, ui.ctx());
+                });
+            },
+        );
+    }
+}
+
 /// Right-clicking the histogram opens its menu, whose Show Vectorscope shows
 /// the vectorscope, though the histogram's tone drag lies over the same area.
 #[test]
