@@ -433,4 +433,16 @@ mod tests {
         );
         assert_eq!(baseline_in(&[], "Pentax", "K-3").ev, 0.);
     }
+
+    #[test]
+    fn sony_a7_v_uses_adobes_baseline_exposure() {
+        for model in ["ILCE-7M5", "A7 V"] {
+            let b = baseline_exposure("SONY", model);
+            assert_eq!(
+                (b.ev, b.origin),
+                (0.35, BaselineOrigin::Listed(Source::AdobeDng)),
+                "Sony {model}"
+            );
+        }
+    }
 }
