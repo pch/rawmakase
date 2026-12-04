@@ -1225,7 +1225,7 @@ fn an_edit_saved_before_on_a_linear_scan_opens_unchanged_and_renders() {
     let manual =
         NegativeConversion::from_levels(FilmType::Colour, [0.5, 0.8, 1.1], [1.4, 1.7, 2.1]);
     for saved in [saved_before(false), saved_before(true), manual] {
-        assert_eq!(saved.decode, ScanDecode::SrgbCurve);
+        assert_eq!(saved.decode, ScanDecode::Earlier);
         let editor = editor_with_edit_saved_before(&ctx, saved.clone());
         assert_eq!(
             editor.core.document.edit.recipe().negative,
@@ -1251,7 +1251,7 @@ fn an_edit_saved_before_on_a_linear_scan_opens_unchanged_and_renders() {
             .edit
             .settle_start(crate::model::recipe::Recipe {
                 negative: Some(NegativeConversion {
-                    decode: ScanDecode::Linear,
+                    decode: ScanDecode::Current,
                     ..saved
                 }),
                 ..Default::default()
@@ -1279,7 +1279,7 @@ fn the_picker_and_auto_carry_an_edit_saved_before_into_the_linear_decode() {
         let mut editor = editor_with_edit_saved_before(&ctx, saved.clone());
         in_edit_frame(&ctx, &mut editor, |e| e.pick_film_base(8. / 64., 0.6));
         let picked = editor.core.document.edit.recipe().negative.clone().unwrap();
-        assert_eq!(picked.decode, ScanDecode::Linear);
+        assert_eq!(picked.decode, ScanDecode::Current);
         assert!(
             (0..3).all(|c| (picked.base[c] / rebate[c] - 1.).abs() < 1e-4),
             "{picked:?} {rebate:?}"
@@ -1305,7 +1305,7 @@ fn the_picker_and_auto_carry_an_edit_saved_before_into_the_linear_decode() {
         click(&ctx, &mut editor, "Auto levels");
         finish_auto(&ctx, &mut editor);
         let levelled = editor.core.document.edit.recipe().negative.clone().unwrap();
-        assert_eq!(levelled.decode, ScanDecode::Linear);
+        assert_eq!(levelled.decode, ScanDecode::Current);
         assert_eq!(levelled.base, saved.for_photo(&now.metadata).base);
         assert_eq!(last_step(&editor), ("Negative".into(), "Auto".into(), 1));
         assert!(!editor.core.document.auto.is_running());

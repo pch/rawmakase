@@ -1394,7 +1394,7 @@ fn a_conversion_saved_before_renders_its_film_alike_on_the_linear_decode() {
         let then = linear_scan(film, auto_scene(kind == FilmType::Colour), false);
         let now = linear_scan(film, auto_scene(kind == FilmType::Colour), true);
         let saved = auto(&then, &unlevelled(film, kind, false)).conversion;
-        assert_eq!(saved.decode, crate::model::negative::ScanDecode::SrgbCurve);
+        assert_eq!(saved.decode, crate::model::negative::ScanDecode::Earlier);
         let r = Recipe {
             negative: Some(saved.clone()),
             ..Default::default()
@@ -1445,7 +1445,7 @@ fn auto_carries_a_base_picked_before_into_the_linear_decode() {
     };
     let (picked_then, base_then) = clear(&then);
     let (picked_now, base_now) = clear(&now);
-    assert_eq!(picked_then.decode, ScanDecode::SrgbCurve);
+    assert_eq!(picked_then.decode, ScanDecode::Earlier);
     let carried = picked_then.for_photo(&now.metadata);
     assert!(
         relative_error(carried.base, base_now) < 1e-4,
@@ -1464,7 +1464,7 @@ fn auto_carries_a_base_picked_before_into_the_linear_decode() {
     };
     let from_saved = measure(picked_then);
     let from_now = measure(picked_now);
-    assert_eq!(from_saved.decode, ScanDecode::Linear);
+    assert_eq!(from_saved.decode, ScanDecode::Current);
     assert!(relative_error(from_saved.base, from_now.base) < 1e-4);
     assert!(
         (0..3).all(|c| (from_saved.dmax[c] - from_now.dmax[c]).abs() < 1e-3),
