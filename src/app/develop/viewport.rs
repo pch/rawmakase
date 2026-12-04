@@ -867,34 +867,18 @@ impl Editor {
                     rect.top() + c[3] * rect.height(),
                 ),
             );
-            for shade in [
-                Rect::from_min_max(rect.min, Pos2::new(rect.right(), cr.top())),
-                Rect::from_min_max(Pos2::new(rect.left(), cr.bottom()), rect.max),
-                Rect::from_min_max(
-                    Pos2::new(rect.left(), cr.top()),
-                    Pos2::new(cr.left(), cr.bottom()),
+            let mut crop_scene = crate::app::develop::tools::overlay_scene::OverlayScene::new();
+            crop_scene.push_crop_frame(
+                crate::app::develop::tools::overlay_scene::Rect2::from_min_max(
+                    [rect.min.x, rect.min.y],
+                    [rect.max.x, rect.max.y],
                 ),
-                Rect::from_min_max(
-                    Pos2::new(cr.right(), cr.top()),
-                    Pos2::new(rect.right(), cr.bottom()),
+                crate::app::develop::tools::overlay_scene::Rect2::from_min_max(
+                    [cr.min.x, cr.min.y],
+                    [cr.max.x, cr.max.y],
                 ),
-            ] {
-                ui.painter()
-                    .rect_filled(shade, 0., Color32::from_black_alpha(140));
-            }
-            // A dark edge outside the white one, so the frame shows on a bright photo.
-            ui.painter().rect_stroke(
-                cr,
-                0.,
-                Stroke::new(1., Color32::from_black_alpha(110)),
-                egui::StrokeKind::Outside,
             );
-            ui.painter().rect_stroke(
-                cr,
-                0.,
-                Stroke::new(1., Color32::WHITE),
-                egui::StrokeKind::Inside,
-            );
+            overlay::paint_scene(ui.painter(), &crop_scene);
             self.crop_guides_ui(ui, cr, rect);
             let on_screen = [cr.left(), cr.top(), cr.right(), cr.bottom()];
             // What a press takes, or what the drag holds: before the drag starts, what is
@@ -1089,13 +1073,10 @@ impl Editor {
             return;
         }
         let painter = ui.painter().with_clip_rect(crop);
-        for line in self.crop_guide_lines(crop.size().into()) {
-            let points: Vec<Pos2> = line.iter().map(|&p| crop.min + Vec2::from(p)).collect();
-            painter.add(egui::Shape::line(
-                points,
-                Stroke::new(1., Color32::from_white_alpha(110)),
-            ));
-        }
+        let lines = self.crop_guide_lines(crop.size().into());
+        let mut scene = crate::app::develop::tools::overlay_scene::OverlayScene::new();
+        scene.push_guide_grid([crop.min.x, crop.min.y], &lines, 110);
+        overlay::paint_scene(&painter, &scene);
     }
     /// The lines the crop guides draw over a crop `size` across, from its top-left corner:
     /// a grid while the Straighten ruler is drawn or the photo is turned, as in

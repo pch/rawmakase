@@ -11,6 +11,7 @@ mod live_brush_textures;
 pub(in crate::app) mod mask_gradient;
 pub(in crate::app) mod mask_tool;
 pub(in crate::app) mod overlay;
+pub(in crate::app) mod overlay_scene;
 pub(in crate::app) mod red_eye_tool;
 pub(in crate::app) mod retouch_tool;
 pub(in crate::app) mod spent_press;

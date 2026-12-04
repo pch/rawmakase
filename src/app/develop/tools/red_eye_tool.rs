@@ -14,7 +14,7 @@ use crate::edit_session::red_eye::{self as edit_red_eye, Click, CorrectionDrag, 
 use crate::edit_session::steps::Steps;
 use crate::model::image_frame::LongEdge;
 use crate::model::red_eye::{self as red_eye_model, EyeKind, EyeType, RedEyeOp};
-use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
+use eframe::egui::{self, Pos2, Rect, Vec2};
 
 pub(in crate::app) struct RedEyeTool {
     /// The Type menu: what a new correction corrects.
@@ -166,8 +166,9 @@ impl Editor {
                 crosshair(&painter, to_screen(op.center));
                 if let Some(c) = op.catchlight_at(units) {
                     let c = to_screen(c);
-                    painter.circle_stroke(c, 4., Stroke::new(2.5, Color32::from_black_alpha(110)));
-                    painter.circle_stroke(c, 4., Stroke::new(1., Color32::WHITE));
+                    let mut scene = crate::app::develop::tools::overlay_scene::OverlayScene::new();
+                    scene.push_catchlight([c.x, c.y]);
+                    crate::app::develop::tools::overlay::paint_scene(&painter, &scene);
                 }
             }
         }
@@ -409,26 +410,14 @@ fn circle_points(center: [f32; 2], radius: f32, units: LongEdge) -> Vec<[f32; 2]
     .outline(units, 72)
 }
 fn outline(painter: &egui::Painter, points: Vec<Pos2>, width: f32) {
-    painter.add(egui::Shape::closed_line(
-        points.clone(),
-        Stroke::new(width + 1.5, Color32::from_black_alpha(110)),
-    ));
-    painter.add(egui::Shape::closed_line(
-        points,
-        Stroke::new(width, Color32::from_white_alpha(230)),
-    ));
+    let mut scene = crate::app::develop::tools::overlay_scene::OverlayScene::new();
+    scene.push_closed_outline(points.into_iter().map(|p| [p.x, p.y]).collect(), width);
+    crate::app::develop::tools::overlay::paint_scene(painter, &scene);
 }
 fn crosshair(painter: &egui::Painter, at: Pos2) {
-    for (a, b) in [
-        (Vec2::new(-5., 0.), Vec2::new(5., 0.)),
-        (Vec2::new(0., -5.), Vec2::new(0., 5.)),
-    ] {
-        painter.line_segment(
-            [at + a, at + b],
-            Stroke::new(2.5, Color32::from_black_alpha(110)),
-        );
-        painter.line_segment([at + a, at + b], Stroke::new(1., Color32::WHITE));
-    }
+    let mut scene = crate::app::develop::tools::overlay_scene::OverlayScene::new();
+    scene.push_crosshair([at.x, at.y]);
+    crate::app::develop::tools::overlay::paint_scene(painter, &scene);
 }
 
 #[cfg(test)]

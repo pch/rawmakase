@@ -322,29 +322,17 @@ fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 
 /// A guide as Lightroom draws it: a line with a dark outline and its ends marked.
 fn guide_line(painter: &egui::Painter, a: Pos2, b: Pos2, selected: bool) {
-    let color = if selected {
-        Color32::from_rgb(255, 214, 80)
-    } else {
-        Color32::WHITE
-    };
-    painter.line_segment([a, b], Stroke::new(3., Color32::from_black_alpha(140)));
-    painter.line_segment([a, b], Stroke::new(1.2, color));
-    for end in [a, b] {
-        painter.circle_filled(end, 4.5, Color32::from_black_alpha(140));
-        painter.circle_filled(end, 3., color);
-    }
+    let mut scene = crate::app::develop::tools::overlay_scene::OverlayScene::new();
+    scene.push_guide_line([a.x, a.y], [b.x, b.y], selected);
+    crate::app::develop::tools::overlay::paint_scene(painter, &scene);
 }
 
 /// A square grid over `rect`, squares a twelfth of its long edge, as the Crop tool's.
 fn grid_lines(painter: &egui::Painter, rect: Rect) {
     let grid = crate::app::develop::tools::crop_tool::Guide::Grid.lines(0, rect.size().into());
-    for line in grid {
-        let points: Vec<Pos2> = line.iter().map(|&p| rect.min + Vec2::from(p)).collect();
-        painter.add(egui::Shape::line(
-            points,
-            Stroke::new(1., Color32::from_white_alpha(90)),
-        ));
-    }
+    let mut scene = crate::app::develop::tools::overlay_scene::OverlayScene::new();
+    scene.push_guide_grid([rect.min.x, rect.min.y], &grid, 90);
+    crate::app::develop::tools::overlay::paint_scene(painter, &scene);
 }
 
 /// Lightroom's loupe while a guide's end is placed: the photo around `at`, magnified,
