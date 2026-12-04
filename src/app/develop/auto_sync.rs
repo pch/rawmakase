@@ -320,17 +320,19 @@ impl Editor {
             let progress = BatchProgress::new(change.name(), targets.len());
             // A panic (in Upright's analysis, say) still finishes the batch.
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                crate::environment::catalogs().open(&catalog).map(|mut c| {
-                    crate::app::library::sync::synchronize(
-                        &mut c,
-                        Some(&source),
-                        &change,
-                        &targets,
-                        &defaults,
-                        &decoding,
-                        &progress,
-                    )
-                })
+                crate::catalog_environment::catalogs()
+                    .open(&catalog)
+                    .map(|mut c| {
+                        crate::app::library::sync::synchronize(
+                            &mut c,
+                            Some(&source),
+                            &change,
+                            &targets,
+                            &defaults,
+                            &decoding,
+                            &progress,
+                        )
+                    })
             }));
             let _ = tx.send(crate::app::library::sync::finished(
                 outcome, &change, &catalog,

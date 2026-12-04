@@ -260,11 +260,11 @@ pub(in crate::app) struct Thumbnails {
 }
 
 impl Thumbnails {
-    pub(in crate::app) fn new(ctx: egui::Context, kind: Kind) -> Self {
-        Self::with_render(ctx, kind, Renderer::new(kind))
+    pub(in crate::app) fn new(wake: crate::app::shell::host::Wake, kind: Kind) -> Self {
+        Self::with_render(wake, kind, Renderer::new(kind))
     }
     pub(in crate::app) fn with_render(
-        ctx: egui::Context,
+        wake: crate::app::shell::host::Wake,
         kind: Kind,
         mut render: impl Render,
     ) -> Self {
@@ -272,7 +272,7 @@ impl Thumbnails {
         let out = inbox.clone();
         let worker = Latest::new(move |work: Work| match work {
             Work::Release => render.reset(),
-            Work::Batch(job) => run(&mut render, &job, &out, &ctx),
+            Work::Batch(job) => run(&mut render, &job, &out, &wake),
         });
         Self {
             kind,
@@ -579,7 +579,12 @@ impl Thumbnails {
 
 /// Renders `job`'s tiles in order, reporting each to `inbox`, until it is
 /// cancelled. A cancelled tile reports nothing.
-fn run(render: &mut impl Render, job: &Job, inbox: &Mutex<Vec<Outcome>>, ctx: &egui::Context) {
+fn run(
+    render: &mut impl Render,
+    job: &Job,
+    inbox: &Mutex<Vec<Outcome>>,
+    wake: &crate::app::shell::host::Wake,
+) {
     let view = JobView {
         image: &job.image,
         recipe: &job.recipe,
@@ -630,7 +635,7 @@ fn run(render: &mut impl Render, job: &Job, inbox: &Mutex<Vec<Outcome>>, ctx: &e
             result,
         });
         drop(inbox);
-        ctx.request_repaint();
+        wake();
     }
 }
 

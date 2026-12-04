@@ -467,9 +467,11 @@ fn the_hdr_overlay_is_due_wherever_the_master_renders() {
     e.view.compare = Compare::Off;
     // A Sharpening slider held with Alt shows its gray view, which the
     // overlay's colors would cover.
-    e.view.sharpening_preview = Some(crate::develop::sharpening::SharpeningPreview::Masking);
+    e.view.alt_view = Some(crate::app::develop::state::AltView::Sharpening(
+        crate::develop::sharpening::SharpeningPreview::Masking,
+    ));
     assert!(e.hdr_overlay_due().is_err(), "a Sharpening view");
-    e.view.sharpening_preview = None;
+    e.view.alt_view = None;
     e.document.edit.setup_mut().highlights = 20.;
     assert!(e.hdr_overlay_due().is_err(), "refused in HDR");
     e.document.edit.setup_mut().highlights = 0.;
@@ -739,24 +741,17 @@ fn a_hidden_histogram_still_measures_the_hdr_master_for_the_readout() {
 #[test]
 fn the_gpus_hdr_master_shows_where_it_was_presented_at_the_headroom_due() {
     use crate::app::develop::hdr_preview::Presentation;
-    use crate::app::develop::state::Picture;
-    use crate::app::worker::HdrTexture;
+    use crate::app::develop::state::{Picture, PresentedHdr};
     let ctx = egui::Context::default();
     let mut e = hdr_editor(&ctx);
     let headroom = e.hdr_preview_due().unwrap().key.headroom();
-    let hdr = HdrTexture {
-        id: egui::TextureId::User(2),
-        size: [16, 12],
-        headroom,
-    };
+    let hdr = PresentedHdr::synthetic(egui::TextureId::User(2), [16, 12], headroom);
     e.preview.texture = Some(Picture::presented_with(
         egui::TextureId::User(1),
         [16, 12],
         Some(hdr),
     ));
     assert_eq!(e.hdr_presentation(), Presentation::Hdr { stops: 2. });
-    let drawn = e.preview.presented();
-    assert!(drawn.contains(&egui::TextureId::User(1)) && drawn.contains(&hdr.id));
     // Brighter: the display's headroom moved; until the GPU presents for it, the CPU's.
     e.view.hdr_display.headroom = 8.;
     assert_eq!(e.hdr_presentation(), Presentation::Rendering);
@@ -1143,7 +1138,7 @@ fn a_draft_region_stays_in_place_when_the_full_size_image_arrives() -> anyhow::R
     e.tx.send(Event::Rendered {
         id,
         pane: crate::app::worker::Pane::After,
-        preview: crate::app::worker::Preview::Pixels {
+        preview: crate::app::worker::PreviewSurface::CpuRgb8 {
             image: crate::rendered::Rendered {
                 width: w,
                 height: h,

@@ -16,6 +16,17 @@ pub const HIGHLIGHT_CLIP: f32 = 0.999;
 /// See [`HIGHLIGHT_CLIP`].
 pub const SHADOW_CLIP: f32 = 0.001;
 
+/// One end of the tonal range: the shadows, where channels clip at
+/// [`SHADOW_CLIP`], or the highlights, at [`HIGHLIGHT_CLIP`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipSide {
+    Shadows,
+    Highlights,
+}
+impl ClipSide {
+    pub const BOTH: [Self; 2] = [Self::Shadows, Self::Highlights];
+}
+
 /// Per channel, how many pixels clip: at or above [`HIGHLIGHT_CLIP`], at or
 /// below [`SHADOW_CLIP`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

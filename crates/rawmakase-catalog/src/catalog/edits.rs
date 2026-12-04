@@ -122,10 +122,32 @@ impl Catalog {
         was: &Identity,
         now: &Identity,
     ) -> Result<bool> {
-        let refreshed = self
-            .db
-            .write_immediate(|w| super::edit_rows::refresh_identity(w, id, was, now))?;
-        Ok(refreshed == super::edit_rows::Refresh::Done)
+        self.follow_rewritten_files(&[id], was, now)
+    }
+    /// Rebinds every saved edit among `ids` (a master and its virtual copies
+    /// sharing one rewritten file) from `was` to `now` in a single write
+    /// transaction, so either every photo in the family follows or none does.
+    /// Returns whether at least one edit was bound again.
+    pub fn follow_rewritten_files(
+        &mut self,
+        ids: &[PhotoId],
+        was: &Identity,
+        now: &Identity,
+    ) -> Result<bool> {
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        self.db.write_immediate(|w| {
+            let mut any = false;
+            for &id in ids {
+                if super::edit_rows::refresh_identity(w, id, was, now)?
+                    == super::edit_rows::Refresh::Done
+                {
+                    any = true;
+                }
+            }
+            Ok(any)
+        })
     }
     /// The photo's spots and masks, saved apart from its recipe.
     fn local_edits(&self, id: PhotoId) -> Result<crate::model::recipe::LocalEdits> {

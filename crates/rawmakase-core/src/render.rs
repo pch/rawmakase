@@ -495,7 +495,6 @@ fn display(part: Part) -> gpu::Display {
         scope: None,
         samples: false,
         pixels: true,
-        drawn: Vec::new(),
     }
 }
 

@@ -661,7 +661,10 @@ fn asynchronous_edits_and_out_of_frame_undo_invalidate_guards() {
     // Direct worker-style recipe changes must also be caught before a frame snapshot.
     e.document.edit.setup_mut().straighten = 1.;
     let frame = e.begin_edit_frame();
-    e.finish_edit_frame(frame, &ctx);
+    e.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert!(json(e.command_state())["revision"].as_u64().unwrap() > after_undo);
 }
 
@@ -815,7 +818,10 @@ fn ui_edit_during_dial_gesture_has_its_own_undo_step() {
     let exposure = e.document.edit.recipe().exposure;
     let frame = e.begin_edit_frame();
     e.toggle_treatment();
-    e.finish_edit_frame(frame, &ctx);
+    e.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert!(e.document.edit.recipe().effects.monochrome);
     e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
         .unwrap();
@@ -841,7 +847,10 @@ fn idle_frames_keep_turns_grouped_but_transport_changes_split_them() {
         )
         .unwrap();
         let frame = e.begin_edit_frame();
-        e.finish_edit_frame(frame, &ctx);
+        e.finish_edit_frame(
+            frame,
+            crate::app::develop::editing::frame_input_from_ctx(&ctx),
+        );
     }
     let midi_exposure = e.document.edit.recipe().exposure;
     e.execute_command(
@@ -1196,7 +1205,10 @@ fn an_edit_during_a_turn_is_named_after_the_turn_ends() {
     let frame = e.begin_edit_frame();
     e.document.edit.recipe_mut().contrast = 0.2;
     e.step_name.name("Contrast".into(), "+20".into());
-    e.finish_edit_frame(frame, &ctx);
+    e.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert!(!e.automation.has_turn());
     let (steps, applied) = e.document.edit.history().steps();
     let names: Vec<&str> = steps[..applied].iter().map(|s| s.name.as_str()).collect();
@@ -1222,4 +1234,44 @@ fn photos_are_found_by_capture_date() {
     assert!(!lists_photo(&nara, "img", Some("2026-09-25")));
     assert!(!lists_photo(&undated, "", Some("2026")));
     assert!(lists_photo(&undated, "", None));
+}
+
+/// Commands read live `host.pointer_down` rather than assuming released, so a
+/// command arriving while the user holds a pointer drag keeps the gesture open.
+#[test]
+fn command_preserves_live_host_pointer_hold_for_open_gesture() {
+    use crate::app::shell::host::HostState;
+    use std::time::Instant;
+
+    let (mut e, ctx) = editor();
+    let now = Instant::now();
+    e.tick(HostState {
+        pointer_down: true,
+        ..HostState::visible_at(now)
+    });
+    e.execute_command(
+        Command::new(Operation::Set(Param::Setting(ParameterId::Exposure), 0.5)),
+        &ctx,
+    )
+    .unwrap();
+    assert!(
+        e.document.edit.history().in_gesture(),
+        "held host pointer must keep the command's gesture open"
+    );
+
+    // A stale pointer_down while unfocused must not keep the gesture open.
+    e.tick(HostState {
+        focused: false,
+        pointer_down: true,
+        ..HostState::visible_at(now)
+    });
+    e.execute_command(
+        Command::new(Operation::Set(Param::Setting(ParameterId::Exposure), 0.75)),
+        &ctx,
+    )
+    .unwrap();
+    assert!(
+        !e.document.edit.history().in_gesture(),
+        "unfocused stale pointer_down must not keep the gesture open"
+    );
 }

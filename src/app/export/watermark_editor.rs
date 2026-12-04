@@ -3,6 +3,8 @@
 //! shadow and effects. Watermarks are kept as presets, a graphic one with
 //! its own copy of the image.
 use super::Editor;
+use crate::app::shell::dialogs::DialogPurpose;
+use crate::app::shell::host::{DialogId, FileFilter, HostRequest};
 use crate::app::ui::design::{Tone, button, radius, size, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{modal_frame, primary_button};
@@ -10,7 +12,6 @@ use crate::rendered::unit_to_u8;
 use crate::watermark::{self, Align, Anchor, Size, Style, Watermark};
 use eframe::egui::{self, Color32, Sense, Vec2};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 
 const WIDTH: f32 = 920.;
 const HEIGHT: f32 = 620.;
@@ -23,8 +24,10 @@ pub(super) struct WatermarkEditor {
     original: Option<String>,
     /// An image chosen for a graphic watermark, copied when it is saved.
     source: Option<PathBuf>,
-    /// The chooser's answer, from its own thread.
-    picked: Arc<Mutex<Option<PathBuf>>>,
+    /// In-flight host file chooser id for the graphic watermark image, if any.
+    picking: Option<DialogId>,
+    /// Set by the Choose… button during draw and dispatched after the modal closes its borrow.
+    choose_image: bool,
     /// The mark as last drawn for the preview, and what it was drawn from.
     preview: Option<(String, Option<(egui::TextureHandle, egui::Rect)>)>,
     /// The image or font the preview draws with, kept while only the
@@ -71,7 +74,8 @@ impl WatermarkEditor {
             watermark,
             original,
             source: None,
-            picked: Default::default(),
+            picking: None,
+            choose_image: false,
             preview: None,
             loaded: None,
             notice: Notice::None,
@@ -86,11 +90,6 @@ impl Editor {
         let Some(mut state) = self.exports.watermark_editor.take() else {
             return;
         };
-        if let Some(path) = state.picked.lock().ok().and_then(|mut p| p.take()) {
-            state.source = Some(path);
-            state.watermark.style = Style::Graphic;
-            state.preview = None;
-        }
         let photo = self
             .preview
             .texture
@@ -125,7 +124,7 @@ impl Editor {
                     .auto_shrink(false)
                     .show(&mut content, |ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(space::M, space::S);
-                        controls(ui, &mut state, ctx);
+                        controls(ui, &mut state);
                     });
                 let footer = egui::Rect::from_min_max(
                     egui::pos2(rect.left() + 24., rect.bottom() - 56.),
@@ -242,8 +241,78 @@ impl Editor {
                 self.exports.watermarks = self.watermarks().presets();
             }
             Some(false) => {}
-            None => self.exports.watermark_editor = Some(state),
+            None => {
+                let choose_image = std::mem::take(&mut state.choose_image);
+                self.exports.watermark_editor = Some(state);
+                if choose_image {
+                    self.choose_watermark_image();
+                }
+            }
         }
+    }
+
+    /// Opens the host file chooser for a graphic watermark image.
+    pub(in crate::app) fn choose_watermark_image(&mut self) {
+        if self
+            .exports
+            .watermark_editor
+            .as_ref()
+            .is_none_or(|state| state.picking.is_some())
+        {
+            return;
+        }
+        let id = self.request_file_dialog(
+            HostRequest::PickFile {
+                title: None,
+                directory: None,
+                filters: vec![FileFilter::new(
+                    watermark::image_formats_named(),
+                    &watermark::image_extensions(),
+                )],
+                multiple: false,
+            },
+            DialogPurpose::WatermarkImage,
+        );
+        if let Some(state) = self.exports.watermark_editor.as_mut() {
+            state.picking = Some(id);
+        }
+    }
+
+    /// Applies the host file chooser result for a graphic watermark image when
+    /// `id` matches the editor's active request.
+    pub(in crate::app) fn finish_watermark_image_pick(
+        &mut self,
+        id: DialogId,
+        path: Option<PathBuf>,
+    ) {
+        let Some(state) = self.exports.watermark_editor.as_mut() else {
+            return;
+        };
+        if state.picking != Some(id) {
+            return;
+        }
+        state.picking = None;
+        if let Some(path) = path {
+            state.source = Some(path);
+            state.watermark.style = Style::Graphic;
+            state.preview = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn open_watermark_editor_for_test(&mut self) {
+        let marks = self.watermarks();
+        let ctx = self.context.clone();
+        self.exports.watermark_editor =
+            Some(WatermarkEditor::new(Watermark::default(), marks, &ctx));
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn watermark_editor_source_for_test(&self) -> Option<&std::path::Path> {
+        self.exports
+            .watermark_editor
+            .as_ref()
+            .and_then(|s| s.source.as_deref())
     }
     /// Changes the settings Export with Previous uses, when they use the
     /// watermark `name`.
@@ -486,7 +555,7 @@ fn choices<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T,
 
 /// Style, image or text options, shadow and effects, as Lightroom's
 /// editor has them.
-fn controls(ui: &mut egui::Ui, state: &mut WatermarkEditor, ctx: &egui::Context) {
+fn controls(ui: &mut egui::Ui, state: &mut WatermarkEditor) {
     ui.spacing_mut().item_spacing.y = space::XS;
     let w = &mut state.watermark;
     heading(ui, "Watermark Style");
@@ -509,22 +578,11 @@ fn controls(ui: &mut egui::Ui, state: &mut WatermarkEditor, ctx: &egui::Context)
                     .or_else(|| w.image.clone())
                     .unwrap_or_else(|| format!("A {} image", watermark::image_formats_named()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Choose…").clicked() {
-                        let picked = state.picked.clone();
-                        let ctx = ctx.clone();
-                        std::thread::spawn(move || {
-                            if let Some(file) = rfd::FileDialog::new()
-                                .add_filter(
-                                    watermark::image_formats_named(),
-                                    &watermark::image_extensions(),
-                                )
-                                .pick_file()
-                                && let Ok(mut slot) = picked.lock()
-                            {
-                                *slot = Some(file);
-                            }
-                            ctx.request_repaint();
-                        });
+                    if ui
+                        .add_enabled(state.picking.is_none(), egui::Button::new("Choose…"))
+                        .clicked()
+                    {
+                        state.choose_image = true;
                     }
                     ui.add(
                         egui::Label::new(

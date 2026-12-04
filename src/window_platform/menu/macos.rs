@@ -1,4 +1,4 @@
-use super::{Action, KeyEquivalent};
+use crate::platform::menu::{Action, KeyEquivalent};
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, sel,
 };

@@ -213,6 +213,9 @@ impl Editor {
         if self.document.edit.history().in_gesture() {
             self.document.edit.finish_gesture();
         }
+        // Apply any remembered crop aspect before snapshotting the recipe so
+        // Auto's whole-recipe write preserves the crop as its own prior step.
+        self.ensure_aspect_read();
         let step = match kind {
             AutoKind::Settings => Step::new("Auto Settings", ""),
             AutoKind::WhiteBalance => Step::new("White Balance", "Auto"),

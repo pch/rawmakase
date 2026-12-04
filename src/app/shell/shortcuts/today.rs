@@ -110,7 +110,7 @@ pub(super) const GENERAL: &[Shortcut] = &[
 ];
 pub(super) const DEVELOP: &[Shortcut] = &[
     ("R", "Crop & Straighten"),
-    ("Return", "Finish the crop"),
+    ("Return / double-click", "Finish the crop"),
     ("X", "Swap the crop's orientation"),
     ("A", "Lock or unlock the crop's aspect"),
     ("O / Shift+O", "Next crop overlay / turn it"),
@@ -205,6 +205,10 @@ pub(super) const DEVELOP: &[Shortcut] = &[
     (
         "Option+drag",
         "Sharpening slider: grayscale view while held",
+    ),
+    (
+        "Option+drag",
+        "Exposure, Highlights, Shadows, Whites, Blacks: clipping view while held",
     ),
     ("Up / Down", "Nudge the hovered slider (Shift: 10)"),
     (". / ,", "Select the next / previous Basic slider"),

@@ -174,6 +174,29 @@ impl Editor {
         if !self.ready_for_catalog() || !self.activity.begin_dialog() {
             return;
         }
+        match source {
+            Some(source) => self.run_import_lightroom_here(source, ctx),
+            None => {
+                self.request_file_dialog(
+                    crate::app::shell::host::HostRequest::PickFile {
+                        title: None,
+                        directory: None,
+                        filters: vec![crate::app::shell::host::FileFilter::new(
+                            "Lightroom catalog",
+                            &["lrcat"],
+                        )],
+                        multiple: false,
+                    },
+                    crate::app::shell::dialogs::DialogPurpose::CatalogImportLightroomHere,
+                );
+            }
+        }
+    }
+    pub(in crate::app) fn run_import_lightroom_here(
+        &mut self,
+        source: PathBuf,
+        ctx: &egui::Context,
+    ) {
         let place = self.default_catalog();
         let tx = self.tx.clone();
         let ctx = ctx.clone();
@@ -183,14 +206,7 @@ impl Editor {
             tx,
             ctx.clone(),
             move |tx| {
-                let result = (|| -> anyhow::Result<Option<CatalogLocation>> {
-                    let Some(source) = source.or_else(|| {
-                        rfd::FileDialog::new()
-                            .add_filter("Lightroom catalog", &["lrcat"])
-                            .pick_file()
-                    }) else {
-                        return Ok(None);
-                    };
+                let result = (|| -> anyhow::Result<CatalogLocation> {
                     let stem = source.file_stem().unwrap_or_default().to_string_lossy();
                     // A name not taken yet: "Catalog", "Catalog 2"…
                     let destination = (1..)
@@ -205,16 +221,16 @@ impl Editor {
                         source.file_name().unwrap_or_default().to_string_lossy()
                     )));
                     ctx.request_repaint();
-                    Ok(Some(CatalogLocation::File(
+                    Ok(CatalogLocation::File(
                         crate::catalog::lightroom::import_lightroom(
-                            crate::environment::catalogs(),
+                            crate::catalog_environment::catalogs(),
                             &source,
                             &destination,
                         )?,
-                    )))
+                    ))
                 })();
                 let event = match result {
-                    Ok(Some(location)) => imported(reopened(
+                    Ok(location) => imported(reopened(
                         &location,
                         &libraries,
                         &keyword_sets,
@@ -223,7 +239,6 @@ impl Editor {
                         tx,
                         &ctx,
                     )),
-                    Ok(None) => Event::DialogClosed,
                     Err(e) => Event::CatalogReady(Err(format!("{e:#}"))),
                 };
                 let _ = tx.send(event);
@@ -250,7 +265,7 @@ impl Editor {
             move |tx| {
                 let result = (|| -> anyhow::Result<_> {
                     if create && !path.exists() {
-                        crate::environment::catalogs()
+                        crate::catalog_environment::catalogs()
                             .create(&path)?
                             .add_default_smart_collections()?;
                     }
@@ -284,177 +299,318 @@ impl Editor {
             _ => self.activity.begin_dialog(),
         }
     }
-    pub(in crate::app) fn catalog_dialog(&mut self, kind: CatalogDialog, ctx: &egui::Context) {
+    pub(in crate::app) fn catalog_dialog(&mut self, kind: CatalogDialog, _ctx: &egui::Context) {
         if !self.begin_catalog_dialog(&kind) {
             return;
         }
+        use crate::app::shell::dialogs::{DialogPurpose, catalog_filter};
+        use crate::app::shell::host::{FileFilter, HostRequest};
+        match kind {
+            CatalogDialog::Create => {
+                self.request_file_dialog(
+                    HostRequest::SaveFile {
+                        title: None,
+                        directory: None,
+                        file_name: Some("Photos.rawmakase".into()),
+                        filters: vec![catalog_filter()],
+                    },
+                    DialogPurpose::CatalogCreate,
+                );
+            }
+            CatalogDialog::Open => {
+                self.request_file_dialog(
+                    HostRequest::PickFile {
+                        title: None,
+                        directory: None,
+                        filters: vec![catalog_filter()],
+                        multiple: false,
+                    },
+                    DialogPurpose::CatalogOpen,
+                );
+            }
+            CatalogDialog::ImportLightroom => {
+                self.request_file_dialog(
+                    HostRequest::PickFile {
+                        title: None,
+                        directory: None,
+                        filters: vec![FileFilter::new("Lightroom catalog", &["lrcat"])],
+                        multiple: false,
+                    },
+                    DialogPurpose::CatalogImportLightroomSource,
+                );
+            }
+            CatalogDialog::ImportCatalog => {
+                if self.library.is_none() {
+                    self.activity.finish_dialog();
+                    self.messages.fail("Open a catalog first");
+                    return;
+                }
+                self.request_file_dialog(
+                    HostRequest::PickFile {
+                        title: Some("Import from Another Catalog".into()),
+                        directory: None,
+                        filters: vec![catalog_filter()],
+                        multiple: false,
+                    },
+                    DialogPurpose::CatalogImportCatalog,
+                );
+            }
+            CatalogDialog::Folder(action) => {
+                let Some(library) = &self.library else {
+                    self.activity.finish_dialog();
+                    self.messages.fail("Open a catalog first");
+                    return;
+                };
+                let current = library.session.catalog().location().clone();
+                if matches!(action, FolderAction::Add) {
+                    self.request_file_dialog(
+                        HostRequest::PickFolder {
+                            title: Some("Add photo folder".into()),
+                            directory: None,
+                        },
+                        DialogPurpose::CatalogFolder { action, current },
+                    );
+                } else {
+                    // Find Missing Folder resolves its starting directory off the UI
+                    // thread so `prepare_filesystem_bridge` and `is_dir` on network
+                    // mounts never block the window.
+                    let action_ok = action.clone();
+                    let current_ok = current.clone();
+                    crate::app::task::spawn(
+                        self.tx.clone(),
+                        self.context.clone(),
+                        move |tx| {
+                            crate::platform::network::prepare_filesystem_bridge();
+                            let directory = crate::catalog_environment::catalogs()
+                                .open(&current_ok)
+                                .ok()
+                                .and_then(|cat| suggestion(&cat, &action_ok));
+                            let _ = tx.send(Event::CatalogFolderDirectory {
+                                action: action_ok,
+                                current: current_ok,
+                                directory,
+                            });
+                        },
+                        move |tx, _| {
+                            let _ = tx.send(Event::CatalogFolderDirectory {
+                                action,
+                                current,
+                                directory: None,
+                            });
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    pub(in crate::app) fn run_catalog_create(&mut self, path: PathBuf, ctx: &egui::Context) {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
-        let current = self
-            .library
-            .as_ref()
-            .map(|l| l.session.catalog().location().clone());
         let libraries = self.libraries.clone();
         let keyword_sets = self.keyword_sets.clone();
         crate::app::task::spawn(
             tx,
             ctx.clone(),
             move |tx| {
-                // Sidecars of the folder added that could not be read, and
-                // folders it skipped.
+                let result = (|| -> anyhow::Result<CatalogLocation> {
+                    crate::catalog_environment::catalogs()
+                        .create(&path)?
+                        .add_default_smart_collections()?;
+                    Ok(CatalogLocation::File(path))
+                })();
+                let event = match result {
+                    Ok(location) => {
+                        let _ = tx.send(Event::CatalogWorking(format!(
+                            "Opening {}…",
+                            location.name()
+                        )));
+                        ctx.request_repaint();
+                        reopened(
+                            &location,
+                            &libraries,
+                            &keyword_sets,
+                            true,
+                            Default::default(),
+                            tx,
+                            &ctx,
+                        )
+                    }
+                    Err(e) => Event::CatalogReady(Err(format!("{e:#}"))),
+                };
+                let _ = tx.send(event);
+            },
+            |tx, error| {
+                let _ = tx.send(Event::CatalogReady(Err(error)));
+            },
+        );
+    }
+
+    pub(in crate::app) fn run_catalog_open(&mut self, path: PathBuf, ctx: &egui::Context) {
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let libraries = self.libraries.clone();
+        let keyword_sets = self.keyword_sets.clone();
+        crate::app::task::spawn(
+            tx,
+            ctx.clone(),
+            move |tx| {
+                let location = CatalogLocation::File(path);
+                let _ = tx.send(Event::CatalogWorking(format!(
+                    "Opening {}…",
+                    location.name()
+                )));
+                ctx.request_repaint();
+                let event = reopened(
+                    &location,
+                    &libraries,
+                    &keyword_sets,
+                    true,
+                    Default::default(),
+                    tx,
+                    &ctx,
+                );
+                let _ = tx.send(event);
+            },
+            |tx, error| {
+                let _ = tx.send(Event::CatalogReady(Err(error)));
+            },
+        );
+    }
+
+    pub(in crate::app) fn run_catalog_import_lightroom(
+        &mut self,
+        source: PathBuf,
+        destination: PathBuf,
+        ctx: &egui::Context,
+    ) {
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let libraries = self.libraries.clone();
+        let keyword_sets = self.keyword_sets.clone();
+        crate::app::task::spawn(
+            tx,
+            ctx.clone(),
+            move |tx| {
+                let _ = tx.send(Event::CatalogWorking(format!(
+                    "Importing {}…",
+                    source.file_name().unwrap_or_default().to_string_lossy()
+                )));
+                ctx.request_repaint();
+                let result = crate::catalog::lightroom::import_lightroom(
+                    crate::catalog_environment::catalogs(),
+                    &source,
+                    &destination,
+                )
+                .map(CatalogLocation::File);
+                let event = match result {
+                    Ok(location) => {
+                        let _ = tx.send(Event::CatalogWorking(format!(
+                            "Opening {}…",
+                            location.name()
+                        )));
+                        ctx.request_repaint();
+                        imported(reopened(
+                            &location,
+                            &libraries,
+                            &keyword_sets,
+                            true,
+                            Default::default(),
+                            tx,
+                            &ctx,
+                        ))
+                    }
+                    Err(e) => Event::CatalogReady(Err(format!("{e:#}"))),
+                };
+                let _ = tx.send(event);
+            },
+            |tx, error| {
+                let _ = tx.send(Event::CatalogReady(Err(error)));
+            },
+        );
+    }
+
+    pub(in crate::app) fn run_catalog_folder_action(
+        &mut self,
+        action: FolderAction,
+        current: CatalogLocation,
+        path: PathBuf,
+        ctx: &egui::Context,
+    ) {
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let libraries = self.libraries.clone();
+        let keyword_sets = self.keyword_sets.clone();
+        let relinks = matches!(
+            action,
+            FolderAction::RelinkRoot(_) | FolderAction::RelinkFolder(..)
+        );
+        crate::app::task::spawn(
+            tx,
+            ctx.clone(),
+            move |tx| {
                 let mut report = crate::catalog::SidecarReport::default();
                 let mut conflicts = Vec::new();
-                // Create, Open and Import Lightroom open the catalog the user
-                // chose; a folder change reads the open one again.
-                let chosen = !matches!(kind, CatalogDialog::Folder(_));
-                let import = matches!(kind, CatalogDialog::ImportLightroom);
-                let relinks = matches!(
-                    kind,
-                    CatalogDialog::Folder(
-                        FolderAction::RelinkRoot(_) | FolderAction::RelinkFolder(..)
-                    )
-                );
-                let mut handed_off = false;
                 let result = (|| -> anyhow::Result<Option<CatalogLocation>> {
-                    Ok(match kind {
-                        CatalogDialog::Create => {
-                            let Some(path) = catalog_file_dialog()
-                                .set_file_name("Photos.rawmakase")
-                                .save_file()
-                            else {
+                    let mut cat = crate::catalog_environment::catalogs().open(&current)?;
+                    let ask = |question| {
+                        let _ = tx.send(Event::FolderQuestion(Box::new(question)));
+                    };
+                    match action {
+                        FolderAction::Add => {
+                            let added = cat.import_folder(
+                                &path,
+                                &crate::catalog_session::new_photo_defaults(),
+                                &[],
+                            )?;
+                            if !added.ambiguous.is_empty() {
+                                ask(FolderQuestion::Ambiguous {
+                                    catalog: current,
+                                    folder: path,
+                                    open: added.ambiguous,
+                                    chosen: Vec::new(),
+                                });
                                 return Ok(None);
-                            };
-                            crate::environment::catalogs()
-                                .create(&path)?
-                                .add_default_smart_collections()?;
-                            Some(CatalogLocation::File(path))
-                        }
-                        CatalogDialog::Open => {
-                            catalog_file_dialog().pick_file().map(CatalogLocation::File)
-                        }
-                        CatalogDialog::ImportLightroom => {
-                            let Some(source) = rfd::FileDialog::new()
-                                .add_filter("Lightroom catalog", &["lrcat"])
-                                .pick_file()
-                            else {
-                                return Ok(None);
-                            };
-                            let Some(destination) = catalog_file_dialog()
-                                .set_file_name(format!(
-                                    "{}.rawmakase",
-                                    source.file_stem().unwrap_or_default().to_string_lossy()
-                                ))
-                                .save_file()
-                            else {
-                                return Ok(None);
-                            };
-                            let _ = tx.send(Event::CatalogWorking(format!(
-                                "Importing {}…",
-                                source.file_name().unwrap_or_default().to_string_lossy()
-                            )));
-                            ctx.request_repaint();
-                            Some(CatalogLocation::File(
-                                crate::catalog::lightroom::import_lightroom(
-                                    crate::environment::catalogs(),
-                                    &source,
-                                    &destination,
-                                )?,
-                            ))
-                        }
-                        CatalogDialog::ImportCatalog => {
-                            let _ = current
-                                .as_ref()
-                                .ok_or_else(|| anyhow::anyhow!("Open a catalog first"))?;
-                            let Some(source) = catalog_file_dialog()
-                                .set_title("Import from Another Catalog")
-                                .pick_file()
-                            else {
-                                return Ok(None);
-                            };
-                            handed_off = true;
-                            let _ = tx.send(Event::CatalogImportPicked(source));
-                            ctx.request_repaint();
-                            return Ok(None);
-                        }
-                        CatalogDialog::Folder(action) => {
-                            crate::platform::network::prepare_filesystem_bridge();
-                            let current =
-                                current.ok_or_else(|| anyhow::anyhow!("Open a catalog first"))?;
-                            let mut cat = crate::environment::catalogs().open(&current)?;
-                            let mut dialog = rfd::FileDialog::new().set_title(match action {
-                                FolderAction::Add => "Add photo folder",
-                                _ => "Find missing folder on this computer",
-                            });
-                            // Where another computer has it, when that is here too.
-                            if let Some(there) = suggestion(&cat, &action) {
-                                dialog = dialog.set_directory(there);
                             }
-                            let Some(path) = dialog.pick_folder() else {
-                                return Ok(None);
-                            };
-                            let ask = |question| {
-                                let _ = tx.send(Event::FolderQuestion(Box::new(question)));
-                            };
-                            match action {
-                                FolderAction::Add => {
-                                    let added = cat.import_folder(
-                                        &path,
-                                        &crate::catalog_session::new_photo_defaults(),
-                                        &[],
-                                    )?;
-                                    if !added.ambiguous.is_empty() {
-                                        ask(FolderQuestion::Ambiguous {
-                                            catalog: current,
-                                            folder: path,
-                                            open: added.ambiguous,
-                                            chosen: Vec::new(),
-                                        });
-                                        return Ok(None);
-                                    }
-                                    report = added.report;
-                                    conflicts = added.conflicts;
-                                }
-                                FolderAction::RelinkRoot(root) => {
-                                    let overrides = cat.root_overrides(root)?;
-                                    if !overrides.is_empty() {
-                                        ask(FolderQuestion::Overrides {
-                                            catalog: current,
-                                            root,
-                                            relative: String::new(),
-                                            path,
-                                            overrides,
-                                        });
-                                        return Ok(None);
-                                    }
-                                    cat.relink_root(root, &path)?
-                                }
-                                FolderAction::RelinkFolder(root, relative) => {
-                                    let overrides = cat.folder_overrides(root, &relative)?;
-                                    if !overrides.is_empty() {
-                                        ask(FolderQuestion::Overrides {
-                                            catalog: current,
-                                            root,
-                                            relative,
-                                            path,
-                                            overrides,
-                                        });
-                                        return Ok(None);
-                                    }
-                                    cat.relink_folder_at(
-                                        root,
-                                        &relative,
-                                        &path,
-                                        crate::catalog::Overrides::Keep,
-                                    )?
-                                }
-                            }
-                            Some(current)
+                            report = added.report;
+                            conflicts = added.conflicts;
                         }
-                    })
+                        FolderAction::RelinkRoot(root) => {
+                            let overrides = cat.root_overrides(root)?;
+                            if !overrides.is_empty() {
+                                ask(FolderQuestion::Overrides {
+                                    catalog: current,
+                                    root,
+                                    relative: String::new(),
+                                    path,
+                                    overrides,
+                                });
+                                return Ok(None);
+                            }
+                            cat.relink_root(root, &path)?
+                        }
+                        FolderAction::RelinkFolder(root, relative) => {
+                            let overrides = cat.folder_overrides(root, &relative)?;
+                            if !overrides.is_empty() {
+                                ask(FolderQuestion::Overrides {
+                                    catalog: current,
+                                    root,
+                                    relative,
+                                    path,
+                                    overrides,
+                                });
+                                return Ok(None);
+                            }
+                            cat.relink_folder_at(
+                                root,
+                                &relative,
+                                &path,
+                                crate::catalog::Overrides::Keep,
+                            )?
+                        }
+                    }
+                    Ok(Some(current))
                 })();
-                if handed_off {
-                    return;
-                }
                 if let Ok(Some(location)) = &result {
                     let _ = tx.send(Event::CatalogWorking(format!(
                         "Opening {}…",
@@ -469,16 +625,15 @@ impl Editor {
                             report,
                             conflicts,
                         };
-                        let event = reopened(
+                        reopened(
                             &location,
                             &libraries,
                             &keyword_sets,
-                            chosen,
+                            false,
                             change,
                             tx,
                             &ctx,
-                        );
-                        if import { imported(event) } else { event }
+                        )
                     }
                     Ok(None) => Event::DialogClosed,
                     Err(e) => Event::CatalogReady(Err(format!("{e:#}"))),
@@ -520,7 +675,7 @@ impl Editor {
             move |tx| {
                 let result = (|| -> anyhow::Result<_> {
                     crate::platform::network::prepare_filesystem_bridge();
-                    crate::environment::catalogs()
+                    crate::catalog_environment::catalogs()
                         .open(&current)?
                         .import_catalog(&source, || true)
                 })();
@@ -606,7 +761,7 @@ impl Editor {
             move |tx| {
                 let mut imported = Vec::new();
                 let result = (|| -> anyhow::Result<_> {
-                    let mut catalog = crate::environment::catalogs().open(&current)?;
+                    let mut catalog = crate::catalog_environment::catalogs().open(&current)?;
                     let defaults = crate::catalog_session::new_photo_defaults();
                     let mut report = crate::catalog::SidecarReport::default();
                     let mut conflicts = Vec::new();
@@ -725,7 +880,7 @@ impl Editor {
             ctx.clone(),
             move |tx| {
                 let result = (|| -> anyhow::Result<_> {
-                    let added = crate::environment::catalogs()
+                    let added = crate::catalog_environment::catalogs()
                         .open(&current)?
                         .import_folder(
                             &folder,
@@ -1191,10 +1346,6 @@ impl Editor {
                 .fail(format!("Virtual copy not removed: {e:#}")),
         }
     }
-}
-/// A file dialog for RAWmakase catalogs.
-pub(in crate::app) fn catalog_file_dialog() -> rfd::FileDialog {
-    rfd::FileDialog::new().add_filter("RAWmakase catalog", &["rawmakase"])
 }
 /// Where another computer has the root or folder of `action`, when that
 /// path is on this computer too: the place Find Missing Folder starts.

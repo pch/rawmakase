@@ -435,7 +435,7 @@ impl Editor {
                 if let Some(hook) = hook {
                     hook();
                 }
-                let result = crate::environment::catalogs()
+                let result = crate::catalog_environment::catalogs()
                     .open(&reading.catalog)
                     .map_err(catalog_error)
                     .and_then(|catalog| reading.finish(Some(&catalog), &cancel));
@@ -747,7 +747,7 @@ impl Editor {
                 if let Some(hook) = hook {
                     hook();
                 }
-                done.outcome = crate::environment::catalogs()
+                done.outcome = crate::catalog_environment::catalogs()
                     .open(&done.catalog)
                     .map_err(|e| format!("{e:#}"))
                     .map(|mut catalog| {

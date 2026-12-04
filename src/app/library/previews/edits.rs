@@ -4,9 +4,9 @@ use super::render::{finished_entry, plain_of, preview_tags, render_edited, rende
 use super::source::{EditSource, PreviewAi};
 use super::thumbnails::Worker;
 use crate::app::preferences::monitor::DisplayProfile;
+use crate::app::shell::host::Wake;
 use crate::catalog::PhotoId;
 use crate::catalog::preview_cache::{PreviewCache, Previews, Stamp, StoreOutcome};
-use eframe::egui;
 use rawmakase_cancel::Cancel;
 use rawmakase_decode::ai::cache::AiCache;
 use std::{
@@ -338,29 +338,29 @@ enum Step {
 pub(in crate::app::library) fn spawn_edited(
     previews: Previews,
     wanted: Wanted,
-    ctx: egui::Context,
+    wake: Wake,
 ) -> Worker<EditQueue, EditResult> {
-    spawn_edited_with(previews, wanted, ctx, render_edited)
+    spawn_edited_with(previews, wanted, wake, render_edited)
 }
 pub(super) fn spawn_edited_with(
     previews: Previews,
     wanted: Wanted,
-    ctx: egui::Context,
+    wake: Wake,
     render: RenderEdited,
 ) -> Worker<EditQueue, EditResult> {
-    spawn_edited_with_ai(previews, wanted, ctx, render, render_edited_with_ai)
+    spawn_edited_with_ai(previews, wanted, wake, render, render_edited_with_ai)
 }
 pub(super) fn spawn_edited_with_ai(
     previews: Previews,
     wanted: Wanted,
-    ctx: egui::Context,
+    wake: Wake,
     render: RenderEdited,
     render_ai: RenderWithAi,
 ) -> Worker<EditQueue, EditResult> {
     spawn_edited_with_profiles(
         previews,
         wanted,
-        ctx,
+        wake,
         render,
         render_ai,
         crate::camera_profiles::ProfileLibrary::fingerprint,
@@ -369,7 +369,7 @@ pub(super) fn spawn_edited_with_ai(
 pub(super) fn spawn_edited_with_profiles(
     previews: Previews,
     wanted: Wanted,
-    ctx: egui::Context,
+    wake: Wake,
     render: RenderEdited,
     render_ai: RenderWithAi,
     profiles: Fingerprint,
@@ -379,7 +379,7 @@ pub(super) fn spawn_edited_with_profiles(
     let results = Results {
         tx,
         shared: shared.clone(),
-        ctx,
+        wake,
     };
     let thread = crate::raw::spawn_background(move || {
         let full_threads = full_threads();
@@ -419,14 +419,14 @@ pub(super) fn spawn_edited_with_profiles(
 struct Results {
     tx: mpsc::Sender<EditResult>,
     shared: Arc<Shared>,
-    ctx: egui::Context,
+    wake: Wake,
 }
 impl Results {
     fn send(&self, result: EditResult) {
         if self.tx.send(result).is_err() {
             self.shared.close();
         }
-        self.ctx.request_repaint();
+        (self.wake)();
     }
 }
 /// What the worker renders with.

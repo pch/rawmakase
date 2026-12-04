@@ -41,7 +41,10 @@ fn frame(
         |ui| {
             let edit = editor.begin_develop_frame();
             ui.allocate_ui(egui::vec2(245., 600.), |ui| editor.looks_ui(ui));
-            editor.finish_edit_frame(edit, ui.ctx());
+            editor.finish_edit_frame(
+                edit,
+                crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+            );
         },
     );
     output.textures_delta.clear();
@@ -275,6 +278,229 @@ fn browse_looks_opens_the_tab_on_the_current_group() {
         labelled(&tree, &title).is_some(),
         "the look's group is open"
     );
+    // A second click folds the tab away again, as its rail button does.
+    #[cfg(not(target_os = "windows"))]
+    {
+        let tree = controls_frame(&ctx, &mut editor, vec![]);
+        let [down, up] = press_and_release(centre(&node(&tree, "Browse looks")));
+        controls_frame(&ctx, &mut editor, down);
+        controls_frame(&ctx, &mut editor, up);
+        assert!(!editor.develop_tabs_shown());
+    }
+}
+
+/// With another tab showing, Browse looks switches to Looks rather than
+/// folding the panel.
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn browse_looks_switches_from_another_open_tab() {
+    use crate::app::shell::panels::DevelopTab;
+    use crate::app::testing::{centre, controls_frame, press_and_release};
+    let (ctx, mut editor) = editor();
+    editor.panels.develop_tab = DevelopTab::Presets;
+    assert!(editor.open_develop_tabs());
+    controls_frame(&ctx, &mut editor, vec![]);
+    let tree = controls_frame(&ctx, &mut editor, vec![]);
+    let [down, up] = press_and_release(centre(&node(&tree, "Browse looks")));
+    controls_frame(&ctx, &mut editor, down);
+    controls_frame(&ctx, &mut editor, up);
+    assert_eq!(editor.panels.develop_tab, DevelopTab::Looks);
+    assert!(editor.develop_tabs_shown());
+}
+
+/// Resting on a profile in Basic's Profile menu previews it on the photo, as a
+/// Looks tile does; moving off the menu shows the edit again, unchanged.
+#[test]
+fn hovering_a_profile_in_the_menu_previews_it() {
+    use crate::app::testing::{centre, controls_frame, labelled, press_and_release};
+    let (ctx, mut editor) = editor();
+    let layout = crate::app::develop::panels::inspector::profile_menu::layout(
+        &editor.document.profiles,
+        &editor.document.profile_groups,
+        &editor.profile_menu,
+    );
+    let current = editor.document.edit.recipe().profile.clone();
+    let (title, other) = layout
+        .top
+        .iter()
+        .find(|(_, p)| !super::same(Some(p), current.as_ref()))
+        .map(|(t, p)| (t.clone(), (*p).clone()))
+        .expect("a second top-level profile");
+    controls_frame(&ctx, &mut editor, vec![]);
+    let tree = controls_frame(&ctx, &mut editor, vec![]);
+    let [down, up] = press_and_release(centre(&node(&tree, "Profile")));
+    controls_frame(&ctx, &mut editor, down);
+    controls_frame(&ctx, &mut editor, up);
+    // The menu's items are in the tree from the frame after the click.
+    let tree = controls_frame(&ctx, &mut editor, vec![]);
+    let at = centre(labelled(&tree, &title).expect("the menu is open"));
+    controls_frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(at)]);
+    assert_eq!(
+        editor.settings_on_screen().profile,
+        current,
+        "no preview before the pointer has rested"
+    );
+    std::thread::sleep(crate::app::presets::HOVER_PREVIEW);
+    controls_frame(&ctx, &mut editor, vec![]);
+    assert_eq!(editor.settings_on_screen().profile.as_ref(), Some(&other));
+    assert_eq!(editor.document.edit.recipe().profile, current);
+    assert!(editor.document.edit.history().steps().0.is_empty());
+    // Off the menu, onto the empty foot of the panel.
+    let away = egui::pos2(160., 1590.);
+    controls_frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(away)]);
+    assert_eq!(editor.settings_on_screen().profile, current);
+}
+
+/// Clicking a profile that the Profile menu is already previewing ends the
+/// preview and schedules a single render for the chosen edit, rather than
+/// scheduling once on preview teardown and a second time when the edit frame
+/// finishes.
+#[test]
+fn clicking_a_previewed_menu_profile_renders_once() {
+    use crate::app::testing::{centre, controls_frame, labelled, press_and_release};
+    let (ctx, mut editor) = editor();
+    let layout = crate::app::develop::panels::inspector::profile_menu::layout(
+        &editor.document.profiles,
+        &editor.document.profile_groups,
+        &editor.profile_menu,
+    );
+    let current = editor.document.edit.recipe().profile.clone();
+    let (title, other) = layout
+        .top
+        .iter()
+        .find(|(_, p)| !super::same(Some(p), current.as_ref()))
+        .map(|(t, p)| (t.clone(), (*p).clone()))
+        .expect("a second top-level profile");
+    controls_frame(&ctx, &mut editor, vec![]);
+    let tree = controls_frame(&ctx, &mut editor, vec![]);
+    let [down, up] = press_and_release(centre(&node(&tree, "Profile")));
+    controls_frame(&ctx, &mut editor, down);
+    controls_frame(&ctx, &mut editor, up);
+    let tree = controls_frame(&ctx, &mut editor, vec![]);
+    let at = centre(labelled(&tree, &title).expect("the menu is open"));
+    controls_frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(at)]);
+    std::thread::sleep(crate::app::presets::HOVER_PREVIEW);
+    controls_frame(&ctx, &mut editor, vec![]);
+    assert!(editor.presets.preview.is_some());
+    assert_eq!(editor.settings_on_screen().profile.as_ref(), Some(&other));
+
+    let before = editor.preview.task.id();
+    let [down, up] = press_and_release(at);
+    controls_frame(&ctx, &mut editor, down);
+    controls_frame(&ctx, &mut editor, up);
+    assert_eq!(editor.document.edit.recipe().profile.as_ref(), Some(&other));
+    assert!(editor.presets.preview.is_none());
+    assert!(editor.looks.menu_hover.is_none());
+    assert_eq!(
+        editor.preview.task.id(),
+        before + 1,
+        "choosing a previewed profile schedules one render, not two"
+    );
+}
+
+/// The Presets and Looks tabs end their own hovers in every frame the pointer
+/// is off them; that leaves the Profile menu's preview alone.
+#[test]
+fn the_tabs_leave_the_profile_menus_preview_alone() {
+    let (ctx, mut editor) = editor();
+    let (_, look) = fuji(&editor).remove(0);
+    let m = editor.document.metadata.clone().unwrap();
+    let preview = super::chosen(editor.document.edit.recipe(), Some(&look), &m);
+    editor.looks.menu_hover = Some((Some(look), std::time::Instant::now()));
+    editor.presets.preview = Some(preview.clone());
+    for tab in [
+        crate::app::shell::panels::DevelopTab::Presets,
+        crate::app::shell::panels::DevelopTab::Looks,
+    ] {
+        editor.panels.develop_tab = tab;
+        frame(&ctx, &mut editor, 0., vec![]);
+        ctx.run_ui(Default::default(), |ui| editor.develop_tab_panel(ui, true))
+            .textures_delta
+            .clear();
+        assert_eq!(editor.presets.preview.as_ref(), Some(&preview), "{tab:?}");
+    }
+    editor.end_menu_profile_hover();
+    assert!(editor.presets.preview.is_none());
+}
+
+/// A frame of the window without Basic's panel (a tool's drawer in its place,
+/// or the Library) ends the Profile menu's preview, which went with the menu.
+#[test]
+fn the_menus_preview_ends_when_its_panel_is_not_drawn() {
+    use crate::app::develop::state::Tool;
+    for away in ["drawer", "library"] {
+        let (ctx, mut editor) = editor();
+        editor.module = Module::Develop;
+        editor.onboarding.visible = false;
+        let window = |e: &mut Editor| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200., 900.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| e.draw(ui),
+            )
+            .textures_delta
+            .clear();
+        };
+        window(&mut editor);
+        let (_, look) = fuji(&editor).remove(0);
+        let m = editor.document.metadata.clone().unwrap();
+        editor.presets.preview = Some(super::chosen(
+            editor.document.edit.recipe(),
+            Some(&look),
+            &m,
+        ));
+        editor.looks.menu_hover = Some((Some(look), std::time::Instant::now()));
+        match away {
+            "drawer" => editor.view.set_tool(Tool::Crop),
+            _ => editor.module = Module::Library,
+        }
+        window(&mut editor);
+        assert!(editor.presets.preview.is_none(), "{away}");
+        assert!(editor.looks.menu_hover.is_none(), "{away}");
+    }
+}
+
+/// Amount shows only for a profile that has one, rather than dimmed at 100%.
+/// Other panels have sliders called Amount too, so Basic's is told apart by
+/// sitting just under the Profile menu.
+#[test]
+fn amount_shows_only_for_a_profile_that_has_one() {
+    use crate::app::testing::controls_frame;
+    let (ctx, mut editor) = editor();
+    let none = editor
+        .document
+        .profiles
+        .iter()
+        .find(|p| !p.supports_amount())
+        .cloned()
+        .expect("a profile without an Amount");
+    let (_, look) = fuji(&editor).remove(0);
+    assert!(look.supports_amount());
+    let profile_amount = |tree: &egui::accesskit::TreeUpdate| {
+        let menu = tree
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.role() == egui::accesskit::Role::ComboBox && n.label() == Some("Profile"))
+            .and_then(|n| n.bounds())
+            .expect("the Profile menu");
+        tree.nodes.iter().map(|(_, n)| n).any(|n| {
+            n.label() == Some("Amount")
+                && n.bounds()
+                    .is_some_and(|b| b.y0 >= menu.y1 && b.y0 < menu.y1 + 60.)
+        })
+    };
+    editor.document.edit.setup_mut().profile = Some(none);
+    let tree = controls_frame(&ctx, &mut editor, vec![]);
+    assert!(!profile_amount(&tree));
+    editor.document.edit.setup_mut().profile = Some(look);
+    let tree = controls_frame(&ctx, &mut editor, vec![]);
+    assert!(profile_amount(&tree));
 }
 
 /// The Looks tab of the test scene with the built-in profiles, in a `width`-point
@@ -362,7 +588,10 @@ fn tab(e: &mut Editor, ctx: &egui::Context, width: f32, height: f32) {
         ui.allocate_ui(egui::vec2(width, height), |ui| {
             let edit = e.begin_develop_frame();
             e.looks_ui(ui);
-            e.finish_edit_frame(edit, ui.ctx());
+            e.finish_edit_frame(
+                edit,
+                crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+            );
         });
     });
 }
@@ -450,17 +679,37 @@ fn shots_of_the_looks_tab() {
         },
         move |e, ctx| tab(e, ctx, narrow, 620.),
     );
+    let basic = |e: &mut Editor, ctx: &egui::Context| {
+        crate::app::ui::shots::panel(ctx, 324., |ui| {
+            let frame = e.begin_edit_frame();
+            e.controls(ui);
+            e.finish_edit_frame(
+                frame,
+                crate::app::develop::editing::frame_input_from_ctx(ctx),
+            );
+        });
+    };
     shot(
         "basic-profile-with-browse-looks",
-        egui::vec2(340., 200.),
+        egui::vec2(340., 260.),
         |e, _| typical(e),
-        |e, ctx| {
-            crate::app::ui::shots::panel(ctx, 324., |ui| {
-                let frame = e.begin_edit_frame();
-                e.controls(ui);
-                e.finish_edit_frame(frame, ctx);
-            });
+        basic,
+    );
+    // A profile without an Amount: the slider is gone, not dimmed.
+    shot(
+        "basic-profile-without-amount",
+        egui::vec2(340., 260.),
+        |e, _| {
+            typical(e);
+            let plain = e
+                .document
+                .profiles
+                .iter()
+                .find(|p| !p.supports_amount())
+                .cloned();
+            e.document.edit.setup_mut().profile = plain;
         },
+        basic,
     );
 }
 

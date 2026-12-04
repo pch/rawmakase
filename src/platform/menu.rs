@@ -152,8 +152,3 @@ impl Action {
         )
     }
 }
-
-#[cfg(target_os = "macos")]
-mod macos;
-#[cfg(target_os = "macos")]
-pub(crate) use macos::{clear, install, set_key_equivalents, take_actions, update};

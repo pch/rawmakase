@@ -51,6 +51,7 @@ use folders::ChoosingParent;
 mod merge;
 use merge::Merged;
 mod import;
+pub(in crate::app) use import::Pick as ImportPick;
 pub(crate) use import::{
     Drive, FoundSome as ImportFound, ImportPlanned, Scanned as ImportScanned,
     Thumbnail as ImportThumbnail,
@@ -2048,7 +2049,7 @@ impl Editor {
             move |tx| {
                 let planned = wait_for_sidecar_idle(pause_gate.as_deref())
                     .and_then(|()| {
-                        crate::environment::catalogs()
+                        crate::catalog_environment::catalogs()
                             .open(&location)
                             .map_err(|e| format!("{e:#}"))
                     })
@@ -2380,7 +2381,7 @@ impl Editor {
             move |tx| {
                 let done = wait_for_sidecar_idle(pause_gate.as_deref())
                     .and_then(|()| {
-                        crate::environment::catalogs()
+                        crate::catalog_environment::catalogs()
                             .open(&catalog)
                             .map_err(|e| format!("{e:#}"))
                     })

@@ -666,6 +666,7 @@ fn a_region_beyond_the_gpu_limits_renders_on_the_cpu_and_keeps_the_gpu() {
         weights: Vec::new(),
         grid: None,
         color: None,
+        space: crate::color::OutputSpace::Srgb,
     };
     // Over the develop memory budget, then over the device's buffer limits; their
     // size alone, as the region is refused before its pixels are read.
@@ -1432,7 +1433,6 @@ fn check_presented_previews(w: u32, h: u32, ca_only: bool) -> Result<()> {
                 scope: Some(25),
                 samples: true,
                 pixels: true,
-                drawn: Vec::new(),
             };
             let expected = cpu.render(&image, &recipe, max_edge, region, Cancel::new(&cancel))?;
             let Output::Frame(frame) = gpu.render_to(
@@ -1455,7 +1455,7 @@ fn check_presented_previews(w: u32, h: u32, ca_only: bool) -> Result<()> {
             let processor = gpu.gpu().unwrap();
             // The photo stayed on the device: sampled there, not on the CPU.
             assert!(!processor.resident.as_ref().unwrap().samples.is_empty());
-            let mut actual = read_texture(processor, &frame.texture)?;
+            let mut actual = read_texture(processor, frame.texture.texture())?;
             // The frame read back as RGBA is the texture, opaque, row by row
             // whatever the copy's row padding (none of these widths is aligned).
             let (width, height, rgba) = frame.pixels.as_ref().expect("asked for");
@@ -1549,7 +1549,8 @@ fn check_presented_previews(w: u32, h: u32, ca_only: bool) -> Result<()> {
                 assert!(moved <= total / 50 + 2, "{label}: histogram moved {moved}");
             }
             let navigator = frame.navigator.as_ref().unwrap();
-            assert_eq!(navigator.width().max(navigator.height()), 20);
+            let [nw, nh] = navigator.size();
+            assert_eq!(nw.max(nh), 20);
             let (tw, th, bytes) = frame.thumbnail.as_ref().unwrap();
             assert_eq!(((*tw).max(*th), bytes.len()), (30, (tw * th * 3) as usize));
             // The vectorscope's copy is the plain photo reduced as the CPU reduces
@@ -1614,7 +1615,7 @@ fn panning_never_writes_the_drawn_region() -> Result<()> {
     };
     let mut gpu = PreviewRenderer::with_gpu(&Default::default());
     let cancel = AtomicBool::new(false);
-    let mut drawn: Option<(wgpu::Texture, u64)> = None;
+    let mut drawn: Option<TextureLease> = None;
     for x in [0, 4, 8, 12, 16] {
         let display = super::Display {
             slot: super::Slot::Region,
@@ -1625,7 +1626,6 @@ fn panning_never_writes_the_drawn_region() -> Result<()> {
             scope: None,
             samples: false,
             pixels: false,
-            drawn: drawn.iter().map(|(t, _)| t.clone()).collect(),
         };
         let Output::Frame(frame) = gpu.render_to(
             &image,
@@ -1638,13 +1638,22 @@ fn panning_never_writes_the_drawn_region() -> Result<()> {
         else {
             panic!("{:?}", gpu.fallback_reason());
         };
-        if let Some((texture, generation)) = &drawn {
-            assert!(frame.texture != *texture, "x={x}: wrote the drawn region");
+        if let Some(prev) = &drawn {
+            assert_ne!(
+                frame.texture.id(),
+                prev.id(),
+                "x={x}: wrote the leased drawn region"
+            );
+            assert!(prev.is_intact(), "x={x}: overwrote leased generation");
             let processor = gpu.gpu().unwrap();
-            assert_eq!(processor.generation(texture), Some(*generation), "x={x}");
-            assert!(!frame.released.contains(texture), "x={x}: released it");
+            assert_eq!(
+                processor.generation(prev.texture()),
+                Some(prev.generation()),
+                "x={x}"
+            );
+            assert!(prev.weak_id().is_alive(), "x={x}: dropped leased texture");
         }
-        drawn = Some((frame.texture, frame.generation));
+        drawn = Some(frame.texture);
     }
     Ok(())
 }
@@ -1877,11 +1886,43 @@ fn shaders_are_valid_wgsl() {
 fn previews_submit_only_once_the_window_surface_is_reconfigured() {
     let surface = reconfiguring_surface();
     let (tx, rx) = mpsc::channel();
-    let preview = std::thread::spawn(move || submitting(|| tx.send(()).unwrap()));
+    let preview = std::thread::spawn(move || maybe_submitting(true, || tx.send(()).unwrap()));
     assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
     drop(surface);
     rx.recv_timeout(Duration::from_secs(10)).unwrap();
     preview.join().unwrap();
+}
+
+#[test]
+fn dedicated_device_submits_bypass_surface_reconfiguration_lock() {
+    let _surface = reconfiguring_surface();
+    let (tx, rx) = mpsc::channel();
+    let dedicated = std::thread::spawn(move || maybe_submitting(false, || tx.send(()).unwrap()));
+    // Must complete immediately while the window surface write lock is held.
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect("dedicated device submission must not block on SURFACE lock");
+    dedicated.join().unwrap();
+}
+
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn processor_shared_with_surface_flag_and_lease_reclaim_on_hardware() -> Result<()> {
+    let options = Options::default();
+    let dedicated = Processor::new(&options)?;
+    assert!(!dedicated.is_shared_with_surface());
+
+    let (device, queue, info) = open(&options, "shared-flag test")?;
+    let shared = Processor::with_device(device, queue, &info)?;
+    assert!(shared.is_shared_with_surface());
+
+    // Dedicated processor completes a GPU submission even while `reconfiguring_surface()`
+    // is held on another thread.
+    let _surface = reconfiguring_surface();
+    let encoder = dedicated.device.create_command_encoder(&Default::default());
+    let sub = submit_on(&dedicated.queue, encoder, dedicated.shared_with_surface);
+    wait_on(&dedicated.device, sub, dedicated.shared_with_surface)?;
+    drop(_surface);
+    Ok(())
 }
 
 /// The device lets go of a photo that was left even when the next render uploads
@@ -1944,7 +1985,6 @@ fn the_device_lets_go_of_a_photo_left_when_the_next_render_uploads_none() -> Res
         scope: None,
         samples: false,
         pixels: false,
-        drawn: Vec::new(),
     };
     let cancel = AtomicBool::new(false);
     let mut renderer = PreviewRenderer::with_gpu(&Default::default());
@@ -2037,7 +2077,6 @@ fn kept_stages_present_the_frames_of_a_fresh_renderer() -> Result<()> {
         scope: None,
         samples: false,
         pixels: false,
-        drawn: Vec::new(),
     };
     let cancel = AtomicBool::new(false);
     let mut warm = PreviewRenderer::with_gpu(&Default::default());
@@ -2061,7 +2100,7 @@ fn kept_stages_present_the_frames_of_a_fresh_renderer() -> Result<()> {
         else {
             panic!("{:?}", renderer.fallback_reason());
         };
-        read_texture(renderer.gpu().unwrap(), &frame.texture)
+        read_texture(renderer.gpu().unwrap(), frame.texture.texture())
     };
     for edit in edits {
         edit(&mut recipe);
@@ -2467,7 +2506,6 @@ fn check_lens_render(
             scope: None,
             samples: false,
             pixels: false,
-            drawn: Vec::new(),
         };
         let Output::Frame(frame) = gpu.render_to(
             &image,
@@ -2482,7 +2520,7 @@ fn check_lens_render(
         };
         let processor = gpu.gpu().unwrap();
         assert!(!processor.resident.as_ref().unwrap().samples.is_empty());
-        let actual = read_texture(processor, &frame.texture)?;
+        let actual = read_texture(processor, frame.texture.texture())?;
         let expected = expected.rgb8();
         assert_eq!(actual.len(), expected.len());
         let worst = actual
@@ -3033,7 +3071,6 @@ fn presented_hdr_previews_match_the_cpu_master() -> Result<()> {
         scope: None,
         samples: false,
         pixels: false,
-        drawn: Vec::new(),
     };
     let mut recipes = hdr_recipes(&image);
     let mut sharpened = recipes[1].clone();
@@ -3078,11 +3115,8 @@ fn presented_hdr_previews_match_the_cpu_master() -> Result<()> {
                         &display(slot),
                     )?
                     .unwrap_or_else(|| panic!("recipe {i}: {:?}", renderer.fallback_reason()));
-                assert_eq!(
-                    (frame.texture.width(), frame.texture.height()),
-                    (expected.width, expected.height)
-                );
-                let actual = read_hdr_texture(renderer.gpu().unwrap(), &frame.texture)?;
+                assert_eq!(frame.texture.size(), [expected.width, expected.height]);
+                let actual = read_hdr_texture(renderer.gpu().unwrap(), frame.texture.texture())?;
                 let wanted: Vec<[f32; 3]> = expected
                     .pixels
                     .iter()
@@ -3135,8 +3169,8 @@ fn presented_hdr_previews_match_the_cpu_master() -> Result<()> {
                 &display(super::Slot::Whole),
             )?
             .expect("a Fit of the master");
-        assert_eq!((fit.texture.width(), fit.texture.height()), (64, 4));
-        let shown = read_hdr_texture(renderer.gpu().unwrap(), &fit.texture)?;
+        assert_eq!(fit.texture.size(), [64, 4]);
+        let shown = read_hdr_texture(renderer.gpu().unwrap(), fit.texture.texture())?;
         let top = crate::color::srgb_encode(4.);
         assert!(
             shown
@@ -3232,7 +3266,6 @@ fn presented_hdr_files_match_the_cpu_master() -> Result<()> {
         scope: None,
         samples: false,
         pixels: false,
-        drawn: Vec::new(),
     };
     let base = Recipe::for_new_rendered(&image.metadata);
     assert!(base.hdr.is_active());
@@ -3281,11 +3314,11 @@ fn presented_hdr_files_match_the_cpu_master() -> Result<()> {
                     )?
                     .unwrap_or_else(|| panic!("recipe {i}: {:?}", renderer.fallback_reason()));
                 assert_eq!(
-                    (frame.texture.width(), frame.texture.height()),
-                    (expected.width, expected.height),
+                    frame.texture.size(),
+                    [expected.width, expected.height],
                     "recipe {i}"
                 );
-                let actual = read_hdr_texture(renderer.gpu().unwrap(), &frame.texture)?;
+                let actual = read_hdr_texture(renderer.gpu().unwrap(), frame.texture.texture())?;
                 let wanted: Vec<[f32; 3]> = expected
                     .pixels
                     .iter()
@@ -3325,12 +3358,8 @@ fn presented_hdr_files_match_the_cpu_master() -> Result<()> {
             )?
             .expect("a Fit of the master");
         let cpu = crate::develop::render_hdr_preview(&image, &valid, None, 64, Cancel::NEVER)?;
-        assert_eq!(
-            (fit.texture.width(), fit.texture.height()),
-            (cpu.width, cpu.height),
-            "recipe {i}"
-        );
-        let shown = read_hdr_texture(renderer.gpu().unwrap(), &fit.texture)?;
+        assert_eq!(fit.texture.size(), [cpu.width, cpu.height], "recipe {i}");
+        let shown = read_hdr_texture(renderer.gpu().unwrap(), fit.texture.texture())?;
         let luma = |p: &[f32; 3]| p[0] + p[1] + p[2];
         let mean = |v: &mut dyn Iterator<Item = f32>| {
             let (n, s) = v.fold((0, 0.), |(n, s), x| (n + 1, s + x));
@@ -3610,7 +3639,6 @@ fn preview_renderer_uses_shared_gpu_pyramids_for_nr_and_texture_with_cpu_and_exp
         scope: None,
         samples: true,
         pixels: false,
-        drawn: Vec::new(),
     };
 
     // 0. Direct stage-level parity for `Processor::denoise` and `Processor::texture_detail`.
@@ -3824,6 +3852,7 @@ fn preview_renderer_uses_shared_gpu_pyramids_for_nr_and_texture_with_cpu_and_exp
             inner: super::ProcessorHost {
                 device: &proc.device,
                 queue: &proc.queue,
+                shared_with_surface: proc.shared_with_surface,
             },
             cancel: &mid_cancel,
         };
@@ -4380,7 +4409,6 @@ fn sliced_upload_cancellation_and_prompt_release_lifecycle() -> Result<()> {
         scope: None,
         samples: false,
         pixels: false,
-        drawn: Vec::new(),
     };
 
     let mut renderer = PreviewRenderer::with_processor(Processor::with_device(
@@ -4581,6 +4609,7 @@ fn gpu_halve_rgb_and_sliced_readback_match_cpu() -> Result<()> {
             let host = super::ProcessorHost {
                 device,
                 queue: &gpu.queue,
+                shared_with_surface: gpu.shared_with_surface,
             };
             let (lw, lh, level_buf) =
                 runner.halve_to_level(&host, &gpu_buf, w, h, steps, Cancel::NEVER)?;
@@ -4630,6 +4659,7 @@ fn gpu_halve_rgb_and_sliced_readback_match_cpu() -> Result<()> {
         let host = super::ProcessorHost {
             device: &gpu.device,
             queue: &gpu.queue,
+            shared_with_surface: gpu.shared_with_surface,
         };
         super::pyramid::GpuPyramid::readback_photo(&host, &big_buf, big_w, big_h, Cancel::NEVER)
     })?;
@@ -4652,7 +4682,7 @@ fn gpu_halve_rgb_and_sliced_readback_match_cpu() -> Result<()> {
         .denoised_measurement(&photo, &tag, true, Cancel::NEVER)?
         .expect("GPU denoised measurement must be built");
     let cpu_denoised = gpu
-        .readback_denoised(&photo, &denoise, false, Cancel::NEVER)?
+        .readback_denoised(&photo, &denoise, false, false, Cancel::NEVER)?
         .expect("GPU denoised buffer must read back");
     let mut old_pyr = crate::develop::pyramid::Pyramid::new(&cpu_denoised);
     let old_lvl = old_pyr.level_for(&cpu_denoised, 129.0);
@@ -4786,7 +4816,6 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
         scope: None,
         samples: false,
         pixels: false,
-        drawn: Vec::new(),
     };
     let region_100 = [32, 24, 160, 120];
     let to_u8 = |rendered: &crate::rendered::Rendered| -> Vec<u8> {
@@ -4804,7 +4833,7 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
     };
     let assert_frame_matches_cpu =
         |gpu: &Processor, frame: &super::Frame, cpu: &crate::rendered::Rendered, label: &str| {
-            let gpu_rgba = read_texture(gpu, &frame.texture).unwrap();
+            let gpu_rgba = read_texture(gpu, frame.texture.texture()).unwrap();
             let cpu_rgba = to_u8(cpu);
             assert_eq!(gpu_rgba.len(), cpu_rgba.len(), "{label}: size mismatch");
             let max_diff = gpu_rgba
@@ -5282,7 +5311,7 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
             .gpu
             .as_mut()
             .unwrap()
-            .readback_denoised(&recovered, &denoise, false, Cancel::new(&cancelled))
+            .readback_denoised(&recovered, &denoise, false, false, Cancel::new(&cancelled))
             .err()
             .expect("cancelled readback_denoised must fail");
         assert!(err.downcast_ref::<rawmakase_cancel::Cancelled>().is_some());
@@ -5364,10 +5393,7 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
             )?
             .expect("HDR Fit must render on GPU");
         assert!(!r_hdr.has_cpu_denoised(), "HDR Fit must stay GPU-only");
-        assert_eq!(
-            (hdr_fit.texture.width(), hdr_fit.texture.height()),
-            (120, 90)
-        );
+        assert_eq!(hdr_fit.texture.size(), [120, 90]);
         let hdr_100 = r_hdr
             .render_hdr_to(
                 &photo,
@@ -5380,7 +5406,7 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
             )?
             .expect("HDR 100% must render on GPU");
         assert!(!r_hdr.has_cpu_denoised(), "HDR 100% must stay GPU-only");
-        let actual = read_hdr_texture(r_hdr.gpu().unwrap(), &hdr_100.texture)?;
+        let actual = read_hdr_texture(r_hdr.gpu().unwrap(), hdr_100.texture.texture())?;
         let wanted: Vec<[f32; 3]> = expected_100
             .pixels
             .iter()
@@ -5410,7 +5436,7 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
             !r_hdr.has_cpu_denoised(),
             "HDR drag preview must stay GPU-only"
         );
-        assert!(hdr_drag.texture.width() > 0 && hdr_drag.texture.height() > 0);
+        assert!(hdr_drag.texture.size()[0] > 0 && hdr_drag.texture.size()[1] > 0);
     }
 
     // 9. GPU measurement copy with `lens_file_correction = false`, cropped `default_crop`,
@@ -5510,5 +5536,231 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
         r_pfb.gpu().unwrap().denoised.is_none(),
         "pyramid_fallback must drop any previous GPU-only denoised buffer"
     );
+    Ok(())
+}
+
+/// A threshold view develops in ProPhoto on the GPU and judges what the CPU's view
+/// judges: the whole photo, its Fit, a 100% region and that region's reduced drag
+/// preview. Exposure clips the bright rows' highlights and the dark rows stay
+/// crushed; Saturation pushes the green band beyond sRGB.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+#[allow(clippy::approx_constant)] // Exact camera matrix coefficients.
+fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
+    use crate::{
+        camera_data::{CameraImage, Metadata},
+        camera_profiles::CameraProfile,
+        develop::PreviewRenderer,
+        rendered::ClipSide,
+    };
+    use std::sync::Arc;
+    let (w, h) = (96, 64);
+    let metadata = Metadata {
+        width: w,
+        height: h,
+        wb: [2.02, 1., 1.89],
+        cam_xyz: [
+            [1.1434, -0.4948, -0.121],
+            [-0.3746, 1.2042, 0.1903],
+            [-0.0666, 0.1479, 0.5235],
+        ],
+        ..Default::default()
+    };
+    let image = CameraImage {
+        width: w,
+        height: h,
+        pixels: (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                if x < 24 {
+                    return [0.03, 0.3, 0.05];
+                }
+                let v = 0.02 + 0.9 * y as f32 / h as f32 + 0.02 * (x as f32 * 0.7).sin();
+                [v * 1.2, v, v * 0.9]
+            })
+            .collect(),
+        metadata: metadata.clone(),
+        recovered: Default::default(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    };
+    let profile = CameraProfile::camera_matrix_default(&metadata)
+        .unwrap()
+        .with_test_tables();
+    let profile = Arc::new(profile);
+    let mut gpu = PreviewRenderer::with_gpu(&Default::default());
+    assert!(gpu.gpu().is_some(), "{:?}", gpu.fallback_reason());
+    let mut cpu = PreviewRenderer::default();
+    let cancel = AtomicBool::new(false);
+    let region = [10, 8, 60, 40];
+    for side in ClipSide::BOTH {
+        // Exposure clips the bright rows' highlights; darkened, the dark rows crush.
+        let (exposure, blacks, unclipped) = match side {
+            ClipSide::Highlights => (1.5, 0., [0.; 3]),
+            ClipSide::Shadows => (-2., -1., [1.; 3]),
+        };
+        let recipe = Recipe {
+            profile: Some(profile.clone()),
+            exposure,
+            blacks,
+            saturation: 1.,
+            ..Default::default()
+        };
+        for p in [&mut gpu, &mut cpu] {
+            p.set_threshold(Some(side));
+        }
+        for (what, max_edge, region) in [
+            ("whole", 0, None),
+            ("fit", 48, None),
+            ("region", 0, Some(region)),
+        ] {
+            let on_gpu = gpu.render(&image, &recipe, max_edge, region, Cancel::new(&cancel))?;
+            assert!(gpu.used_gpu(), "{side:?} {what}: developed on the GPU");
+            let on_cpu = cpu.render(&image, &recipe, max_edge, region, Cancel::new(&cancel))?;
+            assert_eq!(on_gpu.pixels, on_cpu.pixels, "{side:?} {what}");
+            assert!(
+                on_gpu.pixels.iter().any(|p| *p != unclipped),
+                "{side:?} {what}: something clips"
+            );
+            assert!(
+                on_gpu.pixels.contains(&unclipped),
+                "{side:?} {what}: not everything"
+            );
+        }
+        let draft = |p: &mut PreviewRenderer| {
+            p.render_region_preview(&image, &recipe, region, Cancel::new(&cancel))
+        };
+        assert_eq!(
+            draft(&mut gpu)?.pixels,
+            draft(&mut cpu)?.pixels,
+            "{side:?} draft"
+        );
+    }
+    Ok(())
+}
+
+/// A threshold view at 100% of a photo whose noise reduction stays on the GPU reads
+/// the noise-reduced photo back, as a render with no display does, and leaves it on
+/// the GPU; once the view ends, that CPU copy goes, and the photo's 100% region is
+/// GPU-only again, without running noise reduction again.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+#[allow(clippy::approx_constant)] // Exact camera matrix coefficients.
+fn a_threshold_view_leaves_no_cpu_denoised_copy_behind() -> Result<()> {
+    use crate::{
+        camera_data::{CameraImage, Metadata},
+        camera_profiles::CameraProfile,
+        develop::{PreviewRenderer, quality::Output},
+        rendered::ClipSide,
+    };
+    use std::sync::Arc;
+    let (w, h) = (320u32, 240u32);
+    let metadata = Metadata {
+        width: w,
+        height: h,
+        wb: [2.02, 1.0, 1.89],
+        cam_xyz: [
+            [1.1434, -0.4948, -0.121],
+            [-0.3746, 1.2042, 0.1903],
+            [-0.0666, 0.1479, 0.524],
+        ],
+        ..Default::default()
+    };
+    let photo = CameraImage {
+        width: w,
+        height: h,
+        pixels: (0..w * h)
+            .map(|i| {
+                let noise = ((i.wrapping_mul(2654435761) >> 13) & 0xff) as f32 / 255. - 0.5;
+                let v = 0.2 + 0.6 * (i % w) as f32 / w as f32;
+                [
+                    v * 1.15 + noise * 0.08,
+                    v + noise * 0.04,
+                    v * 0.85 - noise * 0.09,
+                ]
+            })
+            .collect(),
+        metadata: metadata.clone(),
+        recovered: Default::default(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    };
+    let recipe = Recipe {
+        profile: Some(Arc::new(
+            CameraProfile::camera_matrix_default(&metadata)
+                .unwrap()
+                .with_test_tables(),
+        )),
+        exposure: 1.,
+        noise_chroma: 0.35,
+        noise_luma: 0.25,
+        ..Default::default()
+    };
+    let display = super::Display {
+        slot: super::Slot::Region,
+        clipping: crate::rendered::ClipOverlay::NONE,
+        monitor: None,
+        navigator: None,
+        thumbnail: None,
+        scope: None,
+        samples: false,
+        pixels: false,
+    };
+    let region = Some([32, 24, 160, 120]);
+    let mut gpu = PreviewRenderer::with_gpu(&Default::default());
+    assert!(gpu.gpu().is_some(), "{:?}", gpu.fallback_reason());
+    let presented = |gpu: &mut PreviewRenderer, recipe: &Recipe| {
+        let out = gpu.render_to(&photo, recipe, 0, region, Cancel::NEVER, Some(&display));
+        assert!(
+            matches!(out, Ok(Output::Frame(_))),
+            "{:?}",
+            gpu.fallback_reason()
+        );
+        assert!(!gpu.has_cpu_denoised(), "GPU-only");
+    };
+    presented(&mut gpu, &recipe);
+    let denoised = gpu.gpu_denoised().expect("noise reduced on the GPU");
+    gpu.set_threshold(Some(ClipSide::Highlights));
+    gpu.render(&photo, &recipe, 0, region, Cancel::NEVER)?;
+    assert!(gpu.has_cpu_denoised(), "the view reads the photo back");
+    gpu.render(&photo, &recipe, 0, region, Cancel::NEVER)?;
+    assert!(gpu.has_cpu_denoised(), "and keeps it while it shows");
+    gpu.set_threshold(None);
+    assert!(!gpu.has_cpu_denoised(), "the view's copy goes with it");
+    presented(&mut gpu, &recipe);
+    // The photo's noise reduction stayed on the GPU through the view: the render
+    // after it doesn't run it again.
+    assert!(
+        gpu.gpu_denoised()
+            .is_some_and(|kept| std::sync::Arc::ptr_eq(&kept, &denoised)),
+        "the GPU's noise-reduced photo outlives the view"
+    );
+    // A copy made before the view stays; one the view makes in its place, for
+    // other noise reduction, goes.
+    gpu.render(&photo, &recipe, 0, region, Cancel::NEVER)?;
+    assert!(
+        gpu.has_cpu_denoised(),
+        "a render with no display reads it back"
+    );
+    gpu.set_threshold(Some(ClipSide::Shadows));
+    gpu.render(&photo, &recipe, 0, region, Cancel::NEVER)?;
+    gpu.set_threshold(None);
+    assert!(
+        gpu.has_cpu_denoised(),
+        "the copy from before the view stays"
+    );
+    let more = Recipe {
+        noise_luma: 0.5,
+        ..recipe.clone()
+    };
+    gpu.set_threshold(Some(ClipSide::Shadows));
+    gpu.render(&photo, &more, 0, region, Cancel::NEVER)?;
+    gpu.set_threshold(None);
+    assert!(!gpu.has_cpu_denoised(), "the view's replacement goes");
+    presented(&mut gpu, &more);
     Ok(())
 }

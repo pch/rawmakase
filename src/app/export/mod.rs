@@ -28,11 +28,7 @@ use crate::export::{
 };
 use crate::export_settings::{Existing, ExportSettings, NameFields, NameTemplate};
 use eframe::egui::{self, Color32, Sense, Vec2};
-use std::{
-    collections::HashMap,
-    path::PathBuf,
-    sync::{Arc, Mutex, atomic::AtomicBool},
-};
+use std::{collections::HashMap, path::PathBuf};
 
 /// One photo an Export acts on.
 #[derive(Clone, Debug)]
@@ -140,12 +136,11 @@ impl Summary {
 #[derive(Default)]
 pub(in crate::app) struct Exports {
     /// The dialog is open, editing `draft` for `scope`.
-    dialog: bool,
-    draft: ExportSettings,
+    pub(in crate::app) dialog: bool,
+    pub(in crate::app) draft: ExportSettings,
     scope: Scope,
-    /// The folder chooser's answer, from its own thread.
-    picked: Arc<Mutex<Option<PathBuf>>>,
-    picking: Arc<AtomicBool>,
+    /// A host folder chooser is open for the export destination.
+    pub(in crate::app) picking: bool,
     /// The Ask question for a batch's existing files.
     pending: Option<Pending>,
     queue: Option<Queue>,

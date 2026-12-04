@@ -4,7 +4,7 @@ use crate::app::develop::before_after::{self, Side};
 use crate::app::develop::sample_points::Shown;
 use crate::app::develop::state::{Orientation, TextureMode, Tool};
 use crate::app::develop::tools::crop_drag::{
-    CropDrag, CropTurn, Grip, Handle, grip_at, grip_cursor,
+    ClickLimits, CropDrag, CropTurn, Grip, Handle, grip_at, grip_cursor,
 };
 use crate::app::develop::tools::crop_tool::{Attention, Guide, MIN_RULER, Ruler};
 use crate::app::develop::tools::overlay;
@@ -130,6 +130,24 @@ impl Editor {
             self.view.set_tool(Tool::None);
         }
     }
+    /// Why the placeholder shows no photo when nothing is still coming: the photo
+    /// couldn't be opened, or its render failed with nothing left to show, while no
+    /// other render runs and no full-size decode is still to replace a half-size
+    /// one. `None` while it is opening.
+    pub(in crate::app) fn placeholder_failure(&self) -> Option<&'static str> {
+        if self.document.failed.is_some() {
+            Some("Couldn't open this photo")
+        } else if self.preview.failed
+            && !self.preview.task.is_running()
+            // An original's half-size draft has its full-size decode still to come;
+            // a photo opened from its editable preview has nothing larger.
+            && (self.document.full().is_none() || self.document.largest().is_some())
+        {
+            Some("Couldn't show this photo")
+        } else {
+            None
+        }
+    }
     /// Before the first image arrives: the Library preview of the photo being
     /// opened with a spinner, or without one if it could not be opened, or a
     /// hint when nothing is open.
@@ -206,11 +224,11 @@ impl Editor {
         );
         ui.painter()
             .rect_filled(badge, 15., Color32::from_black_alpha(170));
-        if self.document.failed.is_some() {
+        if let Some(failure) = self.placeholder_failure() {
             ui.painter().text(
                 badge.center(),
                 egui::Align2::CENTER_CENTER,
-                "Couldn't open this photo",
+                failure,
                 egui::FontId::proportional(text::LABEL),
                 palette.tone(Tone::TEXT),
             );
@@ -470,7 +488,7 @@ impl Editor {
         // is due at that headroom; the CPU's renders where there is none.
         let due = self.hdr_preview_due();
         let gpu_hdr = |picture: &crate::app::develop::state::Picture| {
-            gpu_hdr_for(Some(picture), due.as_ref().ok())
+            gpu_hdr_for(Some(picture), due.as_ref().ok()).map(|h| h.id)
         };
         // A turn changes the shown aspect before the render for it lands: the old
         // render is drawn turned with it, its crop turned as `turn` turns it, and
@@ -534,12 +552,12 @@ impl Editor {
             match whole_angle.filter(|then| *then != recipe.straighten) {
                 Some(from) => {
                     let clipped = painter.with_clip_rect(panes.after.clip.intersect(rect));
-                    for id in std::iter::once(texture.id()).chain(hdr.map(|h| h.id)) {
+                    for id in std::iter::once(texture.id()).chain(hdr) {
                         clipped.add(straightened_image(id, rect, from, recipe.straighten));
                     }
                 }
                 None => {
-                    for id in std::iter::once(texture.id()).chain(hdr.map(|h| h.id)) {
+                    for id in std::iter::once(texture.id()).chain(hdr) {
                         clipped.add(turned_image(id, at, turns));
                     }
                 }
@@ -577,7 +595,7 @@ impl Editor {
         if let (Some(region), Some(at), false) = (&region_texture, region_rect, region_held) {
             let hdr = gpu_hdr(region);
             gpu_region = hdr.is_some();
-            for id in std::iter::once(region.id()).chain(hdr.map(|h| h.id)) {
+            for id in std::iter::once(region.id()).chain(hdr) {
                 painter.image(id, at, uv, Color32::WHITE);
             }
         }
@@ -952,6 +970,51 @@ impl Editor {
                 self.view.crop_drag = None;
                 self.view.crop_turn = None;
             }
+            // As in Lightroom, a double-click inside the crop applies it, as Enter
+            // does. Not on a handle or a side, nor outside the crop where a drag turns
+            // the photo, nor while the Straighten ruler is ready. The clicks are counted
+            // here (`CropClicks`): a frame clicks when egui says the photo was clicked
+            // with the primary button, by the frame's only release, with no spent press
+            // (`tool_overlay`), let go where nothing is drawn over the photo: egui gives
+            // a click to what is under the pointer as the frame ends, which a move after
+            // the release changes. Another button's release parts two clicks. A busy
+            // frame that brings several releases clicks nothing: which of them was the
+            // photo's, egui does not say.
+            let buttons: Vec<(bool, Pos2)> = ui.input(|i| {
+                i.events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::PointerButton { pos, pressed, .. } => Some((*pressed, *pos)),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            let mut applies = false;
+            // A press alone is counted at its release.
+            if buttons.iter().any(|(pressed, _)| !pressed) {
+                let mut releases = buttons.iter().filter(|(pressed, _)| !pressed);
+                let release = releases.next().filter(|_| releases.next().is_none());
+                let click = release
+                    .filter(|_| {
+                        !tool_overlay
+                            && !ruling
+                            && !ruler_ready
+                            && response.clicked_by(egui::PointerButton::Primary)
+                    })
+                    .map(|&(_, pos)| pos)
+                    .filter(|&pos| {
+                        grip_at(on_screen, pos) == Grip::Move
+                            && ui
+                                .ctx()
+                                .layer_id_at(pos)
+                                .is_none_or(|layer| layer == response.layer_id)
+                    })
+                    .map(|pos| (pos, ui.input(|i| i.time)));
+                applies = self
+                    .view
+                    .crop_clicks
+                    .follow(click, ClickLimits::of(ui.ctx()));
+            }
             // The system has no pointer for turning: it is drawn on an unclipped overlay
             // layer so it stays visible near viewport edges and when a drag sweeps across
             // adjacent panels, unless the ruler's crosshair took its place.
@@ -964,6 +1027,9 @@ impl Editor {
                     egui::Id::new("crop-turn-cursor"),
                 ));
                 overlay::turn_cursor(&painter, p, rect.center());
+            }
+            if applies {
+                self.view.set_tool(Tool::None);
             }
         }
         if self.view.zoom.on && self.region() != self.preview.last_region {
@@ -1326,10 +1392,10 @@ pub(in crate::app) fn straightened_image(
 
 /// The GPU's HDR master preview presented with `picture`, when it is the master `due`
 /// shows at the same headroom.
-pub(in crate::app) fn gpu_hdr_for(
-    picture: Option<&crate::app::develop::state::Picture>,
+pub(in crate::app) fn gpu_hdr_for<'a>(
+    picture: Option<&'a crate::app::develop::state::Picture>,
     due: Option<&HdrDue>,
-) -> Option<crate::app::worker::HdrTexture> {
+) -> Option<&'a crate::app::develop::state::PresentedHdr> {
     let due = due?;
     picture?.hdr().filter(|h| h.headroom == due.key.headroom())
 }
@@ -1530,11 +1596,8 @@ impl crate::app::Editor {
             self.view.compare == before_after::Compare::CameraThumbnail,
             "the camera's thumbnail is shown",
         )?;
-        // Its colors would cover the gray view a held Sharpening slider shows.
-        refuse(
-            self.view.sharpening_preview.is_some(),
-            "a Sharpening view is shown",
-        )?;
+        // Its colors would cover the view a slider held with Alt shows.
+        refuse(self.view.alt_view.is_some(), "a slider's Alt view is shown")?;
         let image = self.document.full().ok_or("the photo is still opening")?;
         if self.preview.last_fit_edge == 0 {
             return Err("the photo is still opening");
@@ -1555,7 +1618,7 @@ impl crate::app::Editor {
         g: &Geometry,
     ) {
         use crate::app::develop::hdr_preview::{Part, Slot};
-        let (Ok(due), Some(state)) = (self.hdr_overlay_due(), self.render_state.clone()) else {
+        let (Ok(due), true) = (self.hdr_overlay_due(), self.presentation.has_render_state()) else {
             return;
         };
         let (slot, other) = match due.key.part() {
@@ -1565,14 +1628,20 @@ impl crate::app::Editor {
         self.hdr_preview
             .request(slot, due.key.clone(), due.image.clone());
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
-        let shown = self.hdr_preview.texture(slot, &due.key, &state);
+        let shown = self
+            .hdr_preview
+            .frame(slot, &due.key)
+            .and_then(|frame| self.presentation.hdr_texture(slot, &frame));
         // While a region renders, the whole photo's overlay of the same edit shows,
         // coarser, rather than none. Not under the region's own: its clear pixels
         // would show the coarser colors through.
         if let Some(under) = &due.under {
             self.hdr_preview.keep(other);
             if shown.is_none()
-                && let Some(id) = self.hdr_preview.texture(other, under, &state)
+                && let Some(id) = self
+                    .hdr_preview
+                    .frame(other, under)
+                    .and_then(|frame| self.presentation.hdr_texture(other, &frame))
             {
                 painter.image(id, hdr_drawn_at(rect, g, under.part()), uv, Color32::WHITE);
             }
@@ -1709,33 +1778,40 @@ impl crate::app::Editor {
             self.view.hdr_shown = true;
             return;
         }
-        let Some(state) = self.render_state.clone() else {
+        if !self.presentation.has_render_state() {
             return;
-        };
+        }
         let (slot, other) = due.slots(side);
         self.hdr_preview
             .request(slot, due.key.clone(), due.image.clone());
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
-        let draw = |preview: &mut crate::app::develop::hdr_preview::HdrPreview,
-                    slot,
-                    key: &crate::app::develop::hdr_preview::Key| {
-            let at = hdr_drawn_at(rect, g, key.part());
-            if let Some(id) = preview.texture(slot, key, &state) {
-                painter.image(id, at, uv, Color32::WHITE);
-            }
-        };
         // The SDR rendition's own region is drawn over its whole photo; an HDR one
         // under it would hide it. So the whole photo's preview shows under a region
         // only with the region's.
-        let shown = self.hdr_preview.texture(slot, &due.key, &state).is_some();
+        let shown = self
+            .hdr_preview
+            .frame(slot, &due.key)
+            .and_then(|frame| self.presentation.hdr_texture(slot, &frame));
         // Under a region the GPU's whole photo may already show; then not the CPU's.
         if let Some(under) = due.under.as_ref().filter(|_| !gpu.whole) {
             self.hdr_preview.keep(other);
-            if shown {
-                draw(&mut self.hdr_preview, other, under);
+            if shown.is_some()
+                && let Some(id) = self
+                    .hdr_preview
+                    .frame(other, under)
+                    .and_then(|frame| self.presentation.hdr_texture(other, &frame))
+            {
+                painter.image(id, hdr_drawn_at(rect, g, under.part()), uv, Color32::WHITE);
             }
         }
-        draw(&mut self.hdr_preview, slot, &due.key);
+        if let Some(id) = shown {
+            painter.image(
+                id,
+                hdr_drawn_at(rect, g, due.key.part()),
+                uv,
+                Color32::WHITE,
+            );
+        }
         // EDR stays on while an edit's preview is re-rendered: macOS ramps the
         // display's headroom when it is switched, and the next preview needs it.
         if self.hdr_preview.failure(slot, &due.key).is_none() {

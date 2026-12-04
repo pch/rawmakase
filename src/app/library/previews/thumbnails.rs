@@ -1,8 +1,8 @@
 //! The thumbnail workers: each photo's embedded preview, made by several workers side
 //! by side, with the disk cache.
 use crate::app::preferences::monitor::DisplayProfile;
+use crate::app::shell::host::Wake;
 use crate::catalog::preview_cache::{PreviewCache, Previews, Stamp};
-use eframe::egui;
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -64,10 +64,10 @@ pub(in crate::app::library) type Worker<J, R> = (J, Receiver<R>, JoinHandle<()>)
 /// grid fills before edited previews are rendered.
 pub(in crate::app::library) fn spawn(
     previews: Previews,
-    ctx: egui::Context,
+    wake: Wake,
     shown: ShownFiles,
 ) -> Worker<SyncSender<ThumbJob>, PreviewResult> {
-    spawn_with(previews, ctx, super::super::thumbnail, shown)
+    spawn_with(previews, wake, super::super::thumbnail, shown)
 }
 /// Thumbnails made side by side: enough to keep a disk and a few cores busy,
 /// leaving the rest to the edited previews and Develop.
@@ -76,7 +76,7 @@ fn thumbnail_threads() -> usize {
 }
 pub(super) fn spawn_with(
     previews: Previews,
-    ctx: egui::Context,
+    wake: Wake,
     thumbnail: fn(&Path) -> anyhow::Result<image::RgbImage>,
     shown: ShownFiles,
 ) -> Worker<SyncSender<ThumbJob>, PreviewResult> {
@@ -118,7 +118,7 @@ pub(super) fn spawn_with(
                     }
                     // The UI clears it from what is pending and asks again
                     // once it is shown, which takes a frame.
-                    ctx.request_repaint();
+                    wake();
                     continue;
                 }
                 let (cache, open_error) = opened.get_or_insert_with(open);
@@ -164,7 +164,7 @@ pub(super) fn spawn_with(
                 {
                     break;
                 }
-                ctx.request_repaint();
+                wake();
             }
         };
         // One works on this thread, so a worker the system can't start

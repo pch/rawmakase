@@ -47,9 +47,9 @@ pub fn render_region(im: &CameraImage, r: &ValidRecipe, region: [u32; 4]) -> Res
 /// following render that only changes color and tone reruns the per-pixel stage alone.
 /// A `backend` with a GPU runs that stage there when the port covers the recipe.
 ///
-/// The pixels are encoded in `space`. Only sRGB renders may have `stages`: the GPU
-/// and its caches are the preview's, and an export in another space never reaches
-/// them.
+/// The pixels are encoded in `space`. With `stages`, the preview's GPU and caches, it
+/// is theirs: sRGB, or ProPhoto for a threshold view. An export in another space never
+/// reaches them.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_base(
     toned: &Toned,
@@ -62,8 +62,8 @@ pub(crate) fn render_base(
     space: crate::color::OutputSpace,
 ) -> Result<(Rendered, Option<Arc<MaskWeights>>)> {
     ensure!(
-        space == crate::color::OutputSpace::Srgb || stages.is_none(),
-        "Only sRGB renders run on the GPU"
+        stages.as_ref().is_none_or(|s| s.space == space),
+        "A preview renders in its stages' space"
     );
     let mut base = r.clone();
     base.sharpening = 0.;
@@ -129,13 +129,16 @@ pub(crate) fn render_base(
     )?;
     let backend = &mut *stages.backend;
     if backend.has_gpu()
-        && let Some(mut params) = pixel_params::pixel_params(im, &base)
+        && let Some(mut params) = pixel_params::pixel_params(im, &base).map(|mut p| {
+            p.space = space;
+            p
+        })
         && params.set_masks(im, &base, weights.as_deref())
         && let Some(out) = backend.develop(&samples, &params, cancel)
     {
         return Ok((out, weights));
     }
-    let out = develop_samples(im, &base, &samples, cancel, weights.as_deref())?;
+    let out = develop_samples_in(im, &base, &samples, cancel, weights.as_deref(), space)?;
     Ok((out, weights))
 }
 /// As [`render_base`] followed by sharpening, spatial effects and display, all on the

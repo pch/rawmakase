@@ -53,7 +53,10 @@ const FILES: &[(&str, &str)] = files![
 /// `scripts/film-looks/exposure_offsets.py`, 2026-11-30), rounded to 0.05 EV. A body is
 /// listed when its offset is at least 0.1 EV and brings the look at least 0.3 ΔE00
 /// closer to its JPEGs; the others (the X100F, X100V, X-T2, X-T4, X-T20 and the GFX
-/// bodies measured) were within 0.07 EV, and bodies not measured take 0 too.
+/// bodies measured) were within 0.07 EV, and bodies not measured take 0 too. When a
+/// body's baseline exposure changed after the measurement, its offset moved the other
+/// way by as much, so the look's exposure stays where it was measured: the X-T30 II's
+/// baseline rose 0.15 EV and the X100VI's 0.05 EV on 2026-12-04 (docs/cameras.md).
 const EXPOSURE: &[(&str, f32)] = &[
     ("X-A5", 0.3),
     ("X-A7", 0.25),
@@ -66,10 +69,10 @@ const EXPOSURE: &[(&str, f32)] = &[
     ("X-T100", 0.35),
     ("X-T200", 0.2),
     ("X-T30", 0.15),
-    ("X-T30 II", 0.4),
+    ("X-T30 II", 0.25),
     ("X-T5", 0.25),
     ("X100S", 0.15),
-    ("X100VI", 0.25),
+    ("X100VI", 0.2),
     ("X70", 0.2),
 ];
 

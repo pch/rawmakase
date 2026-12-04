@@ -19,6 +19,23 @@ impl Editor {
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 Event::ProfileDownloaded { id, result } => self.profile_downloaded(id, result),
+                Event::HostDialog { id, result } => self.handle_host_dialog(id, result, ctx),
+                Event::CatalogFolderDirectory {
+                    action,
+                    current,
+                    directory,
+                } => {
+                    self.request_file_dialog(
+                        crate::app::shell::host::HostRequest::PickFolder {
+                            title: Some("Find missing folder on this computer".into()),
+                            directory,
+                        },
+                        crate::app::shell::dialogs::DialogPurpose::CatalogFolder {
+                            action,
+                            current,
+                        },
+                    );
+                }
                 Event::CatalogWorking(message) => {
                     self.catalog_work = Some(message);
                 }
@@ -36,14 +53,6 @@ impl Editor {
                     self.catalog_ready(result);
                 }
                 Event::FolderSyncScanned(scanned) => self.folder_sync_scanned(*scanned),
-                Event::FileOnDiskPicked(photo, file) => {
-                    self.activity.finish_dialog();
-                    self.start_find_on_disk(photo, file);
-                }
-                Event::CatalogImportPicked(source) => {
-                    self.activity.finish_dialog();
-                    self.start_catalog_import(source, ctx);
-                }
                 Event::FolderSyncApplied(result) => {
                     self.catalog_work = None;
                     self.folder_synced(result);
@@ -102,6 +111,7 @@ impl Editor {
                 }
                 Event::PresetLoad(p) => {
                     self.activity.finish_dialog();
+                    self.ensure_aspect_read();
                     let loaded = crate::presets::load_preset(&p).and_then(|preset| {
                         let m =
                             self.document.metadata.as_ref().ok_or_else(|| {
@@ -376,9 +386,9 @@ impl Editor {
                     );
                     // A region's own histogram would describe only what is
                     // visible; the whole photo's follows as `Histogram`, with its
-                    // vectorscope frame. A Sharpening Alt view is drawn from a
-                    // stripped recipe and leaves the edit's measurements alone.
-                    if !region && !request.sharpening_view {
+                    // vectorscope frame. A slider's Alt view is not the photo
+                    // and leaves the edit's measurements alone.
+                    if !region && !request.alt_view {
                         self.preview.histogram = *histogram;
                         self.keep_scope_frame(request.recipe.as_ref(), scope);
                     }
@@ -388,7 +398,7 @@ impl Editor {
                         .map(crate::app::develop::state::Orientation::of);
                     let straighten = request.recipe.as_ref().map(|r| r.straighten);
                     match preview {
-                        worker::Preview::Pixels {
+                        worker::PreviewSurface::CpuRgb8 {
                             image,
                             display_rgb,
                             navigator,
@@ -400,16 +410,32 @@ impl Editor {
                             navigator,
                             orientation,
                         ),
-                        worker::Preview::Texture {
-                            id,
-                            size,
+                        worker::PreviewSurface::GpuLease {
+                            sdr,
                             navigator,
                             hdr,
-                        } => self.set_presented(region, (id, size), navigator, hdr, orientation),
+                        } => self.set_presented_lease(region, sdr, navigator, hdr, orientation),
+                        worker::PreviewSurface::ReadbackRgba8 {
+                            width,
+                            height,
+                            rgba,
+                        } => self.set_rgba_pixels(ctx, region, [width, height], &rgba, orientation),
+                    }
+                    // Zoomed in, only regions render: a whole frame of an Alt view under
+                    // the photo's first region would show wherever panning uncovers it.
+                    self.preview.failed = false;
+                    if !region {
+                        self.preview.texture_alt_view = request.alt_view;
+                    } else {
+                        self.preview.region_alt_view = request.alt_view;
+                        if !request.alt_view && self.preview.texture_alt_view {
+                            self.preview.texture = None;
+                            self.preview.texture_alt_view = false;
+                        }
                     }
                     // Pixels asked for by a hover or loupe that has since ended are
                     // not kept.
-                    if !request.sharpening_view {
+                    if !request.alt_view {
                         self.preview.keep_samples(region, samples);
                         self.preview.samples_recipe = request.recipe;
                     }
@@ -446,7 +472,7 @@ impl Editor {
                     scope,
                 } => {
                     if let Some(request) = self.preview.request(id)
-                        && !request.sharpening_view
+                        && !request.alt_view
                     {
                         self.preview.histogram = *histogram;
                         self.keep_scope_frame(request.recipe.as_ref(), scope);
@@ -476,17 +502,18 @@ impl Editor {
                     error,
                 } if id == self.preview.task.id() => {
                     self.messages.fail_on(Topic::Render, error);
+                    self.preview.failed = true;
+                    // The photo's render that was to replace a slider's Alt view
+                    // failed: the view's frames go rather than stay as the photo.
+                    if !self.preview.pending.alt_view {
+                        self.preview.forget_alt_view_frames();
+                    }
                     // The render's work is over, as when it is shown.
                     if self.preview.pending.full_size {
                         self.start_neighbour_prefetch();
                     }
                     self.preview.task.finish(id);
                     self.preview.stand_in = None;
-                    // A failed render on the GPU retires the sides' textures too:
-                    // render them again, not the edit that failed.
-                    if self.forget_retired_sides(None) {
-                        self.schedule_sides();
-                    }
                 }
                 Event::Failed {
                     id,
@@ -509,14 +536,6 @@ impl Editor {
                 } if id == self.preview.magnifier.task.id() => {
                     self.messages.warn(format!("Magnifier: {error}"));
                     self.preview.magnifier.task.finish(id);
-                    // A failed render on the GPU retires the edit's and the sides'
-                    // textures too: render them again. The magnifier keeps its failed
-                    // job, so it is not retried until the pointer moves.
-                    self.render_retired(None);
-                }
-                Event::RendererReset(retired) => {
-                    self.preview.forget_presented();
-                    drop(retired);
                 }
                 Event::DialogClosed => {
                     self.catalog_work = None;

@@ -250,14 +250,19 @@ impl Editor {
     }
     /// Autosave: collects a finished background save and, once the edit
     /// has settled, starts the next.
-    pub(in crate::app) fn autosave(&mut self, ctx: &egui::Context) {
+    #[allow(dead_code)]
+    pub(in crate::app) fn autosave(&mut self, _ctx: &egui::Context) {
+        self.autosave_at(self.now());
+    }
+    /// [`Self::autosave`] evaluated at `now`.
+    pub(in crate::app) fn autosave_at(&mut self, now: std::time::Instant) {
         if let Some(completion) = self.autosave.poll() {
             self.background_saved(completion);
         }
         // A Sync may be writing the open photo (a target, from the Library): what an
         // analysis landing meanwhile changed is not saved over it. The photo opens
         // again once the Sync is done, or saves then if it was not a target.
-        if !self.document.edit.autosave_due()
+        if !self.document.edit.autosave_due_at(now)
             || self.autosave.busy()
             || self.activity.holds_catalog_writes()
         {
@@ -269,7 +274,7 @@ impl Editor {
         let ticket = job.edit.ticket;
         // No saver thread: the save never started, and fails, so autosave
         // tries again if saving here can't either.
-        if self.autosave.submit(job, ctx).is_err() {
+        if self.autosave.submit(job, &self.wake).is_err() {
             self.document
                 .edit
                 .finish_save(ticket, Err("the autosave thread could not start".into()));
@@ -362,8 +367,8 @@ impl Editor {
                 // submit; saving here instead could stall as long as the catalog does.
                 let submitted = self
                     .autosave
-                    .submit(job, &self.context)
-                    .or_else(|job| self.autosave.submit(*job, &self.context));
+                    .submit(job, &self.wake)
+                    .or_else(|job| self.autosave.submit(*job, &self.wake));
                 if submitted.is_err() {
                     self.save_failed(ticket, "the autosave thread could not start".into());
                     return Flushed::Failed;
@@ -458,21 +463,28 @@ impl Editor {
     /// The swatch Point Color's Visualize Range shows, while its tab is open on a color
     /// photo in Develop.
     /// Not while an eyedropper is out, which samples the photo as it renders, nor in
-    /// Before, which shows the photo's defaults.
+    /// Before, which shows the photo's defaults, nor under a slider's Alt view, which
+    /// replaces the photo.
     pub(in crate::app) fn visualized_swatch(&self) -> Option<usize> {
         let pc = &self.view.point_color;
         let shown = pc.visualize
             && self.point_color_tab_shown()
             && !self.view.picks_color()
-            && !self.view.compare.before_only();
+            && !self.view.compare.before_only()
+            && self.view.alt_view.is_none();
         pc.selected
             .filter(|i| shown && *i < self.document.edit.recipe().point_colors.len())
     }
     /// What the active tool draws into the rendered preview.
     pub(in crate::app) fn overlay(&self) -> crate::app::worker::Overlay {
-        use crate::app::{develop::state::Tool, worker::Overlay};
-        if let Some(view) = self.view.sharpening_preview {
-            return Overlay::Sharpening(view);
+        use crate::app::{
+            develop::state::{AltView, Tool},
+            worker::Overlay,
+        };
+        match self.view.alt_view {
+            Some(AltView::Sharpening(view)) => return Overlay::Sharpening(view),
+            Some(AltView::Threshold(side)) => return Overlay::Threshold(side),
+            None => {}
         }
         match self.view.tool() {
             Tool::Remove | Tool::AiRetouch if self.view.retouch.visualize => {
@@ -542,6 +554,7 @@ impl Editor {
         self.schedule_render(Change::Pan);
     }
     fn schedule_render(&mut self, change: Change) {
+        self.view.last_scheduled_view = (self.render_modes(), self.overlay());
         let image = self.document.full().cloned();
         if let Some(image) = image {
             self.yield_sides();
@@ -575,14 +588,20 @@ impl Editor {
                 max_edge,
             };
             let last = self.preview.last_view.as_ref();
-            let let_finish = match change {
-                Change::View => false,
-                Change::Edit => last.is_some_and(|v| v.same(&view)),
-                Change::Pan => {
-                    last.is_some_and(|v| v.panned(&view))
-                        && self.preview.pending.recipe.as_ref() == Some(&recipe)
-                }
-            };
+            let overlay = self.overlay();
+            // A running render of a slider's Alt view is no picture of the photo,
+            // nor the reverse: only one showing the same kind of view may finish,
+            // or Alt let go in a frame that pans would show the view after it ended.
+            let same_kind = self.preview.pending.alt_view == overlay.replaces_photo();
+            let let_finish = same_kind
+                && match change {
+                    Change::View => false,
+                    Change::Edit => last.is_some_and(|v| v.same(&view)),
+                    Change::Pan => {
+                        last.is_some_and(|v| v.panned(&view))
+                            && self.preview.pending.recipe.as_ref() == Some(&recipe)
+                    }
+                };
             self.preview.last_view = Some(view);
             let ai = self.shown_ai_source(&image, &recipe.ai_denoise);
             let rendered_ai = match &ai {
@@ -592,7 +611,6 @@ impl Editor {
                 }
                 Some(_) => crate::app::develop::state::RenderedAi::Partial,
             };
-            let overlay = self.overlay();
             let (id, cancel) = self.preview.start(
                 let_finish,
                 crate::app::develop::state::Pending {
@@ -605,7 +623,7 @@ impl Editor {
                     frame: [geometry.width, geometry.height],
                     crop: geometry.crop(),
                     ai: rendered_ai,
-                    sharpening_view: matches!(overlay, crate::app::worker::Overlay::Sharpening(_)),
+                    alt_view: overlay.replaces_photo(),
                 },
             );
             self.request_ai_denoise(&image, &geometry, region);
@@ -630,7 +648,6 @@ impl Editor {
                 scope: self.view.vectorscope.shown,
                 overlay,
                 ai,
-                drawn: self.preview.presented(),
                 hdr,
                 measure_crop,
             });
@@ -659,6 +676,7 @@ impl Editor {
         let image = egui::ColorImage::from_rgb([w as usize, h as usize], data);
         if region {
             Picture::upload(&mut self.preview.region, ctx, "photo region", image);
+            self.preview.region_alt_view = false;
             oriented(&mut self.preview.region, orientation);
             // Zoomed in before the photo was decoded: the region is the live render.
             self.preview.stand_in = None;
@@ -676,32 +694,71 @@ impl Editor {
         }
         Picture::upload(&mut self.preview.texture, ctx, "photo", image);
         oriented(&mut self.preview.texture, orientation);
+        self.preview.texture_alt_view = false;
         // A live render replaces the stored preview; the embedded JPEG sets this
         // again once shown.
         self.preview.embedded = false;
         self.preview.stand_in = None;
     }
-    /// A GPU render, presented into textures the renderer registered.
-    pub(in crate::app) fn set_presented(
+    /// An 8-bit RGBA readback render (from [`crate::app::worker::PreviewSurface::ReadbackRgba8`]).
+    pub(in crate::app) fn set_rgba_pixels(
         &mut self,
+        ctx: &egui::Context,
         region: bool,
-        (id, size): (egui::TextureId, [usize; 2]),
-        navigator: Option<(egui::TextureId, [usize; 2])>,
-        hdr: Option<crate::app::worker::HdrTexture>,
+        [w, h]: [u32; 2],
+        rgba: &[u8],
         orientation: Option<Orientation>,
     ) {
-        let mut picture = Some(Picture::presented_with(id, size, hdr));
-        oriented(&mut picture, orientation);
+        let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba);
         if region {
-            self.preview.region = picture;
+            Picture::upload(&mut self.preview.region, ctx, "photo region", image);
+            self.preview.region_alt_view = false;
+            oriented(&mut self.preview.region, orientation);
             self.preview.stand_in = None;
             return;
         }
-        if let Some((id, size)) = navigator.filter(|_| self.fills_navigator()) {
-            self.preview.navigator = Some(Picture::presented(id, size));
+        Picture::upload(&mut self.preview.texture, ctx, "photo", image);
+        oriented(&mut self.preview.texture, orientation);
+        self.preview.texture_alt_view = false;
+        self.preview.embedded = false;
+        self.preview.stand_in = None;
+    }
+    /// A GPU render backed by ref-counted [`crate::develop::gpu::TextureLease`]s,
+    /// registered through the `egui` presentation adapter so each displayed
+    /// [`Picture`] keeps its pooled texture pinned.
+    pub(in crate::app) fn set_presented_lease(
+        &mut self,
+        region: bool,
+        sdr: crate::develop::gpu::TextureLease,
+        navigator: Option<crate::develop::gpu::TextureLease>,
+        hdr: Option<crate::app::worker::GpuHdrLease>,
+        orientation: Option<Orientation>,
+    ) {
+        let Some((id, size)) = self.presentation.present_lease(&sdr) else {
+            return;
+        };
+        let hdr = hdr.and_then(|h| {
+            let (id, size) = self.presentation.present_lease(&h.texture)?;
+            Some(crate::app::develop::state::PresentedHdr::from_lease(
+                id, size, h.headroom, h.texture,
+            ))
+        });
+        let mut picture = Some(Picture::presented_lease(id, size, sdr, hdr));
+        oriented(&mut picture, orientation);
+        if region {
+            self.preview.region = picture;
+            self.preview.region_alt_view = false;
+            self.preview.stand_in = None;
+            return;
+        }
+        if let Some(nav) = navigator.filter(|_| self.fills_navigator())
+            && let Some((nav_id, nav_size)) = self.presentation.present_lease(&nav)
+        {
+            self.preview.navigator = Some(Picture::presented_lease(nav_id, nav_size, nav, None));
             oriented(&mut self.preview.navigator, orientation);
         }
         self.preview.texture = picture;
+        self.preview.texture_alt_view = false;
         self.preview.embedded = false;
         self.preview.stand_in = None;
     }

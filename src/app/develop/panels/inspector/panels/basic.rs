@@ -5,15 +5,16 @@ use super::super::{
     stacked_control, subheading, switch_row,
 };
 use super::Action;
+use crate::app::develop::clipping;
 use crate::app::develop::panels::basic_keys;
 use crate::app::develop::profile_download::Offer;
-use crate::app::develop::state::{Tool, ViewState};
+use crate::app::develop::state::{AltView, Tool, ViewState};
 use crate::app::develop::step_name::StepName;
 use crate::app::presets::profile_manager::MenuChoices;
 use crate::app::ui::design::{Tone, size, space};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{
-    adjustment_section, control_left, slider_with, toolbar_action_sized,
+    SliderEvent, adjustment_section, control_left, slider_with, toolbar_action_sized,
 };
 use crate::app::worker::AutoKind;
 use crate::camera_data::Metadata;
@@ -159,16 +160,18 @@ pub(in crate::app::develop::panels::inspector) fn show(
                     |p| profile_groups.entry(p).title,
                 ))
                 .show_ui(ui, |ui| {
-                    if !rendered {
-                        ui.selectable_value(&mut r.profile, None, matrix);
+                    if !rendered && ui.selectable_value(&mut r.profile, None, matrix).hovered() {
+                        actions.push(Action::ProfileHovered(None));
                     }
-                    profile_menu::items(
+                    if let Some(profile) = profile_menu::items(
                         ui,
                         &mut r.profile,
                         profiles,
                         profile_groups,
                         menu_choices,
-                    );
+                    ) {
+                        actions.push(Action::ProfileHovered(Some(profile)));
+                    }
                     if rendered {
                         return;
                     }
@@ -250,31 +253,22 @@ pub(in crate::app::develop::panels::inspector) fn show(
         {
             actions.push(Action::Offer(action));
         }
-        // Lightroom's Profile Amount, under the profile. Profiles without one show
-        // it dimmed at 100%, so the panel doesn't move when switching.
-        let supports_amount = r.profile.as_ref().is_some_and(|p| p.supports_amount());
-        ui.add_enabled_ui(supports_amount, |ui| {
-            let mut fixed = 1.;
-            let amount = if supports_amount {
-                &mut r.profile_amount
-            } else {
-                &mut fixed
-            };
+        // Lightroom's Profile Amount, under the profile. It shows only for a profile
+        // that has one; Lightroom shows it dimmed for the others instead.
+        if r.profile.as_ref().is_some_and(|p| p.supports_amount()) {
             ui.push_id("profile-amount", |ui| {
                 slider_with(
                     ui,
                     step,
                     "Amount",
-                    amount,
+                    &mut r.profile_amount,
                     0. ..=2.,
                     1.,
                     Some((100., 0)),
                     None,
                 )
             });
-        })
-        .response
-        .on_disabled_hover_text("This profile has no Amount");
+        }
         if !profile_errors.is_empty() {
             ui.horizontal(|ui| {
                 ui.add_space(control_left(ui));
@@ -479,7 +473,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
             ParameterId::Blacks,
         ] {
             let moved = view.slider_keys.moved();
-            if let Some(slider) = basic_control(
+            let (auto, event) = basic_control(
                 ui,
                 step,
                 r,
@@ -488,8 +482,16 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 photo,
                 &mut view.selected_setting,
                 moved,
-            ) {
+            );
+            if let Some(slider) = auto {
                 actions.push(Action::Auto(AutoKind::Slider(slider)));
+            }
+            // Lightroom's threshold view while the slider is held with Alt; each
+            // frame that draws Develop clears it (`Editor::begin_develop_frame`).
+            if event == SliderEvent::AltHeld
+                && let Some(side) = clipping::threshold_side(id)
+            {
+                view.alt_view = Some(AltView::Threshold(side));
             }
         }
         subheading(ui, "Presence");
@@ -501,7 +503,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
             ParameterId::Saturation,
         ] {
             let moved = view.slider_keys.moved();
-            if let Some(slider) = basic_control(
+            if let (Some(slider), _) = basic_control(
                 ui,
                 step,
                 r,
@@ -777,3 +779,7 @@ mod tests {
         assert_eq!(drawn(true, off).len(), 1, "beside an HDR edit");
     }
 }
+
+#[cfg(test)]
+#[path = "basic_editor_tests.rs"]
+mod editor_tests;

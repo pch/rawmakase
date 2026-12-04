@@ -16,6 +16,7 @@ use crate::camera_data::CameraImage;
 use crate::model::panels::{Panel, PanelState};
 use crate::model::recipe::Recipe;
 use crate::rendered::Histogram;
+#[cfg(test)]
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -92,10 +93,10 @@ pub(in crate::app) struct CurveHistograms {
 }
 
 impl CurveHistograms {
-    pub(in crate::app) fn new(ctx: egui::Context) -> Self {
-        Self::with_render(ctx, render)
+    pub(in crate::app) fn new(wake: crate::app::shell::host::Wake) -> Self {
+        Self::with_render(wake, render)
     }
-    fn with_render(ctx: egui::Context, render: Render) -> Self {
+    fn with_render(wake: crate::app::shell::host::Wake, render: Render) -> Self {
         let done: Arc<Mutex<Option<Outcome>>> = Arc::default();
         let out = done.clone();
         let worker = Latest::new(move |job: Job| {
@@ -105,7 +106,7 @@ impl CurveHistograms {
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("the renderer stopped unexpectedly")))
                 .map_err(|e| format!("{e:#}"));
             publish(&out, &job, result);
-            ctx.request_repaint();
+            wake();
         });
         Self {
             worker,
@@ -329,7 +330,7 @@ mod tests {
     fn a_stale_or_other_photos_histogram_never_shows() {
         let ctx = egui::Context::default();
         let image = photo(&ctx);
-        let mut h = CurveHistograms::new(ctx.clone());
+        let mut h = CurveHistograms::new(crate::app::shell::host::noop_wake());
         let a = Key::new(&image, &Recipe::default(), None);
         assert!(h.shown(a.clone(), image.clone()).is_none());
         finished(&h);
@@ -339,7 +340,7 @@ mod tests {
         assert!(h.done.lock().unwrap().is_none());
         let _ = h.stop();
 
-        let mut h = CurveHistograms::new(ctx.clone());
+        let mut h = CurveHistograms::new(crate::app::shell::host::noop_wake());
         let _ = h.worker.stop();
         let brighter = Recipe {
             exposure: 1.,
@@ -372,7 +373,7 @@ mod tests {
     fn a_frame_without_the_panel_lets_go_of_the_histogram() {
         let ctx = egui::Context::default();
         let image = photo(&ctx);
-        let mut h = CurveHistograms::new(ctx);
+        let mut h = CurveHistograms::new(crate::app::shell::host::noop_wake());
         let _ = h.worker.stop();
         let key = Key::new(&image, &Recipe::default(), None);
         h.shown(key.clone(), image.clone());
@@ -412,7 +413,7 @@ mod tests {
         }
         let ctx = egui::Context::default();
         let image = photo(&ctx);
-        let mut h = CurveHistograms::with_render(ctx, panics);
+        let mut h = CurveHistograms::with_render(crate::app::shell::host::noop_wake(), panics);
         let key = Key::new(&image, &Recipe::default(), None);
         assert!(h.shown(key.clone(), image.clone()).is_none());
         finished(&h);

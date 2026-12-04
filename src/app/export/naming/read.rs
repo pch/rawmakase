@@ -359,7 +359,7 @@ fn read_file(photo: &ToRead) -> Result<FileFields, String> {
         let info = crate::file_info::read_info(
             path,
             &photo.lenses,
-            crate::platform::preview_reads::in_pieces(),
+            crate::environment::preview_reads::in_pieces(),
         )
         .ok_or_else(unreadable)?;
         (crate::file_info::capture_time(path), info)
@@ -426,7 +426,7 @@ pub(in crate::app) fn read_new_photo(
     }
     fields.captured = crate::file_info::capture_time(path);
     fields.info =
-        crate::file_info::read_info(path, lenses, crate::platform::preview_reads::in_pieces())
+        crate::file_info::read_info(path, lenses, crate::environment::preview_reads::in_pieces())
             .flatten()
             .unwrap_or_default();
     Ok(fields)

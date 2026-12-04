@@ -609,12 +609,12 @@ sample = "raw.pixls.us, 1 photo at ISO 100; BaselineExposure +0.25"
 [[camera]]
 make = "Canon"
 model = "PowerShot G5 X Mark II"
-baseline_exposure = 0.05
+baseline_exposure = 0.15
 levels = [2048, 14335, 16383]
 unit_calibration = { preset = "daylight", reference = [2250, 1024, 1814] }
-source = "fitted"
-checked = "2026-10-05"
-sample = "raw.pixls.us, 1 photo at ISO 125; BaselineExposure +0.13; Adobe's value 0.35 left the Camera Raw 18.7 render -0.11 EV away, so fitted to it"
+source = "adobe-dng"
+checked = "2026-12-04"
+sample = "raw.pixls.us, 8 photos at ISO 125 (RAW and C-RAW, four aspect ratios); BaselineExposure +0.13; Camera Raw 19.0 renders within 0.03 EV"
 
 [[camera]]
 make = "Canon"
@@ -810,11 +810,11 @@ sample = "raw.pixls.us, 1 photo at ISO 800"
 [[camera]]
 make = "Fujifilm"
 model = "X-H2"
-baseline_exposure = -0.35
+baseline_exposure = -0.15
 unit_calibration = { preset = "d65", reference = [615, 302, 499] }
 source = "fitted"
-checked = "2026-10-05"
-sample = "raw.pixls.us, 1 photo at ISO 125; Adobe's value 0 left the Camera Raw 18.7 render -0.40 EV away, so fitted to it"
+checked = "2026-12-04"
+sample = "raw.pixls.us, 3 photos at ISO 125; Adobe's value 0 leaves Camera Raw 19.0 renders 0.20 to 0.32 EV darker, so fitted to them: within 0.01 EV on two, 0.13 on a frame with more bright sky"
 
 [[camera]]
 make = "Fujifilm"
@@ -930,11 +930,11 @@ sample = "raw.pixls.us, 1 photo at ISO 100; Adobe -0.88 at extended ISO 100, whi
 [[camera]]
 make = "Fujifilm"
 model = "X-T30 II"
-baseline_exposure = -0.2
+baseline_exposure = -0.05
 unit_calibration = { preset = "d65", reference = [627, 302, 475] }
 source = "fitted"
-checked = "2026-10-05"
-sample = "raw.pixls.us, 1 photo at ISO 160; Adobe's value 0.1 left the Camera Raw 18.7 render -0.38 EV away, so fitted to it"
+checked = "2026-12-04"
+sample = "raw.pixls.us, 3 photos at ISO 160; Adobe's value 0.1 leaves Camera Raw 19.0 renders 0.22 EV darker, so fitted to them: within 0.01 EV"
 
 [[camera]]
 make = "Fujifilm"
@@ -993,11 +993,11 @@ sample = "raw.pixls.us, 1 photo at ISO 160"
 [[camera]]
 make = "Fujifilm"
 model = "X100VI"
-baseline_exposure = -0.15
+baseline_exposure = -0.1
 unit_calibration = { preset = "d65", reference = [615, 302, 499] }
 source = "fitted"
-checked = "2026-10-05"
-sample = "raw.pixls.us, 1 photo at ISO 125; Adobe's value 0 left the Camera Raw 18.7 render -0.18 EV away, so fitted to it"
+checked = "2026-12-04"
+sample = "raw.pixls.us, 3 photos at ISO 125; Adobe's value 0 leaves Camera Raw 19.0 renders 0.10 EV darker, so fitted to them: within 0.01 EV"
 
 [[camera]]
 make = "Fujifilm"
@@ -1174,10 +1174,10 @@ sample = "raw.pixls.us, 1 photo at ISO 100; BaselineExposure +0.35"
 [[camera]]
 make = "Nikon"
 model = "D500"
-baseline_exposure = 0.2
-source = "fitted"
-checked = "2026-10-05"
-sample = "raw.pixls.us, 1 photo at ISO 100; BaselineExposure +0.35; Adobe's value 0.45 left the Camera Raw 18.7 render -0.17 EV away, so fitted to it"
+baseline_exposure = 0.35
+source = "adobe-dng"
+checked = "2026-12-04"
+sample = "raw.pixls.us, 8 photos at ISO 100 (12- and 14-bit); BaselineExposure +0.35; Camera Raw 19.0 renders within 0.02 EV"
 
 [[camera]]
 make = "Nikon"
@@ -1214,10 +1214,10 @@ sample = "Signature Edits free RAWs, 3 photos at ISO 100, 800; BaselineExposure 
 [[camera]]
 make = "Nikon"
 model = "D5600"
-baseline_exposure = 0.1
-source = "fitted"
-checked = "2026-10-05"
-sample = "raw.pixls.us, 1 photo at ISO 200; BaselineExposure +0.20; Adobe's value 0.25 left the Camera Raw 18.7 render -0.12 EV away, so fitted to it"
+baseline_exposure = 0.2
+source = "adobe-dng"
+checked = "2026-12-04"
+sample = "raw.pixls.us, 4 photos at ISO 200 and 12800; BaselineExposure +0.20; Camera Raw 19.0 renders within 0.05 EV"
 
 [[camera]]
 make = "Nikon"
@@ -1334,10 +1334,10 @@ sample = "Signature Edits free RAWs, 3 photos at ISO 64, 100; BaselineExposure +
 [[camera]]
 make = "Nikon"
 model = "D850"
-baseline_exposure = 0.2
-source = "fitted"
-checked = "2026-10-05"
-sample = "raw.pixls.us, 1 photo at ISO 64; BaselineExposure +0.35; Adobe's value 0.45 left the Camera Raw 18.7 render -0.19 EV away, so fitted to it"
+baseline_exposure = 0.35
+source = "adobe-dng"
+checked = "2026-12-04"
+sample = "raw.pixls.us, 8 photos at ISO 64 (12- and 14-bit); BaselineExposure +0.35; Camera Raw 19.0 renders within 0.03 EV"
 
 [[camera]]
 make = "Nikon"
@@ -1398,10 +1398,10 @@ sample = "raw.pixls.us, 1 photo at ISO 100; BaselineExposure +0.20"
 [[camera]]
 make = "Nikon"
 model = "Z 7"
-baseline_exposure = 0.25
-source = "fitted"
-checked = "2026-10-05"
-sample = "raw.pixls.us, 1 photo at ISO 64; BaselineExposure +0.15; Adobe's value 0.25 left the Camera Raw 18.7 render +0.11 EV away, so fitted to it"
+baseline_exposure = 0.15
+source = "adobe-dng"
+checked = "2026-12-04"
+sample = "raw.pixls.us, 8 photos at ISO 64; BaselineExposure +0.15; Camera Raw 19.0 renders within 0.01 EV"
 
 [[camera]]
 make = "Nikon"
@@ -1572,10 +1572,10 @@ sample = "raw.pixls.us, 1 photo at ISO 200; BaselineExposure +0.50"
 [[camera]]
 make = "Olympus"
 model = "PEN-F"
-baseline_exposure = 0.55
-source = "fitted"
-checked = "2026-10-05"
-sample = "raw.pixls.us, 1 photo at ISO 200; BaselineExposure +0.64; Adobe's value 0.7 left the Camera Raw 18.7 render -0.11 EV away, so fitted to it"
+baseline_exposure = 0.65
+source = "adobe-dng"
+checked = "2026-12-04"
+sample = "raw.pixls.us, 2 photos at ISO 200; BaselineExposure +0.64; Camera Raw 19.0 renders within 0.02 EV"
 
 [[camera]]
 make = "Olympus"
@@ -1994,10 +1994,10 @@ sample = "raw.pixls.us, 1 photo at ISO 800; BaselineExposure +0.70"
 [[camera]]
 make = "Pentax"
 model = "K-70"
-baseline_exposure = 0.35
-source = "fitted"
-checked = "2026-10-05"
-sample = "raw.pixls.us, 1 photo at ISO 400; BaselineExposure +0.50; Adobe's value 0.5 left the Camera Raw 18.7 render -0.15 EV away, so fitted to it"
+baseline_exposure = 0.5
+source = "adobe-dng"
+checked = "2026-12-04"
+sample = "raw.pixls.us, 1 photo at ISO 400; BaselineExposure +0.50; Camera Raw 19.0 renders within 0.01 EV"
 
 [[camera]]
 make = "Pentax"
@@ -2094,10 +2094,10 @@ sample = "raw.pixls.us, 1 photo at ISO 125; BaselineExposure -0.25"
 make = "Sony"
 model = "DSC-RX100M7"
 unit_calibration = { preset = "daylight", reference = [2240, 1024, 1692] }
-baseline_exposure = -0.4
-source = "fitted"
-checked = "2026-10-05"
-sample = "raw.pixls.us, 1 photo at ISO 100; BaselineExposure -0.25; Adobe's value -0.25 left the Camera Raw 18.7 render -0.20 EV away, so fitted to it"
+baseline_exposure = -0.25
+source = "adobe-dng"
+checked = "2026-12-04"
+sample = "raw.pixls.us, 1 photo at ISO 100; BaselineExposure -0.25; Camera Raw 19.0 renders within 0.01 EV"
 
 [[camera]]
 make = "Sony"
@@ -2344,10 +2344,10 @@ make = "Sony"
 model = "ILCE-7M5"
 unit_calibration = { preset = "daylight", reference = [2324, 1024, 1808] }
 aliases = ["A7 V"]
-baseline_exposure = 0.5
-source = "fitted"
-checked = "2026-10-05"
-sample = "raw.pixls.us, 1 photo at ISO 100; Adobe's BaselineExposure 0.35 on a 16-bit DNG left the Camera Raw 18.7 render +0.20 EV away, so fitted to it"
+baseline_exposure = 0.35
+source = "adobe-dng"
+checked = "2026-12-04"
+sample = "raw.pixls.us, 6 photos at ISO 100 (lossless and compressed RAW 2) and 5 lossless photos at ISO 100-640; BaselineExposure +0.35"
 
 [[camera]]
 make = "Sony"

@@ -15,7 +15,7 @@
 # only the app uses fastframe-fonts, for its interface.
 set -euo pipefail
 
-gui='egui.*|eframe|epaint|winit|fastframe-fonts'
+gui='egui.*|eframe|epaint|winit|fastframe-fonts|fastframe-icons|fastframe-titlebar|fastframe-theme|fastframe-text'
 # C RAW decoders and Little CMS, under any binding's name.
 c_imaging='lcms2.*|.*lcms.*|libraw.*|.*-libraw.*|rsraw.*'
 native="rawmakase-decode|rawmakase-raw|$c_imaging"
@@ -92,6 +92,11 @@ check rawmakase-export "rawmakase|$gui|$c_imaging|$inference"
 # only with the `ai-denoise` feature: every other feature on, it has none.
 check rawmakase-core "rawmakase|rawmakase-extensions|rfd|emath|ecolor|ureq|rustls.*|$gui|$c_imaging"
 FEATURES=edit,export,gpu-metal,gpu-vulkan,gpu-dx12 check rawmakase-core "$inference"
+# The standalone headless CLI (rawmakase-cli): files only, never the desktop app,
+# its GUI/windowing stack, its file chooser, SQLite/catalogs, the edit session,
+# extensions, selection models, merge tools, or C imaging libraries. wgpu stays
+# linked through the engine (docs/headless-plan.md).
+check rawmakase-cli "rawmakase|rawmakase-catalog|rawmakase-editing|rawmakase-extensions|rawmakase-extension.*|rawmakase-selection|rawmakase-remote|rawmakase-ai-masks|rawmakase-mcp|rawmakase-midi|rawmakase-ctl|rawmakase-hdr-merge|rawmakase-pano|rusqlite|libsqlite3-sys|sqlite.*|rfd|emath|ecolor|$gui|$c_imaging"
 # Merge to HDR reads RAWs through decoding and writes DNGs: no app, catalog,
 # export, window, GUI, C imaging library or inference.
 check rawmakase-hdr-merge "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-denoise|$gui|$c_imaging|$inference"

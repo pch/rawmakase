@@ -416,7 +416,10 @@ fn batch_preset_matches_the_preset_clicked_in_develop() -> anyhow::Result<()> {
         open(&mut e, develop_photo);
         let frame = e.begin_edit_frame();
         e.apply_preset(i)?;
-        e.finish_edit_frame(frame, &ctx);
+        e.finish_edit_frame(
+            frame,
+            crate::app::develop::editing::frame_input_from_ctx(&ctx),
+        );
         wait(&mut e, "the preset's analysis", settled);
         let develop = e.document.edit.recipe().clone();
         assert_ne!(develop, start, "{}", presets[i].name);
@@ -446,7 +449,10 @@ fn the_open_photo_is_saved_first_and_opens_again() -> anyhow::Result<()> {
     let ctx = e.context.clone();
     let frame = e.begin_edit_frame();
     e.document.edit.recipe_mut().effects.clarity = 0.4;
-    e.finish_edit_frame(frame, &ctx);
+    e.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert!(e.document.edit.save_state().needs_save());
     e.module = Module::Library;
     select(&mut e, &ids);

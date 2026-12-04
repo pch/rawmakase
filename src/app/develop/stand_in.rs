@@ -57,7 +57,11 @@ pub(in crate::app) struct StandIns {
 }
 
 /// A reader of stored previews, its cache opened on first use.
-fn reader(tx: Sender<Event>, ctx: egui::Context, previews: Previews) -> Latest<Job> {
+fn reader(
+    tx: Sender<Event>,
+    wake: crate::app::shell::host::Wake,
+    previews: Previews,
+) -> Latest<Job> {
     let mut cache: Option<PreviewCache> = None;
     Latest::new(move |job: Job| {
         if cache.is_none() {
@@ -86,15 +90,19 @@ fn reader(tx: Sender<Event>, ctx: egui::Context, previews: Previews) -> Latest<J
             wanted: job.wanted,
             image,
         })));
-        ctx.request_repaint();
+        wake();
     })
 }
 
 impl StandIns {
-    pub(in crate::app) fn new(tx: Sender<Event>, ctx: egui::Context, previews: Previews) -> Self {
+    pub(in crate::app) fn new(
+        tx: Sender<Event>,
+        wake: crate::app::shell::host::Wake,
+        previews: Previews,
+    ) -> Self {
         Self {
-            opening: reader(tx.clone(), ctx.clone(), previews.clone()),
-            ahead: reader(tx, ctx, previews),
+            opening: reader(tx.clone(), wake.clone(), previews.clone()),
+            ahead: reader(tx, wake, previews),
             prepared: VecDeque::new(),
             asked: None,
             opened: None,

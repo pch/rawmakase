@@ -1,5 +1,6 @@
 use super::latest::Mailbox;
 use super::{Event, Latest, LoadJob, LoadedHeader, Prefetch, TaskKind, send};
+use crate::app::shell::host::Wake;
 use crate::{
     camera_data::{CameraImage, Decode},
     decode::{DecodePolicy, FullSize},
@@ -8,7 +9,6 @@ use crate::{
     photo::Opened,
     raw::{smaller_thumbnail_within, thumbnail_within},
 };
-use eframe::egui;
 use rawmakase_cancel::Cancel;
 use std::{
     path::{Path, PathBuf},
@@ -166,7 +166,7 @@ impl Between {
 }
 fn full_loader(
     tx: Sender<Event>,
-    ctx: egui::Context,
+    wake: Wake,
     lenses: crate::photo::LensProfiles,
     between: Between,
 ) -> Latest<FullJob> {
@@ -199,7 +199,7 @@ fn full_loader(
                 release_kept_blocks();
                 send(
                     &tx,
-                    &ctx,
+                    &wake,
                     Event::Ready {
                         id: job.id,
                         full: image.clone(),
@@ -216,7 +216,7 @@ fn full_loader(
         {
             send(
                 &tx,
-                &ctx,
+                &wake,
                 Event::Failed {
                     id: job.id,
                     task: TaskKind::Load,
@@ -239,18 +239,18 @@ impl Loader {
     /// `cache`.
     pub(crate) fn new(
         tx: Sender<Event>,
-        ctx: egui::Context,
+        wake: Wake,
         cache: DecodeCache,
         libraries: crate::libraries::Libraries,
     ) -> Self {
         let (ahead, between) = (Ahead::default(), Between::default());
-        Self::with_parts(tx, ctx, cache, libraries, ahead, between)
+        Self::with_parts(tx, wake, cache, libraries, ahead, between)
     }
     /// A loader whose full-size decodes are kept in `cache`, whose prefetched
     /// rendered files in `ahead`, running `between` before each full-size stage.
     fn with_parts(
         tx: Sender<Event>,
-        ctx: egui::Context,
+        wake: Wake,
         cache: DecodeCache,
         libraries: crate::libraries::Libraries,
         ahead: Ahead,
@@ -258,8 +258,8 @@ impl Loader {
     ) -> Self {
         let lenses = libraries.lenses.clone();
         let prefetch = prefetcher(cache.clone(), lenses.clone(), ahead.clone());
-        let full = full_loader(tx.clone(), ctx.clone(), lenses, between);
-        let open = opener(tx, ctx, cache, libraries, ahead, full.mailbox());
+        let full = full_loader(tx.clone(), wake.clone(), lenses, between);
+        let open = opener(tx, wake, cache, libraries, ahead, full.mailbox());
         Self {
             open,
             full,
@@ -292,7 +292,7 @@ const PLACEHOLDER_EDGE: u32 = 2560;
 const FIRST_PLACEHOLDER_EDGE: u32 = PLACEHOLDER_EDGE / 2;
 fn opener(
     tx: Sender<Event>,
-    ctx: egui::Context,
+    wake: Wake,
     cache: DecodeCache,
     libraries: crate::libraries::Libraries,
     ahead: Ahead,
@@ -302,13 +302,13 @@ fn opener(
         if let Some(source) = job.from.editable_preview().cloned() {
             // Final as it is: no embedded preview or full-size stage follows it.
             let result =
-                caught(|| open_editable_preview(&job, &source, &libraries.profiles, &tx, &ctx));
+                caught(|| open_editable_preview(&job, &source, &libraries.profiles, &tx, &wake));
             if let Err(e) = result
                 && !job.cancel.load(Ordering::Relaxed)
             {
                 send(
                     &tx,
-                    &ctx,
+                    &wake,
                     Event::Failed {
                         id: job.id,
                         task: TaskKind::Load,
@@ -332,7 +332,7 @@ fn opener(
             let (mut smaller_sent, mut embedded_sent) = (false, false);
             if prefetched.is_none()
                 && crate::storage::is_raw(&path)
-                && crate::platform::preview_reads::previews_only(&path)
+                && crate::environment::preview_reads::previews_only(&path)
                 && let Ok(mut previews) = crate::raw::PlaceholderPreviews::open(&path)
             {
                 // A smaller preview first, as for a file read whole below.
@@ -343,7 +343,7 @@ fn opener(
                 {
                     send(
                         &tx,
-                        &ctx,
+                        &wake,
                         Event::Embedded {
                             id: job.id,
                             image: im,
@@ -357,7 +357,7 @@ fn opener(
                 {
                     send(
                         &tx,
-                        &ctx,
+                        &wake,
                         Event::Embedded {
                             id: job.id,
                             image: im,
@@ -399,7 +399,7 @@ fn opener(
                 .recipe;
             send(
                 &tx,
-                &ctx,
+                &wake,
                 Event::Header(Box::new(LoadedHeader {
                     id: job.id,
                     path: path.clone(),
@@ -413,7 +413,7 @@ fn opener(
             );
             send(
                 &tx,
-                &ctx,
+                &wake,
                 Event::Profiles {
                     id: job.id,
                     profiles,
@@ -432,7 +432,7 @@ fn opener(
                     }
                     send(
                         &tx,
-                        &ctx,
+                        &wake,
                         Event::Ready {
                             id: job.id,
                             full: Arc::new(image),
@@ -457,7 +457,7 @@ fn opener(
             {
                 send(
                     &tx,
-                    &ctx,
+                    &wake,
                     Event::Embedded {
                         id: job.id,
                         image: im,
@@ -470,7 +470,7 @@ fn opener(
             {
                 send(
                     &tx,
-                    &ctx,
+                    &wake,
                     Event::Embedded {
                         id: job.id,
                         image: im,
@@ -488,7 +488,7 @@ fn opener(
                 drop(raw);
                 send(
                     &tx,
-                    &ctx,
+                    &wake,
                     Event::Ready {
                         id: job.id,
                         full: Arc::new(image),
@@ -505,7 +505,7 @@ fn opener(
             unchanged(&path, file.as_ref())?;
             send(
                 &tx,
-                &ctx,
+                &wake,
                 Event::Ready {
                     id: job.id,
                     full: quick,
@@ -528,7 +528,7 @@ fn opener(
         {
             send(
                 &tx,
-                &ctx,
+                &wake,
                 Event::Failed {
                     id: job.id,
                     task: TaskKind::Load,
@@ -553,7 +553,7 @@ fn open_editable_preview(
     source: &super::EditablePreviewSource,
     installed: &crate::camera_profiles::ProfileLibrary,
     tx: &Sender<Event>,
-    ctx: &egui::Context,
+    wake: &Wake,
 ) -> anyhow::Result<()> {
     let started = Instant::now();
     // The copy's own file, read before it is opened, as for an original: what
@@ -582,7 +582,7 @@ fn open_editable_preview(
         .recipe;
     send(
         tx,
-        ctx,
+        wake,
         Event::Header(Box::new(LoadedHeader {
             id: job.id,
             path: job.path.clone(),
@@ -596,7 +596,7 @@ fn open_editable_preview(
     );
     send(
         tx,
-        ctx,
+        wake,
         Event::Profiles {
             id: job.id,
             profiles,
@@ -610,7 +610,7 @@ fn open_editable_preview(
     }
     send(
         tx,
-        ctx,
+        wake,
         Event::Ready {
             id: job.id,
             full: Arc::new(opened.image),
@@ -649,7 +649,7 @@ pub(in crate::app) mod tests {
         let (tx, rx) = mpsc::channel();
         let mut loader = Loader::with_parts(
             tx,
-            egui::Context::default(),
+            crate::app::shell::host::noop_wake(),
             DecodeCache::new(cache.into(), u64::MAX, "test"),
             crate::libraries::Libraries {
                 profiles: crate::camera_profiles::ProfileLibrary::none(),
@@ -780,7 +780,7 @@ pub(in crate::app) mod tests {
     #[test]
     fn a_smaller_preview_shows_before_the_largest() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = crate::platform::preview_reads::fixture::with_previews(
+        let path = crate::environment::preview_reads::fixture::with_previews(
             dir.path(),
             &[halves(1350, 900), halves(2700, 1800)],
             Some(6),
@@ -808,7 +808,7 @@ pub(in crate::app) mod tests {
     #[test]
     fn a_raw_s_only_large_preview_shows_once() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = crate::platform::preview_reads::fixture::with_previews(
+        let path = crate::environment::preview_reads::fixture::with_previews(
             dir.path(),
             &[halves(640, 427), halves(1600, 1066)],
             Some(6),
@@ -828,7 +828,7 @@ pub(in crate::app) mod tests {
     #[test]
     fn the_placeholder_s_previews_read_in_pieces_are_the_whole_file_s() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = crate::platform::preview_reads::fixture::with_previews(
+        let path = crate::environment::preview_reads::fixture::with_previews(
             dir.path(),
             &[halves(1350, 900), halves(2700, 1800)],
             Some(6),
@@ -1108,7 +1108,7 @@ pub(in crate::app) mod tests {
         let (tx, _rx) = mpsc::channel();
         let loader = Loader::new(
             tx,
-            egui::Context::default(),
+            crate::app::shell::host::noop_wake(),
             cache.clone(),
             crate::libraries::Libraries {
                 profiles: crate::camera_profiles::ProfileLibrary::none(),
