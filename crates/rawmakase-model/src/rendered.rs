@@ -513,7 +513,8 @@ pub struct HdrHistogram {
     /// Per channel, the pixels past [`HDR_SHOWN_STOPS`] above white, beyond the
     /// rounding a primaries conversion adds to light at it.
     pub past_shown: [u32; 3],
-    /// The brightest channel counted (linear, 1 = graphics white).
+    /// The brightest channel counted above [`WHITE_ROUNDING`] (linear, 1 = graphics
+    /// white); 0 when none is.
     pub brightest: f32,
 }
 impl HdrHistogram {

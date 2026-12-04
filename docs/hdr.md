@@ -291,9 +291,11 @@ the master judges the clipping warning, the highlight triangle lights only for l
 past the histogram's four stops, by its channels (white when all three reach
 there; a neutral channel at the end, which the conversion to the histogram's
 primaries rounds a hair either way, doesn't count), as Lightroom Classic 15.6's lit white at Exposure +3.45 with an HDR limit
-of 5.3 or 8 on DSCF2959; it stays unlit for light within and beyond the display's
-headroom, or flattened at a limit below four stops (2.3), and while the SDR
-histogram shows in the HDR one's place, as Lightroom's did, though Adobe's
+of 5.3 or 8 on DSCF2959, whatever the display's headroom: the triangle and the
+headroom's mark are judged apart. Light short of four stops leaves it unlit, within
+the display's headroom or beyond it, as does light flattened at a limit below four
+stops (2.3), and so does the SDR histogram standing in for the HDR one, as
+Lightroom's did, though Adobe's
 documentation says it lights yellow or red. A click or hover still shows its warning
 ([Clipping warning](#clipping-warning)). The shadow triangle works as in SDR.
 
