@@ -571,9 +571,16 @@ impl Editor {
     fn reference_rect(&self, ui: &egui::Ui, pane: Pane) -> Option<(Rect, Geometry)> {
         let side = self.reference_side()?;
         let g = Geometry::new(&side.image, &side.recipe, 0);
-        let size = Vec2::new(g.width as f32, g.height as f32);
+        let size = [g.width as f32, g.height as f32];
         let ppp = ui.ctx().pixels_per_point();
-        Some((self.reference.zoom.photo_rect(pane.area, size, ppp), g))
+        Some((
+            crate::app::view::navigator::rect_from_plain(self.reference.zoom.photo_rect(
+                crate::app::view::navigator::rect_to_plain(pane.area),
+                size,
+                ppp,
+            )),
+            g,
+        ))
     }
     /// The reference's Library preview, fitted, while it is developed.
     fn reference_stand_in(&self, ui: &egui::Ui, pane: Pane, id: PhotoId) {
@@ -646,9 +653,15 @@ impl Editor {
             && let Some(pos) = response.interact_pointer_pos()
             && rect.contains(pos)
         {
-            let size = Vec2::new(g.width as f32, g.height as f32);
+            let size = [g.width as f32, g.height as f32];
             let ppp = ui.ctx().pixels_per_point();
-            zoom.toggle_at(pos, rect, pane.area, size, ppp);
+            zoom.toggle_at(
+                [pos.x, pos.y],
+                crate::app::view::navigator::rect_to_plain(rect),
+                crate::app::view::navigator::rect_to_plain(pane.area),
+                size,
+                ppp,
+            );
             self.schedule_sides();
         }
     }

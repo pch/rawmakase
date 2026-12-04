@@ -23,12 +23,12 @@
 //!
 //! Tiles are kept by the id the panel gives them, at most [`CACHE_BYTES`] of them, least recently
 //! drawn first out, until another photo opens.
-use crate::app::worker::Latest;
+use crate::app::image_buffer::RgbBuffer;
+use crate::app::worker::latest::{Latest, panic_message};
 use crate::camera_data::{CameraImage, Metadata};
 use crate::camera_profiles::CameraProfile;
 use crate::catalog::PhotoId;
 use crate::model::recipe::Recipe;
-use eframe::egui;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -65,7 +65,7 @@ pub(in crate::app) enum Tile<'a> {
     Missing,
     /// Its render, possibly of an earlier generation or another size, shown
     /// until its replacement lands.
-    Picture(&'a egui::TextureHandle),
+    Picture(&'a mut RgbBuffer),
     /// Why it could not be rendered.
     Failed(&'a str),
 }
@@ -104,7 +104,7 @@ impl Seen {
 }
 
 enum Content {
-    Picture(egui::TextureHandle),
+    Picture(RgbBuffer),
     Failed(String),
 }
 struct Entry {
@@ -118,7 +118,7 @@ struct Entry {
 impl Entry {
     fn bytes(&self) -> usize {
         match &self.content {
-            Content::Picture(t) => t.size()[0] * t.size()[1] * 4,
+            Content::Picture(b) => b.rgba_bytes(),
             Content::Failed(_) => 0,
         }
     }
@@ -170,7 +170,7 @@ struct Outcome {
     generation: u64,
     edge: u32,
     id: String,
-    result: Result<egui::ColorImage, String>,
+    result: Result<RgbBuffer, String>,
 }
 
 /// Renders one tile; [`Renderer`], or a stand-in in tests.
@@ -182,7 +182,7 @@ pub(in crate::app) trait Render: Send + 'static {
         job: &JobView,
         change: TileChange,
         cancel: &AtomicBool,
-    ) -> anyhow::Result<egui::ColorImage>;
+    ) -> anyhow::Result<RgbBuffer>;
     /// Lets go of what it keeps: after a panic, whose state may be inconsistent,
     /// and once the tiles are no longer shown.
     fn reset(&mut self);
@@ -216,7 +216,7 @@ pub(in crate::app) enum Kind {
     Look,
 }
 impl Kind {
-    fn texture_prefix(self) -> &'static str {
+    pub(in crate::app) fn texture_prefix(self) -> &'static str {
         match self {
             Self::Preset => "preset-thumbnail",
             Self::Look => "look-thumbnail",
@@ -249,6 +249,9 @@ pub(in crate::app) struct Thumbnails {
     /// The tiles' side in pixels this frame.
     edge: u32,
     entries: HashMap<String, Entry>,
+    /// Bumped whenever `entries` is inserted into, removed from or cleared, so
+    /// UI texture adapters prune evicted or stale handles in O(1) when unchanged.
+    revision: u64,
     ticks: u64,
     batch: Option<Batch>,
     /// The tiles the frame being drawn shows, in display order.
@@ -284,6 +287,7 @@ impl Thumbnails {
             changed: f64::NEG_INFINITY,
             edge: 0,
             entries: HashMap::new(),
+            revision: 0,
             ticks: 0,
             batch: None,
             wanted: Vec::new(),
@@ -293,26 +297,33 @@ impl Thumbnails {
     }
 
     /// Stops the worker; the batch under way is cancelled and reports nothing.
-    pub(in crate::app) fn stop(&mut self) -> crate::app::task::Stopping {
+    pub(in crate::app) fn stop(&mut self) -> crate::app::task::lifecycle::Stopping {
         self.cancel_batch();
         self.worker.stop()
+    }
+
+    /// Monotonic revision incremented whenever cached tile entries change.
+    pub(in crate::app) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Whether tile `id` currently holds a picture buffer with `generation`.
+    pub(in crate::app) fn has_picture(&self, id: &str, generation: u64) -> bool {
+        matches!(
+            self.entries.get(id).map(|e| &e.content),
+            Some(Content::Picture(buf)) if buf.generation() == generation
+        )
     }
 
     /// Starts a frame of the grid at `now` (the UI's seconds), with tiles `edge`
     /// pixels square, rendered from `inputs` (`None` while no photo is decoded).
     /// Takes the tiles the worker finished, and starts a new generation when the
     /// inputs changed.
-    pub(in crate::app) fn begin(
-        &mut self,
-        ctx: &egui::Context,
-        now: f64,
-        edge: u32,
-        inputs: Option<&Inputs>,
-    ) {
+    pub(in crate::app) fn begin(&mut self, now: f64, edge: u32, inputs: Option<&Inputs>) {
         self.asked = true;
         self.released = false;
         self.wanted.clear();
-        self.collect(ctx);
+        self.collect();
         if edge != self.edge {
             // Tiles of the old size stay shown, scaled; none more are rendered.
             self.edge = edge;
@@ -324,13 +335,19 @@ impl Thumbnails {
             // never the last photo's tiles.
             self.cancel_batch();
             self.photo = None;
-            self.entries.clear();
+            if !self.entries.is_empty() {
+                self.entries.clear();
+                self.revision += 1;
+            }
             return;
         };
         if self.photo.as_ref() != Some(&inputs.photo) {
             // Another photo's tiles never show.
             self.photo = Some(inputs.photo.clone());
-            self.entries.clear();
+            if !self.entries.is_empty() {
+                self.entries.clear();
+                self.revision += 1;
+            }
         }
         if !self.seen.as_ref().is_some_and(|s| s.same(inputs)) {
             self.seen = Some(Seen::of(inputs));
@@ -365,7 +382,7 @@ impl Thumbnails {
             return Tile::Missing;
         };
         entry.used = ticks;
-        match &entry.content {
+        match &mut entry.content {
             Content::Picture(texture) => Tile::Picture(texture),
             // A failure of an earlier generation is retried.
             Content::Failed(_) if entry.generation != generation => Tile::Missing,
@@ -375,18 +392,16 @@ impl Thumbnails {
 
     /// Ends a frame of the grid: submits the shown tiles that are due, when the
     /// main view's render is `idle` and nothing has changed for [`QUIET`]
-    /// seconds, and wakes the UI when that time comes.
+    /// seconds. Returns the delay until the quiet period expires when the UI
+    /// should wake itself to submit the batch.
     pub(in crate::app) fn end(
         &mut self,
-        ctx: &egui::Context,
         now: f64,
         idle: bool,
         inputs: Option<&Inputs>,
-    ) {
+    ) -> Option<std::time::Duration> {
         self.trim();
-        let Some(inputs) = inputs else {
-            return;
-        };
+        let inputs = inputs?;
         let due: Vec<(Source, String)> = (self.wanted.iter())
             .filter(|(_, id)| self.due(id))
             .cloned()
@@ -394,16 +409,15 @@ impl Thumbnails {
         if due.is_empty() {
             // Everything shown is here: a batch still rendering others stops.
             self.cancel_batch();
-            return;
+            return None;
         }
         let waited = now - self.changed;
         if waited < QUIET {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(QUIET - waited + 0.01));
-            return;
+            return Some(std::time::Duration::from_secs_f64(QUIET - waited + 0.01));
         }
         // The main view's render repaints when it lands.
         if !idle {
-            return;
+            return None;
         }
         let running = self.batch.as_ref().is_some_and(|b| {
             b.generation == self.generation
@@ -411,7 +425,7 @@ impl Thumbnails {
                 && b.outstanding.iter().eq(due.iter().map(|(_, id)| id))
         });
         if running {
-            return;
+            return None;
         }
         self.cancel_batch();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -434,6 +448,7 @@ impl Thumbnails {
             library: inputs.library.cloned(),
             tiles: due,
         })));
+        None
     }
 
     /// After each frame: when it showed no grid (List view, the panel hidden,
@@ -456,10 +471,9 @@ impl Thumbnails {
     #[cfg(test)]
     pub(in crate::app) fn show_for_test(
         &mut self,
-        ctx: &egui::Context,
         inputs: &Inputs,
         edge: u32,
-        tiles: Vec<(String, Result<egui::ColorImage, String>)>,
+        tiles: Vec<(String, Result<RgbBuffer, String>)>,
     ) {
         let _ = self.stop();
         self.photo = Some(inputs.photo.clone());
@@ -475,7 +489,7 @@ impl Thumbnails {
                 id,
                 result,
             }));
-        self.collect(ctx);
+        self.collect();
     }
 
     /// The ids of the tiles the frame drawn last showed, in order.
@@ -507,7 +521,7 @@ impl Thumbnails {
     }
 
     /// Takes the worker's tiles of the current generation; earlier ones are let go.
-    fn collect(&mut self, ctx: &egui::Context) {
+    fn collect(&mut self) {
         let done = std::mem::take(
             &mut *self
                 .inbox
@@ -525,11 +539,7 @@ impl Thumbnails {
                 batch.outstanding.retain(|id| *id != outcome.id);
             }
             let content = match outcome.result {
-                Ok(image) => Content::Picture(ctx.load_texture(
-                    format!("{}-{}", self.kind.texture_prefix(), outcome.id),
-                    image,
-                    egui::TextureOptions::LINEAR,
-                )),
+                Ok(image) => Content::Picture(image),
                 Err(why) => {
                     log::warn!(
                         "{} thumbnail {} not rendered: {why}",
@@ -549,6 +559,7 @@ impl Thumbnails {
                     used: self.ticks,
                 },
             );
+            self.revision += 1;
         }
     }
 
@@ -566,13 +577,18 @@ impl Thumbnails {
             .map(|(id, e)| (e.used, id.clone()))
             .collect();
         old.sort_unstable();
+        let mut removed = false;
         for (_, id) in old {
             if bytes <= CACHE_BYTES {
                 break;
             }
             if let Some(e) = self.entries.remove(&id) {
                 bytes -= e.bytes();
+                removed = true;
             }
+        }
+        if removed {
+            self.revision += 1;
         }
     }
 }
@@ -614,7 +630,7 @@ fn run(
                 render.reset();
                 Err(anyhow::anyhow!(
                     "The renderer stopped unexpectedly: {}",
-                    crate::app::worker::panic_message(&*panic)
+                    panic_message(&*panic)
                 ))
             })
             .map_err(|e| format!("{e:#}")),
@@ -664,7 +680,7 @@ impl Render for Renderer {
         job: &JobView,
         change: TileChange,
         cancel: &AtomicBool,
-    ) -> anyhow::Result<egui::ColorImage> {
+    ) -> anyhow::Result<RgbBuffer> {
         use crate::develop::thumbnails::ThumbnailRenderer;
         let recipe = match change {
             TileChange::Preset(preset) => {
@@ -680,7 +696,7 @@ impl Render for Renderer {
                 .recipe
             }
             TileChange::Profile(profile) => {
-                crate::app::looks::chosen(job.recipe, profile, job.metadata)
+                crate::app::looks::choice::chosen(job.recipe, profile, job.metadata)
             }
         };
         // Auto CA is measured here, at normal priority, before the slow pool.
@@ -708,7 +724,7 @@ fn square(
     out: &crate::rendered::Rendered,
     edge: u32,
     monitor: Option<&std::path::Path>,
-) -> egui::ColorImage {
+) -> RgbBuffer {
     let side = edge.min(out.width).min(out.height).max(1);
     let (x0, y0) = ((out.width - side) / 2, (out.height - side) / 2);
     let mut rgb = Vec::with_capacity(side as usize * side as usize * 3);
@@ -722,7 +738,7 @@ fn square(
     if let Some(monitor) = monitor {
         let _ = crate::color_management::display_transform(monitor, &mut rgb);
     }
-    egui::ColorImage::from_rgb([side as usize, side as usize], &rgb)
+    RgbBuffer::new([side, side], rgb)
 }
 
 #[cfg(test)]

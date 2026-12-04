@@ -3,7 +3,7 @@
 use super::render::{finished_entry, plain_of, preview_tags, render_edited, render_edited_with_ai};
 use super::source::{EditSource, PreviewAi};
 use super::thumbnails::Worker;
-use crate::app::preferences::monitor::DisplayProfile;
+use crate::app::preferences::display_profile::DisplayProfile;
 use crate::app::shell::host::Wake;
 use crate::catalog::PhotoId;
 use crate::catalog::preview_cache::{PreviewCache, Previews, Stamp, StoreOutcome};

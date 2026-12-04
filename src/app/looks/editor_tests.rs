@@ -12,7 +12,7 @@ fn editor() -> (egui::Context, Editor) {
     ctx.all_styles_mut(|s| s.animation_time = 0.);
     let (mut editor, image) =
         crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
-    let _ = editor.look_thumbnails.stop();
+    let _ = editor.core.look_thumbnails.stop();
     let listed = crate::camera_profiles::listed_from(&[], &image.metadata);
     editor.document.profiles = listed.profiles;
     editor.document.profile_groups = listed.groups;
@@ -48,7 +48,7 @@ fn frame(
         },
     );
     output.textures_delta.clear();
-    editor.look_thumbnails.sweep();
+    editor.core.look_thumbnails.sweep();
     output
         .platform_output
         .accesskit_update
@@ -579,8 +579,10 @@ fn rendered(e: &mut Editor, ctx: &egui::Context, width: f32, failed: &[&str], mi
         })
         .collect();
     let inputs = super::look_inputs(&e.document, &none, e.view.display_profile());
-    e.look_thumbnails
-        .show_for_test(ctx, &inputs.unwrap(), edge, tiles);
+    e.core
+        .look_thumbnails
+        .show_for_test(&inputs.unwrap(), edge, tiles);
+    e.look_thumbnail_textures.prune(&e.core.look_thumbnails);
 }
 
 fn tab(e: &mut Editor, ctx: &egui::Context, width: f32, height: f32) {

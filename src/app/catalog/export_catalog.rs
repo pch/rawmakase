@@ -96,7 +96,7 @@ impl Editor {
 
     /// Shows what an export wrote, or why it failed.
     pub(in crate::app) fn catalog_exported(&mut self, result: Result<Option<Exported>, String>) {
-        self.catalog_work = None;
+        self.core.catalog_work = None;
         self.activity.finish_dialog();
         match result {
             Ok(Some(exported)) => {

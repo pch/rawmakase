@@ -392,6 +392,10 @@ impl DevelopDefaults {
     pub fn settings(&self) -> &RawDefaults {
         &self.settings
     }
+    /// The presets these defaults name, as read when they were loaded.
+    pub fn presets(&self) -> &[Preset] {
+        &self.presets
+    }
     /// What a photo from this camera starts from. Never fails: a matched
     /// picture-style rule that is missing or does not apply falls back to the
     /// photo's non-style default (camera override if on, else master, else

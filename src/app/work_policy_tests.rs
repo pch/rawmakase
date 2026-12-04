@@ -91,7 +91,7 @@ fn a_foreground_operation_is_named_before_a_commands_output() {
 fn the_status_line_lists_the_running_analyses_and_catalog_work_in_order() {
     let mut e = editor();
     assert!(e.running_work().is_empty());
-    e.catalog_work = Some("Opening the catalog…".into());
+    e.core.catalog_work = Some("Opening the catalog…".into());
     e.document.straighten.start();
     e.document.upright.start();
     e.document.camera_look.start();
@@ -114,7 +114,7 @@ fn the_status_line_lists_the_running_analyses_and_catalog_work_in_order() {
     // Gone once each ends.
     e.document.auto.invalidate();
     e.document.upright.invalidate();
-    e.catalog_work = None;
+    e.core.catalog_work = None;
     assert_eq!(keys(&e), ["camera look", "straighten"]);
 }
 
@@ -145,7 +145,7 @@ fn edited_previews_slow_down_for_develops_load_and_a_commands_output_only() {
     assert_eq!(e.preview_pace(), Pace::Full);
     // Work that renders nothing leaves them at full pace.
     e.document.auto.start();
-    e.catalog_work = Some("Opening the catalog…".into());
+    e.core.catalog_work = Some("Opening the catalog…".into());
     assert!(
         e.activity
             .begin_sync(Arc::new(BatchProgress::new("Sync Settings", 3)))

@@ -1,7 +1,6 @@
 //! The outline of a brush stroke, as Lightroom draws a Remove brush: the edge of
 //! everything within the brush radius of the stroke's path, with round ends and
 //! corners, traced on a grid with marching squares.
-use eframe::egui::{Pos2, Vec2};
 
 /// Most grid cells across the stroke's bounds, so a long stroke stays cheap to trace.
 const MAX_CELLS: f32 = 240.;
@@ -9,29 +8,30 @@ const MAX_CELLS: f32 = 240.;
 /// The outline of the area within `radius` of the path through `points` (screen
 /// space), as line segments about `step` points long or longer for large strokes.
 /// A brush too thin for the grid gets no outline; the caller draws its path instead.
-pub(in crate::app) fn outline(points: &[Pos2], radius: f32, step: f32) -> Vec<[Pos2; 2]> {
+pub(in crate::app) fn outline(points: &[[f32; 2]], radius: f32, step: f32) -> Vec<[[f32; 2]; 2]> {
     if points.is_empty() || radius <= 0. {
         return Vec::new();
     }
     let (mut min, mut max) = (points[0], points[0]);
-    for p in points {
-        min = min.min(*p);
-        max = max.max(*p);
+    for &p in points {
+        min = [min[0].min(p[0]), min[1].min(p[1])];
+        max = [max[0].max(p[0]), max[1].max(p[1])];
     }
-    let pad = Vec2::splat(radius + 2. * step);
-    let (min, max) = (min - pad, max + pad);
-    let size = max - min;
-    let step = step.max(size.x.max(size.y) / MAX_CELLS);
+    let pad = radius + 2. * step;
+    let min = [min[0] - pad, min[1] - pad];
+    let max = [max[0] + pad, max[1] + pad];
+    let size = [max[0] - min[0], max[1] - min[1]];
+    let step = step.max(size[0].max(size[1]) / MAX_CELLS);
     if radius < step {
         return Vec::new();
     }
     let grid = Grid {
         min,
         step,
-        nx: (size.x / step).ceil() as usize + 1,
-        ny: (size.y / step).ceil() as usize + 1,
+        nx: (size[0] / step).ceil() as usize + 1,
+        ny: (size[1] / step).ceil() as usize + 1,
     };
-    let segments: Vec<(Pos2, Pos2)> = if points.len() == 1 {
+    let segments: Vec<([f32; 2], [f32; 2])> = if points.len() == 1 {
         vec![(points[0], points[0])]
     } else {
         points.windows(2).map(|w| (w[0], w[1])).collect()
@@ -42,20 +42,23 @@ pub(in crate::app) fn outline(points: &[Pos2], radius: f32, step: f32) -> Vec<[P
 
 /// A sampling grid over the stroke, `step` points apart.
 struct Grid {
-    min: Pos2,
+    min: [f32; 2],
     step: f32,
     nx: usize,
     ny: usize,
 }
 impl Grid {
-    fn at(&self, i: usize, j: usize) -> Pos2 {
-        self.min + Vec2::new(i as f32 * self.step, j as f32 * self.step)
+    fn at(&self, i: usize, j: usize) -> [f32; 2] {
+        [
+            self.min[0] + i as f32 * self.step,
+            self.min[1] + j as f32 * self.step,
+        ]
     }
     /// Each grid point's distance to the path, less `radius`: negative inside. The
     /// nearest segment is found by seeding the cells along each segment and passing
     /// nearest segments to neighbours (two raster sweeps), so the work grows with the
     /// grid and the path's length, not with how often the path covers one place.
-    fn distance_field(&self, segments: &[(Pos2, Pos2)], radius: f32) -> Vec<f32> {
+    fn distance_field(&self, segments: &[([f32; 2], [f32; 2])], radius: f32) -> Vec<f32> {
         let (nx, ny) = (self.nx, self.ny);
         let mut nearest: Vec<Option<usize>> = vec![None; nx * ny];
         let mut dist = vec![f32::INFINITY; nx * ny];
@@ -68,10 +71,15 @@ impl Grid {
             }
         };
         for (s, &(a, b)) in segments.iter().enumerate() {
-            let samples = ((b - a).length() / (0.5 * self.step)).ceil().max(1.) as usize;
+            let ab = sub(b, a);
+            let samples = (len(ab) / (0.5 * self.step)).ceil().max(1.) as usize;
             for k in 0..=samples {
-                let p = a + (b - a) * (k as f32 / samples as f32) - self.min;
-                let (ci, cj) = ((p.x / self.step).floor(), (p.y / self.step).floor());
+                let t = k as f32 / samples as f32;
+                let p = [
+                    a[0] + ab[0] * t - self.min[0],
+                    a[1] + ab[1] * t - self.min[1],
+                ];
+                let (ci, cj) = ((p[0] / self.step).floor(), (p[1] / self.step).floor());
                 for (di, dj) in [(0., 0.), (1., 0.), (0., 1.), (1., 1.)] {
                     let (i, j) = ((ci + di) as usize, (cj + dj) as usize);
                     if i < nx && j < ny {
@@ -109,7 +117,7 @@ impl Grid {
     /// are checked against every segment that can reach them (found through buckets a
     /// brush wide, stopping at the first that puts the point inside); each one found
     /// inside has its neighbours checked too, until the edge is where it belongs.
-    fn refine(&self, dist: &mut [f32], segments: &[(Pos2, Pos2)], radius: f32) {
+    fn refine(&self, dist: &mut [f32], segments: &[([f32; 2], [f32; 2])], radius: f32) {
         let (nx, ny) = (self.nx, self.ny);
         let bucket = radius.max(8. * self.step);
         let (bx, by) = (
@@ -118,15 +126,21 @@ impl Grid {
         );
         let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); bx * by];
         for (s, &(a, b)) in segments.iter().enumerate() {
-            let lo = a.min(b) - Vec2::splat(radius) - self.min;
-            let hi = a.max(b) + Vec2::splat(radius) - self.min;
+            let lo = [
+                a[0].min(b[0]) - radius - self.min[0],
+                a[1].min(b[1]) - radius - self.min[1],
+            ];
+            let hi = [
+                a[0].max(b[0]) + radius - self.min[0],
+                a[1].max(b[1]) + radius - self.min[1],
+            ];
             let (i0, j0) = (
-                (lo.x / bucket).floor().max(0.) as usize,
-                (lo.y / bucket).floor().max(0.) as usize,
+                (lo[0] / bucket).floor().max(0.) as usize,
+                (lo[1] / bucket).floor().max(0.) as usize,
             );
             let (i1, j1) = (
-                ((hi.x / bucket).floor() as usize).min(bx - 1),
-                ((hi.y / bucket).floor() as usize).min(by - 1),
+                ((hi[0] / bucket).floor() as usize).min(bx - 1),
+                ((hi[1] / bucket).floor() as usize).min(by - 1),
             );
             for j in j0..=j1 {
                 for i in i0..=i1 {
@@ -152,9 +166,9 @@ impl Grid {
         }
         while let Some((i, j)) = queue.pop() {
             let p = self.at(i, j);
-            let rel = p - self.min;
-            let b = ((rel.y / bucket) as usize).min(by - 1) * bx
-                + ((rel.x / bucket) as usize).min(bx - 1);
+            let rel = sub(p, self.min);
+            let b = ((rel[1] / bucket) as usize).min(by - 1) * bx
+                + ((rel[0] / bucket) as usize).min(bx - 1);
             let d = &mut dist[j * nx + i];
             for &s in &buckets[b] {
                 let (a, e) = segments[s];
@@ -175,10 +189,13 @@ impl Grid {
         }
     }
     /// Marching squares: where the field crosses zero along each cell edge.
-    fn contour(&self, field: &[f32]) -> Vec<[Pos2; 2]> {
+    fn contour(&self, field: &[f32]) -> Vec<[[f32; 2]; 2]> {
         let nx = self.nx;
         let mut out = Vec::new();
-        let cross = |p: Pos2, q: Pos2, dp: f32, dq: f32| p + (q - p) * (dp / (dp - dq));
+        let cross = |p: [f32; 2], q: [f32; 2], dp: f32, dq: f32| {
+            let t = dp / (dp - dq);
+            [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]
+        };
         for j in 0..self.ny - 1 {
             for i in 0..nx - 1 {
                 // Corners clockwise from the top left; edge k joins corner k to k + 1.
@@ -229,24 +246,41 @@ fn neighbours(i: usize, j: usize, nx: usize, ny: usize) -> impl Iterator<Item = 
         })
 }
 
-fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
-    let ab = b - a;
-    let len = ab.length_sq();
-    let t = if len > 0. {
-        ((p - a).dot(ab) / len).clamp(0., 1.)
+fn sub(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+fn len_sq(v: [f32; 2]) -> f32 {
+    v[0] * v[0] + v[1] * v[1]
+}
+
+fn len(v: [f32; 2]) -> f32 {
+    len_sq(v).sqrt()
+}
+
+fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
+    len(sub(a, b))
+}
+
+fn distance_to_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let ab = sub(b, a);
+    let l2 = len_sq(ab);
+    let t = if l2 > 0. {
+        let pa = sub(p, a);
+        ((pa[0] * ab[0] + pa[1] * ab[1]) / l2).clamp(0., 1.)
     } else {
         0.
     };
-    p.distance(a + ab * t)
+    distance(p, [a[0] + ab[0] * t, a[1] + ab[1] * t])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn distance_to_path(p: Pos2, path: &[Pos2]) -> f32 {
+    fn distance_to_path(p: [f32; 2], path: &[[f32; 2]]) -> f32 {
         if path.len() == 1 {
-            return p.distance(path[0]);
+            return distance(p, path[0]);
         }
         path.windows(2)
             .map(|w| distance_to_segment(p, w[0], w[1]))
@@ -257,20 +291,12 @@ mod tests {
     fn the_outline_follows_the_brush_edge_with_round_corners_and_ends() {
         let r = 20.;
         for path in [
-            vec![Pos2::new(100., 100.)],
-            vec![Pos2::new(100., 100.), Pos2::new(300., 100.)],
+            vec![[100., 100.]],
+            vec![[100., 100.], [300., 100.]],
             // A sharp turn, where a wide line draws a miter spike.
-            vec![
-                Pos2::new(100., 100.),
-                Pos2::new(200., 300.),
-                Pos2::new(300., 110.),
-            ],
+            vec![[100., 100.], [200., 300.], [300., 110.]],
             // Doubling back over itself.
-            vec![
-                Pos2::new(100., 100.),
-                Pos2::new(300., 100.),
-                Pos2::new(110., 105.),
-            ],
+            vec![[100., 100.], [300., 100.], [110., 105.]],
         ] {
             let edges = outline(&path, r, 2.);
             assert!(!edges.is_empty());
@@ -284,11 +310,11 @@ mod tests {
     #[test]
     fn a_stroke_folding_back_gets_its_true_edge() {
         let path = [
-            Pos2::new(49.86, 464.05),
-            Pos2::new(3.52, 224.11),
-            Pos2::new(126.01, 30.38),
-            Pos2::new(67.08, 274.34),
-            Pos2::new(136.93, 58.93),
+            [49.86, 464.05],
+            [3.52, 224.11],
+            [126.01, 30.38],
+            [67.08, 274.34],
+            [136.93, 58.93],
         ];
         let r = 84.09;
         for p in outline(&path, r, 2.).iter().flatten() {
@@ -299,14 +325,14 @@ mod tests {
 
     #[test]
     fn a_brush_thinner_than_the_grid_has_no_outline_to_draw() {
-        assert!(outline(&[Pos2::new(0., 0.), Pos2::new(50., 0.)], 1., 2.).is_empty());
+        assert!(outline(&[[0., 0.], [50., 0.]], 1., 2.).is_empty());
     }
 
     #[test]
     fn a_dense_scribble_takes_work_bounded_by_the_grid() {
         // Back and forth 4096 times over one place with a wide brush: still quick.
-        let path: Vec<Pos2> = (0..4096)
-            .map(|k| Pos2::new(if k % 2 == 0 { 100. } else { 400. }, 100. + (k % 7) as f32))
+        let path: Vec<[f32; 2]> = (0..4096)
+            .map(|k| [if k % 2 == 0 { 100. } else { 400. }, 100. + (k % 7) as f32])
             .collect();
         let started = std::time::Instant::now();
         let edges = outline(&path, 250., 2.);
@@ -317,25 +343,18 @@ mod tests {
     #[test]
     fn two_strokes_touching_diagonally_stay_one_shape() {
         // Two dots overlapping corner to corner, in both diagonal directions.
-        for (a, b) in [
-            (Pos2::new(100., 100.), Pos2::new(127., 127.)),
-            (Pos2::new(127., 100.), Pos2::new(100., 127.)),
-        ] {
+        for (a, b) in [([100., 100.], [127., 127.]), ([127., 100.], [100., 127.])] {
             let edges = outline(&[a, b], 20., 2.);
-            let mid = a + (b - a) * 0.5;
+            let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
             // No edge crosses the middle of the joined shape.
-            assert!(edges.iter().flatten().all(|p| p.distance(mid) > 5.));
+            assert!(edges.iter().flatten().all(|p| distance(*p, mid) > 5.));
         }
     }
 
     #[test]
     fn a_stroke_inside_another_part_leaves_no_inner_edge() {
         // Back and forth along one line: one outline around both passes.
-        let path = [
-            Pos2::new(100., 100.),
-            Pos2::new(200., 100.),
-            Pos2::new(105., 100.),
-        ];
+        let path = [[100., 100.], [200., 100.], [105., 100.]];
         let edges = outline(&path, 20., 2.);
         assert!(
             edges

@@ -186,7 +186,7 @@ impl Editor {
     pub(in crate::app) fn open_profile_manager(&mut self, ctx: &egui::Context) {
         // The profiles are imported to the first data folder, which the
         // environment always names.
-        let Some(library) = self.libraries.profiles.manager() else {
+        let Some(library) = self.core.libraries.profiles.manager() else {
             self.messages
                 .note("Camera profiles can't be managed without a data folder.");
             return;

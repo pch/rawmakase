@@ -600,7 +600,8 @@ impl Editor {
                     actions: Action::names()
                         .into_iter()
                         .chain(
-                            self.keymap
+                            self.core
+                                .keymap
                                 .effective()
                                 .dynamic()
                                 .iter()
@@ -1088,7 +1089,7 @@ impl Editor {
     /// unfocused press open.
     fn command_frame_input(&self) -> crate::app::shell::host::FrameInput {
         crate::app::shell::host::FrameInput {
-            primary_down: self.host.focused && self.host.pointer_down,
+            primary_down: self.core.host.focused && self.core.host.pointer_down,
             clicked: false,
             drag_cancelled: false,
         }

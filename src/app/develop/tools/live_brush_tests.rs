@@ -4,7 +4,7 @@ use crate::app::testing::*;
 use crate::app::*;
 use crate::camera_data::{CameraImage, Metadata};
 use crate::model::masks::MaskShape;
-use eframe::egui::{Color32, Pos2, Rect};
+use eframe::egui::{Pos2, Rect};
 use std::sync::Arc;
 
 const VIEW: f32 = 240.;
@@ -405,13 +405,15 @@ fn each_step_uploads_only_what_it_reached() {
 #[ignore = "a measurement"]
 fn measure_a_drag_step() {
     use crate::app::develop::tools::live_brush::LiveBrush;
+    use crate::app::develop::tools::live_brush_textures::LiveBrushTextures;
+    use crate::app::image_buffer::Rect2;
     use crate::model::image_frame::LongEdge;
     use crate::model::masks::BrushStroke;
     let ctx = egui::Context::default();
-    let visible = Rect::from_min_size(Pos2::ZERO, Vec2::new(2048., 1280.));
+    let visible = Rect2::from_min_size([0., 0.], [2048., 1280.]);
     let space = LongEdge::new(1.6);
-    let to_image = |p: Pos2| [p.x / 2048., p.y / 1280.];
-    let to_screen = |p: [f32; 2]| Pos2::new(p[0] * 2048., p[1] * 1280.);
+    let to_image = |p: [f32; 2]| [p[0] / 2048., p[1] / 1280.];
+    let to_screen = |p: [f32; 2]| [p[0] * 2048., p[1] * 1280.];
     let radius = |_: [f32; 2], r: f32| r * 2048.;
     for size in [0.05, 0.4] {
         let mut points = vec![[0.1, 0.5]];
@@ -425,16 +427,18 @@ fn measure_a_drag_step() {
             auto_mask: false,
         };
         let mut live = LiveBrush::new((0, 0, 0), &stroke, space);
+        let mut textures = LiveBrushTextures::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let t = std::time::Instant::now();
             live.update(
-                ui.ctx(),
+                ui.ctx().pixels_per_point(),
                 visible,
                 &to_image,
                 &to_screen,
                 &radius,
-                Color32::RED,
+                [255, 0, 0],
             );
+            textures.sync_upload(ui.ctx(), &mut live);
             eprintln!(
                 "first step, laying out: {:.2} ms",
                 t.elapsed().as_secs_f64() * 1e3
@@ -446,13 +450,14 @@ fn measure_a_drag_step() {
                 live.follow(&points);
                 let t = std::time::Instant::now();
                 live.update(
-                    ui.ctx(),
+                    ui.ctx().pixels_per_point(),
                     visible,
                     &to_image,
                     &to_screen,
                     &radius,
-                    Color32::RED,
+                    [255, 0, 0],
                 );
+                textures.sync_upload(ui.ctx(), &mut live);
                 times.push(t.elapsed().as_secs_f64() * 1e3);
             }
             times.sort_by(f64::total_cmp);

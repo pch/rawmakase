@@ -11,9 +11,7 @@ use crate::app::ui::design::{self, Tone, inset, radius, space};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::named;
-use crate::camera_data::Metadata;
 use crate::camera_profiles::CameraProfile;
-use crate::model::recipe::Recipe;
 use eframe::egui::{self, Sense, Vec2};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -35,39 +33,8 @@ fn favorite_key(p: &CameraProfile) -> String {
     crate::camera_profiles::manage::key(&p.name, p.enhanced.as_ref().map(|l| l.uuid.as_str()))
 }
 
-/// Whether two profile choices are one. The pointers first: comparing a LUT's
-/// table would read megabytes each frame.
-pub(in crate::app) fn same(a: Option<&Arc<CameraProfile>>, b: Option<&Arc<CameraProfile>>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
-        (a, b) => a.is_none() && b.is_none(),
-    }
-}
-
-/// `recipe` with `profile` chosen as the Profile menu chooses it, the Treatment
-/// following: what a tile renders and a hover previews.
-pub(in crate::app) fn chosen(
-    recipe: &Recipe,
-    profile: Option<&Arc<CameraProfile>>,
-    m: &Metadata,
-) -> Recipe {
-    // The photo's own look is the edit as it is, its Amount included, as a
-    // click on it changes nothing.
-    if same(recipe.profile.as_ref(), profile) {
-        return recipe.clone();
-    }
-    let mut r = recipe.clone();
-    let old = r.choose_profile(profile.cloned(), Some(m));
-    // A click's first black & white conversion also mixes the gray from the
-    // photo's colors; a tile or a preview skips that measure, so its gray may
-    // differ a little from the photo's once clicked.
-    crate::develop::black_white::TreatmentChoice::follow_profile_treatment(
-        &mut r,
-        old.as_deref(),
-        None,
-    );
-    r
-}
+pub(in crate::app) mod choice;
+pub(in crate::app) use choice::{chosen, same};
 
 /// Distinguishes the built-in Favorites and Profiles sections from a user
 /// group that happens to share a name with them.
@@ -391,14 +358,17 @@ impl Editor {
             .then(|| {
                 look_inputs(
                     &self.document,
-                    &self.libraries.lensfun,
+                    &self.core.libraries.lensfun,
                     self.view.display_profile(),
                 )
             })
             .flatten();
         if grid {
-            self.look_thumbnails
-                .begin(ui.ctx(), now, layout.edge, inputs.as_ref());
+            self.core
+                .look_thumbnails
+                .begin(now, layout.edge, inputs.as_ref());
+            self.look_thumbnail_textures
+                .prune(&self.core.look_thumbnails);
         }
         // Tiles this far above or below the scrolled view are rendered too, so a
         // short scroll finds them there.
@@ -481,7 +451,8 @@ impl Editor {
                 for (k, tile) in pair.iter().enumerate() {
                     let rect = layout.tile(row, k);
                     if ahead.intersects(rect) {
-                        self.look_thumbnails
+                        self.core
+                            .look_thumbnails
                             .want_profile(tile.profile.as_ref(), &tile.key);
                     }
                     // A favorite is listed twice: the section id tells the two apart.
@@ -494,11 +465,13 @@ impl Editor {
                     if !ui.is_rect_visible(rect) {
                         continue;
                     }
-                    let shown = self.look_thumbnails.tile(&tile.key);
+                    let mut shown = self.core.look_thumbnails.tile(&tile.key);
                     crate::app::presets::paint_tile(
                         ui,
                         rect,
-                        &shown,
+                        &tile.key,
+                        &mut shown,
+                        &mut self.look_thumbnail_textures,
                         TileLook {
                             name: &tile.title,
                             enabled,
@@ -532,8 +505,11 @@ impl Editor {
         }
         if grid {
             let idle = !self.preview.task.is_running();
-            self.look_thumbnails
-                .end(ui.ctx(), now, idle, inputs.as_ref());
+            if let Some(delay) = self.core.look_thumbnails.end(now, idle, inputs.as_ref()) {
+                ui.ctx().request_repaint_after(delay);
+            }
+            self.look_thumbnail_textures
+                .prune(&self.core.look_thumbnails);
         }
     }
 

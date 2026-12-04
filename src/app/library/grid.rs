@@ -48,7 +48,8 @@ impl Library {
     /// them, so both show the same order and the same active photo; with the
     /// filmstrip hidden, before the view alone.
     pub(crate) fn prepare(&mut self, ctx: &egui::Context) {
-        self.poll_previews(ctx);
+        self.poll_previews();
+        self.sync_textures(ctx);
         // Back from Develop, sorted by edit time: edits made there move
         // their photos.
         let pass = ctx.cumulative_pass_nr();
@@ -181,7 +182,7 @@ impl Library {
                                     };
                                     let p = self.session.photos()[index].clone();
                                     let exists = self.is_available(&p.path);
-                                    self.request_previews(&p, ui.ctx());
+                                    self.request_previews(&p);
                                     let shown = cell::Shown {
                                         mark: self.mark(p.id),
                                         number: row * columns + col + 1,

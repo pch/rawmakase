@@ -81,7 +81,7 @@ impl Editor {
     /// taking up the enabled extensions' commands. Only `Editor::new` calls
     /// it: a test editor's host stays inert.
     pub(in crate::app) fn start_extensions(&mut self, _ctx: &eframe::egui::Context) {
-        self.extensions = Host::start(&crate::environment::data_dir(), self.wake.clone());
+        self.extensions = Host::start(&crate::environment::data_dir(), self.core.wake.clone());
         self.sync_extension_commands();
         for error in self.extensions.take_errors() {
             self.messages.warn(format!("Extensions: {error}"));
@@ -92,7 +92,7 @@ impl Editor {
     pub(in crate::app) fn sync_extension_commands(&mut self) {
         if self.extensions_told.commands != self.extensions.revision() {
             self.extensions_told.commands = self.extensions.revision();
-            self.keymap.set_dynamic(self.extensions.commands());
+            self.core.keymap.set_dynamic(self.extensions.commands());
         }
     }
 
@@ -351,7 +351,7 @@ impl Editor {
     ) -> crate::app::shell::commands::Result<()> {
         use crate::app::shell::commands::Error;
         let unknown = || Error::new("unknown_action", format!("No enabled extension has {id}"));
-        if self.keymap.effective().command(id).is_none() {
+        if self.core.keymap.effective().command(id).is_none() {
             return Err(unknown());
         }
         let (extension, command) = id.split_once('/').ok_or_else(unknown)?;
@@ -450,8 +450,8 @@ impl Editor {
 
     /// Runs the extensions' commands whose keys were pressed this frame.
     pub(in crate::app) fn extension_keys(&mut self, ctx: &eframe::egui::Context) {
-        let map = self.keymap.effective();
-        let keys = crate::app::shell::keymap::FrameKeys::of(ctx);
+        let map = self.core.keymap.effective();
+        let keys = crate::app::shell::frame_keys::FrameKeys::of(ctx);
         for dynamic in map.dynamic() {
             if keys.take(&dynamic.binding).is_some()
                 && let Err(e) = self.run_extension_command(dynamic.command.id, RunBy::Key)

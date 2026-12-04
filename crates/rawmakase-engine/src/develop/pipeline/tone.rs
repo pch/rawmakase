@@ -671,7 +671,7 @@ impl CurveSet {
     pub(super) fn new(r: &Recipe) -> Self {
         Self::new_for(r, false)
     }
-    fn new_for(r: &Recipe, is_rendered: bool) -> Self {
+    pub(super) fn new_for(r: &Recipe, is_rendered: bool) -> Self {
         let photo = crate::develop::basic_tone::PhotoTone {
             contrast_pivot: crate::develop::basic_tone::TYPICAL_PIVOT,
         };

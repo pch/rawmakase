@@ -534,7 +534,7 @@ impl Editor {
             import: None,
             choose: ChooseWith::File,
         };
-        if let Some(work) = &self.catalog_work {
+        if let Some(work) = &self.core.catalog_work {
             row.mark = Mark::Working;
             row.status = format!("{work} A large catalog takes a few minutes.");
         } else if imported.is_some()
@@ -765,6 +765,7 @@ impl Editor {
             if busy {
                 ui.add_space(space::XL);
                 let status = self
+                    .core
                     .catalog_work
                     .clone()
                     .unwrap_or_else(|| self.messages.line().to_string());

@@ -955,21 +955,34 @@ impl Preset {
             .is_some_and(|mode| mode != 0.)
     }
 
+    /// What state these settings assign to `panel` (`None` when the settings do
+    /// not name any of its Lightroom keys). A panel is off when any of its keys
+    /// says so, and on when a key says so and none says off.
+    pub fn panel_state(
+        &self,
+        panel: crate::model::panels::Panel,
+    ) -> Result<Option<crate::model::panels::PanelState>> {
+        use crate::model::panels::PanelState;
+        let mut state = None;
+        for key in panel.lightroom_keys() {
+            match boolean(&self.settings, key)? {
+                Some(false) => state = Some(PanelState::Off),
+                Some(true) if state.is_none() => state = Some(PanelState::On),
+                _ => {}
+            }
+        }
+        Ok(state)
+    }
+
     /// Lightroom's panel switches. A panel is off when any of its keys says so, and
     /// turned back on by a setting that says it is on.
     fn apply_panels(&self, settings: &mut Settings<'_>, r: &mut Recipe) -> Result<()> {
-        use crate::model::panels::{Panel, PanelState};
+        use crate::model::panels::Panel;
         for panel in Panel::ALL {
-            let mut state = None;
             for key in panel.lightroom_keys() {
                 settings.seen.insert(key.to_string());
-                match boolean(settings.values, key)? {
-                    Some(false) => state = Some(PanelState::Off),
-                    Some(true) if state.is_none() => state = Some(PanelState::On),
-                    _ => {}
-                }
             }
-            if let Some(state) = state {
+            if let Some(state) = self.panel_state(panel)? {
                 r.panels.set(panel, state);
             }
         }

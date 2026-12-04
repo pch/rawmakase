@@ -267,7 +267,7 @@ impl Editor {
                 metadata: &metadata,
                 profiles: &self.document.profiles,
             },
-            &self.libraries.lensfun,
+            &self.core.libraries.lensfun,
         );
         self.document
             .edit

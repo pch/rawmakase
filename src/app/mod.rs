@@ -19,6 +19,8 @@ use std::{
 };
 
 pub(crate) struct Editor {
+    /// UI-free desktop core state and infrastructure.
+    pub(in crate::app) core: core::AppCore,
     #[cfg(target_os = "macos")]
     native_menu: bool,
     activity: activity::Activity,
@@ -29,18 +31,6 @@ pub(crate) struct Editor {
     preview: PreviewState,
     document: Document,
     context: egui::Context,
-    /// Shared host wake callback handed to background workers.
-    wake: crate::app::shell::host::Wake,
-    /// Last host snapshot delivered to [`Self::tick`].
-    host: crate::app::shell::host::HostState,
-    /// Active deterministic clock reading while inside [`Self::tick`].
-    tick_now: Option<std::time::Instant>,
-    /// Frame/timer wake requests accumulated by `&mut Editor` methods and
-    /// drained by [`Self::tick`] into [`crate::app::shell::host::TickSchedule`].
-    schedule: crate::app::shell::host::ScheduleAccumulator,
-    /// Host adapter presenting uniform [`crate::app::shell::host::HostRequest`]
-    /// file/folder/save dialogs.
-    dialog_runner: crate::app::shell::host::DialogRunner,
     /// Continuations for in-flight [`crate::app::shell::host::HostRequest`] dialogs.
     pending_dialogs: crate::app::shell::dialogs::PendingDialogs,
     /// The session: the preferences it holds, the place it remembers, and its file.
@@ -58,16 +48,6 @@ pub(crate) struct Editor {
     tx: Sender<Event>,
     rx: Receiver<Event>,
     loader: worker::Loader,
-    /// What photos are opened, decoded and resolved with: the libraries and
-    /// caches the environment configured, which the workers are given.
-    pub(in crate::app) libraries: crate::libraries::Libraries,
-    /// The saved watermarks and the fonts they draw with, made once, so the
-    /// fonts are listed once.
-    watermarks: crate::watermark::Watermarks,
-    /// The keyword sets the Library offers each catalog it opens.
-    keyword_sets: crate::keyword_sets::KeywordSets,
-    /// AI Denoise's queue, worker and cache, shared with exports.
-    ai_denoise: crate::ai_denoise::Service,
     /// AI Denoise's model pack: installed, being installed or removed.
     ai_denoise_model: crate::app::develop::model_installer::Installer,
     /// Loads the finished AI Denoise results the Library's Loupe shows.
@@ -81,14 +61,10 @@ pub(crate) struct Editor {
     hdr_histogram: crate::app::develop::hdr_histogram::HdrHistograms,
     /// The Tone Curve panel's histogram of what the curves take in, and its worker.
     curve_histogram: crate::app::develop::curve_histogram::CurveHistograms,
-    /// Develop's vectorscope, and its worker.
-    vectorscope: crate::app::develop::vectorscope::Vectorscopes,
-    /// The Reference View photo's scope, and its worker.
-    reference_scope: crate::app::develop::vectorscope::Vectorscopes,
-    /// The Presets panel's tiles in Grid view, and their worker.
-    preset_thumbnails: crate::app::presets::thumbnails::Thumbnails,
-    /// The Looks tab's tiles, kept apart from the presets' so each tab keeps its own.
-    look_thumbnails: crate::app::presets::thumbnails::Thumbnails,
+    /// GPU texture cache synced with `self.core.preset_thumbnails`.
+    preset_thumbnail_textures: crate::app::presets::thumbnail_textures::ThumbnailTextures,
+    /// GPU texture cache synced with `self.core.look_thumbnails`.
+    look_thumbnail_textures: crate::app::presets::thumbnail_textures::ThumbnailTextures,
     looks: crate::app::develop::state::LookBrowser,
     /// `egui-wgpu` presentation adapter mapping GPU texture leases and CPU HDR
     /// frames to native `egui::TextureId`s.
@@ -122,24 +98,11 @@ pub(crate) struct Editor {
     /// Report an Issue…: its dialog and the system probe.
     report_issue: crate::app::shell::report_issue::ReportIssue,
     themes: crate::app::ui::theme::Themes,
-    /// Gives back to the system what the app's work freed, once it goes quiet.
-    freed: crate::platform::memory::Release,
     exports: export::Exports,
-    /// The headless GPU (or CPU reference) renderer that exports and preview
-    /// builds share: one device and one budget of its memory, and a GPU failure
-    /// that turns it off for the session turns it off for both. Creating it does
-    /// no GPU work; the GPU starts with the first render.
-    export_backend: std::sync::Arc<crate::develop::ExportBackend>,
     /// Build Standard-Sized Previews, in the background.
     preview_builds: crate::app::library::preview_build::PreviewBuilds,
-    /// Reads and writes editable previews' files: for the loader and the
-    /// builds; tests stand in for it.
-    copies: crate::app::worker::editable_preview::Copies,
     /// Build Editable Previews, in the background.
     editable_builds: crate::app::library::editable_previews::EditableBuilds,
-    /// Stored Standard previews read for the photo opening and its neighbour.
-    stand_ins: crate::app::develop::stand_in::StandIns,
-    autosave: crate::app::develop::autosave::Autosave,
     /// The window's main area this frame (grid, photo or setup), which files
     /// dragged over the window are dropped into.
     drop_area: Option<egui::Rect>,
@@ -148,16 +111,11 @@ pub(crate) struct Editor {
     neighbour_prefetch: worker::NeighbourPrefetch,
     /// What the status line and the top bar say.
     messages: crate::app::shell::messages::Messages,
-    /// What a running catalog import or open is doing.
-    catalog_work: Option<String>,
     /// Progress of a running profile or preset import.
     importing: Option<std::sync::Arc<crate::app::presets::bulk_import::ImportProgress>>,
     profile_download: crate::app::develop::profile_download::Downloads,
     /// Preferences > General's Map, as typed.
     map: crate::app::library::map::Settings,
-    /// The window's close guard: Ask before quitting, pending-work confirmation,
-    /// close-after-work, close-anyway and the shared quit deadline.
-    close: crate::app::shell::close::CloseGuard,
     /// The dialog blocking the editor, if one is open.
     modal: Option<Modal>,
     /// Cmd+Z across Library and Develop.
@@ -180,25 +138,9 @@ pub(crate) struct Editor {
     merge_pano: merge_pano::MergePano,
     /// Edit In: the external editors, and the files on their way to them.
     edit_in: edit_in::EditIn,
-    /// The RAW the Loupe last started loading, so one that fails is not
-    /// loaded again every frame.
-    loupe_tried: Option<PhotoId>,
-    /// Preferences > Raw Defaults, ready to apply; shared with the loader and the
-    /// Library's previews.
-    raw_defaults: std::sync::Arc<crate::raw_defaults::DevelopDefaults>,
-    /// The profile library as unedited photos' previews were last built from
-    /// (`ProfileLibrary::fingerprint` of the editor's libraries): read at start and after every
-    /// profile import, rather than scanned for each preview.
-    profile_library: String,
-    /// Per-camera cache of installed Adobe camera profile paths so the Basic
-    /// panel scans Adobe's profile folders at most once per `(make, model)`.
-    adobe_profiles: std::collections::HashMap<(String, String), Vec<PathBuf>>,
     /// Shared automation queue and independently configured input adapters.
     controls: crate::app::shell::automation::Hub,
     automation: crate::app::shell::commands::Automation,
-    /// The user's keymap.toml and the chords in effect: the defaults in a
-    /// test editor, which never reads the data folder.
-    keymap: crate::app::shell::keymap::file::KeymapFile,
     /// The extensions and their programs: inert in a test editor.
     extensions: crate::app::extensions::Host,
     /// What the extensions were last told of the editor.
@@ -241,7 +183,7 @@ impl Editor {
     }
     /// The saved watermarks, the data folder's, and their fonts.
     pub(in crate::app) fn watermarks(&self) -> crate::watermark::Watermarks {
-        self.watermarks.clone()
+        self.core.watermarks()
     }
 }
 impl Editor {
@@ -284,14 +226,14 @@ impl Editor {
             cc.wgpu_render_state.clone(),
             libraries,
         );
-        editor.controls = crate::app::shell::automation::Hub::start(&cc.egui_ctx);
-        editor.keymap = crate::app::shell::keymap::file::KeymapFile::load(
+        editor.controls = crate::app::shell::automation::Hub::start(editor.core.wake.clone());
+        editor.core.keymap = crate::app::shell::keymap::file::KeymapFile::load(
             crate::app::shell::keymap::file::KeymapFile::path_in_data_dir(),
         );
         // A file that isn't used at all stays said until dismissed; skipped
         // entries are a warning.
-        if let Some(report) = editor.keymap.report() {
-            if editor.keymap.editable() {
+        if let Some(report) = editor.core.keymap.report() {
+            if editor.core.keymap.editable() {
                 editor.messages.warn(report);
             } else {
                 editor.messages.fail(report);
@@ -457,8 +399,11 @@ impl Editor {
         let standard_preview_size = session.standard_preview_size();
         let discard_one_to_one_after = session.discard_one_to_one_after();
         let export_backend = std::sync::Arc::new(crate::environment::export_backend());
+        let stand_in_tx = tx.clone();
         let stand_ins = crate::app::develop::stand_in::StandIns::new(
-            tx.clone(),
+            move |stand_in| {
+                let _ = stand_in_tx.send(Event::StandIn(Box::new(stand_in)));
+            },
             wake.clone(),
             crate::catalog_environment::previews().clone(),
         );
@@ -475,7 +420,26 @@ impl Editor {
         // The level as read, so a saved level out of reach or unreadable is
         // written again only once the zoom changes.
         session_state.zoom_level = session.zoom_level.map(|_| zoom.level);
+        let core = core::AppCore::new(core::AppCoreInit {
+            wake: wake.clone(),
+            now: std::time::Instant::now(),
+            dialog_runner: crate::app::shell::dialogs::rfd_dialog_runner(),
+            confirm_quit: session.confirm_quit,
+            libraries: libraries.clone(),
+            watermarks: crate::environment::watermarks(),
+            keyword_sets: crate::environment::keyword_sets(),
+            ai_denoise,
+            export_backend: export_backend.clone(),
+            copies: crate::app::worker::editable_preview::decoder(libraries.clone()),
+            stand_ins,
+            raw_defaults: std::sync::Arc::new(
+                crate::raw_defaults::DevelopDefaults::load(session.raw_defaults.clone())
+                    .with_lensfun(lensfun.clone()),
+            ),
+            profile_library,
+        });
         let mut app = Self {
+            core,
             #[cfg(target_os = "macos")]
             native_menu: false,
             activity: Default::default(),
@@ -508,7 +472,7 @@ impl Editor {
                     &session.crop_guides,
                 ),
                 histogram_shown: !session.histogram_hidden,
-                vectorscope: crate::app::develop::vectorscope::VectorscopeView::from_session(
+                vectorscope: crate::app::develop::vectorscope_editor::view_from_session(
                     &session.vectorscope,
                 ),
                 chosen_aspect: crate::edit_session::crop::aspect_from_key(&session.crop_aspect)
@@ -520,11 +484,6 @@ impl Editor {
             preview: Default::default(),
             document: develop::state::Document::with_undo_log(),
             context: ctx.clone(),
-            wake: wake.clone(),
-            host: crate::app::shell::host::HostState::occluded(std::time::Instant::now()),
-            tick_now: None,
-            schedule: Default::default(),
-            dialog_runner: crate::app::shell::dialogs::rfd_dialog_runner(),
             pending_dialogs: Default::default(),
             session: session_state,
             library: None,
@@ -534,10 +493,6 @@ impl Editor {
             tx,
             rx,
             loader,
-            watermarks: crate::environment::watermarks(),
-            keyword_sets: crate::environment::keyword_sets(),
-            libraries: libraries.clone(),
-            ai_denoise,
             ai_denoise_model: crate::app::develop::model_installer::Installer::new(
                 crate::environment::ai_denoise_model(),
             ),
@@ -550,16 +505,14 @@ impl Editor {
             curve_histogram: crate::app::develop::curve_histogram::CurveHistograms::new(
                 wake.clone(),
             ),
-            vectorscope: crate::app::develop::vectorscope::Vectorscopes::new(wake.clone()),
-            reference_scope: crate::app::develop::vectorscope::Vectorscopes::new(wake.clone()),
-            preset_thumbnails: crate::app::presets::thumbnails::Thumbnails::new(
-                wake.clone(),
-                crate::app::presets::thumbnails::Kind::Preset,
-            ),
-            look_thumbnails: crate::app::presets::thumbnails::Thumbnails::new(
-                wake.clone(),
-                crate::app::presets::thumbnails::Kind::Look,
-            ),
+            preset_thumbnail_textures:
+                crate::app::presets::thumbnail_textures::ThumbnailTextures::new(
+                    crate::app::presets::thumbnails::Kind::Preset,
+                ),
+            look_thumbnail_textures:
+                crate::app::presets::thumbnail_textures::ThumbnailTextures::new(
+                    crate::app::presets::thumbnails::Kind::Look,
+                ),
             looks: crate::app::develop::state::LookBrowser {
                 view: if session.look_list {
                     crate::app::presets::PresetView::List
@@ -592,7 +545,6 @@ impl Editor {
             preferences: Default::default(),
             updates,
             report_issue,
-            freed: Default::default(),
             themes: crate::app::ui::theme::Themes::new(
                 wake,
                 // Sessions from before `theme_chosen` saved only a palette.
@@ -603,13 +555,9 @@ impl Editor {
             preview_builds: crate::app::library::preview_build::PreviewBuilds::new(
                 standard_preview_size,
                 discard_one_to_one_after,
-                export_backend.clone(),
+                export_backend,
             ),
-            export_backend,
-            copies: crate::app::worker::editable_preview::decoder(libraries),
             editable_builds: Default::default(),
-            stand_ins,
-            autosave: Default::default(),
             waiting: if recovered {
                 crate::app::catalog::Waiting::restoring_after_crash(place)
             } else {
@@ -620,7 +568,6 @@ impl Editor {
             messages: crate::app::shell::messages::Messages::starting_with(
                 "Pick a photo in the Library to begin",
             ),
-            catalog_work: None,
             importing: None,
             profile_download: crate::app::develop::profile_download::Downloads::with_dismissed(
                 session.dismissed_community_profiles.clone(),
@@ -630,14 +577,13 @@ impl Editor {
                 session.map_tiles.as_deref(),
                 session.map_credit.as_deref(),
             ),
-            close: crate::app::shell::close::CloseGuard::new(session.confirm_quit),
             modal: None,
             undo_log: Default::default(),
             selection: Default::default(),
             ai_remove: Default::default(),
             lensfun: crate::app::develop::lensfun::Lensfun::suggesting(
                 !session.no_lensfun_suggestions,
-                lensfun.clone(),
+                lensfun,
             ),
             folder_sync: Default::default(),
             file_ops: Default::default(),
@@ -647,16 +593,8 @@ impl Editor {
                 session.external_editors.clone(),
                 session.edit_in_color_space.as_deref(),
             ),
-            loupe_tried: None,
-            raw_defaults: std::sync::Arc::new(
-                crate::raw_defaults::DevelopDefaults::load(session.raw_defaults.clone())
-                    .with_lensfun(lensfun),
-            ),
-            profile_library,
-            adobe_profiles: std::collections::HashMap::new(),
             controls: crate::app::shell::automation::Hub::inactive(),
             automation: crate::app::shell::commands::Automation::default(),
-            keymap: crate::app::shell::keymap::file::KeymapFile::defaults(),
             extensions: crate::app::extensions::Host::inert(),
             extensions_told: Default::default(),
             extension_page: Default::default(),
@@ -715,7 +653,7 @@ impl Editor {
                 monitor_srgb: self.view.monitor.session_srgb(),
                 panels: self.panels,
                 no_update_checks: !self.updates.automatic,
-                confirm_quit: self.close.confirm_quit(),
+                confirm_quit: self.core.close.confirm_quit(),
                 map: self.map.to_session().0,
                 map_tiles: self.map.to_session().1,
                 map_credit: self.map.to_session().2,
@@ -734,25 +672,27 @@ impl Editor {
                     self.view.crop_guides,
                 ),
                 histogram_hidden: !self.view.histogram_shown,
-                vectorscope: self.view.vectorscope.to_session(),
+                vectorscope: crate::app::develop::vectorscope_editor::view_to_session(
+                    self.view.vectorscope,
+                ),
                 // A value no preset has is saved as Original's key.
                 crop_aspect: crate::edit_session::crop::aspect_key(self.view.chosen_aspect)
                     .unwrap_or("original")
                     .into(),
                 crop_remember_aspect: self.view.remember_aspect,
-                raw_defaults: self.raw_defaults.settings().clone(),
+                raw_defaults: self.core.raw_defaults().settings().clone(),
                 standard_preview_size: Some(self.preview_builds.standard_size),
-                decoded_cache_size_gib: Some((self.libraries.decoded.limit() >> 30) as u32),
+                decoded_cache_size_gib: Some((self.core.libraries.decoded.limit() >> 30) as u32),
                 thumbnail_cache_size_mib: Some(
                     (crate::catalog_environment::previews().thumbnail_budget() >> 20) as u32,
                 ),
-                decoded_cache_folder: self.libraries.decoded.folder(),
+                decoded_cache_folder: self.core.libraries.decoded.folder(),
                 one_to_one_discard_days: Some(
                     self.preview_builds.discard_one_to_one_after.unwrap_or(0),
                 ),
                 external_editors: self.edit_in.editors().to_vec(),
                 edit_in_color_space: Some(self.edit_in.space_name()),
-                ai_denoise_neural_engine: self.ai_denoise.neural_engine(),
+                ai_denoise_neural_engine: self.core.ai_denoise.neural_engine(),
                 ..Default::default()
             },
             self.session_path(),
@@ -893,15 +833,20 @@ impl eframe::App for Editor {
         self.presentation.sweep_hdr(&self.hdr_preview);
         // The Tone Curve's histogram, when no panel showed it.
         self.curve_histogram.sweep();
-        // The vectorscope and its Reference View ghost, when they didn't show.
-        self.vectorscope.sweep();
-        self.reference_scope.sweep();
-        // The Presets and Looks tabs' tiles, when no grid showed them.
-        self.preset_thumbnails.sweep();
-        self.look_thumbnails.sweep();
+        // The vectorscope, Reference View ghost, and Presets/Looks tiles, when
+        // their views didn't show.
+        self.core.sweep_frame_workers();
+        self.preset_thumbnail_textures
+            .prune(&self.core.preset_thumbnails);
+        self.look_thumbnail_textures
+            .prune(&self.core.look_thumbnails);
         self.follow_hdr_display();
         if self.view.monitor.follows_system() {
-            if self.view.system_display.update_at(frame, self.host.now) {
+            if self
+                .view
+                .system_display
+                .update_at(frame, self.core.host.now)
+            {
                 self.schedule();
             }
             // Recheck for a newly assigned profile while nothing else repaints,
@@ -1324,6 +1269,7 @@ fn survive_surface_errors(device: &wgpu::Device) {
 #[cfg(test)]
 mod accessibility_audit_tests;
 pub(crate) mod catalog;
+pub(in crate::app) mod core;
 pub(crate) mod develop;
 mod edit_in;
 mod export;
@@ -1351,6 +1297,7 @@ use crate::app::develop::state::{Document, PresetBrowser, PreviewState, ViewStat
 use crate::edit_session::{history, save_state};
 use library::Module;
 
+mod image_buffer;
 mod task;
 
 mod activity;

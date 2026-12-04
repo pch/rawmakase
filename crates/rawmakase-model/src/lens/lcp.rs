@@ -427,6 +427,9 @@ struct ProfilesIn {
     dirs: Vec<PathBuf>,
     index: Option<index::IndexAt>,
     cache: LibraryCache,
+    /// When `Some`, [`Profiles::current`] returns this immutable in-memory
+    /// snapshot without touching the file system.
+    fixed: Option<Arc<Library>>,
 }
 impl Profiles {
     /// The profiles in `dirs`, searched in order.
@@ -435,7 +438,23 @@ impl Profiles {
             dirs,
             index: None,
             cache: LibraryCache::new(),
+            fixed: None,
         }))
+    }
+    /// An immutable handle backed solely by `library`; [`Self::current`] never
+    /// reads or stats the file system.
+    pub fn fixed(library: Arc<Library>) -> Self {
+        Self(Arc::new(ProfilesIn {
+            dirs: Vec::new(),
+            index: None,
+            cache: LibraryCache::new(),
+            fixed: Some(library),
+        }))
+    }
+    /// Captures the current profiles into an immutable, fully materialized
+    /// in-memory snapshot detached from disk.
+    pub fn snapshot(&self) -> Self {
+        Self::fixed(Arc::new(self.current().materialize()))
     }
     /// These profiles, their identities kept between runs in the index file
     /// at `path` (in a cache folder), which `build` alone reads: what this
@@ -449,6 +468,7 @@ impl Profiles {
                 build: build.to_string(),
             }),
             cache: LibraryCache::new(),
+            fixed: self.0.fixed.clone(),
         }))
     }
     /// The profiles in the `lens-profiles` folder of each data folder, where
@@ -472,11 +492,12 @@ impl Profiles {
     pub fn destination(&self) -> Option<&Path> {
         self.0.dirs.first().map(PathBuf::as_path)
     }
-    /// The profiles as the files are now. A profile added, removed or renamed
-    /// into place, as imports write them, is seen at once. A file rewritten
-    /// in place, or the file a link names, changes no folder's modification
-    /// time and is seen within a second.
+    /// The profiles as the files are now, or the fixed snapshot when created
+    /// with [`Self::fixed`] / [`Self::snapshot`].
     pub fn current(&self) -> Arc<Library> {
+        if let Some(fixed) = &self.0.fixed {
+            return Arc::clone(fixed);
+        }
         self.0.cache.current(&self.0.dirs, self.0.index.as_ref())
     }
     /// Forces the next [`Self::current`] call to scan every profile file rather
@@ -516,6 +537,42 @@ impl Library {
             }
         }
         Self { profiles }
+    }
+    /// Materializes every profile's entries in memory so the resulting library
+    /// never reads disk lazily during photo opening or rendering.
+    pub fn materialize(&self) -> Self {
+        let profiles = self
+            .profiles
+            .iter()
+            .filter_map(|p| p.materialize().map(Arc::new))
+            .collect();
+        Self { profiles }
+    }
+    /// Deterministic SHA-256 content digest of this library's materialized
+    /// profiles and correction entries.
+    pub fn content_digest(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(b"rawmakase-lcp-library-v1\0");
+        let mut sorted: Vec<&Arc<ImportedProfile>> = self.profiles.iter().collect();
+        sorted.sort_by(|a, b| a.filename.cmp(&b.filename));
+        for p in sorted {
+            h.update((p.filename.len() as u64).to_le_bytes());
+            h.update(p.filename.as_bytes());
+            h.update((p.name.len() as u64).to_le_bytes());
+            h.update(p.name.as_bytes());
+            if let Some(entries) = p.entries() {
+                h.update((entries.len() as u64).to_le_bytes());
+                for entry in entries {
+                    let repr = format!("{entry:?}");
+                    h.update((repr.len() as u64).to_le_bytes());
+                    h.update(repr.as_bytes());
+                }
+            } else {
+                h.update(0u64.to_le_bytes());
+            }
+        }
+        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
     }
     /// The profiles in the files `stamp` lists, by their identities (from
     /// the index at `at` where it has them), with their entries read when a

@@ -86,9 +86,8 @@ fn fixture() -> Fixture {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.raw_defaults = Arc::new(crate::raw_defaults::DevelopDefaults::with_presets(
-        Default::default(),
-        |_| None,
+    editor.core.set_raw_defaults(Arc::new(
+        crate::raw_defaults::DevelopDefaults::with_presets(Default::default(), |_| None),
     ));
     let library = crate::app::library::Library::load(&catalog, ctx).unwrap();
     let a = &library.session.photos()[0];

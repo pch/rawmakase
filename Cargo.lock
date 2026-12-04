@@ -2247,6 +2247,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "instant-xml"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e0201956651e8e4b5a78978dd2840bbb3797227a262a74f47b3576ef053b53bb"
+dependencies = [
+ "instant-xml-macros",
+ "xmlparser",
+]
+
+[[package]]
+name = "instant-xml-macros"
+version = "0.7.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0f38f6d268cc5e23813c7b2b5bae70317626bf4a95c6de1136b96a221c45148f"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4040,6 +4061,7 @@ name = "rawmakase-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "clap",
  "directories",
  "image",
@@ -4057,11 +4079,13 @@ dependencies = [
  "rawmakase-model",
  "rawmakase-pack",
  "rawmakase-protocol",
+ "rawmakase-s3",
  "rayon",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
+ "toml",
  "wgpu",
  "windows-sys 0.61.2",
 ]
@@ -4424,6 +4448,20 @@ dependencies = [
  "rawmakase-selection",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "rawmakase-s3"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "rawmakase-cancel",
+ "roxmltree 0.21.2",
+ "rusty-s3",
+ "serde",
+ "sha2",
+ "tempfile",
+ "ureq",
 ]
 
 [[package]]
@@ -4816,6 +4854,21 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "rusty-s3"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c091b4ca9c4d51c1a959fa746cc74f5a612a2242070a4ae7b14e22b04c71f8c"
+dependencies = [
+ "hmac",
+ "instant-xml",
+ "jiff",
+ "percent-encoding",
+ "sha2",
+ "url",
+ "zeroize",
+]
 
 [[package]]
 name = "same-file"
@@ -6684,6 +6737,12 @@ name = "xml-rs"
 version = "0.8.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
+
+[[package]]
+name = "xmlparser"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66fee0b777b0f5ac1c69bb06d361268faafa61cd4682ae064a171c16c433e9e4"
 
 [[package]]
 name = "xmlwriter"

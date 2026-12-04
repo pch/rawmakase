@@ -544,7 +544,7 @@ impl Editor {
             _ => self.view.viewport,
         };
         let region = zoom.render_region(
-            viewport,
+            [viewport.x, viewport.y],
             geometry.width,
             geometry.height,
             self.preview
@@ -690,11 +690,17 @@ impl Editor {
             .as_ref()
             .is_none_or(|(b, a)| (b.width, b.height) == (a.width, a.height));
         let rect = before_rect(after, panes, same_size).unwrap_or_else(|| {
-            let size = geometry.as_ref().map_or(after.size(), |(b, _)| {
-                Vec2::new(b.width as f32, b.height as f32)
-            });
+            let size = geometry
+                .as_ref()
+                .map_or([after.width(), after.height()], |(b, _)| {
+                    [b.width as f32, b.height as f32]
+                });
             let ppp = ui.ctx().pixels_per_point();
-            self.render_zoom().photo_rect(pane.area, size, ppp)
+            crate::app::view::navigator::rect_from_plain(self.render_zoom().photo_rect(
+                crate::app::view::navigator::rect_to_plain(pane.area),
+                size,
+                ppp,
+            ))
         });
         if let Some((g, _)) = &geometry {
             self.paint_side(Side::Before, ui, pane, rect, g);
@@ -991,10 +997,21 @@ mod tests {
                 Compare::Split(Axis::TopBottom),
             ] {
                 let p = panes(view, area());
-                let after = zoom.photo_rect(p.after.area, photo, 2.);
+                let after = crate::app::view::navigator::rect_from_plain(zoom.photo_rect(
+                    crate::app::view::navigator::rect_to_plain(p.after.area),
+                    [photo.x, photo.y],
+                    2.,
+                ));
                 let before = before_rect(after, &p, true).unwrap();
                 // Before, laid out in its own pane, lands where it is drawn.
-                assert_eq!(before, zoom.photo_rect(p.before.unwrap().area, photo, 2.));
+                assert_eq!(
+                    before,
+                    crate::app::view::navigator::rect_from_plain(zoom.photo_rect(
+                        crate::app::view::navigator::rect_to_plain(p.before.unwrap().area),
+                        [photo.x, photo.y],
+                        2.,
+                    ))
+                );
                 // The middle of each pane shows the same point of the photo.
                 let point = |rect: Rect, pane: Rect| (pane.center() - rect.min) / rect.size();
                 let a = point(after, p.after.area);

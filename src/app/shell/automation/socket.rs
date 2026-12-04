@@ -4,8 +4,8 @@ use super::{Input, Msg, Sender, parse_action, resolve};
 use crate::app::shell::commands::{
     self, Command, Error, Operation, Param, PhotoTarget, PresetTarget, Target, Until,
 };
+use crate::app::shell::host::Wake;
 use crate::catalog::{CollectionId, PhotoId};
-use eframe::egui;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -243,7 +243,7 @@ fn handle(
     line: &str,
     token: &str,
     tx: &Sender<Msg>,
-    ctx: &egui::Context,
+    wake: &Wake,
     stop: &Arc<AtomicBool>,
     timeout: Duration,
 ) -> commands::Result<Value> {
@@ -279,7 +279,7 @@ fn handle(
         mpsc::TrySendError::Full(_) => Error::new("busy", "The command queue is full"),
         mpsc::TrySendError::Disconnected(_) => Error::new("closed", "RAWmakase is closing"),
     })?;
-    ctx.request_repaint();
+    wake();
     match rx.recv_timeout(timeout) {
         Ok(result) => {
             result.map(|reply| serde_json::to_value(reply).expect("serializable command reply"))
@@ -307,7 +307,7 @@ fn serve(
     mut stream: TcpStream,
     token: &str,
     tx: &Sender<Msg>,
-    ctx: &egui::Context,
+    wake: &Wake,
     stop: &Arc<AtomicBool>,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -321,7 +321,7 @@ fn serve(
         Ok(_) if line.len() as u64 > MAX_REQUEST || !line.ends_with('\n') => Err(invalid(
             "Request must be a newline-terminated JSON object of at most 64 KiB",
         )),
-        Ok(_) => handle(&line, token, tx, ctx, stop, ANSWER),
+        Ok(_) => handle(&line, token, tx, wake, stop, ANSWER),
         Err(e) => Err(invalid(e.to_string())),
     };
     let id = serde_json::from_str::<Value>(&line)
@@ -358,13 +358,13 @@ fn spawn(
     listener: TcpListener,
     token: String,
     tx: Sender<Msg>,
-    ctx: egui::Context,
+    wake: Wake,
     stop: Arc<AtomicBool>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     let clients = Arc::new(AtomicUsize::new(0));
     let serve_stop = stop.clone();
     spawn_with(listener, stop, clients, move |stream| {
-        serve(stream, &token, &tx, &ctx, &serve_stop);
+        serve(stream, &token, &tx, &wake, &serve_stop);
     })
 }
 fn spawn_with(
@@ -468,10 +468,10 @@ impl Drop for Handle {
         }
     }
 }
-pub(super) fn start(tx: Sender<Msg>, ctx: egui::Context) -> Option<Handle> {
+pub(super) fn start(tx: Sender<Msg>, wake: Wake) -> Option<Handle> {
     start_at(
         tx,
-        ctx,
+        wake,
         rawmakase_protocol::Endpoint::path(&crate::environment::data_dir()),
     )
     .map_err(|e| eprintln!("Control socket: {e}"))
@@ -479,7 +479,7 @@ pub(super) fn start(tx: Sender<Msg>, ctx: egui::Context) -> Option<Handle> {
 }
 pub(super) fn start_at(
     tx: Sender<Msg>,
-    ctx: egui::Context,
+    wake: Wake,
     path: std::path::PathBuf,
 ) -> std::io::Result<Handle> {
     let token = new_token()?;
@@ -495,7 +495,7 @@ pub(super) fn start_at(
         path,
         thread: None,
     };
-    handle.thread = Some(spawn(listener, token, tx, ctx, stop)?);
+    handle.thread = Some(spawn(listener, token, tx, wake, stop)?);
     Ok(handle)
 }
 
@@ -528,6 +528,8 @@ pub(super) fn test_request_from(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::shell::host::noop_wake;
+    use eframe::egui;
     #[test]
     fn rejects_invalid_numbers_scopes_and_versions() {
         for value in [
@@ -624,7 +626,7 @@ mod tests {
             r#"{"token":"t","cmd":"set","param":"exposure","value":1}"#,
             "t",
             &tx,
-            &egui::Context::default(),
+            &noop_wake(),
             &Arc::default(),
             Duration::from_millis(5),
         );
@@ -645,7 +647,7 @@ mod tests {
                         &json!({"token":"t","cmd":"open","id":id}).to_string(),
                         "t",
                         &tx,
-                        &egui::Context::default(),
+                        &noop_wake(),
                         &Arc::default(),
                         Duration::from_secs(5),
                     )
@@ -702,7 +704,12 @@ mod tests {
             None,
         );
         editor.controls = super::super::Hub::new(super::super::Settings::default(), rx);
-        let handle = start_at(tx, ctx.clone(), dir.path().join("control.json")).unwrap();
+        let handle = start_at(
+            tx,
+            editor.core.wake.clone(),
+            dir.path().join("control.json"),
+        )
+        .unwrap();
         let port = handle.port;
         let token = handle.token.clone();
         let client = std::thread::spawn(move || {
@@ -748,7 +755,7 @@ mod tests {
             r#"{"token":"t","cmd":"state"}"#,
             "t",
             &tx,
-            &egui::Context::default(),
+            &noop_wake(),
             &Arc::default(),
             Duration::from_millis(5),
         );
@@ -760,7 +767,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("control.json");
         let (tx, rx) = mpsc::sync_channel(2);
-        let handle = start_at(tx.clone(), egui::Context::default(), path.clone()).unwrap();
+        let handle = start_at(tx.clone(), noop_wake(), path.clone()).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -773,7 +780,7 @@ mod tests {
             r#"{"token":"wrong","cmd":"state"}"#,
             &handle.token,
             &tx,
-            &egui::Context::default(),
+            &noop_wake(),
             &handle.stop,
             Duration::from_millis(5),
         );
@@ -789,12 +796,7 @@ mod tests {
     fn a_stopped_listener_ends_after_the_connection_it_accepted() {
         let dir = tempfile::tempdir().unwrap();
         let (tx, rx) = mpsc::sync_channel(2);
-        let mut handle = start_at(
-            tx,
-            egui::Context::default(),
-            dir.path().join("control.json"),
-        )
-        .unwrap();
+        let mut handle = start_at(tx, noop_wake(), dir.path().join("control.json")).unwrap();
         // A client whose request waits in the queue for the interface's reply.
         let port = handle.port;
         let token = handle.token.clone();

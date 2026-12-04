@@ -11,7 +11,7 @@ const PHOTO_DETENT: i32 = 2;
 
 #[derive(Default)]
 pub(super) struct Legacy {
-    pub held: Modifiers,
+    pub held: Mods,
 }
 impl Legacy {
     /// The operation a legacy command stands for. A control the table doesn't
@@ -69,12 +69,12 @@ fn dial(cc: u8) -> Option<Param> {
 
 /// What a button does, as on the Loupedeck+ with its default profile.
 fn button(note: u8) -> Option<Action> {
-    let key = |key| Action::Key(key, Modifiers::NONE);
+    let key = |key| Action::Key(key, Mods::NONE);
     Some(match note {
         66 => Action::Hold(SHIFT),
-        67 => Action::Hold(Modifiers::CTRL),
+        67 => Action::Hold(Mods::CTRL),
         68 => Action::Hold(command()),
-        69 => Action::Hold(Modifiers::ALT),
+        69 => Action::Hold(Mods::ALT),
         76 => key(Key::ArrowUp),
         77 => key(Key::ArrowDown),
         78 => key(Key::ArrowLeft),
@@ -133,5 +133,35 @@ mod tests {
             let profile_button = profile.buttons.get(&n).map(|s| parse_action(s).unwrap());
             assert_eq!(button(n), profile_button, "note {n}");
         }
+    }
+
+    /// Releasing Cmd while Ctrl is still held keeps Ctrl in `held` on every
+    /// platform, because `Mods::CMD` and `Mods::CTRL` are tracked as separate
+    /// bits rather than overlapping off macOS.
+    #[test]
+    fn releasing_cmd_while_ctrl_is_held_keeps_ctrl_held() {
+        let mut legacy = Legacy::default();
+        assert_eq!(legacy.translate(Input::Note(67, true)), Ok(None));
+        assert_eq!(legacy.translate(Input::Note(68, true)), Ok(None));
+        assert_eq!(legacy.translate(Input::Note(68, false)), Ok(None));
+        let op = legacy.translate(Input::Note(80, true)).unwrap();
+        assert_eq!(
+            op,
+            Some(DeviceOp::Action {
+                spec: "control-key+1".into(),
+                advance: false,
+            })
+        );
+        // Ctrl is still held, so P1 does not trigger a plain 1-star rating.
+        assert_eq!(parse_action("control-key+1").and_then(resolve), None);
+        // Once Ctrl is released too, P1 resolves to the plain 1-star rating.
+        assert_eq!(legacy.translate(Input::Note(67, false)), Ok(None));
+        assert_eq!(
+            legacy.translate(Input::Note(80, true)),
+            Ok(Some(DeviceOp::Action {
+                spec: "1".into(),
+                advance: false,
+            }))
+        );
     }
 }

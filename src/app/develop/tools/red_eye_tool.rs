@@ -231,7 +231,7 @@ impl Editor {
     /// resize the circle a click corrects within, as they size the Remove brush.
     pub(in crate::app) fn red_eye_keys(&mut self, ctx: &egui::Context) {
         use crate::app::shell::commands::registry::bindings as b;
-        let keys = crate::app::shell::keymap::FrameKeys::of(ctx);
+        let keys = crate::app::shell::frame_keys::FrameKeys::of(ctx);
         // Each key with the modifiers held for it.
         if keys.take(&b::RED_EYE_DELETE).is_some() {
             self.delete_red_eye();

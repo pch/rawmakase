@@ -105,7 +105,7 @@ fn modifiers_count_once_variants_and_punctuation_are_free() {
 
 #[test]
 fn ctrl_is_a_modifier_of_its_own_only_on_a_mac() {
-    use eframe::egui::Key;
+    use super::super::KeyCode as Key;
     // A Mac's Control+F9 against Cmd+F9.
     let map = Effective::new(BTreeMap::from([
         ("crop", vec![Chord::new(Key::F9, Mods::CTRL)]),

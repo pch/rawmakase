@@ -150,7 +150,7 @@ impl Editor {
             return Some(defaults.clone());
         }
         let m = self.document.metadata.as_ref()?;
-        Some(self.raw_defaults.resolve(m, &self.document.profiles))
+        Some(self.core.raw_defaults().resolve(m, &self.document.profiles))
     }
     /// Resolves the open photo's raw defaults again (its profiles arrived, or
     /// the defaults changed). A photo without an edit follows them; an edit,
@@ -160,7 +160,7 @@ impl Editor {
             self.document.defaults = None;
             return;
         };
-        let resolved = self.raw_defaults.resolve(m, &self.document.profiles);
+        let resolved = self.core.raw_defaults().resolve(m, &self.document.profiles);
         let before_changed =
             self.document.defaults.as_ref().map(|d| &d.recipe) != Some(&resolved.recipe);
         let mut changed = before_changed && self.view.compare.shows_before();
@@ -208,11 +208,12 @@ impl Editor {
     /// photos without an edit with them. They apply even when the session
     /// cannot be saved, which is returned.
     pub(in crate::app) fn set_raw_defaults(&mut self, settings: RawDefaults) -> anyhow::Result<()> {
-        let defaults = DevelopDefaults::load(settings).with_lensfun(self.libraries.lensfun.clone());
-        if defaults == *self.raw_defaults {
+        let defaults =
+            DevelopDefaults::load(settings).with_lensfun(self.core.libraries.lensfun.clone());
+        if defaults == **self.core.raw_defaults() {
             return Ok(());
         }
-        self.raw_defaults = Arc::new(defaults);
+        self.core.set_raw_defaults(Arc::new(defaults));
         let saved = self.save_session();
         self.refresh_library_defaults();
         self.refresh_photo_defaults();
@@ -222,8 +223,8 @@ impl Editor {
     /// and the profile library as last read.
     pub(in crate::app) fn preview_defaults(&self) -> crate::app::library::PreviewDefaults {
         crate::app::library::PreviewDefaults {
-            develop: self.raw_defaults.clone(),
-            profiles: self.profile_library.as_str().into(),
+            develop: self.core.raw_defaults().clone(),
+            profiles: self.core.profile_library().into(),
         }
     }
     /// Renders the Library's previews of photos without an edit again, e.g. as
@@ -290,7 +291,7 @@ impl Editor {
             slot.state = ProfileState::Idle;
             return;
         }
-        let fingerprint = self.profile_library.clone();
+        let fingerprint = self.core.profile_library().to_owned();
         // Open-photo shortcut: only when the open photo is a real, non-rendered
         // RAW matching this camera; keep embedded_dcp intact so converted DNGs
         // list their embedded profiles and Adobe looks accurately.
@@ -355,8 +356,8 @@ impl Editor {
             slot.state = ProfileState::Loading;
             slot.task.start()
         };
-        let profiles_lib = self.libraries.profiles.clone();
-        let lenses = self.libraries.lenses.clone();
+        let profiles_lib = self.core.libraries.profiles.clone();
+        let lenses = self.core.libraries.lenses.clone();
         let open_meta = open_raw.map(|(_, m)| m);
         let cam_fail = camera.clone();
         let fp_fail = fingerprint.clone();
@@ -419,7 +420,7 @@ impl Editor {
         {
             cameras.push(camera_name(m));
         }
-        let settings = self.raw_defaults.settings();
+        let settings = self.core.raw_defaults().settings();
         for c in &settings.cameras {
             if !cameras.iter().any(|n| same_name(n, &c.camera)) {
                 cameras.push(c.camera.clone());
@@ -482,7 +483,7 @@ impl Editor {
     /// The Raw Defaults and Picture Style blocks of Preferences' Profiles & Presets page.
     pub(in crate::app) fn raw_defaults_block(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let mut settings = self.raw_defaults.settings().clone();
+        let mut settings = self.core.raw_defaults().settings().clone();
         let presets = self.presets.library.clone();
         let presets = &presets.presets;
 
@@ -815,7 +816,7 @@ impl Editor {
             );
         });
 
-        if settings != *self.raw_defaults.settings() {
+        if settings != *self.core.raw_defaults().settings() {
             // Replaces any earlier choice's note.
             match self.set_raw_defaults(settings) {
                 Err(e) => self.messages.fail(format!("Raw defaults not saved: {e:#}")),
@@ -1231,13 +1232,15 @@ mod tests {
         let m = x100f();
         editor.document.profiles = profiles(&m);
         editor.document.metadata = Some(m.clone());
-        editor.raw_defaults = Arc::new(crate::raw_defaults::brighter_defaults());
+        editor
+            .core
+            .set_raw_defaults(Arc::new(crate::raw_defaults::brighter_defaults()));
         editor.document.edit.setup_mut().exposure = -1.;
         editor.reset_settings();
         assert_eq!(editor.document.edit.recipe().exposure, 0.7);
         assert_eq!(
             *editor.document.edit.recipe(),
-            editor.raw_defaults.resolve(&m, &profiles(&m)).recipe
+            editor.core.raw_defaults().resolve(&m, &profiles(&m)).recipe
         );
     }
 
@@ -1290,7 +1293,7 @@ mod tests {
         assert_eq!(*editor.document.edit.recipe(), adobe);
         // Changing the defaults changes the photo without an edit, and saves nothing.
         editor.set_raw_defaults(lighten()).unwrap();
-        let lightened = editor.raw_defaults.resolve(&m, &profiles(&m)).recipe;
+        let lightened = editor.core.raw_defaults().resolve(&m, &profiles(&m)).recipe;
         assert_ne!(lightened, adobe);
         assert_eq!(*editor.document.edit.recipe(), lightened);
         assert!(!editor.document.edit.save_state().needs_save());
@@ -1384,7 +1387,9 @@ mod tests {
             &path,
             ctx.clone(),
         )?));
-        editor.raw_defaults = Arc::new(crate::raw_defaults::brighter_defaults());
+        editor
+            .core
+            .set_raw_defaults(Arc::new(crate::raw_defaults::brighter_defaults()));
         editor.document.reset(Some(id));
         let (generation, _) = editor.document.start_load();
         for event in [
@@ -1395,7 +1400,7 @@ mod tests {
                 path: raw,
                 metadata: m.clone(),
                 // As the loader resolves it.
-                recipe: editor.raw_defaults.resolve(&m, &profiles(&m)).recipe,
+                recipe: editor.core.raw_defaults().resolve(&m, &profiles(&m)).recipe,
                 export: Default::default(),
                 status: "Original".into(),
             })),
@@ -1432,7 +1437,7 @@ mod tests {
         );
         assert!(editor.set_raw_defaults(lighten()).is_err());
         // Still in use until the app quits.
-        assert_eq!(*editor.raw_defaults.settings(), lighten());
+        assert_eq!(*editor.core.raw_defaults().settings(), lighten());
     }
 
     #[test]
@@ -1446,7 +1451,7 @@ mod tests {
         editor.refresh_photo_defaults();
         editor.view.compare = crate::app::develop::before_after::Compare::BeforeOnly;
         editor.set_raw_defaults(lighten()).unwrap();
-        let lightened = editor.raw_defaults.resolve(&m, &profiles(&m)).recipe;
+        let lightened = editor.core.raw_defaults().resolve(&m, &profiles(&m)).recipe;
         assert_eq!(editor.effective_recipe().curve, lightened.curve);
     }
 
@@ -1457,16 +1462,18 @@ mod tests {
         let m = x100f();
         editor.document.profiles = profiles(&m);
         editor.document.metadata = Some(m);
-        editor.raw_defaults = Arc::new(DevelopDefaults::with_presets(
-            RawDefaults {
-                master: DefaultChoice::Preset {
-                    id: "gone".into(),
-                    name: "Gone".into(),
+        editor
+            .core
+            .set_raw_defaults(Arc::new(DevelopDefaults::with_presets(
+                RawDefaults {
+                    master: DefaultChoice::Preset {
+                        id: "gone".into(),
+                        name: "Gone".into(),
+                    },
+                    ..Default::default()
                 },
-                ..Default::default()
-            },
-            |_| None,
-        ));
+                |_| None,
+            )));
         editor.refresh_photo_defaults();
         let (generation, _) = editor.document.start_load();
         editor
@@ -1636,7 +1643,7 @@ mod tests {
         editor.reset_settings();
         assert_eq!(
             *editor.document.edit.recipe(),
-            editor.raw_defaults.resolve(&m, &ps).recipe
+            editor.core.raw_defaults().resolve(&m, &ps).recipe
         );
         Ok(())
     }
@@ -1778,7 +1785,7 @@ mod tests {
     fn stale_and_cancelled_camera_profile_results_are_dropped() {
         let ctx = egui::Context::default();
         let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
-        let fp = editor.profile_library.clone();
+        let fp = editor.core.profile_library().to_owned();
 
         // Start a task on PictureStyle slot.
         let (gen1, _) = {
@@ -1967,13 +1974,15 @@ mod tests {
         let ps = profiles(&m);
         editor.document.metadata = Some(m);
         editor.document.profiles = ps.clone();
-        editor.raw_defaults = Arc::new(DevelopDefaults::with_presets(
-            RawDefaults {
-                camera_overrides: true,
-                ..Default::default()
-            },
-            |_| None,
-        ));
+        editor
+            .core
+            .set_raw_defaults(Arc::new(DevelopDefaults::with_presets(
+                RawDefaults {
+                    camera_overrides: true,
+                    ..Default::default()
+                },
+                |_| None,
+            )));
         editor.measure_raw_defaults();
         // Pre-seed ready profiles on both slots so no worker runs during layout check.
         let ready = ProfileState::Ready(Some(CameraProfiles {
@@ -1981,7 +1990,7 @@ mod tests {
             profiles: ps,
             groups: Default::default(),
         }));
-        let fp = editor.profile_library.clone();
+        let fp = editor.core.profile_library().to_owned();
         for kind in [
             ProfileSlotKind::CameraOverride,
             ProfileSlotKind::PictureStyle,
@@ -2091,7 +2100,7 @@ mod tests {
     fn shots_of_picture_style_raw_defaults() {
         use crate::raw_defaults::{CameraDefault, StyleDefault};
         let seed_profiles = |e: &mut Editor, camera: &str, result: Option<CameraProfiles>| {
-            let fp = e.profile_library.clone();
+            let fp = e.core.profile_library().to_owned();
             let open_path = e
                 .document
                 .metadata
@@ -2133,35 +2142,36 @@ mod tests {
                 let ps = profiles(&m);
                 e.document.metadata = Some(m);
                 e.document.profiles = ps.clone();
-                e.raw_defaults = Arc::new(DevelopDefaults::with_presets(
-                    RawDefaults {
-                        master: DefaultChoice::Adobe,
-                        camera_overrides: true,
-                        cameras: vec![CameraDefault {
-                            camera: "Fujifilm X100F".into(),
-                            choice: DefaultChoice::Profile {
-                                name: open::STANDARD.into(),
-                                uuid: None,
-                            },
-                        }],
-                        styles: vec![
-                            StyleDefault {
+                e.core
+                    .set_raw_defaults(Arc::new(DevelopDefaults::with_presets(
+                        RawDefaults {
+                            master: DefaultChoice::Adobe,
+                            camera_overrides: true,
+                            cameras: vec![CameraDefault {
                                 camera: "Fujifilm X100F".into(),
-                                style: "Classic Chrome".into(),
-                                choice: DefaultChoice::Rawmakase,
-                            },
-                            StyleDefault {
-                                camera: "NIKON Z f".into(),
-                                style: "Monochrome".into(),
                                 choice: DefaultChoice::Profile {
-                                    name: "My Nikon B&W".into(),
-                                    uuid: Some("UUID-NIKON-BW".into()),
+                                    name: open::STANDARD.into(),
+                                    uuid: None,
                                 },
-                            },
-                        ],
-                    },
-                    |_| None,
-                ));
+                            }],
+                            styles: vec![
+                                StyleDefault {
+                                    camera: "Fujifilm X100F".into(),
+                                    style: "Classic Chrome".into(),
+                                    choice: DefaultChoice::Rawmakase,
+                                },
+                                StyleDefault {
+                                    camera: "NIKON Z f".into(),
+                                    style: "Monochrome".into(),
+                                    choice: DefaultChoice::Profile {
+                                        name: "My Nikon B&W".into(),
+                                        uuid: Some("UUID-NIKON-BW".into()),
+                                    },
+                                },
+                            ],
+                        },
+                        |_| None,
+                    )));
                 e.onboarding.visible = false;
                 e.preferences.open = true;
                 e.preferences.tab = crate::app::preferences::Tab::Profiles;
@@ -2184,29 +2194,30 @@ mod tests {
             "raw-defaults-missing-and-offline",
             egui::vec2(1000., 760.),
             move |e, _| {
-                e.raw_defaults = Arc::new(DevelopDefaults::with_presets(
-                    RawDefaults {
-                        master: DefaultChoice::Adobe,
-                        camera_overrides: true,
-                        cameras: vec![CameraDefault {
-                            camera: "OM Digital Solutions OM-1 Mark II".into(),
-                            choice: DefaultChoice::Profile {
-                                name: "Custom Studio Portrait Warm Film Emulation Profile v3"
-                                    .into(),
-                                uuid: Some("UUID-MISSING-1".into()),
-                            },
-                        }],
-                        styles: vec![StyleDefault {
-                            camera: "OM Digital Solutions OM-1 Mark II".into(),
-                            style: "Monochrome (Color Filter Red / High Contrast)".into(),
-                            choice: DefaultChoice::Profile {
-                                name: "Custom Studio Monochrome Tri-X 400 Film Profile".into(),
-                                uuid: Some("UUID-MISSING-2".into()),
-                            },
-                        }],
-                    },
-                    |_| None,
-                ));
+                e.core
+                    .set_raw_defaults(Arc::new(DevelopDefaults::with_presets(
+                        RawDefaults {
+                            master: DefaultChoice::Adobe,
+                            camera_overrides: true,
+                            cameras: vec![CameraDefault {
+                                camera: "OM Digital Solutions OM-1 Mark II".into(),
+                                choice: DefaultChoice::Profile {
+                                    name: "Custom Studio Portrait Warm Film Emulation Profile v3"
+                                        .into(),
+                                    uuid: Some("UUID-MISSING-1".into()),
+                                },
+                            }],
+                            styles: vec![StyleDefault {
+                                camera: "OM Digital Solutions OM-1 Mark II".into(),
+                                style: "Monochrome (Color Filter Red / High Contrast)".into(),
+                                choice: DefaultChoice::Profile {
+                                    name: "Custom Studio Monochrome Tri-X 400 Film Profile".into(),
+                                    uuid: Some("UUID-MISSING-2".into()),
+                                },
+                            }],
+                        },
+                        |_| None,
+                    )));
                 e.onboarding.visible = false;
                 e.preferences.open = true;
                 e.preferences.tab = crate::app::preferences::Tab::Profiles;
@@ -2225,25 +2236,26 @@ mod tests {
                 let ps = profiles(&m);
                 e.document.metadata = Some(m);
                 e.document.profiles = ps.clone();
-                e.raw_defaults = Arc::new(DevelopDefaults::with_presets(
-                    RawDefaults {
-                        master: DefaultChoice::Adobe,
-                        camera_overrides: false,
-                        cameras: vec![CameraDefault {
-                            camera: "Fujifilm X100F".into(),
-                            choice: DefaultChoice::Rawmakase,
-                        }],
-                        styles: vec![StyleDefault {
-                            camera: "Fujifilm X100F".into(),
-                            style: "Acros".into(),
-                            choice: DefaultChoice::Profile {
-                                name: "Deleted B&W Look".into(),
-                                uuid: Some("UUID-GONE".into()),
-                            },
-                        }],
-                    },
-                    |_| None,
-                ));
+                e.core
+                    .set_raw_defaults(Arc::new(DevelopDefaults::with_presets(
+                        RawDefaults {
+                            master: DefaultChoice::Adobe,
+                            camera_overrides: false,
+                            cameras: vec![CameraDefault {
+                                camera: "Fujifilm X100F".into(),
+                                choice: DefaultChoice::Rawmakase,
+                            }],
+                            styles: vec![StyleDefault {
+                                camera: "Fujifilm X100F".into(),
+                                style: "Acros".into(),
+                                choice: DefaultChoice::Profile {
+                                    name: "Deleted B&W Look".into(),
+                                    uuid: Some("UUID-GONE".into()),
+                                },
+                            }],
+                        },
+                        |_| None,
+                    )));
                 e.onboarding.visible = false;
                 e.preferences.open = true;
                 e.preferences.tab = crate::app::preferences::Tab::Profiles;
@@ -2272,43 +2284,44 @@ mod tests {
                 let ps = profiles(&m);
                 e.document.metadata = Some(m);
                 e.document.profiles = ps.clone();
-                e.raw_defaults = Arc::new(DevelopDefaults::with_presets(
-                    RawDefaults {
-                        master: DefaultChoice::Adobe,
-                        camera_overrides: true,
-                        cameras: vec![CameraDefault {
-                            camera: "Fujifilm X100F".into(),
-                            choice: DefaultChoice::Profile {
-                                name: open::STANDARD.into(),
-                                uuid: None,
-                            },
-                        }],
-                        styles: vec![
-                            StyleDefault {
+                e.core
+                    .set_raw_defaults(Arc::new(DevelopDefaults::with_presets(
+                        RawDefaults {
+                            master: DefaultChoice::Adobe,
+                            camera_overrides: true,
+                            cameras: vec![CameraDefault {
                                 camera: "Fujifilm X100F".into(),
-                                style: "Classic Chrome".into(),
-                                choice: DefaultChoice::Rawmakase,
-                            },
-                            StyleDefault {
-                                camera: "Fujifilm X100F".into(),
-                                style: "Acros".into(),
                                 choice: DefaultChoice::Profile {
-                                    name: "Deleted B&W Look".into(),
-                                    uuid: Some("UUID-GONE".into()),
+                                    name: open::STANDARD.into(),
+                                    uuid: None,
                                 },
-                            },
-                            StyleDefault {
-                                camera: "NIKON Z f".into(),
-                                style: "Monochrome".into(),
-                                choice: DefaultChoice::Profile {
-                                    name: "My Nikon B&W".into(),
-                                    uuid: Some("UUID-NIKON-BW".into()),
+                            }],
+                            styles: vec![
+                                StyleDefault {
+                                    camera: "Fujifilm X100F".into(),
+                                    style: "Classic Chrome".into(),
+                                    choice: DefaultChoice::Rawmakase,
                                 },
-                            },
-                        ],
-                    },
-                    |_| None,
-                ));
+                                StyleDefault {
+                                    camera: "Fujifilm X100F".into(),
+                                    style: "Acros".into(),
+                                    choice: DefaultChoice::Profile {
+                                        name: "Deleted B&W Look".into(),
+                                        uuid: Some("UUID-GONE".into()),
+                                    },
+                                },
+                                StyleDefault {
+                                    camera: "NIKON Z f".into(),
+                                    style: "Monochrome".into(),
+                                    choice: DefaultChoice::Profile {
+                                        name: "My Nikon B&W".into(),
+                                        uuid: Some("UUID-NIKON-BW".into()),
+                                    },
+                                },
+                            ],
+                        },
+                        |_| None,
+                    )));
                 e.measure_raw_defaults();
                 seed_profiles(
                     e,

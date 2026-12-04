@@ -156,9 +156,8 @@ fn fixture_with(names: &[&str], deadline: Duration) -> Fixture {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.raw_defaults = Arc::new(crate::raw_defaults::DevelopDefaults::with_presets(
-        Default::default(),
-        |_| None,
+    editor.core.set_raw_defaults(Arc::new(
+        crate::raw_defaults::DevelopDefaults::with_presets(Default::default(), |_| None),
     ));
     let library = crate::app::library::Library::load(&catalog, ctx).unwrap();
     let photos = names
@@ -1393,7 +1392,7 @@ fn disabling_an_extension_mid_request_stops_it_and_takes_its_commands_away() {
     let x = e.extensions.get(ID).unwrap();
     assert!(!x.enabled() && !x.running());
     assert!(!State::read(&f.data).unwrap().developer[ID].enabled);
-    assert!(e.keymap.effective().command(&id).is_none());
+    assert!(e.core.keymap.effective().command(&id).is_none());
     assert!(e.running_work().iter().all(|w| w.key != "extensions"));
     assert_eq!(
         e.run_extension_command(&id, RunBy::Key).unwrap_err().code,
@@ -1412,14 +1411,20 @@ fn a_commands_keys_survive_its_extension_being_turned_off_and_on() {
     let e = &mut f.editor;
     let id = format!("{ID}/settings");
     let chord = crate::app::shell::keymap::Chord::parse("Ctrl+Alt+S").unwrap();
-    e.keymap.set(&id, &[chord]).unwrap();
-    assert_eq!(e.keymap.effective().user_chords(&id), Some(&[chord][..]));
+    e.core.keymap.set(&id, &[chord]).unwrap();
+    assert_eq!(
+        e.core.keymap.effective().user_chords(&id),
+        Some(&[chord][..])
+    );
     e.set_extension_enabled(ID, false);
-    assert_eq!(e.keymap.effective().user_chords(&id), None);
-    assert!(e.keymap.unknown().contains(&id));
+    assert_eq!(e.core.keymap.effective().user_chords(&id), None);
+    assert!(e.core.keymap.unknown().contains(&id));
     e.set_extension_enabled(ID, true);
-    assert_eq!(e.keymap.effective().user_chords(&id), Some(&[chord][..]));
-    assert!(e.keymap.unknown().is_empty());
+    assert_eq!(
+        e.core.keymap.effective().user_chords(&id),
+        Some(&[chord][..])
+    );
+    assert!(e.core.keymap.unknown().is_empty());
 }
 
 #[test]

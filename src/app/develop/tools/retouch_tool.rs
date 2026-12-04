@@ -492,13 +492,13 @@ impl Editor {
     /// Delete, H pins and A Visualize Spots.
     pub(in crate::app) fn retouch_keys(&mut self, ctx: &egui::Context) {
         use crate::app::shell::commands::registry::bindings as b;
-        let keys = crate::app::shell::keymap::FrameKeys::of(ctx);
+        let keys = crate::app::shell::frame_keys::FrameKeys::of(ctx);
         // Each key with the modifiers held for it; Shift feathers.
         if let Some(m) = keys.take(&b::REMOVE_SMALLER) {
-            self.step_retouch_size(false, m.shift);
+            self.step_retouch_size(false, m.contains(crate::app::shell::keymap::Mods::SHIFT));
         }
         if let Some(m) = keys.take(&b::REMOVE_LARGER) {
-            self.step_retouch_size(true, m.shift);
+            self.step_retouch_size(true, m.contains(crate::app::shell::keymap::Mods::SHIFT));
         }
         if keys.take(&b::REMOVE_NEW_SOURCE).is_some() {
             self.next_source();
