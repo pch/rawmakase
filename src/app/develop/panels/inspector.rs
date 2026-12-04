@@ -315,10 +315,11 @@ impl Editor {
         let readout = self.view.readout.segments().map(|parts| {
             let mut job = egui::text::LayoutJob::default();
             for (part, shade) in parts {
+                let [within, beyond] = readout_shades(!ui.visuals().dark_mode);
                 let color = match shade {
                     Shade::Plain => label,
-                    Shade::Within => WITHIN_HEADROOM,
-                    Shade::Beyond => BEYOND_HEADROOM,
+                    Shade::Within => within,
+                    Shade::Beyond => beyond,
                 };
                 job.append(
                     &part,
@@ -1457,7 +1458,17 @@ fn triangle_light(
     }
 }
 
-/// Light above white the display shows: the HDR readout's color, as Lightroom's.
+/// The HDR readout's colors for light above white the display shows and beyond it:
+/// Lightroom's ([`WITHIN_HEADROOM`], [`BEYOND_HEADROOM`]) on a dark palette; on a
+/// light one, darker shades of them, which its light panel leaves legible.
+fn readout_shades(light: bool) -> [Color32; 2] {
+    match light {
+        false => [WITHIN_HEADROOM, BEYOND_HEADROOM],
+        true => [Color32::from_rgb(140, 95, 0), Color32::from_rgb(185, 0, 0)],
+    }
+}
+
+/// Light above white the display shows, as Lightroom marks it.
 const WITHIN_HEADROOM: Color32 = rgb(crate::rendered::HdrLight::WITHIN_COLOR);
 /// Light beyond the display's headroom or at the HDR limit.
 const BEYOND_HEADROOM: Color32 = rgb(crate::rendered::HdrLight::BEYOND_COLOR);
@@ -1745,6 +1756,40 @@ mod editor_tests;
 mod tests {
     use super::*;
 
+    /// The HDR readout's shades stay legible on the panel they're written on: at least
+    /// 3:1 against the light palette's panel and surface greys, and the dark one's.
+    #[test]
+    fn hdr_readout_shades_are_legible_on_either_palette() {
+        let luminance = |c: Color32| {
+            let lin = |v: u8| {
+                let v = f32::from(v) / 255.;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+        };
+        let contrast = |a: Color32, b: Color32| {
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        for (light, backgrounds) in [(true, [210, 222]), (false, [35, 52])] {
+            for shade in readout_shades(light) {
+                for gray in backgrounds {
+                    let ratio = contrast(shade, Color32::from_gray(gray));
+                    assert!(ratio >= 3., "{shade:?} on {gray}: {ratio:.2}");
+                }
+            }
+        }
+    }
+
+    /// With the clipping warning's highlights on an HDR edit, the HDR section is
+    /// tinted as Lightroom Classic 15.6 tints it: the warning's light color, faintly,
+    /// from white to the display's headroom, and its beyond color from there to the
+    /// HDR limit, in place of the dimming; past the limit it stays dimmed. Without the
+    /// warning only what the display can't show is dimmed, as before.
     #[test]
     fn the_clipping_warning_tints_the_hdr_sections() {
         let master = |pixels: Vec<[f32; 3]>, peak: f32| {
