@@ -88,6 +88,7 @@ impl S3Client {
         };
         let config = ureq::Agent::config_builder()
             .timeout_connect(Some(transfer.connect_timeout))
+            .timeout_recv_response(Some(transfer.request_timeout))
             .timeout_global(Some(transfer.request_timeout))
             .http_status_as_error(false)
             .build();
@@ -792,20 +793,24 @@ impl S3Client {
                     || meta.checksum_sha256.as_deref() == Some(composite_str.as_str());
                 if token_matches && size_matches && checksum_matches {
                     Ok(machine.finish_published(meta.etag, true))
-                } else {
+                } else if machine.write_policy() == WritePolicy::NoClobber {
+                    // Under NoClobber, an existing foreign object proves our
+                    // completion cannot win, so aborting the multipart upload
+                    // is safe.
                     self.abort_machine(machine);
-                    if machine.write_policy() == WritePolicy::NoClobber {
-                        Err(S3Error::PreconditionFailed {
-                            key: machine.key().to_string(),
-                        })
-                    } else {
-                        Err(S3Error::AmbiguousWrite {
-                            key: machine.key().to_string(),
-                            reason: format!(
-                                "CompleteMultipartUpload response was lost ({original_err}); HEAD found an object with non-matching identity"
-                            ),
-                        })
-                    }
+                    Err(S3Error::PreconditionFailed {
+                        key: machine.key().to_string(),
+                    })
+                } else {
+                    // Under Overwrite, S3 still serves the previous object
+                    // while CompleteMultipartUpload is assembling; aborting
+                    // now could race an in-flight completion.
+                    Err(S3Error::AmbiguousWrite {
+                        key: machine.key().to_string(),
+                        reason: format!(
+                            "CompleteMultipartUpload response was lost ({original_err}); HEAD found an object with non-matching identity"
+                        ),
+                    })
                 }
             }
             // The completion request was sent and may still be assembling

@@ -287,9 +287,12 @@ catalog; their shutdown is a drain (`server::JobServer::shutdown`):
    client has its answer.
 3. **Cancel.** Jobs still admitted at the deadline have their cancel flags
    set. Decoding, rendering, AI Denoise, staging and S3 transfers check the
-   flag at least once per band or 64 KiB chunk; a multipart upload that is
-   cancelled is aborted (`AbortMultipartUpload`, bounded by its own 10 s
-   timeout). The server waits up to `server::CANCEL_GRACE` (10 s) for them.
+   flag at least once per band or 64 KiB chunk (an in-flight S3 socket wait
+   cannot be interrupted mid-call and is bounded by the S3 response/transfer
+   timeouts, and by `server::CANCEL_GRACE` at shutdown); a multipart upload
+   that is cancelled is aborted (`AbortMultipartUpload`, bounded by its own
+   10 s timeout). The server waits up to `server::CANCEL_GRACE` (10 s) for
+   them.
 4. **Stop AI Denoise.** Its worker gets 3 s to end.
 5. **Exit.** Status 0 if every job left; otherwise the process reports how
    many cancelled jobs had not stopped and exits with an error, leaving

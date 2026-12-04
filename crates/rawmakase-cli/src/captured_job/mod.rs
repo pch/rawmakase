@@ -39,7 +39,7 @@ use rawmakase_decode::decode_cache::DecodeCache;
 use rawmakase_decode::photo::{self, LensProfiles, Opened};
 use rawmakase_decode::raster;
 use rawmakase_denoise as ai_denoise;
-use rawmakase_engine::develop::{self, ExportBackend, Measures};
+use rawmakase_engine::develop::{self, ExportBackend, Measures, black_white::TreatmentChoice};
 use rawmakase_export::export::{Replace, job as export_job};
 use rawmakase_inference::{Provider, RAWNIND};
 use rawmakase_interop::export_settings::{ExportSettings, Format, Include};
@@ -67,8 +67,9 @@ use std::sync::Arc;
 
 /// Maximum inline or local-file recipe/XMP size accepted during capture (8 MiB).
 const MAX_EDIT_BYTES: u64 = 8 * 1024 * 1024;
-/// Maximum camera profile file size accepted during capture (16 MiB).
-const MAX_PROFILE_BYTES: u64 = 16 * 1024 * 1024;
+/// Maximum camera profile file size accepted during capture (same limit as
+/// `rawmakase-model`'s profile loader).
+const MAX_PROFILE_BYTES: u64 = rawmakase_model::camera_profiles::catalogue::MAX_BYTES;
 /// Default maximum S3 source download size (512 MiB).
 pub const DEFAULT_MAX_S3_SOURCE_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -646,10 +647,13 @@ pub fn capture_job(
         ));
     }
 
-    let recipe_uses_ai = edit
-        .base_recipe
-        .as_ref()
-        .is_some_and(|r| r.as_rendered().ai_denoise.renders());
+    let recipe_uses_ai = match edit.xmp.as_ref().and_then(|x| x.preset.ai_denoise_amount()) {
+        Some(amount) => amount > 0.0,
+        None => edit
+            .base_recipe
+            .as_ref()
+            .is_some_and(|r| r.as_rendered().ai_denoise.renders()),
+    };
     let ai_denoise = if recipe_uses_ai {
         let model_dir = ctx.ai_denoise_model_dir.ok_or_else(|| {
             CaptureError::MissingModel(
@@ -1015,9 +1019,9 @@ fn capture_edit(
                     CaptureError::InvalidRequest(format!("invalid base64 profile: {e}"))
                 })?;
             if bytes.len() as u64 > MAX_PROFILE_BYTES {
-                return Err(CaptureError::InvalidRequest(
-                    "inline profile exceeds 16 MiB limit".into(),
-                ));
+                return Err(CaptureError::InvalidRequest(format!(
+                    "inline profile exceeds {MAX_PROFILE_BYTES}-byte limit"
+                )));
             }
             let sha256 = hex_digest(Sha256::digest(&bytes));
             Some(CapturedProfileBytes {
@@ -1382,7 +1386,7 @@ impl JobReport {
                 _ => 500,
             },
             JobStatus::UploadFailed => match self.error_code.as_deref() {
-                Some("precondition_failed") => 409,
+                Some("precondition_failed" | "destination_conflict") => 409,
                 _ => 502,
             },
         }
@@ -1865,8 +1869,52 @@ fn render_to_staged_file(
             .camera_profiles
             .load_from_bytes(&prof_bytes.ext, &prof_bytes.bytes, &metadata)
             .map_err(map_err)?;
-        recipe.profile = Some(loaded);
-        recipe.profile_amount = 1.0;
+        if recipe.profile.as_ref() != Some(&loaded) {
+            let before = recipe.clone();
+            let old = recipe.choose_profile(Some(loaded), Some(&metadata));
+            recipe.follow_profile_treatment(old.as_deref(), None);
+            rawmakase_model::model::edit::turn_on_edited_panel(&before, &mut recipe);
+        }
+    }
+
+    // Decide AI Denoise and grow the memory reservation BEFORE decoding full
+    // pixels (`Opened::Raw` has not demosaiced yet), so we never drop a
+    // reservation while holding a decoded `CameraImage`.
+    let mut ai_reserved = job.ai_denoise.is_some();
+    let planned_ai = match job
+        .edit
+        .xmp
+        .as_ref()
+        .and_then(|x| x.preset.ai_denoise_amount())
+    {
+        Some(amount) => amount > 0.0,
+        None => recipe.as_rendered().ai_denoise.renders(),
+    };
+    if planned_ai && !ai_reserved {
+        if !matches!(&opened, Opened::Raw(_)) {
+            return Err(RenderPhaseError::Failed(
+                "AI Denoise cannot expand memory reservation after image decode".into(),
+            ));
+        }
+        let exact = estimate_job_bytes(&MemoryEstimateInput {
+            width: metadata.width.max(metadata.raw_width),
+            height: metadata.height.max(metadata.raw_height),
+            is_raw: true,
+            long_edge: job
+                .output
+                .settings
+                .resize
+                .then_some(job.output.settings.long_edge),
+            format: job.output.format,
+            hdr: job.output.settings.hdr,
+            ai_denoise: true,
+        });
+        reservation.adjust(exact, cancel).map_err(|e| match e {
+            ReserveError::Cancelled => RenderPhaseError::Cancelled,
+            ReserveError::ExceedsHardLimit { .. } => RenderPhaseError::MemoryLimit(e.to_string()),
+            other => RenderPhaseError::Failed(other.to_string()),
+        })?;
+        ai_reserved = true;
     }
 
     // Decode full-size image with cancellation.
@@ -1935,36 +1983,17 @@ fn render_to_staged_file(
 
     recipe.validate().map_err(map_err)?;
 
-    // Check AI Denoise if an XMP preset turned it on for an S3 source.
     let ai_service = if recipe.as_rendered().ai_denoise.renders() {
+        if !ai_reserved {
+            return Err(RenderPhaseError::Failed(
+                "AI Denoise was activated after memory reservation".into(),
+            ));
+        }
         let svc = env.ai_denoise.clone().ok_or_else(|| {
             RenderPhaseError::Failed(
                 "AI Denoise is on but no AI Denoise service is configured".into(),
             )
         })?;
-        // Ensure memory reservation covers AI Denoise if it wasn't known at capture time.
-        if job.ai_denoise.is_none() {
-            let exact = estimate_job_bytes(&MemoryEstimateInput {
-                width: metadata.width,
-                height: metadata.height,
-                is_raw: !metadata.is_rendered(),
-                long_edge: job
-                    .output
-                    .settings
-                    .resize
-                    .then_some(job.output.settings.long_edge),
-                format: job.output.format,
-                hdr: job.output.settings.hdr,
-                ai_denoise: true,
-            });
-            reservation.adjust(exact, cancel).map_err(|e| match e {
-                ReserveError::Cancelled => RenderPhaseError::Cancelled,
-                ReserveError::ExceedsHardLimit { .. } => {
-                    RenderPhaseError::MemoryLimit(e.to_string())
-                }
-                other => RenderPhaseError::Failed(other.to_string()),
-            })?;
-        }
         AiService(Arc::new(svc))
     } else {
         AiService::refusing("AI Denoise is off")

@@ -644,6 +644,41 @@ fn worker_mode_runs_json_lines_and_cancels_by_id() {
     assert!(!f.output().join("drop.jpg").exists());
 }
 
+#[test]
+fn worker_mode_rejects_oversized_lines_without_unbounded_buffering() {
+    let f = fixture(None, 4, 1, 2048);
+    let (mut input_tx, input_rx) = pipe();
+    let output = SharedBuffer::default();
+    let server = f.server.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_worker = Arc::clone(&stop);
+    let out = output.clone();
+    let valid = job("after", "after.jpg");
+    let limit = valid.len() + 32;
+    let worker = std::thread::spawn(move || {
+        worker::run_with_limit(BufReader::new(input_rx), out, &server, &stop_worker, limit)
+            .unwrap();
+    });
+    // Oversized line exceeding `limit` must be rejected cleanly and the
+    // following valid line must still execute.
+    writeln!(input_tx, "{}", "x".repeat(limit + 200)).unwrap();
+    writeln!(input_tx, "{valid}").unwrap();
+    drop(input_tx);
+    worker.join().unwrap();
+    assert!(f.server.wait_idle(Instant::now() + Duration::from_secs(60)));
+    let reports: Vec<serde_json::Value> = output
+        .text()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(reports.len(), 2, "{reports:?}");
+    assert_eq!(reports[0]["status"], "rejected");
+    assert_eq!(reports[0]["error_code"], "invalid_request");
+    assert_eq!(reports[1]["id"], "after");
+    assert_eq!(reports[1]["status"], "completed");
+    assert!(f.output().join("after.jpg").is_file());
+}
+
 /// A blocking in-memory pipe.
 fn pipe() -> (PipeWriter, PipeReader) {
     let (tx, rx) = mpsc::channel();

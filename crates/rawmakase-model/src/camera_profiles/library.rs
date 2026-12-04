@@ -113,6 +113,7 @@ pub struct ProfileSnapshot {
 }
 
 struct ProfileSnapshotIn {
+    dirs: Vec<PathBuf>,
     dcps: Vec<SnapshottedDcp>,
     looks: Vec<SnapshottedLook>,
     errors: Vec<String>,
@@ -120,7 +121,7 @@ struct ProfileSnapshotIn {
 }
 
 struct SnapshottedDcp {
-    rel_label: String,
+    path: PathBuf,
     profile: Arc<CameraProfile>,
 }
 
@@ -182,7 +183,7 @@ impl ProfileSnapshot {
                 .to_string_lossy()
                 .into_owned();
             let bytes = match std::fs::metadata(path).and_then(|m| {
-                if m.len() > 16_000_000 {
+                if m.len() > super::catalogue::MAX_BYTES {
                     Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
                         "Profile too large",
@@ -207,7 +208,7 @@ impl ProfileSnapshot {
             if ext == "dcp" {
                 match from_bytes(&bytes) {
                     Ok(p) => dcps.push(SnapshottedDcp {
-                        rel_label,
+                        path: path.clone(),
                         profile: Arc::new(p),
                     }),
                     Err(e) => errors.push(format!("{}: {e:#}", path.display())),
@@ -234,6 +235,7 @@ impl ProfileSnapshot {
             .collect();
         Self {
             inner: Arc::new(ProfileSnapshotIn {
+                dirs: dirs.to_vec(),
                 dcps,
                 looks,
                 errors,
@@ -262,87 +264,18 @@ impl ProfileSnapshot {
                 ..Listed::default()
             };
         }
-        let mut profiles = Vec::new();
-        let mut errors = self.inner.errors.clone();
-        let mut groups = Groups::default();
-        if let Some(p) = builtin(m) {
-            profiles.push(p);
-        }
-        profiles.extend(
-            [super::open::standard(m), super::open::color(m)]
-                .into_iter()
-                .flatten()
-                .map(Arc::new),
-        );
-        for p in super::film_looks::listed(m) {
-            if let Some(look) = &p.enhanced {
-                groups.insert(&p.name, &look.uuid, super::film_looks::GROUP);
-            }
-            profiles.push(Arc::new(p));
-        }
-        let own = profiles.len();
-        let mut sources: Vec<(Arc<CameraProfile>, &str)> = Vec::new();
-        for dcp in &self.inner.dcps {
-            if dcp.profile.ensure_camera(m).is_ok() {
-                let p = &dcp.profile;
-                let same = |old: &Arc<CameraProfile>| old.name == p.name && old.camera == p.camera;
-                if !profiles[..own].iter().any(same)
-                    && !sources.iter().any(|(old, _)| same(old) && **old == **p)
-                {
-                    sources.push((Arc::clone(p), dcp.rel_label.as_str()));
-                    profiles.push(Arc::clone(p));
-                }
-            }
-        }
-        let titles: Vec<(Arc<CameraProfile>, String)> = sources
+        let dcps = self
+            .inner
+            .dcps
             .iter()
-            .filter(|(p, _)| {
-                sources
-                    .iter()
-                    .filter(|(old, _)| old.name == p.name && old.camera == p.camera)
-                    .count()
-                    > 1
-            })
-            .map(|(p, label)| (Arc::clone(p), format!("{} ({label})", p.name)))
-            .collect();
-        groups.titles = Arc::new(titles);
-
-        let bases = profiles.clone();
-        let own_dng = builtin(m);
-        for entry in &self.inner.looks {
-            let look = &entry.look;
-            match look_base(look, &bases, own_dng.as_deref())
-                .with_context(|| {
-                    let name = match &look.base {
-                        LookBase::Named(name) => name.as_str(),
-                        LookBase::Any => "",
-                    };
-                    format!("Missing matching base camera profile {name}")
-                })
-                .and_then(|base| look.compose(base))
-            {
-                Ok(p) => {
-                    if !profiles
-                        .iter()
-                        .any(|old| old.name == p.name && old.camera == p.camera)
-                    {
-                        if let Some(enhanced) = &p.enhanced {
-                            groups.insert(&p.name, &enhanced.uuid, &look.group);
-                        }
-                        profiles.push(Arc::new(p));
-                    }
-                }
-                Err(e) => errors.push(format!("{}: {e:#}", entry.path.display())),
-            }
-        }
-        errors.sort();
-        errors.dedup();
-        profiles.sort_by(|a, b| a.name.cmp(&b.name));
-        Listed {
-            profiles,
-            errors,
-            groups,
-        }
+            .filter(|dcp| dcp.profile.ensure_camera(m).is_ok())
+            .map(|dcp| (Arc::clone(&dcp.profile), dcp.path.as_path()));
+        let looks = self
+            .inner
+            .looks
+            .iter()
+            .map(|entry| Ok((Arc::clone(&entry.look), entry.path.as_path())));
+        compose_listed(m, dcps, looks, self.inner.errors.clone(), &self.inner.dirs)
     }
 
     /// Loads an explicit camera profile (`.dcp` or `.xmp` look) from in-memory
@@ -353,7 +286,10 @@ impl ProfileSnapshot {
         bytes: &[u8],
         m: &Metadata,
     ) -> Result<Arc<CameraProfile>> {
-        ensure!(bytes.len() <= 16_000_000, "Profile too large");
+        ensure!(
+            bytes.len() <= super::catalogue::MAX_BYTES as usize,
+            "Profile too large"
+        );
         if ext.eq_ignore_ascii_case("xmp") {
             let text = std::str::from_utf8(bytes)?;
             let look = LookFile::parse(text)?;
@@ -577,7 +513,13 @@ pub fn import_into_dir(
 ) -> Result<Vec<ImportedProfile>> {
     import_into(paths, destination, space)
 }
-fn listed_in(dirs: &[PathBuf], m: &Metadata, cameras: &Cameras) -> Listed {
+fn compose_listed<'a>(
+    m: &Metadata,
+    dcps: impl IntoIterator<Item = (Arc<CameraProfile>, &'a Path)>,
+    looks: impl IntoIterator<Item = Result<(Arc<LookFile>, &'a Path), String>>,
+    mut errors: Vec<String>,
+    dirs: &[PathBuf],
+) -> Listed {
     if m.is_rendered() {
         return Listed {
             profiles: vec![Arc::new(CameraProfile::embedded(m))],
@@ -585,7 +527,6 @@ fn listed_in(dirs: &[PathBuf], m: &Metadata, cameras: &Cameras) -> Listed {
         };
     }
     let mut profiles = Vec::new();
-    let mut errors = Vec::new();
     let mut groups = Groups::default();
     if let Some(p) = builtin(m) {
         profiles.push(p);
@@ -602,22 +543,85 @@ fn listed_in(dirs: &[PathBuf], m: &Metadata, cameras: &Cameras) -> Listed {
         }
         profiles.push(Arc::new(p));
     }
-    let mut files = Vec::new();
-    for dir in dirs {
-        collect(dir, 0, &mut files);
-    }
-    let mut looks = Vec::new();
     // The profiles before the library's: the library's DCPs that only repeat one
     // of these by name and camera stay hidden behind it.
     let own = profiles.len();
     // Each library DCP listed, with the file it came from.
     let mut sources: Vec<(Arc<CameraProfile>, &Path)> = Vec::new();
+    for (p, path) in dcps {
+        // A DCP that shares its name and camera with another file is
+        // listed too unless it is the same profile, so either can be chosen;
+        // lookups by name still find the first file, as before.
+        let same = |old: &Arc<CameraProfile>| old.name == p.name && old.camera == p.camera;
+        if !profiles[..own].iter().any(same)
+            && !sources.iter().any(|(old, _)| same(old) && **old == *p)
+        {
+            sources.push((Arc::clone(&p), path));
+            profiles.push(p);
+        }
+    }
+    groups.titles = Arc::new(file_titles(&sources, dirs));
+    let bases = profiles.clone();
+    let own_dng = builtin(m);
+    for look_entry in looks {
+        let composed = look_entry.and_then(|(look, path)| {
+            let base = look_base(&look, &bases, own_dng.as_deref())
+                .with_context(|| {
+                    let name = match &look.base {
+                        LookBase::Named(name) => name.as_str(),
+                        LookBase::Any => "",
+                    };
+                    format!("Missing matching base camera profile {name}")
+                })
+                .and_then(|base| look.compose(base))
+                .map_err(|e| format!("{}: {e:#}", path.display()))?;
+            Ok((base, look.group.clone()))
+        });
+        match composed {
+            Ok((p, group)) => {
+                if !profiles
+                    .iter()
+                    .any(|old| old.name == p.name && old.camera == p.camera)
+                {
+                    if let Some(look) = &p.enhanced {
+                        groups.insert(&p.name, &look.uuid, &group);
+                    }
+                    profiles.push(Arc::new(p));
+                }
+            }
+            Err(e) => errors.push(e),
+        }
+    }
+    errors.sort();
+    errors.dedup();
+    profiles.sort_by(|a, b| a.name.cmp(&b.name));
+    Listed {
+        profiles,
+        errors,
+        groups,
+    }
+}
+
+fn listed_in(dirs: &[PathBuf], m: &Metadata, cameras: &Cameras) -> Listed {
+    if m.is_rendered() {
+        return Listed {
+            profiles: vec![Arc::new(CameraProfile::embedded(m))],
+            ..Listed::default()
+        };
+    }
+    let mut errors = Vec::new();
+    let mut files = Vec::new();
+    for dir in dirs {
+        collect(dir, 0, &mut files);
+    }
+    let mut look_paths = Vec::new();
+    let mut dcps: Vec<(Arc<CameraProfile>, &Path)> = Vec::new();
     for path in &files {
         if path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("xmp"))
         {
-            looks.push(path);
+            look_paths.push(path);
             continue;
         }
         if !path
@@ -641,18 +645,7 @@ fn listed_in(dirs: &[PathBuf], m: &Metadata, cameras: &Cameras) -> Listed {
             Ok(Arc::new(p))
         });
         match loaded {
-            Ok(p) => {
-                // A DCP that shares its name and camera with another file is
-                // listed too unless it is the same profile, so either can be chosen;
-                // lookups by name still find the first file, as before.
-                let same = |old: &Arc<CameraProfile>| old.name == p.name && old.camera == p.camera;
-                if !profiles[..own].iter().any(same)
-                    && !sources.iter().any(|(old, _)| same(old) && **old == *p)
-                {
-                    sources.push((p.clone(), path));
-                    profiles.push(p);
-                }
-            }
+            Ok(p) => dcps.push((p, path.as_path())),
             Err(e) => {
                 // Other camera models are expected in a shared user library.
                 if e.downcast_ref::<super::OtherCamera>().is_none() {
@@ -662,42 +655,12 @@ fn listed_in(dirs: &[PathBuf], m: &Metadata, cameras: &Cameras) -> Listed {
         }
     }
     cameras.keep(&files.iter().map(PathBuf::as_path).collect());
-    groups.titles = Arc::new(file_titles(&sources, dirs));
-    let bases = profiles.clone();
-    for path in looks {
-        let composed = LookFile::read(path).and_then(|look| {
-            let base = look_base(&look, &bases, builtin(m).as_deref()).with_context(|| {
-                let name = match &look.base {
-                    LookBase::Named(name) => name.as_str(),
-                    LookBase::Any => "",
-                };
-                format!("Missing matching base camera profile {name}")
-            })?;
-            Ok((look.compose(base)?, look.group))
-        });
-        match composed {
-            Ok((p, group)) => {
-                if !profiles
-                    .iter()
-                    .any(|old| old.name == p.name && old.camera == p.camera)
-                {
-                    if let Some(look) = &p.enhanced {
-                        groups.insert(&p.name, &look.uuid, &group);
-                    }
-                    profiles.push(Arc::new(p));
-                }
-            }
-            Err(e) => errors.push(format!("{}: {e:#}", path.display())),
-        }
-    }
-    errors.sort();
-    errors.dedup();
-    profiles.sort_by(|a, b| a.name.cmp(&b.name));
-    Listed {
-        profiles,
-        errors,
-        groups,
-    }
+    let looks = look_paths.into_iter().map(|path| {
+        LookFile::read(path)
+            .map(|look| (Arc::new(look), path.as_path()))
+            .map_err(|e| format!("{}: {e:#}", path.display()))
+    });
+    compose_listed(m, dcps, looks, errors, dirs)
 }
 /// The menu titles of the library DCPs in `sources` that share a name and camera:
 /// the name, then the file's path in its library folder, or its full path when
@@ -1884,6 +1847,15 @@ pub(super) mod tests {
         assert_eq!(Groups::default().entry(portra).group, None);
         let saved = serde_json::to_string(&**portra)?;
         assert!(!saved.contains("Pack Moody"), "{saved}");
+        // An in-memory snapshot of the same directory lists the exact same
+        // profiles and menu entries as reading from disk.
+        let snapshot = ProfileSnapshot::from_dirs(std::slice::from_ref(&dest));
+        let snap_listed = snapshot.listed(&with_matrix());
+        assert!(snap_listed.errors.is_empty(), "{:?}", snap_listed.errors);
+        assert_eq!(snap_listed.profiles, listed.profiles);
+        for p in &listed.profiles {
+            assert_eq!(snap_listed.groups.entry(p), listed.groups.entry(p));
+        }
         Ok(())
     }
 

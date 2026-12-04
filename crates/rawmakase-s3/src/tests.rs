@@ -971,6 +971,69 @@ fn an_unclear_completion_is_ambiguous_and_never_aborted() {
 }
 
 #[test]
+fn an_unclear_overwrite_completion_finding_older_object_is_never_aborted() {
+    // Under Overwrite, S3 still serves the previous object while
+    // CompleteMultipartUpload is assembling; finding a non-matching object on
+    // HEAD must report AmbiguousWrite without sending AbortMultipartUpload.
+    let server = MockServer::start(|req, _| {
+        if req.method == "POST" && req.target.contains("uploads=1") {
+            MockReply::Http {
+                status: 200,
+                headers: Vec::new(),
+                body: b"<InitiateMultipartUploadResult><UploadId>up-ow</UploadId></InitiateMultipartUploadResult>".to_vec(),
+            }
+        } else if req.method == "PUT" {
+            MockReply::Http {
+                status: 200,
+                headers: vec![("ETag".into(), "\"p\"".into())],
+                body: Vec::new(),
+            }
+        } else if req.method == "POST" {
+            MockReply::DropConnection
+        } else if req.method == "HEAD" {
+            MockReply::Http {
+                status: 200,
+                headers: vec![
+                    ("ETag".into(), "\"older-object\"".into()),
+                    ("Content-Length".into(), "12".into()),
+                    ("x-amz-meta-rawmakase-job-token".into(), "older-job".into()),
+                ],
+                body: Vec::new(),
+            }
+        } else {
+            MockReply::Http {
+                status: 204,
+                headers: Vec::new(),
+                body: Vec::new(),
+            }
+        }
+    });
+    let client = S3Client::new(
+        test_profile(&server.endpoint, true),
+        small_transfer(120, 120),
+    )
+    .unwrap();
+    let outcome = client.upload_bytes(
+        "exports/overwrite.bin",
+        &[9u8; 300],
+        "application/octet-stream",
+        WritePolicy::Overwrite,
+        "new-job-token",
+        Cancel::NEVER,
+    );
+    assert!(
+        matches!(outcome, Err(S3Error::AmbiguousWrite { .. })),
+        "{outcome:?}"
+    );
+    let methods: Vec<String> = server.requests().into_iter().map(|r| r.method).collect();
+    assert!(methods.iter().any(|m| m == "HEAD"), "{methods:?}");
+    assert!(
+        !methods.iter().any(|m| m == "DELETE"),
+        "overwrite must not abort an in-flight completion: {methods:?}"
+    );
+}
+
+#[test]
 fn a_composite_checksum_without_the_part_count_is_accepted() {
     let parts: Vec<PartChecksum> = [7u8; 300].chunks(120).map(PartChecksum::of_bytes).collect();
     let composite = MultipartCompositeChecksum::from_parts(&parts)

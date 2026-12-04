@@ -13,7 +13,7 @@
 //! (no half-close) until the answer arrives. The server is written on plain
 //! sockets because `tiny_http`, the obvious crate, cannot see a disconnect
 //! while a handler runs.
-use super::{JobServer, bad_request};
+use super::{JobServer, MAX_BODY_BYTES, bad_request};
 use crate::captured_job::{JobReport, RenderRequest};
 use anyhow::Result;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -24,8 +24,6 @@ use std::time::{Duration, Instant};
 
 /// The largest request head (request line and headers).
 const MAX_HEAD_BYTES: usize = 64 * 1024;
-/// The largest request body: a recipe, an XMP and an inline profile.
-const MAX_BODY_BYTES: usize = 48 * 1024 * 1024;
 /// How long a client may take to send its whole request.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// Connections served at once beyond the jobs the server admits: room for

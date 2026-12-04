@@ -235,11 +235,13 @@ impl MemoryReservation {
     }
 
     /// Adjusts this reservation to `new_bytes` (after learning an S3 source's
-    /// exact dimensions, or that an XMP turned AI Denoise on). A shrink
-    /// releases the excess at once. A growth first gives back everything this
-    /// guard holds and then queues for `new_bytes` like a new reservation, so
-    /// two growing jobs can never each hold memory while waiting for the
-    /// other's (hold-and-wait). On failure the guard holds nothing.
+    /// exact dimensions, or that pre-decode raw defaults turn AI Denoise on).
+    /// A shrink releases the excess at once. A growth first gives back
+    /// everything this guard holds and then queues for `new_bytes` like a new
+    /// reservation, so two growing jobs can never each hold memory while
+    /// waiting for the other's (hold-and-wait); callers must therefore only
+    /// grow a reservation before allocating decoded image buffers. On failure
+    /// the guard holds nothing.
     pub fn adjust(&mut self, new_bytes: u64, cancel: Cancel<'_>) -> Result<(), ReserveError> {
         if new_bytes <= self.bytes {
             let release = self.bytes - new_bytes;

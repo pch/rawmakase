@@ -47,6 +47,10 @@ use std::time::{Duration, Instant};
 /// cancelled job ends well within it.
 pub const CANCEL_GRACE: Duration = Duration::from_secs(10);
 
+/// Maximum size of a single JSON request payload (HTTP body or worker line):
+/// room for a recipe, an XMP and an inline profile.
+pub(super) const MAX_BODY_BYTES: usize = 48 * 1024 * 1024;
+
 /// What a [`JobServer`] is built from: everything a job can use, fixed for
 /// the server's lifetime.
 pub struct ServerConfig {
