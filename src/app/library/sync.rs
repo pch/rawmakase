@@ -1394,7 +1394,7 @@ impl Editor {
             return;
         };
         let catalog = library.session.catalog().location().clone();
-        let (tx, ctx) = (self.tx.clone(), self.context.clone());
+        let (tx, wake) = (self.tx.clone(), self.wake.clone());
         let defaults = self.raw_defaults.clone();
         let decoding = Decoding {
             demosaic: self.session.demosaic,
@@ -1416,23 +1416,25 @@ impl Editor {
             // A panic (in Upright's analysis, say) still finishes the batch.
             let result = finished(
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    crate::environment::catalogs().open(&catalog).map(|mut c| {
-                        synchronize(
-                            &mut c,
-                            source.as_ref(),
-                            &change,
-                            &targets,
-                            &defaults,
-                            &decoding,
-                            &progress,
-                        )
-                    })
+                    crate::catalog_environment::catalogs()
+                        .open(&catalog)
+                        .map(|mut c| {
+                            synchronize(
+                                &mut c,
+                                source.as_ref(),
+                                &change,
+                                &targets,
+                                &defaults,
+                                &decoding,
+                                &progress,
+                            )
+                        })
                 })),
                 &change,
                 &catalog,
             );
             let _ = tx.send(Event::Synced(Box::new(result)));
-            ctx.request_repaint();
+            wake();
         });
     }
     /// The open photo, when a Sync or its Undo wrote `ids`' edits, opens again with

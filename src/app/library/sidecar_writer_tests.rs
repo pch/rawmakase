@@ -5,6 +5,7 @@ use crate::catalog_session::{DescriptiveEdit, KeywordListEdit};
 use crate::metadata::{LangAlt, TextField, Value};
 use crate::xmp::descriptive;
 use anyhow::Result;
+use eframe::egui;
 use std::sync::atomic::AtomicUsize;
 
 fn wait_until(mut cond: impl FnMut() -> bool, msg: &str) {

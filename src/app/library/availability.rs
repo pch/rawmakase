@@ -1,8 +1,8 @@
 //! Which originals are online. Listing every folder can take seconds on a
 //! network share, so the Library opens without waiting and treats photos as
 //! online until it is known.
+use crate::app::shell::host::Wake;
 use crate::catalog::Photo;
-use eframe::egui;
 use std::{
     cell::Cell,
     collections::HashSet,
@@ -22,13 +22,13 @@ pub(super) struct Availability {
 impl Availability {
     /// Finds out which of `photos` are online, in the background. Until the
     /// answer is in, every photo counts as online.
-    pub(super) fn start(&mut self, photos: &[Photo], ctx: &egui::Context) {
+    pub(super) fn start(&mut self, photos: &[Photo], wake: &Wake) {
         let (tx, rx) = channel();
         let photos = photos.to_vec();
-        let ctx = ctx.clone();
+        let wake = wake.clone();
         std::thread::spawn(move || {
             if tx.send(super::thumbnails::available_paths(&photos)).is_ok() {
-                ctx.request_repaint();
+                wake();
             }
         });
         self.checking = Some(rx);

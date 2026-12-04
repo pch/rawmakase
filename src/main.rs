@@ -3,10 +3,25 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use rawmakase::commands::{InstallModel, LensfunCommand, LutSpace};
 use rawmakase::model::recipe::Recipe;
-use rawmakase::{camera_data, develop, raw};
+use rawmakase::{camera_data, develop};
 use rawmakase_cancel::Cancel;
 use std::{path::Path, path::PathBuf, time::Instant};
+
+/// Desktop `rawmakase render` options: all file-only options of
+/// [`rawmakase::render_command::Render`] plus `--catalog`.
+#[derive(Clone, Debug, clap::Args)]
+struct DesktopRender {
+    #[command(flatten)]
+    render: rawmakase::render_command::Render,
+    /// Start from the photo's edit in this RAWmakase catalog (a virtual copy's is
+    /// the master's): its saved edit, else its Lightroom edit, else the raw
+    /// defaults. Without it, a legacy sidecar, else the raw defaults chosen in
+    /// Preferences. `--recipe` comes before both.
+    #[arg(long)]
+    catalog: Option<PathBuf>,
+}
 #[derive(Parser)]
 #[command(version, about = "A personal RAW photo editor")]
 struct Args {
@@ -43,6 +58,9 @@ enum Command {
         #[arg(required = true, num_args = 1..)]
         files: Vec<PathBuf>,
     },
+    /// Download and install AI Denoise's model pack (RawNIND UtNet2), verifying
+    /// each file's size, SHA-256 and receipt, or install from a local folder.
+    InstallModel(InstallModel),
     /// Lensfun's community lens profiles (CC BY-SA 3.0, from lensfun.github.io):
     /// what is installed, installing, updating and removing them.
     #[command(subcommand)]
@@ -120,7 +138,7 @@ enum Command {
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         size: Option<u32>,
     },
-    Render(rawmakase::render_command::Render),
+    Render(DesktopRender),
     /// Merge a bracket of RAWs into one HDR DNG (linear raw, half-precision
     /// floats), as Lightroom's Photo Merge > HDR does. Ctrl-C stops it without
     /// writing anything.
@@ -229,23 +247,6 @@ enum Command {
 fn parse_reference(json: &str) -> Result<rawmakase::half_check::Reference, String> {
     serde_json::from_str(json).map_err(|e| e.to_string())
 }
-/// `rawmakase lensfun`.
-#[derive(Subcommand)]
-enum LensfunCommand {
-    /// The version installed, and where it came from.
-    Status,
-    /// Download and install Lensfun's database, or install an archive already
-    /// downloaded (Lensfun's version_2.tar.bz2).
-    Install {
-        #[arg(long)]
-        from: Option<PathBuf>,
-    },
-    /// Install Lensfun's newest database if it is newer than the one installed.
-    Update,
-    /// Remove the installed database; edits keep the corrections they use.
-    Remove,
-}
-
 /// `rawmakase extensions`.
 #[derive(Subcommand)]
 enum ExtensionsCommand {
@@ -272,27 +273,6 @@ enum ExtensionsCommand {
     Check,
 }
 
-/// An `import-profiles --lut-space`.
-#[derive(Clone, Copy, Debug, clap::ValueEnum)]
-enum LutSpace {
-    Srgb,
-    AdobeRgb,
-    DisplayP3,
-    #[value(name = "prophoto-rgb")]
-    ProPhotoRgb,
-    Rec2020,
-}
-impl From<LutSpace> for rawmakase::camera_profiles::LutSpace {
-    fn from(space: LutSpace) -> Self {
-        match space {
-            LutSpace::Srgb => Self::Srgb,
-            LutSpace::AdobeRgb => Self::AdobeRgb,
-            LutSpace::DisplayP3 => Self::DisplayP3,
-            LutSpace::ProPhotoRgb => Self::ProPhotoRgb,
-            LutSpace::Rec2020 => Self::Rec2020,
-        }
-    }
-}
 /// A windows-subsystem program starts without a console, so commands run from
 /// a terminal would print nothing. Writes to that terminal instead, unless the
 /// output is already redirected to a file or pipe.
@@ -453,48 +433,53 @@ fn main() -> Result<()> {
         Some(Command::Mcp { data_dir }) => mcp(data_dir)?,
         Some(Command::Control(cli)) => rawmakase_ctl::run(cli).map_err(anyhow::Error::msg)?,
         Some(Command::ImportLensProfiles { files }) => {
-            // One unusable file (Adobe ships a few) leaves the rest importing.
-            let to = rawmakase::import::Destinations::of(
-                &libraries.profiles,
-                &libraries.lenses,
-                &libraries.presets,
-            )
-            .context("There is no data folder to import into")?;
-            let done = rawmakase::lens::lcp::import_each(&files, &to.lens_profiles);
-            for p in &done.imported {
-                println!("Imported {}", p.display());
-            }
-            for (p, why) in &done.refused {
-                eprintln!("Skipped {}: {why}", p.display());
-            }
-            anyhow::ensure!(!done.imported.is_empty(), "No lens profiles imported");
+            rawmakase::commands::import_lens_profiles(
+                &files,
+                libraries,
+                &mut rawmakase::render_command::Console {
+                    out: &mut std::io::stdout(),
+                    err: &mut std::io::stderr(),
+                },
+            )?;
         }
-        Some(Command::Lensfun(command)) => lensfun(command, &libraries.lensfun)?,
+        Some(Command::InstallModel(options)) => {
+            let dir = rawmakase::environment::ai_denoise_model();
+            rawmakase::commands::install_model(
+                &options,
+                &dir,
+                Cancel::new(interrupt::flag()),
+                &mut rawmakase::render_command::Console {
+                    out: &mut std::io::stdout(),
+                    err: &mut std::io::stderr(),
+                },
+            )?;
+        }
+        Some(Command::Lensfun(command)) => {
+            rawmakase::commands::lensfun(
+                command,
+                &libraries.lensfun,
+                "rawmakase",
+                &mut rawmakase::render_command::Console {
+                    out: &mut std::io::stdout(),
+                    err: &mut std::io::stderr(),
+                },
+            )?;
+        }
         Some(Command::Extensions(command)) => extensions(command)?,
         Some(Command::ImportProfiles { lut_space, files }) => {
-            // Files and folders, imported as the app's Import does: a file that
-            // can't be imported is reported and leaves the rest importing.
-            let to = rawmakase::import::Destinations::of(
-                &libraries.profiles,
-                &libraries.lenses,
-                &libraries.presets,
-            )
-            .context("There is no data folder to import into")?;
-            let summary =
-                rawmakase::import::import_profiles(&files, lut_space.into(), &to.profiles);
-            for line in summary.lines() {
-                println!("{line}");
-            }
-            println!("{}", summary.message());
-            anyhow::ensure!(
-                summary.failures() == 0 && summary.done() > 0,
-                "{}",
-                summary.message()
-            );
+            rawmakase::commands::import_profiles(
+                &files,
+                lut_space,
+                libraries,
+                &mut rawmakase::render_command::Console {
+                    out: &mut std::io::stdout(),
+                    err: &mut std::io::stderr(),
+                },
+            )?;
         }
         Some(Command::ImportCatalog { source, output }) => {
             let path = rawmakase::catalog::lightroom::import_lightroom(
-                rawmakase::environment::catalogs(),
+                rawmakase::catalog_environment::catalogs(),
                 &source,
                 &output,
             )?;
@@ -586,19 +571,14 @@ fn main() -> Result<()> {
             );
         }
         Some(Command::Inspect { input }) => {
-            let r = rawmakase::photo::open(&input, lenses)?;
-            let (profiles, errors) = libraries.profiles.installed(&r.metadata);
-            eprintln!(
-                "Profile folders: {:?}\nAvailable profiles: {:?}\nProfile errors: {:?}",
-                libraries.profiles.dirs().to_vec(),
-                profiles.iter().map(|p| &p.name).collect::<Vec<_>>(),
-                errors
-            );
-            println!(
-                "{}\n{}",
-                raw::version(),
-                serde_json::to_string_pretty(&r.metadata)?
-            );
+            rawmakase::commands::inspect(
+                &input,
+                libraries,
+                &mut rawmakase::render_command::Console {
+                    out: &mut std::io::stdout(),
+                    err: &mut std::io::stderr(),
+                },
+            )?;
         }
         Some(Command::RenderBatch(options)) => {
             let context = |gpu| command_line_context(libraries, gpu);
@@ -608,6 +588,8 @@ fn main() -> Result<()> {
                     context: &context,
                     libraries,
                     raw_defaults: &command_line_raw_defaults,
+                    catalog_edit: Some(&rawmakase::catalog_command::catalog_edit),
+                    legacy_sidecar: Some(&rawmakase::catalog_command::legacy_sidecar),
                 },
                 Cancel::NEVER,
                 &mut rawmakase::render_command::Console {
@@ -617,14 +599,17 @@ fn main() -> Result<()> {
             )?;
         }
         Some(Command::Thumbnail { .. }) => unreachable!("run before the libraries are made"),
-        Some(Command::Render(options)) => {
+        Some(Command::Render(mut options)) => {
+            options.render.catalog = options.catalog;
             let context = |gpu| command_line_context(libraries, gpu);
             rawmakase::render_command::render(
-                &options,
+                &options.render,
                 &rawmakase::render_command::Desktop {
                     context: &context,
                     libraries,
                     raw_defaults: &command_line_raw_defaults,
+                    catalog_edit: Some(&rawmakase::catalog_command::catalog_edit),
+                    legacy_sidecar: Some(&rawmakase::catalog_command::legacy_sidecar),
                 },
                 Cancel::NEVER,
                 &mut rawmakase::render_command::Console {
@@ -638,7 +623,7 @@ fn main() -> Result<()> {
             let path = rawmakase::merge_command::merge_hdr(
                 &options,
                 libraries,
-                &|| rawmakase::app::user_raw_defaults(libraries),
+                &|| rawmakase::session::user_raw_defaults(libraries),
                 Cancel::new(flag),
                 &mut std::io::stderr(),
             )?;
@@ -648,7 +633,7 @@ fn main() -> Result<()> {
             let _ = rawmakase::pano_command::merge_pano(
                 &options,
                 libraries,
-                &|| rawmakase::app::user_raw_defaults(libraries),
+                &|| rawmakase::session::user_raw_defaults(libraries),
                 Cancel::new(interrupt::flag()),
                 &mut std::io::stdout(),
                 &mut std::io::stderr(),
@@ -761,7 +746,7 @@ fn main() -> Result<()> {
                 plain_output,
                 max_edge,
                 dump,
-                cache: cache.then(|| rawmakase::app::user_ai_denoise_cache(libraries)),
+                cache: cache.then(|| rawmakase::session::user_ai_denoise_cache(libraries)),
                 bench_fit,
                 gpu: (bench_fit.is_some() || bench_plain)
                     .then(|| rawmakase::environment::gpu_options().clone()),
@@ -821,7 +806,7 @@ fn command_line_context(
     libraries: &rawmakase::libraries::Libraries,
     gpu: bool,
 ) -> Result<rawmakase::library::Context> {
-    let (folder, limits) = rawmakase::app::user_caches();
+    let (folder, limits) = rawmakase::session::user_caches();
     libraries.decoded.set_folder(folder.as_deref());
     libraries.ai_denoise.set_folder(folder.as_deref());
     rawmakase::render_command::context(folder.as_deref(), limits, gpu)
@@ -829,7 +814,7 @@ fn command_line_context(
 
 /// The raw defaults chosen in Preferences, as the library's choices.
 fn command_line_raw_defaults() -> rawmakase::library::RawDefaults {
-    rawmakase::render_command::library_raw_defaults(&rawmakase::app::user_raw_default_choices())
+    rawmakase::render_command::library_raw_defaults(&rawmakase::session::user_raw_default_choices())
 }
 
 /// `rawmakase sync-folder`: scans, prints the plan, and applies it with
@@ -983,86 +968,6 @@ fn find_photo(
         println!("skipped: {} ({})", shown(&s.path), s.reason);
     }
     println!("Relinked {} photos", applied.moved.len());
-    Ok(())
-}
-
-/// `rawmakase lensfun`.
-fn lensfun(
-    command: LensfunCommand,
-    installed: &rawmakase::lens::lensfun::installed::Handle,
-) -> Result<()> {
-    use rawmakase::lens::lensfun::choice;
-    use rawmakase::lensfun_install::{self as install, Installed, Progress, Source};
-    let dir = installed
-        .dir()
-        .context("There is no data folder to install Lensfun's profiles in")?
-        .to_path_buf();
-    let terms = || {
-        println!(
-            "Lensfun lens database by {}, {} ({}), from {}",
-            choice::ATTRIBUTION,
-            choice::LICENSE,
-            choice::LICENSE_URI,
-            install::ARCHIVE_URL
-        )
-    };
-    let progress = Progress::default();
-    match command {
-        LensfunCommand::Status => {
-            match install::current(&dir) {
-                Some(m) => println!(
-                    "Installed: version {} ({}), {} lenses, {} cameras, downloaded {} from {}, SHA-256 {}",
-                    m.version,
-                    m.date(),
-                    m.lenses,
-                    m.cameras,
-                    m.downloaded,
-                    m.url,
-                    m.sha256
-                ),
-                None => println!("Not installed"),
-            }
-            println!("Folder: {}", dir.display());
-            terms();
-        }
-        LensfunCommand::Install { from } => {
-            if from.is_none()
-                && let Some(m) = install::current(&dir)
-            {
-                println!(
-                    "Version {} ({}) is installed; `rawmakase lensfun update` installs a newer one",
-                    m.version,
-                    m.date()
-                );
-                return Ok(());
-            }
-            terms();
-            let source = from.map_or(Source::Lensfun, Source::File);
-            match install::install(&dir, &source, &progress)? {
-                Installed::New(m) => println!(
-                    "Installed version {} ({}): {} lenses, {} cameras",
-                    m.version,
-                    m.date(),
-                    m.lenses,
-                    m.cameras
-                ),
-                Installed::Current(m) => {
-                    println!("Version {} ({}) is already installed", m.version, m.date())
-                }
-            }
-        }
-        LensfunCommand::Update => match install::install(&dir, &Source::Lensfun, &progress)? {
-            Installed::New(m) => println!("Updated to version {} ({})", m.version, m.date()),
-            Installed::Current(m) => println!("Up to date: version {} ({})", m.version, m.date()),
-        },
-        LensfunCommand::Remove => {
-            if install::remove(&dir, &progress)? {
-                println!("Removed; edits keep the Lensfun corrections they use");
-            } else {
-                println!("Not installed");
-            }
-        }
-    }
     Ok(())
 }
 
@@ -1313,19 +1218,43 @@ mod tests {
         ] {
             let cli = parse(&["--color-space", name]).unwrap();
             assert!(
-                matches!(cli.command, Some(Command::Render(Render { color_space, .. })) if color_space == space),
+                matches!(cli.command, Some(Command::Render(DesktopRender { render: Render { color_space, .. }, .. })) if color_space == space),
                 "{name}"
             );
         }
         assert!(matches!(
             parse(&[]).unwrap().command,
-            Some(Command::Render(Render {
-                color_space: OutputSpace::Srgb,
+            Some(Command::Render(DesktopRender {
+                render: Render {
+                    color_space: OutputSpace::Srgb,
+                    ..
+                },
                 ..
             }))
         ));
         assert!(parse(&["--color-space", "display-p3"]).is_err());
         assert!(parse(&["--color-space", "prophoto", "--tap", "scene-input"]).is_err());
+    }
+
+    /// Desktop `rawmakase render` accepts `--catalog`.
+    #[test]
+    fn desktop_render_accepts_catalog_flag() {
+        let cli = Args::try_parse_from([
+            "rawmakase",
+            "render",
+            "in.dng",
+            "out.tif",
+            "--catalog",
+            "photos.rawmakase",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Render(DesktopRender {
+                catalog: Some(ref path),
+                ..
+            })) if path == Path::new("photos.rawmakase")
+        ));
     }
 
     /// `--quality` takes the Export dialog's range, for `render` and `render-batch`,
@@ -1350,7 +1279,7 @@ mod tests {
             let expected = q.parse::<u8>().ok();
             assert!(
                 matches!(render(&["--quality", q]).unwrap().command,
-                    Some(Command::Render(Render { quality, .. })) if quality == expected),
+                    Some(Command::Render(DesktopRender { render: Render { quality, .. }, .. })) if quality == expected),
                 "{q}"
             );
             assert!(
@@ -1361,7 +1290,10 @@ mod tests {
         }
         assert!(matches!(
             render(&[]).unwrap().command,
-            Some(Command::Render(Render { quality: None, .. }))
+            Some(Command::Render(DesktopRender {
+                render: Render { quality: None, .. },
+                ..
+            }))
         ));
         assert!(matches!(
             batch(&[]).unwrap().command,
@@ -1397,11 +1329,17 @@ mod tests {
         };
         assert!(matches!(
             render(&[]).unwrap().command,
-            Some(Command::Render(Render { gpu: false, .. }))
+            Some(Command::Render(DesktopRender {
+                render: Render { gpu: false, .. },
+                ..
+            }))
         ));
         assert!(matches!(
             render(&["--gpu"]).unwrap().command,
-            Some(Command::Render(Render { gpu: true, .. }))
+            Some(Command::Render(DesktopRender {
+                render: Render { gpu: true, .. },
+                ..
+            }))
         ));
         assert!(render(&["--gpu", "--tap", "scene-input"]).is_err());
         assert!(matches!(

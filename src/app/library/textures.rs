@@ -103,23 +103,22 @@ pub(super) struct PreviewTextures {
 }
 impl PreviewTextures {
     /// Starts both preview workers on the shared disk cache.
-    pub(super) fn new(ctx: &egui::Context) -> Self {
-        Self::with_cache(ctx, crate::environment::previews().clone())
+    pub(super) fn new(wake: crate::app::shell::host::Wake) -> Self {
+        Self::with_cache(wake, crate::catalog_environment::previews().clone())
     }
     /// Starts both preview workers on the disk cache at `cache`.
     pub(super) fn with_cache(
-        ctx: &egui::Context,
+        wake: crate::app::shell::host::Wake,
         cache: crate::catalog::preview_cache::Previews,
     ) -> Self {
         let thumb_shown = previews::ShownFiles::default();
         let (thumb_tx, thumb_rx, thumbs) =
-            previews::spawn(cache.clone(), ctx.clone(), thumb_shown.clone());
+            previews::spawn(cache.clone(), wake.clone(), thumb_shown.clone());
         let edit_wanted = Wanted::default();
         // A library replaced by another catalog closes its queue as it is
         // dropped, which cancels its edited previews; the thumbnail workers
         // end once their channels are dropped with it.
-        let (edit_tx, edit_rx, edits) =
-            previews::spawn_edited(cache, edit_wanted.clone(), ctx.clone());
+        let (edit_tx, edit_rx, edits) = previews::spawn_edited(cache, edit_wanted.clone(), wake);
         Self {
             thumbs: HashMap::new(),
             thumb_order: VecDeque::new(),

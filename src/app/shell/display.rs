@@ -71,13 +71,14 @@ impl HdrDisplay {
         #[cfg(target_os = "macos")]
         let (headroom, potential) = {
             let _ = reader;
-            crate::platform::display::Surface::from_window(frame).map_or((1., 1.), |s| s.headroom())
+            crate::window_platform::display::Surface::from_window(frame)
+                .map_or((1., 1.), |s| s.headroom())
         };
         // A Wayland output's description is what it shows now: turning HDR on or
         // off changes it, so the potential headroom is the current one.
         #[cfg(target_os = "linux")]
         let (headroom, potential) = {
-            let anchor = crate::platform::display::wayland::Anchor::of_session();
+            let anchor = crate::window_platform::display::wayland::Anchor::of_session();
             let headroom = reader.read(frame).map_or(1., |d| d.headroom(anchor));
             (headroom, headroom)
         };
@@ -115,7 +116,7 @@ impl HdrDisplay {
 }
 
 /// Whether a surface of `format` presented in `color_space` shows values above 1:
-/// a float surface, which macOS tags extended sRGB itself (`platform::display::Layer`)
+/// a float surface, which macOS tags extended sRGB itself (`window_platform::display::Layer`)
 /// and other platforms only when it is linear extended sRGB (wgpu's `Auto` may be
 /// plain sRGB, which clips).
 fn extended_surface(format: wgpu::TextureFormat, color_space: wgpu::SurfaceColorSpace) -> bool {
@@ -131,12 +132,12 @@ pub(in crate::app) struct HeadroomReader {
     /// `None` until the first read; then the window's surface, if it is on a Wayland
     /// compositor with color management.
     #[cfg(target_os = "linux")]
-    wayland: Option<Option<crate::platform::display::wayland::Surface>>,
+    wayland: Option<Option<crate::window_platform::display::wayland::Surface>>,
     /// The display Windows was last asked about, when, and what it said.
     #[cfg(windows)]
     windows: Option<(
-        crate::platform::display::Reading,
-        Option<crate::platform::display::WindowsHdr>,
+        crate::window_platform::display::Reading,
+        Option<crate::window_platform::display::WindowsHdr>,
     )>,
     /// The window had the focus at the last frame.
     #[cfg(windows)]
@@ -171,9 +172,12 @@ impl HeadroomReader {
     /// read presents SDR white where Windows shows it
     /// (`WindowsHdr::scrgb_white`), and the 8-bit surface while HDR is off.
     ///
-    /// [`Reading::outdated_by`]: crate::platform::display::Reading::outdated_by
-    fn read(&mut self, frame: &eframe::Frame) -> Option<crate::platform::display::WindowsHdr> {
-        use crate::platform::display;
+    /// [`Reading::outdated_by`]: crate::window_platform::display::Reading::outdated_by
+    fn read(
+        &mut self,
+        frame: &eframe::Frame,
+    ) -> Option<crate::window_platform::display::WindowsHdr> {
+        use crate::window_platform::display;
         let now = display::Reading::of(display::monitor(frame));
         let refocused = std::mem::take(&mut self.refocused);
         let hdr = match self.windows {
@@ -216,10 +220,12 @@ impl HeadroomReader {
     fn read(
         &mut self,
         frame: &eframe::Frame,
-    ) -> Option<crate::platform::display::wayland::Description> {
+    ) -> Option<crate::window_platform::display::wayland::Description> {
         let description = self
             .wayland
-            .get_or_insert_with(|| crate::platform::display::wayland::Surface::from_window(frame))
+            .get_or_insert_with(|| {
+                crate::window_platform::display::wayland::Surface::from_window(frame)
+            })
             .as_mut()?
             .description()?;
         // A linear surface's black is lifted to where the display shows an sRGB
@@ -227,7 +233,8 @@ impl HeadroomReader {
         if let Some(state) = frame.wgpu_render_state() {
             let output = eframe::egui_wgpu::LinearOutput {
                 white: 1.,
-                black: description.black(crate::platform::display::wayland::Anchor::of_session()),
+                black: description
+                    .black(crate::window_platform::display::wayland::Anchor::of_session()),
             };
             let mut current = state.linear_output.write();
             if *current != output {
@@ -245,7 +252,7 @@ pub(in crate::app) fn paint(
     device_rgb: bool,
     hdr_shown: bool,
 ) {
-    use crate::platform::display::{Layer, Surface};
+    use crate::window_platform::display::{Layer, Surface};
     use eframe::{egui, egui_wgpu};
 
     struct ColorSpace {

@@ -155,7 +155,7 @@ impl Editor {
                 Action::Select { forward } => {
                     self.view.selected_setting =
                         next(self.view.selected_setting, forward, photo.as_ref());
-                    ctx.request_repaint();
+                    self.schedule_frame();
                 }
                 Action::Step { size, up } => {
                     if held {
@@ -182,7 +182,7 @@ impl Editor {
                             *value = id.key_stepped(*value, size, up);
                         })
                     });
-                    ctx.request_repaint();
+                    self.schedule_frame();
                 }
             }
         }
@@ -196,9 +196,7 @@ impl Editor {
             && !self.onboarding.visible
             && !self.workspace_modal()
             && !ctx.text_edit_focused()
-            && !self.close_confirm
-            && !self.close_after_work
-            && self.quit_by.is_none()
+            && !self.close.is_active()
             && !ctx.input(|i| i.viewport().close_requested() || !i.raw.dropped_files.is_empty())
     }
 }

@@ -28,15 +28,14 @@ impl Catalog {
         id: PhotoId,
         viewing: Option<super::CollectionId>,
     ) -> Result<PhotoId> {
-        let master: PhotoId = self
-            .db
-            .read_optional(
-                sql!("SELECT COALESCE(master_id, id) FROM photos WHERE id=?"),
-                &[&id],
-            )?
-            .context("Unknown photo")?;
-        let name = self.unused_copy_name(master)?;
-        self.db.write(|w| {
+        self.db.write_immediate(|w| {
+            let master: PhotoId = w
+                .read_optional(
+                    sql!("SELECT COALESCE(master_id, id) FROM photos WHERE id=?"),
+                    &[&id],
+                )?
+                .context("Unknown photo")?;
+            let name = unused_copy_name(w, master)?;
             let copy = super::photo_ids::allocate(w)?;
             w.execute(
                 sql!(
@@ -64,43 +63,20 @@ impl Catalog {
             Ok(copy)
         })
     }
-    /// The first "Copy N" none of `master`'s copies is named.
-    fn unused_copy_name(&self, master: PhotoId) -> Result<String> {
-        let names: std::collections::HashSet<String> = self
-            .db
-            .read::<String>(
-                sql!("SELECT copy_name FROM photos WHERE master_id=?"),
-                &[&master],
-            )?
-            .into_iter()
-            .collect();
-        Ok((1..)
-            .map(|n| format!("Copy {n}"))
-            .find(|name| !names.contains(name))
-            .unwrap())
-    }
-    fn master_of(&self, id: PhotoId) -> Result<Option<PhotoId>> {
-        self.db
-            .read_optional(sql!("SELECT master_id FROM photos WHERE id=?"), &[&id])?
-            .context("Unknown photo")
-    }
     /// Lightroom's Set Copy as Master: the copy becomes the master, and the
     /// former master and the other copies become its copies. What belongs to
     /// the file moves to the new master; each photo's UUID stays with its
     /// row, as its edit does.
     pub fn set_copy_as_master(&mut self, id: PhotoId) -> Result<()> {
-        let master = self
-            .master_of(id)?
-            .context("This photo is already the master")?;
-        let name: String = self
-            .db
-            .read_one(sql!("SELECT copy_name FROM photos WHERE id=?"), &[&id])?;
-        let name = if name.is_empty() {
-            self.unused_copy_name(master)?
-        } else {
-            name
-        };
-        self.db.write(|w| {
+        self.db.write_immediate(|w| {
+            let master = master_of(w, id)?.context("This photo is already the master")?;
+            let name: String =
+                w.read_one(sql!("SELECT copy_name FROM photos WHERE id=?"), &[&id])?;
+            let name = if name.is_empty() {
+                unused_copy_name(w, master)?
+            } else {
+                name
+            };
             w.execute(
                 sql!("UPDATE photos SET master_id=?1 WHERE master_id=?2 AND id<>?1"),
                 &[&id, &master],
@@ -172,27 +148,50 @@ impl Catalog {
         })
     }
     pub fn set_copy_name(&mut self, id: PhotoId, name: &str) -> Result<()> {
-        ensure!(
-            self.master_of(id)?.is_some(),
-            "Only virtual copies have a copy name"
-        );
-        self.db.write(|w| {
+        self.db.write_immediate(|w| {
+            ensure!(
+                master_of(w, id)?.is_some(),
+                "Only virtual copies have a copy name"
+            );
             w.execute(
                 sql!("UPDATE photos SET copy_name=? WHERE id=?"),
                 &[&name.trim(), &id],
-            )
-        })?;
-        Ok(())
+            )?;
+            Ok(())
+        })
     }
     /// Removes a virtual copy, with its edit and metadata, from the catalog.
     /// The file and the other photos of it are untouched.
     pub fn remove_virtual_copy(&mut self, id: PhotoId) -> Result<()> {
-        ensure!(
-            self.master_of(id)?.is_some(),
-            "Only virtual copies can be removed"
-        );
-        self.db.write(|w| delete_photo(w, id))
+        self.db.write_immediate(|w| {
+            ensure!(
+                master_of(w, id)?.is_some(),
+                "Only virtual copies can be removed"
+            );
+            delete_photo(w, id)
+        })
     }
+}
+
+/// The first "Copy N" none of `master`'s copies is named.
+fn unused_copy_name(db: &impl Reads, master: PhotoId) -> Result<String> {
+    let names: std::collections::HashSet<String> = db
+        .read::<String>(
+            sql!("SELECT copy_name FROM photos WHERE master_id=?"),
+            &[&master],
+        )?
+        .into_iter()
+        .collect();
+    Ok((1..)
+        .map(|n| format!("Copy {n}"))
+        .find(|name| !names.contains(name))
+        .unwrap())
+}
+
+/// The master of virtual copy `id`, or `None` when `id` is itself a master.
+fn master_of(db: &impl Reads, id: PhotoId) -> Result<Option<PhotoId>> {
+    db.read_optional(sql!("SELECT master_id FROM photos WHERE id=?"), &[&id])?
+        .context("Unknown photo")
 }
 /// Deletes photo `id` from the catalog with its edit, history, snapshots and
 /// metadata, and its place in collections. Its file is untouched. Its id is

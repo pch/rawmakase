@@ -16,6 +16,7 @@ use crate::app::worker::Latest;
 use crate::camera_data::CameraImage;
 use crate::model::recipe::Recipe;
 use crate::rendered::{HdrHistogram, HdrImage};
+#[cfg(test)]
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -100,10 +101,10 @@ pub(in crate::app) struct HdrHistograms {
 }
 
 impl HdrHistograms {
-    pub(in crate::app) fn new(ctx: egui::Context) -> Self {
-        Self::with_render(ctx, render)
+    pub(in crate::app) fn new(wake: crate::app::shell::host::Wake) -> Self {
+        Self::with_render(wake, render)
     }
-    fn with_render(ctx: egui::Context, render: Render) -> Self {
+    fn with_render(wake: crate::app::shell::host::Wake, render: Render) -> Self {
         let done: Arc<Mutex<Option<Outcome>>> = Arc::default();
         let out = done.clone();
         let worker = Latest::new(move |job: Job| {
@@ -114,7 +115,7 @@ impl HdrHistograms {
                 .map_err(|e| format!("{e:#}"));
             *out.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((job.attempt, result));
-            ctx.request_repaint();
+            wake();
         });
         Self {
             worker,
@@ -333,7 +334,7 @@ mod tests {
     fn a_request_measures_the_master_it_names_once() {
         let ctx = egui::Context::default();
         let image = photo(&ctx);
-        let mut h = HdrHistograms::new(ctx);
+        let mut h = HdrHistograms::new(crate::app::shell::host::noop_wake());
         let key = Key::new(&image, &hdr_recipe(), None);
         h.request(key.clone(), image.clone());
         finished(&h);
@@ -359,7 +360,7 @@ mod tests {
     fn a_stale_completion_is_dropped() {
         let ctx = egui::Context::default();
         let image = photo(&ctx);
-        let mut h = HdrHistograms::new(ctx);
+        let mut h = HdrHistograms::new(crate::app::shell::host::noop_wake());
         let _ = h.worker.stop();
         let a = Key::new(&image, &hdr_recipe(), None);
         let mut brighter = hdr_recipe();
@@ -394,7 +395,7 @@ mod tests {
     fn another_photo_never_shows_this_ones_histogram() {
         let ctx = egui::Context::default();
         let image = photo(&ctx);
-        let mut h = HdrHistograms::new(ctx.clone());
+        let mut h = HdrHistograms::new(crate::app::shell::host::noop_wake());
         let _ = h.worker.stop();
         let key = Key::new(&image, &hdr_recipe(), None);
         h.request(key.clone(), image.clone());
@@ -438,7 +439,7 @@ mod tests {
         }
         let ctx = egui::Context::default();
         let image = photo(&ctx);
-        let mut h = HdrHistograms::with_render(ctx, panics);
+        let mut h = HdrHistograms::with_render(crate::app::shell::host::noop_wake(), panics);
         let key = Key::new(&image, &hdr_recipe(), None);
         h.request(key.clone(), image.clone());
         finished(&h);

@@ -94,15 +94,49 @@ impl Editor {
         self.document.edit.name_next_step(Step::new(name, ""));
     }
 
-    /// Converts as asked while the photo was decoding, once it is decoded. Called
-    /// during an edit frame.
+    /// Converts as asked while the photo was decoding, once it is decoded.
+    /// Runs outside an edit frame (driven from [`Editor::tick`]), recording one
+    /// named History step via [`Editor::change_edit`].
     pub(in crate::app) fn finish_pending_treatment(&mut self) {
-        if self.document.full().is_some()
-            && let Some(pending) = self.document.pending_treatment.take()
-            && pending.recipe == *self.document.edit.recipe()
-        {
-            self.set_treatment(pending.treatment);
+        if self.document.full().is_none() {
+            return;
         }
+        let Some(pending) = self.document.pending_treatment.as_ref() else {
+            return;
+        };
+        if pending.recipe != *self.document.edit.recipe() {
+            self.document.pending_treatment = None;
+            return;
+        }
+        let treatment = pending.treatment;
+        if self.document.edit.recipe().treatment() == treatment {
+            self.document.pending_treatment = None;
+            return;
+        }
+        let needs_auto = treatment == Treatment::BlackWhite
+            && self.session.first_conversion == FirstConversion::AutoMix
+            && self.document.edit.recipe().effects.gray_mix == [0.; 8];
+        let colors = needs_auto.then(|| self.photo_colors()).flatten();
+        if needs_auto && colors.is_none() {
+            return;
+        }
+        self.document.pending_treatment = None;
+        let color_profile = self.photo_defaults().and_then(|d| d.recipe.profile);
+        let metadata = self.document.metadata.clone();
+        let profiles = self.document.profiles.clone();
+        let name = match treatment {
+            Treatment::Color => "Convert to Color",
+            Treatment::BlackWhite => "Convert to Black & White",
+        };
+        self.change_edit(Some(Step::new(name, "")), |recipe| {
+            let first = colors.as_ref().map(PhotoColors::auto_mix);
+            match &metadata {
+                Some(m) => {
+                    recipe.choose_treatment(treatment, first, color_profile, &profiles, m);
+                }
+                None => recipe.set_treatment(treatment, first),
+            }
+        });
     }
 
     /// Keeps the Treatment with a newly chosen profile (see

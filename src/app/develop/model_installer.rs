@@ -135,6 +135,13 @@ impl Installer {
     }
     /// Removes the model from disk: the worker lets go of it first, off the UI
     /// thread, and the files go once it has.
+    ///
+    /// This one-shot thread stays detached (not joined at exit): `unload()`
+    /// waits at most 5 s for the AI Denoise worker to drop its ONNX session,
+    /// `remove_dir_all` has no cancel signal, and quitting mid-removal leaves
+    /// either a partial directory (treated as uninstalled on next start) or a
+    /// removed directory. Running through [`crate::app::task::spawn`] guarantees
+    /// `Event::ModelRemoved` is sent even on panic so `removing` cannot leak.
     pub(in crate::app) fn remove(
         &mut self,
         unload: impl FnOnce() + Send + 'static,
@@ -146,20 +153,26 @@ impl Installer {
         }
         self.removing = true;
         let dir = self.dir.clone();
-        std::thread::spawn(move || {
-            unload();
-            let result = std::fs::remove_dir_all(&dir)
-                .or_else(|e| {
-                    if e.kind() == std::io::ErrorKind::NotFound {
-                        Ok(())
-                    } else {
-                        Err(e)
-                    }
-                })
-                .map_err(|e| e.to_string());
-            let _ = tx.send(Event::ModelRemoved(result));
-            ctx.request_repaint();
-        });
+        crate::app::task::spawn(
+            tx,
+            ctx,
+            move |tx| {
+                unload();
+                let result = std::fs::remove_dir_all(&dir)
+                    .or_else(|e| {
+                        if e.kind() == std::io::ErrorKind::NotFound {
+                            Ok(())
+                        } else {
+                            Err(e)
+                        }
+                    })
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(Event::ModelRemoved(result));
+            },
+            |tx, message| {
+                let _ = tx.send(Event::ModelRemoved(Err(message)));
+            },
+        );
     }
     pub(in crate::app) fn removed(&mut self) {
         self.removing = false;
@@ -205,5 +218,37 @@ mod tests {
         installer.forget();
         assert!(installer.installed());
         assert_eq!(installer.path().as_deref(), Some(dir.path()));
+    }
+
+    #[test]
+    fn a_panicking_unload_during_removal_reports_error_and_clears_busy() {
+        use rawmakase_pack::{RECEIPT, receipt};
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::ai_denoise::pack::files();
+        for file in &files {
+            std::fs::File::create(dir.path().join(file.name))
+                .unwrap()
+                .set_len(file.size_bytes)
+                .unwrap();
+        }
+        std::fs::write(dir.path().join(RECEIPT), receipt(&files)).unwrap();
+
+        let mut installer = Installer::new(dir.path().to_path_buf());
+        assert!(installer.installed());
+        let (tx, rx) = std::sync::mpsc::channel();
+        installer.remove(|| panic!("unload exploded"), tx, egui::Context::default());
+        assert!(installer.busy());
+
+        let event = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("panic during remove must still send Event::ModelRemoved");
+        match event {
+            Event::ModelRemoved(Err(msg)) => {
+                assert!(msg.contains("unload exploded"), "unexpected error: {msg}");
+            }
+            _ => panic!("expected Event::ModelRemoved(Err(..))"),
+        }
+        installer.removed();
+        assert!(!installer.busy());
     }
 }

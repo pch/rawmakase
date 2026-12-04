@@ -108,8 +108,8 @@ pub(super) struct ScreenPreviews {
     display: DisplayProfile,
 }
 impl ScreenPreviews {
-    pub(super) fn new(ctx: &egui::Context) -> Self {
-        Self::with(ctx, render)
+    pub(super) fn new(wake: crate::app::shell::host::Wake) -> Self {
+        Self::with(wake, render)
     }
     /// Previews of edits with AI Denoise render from the finished results in `cache`.
     pub(super) fn set_ai_cache(&self, cache: &AiCache) {
@@ -119,15 +119,15 @@ impl ScreenPreviews {
     pub(super) fn set_libraries(&self, libraries: &crate::libraries::Libraries) {
         *self.shared.libraries.lock().unwrap() = libraries.clone();
     }
-    fn with(ctx: &egui::Context, render: Render) -> Self {
+    fn with(wake: crate::app::shell::host::Wake, render: Render) -> Self {
         let shared: Arc<Shared> = Default::default();
         let wanted: Arc<Mutex<HashSet<Key>>> = Default::default();
         let (tx, results) = channel();
         let threads = (0..THREADS)
             .map(|_| {
-                let (shared, wanted, tx, ctx) =
-                    (shared.clone(), wanted.clone(), tx.clone(), ctx.clone());
-                std::thread::spawn(move || work(&shared, &wanted, &tx, &ctx, render))
+                let (shared, wanted, tx, wake) =
+                    (shared.clone(), wanted.clone(), tx.clone(), wake.clone());
+                std::thread::spawn(move || work(&shared, &wanted, &tx, &wake, render))
             })
             .collect();
         Self {
@@ -310,7 +310,7 @@ fn work(
     shared: &Shared,
     wanted: &Mutex<HashSet<Key>>,
     results: &Sender<Done>,
-    ctx: &egui::Context,
+    wake: &crate::app::shell::host::Wake,
     render: Render,
 ) {
     loop {
@@ -375,7 +375,7 @@ fn work(
         if results.send(done).is_err() {
             return;
         }
-        ctx.request_repaint();
+        wake();
     }
 }
 
@@ -474,7 +474,7 @@ mod tests {
         let path = directory.path().join("a.png");
         image::RgbImage::new(3000, 2000).save(&path)?;
         let ctx = egui::Context::default();
-        let mut screen = ScreenPreviews::new(&ctx);
+        let mut screen = ScreenPreviews::new(crate::app::shell::host::noop_wake());
         let a = photo(PhotoId(1), &path);
         assert!(matches!(screen.get(&a, 900, 0, || None), Shown::Loading));
         screen.wait(&ctx);
@@ -505,7 +505,7 @@ mod tests {
             }
         }
         let ctx = egui::Context::default();
-        let mut screen = ScreenPreviews::with(&ctx, render);
+        let mut screen = ScreenPreviews::with(crate::app::shell::host::noop_wake(), render);
         let photos = [
             (PhotoId(1), "panics"),
             (PhotoId(2), "fails"),
@@ -539,7 +539,10 @@ mod tests {
     #[test]
     fn a_preview_no_longer_shown_is_skipped_and_asked_for_again() {
         let ctx = egui::Context::default();
-        let mut screen = ScreenPreviews::with(&ctx, |_, _, _, _, _| Ok(image::RgbImage::new(4, 4)));
+        let mut screen =
+            ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, _, _, _| {
+                Ok(image::RgbImage::new(4, 4))
+            });
         let a = photo(PhotoId(1), Path::new("a"));
         // Queued, then not shown for a frame before a worker takes it.
         let key = (PhotoId(1), PathBuf::from("a"), EDGE_STEP, 0);
@@ -561,7 +564,10 @@ mod tests {
     #[test]
     fn a_render_asked_for_before_an_edit_changed_is_dropped() {
         let ctx = egui::Context::default();
-        let mut screen = ScreenPreviews::with(&ctx, |_, _, _, _, _| Ok(image::RgbImage::new(4, 4)));
+        let mut screen =
+            ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, _, _, _| {
+                Ok(image::RgbImage::new(4, 4))
+            });
         let key = (PhotoId(1), PathBuf::from("a"), EDGE_STEP, 0);
         // The photo was asked for again (ticket 2) after the edit changed,
         // and the render asked for before it (ticket 1) comes in first.
@@ -586,7 +592,10 @@ mod tests {
     #[test]
     fn a_failed_preview_is_asked_for_again_once_retried() {
         let ctx = egui::Context::default();
-        let mut screen = ScreenPreviews::with(&ctx, |_, _, _, _, _| anyhow::bail!("offline"));
+        let mut screen =
+            ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, _, _, _| {
+                anyhow::bail!("offline")
+            });
         let a = photo(PhotoId(1), Path::new("a"));
         let _ = screen.get(&a, 100, 0, || None);
         screen.wait(&ctx);
@@ -605,7 +614,10 @@ mod tests {
     #[test]
     fn a_preview_failing_out_of_view_is_said_only_when_shown() {
         let ctx = egui::Context::default();
-        let mut screen = ScreenPreviews::with(&ctx, |_, _, _, _, _| anyhow::bail!("offline"));
+        let mut screen =
+            ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, _, _, _| {
+                anyhow::bail!("offline")
+            });
         let a = photo(PhotoId(1), Path::new("a"));
         let _ = screen.get(&a, 100, 0, || None);
         screen.wait(&ctx);
@@ -617,7 +629,10 @@ mod tests {
     #[test]
     fn previews_shown_together_are_all_kept() {
         let ctx = egui::Context::default();
-        let mut screen = ScreenPreviews::with(&ctx, |_, _, _, _, _| Ok(image::RgbImage::new(4, 4)));
+        let mut screen =
+            ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, _, _, _| {
+                Ok(image::RgbImage::new(4, 4))
+            });
         let photos: Vec<Photo> = (1..=KEPT as i64 + 3)
             .map(|id| photo(PhotoId(id), Path::new("a")))
             .collect();
@@ -650,8 +665,8 @@ mod tests {
             }
             anyhow::bail!("Cancelled")
         }
-        let ctx = egui::Context::default();
-        let mut screen = ScreenPreviews::with(&ctx, render);
+        let _ctx = egui::Context::default();
+        let mut screen = ScreenPreviews::with(crate::app::shell::host::noop_wake(), render);
         let _ = screen.get(&photo(PhotoId(1), Path::new("a")), 100, 0, || None);
         let started = std::time::Instant::now();
         while !STARTED.load(Ordering::Relaxed) {
@@ -670,9 +685,10 @@ mod tests {
     fn screen_previews_are_converted_and_follow_a_profile_switch() {
         const RED: [u8; 3] = [200, 40, 30];
         let ctx = egui::Context::default();
-        let mut screen = ScreenPreviews::with(&ctx, |_, _, _, _, _| {
-            Ok(image::RgbImage::from_pixel(8, 8, image::Rgb(RED)))
-        });
+        let mut screen =
+            ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, _, _, _| {
+                Ok(image::RgbImage::from_pixel(8, 8, image::Rgb(RED)))
+            });
         let p3 = DisplayProfile::new(Some(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("crates/rawmakase-decode/tests/data/monitor/display-p3-v4.icc"),

@@ -12,7 +12,6 @@ use crate::{
     model::recipe::Recipe,
     photo::Opened,
 };
-use eframe::egui;
 use rawmakase_cancel::Cancel;
 use std::{
     path::PathBuf,
@@ -50,7 +49,7 @@ pub(crate) enum Resolution {
 
 pub(in crate::app) fn reference_loader(
     tx: Sender<Event>,
-    ctx: egui::Context,
+    wake: crate::app::shell::host::Wake,
     cache: DecodeCache,
     libraries: crate::libraries::Libraries,
 ) -> Latest<ReferenceJob> {
@@ -59,7 +58,7 @@ pub(in crate::app) fn reference_loader(
         let cancel = job.cancel.clone();
         let reply = |result: Result<Box<ReferenceImage>, String>| {
             if !cancel.load(Ordering::Relaxed) {
-                send(&tx, &ctx, Event::Reference { ticket, result });
+                send(&tx, &wake, Event::Reference { ticket, result });
             }
         };
         let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

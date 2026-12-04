@@ -46,7 +46,7 @@ fn mode() -> Mode {
 /// Whether a RAW's header or embedded preview is read in pieces, without its
 /// sensor data, where nothing else of the file is wanted: always, unless
 /// `RAWMAKASE_PREVIEW_READS=never`.
-pub(crate) fn in_pieces() -> bool {
+pub fn in_pieces() -> bool {
     mode() != Mode::Never
 }
 
@@ -54,7 +54,7 @@ pub(crate) fn in_pieces() -> bool {
 /// alone, before the whole file it decodes next. Asks the file system once
 /// per folder; that can wait on a stalled network mount, so call it off the
 /// UI thread.
-pub(crate) fn previews_only(path: &Path) -> bool {
+pub fn previews_only(path: &Path) -> bool {
     match mode() {
         Mode::Always => true,
         Mode::Never => false,
@@ -84,25 +84,25 @@ fn local(folder: &Path) -> bool {
 
 /// A RAW with a header and an embedded preview that are read in pieces, for
 /// tests of the callers that want only those.
-#[cfg(test)]
-pub(crate) mod fixture {
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixture {
     use std::path::{Path, PathBuf};
 
     /// The preview's size.
-    pub(crate) const PREVIEW: [u32; 2] = [720, 480];
+    pub const PREVIEW: [u32; 2] = [720, 480];
 
     /// A synthetic chart DNG in `dir` (tests/corpus/charts) that a camera could
     /// have written: with an exposure (1/250 s at f/2.8, ISO 200) in an EXIF
     /// directory and a JPEG preview in a second directory, both added after
     /// its sensor data, and its first directory written again with links to
     /// them.
-    pub(crate) fn dng(dir: &Path) -> PathBuf {
+    pub fn dng(dir: &Path) -> PathBuf {
         turned_dng(dir, 1)
     }
 
     /// [`dng`] with the EXIF `orientation` in its first directory: 6 when the
     /// camera was turned a quarter clockwise, 8 a quarter counter-clockwise.
-    pub(crate) fn turned_dng(dir: &Path, orientation: u16) -> PathBuf {
+    pub fn turned_dng(dir: &Path, orientation: u16) -> PathBuf {
         let preview = image::RgbImage::from_fn(PREVIEW[0], PREVIEW[1], |x, y| {
             image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])
         });
@@ -112,13 +112,13 @@ pub(crate) mod fixture {
     /// As [`dng`], with these JPEG `previews`, each in a directory of its own
     /// after the first, and the RAW turned by `orientation` (EXIF's) when
     /// given.
-    pub(crate) fn with_previews(
+    pub fn with_previews(
         dir: &Path,
         previews: &[image::RgbImage],
         orientation: Option<u16>,
     ) -> PathBuf {
-        let chart =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/charts/synthetic-d65.dng");
+        let chart = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/corpus/charts/synthetic-d65.dng");
         let mut out = std::fs::read(chart).unwrap();
         assert_eq!(&out[..4], b"II*\0", "a little-endian TIFF");
         let u32_at =
@@ -223,24 +223,25 @@ mod tests {
     /// The fixture is a RAW both ways of reading agree on.
     #[test]
     fn the_fixture_reads_the_same_in_pieces_and_whole() -> anyhow::Result<()> {
-        use crate::metadata::PhotoInfo;
+        use rawmakase_decode::{photo, raw};
+        use rawmakase_model::metadata::PhotoInfo;
         let dir = tempfile::tempdir()?;
         let path = super::fixture::dng(dir.path());
-        let whole = crate::photo::open(&path, &crate::photo::LensProfiles::none())?.metadata;
-        let header = crate::photo::header_metadata(&path, &crate::photo::LensProfiles::none())?;
+        let whole = photo::open(&path, &photo::LensProfiles::none())?.metadata;
+        let header = photo::header_metadata(&path, &photo::LensProfiles::none())?;
         assert_eq!(
             PhotoInfo::from_metadata(&header),
             PhotoInfo::from_metadata(&whole)
         );
         assert_eq!((whole.iso, whole.aperture), (200., 2.8));
-        let pieces = crate::raw::thumbnail_reaching_from_file(&path, 720)?;
-        let mut raw = crate::raw::Raw::open_file(&path)?;
-        assert_eq!(pieces, crate::raw::thumbnail_reaching(&mut raw, 720)?);
+        let pieces = raw::thumbnail_reaching_from_file(&path, 720)?;
+        let mut raw_file = raw::Raw::open_file(&path)?;
+        assert_eq!(pieces, raw::thumbnail_reaching(&mut raw_file, 720)?);
         assert_eq!(pieces.dimensions(), super::fixture::PREVIEW.into());
         // Shrunk to an edge below the preview's, read either way.
-        let small = crate::raw::thumbnail_reaching_from_file(&path, 240)?;
+        let small = raw::thumbnail_reaching_from_file(&path, 240)?;
         assert_eq!(small.dimensions(), (240, 160));
-        assert_eq!(small, crate::raw::thumbnail_reaching(&mut raw, 240)?);
+        assert_eq!(small, raw::thumbnail_reaching(&mut raw_file, 240)?);
         Ok(())
     }
 }

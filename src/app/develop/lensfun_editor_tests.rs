@@ -33,7 +33,10 @@ fn lensfun_row_stays_inside_a_narrow_panel() -> anyhow::Result<()> {
             |ui| {
                 let frame = editor.begin_edit_frame();
                 egui::CentralPanel::default().show(ui, |ui| editor.controls(ui));
-                editor.finish_edit_frame(frame, ui.ctx());
+                editor.finish_edit_frame(
+                    frame,
+                    crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+                );
             },
         );
         output.textures_delta.clear();
@@ -132,7 +135,10 @@ fn lensfun_is_offered_downloaded_and_used_in_one_step() -> anyhow::Result<()> {
             |ui| {
                 let frame = editor.begin_edit_frame();
                 egui::CentralPanel::default().show(ui, |ui| editor.controls(ui));
-                editor.finish_edit_frame(frame, ui.ctx());
+                editor.finish_edit_frame(
+                    frame,
+                    crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+                );
             },
         );
         output.textures_delta.clear();

@@ -104,7 +104,7 @@ fn converting_while_the_photo_decodes_waits_for_its_auto_mix() {
     in_edit_frame(&ctx, &mut editor, Editor::toggle_treatment);
     in_edit_frame(&ctx, &mut editor, Editor::toggle_treatment);
     editor.document.set_image(image);
-    in_edit_frame(&ctx, &mut editor, Editor::finish_pending_treatment);
+    editor.finish_pending_treatment();
     assert!(!editor.document.edit.recipe().effects.monochrome);
     assert_eq!(editor.document.edit.history().steps().1, 0);
     // Once: the conversion waits for the photo.
@@ -117,7 +117,7 @@ fn converting_while_the_photo_decodes_waits_for_its_auto_mix() {
     assert!(!editor.document.edit.recipe().effects.monochrome);
     assert_eq!(editor.document.edit.history().steps().1, 0);
     editor.document.set_image(image);
-    in_edit_frame(&ctx, &mut editor, Editor::finish_pending_treatment);
+    editor.finish_pending_treatment();
     let r = editor.document.edit.recipe();
     assert!(r.effects.monochrome);
     assert_ne!(r.effects.gray_mix, [0.; 8]);
@@ -138,7 +138,7 @@ fn converting_while_the_photo_decodes_waits_for_its_auto_mix() {
         e.document.edit.setup_mut().exposure = 0.3
     });
     assert!(!editor.document.edit.recipe().effects.monochrome);
-    in_edit_frame(&ctx, &mut editor, |_| {});
+    editor.finish_pending_treatment();
     assert!(!editor.document.edit.recipe().effects.monochrome);
     // A request lapses when the recipe changes otherwise before the photo decodes.
     let (mut editor, image) = editor_with_blue_photo(
@@ -155,7 +155,7 @@ fn converting_while_the_photo_decodes_waits_for_its_auto_mix() {
     in_edit_frame(&ctx, &mut editor, Editor::undo);
     assert_eq!(editor.document.edit.recipe().exposure, before_exposure);
     editor.document.set_image(image);
-    in_edit_frame(&ctx, &mut editor, Editor::finish_pending_treatment);
+    editor.finish_pending_treatment();
     assert!(!editor.document.edit.recipe().effects.monochrome);
 }
 
@@ -215,4 +215,34 @@ fn v_changes_to_adobe_monochrome_when_the_photo_has_it() {
     editor.undo();
     editor.undo();
     assert_eq!(*editor.document.edit.recipe(), before);
+}
+
+#[test]
+fn pending_bw_conversion_resolved_from_tick_records_named_step_and_marks_dirty() {
+    use crate::app::shell::host::HostState;
+    use std::time::Instant;
+
+    let ctx = egui::Context::default();
+    let (mut editor, image) = editor_with_blue_photo(
+        &ctx,
+        crate::app::preferences::session::Session::default(),
+        false,
+    );
+    in_edit_frame(&ctx, &mut editor, Editor::toggle_treatment);
+    assert!(editor.document.pending_treatment.is_some());
+    assert!(!editor.document.edit.save_state().needs_save());
+
+    editor.document.set_image(image);
+    // Resolved out-of-frame by `tick`, without needing an edit frame or draw pass.
+    editor.tick(HostState::occluded(Instant::now()));
+
+    assert!(editor.document.pending_treatment.is_none());
+    assert!(editor.document.edit.recipe().effects.monochrome);
+    assert_ne!(editor.document.edit.recipe().effects.gray_mix, [0.; 8]);
+    assert!(editor.document.edit.save_state().needs_save());
+    let (steps, applied) = editor.document.edit.history().steps();
+    assert_eq!(
+        (applied, steps[0].name.as_str()),
+        (1, "Convert to Black & White")
+    );
 }

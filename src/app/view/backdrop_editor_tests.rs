@@ -36,7 +36,10 @@ fn develop_frame(
             ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
                 editor.viewport_ui(ui)
             });
-            editor.finish_edit_frame(frame, ui.ctx());
+            editor.finish_edit_frame(
+                frame,
+                crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+            );
         },
     );
     output.textures_delta.clear();

@@ -341,9 +341,20 @@ fn lock(data_dir: &Path) -> Result<std::fs::File> {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod faults {
+    thread_local! {
+        pub(crate) static FAIL_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+}
+
 /// Writes the file beside its place, syncs it, renames it over the old one and
 /// syncs the folder, so a crash leaves the old file or the new one.
 fn write(data_dir: &Path, state: &State) -> Result<()> {
+    #[cfg(test)]
+    if faults::FAIL_WRITE.with(std::cell::Cell::get) {
+        return Err(Error::new("extensions.json write failed (injected)"));
+    }
     let path = data_dir.join(FILE);
     let staged = data_dir.join(format!(".{FILE}.{}.tmp", crate::random_suffix()));
     let written = (|| -> std::io::Result<()> {

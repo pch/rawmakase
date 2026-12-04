@@ -41,7 +41,10 @@ fn frame(
         |ui| {
             let edit = editor.begin_develop_frame();
             ui.allocate_ui(egui::vec2(245., 600.), |ui| editor.looks_ui(ui));
-            editor.finish_edit_frame(edit, ui.ctx());
+            editor.finish_edit_frame(
+                edit,
+                crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+            );
         },
     );
     output.textures_delta.clear();
@@ -362,7 +365,10 @@ fn tab(e: &mut Editor, ctx: &egui::Context, width: f32, height: f32) {
         ui.allocate_ui(egui::vec2(width, height), |ui| {
             let edit = e.begin_develop_frame();
             e.looks_ui(ui);
-            e.finish_edit_frame(edit, ui.ctx());
+            e.finish_edit_frame(
+                edit,
+                crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+            );
         });
     });
 }
@@ -458,7 +464,10 @@ fn shots_of_the_looks_tab() {
             crate::app::ui::shots::panel(ctx, 324., |ui| {
                 let frame = e.begin_edit_frame();
                 e.controls(ui);
-                e.finish_edit_frame(frame, ctx);
+                e.finish_edit_frame(
+                    frame,
+                    crate::app::develop::editing::frame_input_from_ctx(ctx),
+                );
             });
         },
     );

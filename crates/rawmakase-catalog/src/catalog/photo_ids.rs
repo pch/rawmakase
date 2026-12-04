@@ -19,8 +19,17 @@ use anyhow::Result;
 const ID_HIGH: &str = "photo_id_high";
 
 /// An id for a photo about to be inserted in `w`'s transaction, above every
-/// id given before, kept from being given again.
+/// id given before, kept from being given again. Callers must run inside an
+/// immediate write transaction ([`super::db::Db::write_immediate`]) so the
+/// read of `max(id)` and `meta.photo_id_high` followed by the `meta` write
+/// serializes on `busy_timeout` instead of hitting a deferred-upgrade
+/// `SQLITE_BUSY`.
 pub(super) fn allocate(w: &mut Write<'_>) -> Result<PhotoId> {
+    #[cfg(debug_assertions)]
+    debug_assert!(
+        w.is_immediate(),
+        "photo_ids::allocate must run inside an immediate write transaction"
+    );
     let used: Option<i64> = w.read_one(sql!("SELECT max(id) FROM photos"), &[])?;
     let id = used.max(high(w)?).unwrap_or(0) + 1;
     super::set_meta(w, ID_HIGH, &id.to_string())?;
@@ -29,7 +38,8 @@ pub(super) fn allocate(w: &mut Write<'_>) -> Result<PhotoId> {
 
 /// Keeps every id photos have now from being given out again: before a
 /// photo is removed, and after photos were inserted with ids of their own (a
-/// Lightroom import keeps Lightroom's).
+/// Lightroom import keeps Lightroom's). Concurrent catalog writers must call
+/// this inside [`super::db::Db::write_immediate`].
 pub(super) fn reserve(w: &mut Write<'_>) -> Result<()> {
     let used: Option<i64> = w.read_one(sql!("SELECT max(id) FROM photos"), &[])?;
     if let Some(used) = used
@@ -42,8 +52,15 @@ pub(super) fn reserve(w: &mut Write<'_>) -> Result<()> {
 
 /// The amount to add to the ids of photos from elsewhere, numbered up to
 /// `highest` (another catalog's), so each lands above every id given
-/// before; the ids they take are kept from being given again.
+/// before; the ids they take are kept from being given again. Callers must
+/// run inside an immediate write transaction ([`super::db::Db::with_catalog`]
+/// or [`super::db::Db::write_immediate`]).
 pub(super) fn reserve_block(w: &mut Write<'_>, highest: i64) -> Result<i64> {
+    #[cfg(debug_assertions)]
+    debug_assert!(
+        w.is_immediate(),
+        "photo_ids::reserve_block must run inside an immediate write transaction"
+    );
     let used: Option<i64> = w.read_one(sql!("SELECT max(id) FROM photos"), &[])?;
     let base = used.max(high(w)?).unwrap_or(0);
     super::set_meta(w, ID_HIGH, &(base + highest.max(0)).to_string())?;

@@ -58,8 +58,9 @@ pub(crate) fn needs_haze(r: &Recipe) -> bool {
 }
 impl SceneTone {
     /// A converted negative's stage ([`crate::develop::negative::renders_as_print`])
-    /// leaves out the default white point and black, and rolls the frame's highlights
-    /// above white off into it ([`mod@print`]); its controls work as on any photo.
+    /// leaves out the default white point and black, and renders through the print
+    /// curve prepared from the frame's measures ([`mod@print`]); its controls work as on
+    /// any photo.
     pub(crate) fn new(r: &Recipe, measures: &PhotoMeasures, haze: Option<Dehazing>) -> Self {
         let print = crate::develop::negative::renders_as_print(r);
         let black_point = !print
@@ -85,10 +86,10 @@ impl SceneTone {
         // (`model::hdr::check_recipe`, and `check_hdr_file` for an HDR file), so the
         // HDR stage above never prepares one.
         let printed;
-        let (measures, shoulder) = if print {
-            let shoulder = print::Shoulder::reaching((measures.max + r.exposure).exp2());
-            printed = print::measures(measures, r.exposure, shoulder);
-            (&printed, Some(shoulder))
+        let (measures, curve) = if print {
+            let curve = print::PrintCurve::new(measures.max, r.exposure);
+            printed = print::measures(measures, r.exposure, curve);
+            (&printed, Some(curve))
         } else {
             (measures, None)
         };
@@ -107,7 +108,7 @@ impl SceneTone {
                 black_point,
                 measures.rendered,
             )
-            .with_shoulder(shoulder),
+            .with_print(curve),
             dehaze: r.effects.dehaze,
             haze,
             hdr: false,
