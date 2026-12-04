@@ -11,6 +11,9 @@ use crate::ai_denoise::Service as AiDenoiseService;
 use crate::app::develop::autosave::Autosave;
 use crate::app::develop::stand_in::StandIns;
 use crate::app::develop::vectorscope::Vectorscopes;
+use crate::app::looks::data::LookBrowser;
+use crate::app::presets::data::{PresetBrowser, PresetView};
+use crate::app::presets::menu_choices::MenuChoices;
 use crate::app::presets::thumbnails::Thumbnails;
 use crate::app::shell::close::CloseGuard;
 use crate::app::shell::host::{DialogRunner, HostState, ScheduleAccumulator, TickSchedule, Wake};
@@ -68,6 +71,12 @@ pub(crate) struct AppCore {
     pub(in crate::app) preset_thumbnails: Thumbnails,
     /// The Looks tab's tiles, kept apart from the presets' so each tab keeps its own.
     pub(in crate::app) look_thumbnails: Thumbnails,
+    /// The Presets browser data model (library, compatibility, favorites, layout, Amount).
+    pub(in crate::app) presets: PresetBrowser,
+    /// The Looks browser data model (filter, view, hover, reveal, cached sections).
+    pub(in crate::app) looks: LookBrowser,
+    /// The Profile menu's hidden groups and favourites.
+    pub(in crate::app) profile_menu: MenuChoices,
     /// Stored Standard previews read for the photo opening and its neighbour.
     pub(in crate::app) stand_ins: StandIns,
     /// Background catalog autosave worker.
@@ -118,6 +127,9 @@ pub(in crate::app) struct AppCoreInit {
     pub(in crate::app) stand_ins: StandIns,
     pub(in crate::app) raw_defaults: Arc<DevelopDefaults>,
     pub(in crate::app) profile_library: String,
+    pub(in crate::app) preset_list: bool,
+    pub(in crate::app) look_list: bool,
+    pub(in crate::app) profile_menu: MenuChoices,
 }
 
 impl AppCore {
@@ -125,11 +137,32 @@ impl AppCore {
     pub(in crate::app) fn new(init: AppCoreInit) -> Self {
         use crate::app::presets::thumbnails::Kind;
         let wake = init.wake;
+        let presets = PresetBrowser {
+            favorites: init.libraries.presets.load_favorites(),
+            layout: init.libraries.presets.load_layout(),
+            view: if init.preset_list {
+                PresetView::List
+            } else {
+                PresetView::Grid
+            },
+            ..Default::default()
+        };
+        let looks = LookBrowser {
+            view: if init.look_list {
+                PresetView::List
+            } else {
+                PresetView::Grid
+            },
+            ..Default::default()
+        };
         Self {
             vectorscope: Vectorscopes::new(wake.clone()),
             reference_scope: Vectorscopes::new(wake.clone()),
             preset_thumbnails: Thumbnails::new(wake.clone(), Kind::Preset),
             look_thumbnails: Thumbnails::new(wake.clone(), Kind::Look),
+            presets,
+            looks,
+            profile_menu: init.profile_menu,
             wake,
             host: HostState::occluded(init.now),
             tick_now: None,
@@ -297,6 +330,9 @@ mod tests {
             stand_ins,
             raw_defaults,
             profile_library,
+            preset_list: false,
+            look_list: false,
+            profile_menu: MenuChoices::default(),
         })
     }
 

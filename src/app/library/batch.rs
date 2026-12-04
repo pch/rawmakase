@@ -166,7 +166,7 @@ impl Editor {
             }
             QuickRequest::Preset(i) => {
                 // Read now: a scan finishing while the batch runs does not change it.
-                let Some(preset) = self.presets.library.presets.get(i) else {
+                let Some(preset) = self.core.presets.library.presets.get(i) else {
                     return;
                 };
                 BatchChange::Preset(Box::new(BatchPreset {

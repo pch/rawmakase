@@ -122,8 +122,8 @@ impl Editor {
         // The reference photo stays on screen from photo to photo, as
         // `clear_document` keeps its render; Before goes.
         self.preview.clear_document();
-        self.presets.clear_document();
-        self.looks.clear_document();
+        self.core.presets.clear_document();
+        self.core.looks.clear_document();
         self.view.next_document();
         self.selection.clear_document();
         self.ai_remove.clear_document();

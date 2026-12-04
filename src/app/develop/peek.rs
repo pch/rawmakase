@@ -34,7 +34,7 @@ impl Editor {
             .peek
             .recipe
             .as_ref()
-            .or(self.presets.preview.as_ref())
+            .or(self.core.presets.preview.as_ref())
             .unwrap_or(self.document.edit.recipe())
     }
     /// Draws the edit's sliders with `add`, whose labels peek while held.

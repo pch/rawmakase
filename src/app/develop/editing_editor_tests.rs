@@ -310,7 +310,7 @@ fn navigation_during_an_edit_frame_cannot_dirty_the_next_document() {
         None,
     );
     editor.document.edit.setup_mut().exposure = 1.25;
-    editor.presets.preview = Some(editor.document.edit.recipe().clone());
+    editor.core.presets.preview = Some(editor.document.edit.recipe().clone());
     editor.view.crop_drag = Some(crate::app::develop::tools::crop_drag::CropDrag::new(
         [0., 0., 1., 1.],
         None,
@@ -331,7 +331,7 @@ fn navigation_during_an_edit_frame_cannot_dirty_the_next_document() {
     assert!(!editor.document.edit.history().can_undo());
     assert!(!editor.document.edit.history().in_gesture());
     assert!(editor.document.full().is_none());
-    assert!(editor.presets.preview.is_none());
+    assert!(editor.core.presets.preview.is_none());
     assert!(editor.view.crop_drag.is_none());
 }
 

@@ -817,7 +817,7 @@ impl Editor {
             && self.document.path.is_some()
             && !self.view.zoom.on
             && !self.view.compare.shows_before()
-            && self.presets.preview.is_none()
+            && self.core.presets.preview.is_none()
             && !self.preview.peek.is_peeking()
     }
     /// After a finished whole-photo render of the current edit, shows it as
@@ -868,7 +868,7 @@ impl Editor {
             || self.document.catalog_photo.is_none()
             || self.document.path.is_none()
             || self.view.compare.shows_before()
-            || self.presets.preview.is_some()
+            || self.core.presets.preview.is_some()
             || self.preview.peek.is_peeking()
             || self.preview.library_thumbnail.as_ref() == Some(self.document.edit.recipe())
         {

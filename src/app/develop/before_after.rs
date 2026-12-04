@@ -1092,13 +1092,13 @@ mod tests {
         e.transfer(Transfer::AfterToBefore);
         e.transfer(Transfer::BeforeToAfter);
         // A preset only hovered lends Before its framing on screen, not to the edit.
-        e.presets.preview = Some(Recipe {
+        e.core.presets.preview = Some(Recipe {
             crop: [0.3, 0.3, 0.7, 0.7],
             ..Default::default()
         });
         e.transfer(Transfer::Swap);
         assert_eq!(e.document.edit.recipe().crop, edited.crop);
-        e.presets.preview = None;
+        e.core.presets.preview = None;
         e.transfer(Transfer::Swap);
         // Exposure and the swap; the undone copy went with the swap.
         assert_eq!(e.document.edit.history().steps().0.len(), 2);
@@ -1162,12 +1162,12 @@ mod tests {
         assert_eq!(e.preview.before.task.id(), rendered);
         // A crop changes what both sides frame: Before follows it, a hovered
         // preset's too.
-        e.presets.preview = Some(Recipe {
+        e.core.presets.preview = Some(Recipe {
             crop: [0.1, 0.3, 0.6, 0.9],
             ..Default::default()
         });
         assert_eq!(e.before_settings().crop, [0.1, 0.3, 0.6, 0.9]);
-        e.presets.preview = None;
+        e.core.presets.preview = None;
         e.document.edit.setup_mut().crop = [0.2, 0.2, 0.8, 0.8];
         e.schedule();
         assert_eq!(e.before_settings().crop, e.document.edit.recipe().crop);

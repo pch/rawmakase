@@ -9,14 +9,15 @@ use eframe::egui::{self, Sense, Vec2};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// How long a preset is hovered before the photo previews it.
-pub(in crate::app) const HOVER_PREVIEW: Duration = Duration::from_millis(300);
+pub(in crate::app) use data::{
+    AmountSession, HOVER_PREVIEW, PresetGroup, PresetView, preset_groups,
+};
 
 impl Editor {
     pub(in crate::app) fn reload_presets(&mut self, ctx: &egui::Context) {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
-        let scan = self.presets.next_scan();
+        let scan = self.core.presets.next_scan();
         let presets = self.core.libraries.presets.clone();
         crate::app::task::spawn(
             tx,
@@ -32,8 +33,8 @@ impl Editor {
     }
     /// A scan that failed: the presets read before stay, and commands stop waiting.
     pub(in crate::app) fn preset_scan_failed(&mut self, scan: u64, error: String) {
-        if self.presets.is_latest(scan) {
-            self.presets.scanned = true;
+        if self.core.presets.is_latest(scan) {
+            self.core.presets.scanned = true;
             self.core
                 .messages
                 .fail(format!("Presets not read: {error}"));
@@ -46,9 +47,9 @@ impl Editor {
         scan: u64,
         library: Arc<crate::presets::Library>,
     ) {
-        if self.presets.is_latest(scan) {
-            self.presets.library = library;
-            self.presets.scanned = true;
+        if self.core.presets.is_latest(scan) {
+            self.core.presets.library = library;
+            self.core.presets.scanned = true;
             // A preset named as a raw default may have been imported or changed.
             if let Err(e) = self.set_raw_defaults(self.core.raw_defaults().settings().clone()) {
                 self.core
@@ -59,23 +60,24 @@ impl Editor {
         }
     }
     pub(in crate::app) fn refresh_preset_support(&mut self) {
-        let had_preview = self.presets.preview.take().is_some();
-        self.presets.hover = None;
+        let had_preview = self.core.presets.preview.take().is_some();
+        self.core.presets.hover = None;
         // A look's preview goes too; resting on its tile shows it again.
-        self.looks.hover = None;
-        self.looks.menu_hover = None;
+        self.core.looks.hover = None;
+        self.core.looks.menu_hover = None;
         if had_preview {
             self.schedule();
         }
         // The list depends on which presets fit this photo.
-        self.presets.revision += 1;
+        self.core.presets.revision += 1;
         let Some(m) = &self.document.metadata else {
-            self.presets.issues.clear();
-            self.presets.substitutes.clear();
+            self.core.presets.issues.clear();
+            self.core.presets.substitutes.clear();
             return;
         };
         let base = Recipe::with_profiles(m, &self.document.profiles);
-        self.presets.issues = self
+        self.core.presets.issues = self
+            .core
             .presets
             .library
             .presets
@@ -92,7 +94,8 @@ impl Editor {
                 .map(|e| format!("{e:#}"))
             })
             .collect();
-        self.presets.substitutes = self
+        self.core.presets.substitutes = self
+            .core
             .presets
             .library
             .presets
@@ -102,7 +105,7 @@ impl Editor {
     }
     pub(in crate::app) fn presets_ui(&mut self, ui: &mut egui::Ui) {
         let palette = theme::palette(ui.ctx());
-        let library = self.presets.library.clone();
+        let library = self.core.presets.library.clone();
         let mut clicked = None;
         let mut hovered = None;
         let mut user_action = None;
@@ -165,7 +168,7 @@ impl Editor {
                         let rect = add.translate(Vec2::new(-(k * 24. + space::M), 0.));
                         let response =
                             ui.interact(rect, ui.id().with(("preset-view", tip)), Sense::click());
-                        let on = self.presets.view == view;
+                        let on = self.core.presets.view == view;
                         if on || response.hovered() {
                             ui.painter().rect_filled(
                                 rect,
@@ -202,31 +205,33 @@ impl Editor {
                         .show(ui, |ui| {
                             crate::app::ui::widgets::search_field(
                                 ui,
-                                &mut self.presets.filter,
+                                &mut self.core.presets.filter,
                                 "Search presets",
                             );
-                            let mut show =
-                                match (self.presets.favorites_only, self.presets.compatible_only) {
-                                    (true, _) => 1,
-                                    (false, true) => 2,
-                                    _ => 0,
-                                };
+                            let mut show = match (
+                                self.core.presets.favorites_only,
+                                self.core.presets.compatible_only,
+                            ) {
+                                (true, _) => 1,
+                                (false, true) => 2,
+                                _ => 0,
+                            };
                             // Each filter with how many presets it shows: Compatible,
                             // those that fit this camera's photo.
                             let shown = |p: &&crate::xmp::Preset| {
-                                !self.presets.layout.hidden.contains(&p.id)
+                                !self.core.presets.layout.hidden.contains(&p.id)
                             };
                             let total = library.presets.iter().filter(shown).count();
                             let favorites = library
                                 .presets
                                 .iter()
                                 .filter(shown)
-                                .filter(|p| self.presets.favorites.contains(&p.id))
+                                .filter(|p| self.core.presets.favorites.contains(&p.id))
                                 .count();
                             let fit = library
                                 .presets
                                 .iter()
-                                .zip(&self.presets.issues)
+                                .zip(&self.core.presets.issues)
                                 .filter(|(p, e)| e.is_none() && shown(p))
                                 .count();
                             let labels = [
@@ -246,8 +251,8 @@ impl Editor {
                                 &[(0, &labels[0]), (1, &labels[1]), (2, &labels[2])],
                                 w,
                             ) {
-                                self.presets.favorites_only = show == 1;
-                                self.presets.compatible_only = show == 2;
+                                self.core.presets.favorites_only = show == 1;
+                                self.core.presets.compatible_only = show == 2;
                             }
                             self.preset_amount_ui(ui);
                             if !library.errors.is_empty() {
@@ -263,28 +268,30 @@ impl Editor {
                             }
                             let groups = self.preset_list();
                             if groups.is_empty() && !library.presets.is_empty() {
-                                let empty = EmptyList::of(&self.presets, favorites);
+                                let empty = EmptyList::of(&self.core.presets, favorites);
                                 if empty_state(ui, &empty) {
                                     match empty.action {
-                                        EmptyAction::ClearSearch => self.presets.filter.clear(),
+                                        EmptyAction::ClearSearch => {
+                                            self.core.presets.filter.clear()
+                                        }
                                         EmptyAction::ShowAll => {
-                                            self.presets.favorites_only = false;
-                                            self.presets.compatible_only = false;
+                                            self.core.presets.favorites_only = false;
+                                            self.core.presets.compatible_only = false;
                                         }
                                     }
                                 }
                             }
                             ui.spacing_mut().item_spacing.y = 0.;
-                            let force_open =
-                                !self.presets.filter.is_empty() || self.presets.favorites_only;
-                            let grid = self.presets.view == PresetView::Grid;
+                            let force_open = !self.core.presets.filter.is_empty()
+                                || self.core.presets.favorites_only;
+                            let grid = self.core.presets.view == PresetView::Grid;
                             let layout = TileLayout::of(ui);
                             let now = ui.input(|i| i.time);
                             let inputs = grid
                                 .then(|| {
                                     thumbnail_inputs(
                                         &self.document,
-                                        &self.presets.library,
+                                        &self.core.presets.library,
                                         &self.core.libraries.lensfun,
                                         self.view.display_profile(),
                                     )
@@ -349,16 +356,18 @@ impl Editor {
                                             p,
                                             i,
                                             issue: self
+                                                .core
                                                 .presets
                                                 .issues
                                                 .get(i)
                                                 .and_then(Option::as_ref),
                                             substitute: self
+                                                .core
                                                 .presets
                                                 .substitutes
                                                 .get(i)
                                                 .and_then(Option::as_ref),
-                                            favorite: self.presets.favorites.contains(&p.id),
+                                            favorite: self.core.presets.favorites.contains(&p.id),
                                             enabled,
                                             user: &user,
                                             tile: grid,
@@ -384,15 +393,19 @@ impl Editor {
                                     for (i, name) in presets {
                                         let i = *i;
                                         let p = &library.presets[i];
-                                        let issue =
-                                            self.presets.issues.get(i).and_then(Option::as_ref);
+                                        let issue = self
+                                            .core
+                                            .presets
+                                            .issues
+                                            .get(i)
+                                            .and_then(Option::as_ref);
                                         let response = list_row(
                                             ui,
                                             name,
                                             None,
                                             1,
                                             None,
-                                            self.presets.selected == p.id,
+                                            self.core.presets.selected == p.id,
                                             enabled && issue.is_none(),
                                         );
                                         // Off screen in the scrolled list: nothing more to draw.
@@ -434,8 +447,12 @@ impl Editor {
                                         if !ui.is_rect_visible(rect) {
                                             continue;
                                         }
-                                        let issue =
-                                            self.presets.issues.get(i).and_then(Option::as_ref);
+                                        let issue = self
+                                            .core
+                                            .presets
+                                            .issues
+                                            .get(i)
+                                            .and_then(Option::as_ref);
                                         let mut shown = self.core.preset_thumbnails.tile(&p.id);
                                         let failed = match &shown {
                                             thumbnails::Tile::Failed(why) => {
@@ -452,7 +469,7 @@ impl Editor {
                                             TileLook {
                                                 name,
                                                 enabled: enabled && issue.is_none(),
-                                                selected: self.presets.selected == p.id,
+                                                selected: self.core.presets.selected == p.id,
                                                 hovered: enabled && response.hovered(),
                                             },
                                         );
@@ -477,15 +494,15 @@ impl Editor {
                             }
                             if let Some(i) = toggled {
                                 let id = library.presets[i].id.clone();
-                                if !self.presets.favorites.remove(&id) {
-                                    self.presets.favorites.insert(id);
+                                if !self.core.presets.favorites.remove(&id) {
+                                    self.core.presets.favorites.insert(id);
                                 }
-                                self.presets.revision += 1;
+                                self.core.presets.revision += 1;
                                 if let Err(e) = self
                                     .core
                                     .libraries
                                     .presets
-                                    .save_favorites(&self.presets.favorites)
+                                    .save_favorites(&self.core.presets.favorites)
                                 {
                                     self.core.messages.fail(e.to_string());
                                 }
@@ -497,7 +514,7 @@ impl Editor {
             self.modal = Some(crate::app::Modal::ManagePresets(Default::default()));
         }
         if let Some(view) = view_chosen {
-            self.presets.view = view;
+            self.core.presets.view = view;
             if let Err(e) = self.save_session() {
                 self.core
                     .messages
@@ -511,14 +528,21 @@ impl Editor {
             // The top bar reports a preset that could not be applied.
             let _ = self.apply_preset(i);
         } else if let Some(i) = hovered {
-            if self.presets.hover.as_ref().is_none_or(|(old, _)| *old != i) {
-                if self.presets.preview.take().is_some() {
+            if self
+                .core
+                .presets
+                .hover
+                .as_ref()
+                .is_none_or(|(old, _)| *old != i)
+            {
+                if self.core.presets.preview.take().is_some() {
                     self.schedule();
                 }
-                self.presets.hover = Some((i, Instant::now()));
+                self.core.presets.hover = Some((i, Instant::now()));
             }
-            if self.presets.preview.is_none()
+            if self.core.presets.preview.is_none()
                 && self
+                    .core
                     .presets
                     .hover
                     .as_ref()
@@ -536,13 +560,13 @@ impl Editor {
                     &self.core.libraries.lensfun,
                 )
             {
-                self.presets.preview = Some(applied.recipe);
+                self.core.presets.preview = Some(applied.recipe);
                 self.schedule();
             }
             // Woken when the hover has lasted long enough to preview; not after,
             // when a preset that cannot apply would otherwise keep it awake.
-            if self.presets.preview.is_none()
-                && let Some((_, t)) = &self.presets.hover
+            if self.core.presets.preview.is_none()
+                && let Some((_, t)) = &self.core.presets.hover
                 && let Some(left) = HOVER_PREVIEW.checked_sub(t.elapsed())
             {
                 ui.ctx()
@@ -556,7 +580,9 @@ impl Editor {
     /// Only a preview of the tab's own: the tab ends its hover in every frame
     /// the pointer is off its presets, while the Profile menu may be showing one.
     pub(in crate::app) fn end_preset_hover(&mut self) {
-        if self.presets.hover.take().is_some() && self.presets.preview.take().is_some() {
+        if self.core.presets.hover.take().is_some()
+            && self.core.presets.preview.take().is_some()
+        {
             self.schedule();
         }
     }
@@ -592,35 +618,6 @@ pub(in crate::app) enum AmountChange {
     Changed,
 }
 
-/// Lightroom's preset Amount while it shows: after a preset is applied, until
-/// anything else changes the photo. A preset without an Amount shows it dimmed,
-/// so the list below stays where it was from one preset to the next.
-pub(in crate::app) struct AmountSession {
-    name: String,
-    amount: f32,
-    /// `None` for a preset without an Amount.
-    scale: Option<crate::presets::amount::PresetAmount>,
-    /// The settings it last set, to notice any other change.
-    shown: Recipe,
-}
-
-impl AmountSession {
-    /// Whether `current` is still what this Amount set. Upright's corrections are
-    /// analysed from the photo and land whenever the analysis finishes, so they don't
-    /// count; a new Upright mode or guide does.
-    fn still_shown(&self, current: &Recipe) -> bool {
-        if current.upright.corrections == self.shown.upright.corrections {
-            return self.shown == *current;
-        }
-        let mut shown = self.shown.clone();
-        shown
-            .upright
-            .corrections
-            .clone_from(&current.upright.corrections);
-        shown == *current
-    }
-}
-
 impl Editor {
     /// Applies preset `i` of the library to the open photo, as a click does, and
     /// says so in the top bar either way.
@@ -636,10 +633,10 @@ impl Editor {
         applied
     }
     fn apply_library_preset(&mut self, i: usize) -> anyhow::Result<AppliedPreset> {
-        self.presets.preview = None;
-        self.presets.hover = None;
-        self.presets.amount = None;
-        let library = self.presets.library.clone();
+        self.core.presets.preview = None;
+        self.core.presets.hover = None;
+        self.core.presets.amount = None;
+        let library = self.core.presets.library.clone();
         let preset = &library.presets[i];
         let m = self
             .document
@@ -667,13 +664,13 @@ impl Editor {
         // The settings before it are kept once, and every Amount is computed
         // from them again, so dragging never drifts.
         let full = self.document.edit.recipe().clone();
-        self.presets.amount = Some(AmountSession {
+        self.core.presets.amount = Some(AmountSession {
             name: crate::presets::display_name(&preset.name),
             amount: 1.,
             scale: crate::presets::amount::PresetAmount::new(preset, before, full.clone()).ok(),
             shown: full,
         });
-        self.presets.selected = preset.id.clone();
+        self.core.presets.selected = preset.id.clone();
         Ok(AppliedPreset {
             name: crate::presets::display_name(&preset.name),
             substitute,
@@ -685,14 +682,15 @@ impl Editor {
     pub(in crate::app) fn set_preset_amount(&mut self, amount: f32) -> AmountChange {
         // An edit earlier in this frame (a mask's name kept as the slider was clicked)
         // ends the Amount now: the settings it holds would take that edit back.
-        if self.presets.amount.is_some() {
+        if self.core.presets.amount.is_some() {
             self.end_stale_preset_amount();
-            if self.presets.amount.is_none() {
+            if self.core.presets.amount.is_none() {
                 self.step_name.discard();
                 return AmountChange::Same;
             }
         }
-        let (Some(session), Some(m)) = (&mut self.presets.amount, &self.document.metadata) else {
+        let (Some(session), Some(m)) = (&mut self.core.presets.amount, &self.document.metadata)
+        else {
             return AmountChange::Same;
         };
         let Some(scale) = &session.scale else {
@@ -721,19 +719,20 @@ impl Editor {
     /// Ends the Amount once anything else has changed the photo, as Lightroom hides it.
     pub(in crate::app) fn end_stale_preset_amount(&mut self) {
         if self
+            .core
             .presets
             .amount
             .as_ref()
             .is_some_and(|s| !s.still_shown(self.document.edit.recipe()))
         {
-            self.presets.amount = None;
+            self.core.presets.amount = None;
         }
     }
     /// The Amount slider, as Lightroom shows it at the top of the Presets panel. Any
     /// other change to the photo (an edit, Undo, another preset) ends it; see
     /// `end_stale_preset_amount`, which runs every frame.
     fn preset_amount_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(session) = &self.presets.amount else {
+        let Some(session) = &self.core.presets.amount else {
             return;
         };
         let mut amount = session.amount;
@@ -769,116 +768,10 @@ impl Editor {
     }
 }
 
-/// The preset list as shown: its groups in order, each with its presets'
-/// indices and display names. Building it means formatting and matching
-/// every preset, so it is kept until the search, the filters, the library,
-/// the favorites or the photo's compatibility change.
-pub(in crate::app) struct PresetList {
-    library: Arc<crate::presets::Library>,
-    filter: String,
-    favorites_only: bool,
-    compatible_only: bool,
-    revision: u64,
-    groups: Arc<Vec<PresetGroup>>,
-}
-pub(in crate::app) struct PresetGroup {
-    pub(in crate::app) imported: bool,
-    pub(in crate::app) name: String,
-    pub(in crate::app) presets: Vec<(usize, String)>,
-}
-impl PresetGroup {
-    pub(in crate::app) fn key(&self) -> String {
-        crate::presets::PresetLayout::group_key(self.imported, &self.name)
-    }
-}
-
-impl PresetList {
-    /// Whether this list is still the one to show; compares without
-    /// allocating, as it runs every frame.
-    fn shows(&self, browser: &crate::app::develop::state::PresetBrowser) -> bool {
-        Arc::ptr_eq(&self.library, &browser.library)
-            && self.filter == browser.filter
-            && self.favorites_only == browser.favorites_only
-            && self.compatible_only == browser.compatible_only
-            && self.revision == browser.revision
-    }
-    fn build(browser: &crate::app::develop::state::PresetBrowser) -> Self {
-        let groups = preset_groups(
-            &browser.library,
-            &browser.filter,
-            &browser.layout,
-            |i, p| {
-                let issue = browser.issues.get(i).and_then(Option::as_ref);
-                !browser.layout.hidden.contains(&p.id)
-                    && !(browser.compatible_only && issue.is_some())
-                    && !(browser.favorites_only && !browser.favorites.contains(&p.id))
-            },
-        );
-        Self {
-            library: browser.library.clone(),
-            filter: browser.filter.clone(),
-            favorites_only: browser.favorites_only,
-            compatible_only: browser.compatible_only,
-            revision: browser.revision,
-            groups: Arc::new(groups),
-        }
-    }
-}
-
-/// The presets of `library` that `keep` keeps and whose group or name contains
-/// `filter`, in their groups: built-in groups first, in Lightroom's order, then
-/// imported groups by name, unless `layout` orders them. A built-in and an imported
-/// group of the same name stay apart.
-pub(in crate::app) fn preset_groups(
-    library: &crate::presets::Library,
-    filter: &str,
-    layout: &crate::presets::PresetLayout,
-    keep: impl Fn(usize, &crate::xmp::Preset) -> bool,
-) -> Vec<PresetGroup> {
-    let query = filter.to_lowercase();
-    let mut groups: std::collections::BTreeMap<(bool, usize, String), Vec<(usize, String)>> =
-        Default::default();
-    for (i, p) in library.presets.iter().enumerate() {
-        if !keep(i, p)
-            || !crate::presets::display_name(&format!("{} {}", p.group, p.name))
-                .to_lowercase()
-                .contains(&query)
-        {
-            continue;
-        }
-        let rank = if p.builtin {
-            crate::presets::builtin::group_rank(&p.group)
-        } else {
-            0
-        };
-        groups
-            .entry((!p.builtin, rank, p.group.clone()))
-            .or_default()
-            .push((i, crate::presets::display_name(&p.name)));
-    }
-    let mut groups: Vec<PresetGroup> = groups
-        .into_iter()
-        .map(|((imported, _, name), presets)| PresetGroup {
-            imported,
-            name,
-            presets,
-        })
-        .collect();
-    // Stable, so groups the layout doesn't name keep their default order.
-    groups.sort_by_key(|g| layout.rank(&g.key()));
-    groups
-}
-
 impl Editor {
     /// The preset list for the current search and filters; see `PresetList`.
     pub(in crate::app) fn preset_list(&mut self) -> Arc<Vec<PresetGroup>> {
-        let list = match self.presets.list.take() {
-            Some(list) if list.shows(&self.presets) => list,
-            _ => PresetList::build(&self.presets),
-        };
-        let groups = list.groups.clone();
-        self.presets.list = Some(list);
-        groups
+        self.core.presets.preset_list()
     }
 }
 
@@ -886,15 +779,6 @@ impl Editor {
 /// temporary data.
 pub(in crate::app) fn group_open_id(imported: bool, group: &str) -> egui::Id {
     egui::Id::new(("preset-group-open", imported, group))
-}
-
-/// How the Presets panel shows its presets: as tiles of the open photo with each
-/// applied, or as a list of names.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(in crate::app) enum PresetView {
-    #[default]
-    Grid,
-    List,
 }
 
 /// The grid's two columns: square tiles `side` points across with `gap` between
@@ -1442,8 +1326,10 @@ mod editor_tests;
 pub(in crate::app) mod thumbnails_editor_tests;
 
 pub(in crate::app) mod bulk_import;
+pub(in crate::app) mod data;
 pub(in crate::app) mod lut_import;
 pub(in crate::app) mod manager;
+pub(in crate::app) mod menu_choices;
 pub(in crate::app) mod profile_manager;
 pub(in crate::app) mod thumbnail_textures;
 pub(in crate::app) mod thumbnails;

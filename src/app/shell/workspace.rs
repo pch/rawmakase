@@ -1411,15 +1411,15 @@ impl Editor {
             || self.view.compare == crate::app::develop::before_after::Compare::CameraThumbnail
             || self.view.clipping != Default::default()
             || self.view.alt_view.is_some()
-            || self.presets.preview.is_some()
+            || self.core.presets.preview.is_some()
         {
             self.view.set_tool(Tool::None);
             self.view.compare = Default::default();
             self.view.clipping.clear();
             self.view.alt_view = None;
-            self.presets.preview = None;
-            self.looks.hover = None;
-            self.looks.menu_hover = None;
+            self.core.presets.preview = None;
+            self.core.looks.hover = None;
+            self.core.looks.menu_hover = None;
             self.schedule();
         }
         // On the photo's backdrop with Develop's margin, under the toolbar.
@@ -1817,7 +1817,7 @@ impl Editor {
                 // Quick Develop's Saved Preset, Auto Settings and Auto Negative Levels, on
                 // the selection.
                 let count = self.batch_target_count();
-                let presets = &mut self.presets;
+                let presets = &mut self.core.presets;
                 let mut quick = None;
                 if let Some(library) = &mut self.library {
                     action.then(library.info_panel(ui, |ui| {

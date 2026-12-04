@@ -24,7 +24,6 @@ pub(crate) struct Editor {
     #[cfg(target_os = "macos")]
     native_menu: bool,
     activity: activity::Activity,
-    presets: PresetBrowser,
     view: ViewState,
     /// The name the controls drawn this frame gave the History step they make.
     step_name: crate::app::develop::step_name::StepName,
@@ -65,7 +64,6 @@ pub(crate) struct Editor {
     preset_thumbnail_textures: crate::app::presets::thumbnail_textures::ThumbnailTextures,
     /// GPU texture cache synced with `self.core.look_thumbnails`.
     look_thumbnail_textures: crate::app::presets::thumbnail_textures::ThumbnailTextures,
-    looks: crate::app::develop::state::LookBrowser,
     /// `egui-wgpu` presentation adapter mapping GPU texture leases and CPU HDR
     /// frames to native `egui::TextureId`s.
     presentation: crate::app::shell::presentation::Presentation,
@@ -84,8 +82,6 @@ pub(crate) struct Editor {
     profile_manager: Option<crate::app::presets::profile_manager::ProfileManager>,
     /// The Manage Profiles change running on the library, if any.
     profile_jobs: crate::app::presets::profile_manager::Jobs,
-    /// The Profile menu's hidden groups and favourites.
-    profile_menu: crate::app::presets::profile_manager::MenuChoices,
     /// Reopening it maximized, until the window manager has done so.
     restoring_maximized: crate::app::shell::workspace::RestoreMaximized,
     /// The panels each module shows (Tab, Shift+Tab, F6–F8).
@@ -435,22 +431,18 @@ impl Editor {
                     .with_lensfun(lensfun.clone()),
             ),
             profile_library,
+            preset_list: session.preset_list,
+            look_list: session.look_list,
+            profile_menu: crate::app::presets::profile_manager::MenuChoices {
+                hidden_groups: session.hidden_profile_groups.clone(),
+                favorites: session.favorite_profiles.clone(),
+            },
         });
         let mut app = Self {
             core,
             #[cfg(target_os = "macos")]
             native_menu: false,
             activity: Default::default(),
-            presets: PresetBrowser {
-                favorites: libraries.presets.load_favorites(),
-                layout: libraries.presets.load_layout(),
-                view: if session.preset_list {
-                    crate::app::presets::PresetView::List
-                } else {
-                    crate::app::presets::PresetView::Grid
-                },
-                ..Default::default()
-            },
             view: ViewState {
                 monitor: crate::app::preferences::monitor::MonitorProfile::from_session(
                     session.monitor,
@@ -511,14 +503,6 @@ impl Editor {
                 crate::app::presets::thumbnail_textures::ThumbnailTextures::new(
                     crate::app::presets::thumbnails::Kind::Look,
                 ),
-            looks: crate::app::develop::state::LookBrowser {
-                view: if session.look_list {
-                    crate::app::presets::PresetView::List
-                } else {
-                    crate::app::presets::PresetView::Grid
-                },
-                ..Default::default()
-            },
             presentation: crate::app::shell::presentation::Presentation::new(render_state),
             headroom: Default::default(),
             clipboard: None,
@@ -528,10 +512,6 @@ impl Editor {
             lut_import: None,
             profile_manager: None,
             profile_jobs: Default::default(),
-            profile_menu: crate::app::presets::profile_manager::MenuChoices {
-                hidden_groups: session.hidden_profile_groups.clone(),
-                favorites: session.favorite_profiles.clone(),
-            },
             restoring_maximized: if session.maximized {
                 crate::app::shell::workspace::RestoreMaximized::Pending
             } else {
@@ -657,10 +637,10 @@ impl Editor {
                 theme_chosen: self.themes.chosen().is_some(),
                 no_lensfun_suggestions: !self.lensfun.suggest,
                 dismissed_community_profiles: self.profile_download.dismissed().clone(),
-                hidden_profile_groups: self.profile_menu.hidden_groups.clone(),
-                favorite_profiles: self.profile_menu.favorites.clone(),
-                preset_list: self.presets.view == crate::app::presets::PresetView::List,
-                look_list: self.looks.view == crate::app::presets::PresetView::List,
+                hidden_profile_groups: self.core.profile_menu.hidden_groups.clone(),
+                favorite_profiles: self.core.profile_menu.favorites.clone(),
+                preset_list: self.core.presets.view == crate::app::presets::PresetView::List,
+                look_list: self.core.looks.view == crate::app::presets::PresetView::List,
                 backdrop: self.view.backdrop.key().map(str::to_owned),
                 minimap_corner: Some(self.view.minimap.corner.key().into()),
                 crop_guides: crate::app::develop::tools::crop_tool::guides_to_session(
@@ -1288,7 +1268,7 @@ mod work;
 mod work_policy_tests;
 pub(crate) mod worker;
 
-use crate::app::develop::state::{Document, PresetBrowser, PreviewState, ViewState};
+use crate::app::develop::state::{Document, PreviewState, ViewState};
 use crate::edit_session::{history, save_state};
 use library::Module;
 

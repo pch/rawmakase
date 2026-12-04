@@ -87,7 +87,7 @@ fn profile_import_keeps_only_the_unchanged_current_thumbnail(import: ProfileImpo
         let ctx = library.ctx.clone();
         let photos = library.session.photos().to_vec();
         let mut editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
-        editor.presets.next_scan();
+        editor.core.presets.next_scan();
         editor.document.start_load();
         let metadata = crate::camera_data::Metadata {
             make: "Test".into(),

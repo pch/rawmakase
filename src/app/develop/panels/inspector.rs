@@ -694,7 +694,7 @@ impl Editor {
         let profiles = self.document.profiles.clone();
         let profile_errors = self.document.profile_errors.clone();
         let profile_groups = self.document.profile_groups.clone();
-        let menu_choices = self.profile_menu.clone();
+        let menu_choices = self.core.profile_menu.clone();
         // The Tone Curve's histogram is of what the curves take in, rendered only
         // while its section is open; until it is, Develop's own.
         let output_histogram = self.preview.histogram.bins;
@@ -928,12 +928,12 @@ impl Editor {
         if browse_looks {
             self.toggle_browse_looks();
         }
-        self.looks.menu_drawn = true;
+        self.core.looks.menu_drawn = true;
         if profile_changed {
             // A choice ends the preview without rendering: the edit frame
             // renders the changed edit once it ends.
-            if self.looks.menu_hover.take().is_some() {
-                self.presets.preview = None;
+            if self.core.looks.menu_hover.take().is_some() {
+                self.core.presets.preview = None;
             }
         } else {
             match profile_hovered {

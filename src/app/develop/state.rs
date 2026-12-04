@@ -6,7 +6,7 @@ use crate::{
     model::recipe::Recipe,
 };
 use eframe::egui::{self, Vec2};
-use std::{path::PathBuf, sync::Arc, time::Instant};
+use std::{path::PathBuf, sync::Arc};
 
 #[derive(Default)]
 pub(in crate::app) struct Document {
@@ -847,86 +847,7 @@ impl Default for ViewState {
     }
 }
 
-#[derive(Default)]
-pub(in crate::app) struct PresetBrowser {
-    pub(in crate::app) library: Arc<crate::presets::Library>,
-    pub(in crate::app) issues: Vec<Option<String>>,
-    /// Per preset: the profile it names and the one it renders with instead.
-    pub(in crate::app) substitutes: Vec<Option<(String, String)>>,
-    pub(in crate::app) filter: String,
-    /// The search in the Library's Saved Preset chooser.
-    pub(in crate::app) chooser_filter: String,
-    pub(in crate::app) favorites: std::collections::BTreeSet<String>,
-    /// The groups' order and the hidden presets, from Manage Presets.
-    pub(in crate::app) layout: crate::presets::PresetLayout,
-    pub(in crate::app) compatible_only: bool,
-    pub(in crate::app) favorites_only: bool,
-    pub(in crate::app) selected: String,
-    pub(in crate::app) preview: Option<Recipe>,
-    pub(in crate::app) hover: Option<(usize, Instant)>,
-    /// The list as last shown, kept until what it is built from changes.
-    pub(in crate::app) list: Option<crate::app::presets::PresetList>,
-    /// Counts changes to `favorites`, `layout` and `issues`, which the list depends on.
-    pub(in crate::app) revision: u64,
-    /// Numbers library scans, so only the latest one is shown.
-    pub(in crate::app) scans: u64,
-    /// Whether a scan has finished since the app started, so `library` lists
-    /// every preset rather than none yet.
-    pub(in crate::app) scanned: bool,
-    /// The Amount of the preset just applied, while nothing else has changed.
-    pub(in crate::app) amount: Option<crate::app::presets::AmountSession>,
-    /// Grid or List, as last chosen.
-    pub(in crate::app) view: crate::app::presets::PresetView,
-}
-
-/// The Looks tab's state (`app::looks`).
-#[derive(Default)]
-pub(in crate::app) struct LookBrowser {
-    pub(in crate::app) filter: String,
-    /// Grid or List, as last chosen.
-    pub(in crate::app) view: crate::app::presets::PresetView,
-    /// The tile under the pointer, by its key, and since when. Its preview is
-    /// the Presets tab's: one shows at a time.
-    pub(in crate::app) hover: Option<(String, Instant)>,
-    /// The profile under the pointer in Basic's open Profile menu (`None`: the
-    /// camera matrix), and since when. Kept apart from `hover` because the tab
-    /// ends its own hover in every frame the pointer is off its tiles; the
-    /// preview is still the Presets tab's.
-    pub(in crate::app) menu_hover:
-        Option<(Option<Arc<crate::camera_profiles::CameraProfile>>, Instant)>,
-    /// Whether Basic's panel was drawn this frame, so the menu could report its
-    /// hover. A frame without it (a tool's drawer in its place, the panels
-    /// hidden, the Library) ends the menu's preview.
-    pub(in crate::app) menu_drawn: bool,
-    /// The tile "Browse looks" asked to show, by its section's id and its key:
-    /// that section opens, and the tile is scrolled into view once drawn.
-    pub(in crate::app) reveal: Option<(crate::app::looks::SectionId, String)>,
-    /// The tab's built sections and active tile key, reused while its inputs
-    /// stay unchanged.
-    pub(in crate::app) cache: Option<crate::app::looks::SectionCache>,
-}
-
-impl LookBrowser {
-    /// Forgets the closed photo's hover, reveal target and cached sections.
-    pub(in crate::app) fn clear_document(&mut self) {
-        self.hover = None;
-        self.menu_hover = None;
-        self.reveal = None;
-        self.cache = None;
-    }
-}
-
-impl PresetBrowser {
-    /// Starts counting a new library scan.
-    pub(in crate::app) fn next_scan(&mut self) -> u64 {
-        self.scans += 1;
-        self.scans
-    }
-    /// Whether `scan` is the latest one started.
-    pub(in crate::app) fn is_latest(&self, scan: u64) -> bool {
-        scan == self.scans
-    }
-}
+pub(in crate::app) use crate::app::presets::data::PresetBrowser;
 
 impl Document {
     /// No photo open, with the edit keeping its changes for the editor's one
@@ -1345,17 +1266,6 @@ impl ViewState {
         if self.compare.before_only() {
             self.compare = Default::default();
         }
-    }
-}
-impl PresetBrowser {
-    pub(crate) fn clear_document(&mut self) {
-        self.revision += 1;
-        self.issues.clear();
-        self.substitutes.clear();
-        self.selected.clear();
-        self.preview = None;
-        self.hover = None;
-        self.amount = None;
     }
 }
 

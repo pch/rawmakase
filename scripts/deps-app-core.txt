@@ -43,7 +43,11 @@ src/app/library/thumbnails.rs
 src/app/library/undo_commands.rs
 src/app/library/zoom.rs
 src/app/looks/choice.rs
+src/app/looks/data.rs
+src/app/looks/profile_layout.rs
 src/app/preferences/display_profile.rs
+src/app/presets/data.rs
+src/app/presets/menu_choices.rs
 src/app/presets/thumbnails.rs
 src/app/shell/close.rs
 src/app/shell/commands/registry.rs

@@ -4,7 +4,6 @@
 //! click chooses it as the menu does, and its star keeps it as a favorite. The
 //! tiles render as the Presets tab's do ([`crate::app::presets::thumbnails`]).
 use crate::app::Editor;
-use crate::app::develop::panels::inspector::profile_menu;
 use crate::app::presets::thumbnails::{self, Inputs};
 use crate::app::presets::{EmptyAction, EmptyList, PresetView, TileLayout, TileLook};
 use crate::app::ui::design::{self, Tone, inset, radius, space};
@@ -16,184 +15,13 @@ use eframe::egui::{self, Sense, Vec2};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The camera matrix's tile, named as the Profile menu names it.
-pub(in crate::app) const MATRIX: &str = "Default (camera matrix)";
-
-/// A tile's key. The favorites key alone is not enough: two DCPs of one name for
-/// one camera share it, and the listing tells them apart only by their titles.
-pub(in crate::app) fn tile_key(profile: Option<&Arc<CameraProfile>>, title: &str) -> String {
-    match profile {
-        None => "camera-matrix".into(),
-        Some(p) => format!("{}\u{1f}{title}", favorite_key(p)),
-    }
-}
-
-/// The key Manage Profiles stars a profile by.
-fn favorite_key(p: &CameraProfile) -> String {
-    crate::camera_profiles::manage::key(&p.name, p.enhanced.as_ref().map(|l| l.uuid.as_str()))
-}
-
 pub(in crate::app) mod choice;
+pub(in crate::app) mod data;
+pub(in crate::app) mod profile_layout;
 pub(in crate::app) use choice::{chosen, same};
-
-/// Distinguishes the built-in Favorites and Profiles sections from a user
-/// group that happens to share a name with them.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(in crate::app) enum SectionId {
-    Favorites,
-    Profiles,
-    Group(String),
-}
-
-struct Tile {
-    title: String,
-    profile: Option<Arc<CameraProfile>>,
-    key: String,
-}
-struct Section {
-    id: SectionId,
-    name: String,
-    tiles: Vec<Tile>,
-    /// Open until the user closes it.
-    open: bool,
-}
-
-/// Cached built sections and active tile key for the Looks tab, reused across
-/// frames while its inputs are unchanged.
-pub(in crate::app) struct SectionCache {
-    profiles: Vec<Arc<CameraProfile>>,
-    groups: crate::camera_profiles::Groups,
-    choices: crate::app::presets::profile_manager::MenuChoices,
-    matrix: bool,
-    current: Option<Arc<CameraProfile>>,
-    filter: String,
-    sections: Arc<Vec<Section>>,
-    selected_key: Option<String>,
-}
-
-impl SectionCache {
-    fn matches(
-        &self,
-        profiles: &[Arc<CameraProfile>],
-        groups: &crate::camera_profiles::Groups,
-        choices: &crate::app::presets::profile_manager::MenuChoices,
-        matrix: bool,
-        current: Option<&Arc<CameraProfile>>,
-        filter: &str,
-    ) -> bool {
-        self.matrix == matrix
-            && self.filter == filter
-            && match (&self.current, current) {
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                (None, None) => true,
-                _ => false,
-            }
-            && self.profiles.len() == profiles.len()
-            && self
-                .profiles
-                .iter()
-                .zip(profiles)
-                .all(|(a, b)| Arc::ptr_eq(a, b))
-            && self.choices == *choices
-            && self.groups == *groups
-    }
-    fn build(
-        profiles: &[Arc<CameraProfile>],
-        groups: &crate::camera_profiles::Groups,
-        choices: &crate::app::presets::profile_manager::MenuChoices,
-        matrix: bool,
-        current: Option<&Arc<CameraProfile>>,
-        filter: &str,
-    ) -> Self {
-        let built = sections(profiles, groups, choices, matrix, current, filter);
-        let selected_key = built.iter().find_map(|s| {
-            s.tiles
-                .iter()
-                .find(|t| same(t.profile.as_ref(), current))
-                .map(|t| t.key.clone())
-        });
-        Self {
-            profiles: profiles.to_vec(),
-            groups: groups.clone(),
-            choices: choices.clone(),
-            matrix,
-            current: current.cloned(),
-            filter: filter.to_owned(),
-            sections: Arc::new(built),
-            selected_key,
-        }
-    }
-}
-
-/// The tab's sections in the Profile menu's order: Favorites, the top level
-/// ("Profiles", the camera matrix first where the menu offers it), then each
-/// group shown. A search keeps the tiles whose title or section has it; a section
-/// left empty goes.
-fn sections(
-    profiles: &[Arc<CameraProfile>],
-    groups: &crate::camera_profiles::Groups,
-    choices: &crate::app::presets::profile_manager::MenuChoices,
-    matrix: bool,
-    current: Option<&Arc<CameraProfile>>,
-    filter: &str,
-) -> Vec<Section> {
-    let layout = profile_menu::layout(profiles, groups, choices);
-    let tiles = |items: Vec<(String, &Arc<CameraProfile>)>| -> Vec<Tile> {
-        items
-            .into_iter()
-            .map(|(title, p)| Tile {
-                key: tile_key(Some(p), &title),
-                title,
-                profile: Some(p.clone()),
-            })
-            .collect()
-    };
-    let mut top = Vec::new();
-    if matrix {
-        top.push(Tile {
-            title: MATRIX.into(),
-            profile: None,
-            key: tile_key(None, MATRIX),
-        });
-    }
-    top.extend(tiles(layout.top));
-    let mut out = vec![
-        Section {
-            id: SectionId::Favorites,
-            name: "Favorites".into(),
-            tiles: tiles(layout.favorites),
-            open: true,
-        },
-        Section {
-            id: SectionId::Profiles,
-            name: "Profiles".into(),
-            tiles: top,
-            open: true,
-        },
-    ];
-    for (name, group) in layout.groups {
-        let tiles = tiles(group.into_iter().flat_map(|(_, items)| items).collect());
-        // The group holding the photo's look starts open.
-        let open = tiles.iter().any(|t| same(t.profile.as_ref(), current));
-        let id = SectionId::Group(name.clone());
-        out.push(Section {
-            id,
-            name,
-            tiles,
-            open,
-        });
-    }
-    let query = filter.trim().to_lowercase();
-    for section in &mut out {
-        if !query.is_empty() && !section.name.to_lowercase().contains(&query) {
-            section
-                .tiles
-                .retain(|t| t.title.to_lowercase().contains(&query));
-        }
-    }
-    out.retain(|s| !s.tiles.is_empty());
-    out
-}
+pub(in crate::app) use data::{
+    MATRIX, Section, SectionCache, SectionId, Tile, favorite_key, sections, tile_key,
+};
 
 fn group_open_id(id: &SectionId) -> egui::Id {
     egui::Id::new(("look-group", id))
@@ -252,7 +80,7 @@ impl Editor {
                         ),
                     ] {
                         let rect = gear.translate(Vec2::new(-(k * 24. + space::M), 0.));
-                        let on = self.looks.view == view;
+                        let on = self.core.looks.view == view;
                         if header_icon(ui, rect, icon, on, tip)
                             .on_hover_text(hover)
                             .clicked()
@@ -266,11 +94,11 @@ impl Editor {
                         .show(ui, |ui| {
                             crate::app::ui::widgets::search_field(
                                 ui,
-                                &mut self.looks.filter,
+                                &mut self.core.looks.filter,
                                 "Search looks",
                             );
                             let (sections, selected_key) = self.cached_look_sections(matrix);
-                            let query = self.looks.filter.trim().to_owned();
+                            let query = self.core.looks.filter.trim().to_owned();
                             if sections.is_empty() && !query.is_empty() {
                                 let empty = EmptyList {
                                     title: format!("No looks match \u{201c}{query}\u{201d}"),
@@ -278,7 +106,7 @@ impl Editor {
                                     action: EmptyAction::ClearSearch,
                                 };
                                 if crate::app::presets::empty_state(ui, &empty) {
-                                    self.looks.filter.clear();
+                                    self.core.looks.filter.clear();
                                 }
                             }
                             ui.spacing_mut().item_spacing.y = 0.;
@@ -296,7 +124,7 @@ impl Editor {
             self.open_profile_manager(&ui.ctx().clone());
         }
         if let Some(view) = view_chosen {
-            self.looks.view = view;
+            self.core.looks.view = view;
             if let Err(e) = self.save_session() {
                 self.core
                     .messages
@@ -318,27 +146,27 @@ impl Editor {
     /// profiles, groups, favorites, current profile and filter are unchanged.
     fn cached_look_sections(&mut self, matrix: bool) -> (Arc<Vec<Section>>, Option<String>) {
         let current = self.document.edit.recipe().profile.as_ref();
-        let hit = self.looks.cache.as_ref().is_some_and(|c| {
+        let hit = self.core.looks.cache.as_ref().is_some_and(|c| {
             c.matches(
                 &self.document.profiles,
                 &self.document.profile_groups,
-                &self.profile_menu,
+                &self.core.profile_menu,
                 matrix,
                 current,
-                &self.looks.filter,
+                &self.core.looks.filter,
             )
         });
         if !hit {
-            self.looks.cache = Some(SectionCache::build(
+            self.core.looks.cache = Some(SectionCache::build(
                 &self.document.profiles,
                 &self.document.profile_groups,
-                &self.profile_menu,
+                &self.core.profile_menu,
                 matrix,
                 current,
-                &self.looks.filter,
+                &self.core.looks.filter,
             ));
         }
-        let cache = self.looks.cache.as_ref().expect("populated above");
+        let cache = self.core.looks.cache.as_ref().expect("populated above");
         (cache.sections.clone(), cache.selected_key.clone())
     }
 
@@ -352,8 +180,8 @@ impl Editor {
         enabled: bool,
         asked: &mut Asked,
     ) {
-        let force_open = !self.looks.filter.trim().is_empty();
-        let grid = self.looks.view == PresetView::Grid;
+        let force_open = !self.core.looks.filter.trim().is_empty();
+        let grid = self.core.looks.view == PresetView::Grid;
         let layout = TileLayout::of(ui);
         let now = ui.input(|i| i.time);
         let inputs = grid
@@ -377,7 +205,7 @@ impl Editor {
         let ahead = ui
             .clip_rect()
             .expand2(Vec2::new(0., layout.side + layout.gap));
-        let reveal = self.looks.reveal.take();
+        let reveal = self.core.looks.reveal.take();
         for section in sections {
             let id = group_open_id(&section.id);
             let reveal = reveal
@@ -438,7 +266,7 @@ impl Editor {
                         false,
                         None,
                         enabled,
-                        &self.profile_menu,
+                        &self.core.profile_menu,
                         asked,
                     );
                 }
@@ -498,7 +326,7 @@ impl Editor {
                         true,
                         failed.as_deref(),
                         enabled,
-                        &self.profile_menu,
+                        &self.core.profile_menu,
                         asked,
                     );
                 }
@@ -518,7 +346,8 @@ impl Editor {
     /// Chooses `profile` for the photo as the Profile menu does, in the edit
     /// frame drawing the tab: one History step, the Treatment following.
     pub(in crate::app) fn apply_look(&mut self, profile: Option<Arc<CameraProfile>>) {
-        let previewed = self.looks.hover.take().is_some() && self.presets.preview.take().is_some();
+        let previewed =
+            self.core.looks.hover.take().is_some() && self.core.presets.preview.take().is_some();
         // The photo's own look again changes nothing, its Amount included, as
         // choosing it again in the menu does.
         if same(
@@ -557,7 +386,7 @@ impl Editor {
         // the pointer rests on the tile that was just clicked. Read the cached
         // `selected_key` populated for this frame so hovering a saved edit's
         // deserialized LUT does not compare its table on every repaint.
-        let active = match &self.looks.cache {
+        let active = match &self.core.looks.cache {
             Some(cache) => cache.selected_key.as_deref() == Some(key.as_str()),
             None => same(
                 self.document.edit.recipe().profile.as_ref(),
@@ -568,21 +397,27 @@ impl Editor {
             self.end_look_hover();
             return;
         }
-        if self.looks.hover.as_ref().is_none_or(|(old, _)| *old != key) {
-            if self.presets.preview.take().is_some() {
+        if self
+            .core
+            .looks
+            .hover
+            .as_ref()
+            .is_none_or(|(old, _)| *old != key)
+        {
+            if self.core.presets.preview.take().is_some() {
                 self.schedule();
             }
-            self.looks.hover = Some((key, Instant::now()));
+            self.core.looks.hover = Some((key, Instant::now()));
         }
-        let Some((_, since)) = &self.looks.hover else {
+        let Some((_, since)) = &self.core.looks.hover else {
             return;
         };
         match crate::app::presets::HOVER_PREVIEW.checked_sub(since.elapsed()) {
             // Woken when the hover has lasted long enough to preview.
             Some(left) => ctx.request_repaint_after(left + Duration::from_millis(10)),
-            None if self.presets.preview.is_none() => {
+            None if self.core.presets.preview.is_none() => {
                 if let Some(m) = &self.document.metadata {
-                    self.presets.preview =
+                    self.core.presets.preview =
                         Some(chosen(self.document.edit.recipe(), profile.as_ref(), m));
                     self.schedule();
                 }
@@ -604,13 +439,13 @@ impl Editor {
             .metadata
             .as_ref()
             .is_some_and(|m| !m.is_rendered());
-        self.looks.filter.clear();
+        self.core.looks.filter.clear();
         // From the last section: a favorite is in its group too, and only in
         // Favorites when its group is hidden.
-        self.looks.reveal = sections(
+        self.core.looks.reveal = sections(
             &self.document.profiles,
             &self.document.profile_groups,
-            &self.profile_menu,
+            &self.core.profile_menu,
             matrix,
             profile.as_ref(),
             "",
@@ -645,25 +480,26 @@ impl Editor {
             return;
         }
         let moved = self
+            .core
             .looks
             .menu_hover
             .as_ref()
             .is_none_or(|(old, _)| !same(old.as_ref(), profile.as_ref()));
         if moved {
-            if self.presets.preview.take().is_some() {
+            if self.core.presets.preview.take().is_some() {
                 self.schedule();
             }
-            self.looks.menu_hover = Some((profile, Instant::now()));
+            self.core.looks.menu_hover = Some((profile, Instant::now()));
         }
-        let Some((profile, since)) = &self.looks.menu_hover else {
+        let Some((profile, since)) = &self.core.looks.menu_hover else {
             return;
         };
         match crate::app::presets::HOVER_PREVIEW.checked_sub(since.elapsed()) {
             // Woken when the hover has lasted long enough to preview.
             Some(left) => ctx.request_repaint_after(left + Duration::from_millis(10)),
-            None if self.presets.preview.is_none() => {
+            None if self.core.presets.preview.is_none() => {
                 if let Some(m) = &self.document.metadata {
-                    self.presets.preview =
+                    self.core.presets.preview =
                         Some(chosen(self.document.edit.recipe(), profile.as_ref(), m));
                     self.schedule();
                 }
@@ -675,7 +511,9 @@ impl Editor {
     /// Ends a hover in the Profile menu, rendering the edit again if it was
     /// previewed.
     pub(in crate::app) fn end_menu_profile_hover(&mut self) {
-        if self.looks.menu_hover.take().is_some() && self.presets.preview.take().is_some() {
+        if self.core.looks.menu_hover.take().is_some()
+            && self.core.presets.preview.take().is_some()
+        {
             self.schedule();
         }
     }
@@ -683,14 +521,14 @@ impl Editor {
     /// After each frame of the window: ends the Profile menu's preview when
     /// Basic's panel wasn't drawn, since the menu went with it.
     pub(in crate::app) fn end_menu_profile_hover_not_drawn(&mut self) {
-        if !std::mem::take(&mut self.looks.menu_drawn) {
+        if !std::mem::take(&mut self.core.looks.menu_drawn) {
             self.end_menu_profile_hover();
         }
     }
 
     /// Ends a hover over a look, rendering the edit again if it was previewed.
     pub(in crate::app) fn end_look_hover(&mut self) {
-        if self.looks.hover.take().is_some() && self.presets.preview.take().is_some() {
+        if self.core.looks.hover.take().is_some() && self.core.presets.preview.take().is_some() {
             self.schedule();
         }
     }

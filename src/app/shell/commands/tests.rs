@@ -180,11 +180,11 @@ fn presets_are_listed_and_applied_by_name_as_one_history_step() {
             .code,
         "not_ready"
     );
-    e.presets.library = Arc::new(crate::presets::Library {
+    e.core.presets.library = Arc::new(crate::presets::Library {
         presets: vec![preset("Bright", "+1.00"), preset("Brighter", "+2.00")],
         errors: Vec::new(),
     });
-    e.presets.scanned = true;
+    e.core.presets.scanned = true;
     let listed = json(
         e.execute_command(Command::new(Operation::Presets { group: None }), &ctx)
             .unwrap(),

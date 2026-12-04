@@ -115,7 +115,7 @@ impl Editor {
     }
     /// Carries out a preset menu's choice.
     pub(in crate::app) fn preset_action(&mut self, action: PresetAction) {
-        let library = self.presets.library.clone();
+        let library = self.core.presets.library.clone();
         let user = UserPresets::in_data_dir(&crate::environment::data_dir());
         let result = match action {
             PresetAction::Update(_) if !self.settings_ready() => {
@@ -144,13 +144,13 @@ impl Editor {
             PresetAction::Delete(i) => library.presets.get(i).map(|p| {
                 user.delete(p).map(|()| {
                     // A new preset later saved at the same place starts unfavored.
-                    if self.presets.favorites.remove(&p.id) {
-                        self.presets.revision += 1;
+                    if self.core.presets.favorites.remove(&p.id) {
+                        self.core.presets.revision += 1;
                         let _ = self
                             .core
                             .libraries
                             .presets
-                            .save_favorites(&self.presets.favorites);
+                            .save_favorites(&self.core.presets.favorites);
                     }
                     format!("Preset {} deleted", p.name)
                 })
@@ -248,7 +248,7 @@ impl Editor {
         name: &str,
         ctx: &egui::Context,
     ) {
-        let library = self.presets.library.clone();
+        let library = self.core.presets.library.clone();
         let Some(preset) = library.presets.iter().find(|p| p.path == path) else {
             return;
         };
@@ -256,23 +256,23 @@ impl Editor {
             Ok(path) => {
                 let old = preset.id.clone();
                 let new = path.to_string_lossy().to_string();
-                if self.presets.favorites.remove(&old) {
-                    self.presets.favorites.insert(new.clone());
-                    self.presets.revision += 1;
+                if self.core.presets.favorites.remove(&old) {
+                    self.core.presets.favorites.insert(new.clone());
+                    self.core.presets.revision += 1;
                     let _ = self
                         .core
                         .libraries
                         .presets
-                        .save_favorites(&self.presets.favorites);
+                        .save_favorites(&self.core.presets.favorites);
                 }
-                if self.presets.layout.hidden.remove(&old) {
-                    self.presets.layout.hidden.insert(new.clone());
-                    self.presets.revision += 1;
+                if self.core.presets.layout.hidden.remove(&old) {
+                    self.core.presets.layout.hidden.insert(new.clone());
+                    self.core.presets.revision += 1;
                     let _ = self
                         .core
                         .libraries
                         .presets
-                        .save_layout(&self.presets.layout);
+                        .save_layout(&self.core.presets.layout);
                 }
                 let mut defaults = self.core.raw_defaults().settings().clone();
                 defaults.rename_preset(&old, &new, name.trim());
@@ -429,10 +429,10 @@ mod tests {
                 errors: Vec::new(),
             })
         };
-        let older = e.presets.next_scan();
-        let newer = e.presets.next_scan();
+        let older = e.core.presets.next_scan();
+        let newer = e.core.presets.next_scan();
         e.presets_scanned(newer, library("new"));
         e.presets_scanned(older, library("old"));
-        assert_eq!(e.presets.library.presets[0].name, "new");
+        assert_eq!(e.core.presets.library.presets[0].name, "new");
     }
 }

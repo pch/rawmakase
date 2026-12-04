@@ -250,7 +250,7 @@ fn preset_editor(ctx: &egui::Context, presets: &[(&str, &str)]) -> Editor {
         );
         crate::xmp::parse(std::path::Path::new(&format!("{name}.xmp")), &text).unwrap()
     };
-    e.presets.library = std::sync::Arc::new(crate::presets::Library {
+    e.core.presets.library = std::sync::Arc::new(crate::presets::Library {
         presets: presets.iter().map(preset).collect(),
         errors: Vec::new(),
     });
@@ -264,7 +264,7 @@ fn the_preset_amount_drops_its_name_when_another_edit_ended_it() {
     frame(&mut e, &ctx, Vec::new(), |e, _| {
         e.apply_preset(0).unwrap();
     });
-    assert!(e.presets.amount.is_some());
+    assert!(e.core.presets.amount.is_some());
     // Another edit earlier in the frame ends the Amount: the slider's name goes.
     frame(&mut e, &ctx, Vec::new(), |e, ctx| {
         e.document.edit.recipe_mut().contrast = 0.2;
@@ -272,7 +272,7 @@ fn the_preset_amount_drops_its_name_when_another_edit_ended_it() {
         e.set_preset_amount(0.5);
         assert_eq!(pending(e, ctx), None);
     });
-    assert!(e.presets.amount.is_none());
+    assert!(e.core.presets.amount.is_none());
     assert_ne!(steps(&e).last().map(String::as_str), Some("Preset Amount"));
 }
 
@@ -281,7 +281,7 @@ fn the_preset_amount_drops_its_name_when_it_changes_nothing() {
     let ctx = egui::Context::default();
     let mut e = preset_editor(&ctx, &[("Bright", r#"crs:Exposure2012="+1.00""#)]);
     e.apply_preset(0).unwrap();
-    assert!(e.presets.amount.is_some());
+    assert!(e.core.presets.amount.is_some());
     let before = steps(&e);
     frame(&mut e, &ctx, Vec::new(), |e, ctx| {
         // The Amount it is at already: the photo stays as it is.

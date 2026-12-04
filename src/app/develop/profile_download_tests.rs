@@ -8,7 +8,7 @@ fn editor() -> Editor {
     let ctx = egui::Context::default();
     let mut e = Editor::with_context(&ctx, None, Default::default(), None);
     // This fixture supplies its own defaults; ignore the startup preset scan.
-    e.presets.next_scan();
+    e.core.presets.next_scan();
     e
 }
 

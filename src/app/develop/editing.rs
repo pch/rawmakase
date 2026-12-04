@@ -289,10 +289,10 @@ impl Editor {
     /// Drops any preset or look hover preview without scheduling a render on
     /// its own (the caller renders the new edit).
     pub(in crate::app) fn clear_hover_preview(&mut self) {
-        self.presets.preview = None;
-        self.presets.hover = None;
-        self.looks.hover = None;
-        self.looks.menu_hover = None;
+        self.core.presets.preview = None;
+        self.core.presets.hover = None;
+        self.core.looks.hover = None;
+        self.core.looks.menu_hover = None;
     }
 }
 

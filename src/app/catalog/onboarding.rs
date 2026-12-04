@@ -655,10 +655,10 @@ impl Editor {
                 }
                 _ => format!("{} found", count(n, noun)),
             };
-            if kind == ImportKind::Presets && !self.presets.library.presets.is_empty() {
+            if kind == ImportKind::Presets && !self.core.presets.library.presets.is_empty() {
                 row.status.push_str(&format!(
                     " · {} in RAWmakase already",
-                    self.presets.library.presets.len()
+                    self.core.presets.library.presets.len()
                 ));
             }
         }

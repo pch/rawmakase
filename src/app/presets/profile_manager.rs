@@ -19,20 +19,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// The Profile menu's view of the library that is kept in the session, not in the
-/// files: the groups it hides and the profiles it lists first, by
-/// [`manage::key`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct MenuChoices {
-    pub hidden_groups: BTreeSet<String>,
-    pub favorites: BTreeSet<String>,
-}
-impl MenuChoices {
-    /// Whether the profile named `name`, with the look UUID `uuid`, is a favourite.
-    pub(crate) fn favorite(&self, name: &str, uuid: Option<&str>) -> bool {
-        !self.favorites.is_empty() && self.favorites.contains(&manage::key(name, uuid))
-    }
-}
+pub(crate) use super::menu_choices::MenuChoices;
 
 /// A change asked of the library.
 #[derive(Clone, Debug)]
@@ -298,9 +285,9 @@ impl Editor {
             }
         }
         if let Some((old, new)) = done.renamed_group
-            && self.profile_menu.hidden_groups.remove(&old)
+            && self.core.profile_menu.hidden_groups.remove(&old)
         {
-            self.profile_menu.hidden_groups.insert(new);
+            self.core.profile_menu.hidden_groups.insert(new);
             let _ = self.save_session();
         }
         if done.changed {
@@ -313,14 +300,14 @@ impl Editor {
         }
     }
     fn toggle_hidden(&mut self, group: &str) {
-        let hidden = &mut self.profile_menu.hidden_groups;
+        let hidden = &mut self.core.profile_menu.hidden_groups;
         if !hidden.remove(group) {
             hidden.insert(group.to_string());
         }
         let _ = self.save_session();
     }
     pub(in crate::app) fn toggle_favorite(&mut self, key: String) {
-        let favorites = &mut self.profile_menu.favorites;
+        let favorites = &mut self.core.profile_menu.favorites;
         if !favorites.remove(&key) {
             favorites.insert(key);
         }
@@ -333,7 +320,7 @@ impl Editor {
             return;
         };
         let palette = theme::palette(ctx);
-        let choices = self.profile_menu.clone();
+        let choices = self.core.profile_menu.clone();
         let mut asked: Vec<Asked> = Vec::new();
         let response = egui::Modal::new(egui::Id::new("manage-profiles"))
             .backdrop_color(Color32::from_black_alpha(140))
@@ -352,7 +339,7 @@ impl Editor {
                 Asked::Hide(group) => self.toggle_hidden(&group),
                 Asked::Favorite(key) => self.toggle_favorite(key),
                 Asked::ShowAll => {
-                    self.profile_menu.hidden_groups.clear();
+                    self.core.profile_menu.hidden_groups.clear();
                     let _ = self.save_session();
                 }
             }

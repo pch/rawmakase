@@ -455,7 +455,8 @@ impl Editor {
             // A photo's imported Lightroom edit names no preset in the list.
             preset: develop
                 .then(|| {
-                    self.presets
+                    self.core
+                        .presets
                         .library
                         .presets
                         .iter()
@@ -553,7 +554,7 @@ impl Editor {
         Ok(())
     }
     fn require_presets(&self) -> Result<()> {
-        if !self.presets.scanned {
+        if !self.core.presets.scanned {
             return Err(Error::new("not_ready", "Presets are still loading"));
         }
         Ok(())
@@ -733,13 +734,13 @@ impl Editor {
                 // The issues are the open photo's, and the Library has none open.
                 let develop = self.module == Module::Develop && self.document.metadata.is_some();
                 let issues = if develop {
-                    &self.presets.issues[..]
+                    &self.core.presets.issues[..]
                 } else {
                     &[]
                 };
                 return Ok(Outcome::Presets {
                     presets: preset::summaries(
-                        &self.presets.library.presets,
+                        &self.core.presets.library.presets,
                         issues,
                         group.as_deref(),
                     ),
@@ -826,7 +827,7 @@ impl Editor {
             Operation::Preset(target) => {
                 self.require_develop()?;
                 self.require_presets()?;
-                let i = preset::find(&self.presets.library.presets, &target)?;
+                let i = preset::find(&self.core.presets.library.presets, &target)?;
                 let before = self.document.edit.recipe().clone();
                 let applied = self
                     .apply_preset(i)

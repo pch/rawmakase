@@ -111,14 +111,14 @@ fn hiding_the_presets_ends_a_preset_preview() {
         None,
     );
     e.module = Module::Develop;
-    e.presets.preview = Some(Recipe {
+    e.core.presets.preview = Some(Recipe {
         exposure: 1.,
         ..Default::default()
     });
-    e.presets.hover = Some((0, std::time::Instant::now()));
+    e.core.presets.hover = Some((0, std::time::Instant::now()));
     assert!(e.change_panels(PanelChange::Sides));
-    assert!(e.presets.preview.is_none());
-    assert!(e.presets.hover.is_none());
+    assert!(e.core.presets.preview.is_none());
+    assert!(e.core.presets.hover.is_none());
 }
 
 #[test]

@@ -174,10 +174,10 @@ impl Editor {
         // it was doing: Presets and Looks end a preview they were showing,
         // History saves a snapshot name being typed.
         let drawn = open.then_some(self.panels.develop_tab);
-        if drawn != Some(DevelopTab::Presets) && self.presets.hover.is_some() {
+        if drawn != Some(DevelopTab::Presets) && self.core.presets.hover.is_some() {
             self.end_preset_hover();
         }
-        if drawn != Some(DevelopTab::Looks) && self.looks.hover.is_some() {
+        if drawn != Some(DevelopTab::Looks) && self.core.looks.hover.is_some() {
             self.end_look_hover();
         }
         if drawn != Some(DevelopTab::History) {

@@ -141,7 +141,7 @@ impl Editor {
                 );
                 ui.add_space(space::XL);
                 if dialog.purpose == Transfer::NewPreset {
-                    preset_fields(ui, &mut dialog.preset, &self.presets.library);
+                    preset_fields(ui, &mut dialog.preset, &self.core.presets.library);
                     ui.add_space(space::L);
                 }
                 // Sections fill the left column, then the right, in Lightroom's order.

@@ -484,7 +484,7 @@ impl Editor {
     pub(in crate::app) fn raw_defaults_block(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let mut settings = self.core.raw_defaults().settings().clone();
-        let presets = self.presets.library.clone();
+        let presets = self.core.presets.library.clone();
         let presets = &presets.presets;
 
         if settings.camera_overrides {

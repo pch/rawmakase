@@ -291,7 +291,7 @@ fn library_rotate_keys_turn_the_whole_selection_in_one_step() -> anyhow::Result<
 fn quick_develop_requests_apply_to_the_selection() -> anyhow::Result<()> {
     let (_d, mut e, photos) = editor_with_scenes(&[("a.png", 0.3), ("b.png", 0.6)])?;
     let ids: Vec<_> = photos.iter().map(|p| p.0).collect();
-    e.presets.library = Arc::new(crate::presets::Library {
+    e.core.presets.library = Arc::new(crate::presets::Library {
         presets: vec![preset("Bright", r#"crs:Exposure2012="+0.50""#)],
         errors: Vec::new(),
     });
@@ -299,7 +299,7 @@ fn quick_develop_requests_apply_to_the_selection() -> anyhow::Result<()> {
     e.quick_develop_request(super::QuickRequest::Preset(0));
     assert_eq!(e.activity.batch().unwrap().name(), "Apply Preset: Bright");
     // The library changing while it runs does not change what it applies.
-    e.presets.library = Arc::new(crate::presets::Library::default());
+    e.core.presets.library = Arc::new(crate::presets::Library::default());
     finish_batch(&mut e);
     for photo in &photos {
         assert_eq!(saved(&e, photo).unwrap().exposure, 0.5);
@@ -377,7 +377,7 @@ fn batch_preset_matches_the_preset_clicked_in_develop() -> anyhow::Result<()> {
         .collect();
     let scenes: Vec<(&str, f32)> = names.iter().map(|n| (n.as_str(), 0.6)).collect();
     let (_d, mut e, photos) = editor_with_scenes(&scenes)?;
-    e.presets.library = Arc::new(crate::presets::Library {
+    e.core.presets.library = Arc::new(crate::presets::Library {
         presets: presets.to_vec(),
         errors: Vec::new(),
     });

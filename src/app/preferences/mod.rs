@@ -978,7 +978,7 @@ impl Editor {
         gap(ui);
         let usage = &self.preferences.usage;
         let (cameras, lenses) = (usage.camera_profiles, usage.lens_profiles);
-        let presets = self.presets.library.presets.len();
+        let presets = self.core.presets.library.presets.len();
         let [profiles_dir, lenses_dir, presets_dir] = import_folders(&self.core.libraries);
         let mut chosen = None;
         let mut luts = false;

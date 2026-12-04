@@ -1,0 +1,214 @@
+//! Window-free Presets browser data model, cached grouping and preset Amount
+//! state owned by [`crate::app::core::AppCore`].
+use crate::model::recipe::Recipe;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How long a preset is hovered before the photo previews it.
+pub(in crate::app) const HOVER_PREVIEW: Duration = Duration::from_millis(300);
+
+/// How the Presets panel shows its presets: as tiles of the open photo with each
+/// applied, or as a list of names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) enum PresetView {
+    #[default]
+    Grid,
+    List,
+}
+
+/// Lightroom's preset Amount while it shows: after a preset is applied, until
+/// anything else changes the photo. A preset without an Amount shows it dimmed,
+/// so the list below stays where it was from one preset to the next.
+pub(in crate::app) struct AmountSession {
+    pub(in crate::app) name: String,
+    pub(in crate::app) amount: f32,
+    /// `None` for a preset without an Amount.
+    pub(in crate::app) scale: Option<crate::presets::amount::PresetAmount>,
+    /// The settings it last set, to notice any other change.
+    pub(in crate::app) shown: Recipe,
+}
+
+impl AmountSession {
+    /// Whether `current` is still what this Amount set. Upright's corrections are
+    /// analysed from the photo and land whenever the analysis finishes, so they don't
+    /// count; a new Upright mode or guide does.
+    pub(in crate::app) fn still_shown(&self, current: &Recipe) -> bool {
+        if current.upright.corrections == self.shown.upright.corrections {
+            return self.shown == *current;
+        }
+        let mut shown = self.shown.clone();
+        shown
+            .upright
+            .corrections
+            .clone_from(&current.upright.corrections);
+        shown == *current
+    }
+}
+
+/// One displayed preset group with its preset indices and formatted display names.
+pub(in crate::app) struct PresetGroup {
+    pub(in crate::app) imported: bool,
+    pub(in crate::app) name: String,
+    pub(in crate::app) presets: Vec<(usize, String)>,
+}
+
+impl PresetGroup {
+    pub(in crate::app) fn key(&self) -> String {
+        crate::presets::PresetLayout::group_key(self.imported, &self.name)
+    }
+}
+
+/// The preset list as shown: its groups in order, each with its presets'
+/// indices and display names. Building it means formatting and matching
+/// every preset, so it is kept until the search, the filters, the library,
+/// the favorites or the photo's compatibility change.
+pub(in crate::app) struct PresetList {
+    library: Arc<crate::presets::Library>,
+    filter: String,
+    favorites_only: bool,
+    compatible_only: bool,
+    revision: u64,
+    pub(in crate::app) groups: Arc<Vec<PresetGroup>>,
+}
+
+impl PresetList {
+    /// Whether this list is still the one to show; compares without
+    /// allocating, as it runs every frame.
+    pub(in crate::app) fn shows(&self, browser: &PresetBrowser) -> bool {
+        Arc::ptr_eq(&self.library, &browser.library)
+            && self.filter == browser.filter
+            && self.favorites_only == browser.favorites_only
+            && self.compatible_only == browser.compatible_only
+            && self.revision == browser.revision
+    }
+    pub(in crate::app) fn build(browser: &PresetBrowser) -> Self {
+        let groups = preset_groups(
+            &browser.library,
+            &browser.filter,
+            &browser.layout,
+            |i, p| {
+                let issue = browser.issues.get(i).and_then(Option::as_ref);
+                !browser.layout.hidden.contains(&p.id)
+                    && !(browser.compatible_only && issue.is_some())
+                    && !(browser.favorites_only && !browser.favorites.contains(&p.id))
+            },
+        );
+        Self {
+            library: browser.library.clone(),
+            filter: browser.filter.clone(),
+            favorites_only: browser.favorites_only,
+            compatible_only: browser.compatible_only,
+            revision: browser.revision,
+            groups: Arc::new(groups),
+        }
+    }
+}
+
+/// The presets of `library` that `keep` keeps and whose group or name contains
+/// `filter`, in their groups: built-in groups first, in Lightroom's order, then
+/// imported groups by name, unless `layout` orders them. A built-in and an imported
+/// group of the same name stay apart.
+pub(in crate::app) fn preset_groups(
+    library: &crate::presets::Library,
+    filter: &str,
+    layout: &crate::presets::PresetLayout,
+    keep: impl Fn(usize, &crate::xmp::Preset) -> bool,
+) -> Vec<PresetGroup> {
+    let query = filter.to_lowercase();
+    let mut groups: std::collections::BTreeMap<(bool, usize, String), Vec<(usize, String)>> =
+        Default::default();
+    for (i, p) in library.presets.iter().enumerate() {
+        if !keep(i, p)
+            || !crate::presets::display_name(&format!("{} {}", p.group, p.name))
+                .to_lowercase()
+                .contains(&query)
+        {
+            continue;
+        }
+        let rank = if p.builtin {
+            crate::presets::builtin::group_rank(&p.group)
+        } else {
+            0
+        };
+        groups
+            .entry((!p.builtin, rank, p.group.clone()))
+            .or_default()
+            .push((i, crate::presets::display_name(&p.name)));
+    }
+    let mut groups: Vec<PresetGroup> = groups
+        .into_iter()
+        .map(|((imported, _, name), presets)| PresetGroup {
+            imported,
+            name,
+            presets,
+        })
+        .collect();
+    // Stable, so groups the layout doesn't name keep their default order.
+    groups.sort_by_key(|g| layout.rank(&g.key()));
+    groups
+}
+
+#[derive(Default)]
+pub(in crate::app) struct PresetBrowser {
+    pub(in crate::app) library: Arc<crate::presets::Library>,
+    pub(in crate::app) issues: Vec<Option<String>>,
+    /// Per preset: the profile it names and the one it renders with instead.
+    pub(in crate::app) substitutes: Vec<Option<(String, String)>>,
+    pub(in crate::app) filter: String,
+    /// The search in the Library's Saved Preset chooser.
+    pub(in crate::app) chooser_filter: String,
+    pub(in crate::app) favorites: BTreeSet<String>,
+    /// The groups' order and the hidden presets, from Manage Presets.
+    pub(in crate::app) layout: crate::presets::PresetLayout,
+    pub(in crate::app) compatible_only: bool,
+    pub(in crate::app) favorites_only: bool,
+    pub(in crate::app) selected: String,
+    pub(in crate::app) preview: Option<Recipe>,
+    pub(in crate::app) hover: Option<(usize, Instant)>,
+    /// The list as last shown, kept until what it is built from changes.
+    pub(in crate::app) list: Option<PresetList>,
+    /// Counts changes to `favorites`, `layout` and `issues`, which the list depends on.
+    pub(in crate::app) revision: u64,
+    /// Numbers library scans, so only the latest one is shown.
+    pub(in crate::app) scans: u64,
+    /// Whether a scan has finished since the app started, so `library` lists
+    /// every preset rather than none yet.
+    pub(in crate::app) scanned: bool,
+    /// The Amount of the preset just applied, while nothing else has changed.
+    pub(in crate::app) amount: Option<AmountSession>,
+    /// Grid or List, as last chosen.
+    pub(in crate::app) view: PresetView,
+}
+
+impl PresetBrowser {
+    /// Starts counting a new library scan.
+    pub(in crate::app) fn next_scan(&mut self) -> u64 {
+        self.scans += 1;
+        self.scans
+    }
+    /// Whether `scan` is the latest one started.
+    pub(in crate::app) fn is_latest(&self, scan: u64) -> bool {
+        scan == self.scans
+    }
+    /// Clears per-document compatibility, hover, preview and Amount state.
+    pub(crate) fn clear_document(&mut self) {
+        self.revision += 1;
+        self.issues.clear();
+        self.substitutes.clear();
+        self.selected.clear();
+        self.preview = None;
+        self.hover = None;
+        self.amount = None;
+    }
+    /// The preset list for the current search and filters; see [`PresetList`].
+    pub(in crate::app) fn preset_list(&mut self) -> Arc<Vec<PresetGroup>> {
+        let list = match self.list.take() {
+            Some(list) if list.shows(self) => list,
+            _ => PresetList::build(self),
+        };
+        let groups = list.groups.clone();
+        self.list = Some(list);
+        groups
+    }
+}

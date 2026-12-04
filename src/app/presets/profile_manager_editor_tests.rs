@@ -123,7 +123,7 @@ fn looks_are_renamed_and_regrouped() {
         &ctx,
     );
     settle(&mut editor, &ctx);
-    editor.profile_menu.hidden_groups.insert("Film".into());
+    editor.core.profile_menu.hidden_groups.insert("Film".into());
     let film: Vec<PathBuf> = ["Dusk", "Ektar", "Kodak Portra"]
         .map(|n| file(&editor, n))
         .into();
@@ -145,7 +145,7 @@ fn looks_are_renamed_and_regrouped() {
         ]
     );
     assert_eq!(
-        editor.profile_menu.hidden_groups,
+        editor.core.profile_menu.hidden_groups,
         BTreeSet::from(["Analog".to_string()])
     );
     assert!(manager(&editor).error.is_none());
@@ -402,8 +402,12 @@ fn shots_of_manage_profiles() {
                 .find(|e| e.name == "Portra")
                 .unwrap()
                 .key();
-            editor.profile_menu.favorites.insert(key);
-            editor.profile_menu.hidden_groups.insert("Moody".into());
+            editor.core.profile_menu.favorites.insert(key);
+            editor
+                .core
+                .profile_menu
+                .hidden_groups
+                .insert("Moody".into());
         }),
         ("manage-profiles-selected", |editor| {
             select(editor, "Portra")
