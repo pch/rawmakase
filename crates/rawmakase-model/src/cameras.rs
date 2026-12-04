@@ -433,4 +433,54 @@ mod tests {
         );
         assert_eq!(baseline_in(&[], "Pentax", "K-3").ev, 0.);
     }
+
+    #[test]
+    fn sony_a7_v_uses_adobes_baseline_exposure() {
+        for model in ["ILCE-7M5", "A7 V"] {
+            let b = baseline_exposure("SONY", model);
+            assert_eq!(
+                (b.ev, b.origin),
+                (0.35, BaselineOrigin::Listed(Source::AdobeDng)),
+                "Sony {model}"
+            );
+        }
+    }
+
+    /// Rows fitted while LibRaw decoded the raws, rechecked against Camera Raw 19.0 with
+    /// RAWmakase's own decoder (docs/cameras.md): Adobe's value, rounded to 0.05 EV, lands
+    /// within 0.03 EV, except on the D5600's ISO 12800 frames (0.04).
+    #[test]
+    fn rows_rechecked_after_the_decoder_switch_use_adobes_baseline_exposure() {
+        for (make, model, ev) in [
+            ("Canon", "PowerShot G5 X Mark II", 0.15),
+            ("NIKON", "D500", 0.35),
+            ("Nikon", "D5600", 0.2),
+            ("Nikon", "D850", 0.35),
+            ("Nikon", "Z 7", 0.15),
+            ("OLYMPUS", "PEN-F", 0.65),
+            ("PENTAX", "K-70", 0.5),
+            ("SONY", "DSC-RX100M7", -0.25),
+        ] {
+            let b = baseline_exposure(make, model);
+            assert_eq!(
+                (b.ev, b.origin),
+                (ev, BaselineOrigin::Listed(Source::AdobeDng)),
+                "{make} {model}"
+            );
+        }
+    }
+
+    /// Fujifilm rows refitted to Camera Raw 19.0 with RAWmakase's own decoder, where
+    /// Adobe's value still leaves the renders 0.10 to 0.32 EV too bright.
+    #[test]
+    fn fujifilm_rows_refitted_after_the_decoder_switch() {
+        for (model, ev) in [("X-H2", -0.15), ("X-T30 II", -0.05), ("X100VI", -0.1)] {
+            let b = baseline_exposure("FUJIFILM", model);
+            assert_eq!(
+                (b.ev, b.origin),
+                (ev, BaselineOrigin::Listed(Source::Fitted)),
+                "Fujifilm {model}"
+            );
+        }
+    }
 }

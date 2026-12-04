@@ -25,7 +25,7 @@ pub fn open_catalog(path: &Path, err: &mut dyn Write) -> Result<crate::catalog::
             let _ = writeln!(err, "{progress}");
         }
     };
-    let mut catalog = crate::environment::catalogs().open_reporting(path, &mut progress)?;
+    let mut catalog = crate::catalog_environment::catalogs().open_reporting(path, &mut progress)?;
     let archive = catalog.remove_unused_data(&mut progress);
     if let Some(error) = archive {
         writeln!(
@@ -97,4 +97,139 @@ pub fn photo_edit(
         .pop()
         .map(|record| record.edit)
         .ok_or_else(|| anyhow::anyhow!("The photo is not in the catalog"))
+}
+
+/// The stored edit of the photo at `input` in `catalog`: of the master, as a path
+/// names it, not of a virtual copy. A photo the catalog doesn't have, or has more
+/// than once (two folders found at the same place), is an error. Opening the catalog
+/// prepares it as the app does, and its selection masks' rasters are read back from it
+/// from then on, for this process. Opening it reports to `err` ([`open_catalog`]).
+pub fn catalog_edit(
+    catalog: &Path,
+    input: &Path,
+    err: &mut dyn Write,
+) -> Result<crate::edits::EditRecord> {
+    let c = open_catalog(catalog, err)?;
+    let photo = photo_at(&c, input)?;
+    photo_edit(&c, photo)
+}
+
+/// Loads the legacy `*.rawmakase.json` sidecar for `input` (beside the photo or
+/// in the desktop data folder), if one exists.
+pub fn legacy_sidecar(input: &Path) -> Result<Option<crate::model::recipe::Recipe>> {
+    Ok(
+        crate::catalog::legacy_sidecar::load(input, Some(&crate::environment::data_dir()))?
+            .map(|sidecar| sidecar.recipe),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::export_settings::ExportOptions;
+    use crate::model::recipe::Recipe;
+    use crate::render_command::{Console, Desktop, Render, render};
+    use rawmakase_cancel::Cancel;
+
+    /// Desktop `render` resolves real catalog edits (with `--catalog`) and real
+    /// legacy sidecars (without `--catalog`) through `catalog_edit` and
+    /// `legacy_sidecar` callbacks.
+    #[test]
+    fn render_resolves_real_catalog_and_legacy_sidecar_callbacks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos)?;
+        let chart =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/charts/synthetic-d65.dng");
+        let photo = photos.join("chart.dng");
+        std::fs::copy(&chart, &photo)?;
+
+        let catalog_path = dir.path().join("photos.rawmakase");
+        let mut c = crate::catalog::Catalog::create(&catalog_path)?;
+        c.add_folder(&photos)?;
+        let photo_id = photo_at(&c, &photo)?;
+        drop(c);
+
+        // Save a legacy sidecar beside the photo (after catalog creation so
+        // `add_folder` didn't import it into the catalog).
+        let metadata = crate::photo::open(&photo, &crate::photo::LensProfiles::none())?.metadata;
+        let sidecar_recipe = Recipe {
+            exposure: 0.35,
+            ..Recipe::for_metadata(&metadata)
+        };
+        crate::catalog::legacy_sidecar::save(
+            &photo,
+            &sidecar_recipe,
+            &ExportOptions::default(),
+            &crate::environment::data_dir(),
+        )?;
+
+        let preset_path = dir.path().join("DefaultBright.xmp");
+        std::fs::write(
+            &preset_path,
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:PresetType="Normal" crs:Version="15.0" crs:Exposure2012="+0.70"><crs:Name><rdf:Alt><rdf:li xml:lang="x-default">DefaultBright</rdf:li></rdf:Alt></crs:Name></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+        )?;
+        let raw_defaults = crate::library::RawDefaults {
+            master: crate::library::DefaultChoice::Preset {
+                id: preset_path.to_string_lossy().into_owned(),
+                name: "DefaultBright".into(),
+            },
+            ..Default::default()
+        };
+
+        let ctx_fn = |_: bool| Ok(crate::library::Context::builder().build()?);
+        let run_render = |catalog: Option<&Path>, tag: &str| -> Result<f32> {
+            let saved = dir.path().join(format!("{tag}-recipe.json"));
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            render(
+                &Render {
+                    input: photo.clone(),
+                    output: dir.path().join(format!("{tag}.tif")),
+                    save_recipe: Some(saved.clone()),
+                    catalog: catalog.map(Path::to_path_buf),
+                    max_edge: 64,
+                    ..Default::default()
+                },
+                &Desktop {
+                    context: &ctx_fn,
+                    libraries: &Default::default(),
+                    raw_defaults: &|| raw_defaults.clone(),
+                    catalog_edit: Some(&catalog_edit),
+                    legacy_sidecar: Some(&legacy_sidecar),
+                },
+                Cancel::NEVER,
+                &mut Console {
+                    out: &mut out,
+                    err: &mut err,
+                },
+            )?;
+            Ok(crate::presets::load_preset(&saved)?.recipe.exposure)
+        };
+
+        // Without `--catalog`, the legacy sidecar wins over raw defaults.
+        assert!((run_render(None, "sidecar")? - 0.35).abs() < 1e-4);
+        // With `--catalog` when the photo has no saved edit in the catalog,
+        // the legacy sidecar is ignored and raw defaults apply.
+        assert!((run_render(Some(&catalog_path), "catalog-empty")? - 0.70).abs() < 1e-4);
+
+        // Once an edit is saved in the catalog, `--catalog` uses that edit.
+        let mut c = crate::catalog::Catalog::open(&catalog_path)?;
+        let catalog_recipe = Recipe {
+            exposure: 0.9,
+            ..Recipe::for_metadata(&metadata)
+        };
+        let identity = crate::storage::Identity::read(&photo)?;
+        c.save_edit(
+            photo_id,
+            &photo,
+            &identity,
+            &catalog_recipe,
+            &ExportOptions::default(),
+            crate::catalog::HistoryUpdate::Keep,
+        )?;
+        drop(c);
+        assert!((run_render(Some(&catalog_path), "catalog-saved")? - 0.9).abs() < 1e-4);
+        Ok(())
+    }
 }

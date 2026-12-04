@@ -141,7 +141,7 @@ impl Editor {
                 let result = if worker_gate.is_closed() {
                     Err(withdrawn())
                 } else {
-                    crate::environment::catalogs()
+                    crate::catalog_environment::catalogs()
                         .open(&location)
                         .and_then(|mut catalog| {
                             catalog.import_files(

@@ -297,7 +297,9 @@ impl Editor {
                 let mut adjusted = drag.start.clone();
                 weights.apply(&drag.start, drag.travel * DRAG_RATE, &mut adjusted);
                 let (name, value) = weights.step(&adjusted);
-                self.change_edit(Some(Step::new(name, value)), |r| *r = adjusted);
+                self.change_edit(Some(Step::new(name, value)), |r| {
+                    weights.apply(&drag.start, drag.travel * DRAG_RATE, r);
+                });
             }
         }
     }
@@ -432,7 +434,10 @@ mod tests {
                 editor.events(ui.ctx());
                 let edit = editor.begin_edit_frame();
                 editor.viewport_ui(ui);
-                editor.finish_edit_frame(edit, ui.ctx());
+                editor.finish_edit_frame(
+                    edit,
+                    crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+                );
             },
         );
         output.textures_delta.clear();

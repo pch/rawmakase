@@ -2407,3 +2407,28 @@ fn a_listed_extension_from_its_own_repository_is_official_and_any_other_copy_is_
         ("Not reviewed", true)
     );
 }
+
+#[test]
+fn setting_change_during_handshake_reaches_the_program() {
+    let mut f = fixture(&["a.png"]);
+    let e = &mut f.editor;
+    // Start the program by queueing a command; before polling, its handshake is
+    // still Handshake::Waiting (hello sent, reply not yet read).
+    e.run_extension_command(&format!("{ID}/settings"), RunBy::Button)
+        .unwrap();
+    let idx = e.extensions.index(ID).unwrap();
+    assert!(
+        e.extensions.extensions[idx].run.is_some()
+            && e.extensions.extensions[idx].ready_session().is_none(),
+        "extension should be in Handshake::Waiting right after spawn"
+    );
+    // Change a non-secret setting while waiting for hello's reply.
+    e.extensions.set_setting(ID, "step", json!(1.25)).unwrap();
+    // Wait for the queued command to complete; the program should have received
+    // the setting-changed event queued right after hello.
+    let outcomes = pump(e, "settings after handshake", |_, o| {
+        result(o, "Show Settings").is_some()
+    });
+    let first = result(&outcomes, "Show Settings").unwrap().clone();
+    assert_eq!(first, Ok(json!({"step": 1.25})));
+}

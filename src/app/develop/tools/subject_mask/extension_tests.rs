@@ -718,7 +718,10 @@ fn draw_masking_panel(e: &mut Editor) {
         |ui| e.mask_panel(ui),
     );
     output.textures_delta.clear();
-    e.finish_edit_frame(frame, &ctx);
+    e.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
 }
 
 /// An event of the selection thread's own test jobs, which nothing applies:

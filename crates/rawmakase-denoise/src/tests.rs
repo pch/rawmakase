@@ -1637,3 +1637,145 @@ fn a_loader_of_its_own_keeps_its_results_under_its_models_name() {
         key_named(f.service.cache(), &identity, Provider::Cpu, None)
     );
 }
+
+#[test]
+fn unload_does_not_hang_when_worker_panics_dropping_model() {
+    let f = fixture(
+        Provider::Cpu,
+        Behaviour {
+            panic_on_drop: true,
+            ..Default::default()
+        },
+    );
+    let plain = f.plain();
+    let (first, _a) = f.request(&f.photo("a.raw"), &plain, None);
+    assert!(matches!(until_final(&first).last(), Some(State::Ready(_))));
+
+    let started = std::time::Instant::now();
+    f.service.unload();
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "unload waited for a dead worker ({:?})",
+        started.elapsed()
+    );
+    assert!(
+        !f.service.queue().unload,
+        "worker_lost must clear queue.unload"
+    );
+}
+
+#[test]
+fn fallback_redirect_clears_stale_failure_on_destination_key() {
+    let f = fixture(
+        Provider::CoreML,
+        Behaviour {
+            gpu_poison_after: Some(0),
+            ..Default::default()
+        },
+    );
+    let photo = f.photo("a.raw");
+    let plain = f.plain();
+    // Seed a stale failure on the CPU fallback key (as left by an earlier failed
+    // attempt before a provider toggle or model install).
+    let cpu_key = key_at(f.service.cache(), &photo, Provider::Cpu).unwrap();
+    f.service.queue().outcomes.insert(
+        cpu_key,
+        Outcome::Failed(Failure::other("stale cpu failure")),
+    );
+    // Hold the gate once the GPU run has started so the redirected CPU job stays
+    // queued/running long enough for `entry()` to wake up and follow `Moved`.
+    let service = f.service.clone();
+    let export_thread = std::thread::spawn(move || export(&service, &photo, &plain, Cancel::NEVER));
+    // Wait until CoreML has run its poisoned tile, then grab the gate to hold CPU
+    // briefly so `entry()` observes `outcomes[cpu_key]` before CPU finishes.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while f.behaviour.runs.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    let gate = f.behaviour.gate.lock().unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    drop(gate);
+    let result = export_thread.join().unwrap();
+    assert!(
+        result.is_ok(),
+        "fallback redirect must not return a stale failure from the destination key: {:?}",
+        result.err()
+    );
+}
+
+#[test]
+fn ensure_worker_does_not_spawn_thread_after_stop() {
+    let f = fixture(Provider::Cpu, Behaviour::default());
+    let photo = f.photo("a.raw");
+    let plain = f.plain();
+    let (at_hook_tx, at_hook_rx) = mpsc::channel();
+    let (proceed_tx, proceed_rx) = mpsc::channel();
+    let service = f.service.clone();
+    let req_thread = std::thread::spawn(move || {
+        crate::ensure_worker_hook::BEFORE_THREAD_LOCK.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                let _ = at_hook_tx.send(());
+                let _ = proceed_rx.recv();
+            }));
+        });
+        let identity = crate::storage::Identity::read(&photo).unwrap();
+        service.request(Request {
+            path: photo,
+            file: identity,
+            plain,
+            region: None,
+            wanted: Arc::new(AtomicBool::new(true)),
+            sink: Arc::new(|_| {}),
+        });
+    });
+    at_hook_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("request reached ensure_worker hook");
+    let handle = f.service.stop();
+    assert!(handle.is_none());
+    proceed_tx.send(()).unwrap();
+    req_thread.join().unwrap();
+    assert!(
+        f.service.thread.lock().unwrap().is_none(),
+        "ensure_worker must not spawn a worker thread after stop() returned"
+    );
+}
+
+#[test]
+fn worker_lost_notifies_running_jobs_original_develop_listener() {
+    let f = fixture(Provider::Cpu, Behaviour::default());
+    let photo = f.photo("a.raw");
+    let plain = f.plain();
+    let gate = f.behaviour.gate.lock().unwrap();
+    let (rx, _wanted) = f.request(&photo, &plain, None);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while f.service.queue().running.is_none() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(f.service.queue().running.is_some());
+    // Simulate a panic escaping work() while the job is running -> worker_lost().
+    f.service.worker_lost();
+    let mut saw_failed = false;
+    while let Ok(state) = rx.try_recv() {
+        if let State::Failed(why) = state {
+            assert!(why.contains("unexpectedly"), "{why}");
+            saw_failed = true;
+        }
+    }
+    assert!(
+        saw_failed,
+        "worker_lost must notify the running job's original Develop listener"
+    );
+    // While the worker thread is still winding down after worker_lost cleared
+    // `served`, unload() must return promptly instead of waiting 5 seconds.
+    let started = std::time::Instant::now();
+    f.service.unload();
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "unload() waited {:?} even though worker_lost already cleared served",
+        started.elapsed()
+    );
+    f.service.signal_stop();
+    drop(gate);
+    assert!(f.service.stop_within(Duration::from_secs(5)));
+}

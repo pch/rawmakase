@@ -152,6 +152,16 @@ impl EditRecord {
     /// read earlier, instead of reading it again: for a photo open in Develop,
     /// whose file was read when it opened.
     pub fn saved_for(&self, file: &Identity) -> Result<Option<SavedEdit>> {
+        self.saved_for_with(file, &self.assets)
+    }
+    /// [`EditRecord::saved_for`], resolving stored profile and calibration
+    /// references through `assets` instead of `self.assets`: for checks inside
+    /// a database write transaction that must read from its own connection.
+    pub fn saved_for_with(
+        &self,
+        file: &Identity,
+        assets: &dyn crate::storage::recipe_assets::AssetSource,
+    ) -> Result<Option<SavedEdit>> {
         let Some(recipe) = &self.recipe else {
             return Ok(None);
         };
@@ -163,7 +173,7 @@ impl EditRecord {
             )
             .into());
         }
-        let recipe = crate::model::stored_recipe::from_text(&self.assets, recipe)?;
+        let recipe = crate::model::stored_recipe::from_text(assets, recipe)?;
         let recipe = recipe.with_local(local_edits(self.local.as_deref())?);
         recipe.validate()?;
         let export: ExportOptions =

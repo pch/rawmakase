@@ -45,25 +45,39 @@ impl Editor {
             return;
         };
         let catalog = library.session.catalog().location().clone();
+        let file_name = format!("{}.rawmakase", request.name);
+        self.request_file_dialog(
+            crate::app::shell::host::HostRequest::SaveFile {
+                title: Some("Export as Catalog".into()),
+                directory: None,
+                file_name: Some(file_name),
+                filters: vec![crate::app::shell::dialogs::catalog_filter()],
+            },
+            crate::app::shell::dialogs::DialogPurpose::CatalogExport {
+                catalog,
+                request: Box::new(request),
+            },
+        );
+    }
+
+    pub(in crate::app) fn run_catalog_export(
+        &mut self,
+        catalog: crate::catalog::CatalogLocation,
+        request: CatalogExportRequest,
+        destination: std::path::PathBuf,
+    ) {
         let ctx = self.context.clone();
         crate::app::task::spawn(
             self.tx.clone(),
             ctx.clone(),
             move |tx| {
                 let result = (|| -> anyhow::Result<Option<Exported>> {
-                    let Some(destination) = crate::app::catalog::catalog_file_dialog()
-                        .set_title("Export as Catalog")
-                        .set_file_name(format!("{}.rawmakase", request.name))
-                        .save_file()
-                    else {
-                        return Ok(None);
-                    };
                     let _ = tx.send(Event::CatalogWorking(format!(
                         "Exporting {} as a catalog…",
                         request.name
                     )));
                     ctx.request_repaint();
-                    let source = crate::environment::catalogs().open(&catalog)?;
+                    let source = crate::catalog_environment::catalogs().open(&catalog)?;
                     let export = source.export_catalog(&request.scope, &destination)?;
                     let removal = request.removal.map(|removal| FolderRemoval {
                         exported: export.removal.clone(),

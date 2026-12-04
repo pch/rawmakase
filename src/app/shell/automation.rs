@@ -27,7 +27,11 @@ use legacy::Legacy;
 use rawmakase_extensions::protocol::method::{AdapterOperate, Operated, Operation};
 use rawmakase_extensions::protocol::{ErrorCode, RemoteError};
 use std::{
-    sync::mpsc::{self, Receiver, SyncSender as Sender},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender as Sender},
+    },
     time::{Duration, Instant},
 };
 
@@ -106,6 +110,8 @@ struct Waiting {
     until: commands::Until,
     /// The control adapter that sent it, checked again when it is answered.
     adapter: Option<String>,
+    /// The socket handle's stop flag, set when Local Access is turned off.
+    stop: Arc<AtomicBool>,
     reply: mpsc::SyncSender<commands::Result<commands::Reply>>,
     deadline: Instant,
 }
@@ -159,6 +165,17 @@ impl Hub {
     }
     fn set_socket(&mut self, on: bool) {
         self.socket = None;
+        self.waits.retain(|wait| {
+            if wait.stop.load(Ordering::SeqCst) {
+                let _ = wait.reply.send(Err(commands::Error::new(
+                    "disabled",
+                    "External control is disabled",
+                )));
+                false
+            } else {
+                true
+            }
+        });
         if on && let Some((tx, ctx)) = &self.link {
             self.socket = socket::start(tx.clone(), ctx.clone());
         }
@@ -173,7 +190,13 @@ impl Hub {
     /// The photos `ticks` of the photo dial move by, at most one either way:
     /// one per `detent` ticks in a row, the first tick of a fresh turn or a
     /// change of direction moving at once.
-    fn photo_turn(&mut self, source: commands::Source, ticks: i32, detent: i32) -> i32 {
+    fn photo_turn(
+        &mut self,
+        source: commands::Source,
+        ticks: i32,
+        detent: i32,
+        now: Instant,
+    ) -> i32 {
         if ticks == 0 {
             return 0;
         }
@@ -181,7 +204,7 @@ impl Hub {
         // A dial idle this long would start afresh anyway; dropping it keeps
         // the sources of ended connections from piling up.
         self.photo_dials
-            .retain(|d| d.source == source || d.last.elapsed() <= PHOTO_IDLE);
+            .retain(|d| d.source == source || now.saturating_duration_since(d.last) <= PHOTO_IDLE);
         let index = match self.photo_dials.iter().position(|d| d.source == source) {
             Some(index) => index,
             None => {
@@ -189,20 +212,20 @@ impl Hub {
                     source,
                     ticks: 0,
                     dir: 0,
-                    last: Instant::now(),
+                    last: now,
                 });
                 self.photo_dials.len() - 1
             }
         };
         let dial = &mut self.photo_dials[index];
-        let fresh = dial.dir == 0 || dial.last.elapsed() > PHOTO_IDLE;
+        let fresh = dial.dir == 0 || now.saturating_duration_since(dial.last) > PHOTO_IDLE;
         if fresh || ticks.signum() != dial.dir {
             dial.ticks = ticks.signum() * detent;
         } else {
             dial.ticks += ticks;
         }
         dial.dir = ticks.signum();
-        dial.last = Instant::now();
+        dial.last = now;
         let step = dial.ticks / detent;
         dial.ticks %= detent;
         step.signum()
@@ -229,7 +252,11 @@ fn action_operation(spec: &str, advance: bool) -> commands::Result<commands::Ope
     })
 }
 impl Editor {
+    #[cfg(test)]
     pub(in crate::app) fn control_commands(&mut self, ctx: &egui::Context) {
+        self.control_commands_at(Instant::now(), ctx);
+    }
+    pub(in crate::app) fn control_commands_at(&mut self, now: Instant, ctx: &egui::Context) {
         let messages: Vec<_> = self.controls.rx.try_iter().take(128).collect();
         let full = messages.len() == 128;
         for message in messages {
@@ -252,8 +279,9 @@ impl Editor {
                         self.controls.waits.push(Waiting {
                             until,
                             adapter: request.adapter,
+                            stop: request.stop,
                             reply: request.reply,
-                            deadline: Instant::now() + time,
+                            deadline: now + time,
                         });
                         continue;
                     }
@@ -274,17 +302,25 @@ impl Editor {
             }
         }
         if full {
-            ctx.request_repaint();
+            self.schedule_frame();
         }
-        self.answer_waits(ctx);
+        self.answer_waits_at(now);
     }
     /// Answers each waiting request whose condition now holds, or whose time is up
     /// ("timed_out", with the state as it is). Loading a photo and finishing an
     /// output both wake the interface, so a wait is answered in the frame it holds.
-    fn answer_waits(&mut self, ctx: &egui::Context) {
-        let now = Instant::now();
+    fn answer_waits_at(&mut self, now: Instant) {
         let mut waiting = Vec::new();
         for wait in std::mem::take(&mut self.controls.waits) {
+            // Local Access turned off while it waited: refuse immediately rather
+            // than returning editor state once the condition holds.
+            if wait.stop.load(Ordering::SeqCst) {
+                let _ = wait.reply.send(Err(commands::Error::new(
+                    "disabled",
+                    "External control is disabled",
+                )));
+                continue;
+            }
             // Its adapter disabled while it waited: refused now, not when it holds.
             if let Some(refused) = self.adapter_refused(wait.adapter.as_deref()) {
                 let _ = wait.reply.send(Err(refused));
@@ -303,7 +339,7 @@ impl Editor {
             }
         }
         if let Some(next) = waiting.iter().map(|w| w.deadline).min() {
-            ctx.request_repaint_after(next.saturating_duration_since(now));
+            self.schedule_at(next);
         }
         self.controls.waits = waiting;
     }
@@ -428,7 +464,8 @@ impl Editor {
                 if self.photo_dial_ignored() {
                     return Ok(commands::Outcome::Empty);
                 }
-                match self.controls.photo_turn(source, ticks, detent) {
+                let now = self.now();
+                match self.controls.photo_turn(source, ticks, detent, now) {
                     0 => return Ok(commands::Outcome::Empty),
                     step => O::DeviceNavigate(step),
                 }

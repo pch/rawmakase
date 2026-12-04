@@ -41,18 +41,11 @@ use std::{
     },
 };
 
-/// Preferences > Standard Preview Size: the long edges offered.
-pub(in crate::app) const STANDARD_SIZES: [u32; 3] = [1440, 2048, 2560];
-pub(in crate::app) const DEFAULT_STANDARD_SIZE: u32 = 2048;
-/// Preferences > Automatically Discard 1:1 Previews: the choices, in days
-/// unused, as Lightroom offers them; `None` is Never.
-pub(in crate::app) const DISCARD_CHOICES: [(Option<u32>, &str); 4] = [
-    (Some(1), "After One Day"),
-    (Some(7), "After One Week"),
-    (Some(30), "After 30 Days"),
-    (None, "Never"),
-];
-pub(in crate::app) const DEFAULT_DISCARD_DAYS: Option<u32> = Some(30);
+/// Preferences > Standard Preview Size and 1:1 preview discard choices, owned
+/// by [`crate::session`] so `session.json` reading does not depend on `app`.
+#[cfg(test)]
+use crate::session::{DEFAULT_DISCARD_DAYS, DEFAULT_STANDARD_SIZE};
+pub(in crate::app) use crate::session::{DISCARD_CHOICES, STANDARD_SIZES};
 /// The longest side a JPEG can hold.
 const JPEG_LIMIT: u32 = 65_535;
 /// The long edge of the Library thumbnail a build also gives the grid.
@@ -772,7 +765,7 @@ impl PreviewBuilds {
             discard_one_to_one_after,
             render,
             backend,
-            previews: crate::environment::previews().clone(),
+            previews: crate::catalog_environment::previews().clone(),
         }
     }
     /// Builds in the cache at `previews`, rendered by `render` through a CPU-only

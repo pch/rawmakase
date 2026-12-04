@@ -51,7 +51,10 @@ fn a_mask_brush_paints_live_and_preserves_the_overlay_choice() {
             |ui| {
                 let frame = editor.begin_edit_frame();
                 editor.viewport_ui(ui);
-                editor.finish_edit_frame(frame, &ctx);
+                editor.finish_edit_frame(
+                    frame,
+                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
+                );
             },
         );
         output.textures_delta.clear();
@@ -266,7 +269,10 @@ fn dragging_a_mask_pin_moves_the_mask() {
             |ui| {
                 let frame = editor.begin_edit_frame();
                 editor.viewport_ui(ui);
-                editor.finish_edit_frame(frame, &ctx);
+                editor.finish_edit_frame(
+                    frame,
+                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
+                );
             },
         );
         output.textures_delta.clear();
@@ -501,7 +507,10 @@ fn masking_tool_draws_gradients_paints_brushes_and_edits_handles() {
                     editor.mask_keys(ui.ctx())
                 }
                 editor.viewport_ui(ui);
-                editor.finish_edit_frame(frame, &ctx);
+                editor.finish_edit_frame(
+                    frame,
+                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
+                );
             },
         );
         output.textures_delta.clear();
@@ -736,7 +745,10 @@ fn radial_mask_can_be_drawn_and_edited_outside_a_zoomed_out_photo() {
             |ui| {
                 let frame = editor.begin_edit_frame();
                 editor.viewport_ui(ui);
-                editor.finish_edit_frame(frame, &ctx);
+                editor.finish_edit_frame(
+                    frame,
+                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
+                );
             },
         );
         output.textures_delta.clear();
@@ -1011,7 +1023,10 @@ fn clicking_the_selected_mask_again_selects_none() {
                 });
                 let frame = editor.begin_edit_frame();
                 editor.mask_panel(ui);
-                editor.finish_edit_frame(frame, ui.ctx());
+                editor.finish_edit_frame(
+                    frame,
+                    crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+                );
             },
             None,
         );
@@ -1126,7 +1141,10 @@ fn a_waiting_gradient_with_an_operation_does_not_outlive_undo() {
                     editor.mask_keys(ui.ctx())
                 }
                 editor.viewport_ui(ui);
-                editor.finish_edit_frame(frame, &ctx);
+                editor.finish_edit_frame(
+                    frame,
+                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
+                );
             },
         );
         output.textures_delta.clear();
@@ -1252,7 +1270,10 @@ fn photo_frame_with(editor: &mut Editor, events: Vec<egui::Event>, modifiers: eg
                 editor.mask_keys(ui.ctx())
             }
             editor.viewport_ui(ui);
-            editor.finish_edit_frame(frame, &ctx);
+            editor.finish_edit_frame(
+                frame,
+                crate::app::develop::editing::frame_input_from_ctx(&ctx),
+            );
         },
     );
     output.textures_delta.clear();
@@ -1359,7 +1380,10 @@ fn shortcut_frame(editor: &mut Editor, events: Vec<egui::Event>) {
             let frame = editor.begin_develop_frame();
             editor.develop_shortcuts(ui.ctx());
             editor.viewport_ui(ui);
-            editor.finish_edit_frame(frame, &ctx);
+            editor.finish_edit_frame(
+                frame,
+                crate::app::develop::editing::frame_input_from_ctx(&ctx),
+            );
         },
     );
     output.textures_delta.clear();
@@ -2003,7 +2027,10 @@ fn photo_frame_at(editor: &mut Editor, time: f64, events: Vec<egui::Event>) {
                 editor.mask_keys(ui.ctx())
             }
             editor.viewport_ui(ui);
-            editor.finish_edit_frame(frame, &ctx);
+            editor.finish_edit_frame(
+                frame,
+                crate::app::develop::editing::frame_input_from_ctx(&ctx),
+            );
         },
     );
     output.textures_delta.clear();
@@ -2800,7 +2827,9 @@ fn dragging_a_box_samples_the_ai_denoised_photo_when_active() {
         hdr: Default::default(),
     };
     let source = AiSource::recover(denoised, rawmakase_cancel::Cancel::NEVER).unwrap();
-    let plain = std::sync::Arc::downgrade(editor.document.full().unwrap());
+    let full = editor.document.full().unwrap().clone();
+    editor.document.ai.begin_test_request(&full);
+    let plain = std::sync::Arc::downgrade(&full);
     editor.ai_denoise_update(crate::ai_denoise::Update {
         plain,
         state: crate::ai_denoise::State::Ready(source),
@@ -3095,7 +3124,10 @@ fn moving_a_gradient_by_its_pin_keeps_the_move_cursor() {
             |ui| {
                 let frame = editor.begin_edit_frame();
                 editor.viewport_ui(ui);
-                editor.finish_edit_frame(frame, &ctx);
+                editor.finish_edit_frame(
+                    frame,
+                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
+                );
             },
         );
         output.textures_delta.clear();

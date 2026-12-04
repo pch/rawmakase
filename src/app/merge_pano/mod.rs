@@ -468,7 +468,7 @@ impl Editor {
                     );
                     #[cfg(not(test))]
                     let frames = {
-                        let cache = crate::environment::previews().open().ok();
+                        let cache = crate::catalog_environment::previews().open().ok();
                         thumbnails(
                             &solved.solution,
                             &sources,
@@ -1041,7 +1041,7 @@ impl Editor {
             self.tx.clone(),
             self.context.clone(),
             move |tx| {
-                let result = crate::environment::catalogs()
+                let result = crate::catalog_environment::catalogs()
                     .open(&location)
                     .with_context(|| {
                         format!(

@@ -323,7 +323,10 @@ fn navigation_during_an_edit_frame_cannot_dirty_the_next_document() {
         std::path::PathBuf::from("missing-navigation-fixture.ARW"),
         None,
     );
-    editor.finish_edit_frame(frame, &ctx);
+    editor.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert!(!editor.document.edit.save_state().needs_save());
     assert!(!editor.document.edit.history().can_undo());
     assert!(!editor.document.edit.history().in_gesture());
@@ -362,7 +365,10 @@ fn changing_a_setting_in_a_panel_that_is_off_turns_it_back_on() {
     let frame = |editor: &mut Editor, edit: &dyn Fn(&mut crate::model::recipe::Recipe)| {
         let started = editor.begin_edit_frame();
         edit(editor.document.edit.setup_mut());
-        editor.finish_edit_frame(started, &ctx);
+        editor.finish_edit_frame(
+            started,
+            crate::app::develop::editing::frame_input_from_ctx(&ctx),
+        );
     };
     frame(&mut editor, &|r| {
         r.panels.set(Panel::BlackWhiteMix, PanelState::Off);
@@ -383,7 +389,10 @@ fn changing_a_setting_in_a_panel_that_is_off_turns_it_back_on() {
     editor.undo();
     editor.undo();
     let started = editor.begin_edit_frame();
-    editor.finish_edit_frame(started, &ctx);
+    editor.finish_edit_frame(
+        started,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     let r = editor.document.edit.recipe();
     assert_eq!(r.effects.gray_mix[0], 0.);
     assert_eq!(r.panels.state(Panel::BlackWhiteMix), PanelState::Off);
@@ -494,4 +503,57 @@ fn develop_opens_photos_with_the_edit_the_catalog_resolves() -> anyhow::Result<(
         assert!(resolved.warnings.is_empty(), "{:?}", resolved.warnings);
     }
     Ok(())
+}
+
+#[test]
+fn reconcile_view_is_pure_frame_free_and_idempotent() {
+    use crate::app::develop::state::Tool;
+    use crate::camera_data::{CameraImage, Metadata};
+    use std::sync::Arc;
+
+    let ctx = egui::Context::default();
+    let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
+    editor.document.set_image(Arc::new(CameraImage {
+        recovered: Default::default(),
+        width: 16,
+        height: 16,
+        pixels: vec![[0.2; 3]; 256].into(),
+        metadata: Metadata {
+            width: 16,
+            height: 16,
+            ..Default::default()
+        },
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    }));
+    // Stale tool state: FilmBase open while recipe has no negative conversion.
+    editor.view.set_tool(Tool::FilmBase);
+    let recipe_before = editor.document.edit.recipe().clone();
+    let steps_before = editor.document.edit.history().steps().0.len();
+
+    // Opening Crop changes `render_modes().crop`, so `reconcile_view` schedules once.
+    editor.reconcile_view();
+    assert!(editor.view.is(Tool::None));
+    assert_eq!(*editor.document.edit.recipe(), recipe_before);
+    assert_eq!(editor.document.edit.history().steps().0.len(), steps_before);
+    assert!(!editor.document.edit.save_state().needs_save());
+
+    editor.view.set_tool(Tool::Crop);
+    let gen_before = editor.preview.task.id();
+    editor.reconcile_view();
+    let gen_after_first = editor.preview.task.id();
+    assert_ne!(
+        gen_after_first, gen_before,
+        "view mode change must schedule a render"
+    );
+
+    // Calling `reconcile_view` again with no changes is a pure no-op.
+    editor.reconcile_view();
+    assert_eq!(
+        editor.preview.task.id(),
+        gen_after_first,
+        "second reconcile_view must be idempotent"
+    );
 }

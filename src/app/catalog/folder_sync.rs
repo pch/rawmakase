@@ -167,23 +167,15 @@ impl Editor {
         }
         let start = picker_start(&path);
         let title = format!("Find {}", file_name(&path));
-        crate::app::task::spawn(
-            self.tx.clone(),
-            ctx.clone(),
-            move |tx| {
-                let mut dialog = rfd::FileDialog::new().set_title(title);
-                if let Some(start) = start {
-                    dialog = dialog.set_directory(start);
-                }
-                let event = dialog
-                    .pick_file()
-                    .map(|file| Event::FileOnDiskPicked(photo, file))
-                    .unwrap_or(Event::DialogClosed);
-                let _ = tx.send(event);
+        let _ = ctx;
+        self.request_file_dialog(
+            crate::app::shell::host::HostRequest::PickFile {
+                title: Some(title),
+                directory: start,
+                filters: Vec::new(),
+                multiple: false,
             },
-            |tx, _| {
-                let _ = tx.send(Event::DialogClosed);
-            },
+            crate::app::shell::dialogs::DialogPurpose::FileOnDisk(photo),
         );
     }
     /// Starts Find on Disk for `photo` (a virtual copy stands for its
@@ -456,7 +448,7 @@ impl Editor {
         Some(master.unwrap_or(id))
     }
     /// Notices a scan thread that ended without sending its result.
-    pub(in crate::app) fn poll_folder_sync(&mut self) {
+    pub(in crate::app) fn poll_folder_sync_state(&mut self) {
         let lost = self.folder_sync.scan.as_ref().is_some_and(|s| {
             s.thread.as_ref().is_some_and(|t| t.is_finished()) && !s.sent.load(Ordering::Acquire)
         });
@@ -469,6 +461,10 @@ impl Editor {
             };
             self.messages.fail(text);
         }
+    }
+    /// Opens a completed folder-sync review modal once nothing else is asked;
+    /// kept strictly view-driven.
+    pub(in crate::app) fn open_folder_sync_review_if_ready(&mut self) {
         // The review opens on its own in either mode once nothing else
         // is asked.
         if self.folder_sync.review.is_some()
@@ -487,6 +483,12 @@ impl Editor {
                 review.mark_seen();
             }
         }
+    }
+    /// Polls scan thread liveness and opens a ready review modal.
+    #[allow(dead_code)]
+    pub(in crate::app) fn poll_folder_sync(&mut self) {
+        self.poll_folder_sync_state();
+        self.open_folder_sync_review_if_ready();
     }
     /// Asks the scan to stop at its next check, for quitting.
     pub(in crate::app) fn stop_folder_sync(&mut self) -> Option<crate::app::task::Stopping> {
@@ -873,11 +875,13 @@ impl Editor {
             self.folder_sync.review = Some(review);
             return;
         }
-        // What the readers bring back could land on photos given removed
-        // photos' ids.
-        if let Some(library) = &mut self.library {
-            library.stop_background_reads();
-        }
+        // Pause background reads and XMP sidecar writes so neither reads back
+        // into reassigned ids nor writes sidecars for photos being moved or
+        // removed.
+        let pause_gate = self.library.as_mut().map(|library| {
+            library.suspend_background_reads();
+            library.sidecar_pause_gate()
+        });
         let location = review.catalog.clone();
         self.folder_sync.applying_find = review.finding();
         let plan = review.plan;
@@ -891,7 +895,9 @@ impl Editor {
             ctx.clone(),
             move |tx| {
                 let result = (|| -> anyhow::Result<Synced> {
-                    let mut catalog = crate::environment::catalogs().open(&location)?;
+                    crate::app::file_ops::wait_for_sidecar_idle(pause_gate.as_deref())
+                        .map_err(anyhow::Error::msg)?;
+                    let mut catalog = crate::catalog_environment::catalogs().open(&location)?;
                     let applied = catalog.apply_folder_sync(
                         &plan,
                         &accepted,
@@ -961,9 +967,9 @@ impl Editor {
             Ok(synced) => synced,
             Err(e) => {
                 self.activity.finish_dialog();
-                // Nothing applied: the reads applying stopped go on.
+                // Nothing applied: resume background reads and XMP sidecar writes.
                 if let Some(library) = &mut self.library {
-                    library.start_background_reads();
+                    library.resume_background_reads();
                 }
                 let text: String = if self.folder_sync.applying_find {
                     format!("Find on Disk failed: {e}")
@@ -998,6 +1004,9 @@ impl Editor {
                     .library
                     .as_mut()
                     .map(|l| l.reread_after(&applied.removed, &[]));
+                if let Some(library) = &mut self.library {
+                    library.resume_background_reads();
+                }
                 if let Some(Err(again)) = reread {
                     self.messages.fail(format!(
                         "Synchronized, but the catalog could not be read again: {again:#}. Open it again."
@@ -2975,6 +2984,82 @@ mod tests {
         assert_eq!(library.photo(a).unwrap().path, to);
         // The discarded change was never saved.
         assert!(library.session.catalog().load_edit(a, &to)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn apply_folder_sync_pauses_sidecar_writer_and_resumes_on_all_exit_paths() -> anyhow::Result<()>
+    {
+        let (_dir, mut e, trip) = editor()?;
+        std::fs::rename(trip.join("a.dng"), trip.join("renamed.dng"))?;
+        e.start_folder_sync(SyncScope::All, "trip".into());
+        scanned(&mut e);
+        assert!(e.folder_sync.review.is_some());
+
+        // Path 1: apply starts -> SidecarWriter is paused; apply fails -> resumed.
+        let ctx = e.context.clone();
+        e.apply_folder_sync(&ctx);
+        assert!(
+            e.library.as_ref().unwrap().sidecar_pause_gate().is_paused(),
+            "SidecarWriter should be paused while apply_folder_sync runs"
+        );
+        // Drain the real worker result and instead deliver an Err(String) path.
+        e.folder_synced(Err("boom".into()));
+        assert!(
+            !e.library.as_ref().unwrap().sidecar_pause_gate().is_paused(),
+            "SidecarWriter should resume when apply_folder_sync fails"
+        );
+        // Wait for the spawned background thread from above to finish so it
+        // doesn't race the catalog below.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if matches!(e.rx.try_recv(), Ok(Event::FolderSyncApplied(_))) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        // Path 2: apply succeeded, reopen failed -> library kept and resumed.
+        e.library.as_mut().unwrap().suspend_background_reads();
+        assert!(e.activity.begin_folder_change());
+        assert!(e.library.as_ref().unwrap().sidecar_pause_gate().is_paused());
+        e.folder_synced(Ok(Box::new(Synced {
+            library: Err("reopen failed".into()),
+            applied: Applied::default(),
+            relink: None,
+        })));
+        assert!(
+            !e.library.as_ref().unwrap().sidecar_pause_gate().is_paused(),
+            "SidecarWriter should resume when catalog reopen fails and falls back to reread"
+        );
+
+        // Path 3: full success replaces Library with an unpaused SidecarWriter.
+        let location = e
+            .library
+            .as_ref()
+            .unwrap()
+            .session
+            .catalog()
+            .location()
+            .clone();
+        let reopened = crate::catalog_session::CatalogSession::open(&location)?;
+        let fresh = crate::app::library::Library::new(
+            reopened,
+            e.context.clone(),
+            &e.libraries,
+            &e.keyword_sets,
+        );
+        e.library.as_mut().unwrap().suspend_background_reads();
+        assert!(e.activity.begin_folder_change());
+        e.folder_synced(Ok(Box::new(Synced {
+            library: Ok(Box::new(fresh)),
+            applied: Applied::default(),
+            relink: None,
+        })));
+        assert!(
+            !e.library.as_ref().unwrap().sidecar_pause_gate().is_paused(),
+            "SidecarWriter should be unpaused after successful folder sync"
+        );
         Ok(())
     }
 }

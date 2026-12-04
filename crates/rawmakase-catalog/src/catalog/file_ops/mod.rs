@@ -88,6 +88,18 @@ use super::{CatalogLocation, FolderId, PhotoId, RootId};
 pub(in crate::catalog) fn any_unresolved(db: &impl super::db::Reads) -> anyhow::Result<bool> {
     Ok(!journal::unresolved_anywhere(db)?.is_empty())
 }
+
+/// Every photo involved in an unresolved file operation of any computer:
+/// another operation that changes catalog rows must leave them alone so
+/// recovery can still decide them.
+pub(in crate::catalog) fn unresolved_photos(
+    db: &impl super::db::Reads,
+) -> anyhow::Result<std::collections::HashSet<PhotoId>> {
+    Ok(journal::unresolved_anywhere(db)?
+        .into_iter()
+        .flat_map(|item| item.photos().to_vec())
+        .collect())
+}
 use std::fmt;
 use std::path::PathBuf;
 

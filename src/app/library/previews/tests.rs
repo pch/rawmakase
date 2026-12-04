@@ -134,7 +134,7 @@ fn worker_persists_previews_and_reuses_them_when_original_is_offline() -> anyhow
     let cache_path = directory.path().join("previews.sqlite3");
     let (tx, rx, _) = spawn(
         crate::catalog::preview_cache::Previews::new(cache_path.clone()),
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
         ShownFiles::default(),
     );
     tx.try_send(source.clone().into())?;
@@ -145,7 +145,7 @@ fn worker_persists_previews_and_reuses_them_when_original_is_offline() -> anyhow
     std::fs::remove_file(&source)?;
     let (tx, rx, _) = spawn(
         crate::catalog::preview_cache::Previews::new(cache_path),
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
         ShownFiles::default(),
     );
     tx.try_send(source.clone().into())?;
@@ -169,7 +169,7 @@ fn a_panicking_preview_is_unavailable_and_the_next_one_is_made() -> anyhow::Resu
     }
     let (tx, rx, _) = spawn_with(
         crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
         thumbnail,
         ShownFiles::default(),
     );
@@ -210,7 +210,7 @@ fn a_panicking_edited_preview_fails_and_the_next_one_is_rendered() -> anyhow::Re
     let (tx, rx, _) = spawn_edited_with(
         crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         wanted,
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
         render,
     );
     let source = EditSource::saved(Recipe::default());
@@ -250,7 +250,7 @@ fn a_stored_render_of_a_file_replaced_since_is_not_kept() -> anyhow::Result<()> 
     let (tx, rx, _) = spawn_edited(
         crate::catalog::preview_cache::Previews::new(cache.clone()),
         Wanted::default(),
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
     );
     tx.send(EditJob::Store {
         path: source.clone(),
@@ -306,7 +306,7 @@ fn render_of_the_defaults(
     let (tx, rx, _) = spawn_edited_with_profiles(
         crate::catalog::preview_cache::Previews::new(cache.clone()),
         wanted,
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
         render,
         render_edited_with_ai,
         library,
@@ -411,7 +411,7 @@ fn a_render_from_an_editable_preview_is_found_only_under_the_copy() -> anyhow::R
     let (tx, rx, _) = spawn_edited(
         crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         wanted,
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
     );
     let source = EditSource::saved(Recipe::default());
     tx.send(EditJob::Store {
@@ -557,7 +557,7 @@ fn an_ai_denoise_preview_follows_its_finished_result_and_stays_offline() -> anyh
     let (tx, rx, _) = spawn_edited_with_ai(
         crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         wanted,
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
         plain,
         with_ai,
     );
@@ -672,7 +672,7 @@ fn a_preview_of_another_models_result_is_made_again() -> anyhow::Result<()> {
     let (tx, rx, _) = spawn_edited_with_ai(
         crate::catalog::preview_cache::Previews::new(previews),
         wanted,
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
         plain,
         with_ai,
     );
@@ -693,7 +693,7 @@ fn edited_preview_cache_failures_are_reported() -> anyhow::Result<()> {
     let (tx, rx, _) = spawn_edited(
         crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         Wanted::default(),
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
     );
     // Larger than the cache keeps.
     tx.send(EditJob::Store {
@@ -718,7 +718,7 @@ fn cache_failure_does_not_stop_previews_or_completion() -> anyhow::Result<()> {
     // A directory cannot be opened as a SQLite database.
     let (tx, rx, _) = spawn(
         crate::catalog::preview_cache::Previews::new(directory.path()),
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
         ShownFiles::default(),
     );
     let mut progress = Progress::default();
@@ -804,7 +804,7 @@ fn edited_previews_render_side_by_side_at_full_pace() -> anyhow::Result<()> {
     let (tx, rx, _) = spawn_edited_with(
         crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         wanted,
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
         render,
     );
     tx.set_pace(Pace::Full);
@@ -846,7 +846,7 @@ fn edited_previews_render_one_at_a_time_in_the_background() -> anyhow::Result<()
     let (tx, rx, _) = spawn_edited_with(
         crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         wanted,
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
         render,
     );
     for id in 1..=3 {
@@ -885,7 +885,7 @@ fn full_pace_renders_give_way_when_the_pace_drops() -> anyhow::Result<()> {
     let (tx, rx, _) = spawn_edited_with(
         crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         wanted,
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
         render,
     );
     tx.set_pace(Pace::Full);
@@ -922,7 +922,7 @@ fn photos_asked_ahead_are_kept_and_then_shown_from_the_cache() -> anyhow::Result
     let (tx, rx, _) = spawn_edited_with(
         crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         wanted.clone(),
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
         render,
     );
     // Not rendered ahead in the background.
@@ -969,7 +969,7 @@ fn thumbnails_are_made_side_by_side() -> anyhow::Result<()> {
     let directory = tempfile::tempdir()?;
     let (tx, rx, _) = spawn_with(
         crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
         thumbnail,
         ShownFiles::default(),
     );
@@ -1006,7 +1006,7 @@ fn closing_cancels_the_edited_preview_under_way() -> anyhow::Result<()> {
     let (tx, rx, thread) = spawn_edited_with(
         crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         wanted,
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
         render,
     );
     let job = |ticket| EditJob::Render {
@@ -1057,7 +1057,7 @@ fn thumbnails_no_longer_shown_are_skipped() -> anyhow::Result<()> {
     let wanted = ShownFiles::default();
     let (tx, rx, _) = spawn_with(
         crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
         thumbnail,
         wanted.clone(),
     );
@@ -1193,7 +1193,7 @@ fn successive_edits_of_a_photo_keep_eight_previews() -> anyhow::Result<()> {
     let (tx, rx, _) = spawn_edited_with(
         crate::catalog::preview_cache::Previews::new(previews.clone()),
         wanted,
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
         plain,
     );
     let edits: Vec<EditSource> = (0..10)
@@ -1257,7 +1257,7 @@ fn edited_previews_are_converted_for_the_monitor_and_cached_as_srgb() -> anyhow:
     let (tx, rx, _) = spawn_edited_with(
         crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         wanted,
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
         render,
     );
     let path = edited_png(directory.path(), "1.png")?;
@@ -1329,7 +1329,7 @@ fn thumbnails_are_converted_for_the_monitor_and_cached_as_srgb() -> anyhow::Resu
     let path = edited_png(directory.path(), "1.png")?;
     let (tx, rx, _) = spawn_with(
         crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
         thumbnail,
         ShownFiles::default(),
     );
@@ -1399,7 +1399,7 @@ fn shots_of_the_preview_status_line() {
 /// its tag, so its previews aren't made again. The review's case: 0.10.0's previews
 /// of a negative, without the black point, were shown in the Library under the same
 /// tag as before; and so were those of the rendering before the print, through the
-/// profile's tone curve.
+/// profile's tone curve, and those of the print before its toe and upper lift.
 #[test]
 fn a_converted_negatives_previews_follow_its_rendering() -> anyhow::Result<()> {
     use std::hash::{Hash, Hasher};
@@ -1433,23 +1433,30 @@ fn a_converted_negatives_previews_follow_its_rendering() -> anyhow::Result<()> {
         EditSource::saved(negative.clone()).tag(),
         at(&negative, Some(crate::develop::negatives_rendered()))
     );
-    // A thumbnail kept by the rendering before the print (#1477's) isn't found, in a
-    // preview cache as in name; a photo without a conversion finds its own.
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("scan.dng");
-    std::fs::write(&path, b"scan")?;
-    let stamp = Stamp::read(&path)?;
-    let mut cache = PreviewCache::open(&dir.path().join("previews.sqlite3"))?;
+    // A thumbnail kept by the rendering before the print (#1477's), or by the print
+    // before its toe and upper lift (0.11.0's), isn't found, in a preview cache as in
+    // name; a photo without a conversion finds its own.
     let image = image::RgbImage::new(4, 3);
-    for (r, kept) in [(&plain, true), (&negative, false)] {
-        let earlier = if r.negative.is_some() {
-            at(r, Some("rawmakase-negative 2"))
-        } else {
-            before(r)
-        };
-        cache.store_tagged(&path, &earlier, &format!("{earlier}-fit"), &stamp, &image)?;
-        let now = EditSource::saved(r.clone()).preview_tag(PreviewAi::Off);
-        assert_eq!(cache.load_tagged(&path, &now)?.is_some(), kept, "{now}");
+    for rendered in ["rawmakase-negative 2", "rawmakase-negative 3"] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("scan.dng");
+        std::fs::write(&path, b"scan")?;
+        let stamp = Stamp::read(&path)?;
+        let mut cache = PreviewCache::open(&dir.path().join("previews.sqlite3"))?;
+        for (r, kept) in [(&plain, true), (&negative, false)] {
+            let earlier = if r.negative.is_some() {
+                at(r, Some(rendered))
+            } else {
+                before(r)
+            };
+            cache.store_tagged(&path, &earlier, &format!("{earlier}-fit"), &stamp, &image)?;
+            let now = EditSource::saved(r.clone()).preview_tag(PreviewAi::Off);
+            assert_eq!(
+                cache.load_tagged(&path, &now)?.is_some(),
+                kept,
+                "{rendered}: {now}"
+            );
+        }
     }
     Ok(())
 }

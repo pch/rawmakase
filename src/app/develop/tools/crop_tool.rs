@@ -88,6 +88,7 @@ impl crate::app::Editor {
         let r = self.document.edit.recipe_mut();
         r.crop = crop::swap_orientation(r.crop, photo.into());
         self.view.aspect = crop::swapped_aspect(self.view.aspect, photo.into());
+        self.fit_aspect();
     }
     /// The Crop tool's keys: X swaps the crop's orientation, A locks or unlocks its
     /// aspect, O cycles the guide overlay
@@ -119,8 +120,11 @@ impl crate::app::Editor {
         }
     }
     /// Picks `aspect` from the Crop tool's menu: the crop takes it now, even when an
-    /// uncropped photo already opened with it, and uncropped photos open with it, here
-    /// and after a relaunch.
+    /// uncropped photo already opened with it. It is kept, after a relaunch too, as
+    /// the lock, and as the aspect uncropped photos open with when
+    /// [`ViewState::remember_aspect`] is on.
+    ///
+    /// [`ViewState::remember_aspect`]: crate::app::develop::state::ViewState::remember_aspect
     pub(in crate::app) fn choose_aspect(&mut self, aspect: f32) {
         self.view.aspect = aspect;
         self.fit_aspect();
@@ -146,6 +150,7 @@ impl crate::app::Editor {
         let shown = crop::aspect_shown(self.document.edit.recipe().crop, photo.into());
         self.view.aspect = shown;
         self.view.chosen_aspect = crop::chosen_aspect(shown);
+        self.fit_aspect();
         let _ = self.save_session();
     }
     /// Changes the guide overlay, saved in the session as a view preference.

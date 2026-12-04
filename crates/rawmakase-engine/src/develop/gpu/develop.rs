@@ -702,7 +702,7 @@ impl Processor {
         let n = samples.pixels.len() as u64;
         let uploaded = &self.developer.as_ref().unwrap().samples[0];
         encoder.copy_buffer_to_buffer(&uploaded.output, 0, &uploaded.staging, 0, n * 12);
-        let submission = super::submit(&self.queue, encoder);
+        let submission = super::submit_on(&self.queue, encoder, self.shared_with_surface);
         submitted(&mut self.kept);
         let (tx, rx) = mpsc::sync_channel(1);
         uploaded
@@ -711,7 +711,7 @@ impl Processor {
             .map_async(wgpu::MapMode::Read, move |result| {
                 let _ = tx.send(result);
             });
-        let poll = super::wait(device, submission);
+        let poll = super::wait_on(device, submission, self.shared_with_surface);
         if let Err(error) = poll {
             uploaded.staging.unmap();
             return Err(error.into());

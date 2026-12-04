@@ -8,30 +8,26 @@
 # formats, the RAW decoders, the catalog or the app, and decoding crates/rawmakase-decode. A rule may
 # name a module the app re-exports from those crates: the app crate depends on
 # all of them, so only this check keeps an app module from using one.
-# `render`, `render-batch`, `merge-hdr` and `denoise` run without the desktop app: the
-# binary passes in what the session keeps.
-render_command never app platform catalog_session edit_session
-catalog_command never app platform catalog_session edit_session
-merge_command never app platform catalog_session edit_session
-denoise_command never app platform catalog_session edit_session
-# `rawmakase merge-pano` solves, stitches and writes a panorama without the
-# desktop app.
-pano_command never app platform catalog_session edit_session
-merge_hdr never app platform catalog_session edit_session
-merge_pano never app platform catalog_session edit_session
-# The environment module makes what photos are opened with from what the
-# platform and the environment say, for the app and the command line alike:
-# it has no window in it.
-environment never app platform catalog_session edit_session
-# Thumbnails are made from what a photo file holds, for the Library and for
-# `rawmakase thumbnail` alike: no window, catalog or edit. The platform says
-# only how much of a RAW is read (`preview_reads`).
-thumbnail never app catalog_session edit_session library
+# Catalog-free headless layer: `environment`, `render_command`, `thumbnail`,
+# `commands`, and `preferences` live in `crates/rawmakase-cli` (enforced by
+# Cargo, `scripts/deps-crates.txt`, and `scripts/crate-closures.sh`); `session`
+# and `denoise_command` stay in the root crate and remain catalog- and GUI-free.
+session never app window_platform platform catalog catalog_command catalog_environment catalog_session edit_session library render_command commands
+denoise_command never app window_platform platform catalog catalog_command catalog_environment catalog_session edit_session
+# Window-free catalog layer (zero GUI, links `rawmakase-catalog`, shared by the
+# desktop app and desktop CLI subcommands).
+catalog_environment never app window_platform platform catalog_session edit_session library
+catalog_session never app window_platform library
+catalog_command never app window_platform platform catalog_session edit_session library
+merge_command never app window_platform platform catalog_session edit_session library
+pano_command never app window_platform platform catalog_session edit_session library
+merge_hdr never app window_platform platform catalog_session edit_session library
+merge_pano never app window_platform platform catalog_session edit_session library
 # The desktop shares the crates under the library, not the library: it
 # presents frames as textures and keeps its own scheduling
 # (docs/embedding-plan.md, "Its users in the tree"). Only the command line's
 # `render` and `render-batch`, which make their context from the values the
 # environment reads, are written over it.
-app never library
-catalog_session never library
-platform never library
+app never library render_command commands
+platform never app window_platform catalog_command catalog_environment catalog_session edit_session library
+window_platform never app library

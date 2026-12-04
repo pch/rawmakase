@@ -51,7 +51,7 @@ pub(in crate::app) use crate::thumbnail::within as thumbnail_of;
 
 #[cfg(test)]
 mod tests {
-    use crate::platform::preview_reads::fixture;
+    use crate::environment::preview_reads::fixture;
 
     /// A RAW's thumbnail is its embedded preview, read without the rest of the
     /// file on a local volume too. Read whole, each RAW in a folder took its

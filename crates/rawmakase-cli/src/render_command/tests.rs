@@ -1,10 +1,11 @@
 use super::*;
-use crate::library::DefaultChoice;
-use crate::model::recipe::Recipe;
+use rawmakase_core::DefaultChoice;
+use rawmakase_interop::presets;
+use rawmakase_model::model::recipe::Recipe;
 
 const CHART: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/corpus/charts/synthetic-d65.dng"
+    "/../../tests/corpus/charts/synthetic-d65.dng"
 );
 
 /// A copy of the synthetic chart in `dir`, named `name`.
@@ -41,7 +42,7 @@ fn defaults(preset: &Path) -> RawDefaults {
 /// The context the binary makes for a command, without its folders: with
 /// `gpu`, the GPU opened and the exports on it, as `--gpu` asks.
 fn context_for(gpu: bool) -> Result<Context> {
-    use crate::library::Gpu;
+    use rawmakase_core::Gpu;
     let builder = if gpu {
         Context::builder()
             .gpu(Gpu::Open(Default::default()))
@@ -74,9 +75,11 @@ fn run(command: impl FnOnce(&mut Console<'_>) -> Result<()>) -> Run {
 
 /// `render` of `photo` to a small TIFF, saving the recipe it used: the Exposure it
 /// rendered with, and what it printed.
-fn exposure_rendered(
+fn exposure_rendered_with(
     photo: &Path,
     raw_defaults: &RawDefaults,
+    catalog_edit: Option<CatalogEditFn<'_>>,
+    legacy_sidecar: Option<LegacySidecarFn<'_>>,
     change: impl FnOnce(&mut Render),
 ) -> (f32, Run) {
     static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -98,17 +101,24 @@ fn exposure_rendered(
                 context: &context_for,
                 libraries: &Default::default(),
                 raw_defaults: &|| raw_defaults.clone(),
+                catalog_edit,
+                legacy_sidecar,
             },
             Cancel::NEVER,
             console,
         )
     });
     assert!(run.result.is_ok(), "{:?}: {}", run.result, run.err);
-    let exposure = crate::presets::load_preset(&recipe)
-        .unwrap()
-        .recipe
-        .exposure;
+    let exposure = presets::load_preset(&recipe).unwrap().recipe.exposure;
     (exposure, run)
+}
+
+fn exposure_rendered(
+    photo: &Path,
+    raw_defaults: &RawDefaults,
+    change: impl FnOnce(&mut Render),
+) -> (f32, Run) {
+    exposure_rendered_with(photo, raw_defaults, None, None, change)
 }
 
 /// The edit `render` starts from: `--recipe`, else a legacy sidecar (not with
@@ -125,27 +135,20 @@ fn render_layers_its_edit_sources_in_order() {
     // Nothing but the raw defaults, which the caller passes, not the session's.
     assert_eq!(exposure_rendered(&photo, &brighter, |_| {}).0, 0.7);
 
-    let catalog = dir.path().join("photos.rawmakase");
-    let mut c = crate::catalog::Catalog::create(&catalog).unwrap();
-    c.add_folder(&photos).unwrap();
-    drop(c);
-
     // A legacy sidecar comes before them.
-    let metadata = crate::photo::open(&photo, &crate::photo::LensProfiles::none())
+    let metadata = photo::open(&photo, &photo::LensProfiles::none())
         .unwrap()
         .metadata;
     let sidecar = Recipe {
         exposure: 0.3,
         ..Recipe::for_metadata(&metadata)
     };
-    crate::catalog::legacy_sidecar::save(
-        &photo,
-        &sidecar,
-        &ExportOptions::default(),
-        &crate::environment::data_dir(),
-    )
-    .unwrap();
-    assert_eq!(exposure_rendered(&photo, &brighter, |_| {}).0, 0.3);
+    let with_sidecar = |_: &Path| Ok(Some(sidecar.clone()));
+    let empty_catalog = |_: &Path, _: &Path, _: &mut dyn Write| Ok(edits::EditRecord::default());
+    assert_eq!(
+        exposure_rendered_with(&photo, &brighter, None, Some(&with_sidecar), |_| {}).0,
+        0.3
+    );
 
     // An explicit recipe before both.
     let explicit = dir.path().join("explicit.json");
@@ -153,31 +156,69 @@ fn render_layers_its_edit_sources_in_order() {
         exposure: -1.,
         ..Default::default()
     };
-    crate::presets::save_preset(&explicit, &darker, &metadata).unwrap();
+    presets::save_preset(&explicit, &darker, &metadata).unwrap();
     let with_recipe = |o: &mut Render| o.recipe = Some(explicit.clone());
-    assert_eq!(exposure_rendered(&photo, &brighter, with_recipe).0, -1.);
+    assert_eq!(
+        exposure_rendered_with(
+            &photo,
+            &brighter,
+            Some(&empty_catalog),
+            Some(&with_sidecar),
+            with_recipe
+        )
+        .0,
+        -1.
+    );
 
     // --exposure over whichever it is.
-    let (exposure, _) = exposure_rendered(&photo, &brighter, |o| {
-        with_recipe(o);
-        o.exposure = Some(0.25);
-    });
+    let (exposure, _) = exposure_rendered_with(
+        &photo,
+        &brighter,
+        Some(&empty_catalog),
+        Some(&with_sidecar),
+        |o| {
+            with_recipe(o);
+            o.exposure = Some(0.25);
+        },
+    );
     assert_eq!(exposure, 0.25);
 
     // An XMP preset over the edit, and --exposure again over the preset.
     let xmp = exposure_xmp(dir.path(), "Bright.xmp", "+1.50");
     let with_xmp = |o: &mut Render| o.xmp = Some(xmp.clone());
-    assert_eq!(exposure_rendered(&photo, &brighter, with_xmp).0, 1.5);
-    let (exposure, _) = exposure_rendered(&photo, &brighter, |o| {
-        with_xmp(o);
-        o.exposure = Some(0.25);
-    });
+    assert_eq!(
+        exposure_rendered_with(
+            &photo,
+            &brighter,
+            Some(&empty_catalog),
+            Some(&with_sidecar),
+            with_xmp
+        )
+        .0,
+        1.5
+    );
+    let (exposure, _) = exposure_rendered_with(
+        &photo,
+        &brighter,
+        Some(&empty_catalog),
+        Some(&with_sidecar),
+        |o| {
+            with_xmp(o);
+            o.exposure = Some(0.25);
+        },
+    );
     assert_eq!(exposure, 0.25);
 
     // With a catalog the sidecar is not read: a photo the catalog has no edit of
-    // starts from the raw defaults. (The catalog was made before the sidecar, which
-    // adding the folder would have imported.)
-    let (exposure, _) = exposure_rendered(&photo, &brighter, |o| o.catalog = Some(catalog.clone()));
+    // starts from the raw defaults.
+    let catalog = dir.path().join("photos.rawmakase");
+    let (exposure, _) = exposure_rendered_with(
+        &photo,
+        &brighter,
+        Some(&empty_catalog),
+        Some(&with_sidecar),
+        |o| o.catalog = Some(catalog.clone()),
+    );
     assert_eq!(exposure, 0.7);
 }
 
@@ -217,6 +258,8 @@ fn render_refuses_an_existing_output_without_overwrite() {
                 context: &context_for,
                 libraries: &Default::default(),
                 raw_defaults: &|| raw_defaults.clone(),
+                catalog_edit: None,
+                legacy_sidecar: None,
             },
             Cancel::NEVER,
             console,
@@ -235,6 +278,8 @@ fn render_refuses_an_existing_output_without_overwrite() {
                 context: &context_for,
                 libraries: &Default::default(),
                 raw_defaults: &|| raw_defaults.clone(),
+                catalog_edit: None,
+                legacy_sidecar: None,
             },
             Cancel::NEVER,
             console,
@@ -274,6 +319,8 @@ fn render_asks_for_what_the_desktop_keeps_only_when_it_needs_it() {
                     context: &context_for,
                     libraries: &Default::default(),
                     raw_defaults: &read_defaults,
+                    catalog_edit: None,
+                    legacy_sidecar: None,
                 },
                 Cancel::NEVER,
                 console,
@@ -290,10 +337,10 @@ fn render_asks_for_what_the_desktop_keeps_only_when_it_needs_it() {
     assert_eq!(render_to("out.tif", &|o| o.quality = Some(80)), (false, 0));
     // An explicit recipe needs no raw defaults.
     let explicit = dir.path().join("explicit.json");
-    let metadata = crate::photo::open(&photo, &crate::photo::LensProfiles::none())
+    let metadata = photo::open(&photo, &photo::LensProfiles::none())
         .unwrap()
         .metadata;
-    crate::presets::save_preset(&explicit, &Recipe::default(), &metadata).unwrap();
+    presets::save_preset(&explicit, &Recipe::default(), &metadata).unwrap();
     assert_eq!(
         render_to("recipe.tif", &|o| o.recipe = Some(explicit.clone())),
         (true, 0)
@@ -330,6 +377,8 @@ fn render_writes_a_jpeg_at_the_quality_asked_for() {
                     context: &context_for,
                     libraries: &Default::default(),
                     raw_defaults: &|| raw_defaults.clone(),
+                    catalog_edit: None,
+                    legacy_sidecar: None,
                 },
                 Cancel::NEVER,
                 console,
@@ -381,6 +430,8 @@ fn render_batch_writes_its_jpegs_at_the_quality_asked_for() {
                     context: &context_for,
                     libraries: &Default::default(),
                     raw_defaults: &RawDefaults::default,
+                    catalog_edit: None,
+                    legacy_sidecar: None,
                 },
                 Cancel::NEVER,
                 console,
@@ -437,6 +488,8 @@ fn render_batch_skips_existing_outputs_and_reports_failed_jobs() {
                 context: &context_for,
                 libraries: &Default::default(),
                 raw_defaults: &RawDefaults::default,
+                catalog_edit: None,
+                legacy_sidecar: None,
             },
             Cancel::NEVER,
             console,
@@ -455,8 +508,8 @@ fn render_batch_skips_existing_outputs_and_reports_failed_jobs() {
     assert!(out("new.tif").is_file());
 }
 
-fn tap() -> crate::rendered::Rendered {
-    crate::rendered::Rendered {
+fn tap() -> rendered::Rendered {
+    rendered::Rendered {
         width: 2,
         height: 1,
         pixels: vec![[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]],
@@ -492,7 +545,7 @@ fn stage_taps_never_replace_raws_their_source_or_unasked_files() {
 /// An output whose format can't hold the space is refused before anything is read.
 #[test]
 fn prophoto_is_refused_outside_tiff() {
-    use crate::color::OutputSpace;
+    use rawmakase_model::color::OutputSpace;
     for name in ["a.jpg", "a.png"] {
         let refused = check_output(std::path::Path::new(name), OutputSpace::ProPhoto);
         assert!(refused.unwrap_err().to_string().contains("TIFF"), "{name}");
@@ -545,6 +598,8 @@ fn render_and_render_batch_with_gpu_flag_match_cpu_output() {
                         context: &context_for,
                         libraries: &Default::default(),
                         raw_defaults: &RawDefaults::default,
+                        catalog_edit: None,
+                        legacy_sidecar: None,
                     },
                     Cancel::NEVER,
                     console,
@@ -608,6 +663,8 @@ fn render_and_render_batch_with_gpu_flag_match_cpu_output() {
                     context: &context_for,
                     libraries: &Default::default(),
                     raw_defaults: &RawDefaults::default,
+                    catalog_edit: None,
+                    legacy_sidecar: None,
                 },
                 Cancel::NEVER,
                 console,
@@ -675,6 +732,8 @@ fn an_xmp_keeps_the_upright_it_records() {
                     context: &context_for,
                     libraries: &Default::default(),
                     raw_defaults: &RawDefaults::default,
+                    catalog_edit: None,
+                    legacy_sidecar: None,
                 },
                 Cancel::NEVER,
                 console,
@@ -701,13 +760,13 @@ fn the_command_lines_jpeg_xl_is_lossless() {
 fn a_fast_hdr_export_is_an_hdr_export() {
     let dir = tempfile::tempdir().unwrap();
     let photo = chart(dir.path(), "chart.dng");
-    let metadata = crate::photo::open(&photo, &crate::photo::LensProfiles::none())
+    let metadata = photo::open(&photo, &photo::LensProfiles::none())
         .unwrap()
         .metadata;
     let mut hdr = Recipe::for_metadata(&metadata);
     hdr.hdr.enabled = true;
     let recipe = dir.path().join("hdr.json");
-    crate::presets::save_preset(&recipe, &hdr, &metadata).unwrap();
+    presets::save_preset(&recipe, &hdr, &metadata).unwrap();
     let out = dir.path().join("fast-hdr.tif");
     let options = Render {
         input: photo,
@@ -724,6 +783,8 @@ fn a_fast_hdr_export_is_an_hdr_export() {
                 context: &context_for,
                 libraries: &Default::default(),
                 raw_defaults: &RawDefaults::default,
+                catalog_edit: None,
+                legacy_sidecar: None,
             },
             Cancel::NEVER,
             console,
@@ -769,6 +830,8 @@ fn the_context_is_made_as_gpu_asks() {
                     context: &context,
                     libraries: &Default::default(),
                     raw_defaults: &RawDefaults::default,
+                    catalog_edit: None,
+                    legacy_sidecar: None,
                 },
                 Cancel::NEVER,
                 console,
@@ -807,6 +870,8 @@ fn a_stage_tap_writes_the_tone_rules_diagnostics_only_when_asked() {
                     context: &context_for,
                     libraries: &Default::default(),
                     raw_defaults: &RawDefaults::default,
+                    catalog_edit: None,
+                    legacy_sidecar: None,
                 },
                 Cancel::NEVER,
                 console,
@@ -830,10 +895,10 @@ fn a_stage_tap_writes_the_tone_rules_diagnostics_only_when_asked() {
 /// the desktop says it: a Guided Upright whose one guide can't be solved.
 #[test]
 fn render_says_what_its_export_noted() {
-    use crate::model::transform::{UprightGuide, UprightMode};
+    use model::transform::{UprightGuide, UprightMode};
     let dir = tempfile::tempdir().unwrap();
     let photo = chart(dir.path(), "chart.dng");
-    let metadata = crate::photo::open(&photo, &crate::photo::LensProfiles::none())
+    let metadata = photo::open(&photo, &photo::LensProfiles::none())
         .unwrap()
         .metadata;
     let mut guided = Recipe::for_metadata(&metadata);
@@ -844,13 +909,7 @@ fn render_says_what_its_export_noted() {
     }];
     // A preset can't hold Guided's guides: an edit an older release saved
     // beside the photo can.
-    crate::catalog::legacy_sidecar::save(
-        &photo,
-        &guided,
-        &crate::export_settings::ExportOptions::default(),
-        dir.path(),
-    )
-    .unwrap();
+    let sidecar = |_: &Path| Ok(Some(guided.clone()));
     let out = dir.path().join("guided.tif");
     let options = Render {
         input: photo,
@@ -865,6 +924,8 @@ fn render_says_what_its_export_noted() {
                 context: &context_for,
                 libraries: &Default::default(),
                 raw_defaults: &RawDefaults::default,
+                catalog_edit: None,
+                legacy_sidecar: Some(&sidecar),
             },
             Cancel::NEVER,
             console,
@@ -882,10 +943,10 @@ fn render_says_what_its_export_noted() {
 /// measure.
 #[test]
 fn render_says_why_its_xmp_corrected_guides_only_partly() {
-    use crate::model::transform::{UprightGuide, UprightMode};
+    use model::transform::{UprightGuide, UprightMode};
     let dir = tempfile::tempdir().unwrap();
     let photo = chart(dir.path(), "chart.dng");
-    let metadata = crate::photo::open(&photo, &crate::photo::LensProfiles::none())
+    let metadata = photo::open(&photo, &photo::LensProfiles::none())
         .unwrap()
         .metadata;
     let mut guided = Recipe::for_metadata(&metadata);
@@ -897,13 +958,7 @@ fn render_says_why_its_xmp_corrected_guides_only_partly() {
         guide([0.8, 0.1], [0.73, 0.9]),
         guide([0.5, 0.5], [0.5, 0.505]),
     ];
-    crate::catalog::legacy_sidecar::save(
-        &photo,
-        &guided,
-        &crate::export_settings::ExportOptions::default(),
-        dir.path(),
-    )
-    .unwrap();
+    let sidecar = |_: &Path| Ok(Some(guided.clone()));
     // Auto Settings measure the photo, so the XMP is applied on its decode.
     let auto = dir.path().join("auto.xmp");
     std::fs::write(
@@ -926,6 +981,8 @@ fn render_says_why_its_xmp_corrected_guides_only_partly() {
                 context: &context_for,
                 libraries: &Default::default(),
                 raw_defaults: &RawDefaults::default,
+                catalog_edit: None,
+                legacy_sidecar: Some(&sidecar),
             },
             Cancel::NEVER,
             console,
@@ -970,6 +1027,8 @@ fn a_render_adds_no_decode_to_the_desktops_cache() {
                 context: &context,
                 libraries: &Default::default(),
                 raw_defaults: &RawDefaults::default,
+                catalog_edit: None,
+                legacy_sidecar: None,
             },
             Cancel::NEVER,
             console,
@@ -1083,8 +1142,8 @@ fn render_applies_a_picture_style_raw_default_rule() {
     std::fs::write(&photo, fujifilm_classic_chrome_dng()).unwrap();
     let preset = exposure_xmp(dir.path(), "Classic Chrome Boost.xmp", "+1.25");
 
-    let mut desktop = crate::raw_defaults::RawDefaults {
-        master: crate::raw_defaults::DefaultChoice::Adobe,
+    let mut desktop = raw_defaults::RawDefaults {
+        master: raw_defaults::DefaultChoice::Adobe,
         camera_overrides: false,
         cameras: vec![],
         styles: vec![],
@@ -1092,7 +1151,7 @@ fn render_applies_a_picture_style_raw_default_rule() {
     desktop.set_style(
         "Fujifilm X-T5",
         "Classic Chrome",
-        crate::raw_defaults::DefaultChoice::Preset {
+        raw_defaults::DefaultChoice::Preset {
             id: preset.to_string_lossy().into_owned(),
             name: "Classic Chrome Boost".into(),
         },
@@ -1106,12 +1165,12 @@ fn render_applies_a_picture_style_raw_default_rule() {
     assert!((exposure - 1.25).abs() < 1e-4, "got {exposure}");
 
     // Also check a DefaultChoice::Profile style rule maps and resolves.
-    let mut profile_desktop = crate::raw_defaults::RawDefaults::default();
+    let mut profile_desktop = raw_defaults::RawDefaults::default();
     profile_desktop.set_style(
         "Fujifilm X-T5",
         "Classic Chrome",
-        crate::raw_defaults::DefaultChoice::Profile {
-            name: crate::camera_profiles::open::STANDARD.into(),
+        raw_defaults::DefaultChoice::Profile {
+            name: rawmakase_model::camera_profiles::open::STANDARD.into(),
             uuid: None,
         },
     );
@@ -1131,6 +1190,8 @@ fn render_applies_a_picture_style_raw_default_rule() {
                 context: &context_for,
                 libraries: &Default::default(),
                 raw_defaults: &|| profile_mapped.clone(),
+                catalog_edit: None,
+                legacy_sidecar: None,
             },
             Cancel::NEVER,
             console,
@@ -1138,9 +1199,57 @@ fn render_applies_a_picture_style_raw_default_rule() {
     });
     assert!(run.result.is_ok(), "{:?}: {}", run.result, run.err);
     assert!(run.err.is_empty(), "{}", run.err);
-    let saved = crate::presets::load_preset(&recipe_path).unwrap();
+    let saved = presets::load_preset(&recipe_path).unwrap();
     assert_eq!(
         saved.recipe.profile.as_ref().map(|p| p.name.as_str()),
-        Some(crate::camera_profiles::open::STANDARD)
+        Some(rawmakase_model::camera_profiles::open::STANDARD)
     );
+}
+
+/// Without catalog callbacks (as a catalog-free `rawmakase-cli` binary runs),
+/// file-only rendering succeeds and `--catalog` fails cleanly before rendering.
+#[test]
+fn render_without_catalog_callbacks_renders_files_and_refuses_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "photo.dng");
+    let headless = Desktop {
+        context: &context_for,
+        libraries: &Default::default(),
+        raw_defaults: &RawDefaults::default,
+        catalog_edit: None,
+        legacy_sidecar: None,
+    };
+    let ok_out = dir.path().join("ok.tif");
+    let ok = run(|console| {
+        render(
+            &Render {
+                input: photo.clone(),
+                output: ok_out.clone(),
+                max_edge: 64,
+                ..Default::default()
+            },
+            &headless,
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(ok.result.is_ok(), "{:?}: {}", ok.result, ok.err);
+    assert!(ok_out.is_file());
+
+    let denied = run(|console| {
+        render(
+            &Render {
+                input: photo,
+                output: dir.path().join("denied.tif"),
+                catalog: Some(dir.path().join("photos.rawmakase")),
+                max_edge: 64,
+                ..Default::default()
+            },
+            &headless,
+            Cancel::NEVER,
+            console,
+        )
+    });
+    let err = denied.result.unwrap_err().to_string();
+    assert!(err.contains("--catalog"), "{err}");
 }

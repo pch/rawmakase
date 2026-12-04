@@ -97,7 +97,7 @@ impl Editor {
     /// Opens the dialog from any of its entry points, even while a
     /// background task keeps the rest of the window busy.
     pub(in crate::app) fn open_report_issue(&mut self) {
-        if self.close_confirm {
+        if self.close.is_confirming_work() {
             return;
         }
         self.preferences.open = false;
@@ -144,7 +144,7 @@ impl Editor {
             // The surface as it presents now: a linear float surface switches to
             // its 8-bit format while the display shows no HDR.
             gpu: self.report_issue.gpu.clone().map(|mut gpu| {
-                if let Some(state) = &self.render_state {
+                if let Some(state) = self.presentation.render_state() {
                     let (format, color_space) = state.surface_format();
                     gpu.surface = diagnostics::surface(format, color_space);
                 }

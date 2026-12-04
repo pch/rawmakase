@@ -1402,8 +1402,9 @@ fn a_refresh_that_queues_photos_wakes_the_interface() {
 /// conversion renders differently ([`crate::develop::negatives_rendered`]); an edit
 /// without one keeps its identity, so its previews aren't. The review's case:
 /// 0.10.0's Standard previews of a negative, without the black point, stood in for
-/// Develop's render and counted as built; and those of the rendering before the
-/// print, through the profile's tone curve.
+/// Develop's render and counted as built; those of the rendering before the print,
+/// through the profile's tone curve; and those of the print before its toe and upper
+/// lift.
 #[test]
 fn a_converted_negatives_previews_follow_its_rendering() {
     let defaults = DevelopDefaults::default();
@@ -1438,8 +1439,11 @@ fn a_converted_negatives_previews_follow_its_rendering() {
     let now = |r: &EditRecord| identity(r, &defaults, "", Demosaic::Rawmakase);
     assert_eq!(now(&plain), before(&plain));
     assert_ne!(now(&negative), before(&negative));
-    // The rendering before the print (#1477's).
-    assert_ne!(now(&negative), at(&negative, Some("rawmakase-negative 2")));
+    // The rendering before the print (#1477's), and the print before its toe and
+    // upper lift (0.11.0's).
+    for rendered in ["rawmakase-negative 2", "rawmakase-negative 3"] {
+        assert_ne!(now(&negative), at(&negative, Some(rendered)), "{rendered}");
+    }
     assert_eq!(
         now(&negative),
         at(&negative, Some(crate::develop::negatives_rendered()))

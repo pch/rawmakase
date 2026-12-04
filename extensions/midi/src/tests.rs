@@ -13,6 +13,11 @@ use std::path::Path;
 pub(crate) struct Fake {
     ports: Mutex<Vec<Port>>,
     connected: Mutex<HashMap<String, Receive>>,
+    drop_delay: Mutex<Duration>,
+    /// Counts `ports()` calls observed while a previous connection to `"a"` is
+    /// still inside `Connection::drop`.
+    dropping_a: AtomicBool,
+    overlapped_polls: Mutex<usize>,
 }
 type Receive = Arc<Mutex<backend::Receive>>;
 
@@ -20,7 +25,17 @@ type Receive = Arc<Mutex<backend::Receive>>;
 struct Connection(Arc<Fake>, String);
 impl Drop for Connection {
     fn drop(&mut self) {
+        if self.1 == "a" {
+            self.0.dropping_a.store(true, Ordering::SeqCst);
+        }
+        let delay = *lock(&self.0.drop_delay);
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
         lock(&self.0.connected).remove(&self.1);
+        if self.1 == "a" {
+            self.0.dropping_a.store(false, Ordering::SeqCst);
+        }
     }
 }
 
@@ -29,6 +44,9 @@ impl Drop for Connection {
 pub(crate) struct Inputs(Arc<Fake>);
 impl Backend for Inputs {
     fn ports(&self) -> Vec<Port> {
+        if self.0.dropping_a.load(Ordering::SeqCst) {
+            *lock(&self.0.overlapped_polls) += 1;
+        }
         lock(&self.0.ports).clone()
     }
     fn connect(&self, port: &Port, receive: backend::Receive) -> Result<Box<dyn Any>, String> {
@@ -418,6 +436,78 @@ fn the_manifest_declares_this_program_adapter_and_panel() {
     ] {
         assert!(manifest.lines().any(|l| l == line), "{line}");
     }
+}
+
+/// Reconfiguring or removing a device waits for its previous listener thread
+/// to release its port lease and finish disconnecting before starting a
+/// replacement listener or reporting the device removed.
+#[test]
+fn reconfiguring_a_device_waits_for_old_listener_before_starting_the_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = Settings::default();
+    let id = settings.add(profiles::Profile::Loupedeck);
+    settings
+        .devices
+        .iter_mut()
+        .find(|d| d.id == id)
+        .unwrap()
+        .port = "Deck a".into();
+    settings.save(dir.path()).unwrap();
+
+    let inputs = Inputs::default();
+    *lock(&inputs.0.drop_delay) = Duration::from_millis(60);
+    inputs.plug("a");
+    let host = start(&inputs, dir.path());
+    host.wait_for(|r| {
+        sent(r, "adapter.device")
+            .iter()
+            .any(|d| d["device"] == "1" && d["state"] == "connected" && d["epoch"] == 1)
+    });
+    host.open_panel(PANEL).unwrap();
+
+    // Changing speed (sensitivity) restarts device 1's listener.
+    host.change(PANEL, "speed", json!(2)).unwrap();
+    assert_eq!(
+        *lock(&inputs.0.overlapped_polls),
+        0,
+        "replacement listener must not poll while the old listener is still disconnecting"
+    );
+    host.wait_for(|r| {
+        sent(r, "adapter.device")
+            .iter()
+            .any(|d| d["device"] == "1" && d["state"] == "connected" && d["epoch"] == 2)
+    });
+    let controls = host.open_panel(PANEL).unwrap();
+    let text = format!("{controls:?}");
+    assert!(
+        text.contains("\"Connected\""),
+        "reconfigured device should stay connected: {text}"
+    );
+    assert!(
+        !text.contains("already assigned"),
+        "old listener lease must not race the replacement listener: {text}"
+    );
+
+    // Removing the device must finish disconnecting before reporting Removed.
+    host.click(PANEL, "remove").unwrap();
+    let recorded = host.wait_for(|r| {
+        sent(r, "adapter.device")
+            .iter()
+            .any(|d| d["device"] == "1" && d["state"] == "removed")
+    });
+    let events: Vec<_> = sent(&recorded, "adapter.device")
+        .into_iter()
+        .filter(|d| d["device"] == "1")
+        .collect();
+    let disc2 = events
+        .iter()
+        .position(|d| d["state"] == "disconnected" && d["epoch"] == 2);
+    let removed = events.iter().position(|d| d["state"] == "removed");
+    assert!(
+        disc2.is_some() && disc2 < removed,
+        "old listener must finish disconnecting before Removed is reported: {events:?}"
+    );
+    host.finish().unwrap();
 }
 
 /// A control of the tree by id.

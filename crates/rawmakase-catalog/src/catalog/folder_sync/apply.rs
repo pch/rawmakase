@@ -191,151 +191,163 @@ impl Catalog {
             }
         }
         let computer = self.opener.computer.id.clone();
-        let (moved, protected, removed, folders_removed, skipped) = self.db.write(|w| {
-            // Where each destination goes, by this transaction's locations.
-            let placing = crate::catalog::ingest::Matcher::read(w, &computer)?;
-            let mut moved = Vec::new();
-            let mut protected = Vec::new();
-            let mut removed = Vec::new();
-            let mut skipped: Vec<NotChecked> = Vec::new();
-            let mut skip = |path: &Path, reason: &str| {
-                skipped.push(NotChecked {
-                    path: path.to_path_buf(),
-                    reason: reason.into(),
-                })
-            };
-            // The photo open in Develop, as its master: it follows only a
-            // verified match.
-            let open_master: Option<PhotoId> = match open {
-                Some(id) => w.read_optional(
-                    sql!("SELECT COALESCE(master_id, id) FROM photos WHERE id=?"),
-                    &[&id],
-                )?,
-                None => None,
-            };
-            // New roots made by this transaction, by directory.
-            let mut new_roots: HashMap<PathBuf, RootId> = HashMap::new();
-            for m in ready {
-                if let Some(reason) = unchanged(w, plan, &computer, m.photo, &m.from)? {
-                    skip(&m.from, reason);
-                    continue;
-                }
-                if open_master == Some(m.photo) && !m.verified {
-                    skip(&m.to, "open in Develop, and not verified");
-                    continue;
-                }
-                let folder = match &m.target {
-                    Target::Folder(root, logical) => {
-                        if !placed_as(&placing, m) {
-                            skip(&m.to, "its folder was located elsewhere since the scan");
-                            continue;
-                        }
-                        if known(w, *root, logical, &m.to)? {
-                            skip(&m.to, "a photo of the catalog is there now");
-                            continue;
-                        }
-                        folder_id(w, *root, logical)?
+        let (moved, protected, removed, folders_removed, skipped) =
+            self.db.write_immediate(|w| {
+                // Where each destination goes, by this transaction's locations.
+                let placing = crate::catalog::ingest::Matcher::read(w, &computer)?;
+                // Photos an unfinished file operation of any computer involves stay
+                // untouched so recovery still finds their rows as journalled.
+                let busy_photos = crate::catalog::file_ops::unresolved_photos(w)?;
+                let mut moved = Vec::new();
+                let mut protected = Vec::new();
+                let mut removed = Vec::new();
+                let mut skipped: Vec<NotChecked> = Vec::new();
+                let mut skip = |path: &Path, reason: &str| {
+                    skipped.push(NotChecked {
+                        path: path.to_path_buf(),
+                        reason: reason.into(),
+                    })
+                };
+                // The photo open in Develop, as its master: it follows only a
+                // verified match.
+                let open_master: Option<PhotoId> = match open {
+                    Some(id) => w.read_optional(
+                        sql!("SELECT COALESCE(master_id, id) FROM photos WHERE id=?"),
+                        &[&id],
+                    )?,
+                    None => None,
+                };
+                // New roots made by this transaction, by directory.
+                let mut new_roots: HashMap<PathBuf, RootId> = HashMap::new();
+                for m in ready {
+                    if let Some(reason) = unchanged(w, plan, &computer, m.photo, &m.from)? {
+                        skip(&m.from, reason);
+                        continue;
                     }
-                    Target::NewRoot(directory) => {
-                        let root = match new_roots.get(directory) {
-                            Some(root) => *root,
-                            None => {
-                                if !placed_as(&placing, m) {
-                                    skip(
-                                        &m.to,
-                                        "its folder was added to the catalog since the scan",
-                                    );
-                                    continue;
-                                }
-                                // As Add Folder adds a root: where it was added.
-                                let root: RootId = w.insert_returning_id(
+                    if open_master == Some(m.photo) && !m.verified {
+                        skip(&m.to, "open in Develop, and not verified");
+                        continue;
+                    }
+                    let family: Vec<PhotoId> = w.read(
+                        sql!("SELECT id FROM photos WHERE id=? OR master_id=?"),
+                        &[&m.photo, &m.photo],
+                    )?;
+                    if family.iter().any(|p| busy_photos.contains(p)) {
+                        skip(&m.from, "an unfinished file operation involves it");
+                        continue;
+                    }
+                    let folder = match &m.target {
+                        Target::Folder(root, logical) => {
+                            if !placed_as(&placing, m) {
+                                skip(&m.to, "its folder was located elsewhere since the scan");
+                                continue;
+                            }
+                            if known(w, *root, logical, &m.to)? {
+                                skip(&m.to, "a photo of the catalog is there now");
+                                continue;
+                            }
+                            folder_id(w, *root, logical)?
+                        }
+                        Target::NewRoot(directory) => {
+                            let root = match new_roots.get(directory) {
+                                Some(root) => *root,
+                                None => {
+                                    if !placed_as(&placing, m) {
+                                        skip(
+                                            &m.to,
+                                            "its folder was added to the catalog since the scan",
+                                        );
+                                        continue;
+                                    }
+                                    // As Add Folder adds a root: where it was added.
+                                    let root: RootId = w.insert_returning_id(
                                     sql!("INSERT INTO roots(original_path) VALUES(?) RETURNING id"),
                                     &[&directory.to_string_lossy()],
                                 )?;
-                                *new_roots.entry(directory.clone()).or_insert(root)
-                            }
-                        };
-                        folder_id(w, root, "")?
-                    }
-                };
-                let filename = m.to.file_name().unwrap_or_default().to_string_lossy();
-                let family: Vec<PhotoId> = w.read(
-                    sql!("SELECT id FROM photos WHERE id=? OR master_id=?"),
-                    &[&m.photo, &m.photo],
-                )?;
-                crate::catalog::stacks::leave_folder(w, m.photo, folder)?;
-                w.execute(
-                    sql!("UPDATE photos SET folder=?, filename=? WHERE id=? OR master_id=?"),
-                    &[&folder, &filename, &m.photo, &m.photo],
-                )?;
-                if m.verified {
-                    // The version the checksum was read from is the one found.
-                    let was: Option<String> = w.read_optional(
-                        sql!("SELECT identity FROM photo_checksums WHERE photo=?"),
-                        &[&m.photo],
-                    )?;
-                    let was: Option<Identity> =
-                        was.and_then(|text| serde_json::from_str(&text).ok());
-                    for member in &family {
-                        let refreshed = match &was {
-                            Some(was) => refresh_identity(w, *member, was, &m.identity)?,
-                            None => Refresh::Protected,
-                        };
-                        if refreshed == Refresh::Protected {
-                            protected.push(*member);
+                                    *new_roots.entry(directory.clone()).or_insert(root)
+                                }
+                            };
+                            folder_id(w, root, "")?
                         }
+                    };
+                    let filename = m.to.file_name().unwrap_or_default().to_string_lossy();
+                    crate::catalog::stacks::leave_folder(w, m.photo, folder)?;
+                    w.execute(
+                        sql!("UPDATE photos SET folder=?, filename=? WHERE id=? OR master_id=?"),
+                        &[&folder, &filename, &m.photo, &m.photo],
+                    )?;
+                    if m.verified {
+                        // The version the checksum was read from is the one found.
+                        let was: Option<String> = w.read_optional(
+                            sql!("SELECT identity FROM photo_checksums WHERE photo=?"),
+                            &[&m.photo],
+                        )?;
+                        let was: Option<Identity> =
+                            was.and_then(|text| serde_json::from_str(&text).ok());
+                        for member in &family {
+                            let refreshed = match &was {
+                                Some(was) => refresh_identity(w, *member, was, &m.identity)?,
+                                None => Refresh::Protected,
+                            };
+                            if refreshed == Refresh::Protected {
+                                protected.push(*member);
+                            }
+                        }
+                        w.execute(
+                            sql!("UPDATE photo_checksums SET identity=? WHERE photo=?"),
+                            &[&serde_json::to_string(&m.identity)?, &m.photo],
+                        )?;
+                    } else {
+                        // Its edit opens only if the file passes the check every
+                        // photo's does; its checksum and sequence are read again.
+                        w.execute(
+                            sql!("DELETE FROM photo_checksums WHERE photo=?"),
+                            &[&m.photo],
+                        )?;
+                        w.execute(
+                            sql!("DELETE FROM photo_sequences WHERE photo=?"),
+                            &[&m.photo],
+                        )?;
                     }
-                    w.execute(
-                        sql!("UPDATE photo_checksums SET identity=? WHERE photo=?"),
-                        &[&serde_json::to_string(&m.identity)?, &m.photo],
-                    )?;
-                } else {
-                    // Its edit opens only if the file passes the check every
-                    // photo's does; its checksum and sequence are read again.
-                    w.execute(
-                        sql!("DELETE FROM photo_checksums WHERE photo=?"),
-                        &[&m.photo],
-                    )?;
-                    w.execute(
-                        sql!("DELETE FROM photo_sequences WHERE photo=?"),
-                        &[&m.photo],
-                    )?;
+                    // Its editable preview, if the file found isn't what it was
+                    // built from.
+                    crate::catalog::editable_previews::note_found(w, m.photo, &m.identity)?;
+                    moved.push(m.photo);
                 }
-                // Its editable preview, if the file found isn't what it was
-                // built from.
-                crate::catalog::editable_previews::note_found(w, m.photo, &m.identity)?;
-                moved.push(m.photo);
-            }
-            for (id, path) in &removals {
-                if let Some(reason) = unchanged(w, plan, &computer, *id, path)? {
-                    skip(path, reason);
-                    continue;
+                for (id, path) in &removals {
+                    if let Some(reason) = unchanged(w, plan, &computer, *id, path)? {
+                        skip(path, reason);
+                        continue;
+                    }
+                    let copies: Vec<PhotoId> =
+                        w.read(sql!("SELECT id FROM photos WHERE master_id=?"), &[id])?;
+                    // The photo open in Develop, a copy made since included, stays.
+                    if open.is_some_and(|open| open == *id || copies.contains(&open)) {
+                        skip(path, "open in Develop");
+                        continue;
+                    }
+                    if busy_photos.contains(id) || copies.iter().any(|c| busy_photos.contains(c)) {
+                        skip(path, "an unfinished file operation involves it");
+                        continue;
+                    }
+                    for photo in copies.iter().chain([id]) {
+                        delete_photo(w, *photo)?;
+                        removed.push(*photo);
+                    }
                 }
-                let copies: Vec<PhotoId> =
-                    w.read(sql!("SELECT id FROM photos WHERE master_id=?"), &[id])?;
-                // The photo open in Develop, a copy made since included, stays.
-                if open.is_some_and(|open| open == *id || copies.contains(&open)) {
-                    skip(path, "open in Develop");
-                    continue;
+                // A synchronization adding nothing leaves Previous Import empty;
+                // Find on Disk adds nothing by design, and leaves it as it is.
+                if files.is_empty() && !finding {
+                    crate::catalog::ingest::new_batch(w, crate::catalog::ingest::ImportKind::Sync)?;
                 }
-                for photo in copies.iter().chain([id]) {
-                    delete_photo(w, *photo)?;
-                    removed.push(*photo);
+                let mut folders_removed = Vec::new();
+                for id in &gone_folders {
+                    if remove_if_empty(w, *id)? {
+                        folders_removed.push(*id);
+                    }
                 }
-            }
-            // A synchronization adding nothing leaves Previous Import empty;
-            // Find on Disk adds nothing by design, and leaves it as it is.
-            if files.is_empty() && !finding {
-                crate::catalog::ingest::new_batch(w, crate::catalog::ingest::ImportKind::Sync)?;
-            }
-            let mut folders_removed = Vec::new();
-            for id in &gone_folders {
-                if remove_if_empty(w, *id)? {
-                    folders_removed.push(*id);
-                }
-            }
-            Ok((moved, protected, removed, folders_removed, skipped))
-        })?;
+                Ok((moved, protected, removed, folders_removed, skipped))
+            })?;
         applied.moved = moved;
         applied.protected = protected;
         applied.removed = removed;

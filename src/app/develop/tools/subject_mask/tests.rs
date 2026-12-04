@@ -374,7 +374,10 @@ fn draw_masking_panel(e: &mut Editor) {
         |ui| e.mask_panel(ui),
     );
     output.textures_delta.clear();
-    e.finish_edit_frame(frame, &ctx);
+    e.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
 }
 
 /// A generator's name longer than a mask holds names its mask, and its
@@ -912,7 +915,10 @@ fn masking_panel_texts(e: &mut Editor) -> Vec<String> {
         |ui| e.mask_panel(ui),
     );
     output.textures_delta.clear();
-    e.finish_edit_frame(frame, &ctx);
+    e.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     let mut out = Vec::new();
     output.shapes.iter().for_each(|s| walk(&s.shape, &mut out));
     out
@@ -1171,7 +1177,10 @@ fn masking_panel_tree(e: &mut Editor, events: Vec<egui::Event>) -> egui::accessk
         |ui| e.mask_panel(ui),
     );
     output.textures_delta.clear();
-    e.finish_edit_frame(frame, &ctx);
+    e.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     output
         .platform_output
         .accesskit_update

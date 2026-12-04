@@ -34,7 +34,7 @@ pub struct Command {
     /// The model's output with the gain applied, three little-endian f32 planes at the
     /// padded sensor size, and a JSON beside it with the layout and gain.
     pub dump: Option<PathBuf>,
-    /// The user's AI Denoise cache (`rawmakase::app::user_ai_denoise_cache`), or
+    /// The user's AI Denoise cache (`rawmakase::session::user_ai_denoise_cache`), or
     /// `None` for a throwaway one.
     pub cache: Option<AiCache>,
     /// Time Develop's renders while Amount moves: a Fit view of this long edge and a

@@ -79,7 +79,7 @@ impl Editor {
             || self.merge_hdr.dialog_open()
             || self.merge_pano.dialog_open()
             || self.edit_in.asking.is_some()
-            || self.quit_asked
+            || self.close.is_asking_to_quit()
     }
     /// Carries out what the Library asked for this frame, in the order it asked
     /// (`library::outbox`). A request that opens a window (Remove Copy, Remove Folder,
@@ -355,30 +355,128 @@ impl Editor {
             crate::app::library::Pace::Background
         }
     }
-    /// What goes on without the interface, including while the window is not
-    /// drawn: control requests, worker results (a photo loading, an export
-    /// finishing) and saving what they changed. Each only takes what is new,
-    /// so running it twice in a pass changes nothing.
-    pub(in crate::app) fn background(&mut self, ctx: &egui::Context) {
-        self.control_commands(ctx);
-        self.extensions_frame(ctx);
+    /// Active monotonic clock reading: `host.now` while inside [`Self::tick`],
+    /// or `Instant::now()` when called directly outside a tick.
+    pub(in crate::app) fn now(&self) -> std::time::Instant {
+        self.tick_now.unwrap_or_else(std::time::Instant::now)
+    }
+    /// Ask the host to schedule the next display frame (never spin synchronously).
+    pub(in crate::app) fn schedule_frame(&mut self) {
+        self.schedule.request_frame();
+    }
+    /// Ask the host to wake no later than `at`.
+    pub(in crate::app) fn schedule_at(&mut self, at: std::time::Instant) {
+        self.schedule.request_at(at);
+    }
+    /// Ask the host to wake after `delay` from [`Self::now`].
+    pub(in crate::app) fn schedule_after(&mut self, delay: Duration) {
+        let now = self.now();
+        self.schedule.request_after(now, delay);
+    }
+    /// Two-tier host tick: advances background work, polls and timers and
+    /// drains accumulated frame/timer wake requests into a
+    /// [`crate::app::shell::host::TickSchedule`].
+    ///
+    /// Host contract:
+    /// - Call `tick` after any batch of `&mut Editor` calls, whenever a worker
+    ///   invokes [`crate::app::shell::host::Wake`], and when the previously
+    ///   returned [`crate::app::shell::host::TickSchedule::next_deadline`] elapses.
+    /// - `TickSchedule { immediate: true, .. }` means "schedule the next
+    ///   display frame" — never spin synchronously.
+    ///
+    /// Ungated work runs even when `!host.visible` (occluded/minimized).
+    /// Visible-only background polls run only when `host.visible` is `true`,
+    /// preserving the after-Develop-frame order of `add_merged` / `add_stitched`
+    /// / `add_edits`. View-driven work (`publish_shown`, `smart_editor_window`,
+    /// `updates.receipt.acknowledge()`, `folder_sync` review modal opening, and
+    /// `library.poll_previews`) stays in the view.
+    pub(in crate::app) fn tick(
+        &mut self,
+        host: crate::app::shell::host::HostState,
+    ) -> crate::app::shell::host::TickSchedule {
+        let ctx = self.context.clone();
+        self.tick_with_ctx(host, &ctx)
+    }
+    fn tick_with_ctx(
+        &mut self,
+        host: crate::app::shell::host::HostState,
+        ctx: &egui::Context,
+    ) -> crate::app::shell::host::TickSchedule {
+        let prev_now = self.tick_now.replace(host.now);
+        self.host = host;
+        self.tick_ungated(host, ctx);
+        if host.visible {
+            self.tick_visible_before_frame();
+            self.tick_visible_after_frame();
+        }
+        let schedule = self.schedule.drain(host.now);
+        self.tick_now = prev_now;
+        schedule
+    }
+    /// Ungated tier: runs even when the window is occluded or minimized.
+    fn tick_ungated(&mut self, host: crate::app::shell::host::HostState, ctx: &egui::Context) {
+        self.control_commands_at(host.now, ctx);
+        self.extensions_frame_at(host.now);
         self.events(ctx);
+        self.finish_pending_treatment();
         self.end_aiming_off_mask();
         self.end_command_input_when_stale();
-        self.finish_paused_turn(ctx);
+        self.finish_paused_turn_at(host.now, host.focused && host.pointer_down);
         // A batch finished or steps waiting, while the window is not drawn too.
         self.sync_undo();
         self.run_auto_sync();
-        self.save_when_due(ctx);
+        self.save_when_due_at(host.now);
         // Files an external editor may save, followed in front or behind.
-        self.watch_sent(ctx);
+        self.watch_sent_at(host.now, ctx);
         // Once work has gone quiet, what it freed goes back to the system.
-        if let Some(after) = self.freed.poll() {
-            ctx.request_repaint_after(after);
+        if let Some(after) = self.freed.poll_at(host.now) {
+            self.schedule_after(after);
         }
         // Work a request started (a command's output) slows the next photo,
         // whether or not the window is drawn.
         self.pace_editable_builds();
+        self.reconcile_view();
+    }
+    /// `host.visible`-gated polls that run before the Develop frame.
+    fn tick_visible_before_frame(&mut self) {
+        if self.module == Module::Develop {
+            self.ensure_aspect_read();
+        }
+        self.poll_update_replies();
+        self.themes.poll_state();
+        // Bursts of photos added are stacked in the Library alone, with
+        // nothing over it and nothing else changing the catalog.
+        let stack_bursts = self.module == Module::Library
+            && !self.onboarding.visible
+            && !self.activity.is_busy()
+            && !self.workspace_modal()
+            && !self.close.is_confirming_work();
+        if stack_bursts && let Some(library) = &mut self.library {
+            library.make_import_stacks();
+        }
+        self.poll_preview_builds();
+        self.poll_editable_builds();
+    }
+    /// `host.visible`-gated polls that run after the Develop frame, preserving
+    /// their after-Develop-frame order.
+    fn tick_visible_after_frame(&mut self) {
+        // A merged DNG waiting for the catalog, retried until nothing holds it.
+        self.add_merged();
+        self.add_stitched();
+        // Edit In's TIFFs too.
+        self.add_edits();
+        self.poll_folder_sync_state();
+        self.poll_file_recovery();
+    }
+    /// What goes on without the interface, including while the window is not
+    /// drawn: control requests, worker results (a photo loading, an export
+    /// finishing) and saving what they changed. Each only takes what is new,
+    /// so running it twice in a pass changes nothing.
+    #[cfg(test)]
+    pub(in crate::app) fn background(&mut self, ctx: &egui::Context) {
+        let host = host_state_from_ctx(ctx, false);
+        let schedule = self.tick_with_ctx(host, ctx);
+        apply_tick_schedule(ctx, schedule);
     }
     /// The editable builds' pace from now on: the edited previews'. Set after
     /// whatever can start or end work, so the next photo never starts at a
@@ -398,26 +496,22 @@ impl Editor {
         keys.set_menu_chords(self.menu_chords(&ctx, self.native_menu));
         // Before any field takes this frame's keys, or gives them up.
         let typing = ctx.text_edit_focused();
+        let host = host_state_from_ctx(&ctx, true);
+        let prev_now = self.tick_now.replace(host.now);
+        self.host = host;
         // Already done by `logic` this pass in the app; a pass run without it
         // (a test's) still takes requests and results here.
-        self.background(&ctx);
+        self.tick_ungated(host, &ctx);
         self.take_library_messages();
         if let Some(library) = &mut self.library {
             library.external_editors = self.edit_in.names();
         }
         let work = self.running_work();
         self.messages.set_work(&ctx, work);
-        self.poll_updates(&ctx);
-        self.themes.poll(&ctx);
+        // Strictly view-driven: acknowledge update receipt once a frame draws.
+        self.acknowledge_update_receipt();
         // Checksums are read only while nothing heavier reads files.
         let busy = self.session.checksums_paused || self.work_pauses_checksums();
-        // Bursts of photos added are stacked in the Library alone, with
-        // nothing over it and nothing else changing the catalog.
-        let stack_bursts = self.module == Module::Library
-            && !self.onboarding.visible
-            && !self.activity.is_busy()
-            && !self.workspace_modal()
-            && !self.close_confirm;
         // Edited previews take more than two cores only while the Library is
         // in front and nothing else renders, so Develop, exports and preview
         // builds keep the computer.
@@ -432,12 +526,9 @@ impl Editor {
             library.set_map(self.map.source());
             library.publish_shown();
             library.poll_previews(&ctx);
-            if stack_bursts {
-                library.make_import_stacks();
-            }
         }
-        self.poll_preview_builds();
-        self.poll_editable_builds();
+        self.tick_visible_before_frame();
+        self.themes.apply_if_dirty(&ctx);
         // Entering a module draws its chrome: the whole-window mode belongs to
         // the module it was turned on in.
         let loupe = self.library.as_ref().is_some_and(|l| l.loupe_open());
@@ -552,23 +643,24 @@ impl Editor {
             // Last in the frame's edit: the steps move the photo the frame ends on.
             self.slider_key_steps(&ctx);
             self.slider_keys_label(&ctx);
-            self.finish_edit_frame(frame, &ctx);
+            self.finish_edit_frame(
+                frame,
+                crate::app::develop::editing::frame_input_from_ctx(&ctx),
+            );
         }
         // The sliders went (the Library, the panel hidden) with a label held.
         self.end_peek_not_drawn();
         // As the toolbar's Before button, held.
         self.end_before_peek_not_drawn();
+        // The Profile menu went with the adjustments, its preview showing.
+        self.end_menu_profile_hover_not_drawn();
         if self.chrome.hidden(self.module) {
             title_bar_pad(ui);
         }
         self.library_requests(&ctx);
-        // A merged DNG waiting for the catalog, retried until nothing holds it.
-        self.add_merged();
-        self.add_stitched();
-        // Edit In's TIFFs too.
-        self.add_edits();
-        self.poll_folder_sync();
-        self.poll_file_recovery();
+        self.tick_visible_after_frame();
+        // Strictly view-driven: opens the folder-sync review modal once ready.
+        self.open_folder_sync_review_if_ready();
         if let Some(library) = &mut self.library
             && library.take_reread_finished()
         {
@@ -622,37 +714,12 @@ impl Editor {
         #[cfg(target_os = "macos")]
         self.update_native_menu(&ctx);
         crate::app::shell::panels::keep_resize_cursor(&ctx);
-        let collapsed = ctx.data(|d| {
-            d.get_temp::<std::collections::BTreeSet<String>>(
-                crate::app::ui::widgets::collapsed_sections_id(),
-            )
-        });
-        if let Some(collapsed) = collapsed
-            && collapsed != self.session.collapsed
-        {
-            self.session.collapsed = collapsed;
-            let _ = self.save_session();
-        }
-        let expanded = ctx.data(|d| {
-            d.get_temp::<std::collections::BTreeSet<String>>(
-                crate::app::ui::widgets::expanded_sections_id(),
-            )
-        });
-        if let Some(expanded) = expanded
-            && expanded != self.session.expanded
-        {
-            self.session.expanded = expanded;
-            let _ = self.save_session();
-        }
-        let solo = ctx.data(|d| {
-            d.get_temp::<std::collections::BTreeSet<String>>(
-                crate::app::ui::widgets::solo_sections_id(),
-            )
-        });
-        if let Some(solo) = solo
-            && solo != self.session.solo
-        {
-            self.session.solo = solo;
+        if crate::app::ui::widgets::collect_sections(
+            &ctx,
+            &mut self.session.collapsed,
+            &mut self.session.expanded,
+            &mut self.session.solo,
+        ) {
             let _ = self.save_session();
         }
         self.remember_maximized(&ctx);
@@ -682,6 +749,9 @@ impl Editor {
             self.messages.line_rect(),
         );
         self.messages.show(&ctx);
+        let schedule = self.schedule.drain(host.now);
+        self.tick_now = prev_now;
+        apply_tick_schedule(&ctx, schedule);
     }
     /// What the Library said since last asked is said by the app.
     pub(in crate::app) fn take_library_messages(&mut self) {
@@ -691,7 +761,7 @@ impl Editor {
     }
     /// Saves the session when the window is maximized or restored. A minimized
     /// window keeps what it was: Windows reports it as not maximized. On macOS
-    /// the state comes from AppKit (`platform::titlebar::refresh_window_state`).
+    /// the state comes from AppKit (`window_platform::titlebar::refresh_window_state`).
     pub(in crate::app) fn remember_maximized(&mut self, ctx: &egui::Context) {
         let (maximized, now) = ctx.input(|i| {
             let viewport = i.viewport();
@@ -1208,7 +1278,10 @@ impl Editor {
             .show(ui, |ui| {
                 // The bar is the title bar on macOS: its empty space moves the
                 // window, and a double click does what System Settings says.
-                crate::platform::titlebar::drag(ui, ui.max_rect().expand2(Vec2::new(18., 0.)));
+                crate::window_platform::titlebar::drag(
+                    ui,
+                    ui.max_rect().expand2(Vec2::new(18., 0.)),
+                );
                 // Beside the sidebar, which holds the traffic lights, its
                 // toggle, the catalog menu, Preferences and the shortcuts.
                 ui.horizontal_centered(|ui| {
@@ -1341,6 +1414,7 @@ impl Editor {
             self.view.alt_view = None;
             self.presets.preview = None;
             self.looks.hover = None;
+            self.looks.menu_hover = None;
             self.schedule();
         }
         // On the photo's backdrop with Develop's margin, under the toolbar.
@@ -1563,7 +1637,7 @@ impl Editor {
                     Vec2::new(ui.available_width(), BAR_HEIGHT),
                     egui::Sense::hover(),
                 );
-                crate::platform::titlebar::drag(ui, row.expand2(Vec2::new(8., 0.)));
+                crate::window_platform::titlebar::drag(ui, row.expand2(Vec2::new(8., 0.)));
                 // The bar's separator line takes its bottom point, so the bar
                 // centres its buttons above it; so does this row.
                 let line = ui.visuals().widgets.noninteractive.bg_stroke.width.round();
@@ -2451,59 +2525,158 @@ impl Editor {
             || self.library.as_ref().is_some_and(|l| l.has_drafts())
     }
     /// Saves the open edit once due, or wakes the app when it will be.
-    fn save_when_due(&mut self, ctx: &egui::Context) {
-        self.autosave(ctx);
+    fn save_when_due(&mut self, _ctx: &egui::Context) {
+        self.save_when_due_at(self.now());
+    }
+    fn save_when_due_at(&mut self, now: std::time::Instant) {
+        self.autosave_at(now);
         // For a quit the close guard doesn't see (the Dock, logging out).
         // Ask before quitting sends a Dock quit or a logout through the close
         // guard too, so it asks, and never past a question already open.
-        crate::platform::quit::set_work_pending(
-            self.quitting_would_cut_off_work() || self.confirm_quit,
+        crate::window_platform::quit::set_work_pending(
+            self.quitting_would_cut_off_work() || self.close.confirm_quit(),
         );
-        if let Some(due) = self.document.edit.save_state().due_in() {
+        if let Some(due) = self.document.edit.save_state().due_in_at(now) {
             // Just after it is due, so the frame finds it ready.
-            ctx.request_repaint_after(due + Duration::from_millis(10));
+            self.schedule_after(due + Duration::from_millis(10));
         }
     }
     /// Keep editing, in the pending work's window: the close is given up, and
     /// the next one asks again if Ask before quitting is on.
     pub(in crate::app) fn keep_editing(&mut self) {
-        self.close_confirm = false;
-        self.close_after_work = false;
-        self.quit_confirmed = false;
+        self.close.keep_editing();
     }
+
+    /// Evaluates a host window-close event (`CloseRequested`) through the close
+    /// guard, returning whether the host should allow closing or defer with a
+    /// confirmation modal.
+    pub(in crate::app) fn on_close_requested(
+        &mut self,
+        now: Instant,
+    ) -> crate::app::shell::close::QuitDecision {
+        use crate::app::shell::close::{CloseDecision, CloseOutcome, PendingModal, QuitDecision};
+        match self.close.on_close_requested() {
+            // Ask before quitting, when chosen: before the guard below saves anything.
+            CloseDecision::AskQuit => QuitDecision::Defer(PendingModal::ConfirmQuit),
+            CloseDecision::Evaluate { anyway } => {
+                let until = now + crate::app::shell::exit::DEADLINE;
+                // A file operation stops after the photo under way; closing
+                // waits for it, or goes anyway, saving nothing while it holds
+                // the catalog (the open edit was saved before it began, and the
+                // journal leaves what it cut short to recovery).
+                self.file_ops.stop();
+                let outcome = if !anyway && self.closing_waits_for().is_some() {
+                    CloseOutcome::WaitingForWork
+                } else if anyway && self.activity.is_changing_files() {
+                    CloseOutcome::Ready
+                } else {
+                    match self.flush_by(until) {
+                        Flushed::Saved => CloseOutcome::Ready,
+                        Flushed::Late => CloseOutcome::SaveLate,
+                        Flushed::Failed => CloseOutcome::SaveFailed,
+                    }
+                };
+                self.close.evaluate_decision(outcome, until)
+            }
+        }
+    }
+
+    /// Evaluates a host application-quit event (`QuitRequested`, such as Dock
+    /// quit, Cmd+Q, or logout) through the same close guard as
+    /// [`Self::on_close_requested`].
+    #[allow(dead_code)]
+    pub(in crate::app) fn on_quit_requested(
+        &mut self,
+        now: Instant,
+    ) -> crate::app::shell::close::QuitDecision {
+        self.on_close_requested(now)
+    }
+
+    /// Records the user's answer to `"Quit RAWmakase?"`, returning
+    /// [`crate::app::shell::close::QuitDecision::ExitNow`] when the host should
+    /// now close the window.
+    pub(in crate::app) fn answer_quit_prompt(
+        &mut self,
+        quit: bool,
+    ) -> Option<crate::app::shell::close::QuitDecision> {
+        self.close
+            .answer_quit(quit)
+            .then_some(crate::app::shell::close::QuitDecision::ExitNow)
+    }
+
+    /// Cancels blocking work for the `"Close anyway"` / `"Cancel it and close"`
+    /// / `"Stop sending and close"` modal action and tells the host to close.
+    pub(in crate::app) fn close_anyway_from_pending_work(
+        &mut self,
+    ) -> crate::app::shell::close::QuitDecision {
+        let waits_for = self.closing_waits_for();
+        self.automation.cancel_outputs();
+        self.cancel_merge_hdr();
+        self.cancel_merge_pano();
+        self.stop_all_deliveries();
+        if let Some(library) = &mut self.library {
+            library.cancel_sidecar_save();
+        }
+        // Only when it is Auto Sync that closing goes without: the
+        // steps not written yet then stay on the open photo alone.
+        // Behind other work, they are still written before closing.
+        if waits_for.as_deref() == Some(AUTO_SYNC) {
+            self.abandon_auto_sync();
+        }
+        self.close.request_close_anyway();
+        crate::app::shell::close::QuitDecision::ExitNow
+    }
+
+    /// Drops unsaved edits and library drafts for the `"Close without saving"`
+    /// modal action and tells the host to close.
+    pub(in crate::app) fn close_without_saving_from_pending_work(
+        &mut self,
+    ) -> crate::app::shell::close::QuitDecision {
+        self.document.edit.forget_unsaved_changes();
+        if let Some(library) = &mut self.library {
+            library.discard_drafts();
+        }
+        self.close.close_without_saving();
+        crate::app::shell::close::QuitDecision::ExitNow
+    }
+
+    /// Polls whether the editor core wants the host to close the window now
+    /// (for example after Restart to Update finished staging, File ▸ Close, or
+    /// once blocking work and autosave finished while waiting to close).
+    pub(in crate::app) fn poll_quit_decision(
+        &mut self,
+    ) -> Option<crate::app::shell::close::QuitDecision> {
+        if self.close.take_host_close_request() {
+            return Some(crate::app::shell::close::QuitDecision::ExitNow);
+        }
+        if self.close.is_waiting_for_work()
+            && self.closing_waits_for().is_none()
+            && !self.autosave.busy()
+        {
+            self.close.finish_waiting_for_work();
+            return Some(crate::app::shell::close::QuitDecision::ExitNow);
+        }
+        None
+    }
+
+    /// Translates any pending [`Self::poll_quit_decision`] into egui viewport
+    /// commands.
+    pub(in crate::app) fn apply_pending_quit_decision(&mut self, ctx: &egui::Context) {
+        if let Some(decision) = self.poll_quit_decision() {
+            apply_quit_decision(ctx, decision);
+        }
+    }
+
     pub(in crate::app) fn pending_work(&mut self, ctx: &egui::Context) {
+        use crate::app::shell::close::PendingModal;
         // After this pass's edits, which `background` ran before.
         self.save_when_due(ctx);
         let closing = ctx.input(|i| i.viewport().close_requested());
-        // Ask before quitting, when chosen: before the guard below saves anything.
-        if closing && self.confirm_quit && !self.quit_confirmed && !self.close_anyway {
-            refuse_close(ctx);
-            self.quit_asked = true;
-        } else if closing {
-            let until = Instant::now() + crate::app::shell::exit::DEADLINE;
-            let anyway = std::mem::take(&mut self.close_anyway);
-            // A file operation stops after the photo under way; closing
-            // waits for it, or goes anyway, saving nothing while it holds
-            // the catalog (the open edit was saved before it began, and the
-            // journal leaves what it cut short to recovery).
-            self.file_ops.stop();
-            let flushed = if !anyway && self.closing_waits_for().is_some() {
-                None
-            } else if anyway && self.activity.is_changing_files() {
-                Some(Flushed::Saved)
-            } else {
-                Some(self.flush_by(until))
-            };
-            if flushed == Some(Flushed::Saved) {
-                self.quit_by = Some(until);
-            } else {
-                refuse_close(ctx);
-                self.close_confirm = true;
-                // Work still running, or a save still in flight, closes once done.
-                self.close_after_work = flushed != Some(Flushed::Failed);
-            }
+        if closing {
+            let decision = self.on_close_requested(Instant::now());
+            apply_quit_decision(ctx, decision);
         }
-        if self.quit_asked
+        if self.close.pending_modal() == Some(PendingModal::ConfirmQuit)
             && let Some(quit) = crate::app::ui::widgets::confirm_modal(
                 ctx,
                 "confirm-quit",
@@ -2513,19 +2686,12 @@ impl Editor {
                 &[("Cancel", false), ("Quit", true)],
                 false,
             )
+            && let Some(decision) = self.answer_quit_prompt(quit)
         {
-            self.quit_asked = false;
-            if quit {
-                self.quit_confirmed = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
+            apply_quit_decision(ctx, decision);
         }
-        if self.close_after_work && self.closing_waits_for().is_none() && !self.autosave.busy() {
-            self.close_confirm = false;
-            self.close_after_work = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-        if self.close_confirm {
+        self.apply_pending_quit_decision(ctx);
+        if self.close.pending_modal() == Some(PendingModal::PendingWork) {
             let waits_for = self.closing_waits_for();
             egui::Window::new("Work still pending").show(ctx, |ui| {
                 ui.label(if let Some(work) = &waits_for {
@@ -2553,31 +2719,12 @@ impl Editor {
                 if let Some(label) = anyway
                     && ui.button(label).clicked()
                 {
-                    self.automation.cancel_outputs();
-                    self.cancel_merge_hdr();
-                    self.cancel_merge_pano();
-                    self.stop_all_deliveries();
-                    if let Some(library) = &mut self.library {
-                        library.cancel_sidecar_save();
-                    }
-                    // Only when it is Auto Sync that closing goes without: the
-                    // steps not written yet then stay on the open photo alone.
-                    // Behind other work, they are still written before closing.
-                    if waits_for.as_deref() == Some(AUTO_SYNC) {
-                        self.abandon_auto_sync();
-                    }
-                    self.close_anyway = true;
-                    self.close_confirm = false;
-                    self.close_after_work = false;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    let decision = self.close_anyway_from_pending_work();
+                    apply_quit_decision(ctx, decision);
                 }
                 if waits_for.is_none() && ui.button("Close without saving").clicked() {
-                    self.document.edit.forget_unsaved_changes();
-                    if let Some(library) = &mut self.library {
-                        library.discard_drafts();
-                    }
-                    self.close_confirm = false;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    let decision = self.close_without_saving_from_pending_work();
+                    apply_quit_decision(ctx, decision);
                 }
             });
         }
@@ -2874,7 +3021,7 @@ pub(in crate::app) const BAR_HEIGHT: f32 = 44.;
 fn title_bar_pad(ui: &mut egui::Ui) {
     let corner = ui.max_rect().min;
     let width = fastframe_titlebar::footprint(ui.ctx(), BAR_HEIGHT).left + 24.;
-    crate::platform::titlebar::drag(
+    crate::window_platform::titlebar::drag(
         ui,
         egui::Rect::from_min_size(corner, egui::Vec2::new(width, BAR_HEIGHT)),
     );
@@ -2913,10 +3060,58 @@ pub(in crate::app) enum RestoreMaximized {
     Done,
 }
 
+/// Captures a [`crate::app::shell::host::HostState`] snapshot from an egui context.
+pub(in crate::app) fn host_state_from_ctx(
+    ctx: &egui::Context,
+    visible: bool,
+) -> crate::app::shell::host::HostState {
+    let (focused, pointer_down, closing) = ctx.input(|i| {
+        (
+            i.raw.focused,
+            i.pointer.primary_down(),
+            i.viewport().close_requested(),
+        )
+    });
+    crate::app::shell::host::HostState {
+        now: std::time::Instant::now(),
+        visible,
+        focused,
+        pointer_down,
+        text_focused: ctx.text_edit_focused(),
+        closing,
+    }
+}
+
+/// Applies a [`crate::app::shell::host::TickSchedule`] returned by [`Editor::tick`]
+/// to an egui context. `immediate: true` schedules the next display frame (never
+/// spinning synchronously).
+pub(in crate::app) fn apply_tick_schedule(
+    ctx: &egui::Context,
+    schedule: crate::app::shell::host::TickSchedule,
+) {
+    if schedule.immediate {
+        ctx.request_repaint();
+    } else if let Some(after) = schedule.next_deadline {
+        ctx.request_repaint_after(after);
+    }
+}
+
+/// Translates a core [`crate::app::shell::close::QuitDecision`] into egui
+/// viewport commands.
+fn apply_quit_decision(ctx: &egui::Context, decision: crate::app::shell::close::QuitDecision) {
+    match decision {
+        crate::app::shell::close::QuitDecision::Allow => {}
+        crate::app::shell::close::QuitDecision::Defer(_) => refuse_close(ctx),
+        crate::app::shell::close::QuitDecision::ExitNow => {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+}
+
 /// Keeps the window open for the "Work still pending" question, and shows it: Quit
 /// from the app menu (Cmd-Q) reaches a minimized window, where the question would
 /// stay hidden until the window was restored. Quit from the Dock reaches it too while
-/// work is pending (`platform::quit`).
+/// work is pending (`window_platform::quit`).
 fn refuse_close(ctx: &egui::Context) {
     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
     if ctx.input(|i| i.viewport().minimized == Some(true)) {
@@ -3003,6 +3198,42 @@ mod tests {
         assert!(editor.quitting_would_cut_off_work());
         editor.document.edit.save_state_mut().saved();
         assert!(!editor.quitting_would_cut_off_work());
+    }
+
+    #[test]
+    fn tick_drains_schedule_and_advances_autosave_deadline_deterministically() {
+        use crate::app::shell::host::HostState;
+        use std::time::{Duration, Instant};
+
+        let ctx = egui::Context::default();
+        let mut editor = crate::app::Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        let t0 = Instant::now();
+        editor.schedule_frame();
+        editor.document.edit.save_state_mut().mark_changed_at(t0);
+
+        let first = editor.tick(HostState::occluded(t0 + Duration::from_millis(100)));
+        assert!(first.immediate, "accumulated frame request should drain");
+        let deadline = first
+            .next_deadline
+            .expect("pending autosave should report a next deadline");
+        assert!(
+            deadline >= Duration::from_millis(500) && deadline <= Duration::from_millis(520),
+            "expected ~510ms remaining settle + margin, got {deadline:?}"
+        );
+
+        // Once settled past 600ms, tick no longer asks for a frame or autosave wait.
+        let after = editor.tick(HostState::visible_at(t0 + Duration::from_millis(700)));
+        assert!(!after.immediate);
+        assert!(
+            after.next_deadline.is_none()
+                || after.next_deadline.unwrap() > Duration::from_millis(500),
+            "unexpected deadline after settle: {after:?}"
+        );
     }
 }
 

@@ -91,7 +91,7 @@ Each part is one or more commits, and each leaves the app working:
 
 1. **The catalog**: the `editable_previews` table, removal, Set Copy as Master,
    Export as Catalog, and clears checked as saves are
-   (`edits::Original`, `Catalog::check_edit`, with the Sync Undo and Redo
+   (`edits::Original`, `Catalog::prepare_edit`, with the Sync Undo and Redo
    callers).
 2. **The copy's file**: export writes it, decode opens it and reads its record,
    with the render check.
@@ -481,7 +481,7 @@ refuse files that aren't copies, without writing one.
 | Writing the DNG and its record from the full-size decode | `rawmakase-export` (`export::editable_preview`), its tiles encoded by its own lossless JPEG encoder |
 | The record's format and reading it; opening a copy as a reduced image of the original's size, with highlights not recovered twice | `rawmakase-decode` (`editable_preview`). The DNG reader itself is unchanged |
 | Which photos have a copy, where it is, the original's identity, out of date, removal, Export as Catalog | `rawmakase-catalog` (`catalog::editable_previews`); it records files and never decodes them, and names each file after the identity it records |
-| The saving and opening rule | `edits::Original` in `rawmakase-interop`, used by `Catalog::check_edit` and `EditRecord::saved` |
+| The saving and opening rule | `edits::Original` in `rawmakase-interop`, used by `Catalog::prepare_edit` and `EditRecord::saved` |
 | Whether Develop opens an offline photo, and what is turned off | `app::library::Refusal` and Develop's tools |
 | Build, Discard, progress and cancellation | `app::library::editable_previews` and a row in `app::work` |
 

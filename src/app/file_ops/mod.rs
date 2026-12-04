@@ -51,6 +51,7 @@ use folders::ChoosingParent;
 mod merge;
 use merge::Merged;
 mod import;
+pub(in crate::app) use import::Pick as ImportPick;
 pub(crate) use import::{
     Drive, FoundSome as ImportFound, ImportPlanned, Scanned as ImportScanned,
     Thumbnail as ImportThumbnail,
@@ -2048,7 +2049,7 @@ impl Editor {
             move |tx| {
                 let planned = wait_for_sidecar_idle(pause_gate.as_deref())
                     .and_then(|()| {
-                        crate::environment::catalogs()
+                        crate::catalog_environment::catalogs()
                             .open(&location)
                             .map_err(|e| format!("{e:#}"))
                     })
@@ -2380,7 +2381,7 @@ impl Editor {
             move |tx| {
                 let done = wait_for_sidecar_idle(pause_gate.as_deref())
                     .and_then(|()| {
-                        crate::environment::catalogs()
+                        crate::catalog_environment::catalogs()
                             .open(&catalog)
                             .map_err(|e| format!("{e:#}"))
                     })
@@ -2807,8 +2808,9 @@ impl Editor {
 }
 
 /// Waits off the UI thread for at most one in-flight XMP sidecar write to
-/// finish and drop its operation lock before a file operation touches files.
-pub(super) fn wait_for_sidecar_idle(
+/// finish and drop its operation lock before a file operation or folder
+/// synchronization touches catalog rows or files.
+pub(in crate::app) fn wait_for_sidecar_idle(
     gate: Option<&crate::app::library::sidecar_writer::PauseGate>,
 ) -> Result<(), String> {
     if let Some(gate) = gate {

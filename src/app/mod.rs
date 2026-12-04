@@ -29,6 +29,20 @@ pub(crate) struct Editor {
     preview: PreviewState,
     document: Document,
     context: egui::Context,
+    /// Shared host wake callback handed to background workers.
+    wake: crate::app::shell::host::Wake,
+    /// Last host snapshot delivered to [`Self::tick`].
+    host: crate::app::shell::host::HostState,
+    /// Active deterministic clock reading while inside [`Self::tick`].
+    tick_now: Option<std::time::Instant>,
+    /// Frame/timer wake requests accumulated by `&mut Editor` methods and
+    /// drained by [`Self::tick`] into [`crate::app::shell::host::TickSchedule`].
+    schedule: crate::app::shell::host::ScheduleAccumulator,
+    /// Host adapter presenting uniform [`crate::app::shell::host::HostRequest`]
+    /// file/folder/save dialogs.
+    dialog_runner: crate::app::shell::host::DialogRunner,
+    /// Continuations for in-flight [`crate::app::shell::host::HostRequest`] dialogs.
+    pending_dialogs: crate::app::shell::dialogs::PendingDialogs,
     /// The session: the preferences it holds, the place it remembers, and its file.
     session: crate::app::preferences::session::SessionState,
     /// What waits for the next catalog: the launch place, a photo from outside.
@@ -76,8 +90,9 @@ pub(crate) struct Editor {
     /// The Looks tab's tiles, kept apart from the presets' so each tab keeps its own.
     look_thumbnails: crate::app::presets::thumbnails::Thumbnails,
     looks: crate::app::develop::state::LookBrowser,
-    /// The window's wgpu state this frame, for the HDR preview's texture.
-    render_state: Option<eframe::egui_wgpu::RenderState>,
+    /// `egui-wgpu` presentation adapter mapping GPU texture leases and CPU HDR
+    /// frames to native `egui::TextureId`s.
+    presentation: crate::app::shell::presentation::Presentation,
     /// Reads the window's display's HDR headroom.
     headroom: crate::app::shell::display::HeadroomReader,
     clipboard: Option<crate::app::develop::settings_transfer::Clipboard>,
@@ -138,24 +153,11 @@ pub(crate) struct Editor {
     /// Progress of a running profile or preset import.
     importing: Option<std::sync::Arc<crate::app::presets::bulk_import::ImportProgress>>,
     profile_download: crate::app::develop::profile_download::Downloads,
-    close_confirm: bool,
-    /// Preferences > General's Ask before quitting.
-    confirm_quit: bool,
     /// Preferences > General's Map, as typed.
     map: crate::app::library::map::Settings,
-    /// The Quit RAWmakase? question is showing; `quit_confirmed` once answered Quit.
-    quit_asked: bool,
-    quit_confirmed: bool,
-    /// The close was refused only to let work finish (an export, Sync Settings, a
-    /// folder change, a command output): it is asked for again once that is done.
-    close_after_work: bool,
-    /// When quitting must be done by, set as the close guard lets a close through,
-    /// so the save it made and the exit hook share one deadline.
-    quit_by: Option<std::time::Instant>,
-    /// The next close goes ahead without waiting for a folder change or a command
-    /// output, as the user chose; the exit hook still waits for them, under its
-    /// deadline.
-    close_anyway: bool,
+    /// The window's close guard: Ask before quitting, pending-work confirmation,
+    /// close-after-work, close-anyway and the shared quit deadline.
+    close: crate::app::shell::close::CloseGuard,
     /// The dialog blocking the editor, if one is open.
     modal: Option<Modal>,
     /// Cmd+Z across Library and Develop.
@@ -188,6 +190,9 @@ pub(crate) struct Editor {
     /// (`ProfileLibrary::fingerprint` of the editor's libraries): read at start and after every
     /// profile import, rather than scanned for each preview.
     profile_library: String,
+    /// Per-camera cache of installed Adobe camera profile paths so the Basic
+    /// panel scans Adobe's profile folders at most once per `(make, model)`.
+    adobe_profiles: std::collections::HashMap<(String, String), Vec<PathBuf>>,
     /// Shared automation queue and independently configured input adapters.
     controls: crate::app::shell::automation::Hub,
     automation: crate::app::shell::commands::Automation,
@@ -260,12 +265,23 @@ impl Editor {
         // than only its fonts, so panels sized for their labels grow with them.
         follow_text_scale(&cc.egui_ctx);
         library::remember_drives_in(crate::environment::data_dir().join("drives.json"));
+        let render_backend = match &cc.wgpu_render_state {
+            Some(state) => worker::RenderBackend::GpuShared(Box::new(worker::SharedGpuDevice {
+                device: state.device.clone(),
+                queue: state.queue.clone(),
+                adapter: state.adapter.get_info(),
+            })),
+            None => worker::RenderBackend::GpuDedicated {
+                present_leases: false,
+            },
+        };
         let mut editor = Self::with_backend(
             &cc.egui_ctx,
             path,
             session,
             Some(crate::environment::data_dir().join("session.json")),
-            worker::RenderBackend::Gpu(cc.wgpu_render_state.clone()),
+            render_backend,
+            cc.wgpu_render_state.clone(),
             libraries,
         );
         editor.controls = crate::app::shell::automation::Hub::start(&cc.egui_ctx);
@@ -304,6 +320,7 @@ impl Editor {
             session,
             session_file,
             worker::RenderBackend::Cpu,
+            None,
             crate::environment::libraries(),
         );
         // The models folder is this computer's own and never moves with
@@ -321,6 +338,7 @@ impl Editor {
         session: crate::app::preferences::session::Session,
         session_file: Option<PathBuf>,
         backend: worker::RenderBackend,
+        render_state: Option<eframe::egui_wgpu::RenderState>,
         libraries: crate::libraries::Libraries,
     ) -> Self {
         crate::app::ui::theme::apply(
@@ -330,20 +348,12 @@ impl Editor {
         );
         // Cmd/Ctrl + and − zoom the photo, not the whole interface.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        ctx.data_mut(|d| {
-            d.insert_temp(
-                crate::app::ui::widgets::collapsed_sections_id(),
-                session.collapsed.clone(),
-            );
-            d.insert_temp(
-                crate::app::ui::widgets::expanded_sections_id(),
-                session.expanded.clone(),
-            );
-            d.insert_temp(
-                crate::app::ui::widgets::solo_sections_id(),
-                session.solo.clone(),
-            );
-        });
+        crate::app::ui::widgets::seed_sections(
+            ctx,
+            &session.collapsed,
+            &session.expanded,
+            &session.solo,
+        );
         ctx.all_styles_mut(|style| {
             style.spacing.item_spacing = Vec2::new(space::M, space::S);
             style.spacing.button_padding = button::PADDING;
@@ -390,16 +400,13 @@ impl Editor {
             &session,
             session_file.is_some().then_some(ctx),
         );
-        let gpu = match &backend {
-            worker::RenderBackend::Gpu(Some(render_state)) => {
-                let (format, color_space) = render_state.surface_format();
-                Some(crate::diagnostics::Gpu::from_adapter(
-                    &render_state.adapter.get_info(),
-                    crate::diagnostics::surface(format, color_space),
-                ))
-            }
-            _ => None,
-        };
+        let gpu = render_state.as_ref().map(|render_state| {
+            let (format, color_space) = render_state.surface_format();
+            crate::diagnostics::Gpu::from_adapter(
+                &render_state.adapter.get_info(),
+                crate::diagnostics::surface(format, color_space),
+            )
+        });
         let report_issue = crate::app::shell::report_issue::ReportIssue::new(gpu);
         let last = session
             .last_path
@@ -415,7 +422,7 @@ impl Editor {
         // the session chose.
         let decode_cache = libraries.decoded.clone();
         decode_cache.set_limit(u64::from(session.decoded_cache_size_gib()) << 30);
-        crate::environment::previews()
+        crate::catalog_environment::previews()
             .set_thumbnail_budget(u64::from(session.thumbnail_cache_size_mib()) << 20);
         decode_cache.set_folder(session.decoded_cache_folder.as_deref());
         let ai_cache = libraries.ai_denoise.clone();
@@ -423,33 +430,37 @@ impl Editor {
         let ai_denoise =
             crate::ai_denoise::Service::new(ai_cache, crate::environment::onnx_runtime());
         ai_denoise.set_neural_engine(session.ai_denoise_neural_engine);
-        let ai_loupe = crate::app::develop::ai_denoise::cached_loader(tx.clone(), ctx.clone());
-        let (stored_tx, stored_ctx) = (std::sync::Mutex::new(tx.clone()), ctx.clone());
+        let wake: crate::app::shell::host::Wake = {
+            let ctx = ctx.clone();
+            std::sync::Arc::new(move || ctx.request_repaint())
+        };
+        let ai_loupe = crate::app::develop::ai_denoise::cached_loader(tx.clone(), wake.clone());
+        let (stored_tx, stored_wake) = (std::sync::Mutex::new(tx.clone()), wake.clone());
         ai_denoise.on_stored(std::sync::Arc::new(move |path| {
             let _ = stored_tx
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .send(worker::Event::AiDenoiseStored(path.to_path_buf()));
-            stored_ctx.request_repaint();
+            stored_wake();
         }));
         let lensfun = libraries.lensfun.clone();
         let profile_library = libraries.profiles.fingerprint();
         let loader = worker::Loader::new(
             tx.clone(),
-            ctx.clone(),
+            wake.clone(),
             decode_cache.clone(),
             libraries.clone(),
         );
-        let renderer = worker::renderer_with_backend(tx.clone(), ctx.clone(), backend);
+        let renderer = worker::renderer_with_backend(tx.clone(), wake.clone(), backend);
         let reference_loader =
-            worker::reference_loader(tx.clone(), ctx.clone(), decode_cache, libraries.clone());
+            worker::reference_loader(tx.clone(), wake.clone(), decode_cache, libraries.clone());
         let standard_preview_size = session.standard_preview_size();
         let discard_one_to_one_after = session.discard_one_to_one_after();
         let export_backend = std::sync::Arc::new(crate::environment::export_backend());
         let stand_ins = crate::app::develop::stand_in::StandIns::new(
             tx.clone(),
-            ctx.clone(),
-            crate::environment::previews().clone(),
+            wake.clone(),
+            crate::catalog_environment::previews().clone(),
         );
         let mut session_state = crate::app::preferences::session::SessionState::new(
             &session,
@@ -502,12 +513,19 @@ impl Editor {
                 ),
                 chosen_aspect: crate::edit_session::crop::aspect_from_key(&session.crop_aspect)
                     .unwrap_or(crate::edit_session::crop::ORIGINAL),
+                remember_aspect: session.crop_remember_aspect,
                 ..Default::default()
             },
             step_name: Default::default(),
             preview: Default::default(),
             document: develop::state::Document::with_undo_log(),
             context: ctx.clone(),
+            wake: wake.clone(),
+            host: crate::app::shell::host::HostState::occluded(std::time::Instant::now()),
+            tick_now: None,
+            schedule: Default::default(),
+            dialog_runner: crate::app::shell::dialogs::rfd_dialog_runner(),
+            pending_dialogs: Default::default(),
             session: session_state,
             library: None,
             module: Module::Develop,
@@ -527,19 +545,19 @@ impl Editor {
             renderer,
             reference: Default::default(),
             reference_loader,
-            hdr_preview: crate::app::develop::hdr_preview::HdrPreview::new(ctx.clone()),
-            hdr_histogram: crate::app::develop::hdr_histogram::HdrHistograms::new(ctx.clone()),
+            hdr_preview: crate::app::develop::hdr_preview::HdrPreview::new(wake.clone()),
+            hdr_histogram: crate::app::develop::hdr_histogram::HdrHistograms::new(wake.clone()),
             curve_histogram: crate::app::develop::curve_histogram::CurveHistograms::new(
-                ctx.clone(),
+                wake.clone(),
             ),
-            vectorscope: crate::app::develop::vectorscope::Vectorscopes::new(ctx.clone()),
-            reference_scope: crate::app::develop::vectorscope::Vectorscopes::new(ctx.clone()),
+            vectorscope: crate::app::develop::vectorscope::Vectorscopes::new(wake.clone()),
+            reference_scope: crate::app::develop::vectorscope::Vectorscopes::new(wake.clone()),
             preset_thumbnails: crate::app::presets::thumbnails::Thumbnails::new(
-                ctx.clone(),
+                wake.clone(),
                 crate::app::presets::thumbnails::Kind::Preset,
             ),
             look_thumbnails: crate::app::presets::thumbnails::Thumbnails::new(
-                ctx.clone(),
+                wake.clone(),
                 crate::app::presets::thumbnails::Kind::Look,
             ),
             looks: crate::app::develop::state::LookBrowser {
@@ -550,7 +568,7 @@ impl Editor {
                 },
                 ..Default::default()
             },
-            render_state: None,
+            presentation: crate::app::shell::presentation::Presentation::new(render_state),
             headroom: Default::default(),
             clipboard: None,
             previous_settings: None,
@@ -576,7 +594,7 @@ impl Editor {
             report_issue,
             freed: Default::default(),
             themes: crate::app::ui::theme::Themes::new(
-                ctx,
+                wake,
                 // Sessions from before `theme_chosen` saved only a palette.
                 (session.theme_chosen || session.theme.is_some()).then(|| session.theme.clone()),
                 fastframe_text::TextRendering::platform_default(),
@@ -607,18 +625,12 @@ impl Editor {
             profile_download: crate::app::develop::profile_download::Downloads::with_dismissed(
                 session.dismissed_community_profiles.clone(),
             ),
-            close_confirm: false,
-            confirm_quit: session.confirm_quit,
             map: crate::app::library::map::Settings::of(
                 session.map,
                 session.map_tiles.as_deref(),
                 session.map_credit.as_deref(),
             ),
-            quit_asked: false,
-            quit_confirmed: false,
-            close_after_work: false,
-            quit_by: None,
-            close_anyway: false,
+            close: crate::app::shell::close::CloseGuard::new(session.confirm_quit),
             modal: None,
             undo_log: Default::default(),
             selection: Default::default(),
@@ -641,6 +653,7 @@ impl Editor {
                     .with_lensfun(lensfun),
             ),
             profile_library,
+            adobe_profiles: std::collections::HashMap::new(),
             controls: crate::app::shell::automation::Hub::inactive(),
             automation: crate::app::shell::commands::Automation::default(),
             keymap: crate::app::shell::keymap::file::KeymapFile::defaults(),
@@ -657,6 +670,7 @@ impl Editor {
             #[cfg(test)]
             test_models: None,
         };
+        app.view.last_scheduled_view = (app.render_modes(), app.overlay());
         app.reload_presets(ctx);
         if skipped_last_photo {
             let _ = app.save_session();
@@ -701,7 +715,7 @@ impl Editor {
                 monitor_srgb: self.view.monitor.session_srgb(),
                 panels: self.panels,
                 no_update_checks: !self.updates.automatic,
-                confirm_quit: self.confirm_quit,
+                confirm_quit: self.close.confirm_quit(),
                 map: self.map.to_session().0,
                 map_tiles: self.map.to_session().1,
                 map_credit: self.map.to_session().2,
@@ -725,11 +739,12 @@ impl Editor {
                 crop_aspect: crate::edit_session::crop::aspect_key(self.view.chosen_aspect)
                     .unwrap_or("original")
                     .into(),
+                crop_remember_aspect: self.view.remember_aspect,
                 raw_defaults: self.raw_defaults.settings().clone(),
                 standard_preview_size: Some(self.preview_builds.standard_size),
                 decoded_cache_size_gib: Some((self.libraries.decoded.limit() >> 30) as u32),
                 thumbnail_cache_size_mib: Some(
-                    (crate::environment::previews().thumbnail_budget() >> 20) as u32,
+                    (crate::catalog_environment::previews().thumbnail_budget() >> 20) as u32,
                 ),
                 decoded_cache_folder: self.libraries.decoded.folder(),
                 one_to_one_discard_days: Some(
@@ -842,11 +857,13 @@ impl eframe::App for Editor {
     /// minimized: macOS stops drawing a window behind other apps, and eframe
     /// then calls only this. Control requests and the work they wait on go on.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.background(ctx);
+        let host = crate::app::shell::workspace::host_state_from_ctx(ctx, false);
+        let schedule = self.tick(host);
+        crate::app::shell::workspace::apply_tick_schedule(ctx, schedule);
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         #[cfg(target_os = "macos")]
-        crate::platform::titlebar::configure(frame, ui.ctx());
+        crate::window_platform::titlebar::configure(frame, ui.ctx());
         // AppKit moves the traffic lights back during layout passes.
         fastframe_titlebar::align_traffic_lights(
             frame,
@@ -854,23 +871,26 @@ impl eframe::App for Editor {
             crate::app::shell::workspace::BAR_HEIGHT,
         );
         #[cfg(windows)]
-        crate::platform::taskbar_icon(frame);
+        crate::window_platform::taskbar_icon(frame);
         // Windows announces display changes, so the window reads its display
         // again only then and wakes for it (#1126).
         #[cfg(windows)]
-        crate::platform::display::changes::watch({
+        crate::window_platform::display::changes::watch({
             let ctx = ui.ctx().clone();
             move || ctx.request_repaint()
         });
-        let display_changes_announced = crate::platform::display::changes_announced();
+        let display_changes_announced = crate::window_platform::display::changes_announced();
         self.headroom.focus(ui.ctx().input(|i| i.focused));
         self.view.hdr_display =
             crate::app::shell::display::HdrDisplay::of(frame, &mut self.headroom);
-        self.render_state = frame.wgpu_render_state().cloned();
+        self.presentation
+            .set_render_state(frame.wgpu_render_state());
+        self.presentation.gc_leases();
         self.view.hdr_shown = false;
         self.draw(ui);
         // HDR previews the frame didn't draw are of views that are gone.
-        self.hdr_preview.sweep(self.render_state.as_ref());
+        self.hdr_preview.sweep();
+        self.presentation.sweep_hdr(&self.hdr_preview);
         // The Tone Curve's histogram, when no panel showed it.
         self.curve_histogram.sweep();
         // The vectorscope and its Reference View ghost, when they didn't show.
@@ -881,14 +901,14 @@ impl eframe::App for Editor {
         self.look_thumbnails.sweep();
         self.follow_hdr_display();
         if self.view.monitor.follows_system() {
-            if self.view.system_display.update(frame) {
+            if self.view.system_display.update_at(frame, self.host.now) {
                 self.schedule();
             }
             // Recheck for a newly assigned profile while nothing else repaints,
             // where Windows doesn't announce one.
             if cfg!(windows) && !display_changes_announced {
                 ui.ctx()
-                    .request_repaint_after(crate::platform::display::RECHECK);
+                    .request_repaint_after(crate::window_platform::display::RECHECK);
             }
         }
         // The display's headroom follows its brightness, and nothing repaints an idle
@@ -900,7 +920,7 @@ impl eframe::App for Editor {
         // unless it can't watch them.
         let polled = !display_changes_announced;
         let windows_float = cfg!(windows)
-            && self.render_state.as_ref().is_some_and(|s| {
+            && self.presentation.render_state().is_some_and(|s| {
                 s.target_color_space == wgpu::SurfaceColorSpace::ExtendedSrgbLinear
             });
         if (self.view.hdr_shown && polled)
@@ -908,7 +928,7 @@ impl eframe::App for Editor {
             || (cfg!(target_os = "linux") && self.hdr_awaits_display())
         {
             ui.ctx()
-                .request_repaint_after(crate::platform::display::RECHECK);
+                .request_repaint_after(crate::window_platform::display::RECHECK);
         }
         crate::app::shell::display::paint(
             ui,
@@ -921,13 +941,13 @@ impl eframe::App for Editor {
         crate::app::shell::workspace::clipboard_shortcut_keys(ctx, raw_input);
         self.slider_key_input(ctx, raw_input);
         #[cfg(target_os = "macos")]
-        crate::platform::titlebar::refresh_window_state(ctx, raw_input);
+        crate::window_platform::titlebar::refresh_window_state(ctx, raw_input);
     }
     // fastframe-titlebar turns on eframe's glow feature, which adds the context.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         #[cfg(target_os = "macos")]
         if self.native_menu {
-            crate::platform::menu::clear();
+            crate::window_platform::menu::clear();
         }
         self.exit();
     }
@@ -1033,13 +1053,14 @@ fn run_window(
         options,
         Box::new(move |cc| {
             // The event loop has built the app menu by now.
-            crate::platform::quit::through_close_guard(cc);
+            crate::window_platform::quit::through_close_guard(cc);
             #[allow(unused_mut)]
             let mut editor = Editor::new(cc, path, session, launch, libraries);
             #[cfg(target_os = "macos")]
             {
                 let ctx = cc.egui_ctx.clone();
-                editor.native_menu = crate::platform::menu::install(move || ctx.request_repaint());
+                editor.native_menu =
+                    crate::window_platform::menu::install(move || ctx.request_repaint());
                 editor.update_native_menu(&cc.egui_ctx);
             }
             Ok(Box::new(editor))
@@ -1125,7 +1146,7 @@ impl winit::application::ApplicationHandler<eframe::UserEvent> for SurfaceGate<'
         let _held = reconfigures_surface(&event).then(crate::develop::gpu::reconfiguring_surface);
         self.0.window_event(event_loop, window_id, event);
         #[cfg(target_os = "macos")]
-        crate::platform::display::prepare_again();
+        crate::window_platform::display::prepare_again();
     }
     fn new_events(
         &mut self,
@@ -1202,7 +1223,7 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
         });
     }
     // On macOS the window surface holds 16-bit floats where the GPU offers them, so
-    // an HDR photo can be shown above SDR white (`platform::display::Layer`); egui
+    // an HDR photo can be shown above SDR white (`window_platform::display::Layer`); egui
     // keeps writing sRGB-encoded values, which the layer reads as extended sRGB.
     #[cfg(target_os = "macos")]
     {
@@ -1221,7 +1242,7 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     {
         options.surface_format_selector = Some(std::sync::Arc::new(|formats| {
             (formats.contains(&wgpu::TextureFormat::Rgba16Float)
-                && crate::platform::display::wayland::any_output_has_headroom())
+                && crate::window_platform::display::wayland::any_output_has_headroom())
             .then_some(wgpu::TextureFormat::Rgba16Float)
         }));
         options.linear_float_surface = true;
@@ -1236,7 +1257,7 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     {
         options.surface_format_selector = Some(std::sync::Arc::new(|formats| {
             (formats.contains(&wgpu::TextureFormat::Rgba16Float)
-                && crate::platform::display::any_display_supports_hdr())
+                && crate::window_platform::display::any_display_supports_hdr())
             .then_some(wgpu::TextureFormat::Rgba16Float)
         }));
         options.linear_float_surface = true;
@@ -1299,22 +1320,6 @@ fn survive_surface_errors(device: &wgpu::Device) {
             panic!("wgpu error: {error}");
         }
     }));
-}
-
-pub use crate::app::develop::ai_denoise::user_ai_denoise_cache;
-pub use crate::app::preferences::raw_defaults::{user_raw_default_choices, user_raw_defaults};
-
-/// Where Preferences keep decoded photos and AI Denoise's results, and how
-/// much of them: the folder chosen for them, if one was, and the limits the
-/// desktop's caches run with, so the command line keeps them as the app does
-/// and never trims the desktop's cache below what the user chose.
-pub fn user_caches() -> (Option<std::path::PathBuf>, crate::libraries::CacheLimits) {
-    let session = crate::app::preferences::session::load_session();
-    let limits = crate::libraries::CacheLimits {
-        decoded: u64::from(session.decoded_cache_size_gib()) << 30,
-        ..Default::default()
-    };
-    (session.decoded_cache_folder, limits)
 }
 #[cfg(test)]
 mod accessibility_audit_tests;

@@ -149,34 +149,52 @@ impl Store {
                 }
             }
         };
-        let published = State::update(&self.data_dir, |state| {
-            match &staging {
-                Some(staging) => self.publish(staging, &dir)?,
-                // `clean` took the folder since it was checked.
-                None if !dir.is_dir() => {
-                    return Err(Error::new(format!(
-                        "{id} {version} was removed while it was installed; install it again"
-                    )));
+        let published = State::update_or_undo(
+            &self.data_dir,
+            |state| {
+                let published_disk = match &staging {
+                    Some(staging) => Some(self.publish(staging, &dir)?),
+                    // `clean` took the folder since it was checked.
+                    None if !dir.is_dir() => {
+                        return Err(Error::new(format!(
+                            "{id} {version} was removed while it was installed; install it again"
+                        )));
+                    }
+                    None => None,
+                };
+                let entry = state.entry(&id);
+                let replaced = entry
+                    .active
+                    .replace(version.clone())
+                    .filter(|v| *v != version);
+                if !entry.installed.contains(&version) {
+                    entry.installed.push(version.clone());
                 }
-                None => {}
-            }
-            let entry = state.entry(&id);
-            let replaced = entry
-                .active
-                .replace(version.clone())
-                .filter(|v| *v != version);
-            if !entry.installed.contains(&version) {
-                entry.installed.push(version.clone());
-            }
-            entry.set_source(source);
-            Ok(replaced)
-        });
+                entry.set_source(source);
+                Ok((replaced, published_disk))
+            },
+            |(_, published_disk)| {
+                if let Some(aside) = published_disk {
+                    if let Some(staging) = &staging {
+                        let _ = std::fs::rename(&dir, staging);
+                    }
+                    if let Some(aside) = aside {
+                        let _ = std::fs::rename(aside, &dir);
+                    }
+                }
+            },
+        );
         match published {
-            Ok(replaced) => Ok(Installed {
-                manifest: inspected.manifest,
-                dir,
-                replaced,
-            }),
+            Ok((replaced, published_disk)) => {
+                if let Some(Some(aside)) = published_disk {
+                    let _ = std::fs::remove_dir_all(aside);
+                }
+                Ok(Installed {
+                    manifest: inspected.manifest,
+                    dir,
+                    replaced,
+                })
+            }
             Err(e) => {
                 if let Some(staging) = &staging {
                     let _ = std::fs::remove_dir_all(staging);
@@ -384,10 +402,11 @@ impl Store {
 
     /// Renames a verified staging folder to its version's folder, under the
     /// state's lock. A folder already there (left part-removed, or published
-    /// by another install of the same version meanwhile) is moved aside
-    /// first and deleted after; if the staging folder can't take its place,
-    /// it is moved back.
-    fn publish(&self, staging: &Path, dir: &Path) -> Result<()> {
+    /// by another install of the same version meanwhile) is moved aside first
+    /// and returned so the caller can restore it if writing `extensions.json`
+    /// fails, or delete it once the state write commits; if the staging folder
+    /// can't take its place, it is moved back immediately.
+    fn publish(&self, staging: &Path, dir: &Path) -> Result<Option<PathBuf>> {
         let parent = dir.parent().expect("a version folder has a parent");
         let failed = |e: std::io::Error| {
             Error::from(e).context(format!("Could not install {}", dir.display()))
@@ -395,7 +414,7 @@ impl Store {
         std::fs::create_dir_all(parent)?;
         let _ = rawmakase_fs::sync_dir(staging);
         // Named as a staging folder, so `clean` removes it if deleting it
-        // fails below (a file a running program holds on Windows).
+        // fails after commit (a file a running program holds on Windows).
         let aside = self
             .root()
             .join(format!("{STAGING}{}", crate::random_suffix()));
@@ -414,10 +433,7 @@ impl Store {
             return Err(failed(e));
         }
         let _ = rawmakase_fs::sync_dir(parent);
-        if moved {
-            let _ = std::fs::remove_dir_all(&aside);
-        }
-        Ok(())
+        Ok(moved.then_some(aside))
     }
 }
 
@@ -785,5 +801,50 @@ mod tests {
         let state = State::read(data.path()).unwrap();
         assert!(!state.developer["dev.test.tool"].enabled);
         assert!(state.extensions.is_empty());
+    }
+
+    #[test]
+    fn install_rolls_back_published_folder_and_restores_aside_when_state_write_fails() {
+        let data = tempfile::tempdir().unwrap();
+        let store = Store::new(data.path());
+        let pkg1 = package(data.path(), "1.0.0");
+        let dir = store.root().join("dev.test.tool").join("1.0.0");
+
+        // Case 1: Fresh install whose extensions.json write fails must not
+        // leave the published version folder orphaned on disk.
+        crate::state::faults::FAIL_WRITE.with(|f| f.set(true));
+        let err = store.install(&pkg1, &source(&pkg1), &app()).unwrap_err();
+        crate::state::faults::FAIL_WRITE.with(|f| f.set(false));
+        assert!(err.0.contains("injected"), "{err}");
+        assert!(
+            !dir.exists(),
+            "published version folder must be rolled back when state write fails"
+        );
+        assert!(State::read(data.path()).unwrap().extensions.is_empty());
+
+        // Case 2: Reinstalling over an existing version folder whose
+        // extensions.json write fails must restore the prior folder from aside.
+        store.install(&pkg1, &source(&pkg1), &app()).unwrap();
+        let marker = dir.join("prior-marker.txt");
+        std::fs::write(&marker, b"keep-me").unwrap();
+        // Build a different package of the same version (so is_unpacked_in is
+        // false and Store::install unpacks & publishes over the existing dir,
+        // and source changes so State::update_or_undo actually writes JSON).
+        let sub = data.path().join("reinstall");
+        std::fs::create_dir(&sub).unwrap();
+        let pkg2 = sub.join(pkg1.file_name().unwrap());
+        let mut f2 = files("1.0.0");
+        f2[1].1 = b"replacement program bytes".to_vec();
+        package::write(&pkg2, &f2, None).unwrap();
+
+        crate::state::faults::FAIL_WRITE.with(|f| f.set(true));
+        let err = store.install(&pkg2, &source(&pkg2), &app()).unwrap_err();
+        crate::state::faults::FAIL_WRITE.with(|f| f.set(false));
+        assert!(err.0.contains("injected"), "{err}");
+        assert!(
+            marker.exists(),
+            "prior version folder must be restored from aside when state write fails"
+        );
+        assert_eq!(std::fs::read(&marker).unwrap(), b"keep-me");
     }
 }

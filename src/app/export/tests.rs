@@ -6,6 +6,7 @@ use crate::catalog::PhotoId;
 use crate::export_settings::NameContext;
 use crate::export_settings::{Destination, Format};
 use name_read::{FileFields, Status};
+use std::sync::{Arc, Mutex};
 
 /// An editor on a catalog of two copies of the synthetic chart DNG and a JPEG.
 fn editor() -> anyhow::Result<(tempfile::TempDir, Editor, Vec<PhotoId>, egui::Context)> {
@@ -1943,7 +1944,10 @@ fn shots_of_closing_while_sending() {
         |e, _| {
             e.onboarding.visible = false;
             e.open_delivery_for_tests("Web Gallery");
-            e.close_confirm = true;
+            let _ = e.close.finish_close_evaluation(
+                crate::app::shell::close::CloseOutcome::WaitingForWork,
+                std::time::Instant::now(),
+            );
         },
         |e, ctx| e.pending_work(ctx),
     );

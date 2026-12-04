@@ -46,7 +46,10 @@ fn frame(
             if let Some(draw) = draw.take() {
                 draw(editor, ui.ctx());
             }
-            editor.finish_edit_frame(frame, ui.ctx());
+            editor.finish_edit_frame(
+                frame,
+                crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+            );
         },
     );
     output.textures_delta.clear();
@@ -87,7 +90,10 @@ fn a_name_waits_through_frames_that_finish_no_edit_frame() {
     e.follow_edit_frame(&mut started);
     assert_eq!(pending(&e, &ctx), Some(("Exposure".into(), "+0.50".into())));
     e.document.edit.recipe_mut().exposure = 0.5;
-    e.finish_edit_frame(started, &ctx);
+    e.finish_edit_frame(
+        started,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert_eq!(steps(&e), ["Exposure"]);
 }
 
@@ -100,7 +106,10 @@ fn a_frame_left_for_another_photo_drops_its_name_as_it_finishes() {
     name(&mut e, &ctx, "Exposure", "+0.50");
     // Navigation mid-frame: the frame's photo is gone, and so is its name.
     e.open_raw(std::path::PathBuf::from("missing-step-name.ARW"), None);
-    e.finish_edit_frame(started, &ctx);
+    e.finish_edit_frame(
+        started,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert_eq!(pending(&e, &ctx), None);
     frame(&mut e, &ctx, Vec::new(), |e, _| {
         e.document.edit.recipe_mut().contrast = 0.2;
@@ -119,7 +128,10 @@ fn a_frame_restarted_on_another_photo_keeps_the_name_given_before() {
     // The rest of the frame edits the photo now open, and the name stays given.
     e.follow_edit_frame(&mut started);
     e.document.edit.recipe_mut().contrast = 0.2;
-    e.finish_edit_frame(started, &ctx);
+    e.finish_edit_frame(
+        started,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert_eq!(steps(&e), ["Exposure"]);
 }
 
