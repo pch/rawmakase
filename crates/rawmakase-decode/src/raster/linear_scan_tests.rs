@@ -353,3 +353,64 @@ fn the_facts_read_as_elements_too_and_the_snapshot_is_ignored() {
     });
     assert!(max_error(&elements, true) < 5e-4);
 }
+
+/// A declaration in metadata larger than any SilverFast writes (its packet,
+/// settings snapshot included, is about 150 KB) isn't read: the XMP or `Software`
+/// tag is refused by its size before it is read, and the file opens as before.
+#[test]
+fn oversized_metadata_is_not_read() {
+    let padding = " ".repeat(5 << 20);
+    let (_a, xmp) = write(&Scan {
+        xmp: Some(xmp(MARKED, &padding)),
+        ..Scan::marked()
+    });
+    assert!(max_error(&xmp, false) < 5e-4);
+    let software = format!("{SILVERFAST}{padding}");
+    let (_b, long) = write(&Scan {
+        software: Some(&software),
+        ..Scan::marked()
+    });
+    assert!(max_error(&long, false) < 5e-4);
+}
+
+/// Only the packet's own RDF counts: one nested in another element (a settings
+/// snapshot written as XML rather than escaped) is not the image's declaration.
+#[test]
+fn a_nested_rdf_is_not_the_declaration() {
+    let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:s="LSI/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><s:OriginalScanFrame><rdf:RDF><rdf:Description s:HDRScan="Yes" s:Gamma="1"/></rdf:RDF></s:OriginalScanFrame></x:xmpmeta>"#;
+    let (_dir, path) = write(&Scan {
+        xmp: Some(packet.into()),
+        ..Scan::marked()
+    });
+    assert!(max_error(&path, false) < 5e-4);
+    // The packet's root RDF, without the wrapper, is read.
+    let bare = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:s="LSI/" s:HDRScan="Yes" s:Gamma="1"/></rdf:RDF>"#;
+    let (_dir, path) = write(&Scan {
+        xmp: Some(bare.into()),
+        ..Scan::marked()
+    });
+    assert!(max_error(&path, true) < 5e-4);
+}
+
+/// A file that says it has an ICC profile, even one whose bytes can't be read (its
+/// tag points past the end of the file), opens as before: the declaration applies
+/// only to a file without one.
+#[test]
+fn a_profile_tag_whose_bytes_dont_read_still_keeps_precedence() {
+    let (_dir, path) = write(&Scan {
+        icc: Some(vec![0; 64]),
+        ..Scan::marked()
+    });
+    let mut bytes = std::fs::read(&path).unwrap();
+    assert_eq!(&bytes[..4], b"II*\0");
+    let ifd = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    let entries = u16::from_le_bytes(bytes[ifd..ifd + 2].try_into().unwrap()) as usize;
+    let past_the_end = (bytes.len() as u32 + 4096).to_le_bytes();
+    let icc = (0..entries)
+        .map(|i| ifd + 2 + 12 * i)
+        .find(|at| u16::from_le_bytes(bytes[*at..*at + 2].try_into().unwrap()) == 34675)
+        .expect("the ICC tag");
+    bytes[icc + 8..icc + 12].copy_from_slice(&past_the_end);
+    std::fs::write(&path, bytes).unwrap();
+    assert!(max_error(&path, false) < 5e-4);
+}

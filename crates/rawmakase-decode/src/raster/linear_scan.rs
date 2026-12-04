@@ -11,15 +11,18 @@ use std::path::Path;
 
 /// SilverFast's XMP namespace.
 const LSI: &str = "LSI/";
-/// The most XMP read: SilverFast's packet, settings snapshot included, is about
-/// 150 KB.
-const XMP_LIMIT: usize = 4 << 20;
+/// The most XMP read, in bytes: SilverFast's packet, settings snapshot included, is
+/// about 150 KB. A larger tag is refused by its size, before it is read.
+const XMP_LIMIT: u64 = 1 << 20;
+/// The longest `Software` read, in bytes: SilverFast's is about 40.
+const SOFTWARE_LIMIT: u64 = 1024;
 
 /// Whether the TIFF at `path` is a scan SilverFast wrote and declares linear: its
 /// `Software` names SilverFast and its XMP's `LSI/` facts say an HDR scan at gamma 1
 /// (and its maker notes, when they give a gamma, 1 too). A file that isn't a TIFF,
-/// or whose tags don't read, isn't one. Its depth, colour and profile are the
-/// caller's to check.
+/// whose tags don't read or are larger than SilverFast writes, or that has an ICC
+/// profile tag at all (even one whose bytes don't read: the file says the profile
+/// describes its samples) isn't one. Its depth and colour are the caller's to check.
 pub(super) fn declared(path: &Path) -> bool {
     let Some((software, xmp)) = tags(path) else {
         return false;
@@ -27,7 +30,9 @@ pub(super) fn declared(path: &Path) -> bool {
     software.trim_start().starts_with("SilverFast") && declares_linear(&xmp)
 }
 
-/// The first page's `Software` and XMP of the TIFF at `path`.
+/// The first page's `Software` and XMP of the TIFF at `path`, each only when its
+/// size, read from its entry, is within its limit; `None` too for a page with an ICC
+/// profile tag.
 fn tags(path: &Path) -> Option<(String, Vec<u8>)> {
     use std::io::Read;
     use tiff::tags::Tag;
@@ -38,11 +43,27 @@ fn tags(path: &Path) -> Option<(String, Vec<u8>)> {
         return None;
     }
     let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
-    let mut limits = tiff::decoder::Limits::default();
-    limits.ifd_value_size = XMP_LIMIT;
-    let mut tiff = tiff::decoder::Decoder::new(file).ok()?.with_limits(limits);
-    let software = tiff.get_tag_ascii_string(Tag::Software).ok()?;
-    let xmp = tiff.get_tag_u8_vec(Tag::Unknown(700)).ok()?;
+    let mut tiff = tiff::decoder::Decoder::new(file).ok()?;
+    let mut page = tiff.image_ifd();
+    if page.find_entry(Tag::IccProfile).is_some() {
+        return None;
+    }
+    // Sizes from the entries, before the values are read: `tiff` 0.11 bounds a value
+    // only by its decoding buffer, 256 MiB by default, and takes bytes into a
+    // `Value` each. `Software` is ASCII and XMP bytes (BYTE or UNDEFINED), a byte a
+    // count.
+    use tiff::tags::Type;
+    let within = |tag: Tag, types: &[Type], limit: u64| {
+        page.find_entry(tag)
+            .is_some_and(|e| types.contains(&e.field_type()) && e.count() <= limit)
+    };
+    if !within(Tag::Software, &[Type::ASCII], SOFTWARE_LIMIT)
+        || !within(Tag::Unknown(700), &[Type::BYTE, Type::UNDEFINED], XMP_LIMIT)
+    {
+        return None;
+    }
+    let software = page.get_tag_ascii_string(Tag::Software).ok()?;
+    let xmp = page.get_tag_u8_vec(Tag::Unknown(700)).ok()?;
     Some((software, xmp))
 }
 
@@ -51,7 +72,8 @@ fn tags(path: &Path) -> Option<(String, Vec<u8>)> {
 /// given, is 1 too. A property given twice must say the same each time; a packet
 /// that isn't XML declares nothing. Only the image's own properties are read: those
 /// of each `rdf:Description` of the packet's `rdf:RDF`, as attributes or as elements
-/// of plain text.
+/// of plain text. That `rdf:RDF` is the packet's root or the root `x:xmpmeta`
+/// wrapper's child; one nested anywhere else (inside a property) is not the image's.
 fn declares_linear(packet: &[u8]) -> bool {
     const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
     let Ok(text) = std::str::from_utf8(packet) else {
@@ -60,7 +82,17 @@ fn declares_linear(packet: &[u8]) -> bool {
     let Ok(doc) = roxmltree::Document::parse(text.trim_end_matches('\0')) else {
         return false;
     };
-    let Some(rdf) = doc.descendants().find(|n| n.has_tag_name((RDF, "RDF"))) else {
+    const META: &str = "adobe:ns:meta/";
+    let root = doc.root_element();
+    let rdf = match root.has_tag_name((RDF, "RDF")) {
+        true => Some(root),
+        // Early XMP wrote `x:xapmeta`.
+        false if root.has_tag_name((META, "xmpmeta")) || root.has_tag_name((META, "xapmeta")) => {
+            root.children().find(|n| n.has_tag_name((RDF, "RDF")))
+        }
+        false => None,
+    };
+    let Some(rdf) = rdf else {
         return false;
     };
     let mut facts = Facts::default();
