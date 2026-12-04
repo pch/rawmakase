@@ -179,7 +179,7 @@ impl Editor {
                     "Pick a photo in the Library to edit it"
                 },
                 egui::FontId::proportional(text::TITLE),
-                self.view.backdrop.text(&palette, Tone::FAINT),
+                crate::app::view::backdrop::text(self.view.backdrop, &palette, Tone::FAINT),
             );
             return;
         }
@@ -356,7 +356,7 @@ impl Editor {
         ui.painter().rect_filled(
             whole,
             0.,
-            self.view.backdrop.fill(&theme::palette(ui.ctx())),
+            crate::app::view::backdrop::fill(self.view.backdrop, &theme::palette(ui.ctx())),
         );
         // As in Lightroom, a right click around the photo chooses the backdrop.
         // On the photo too while no tool is open: nothing else takes it there,

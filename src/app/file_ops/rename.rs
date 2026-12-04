@@ -379,7 +379,7 @@ impl Editor {
         if photos.is_empty() {
             return;
         }
-        if self.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
+        if self.core.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
             self.core.messages.warn("Finish what is running first");
             return;
         }
@@ -396,7 +396,7 @@ impl Editor {
                 .fail("The open photo's edit could not be saved; nothing was renamed");
             return;
         }
-        if !self.activity.begin_file_change() {
+        if !self.core.activity.begin_file_change() {
             return;
         }
         let pause_gate = self.library.as_ref().map(|l| l.sidecar_pause_gate());
@@ -1024,7 +1024,7 @@ impl Editor {
     /// Rename Folder… for the folder of `root` at logical path `logical`:
     /// asks its new name.
     pub(in crate::app) fn rename_folder(&mut self, root: RootId, logical: String) {
-        if self.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
+        if self.core.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
             self.core.messages.warn("Finish what is running first");
             return;
         }

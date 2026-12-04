@@ -52,7 +52,7 @@ pub(super) fn settle(e: &mut Editor) {
         e.events(&ctx);
         let settled = |e: &Editor| {
             let waiting = e.file_ops.ordering_cancel().is_some() || e.file_ops.rename_planning();
-            !e.activity.is_busy()
+            !e.core.activity.is_busy()
                 || e.file_ops.confirming()
                 || (e.file_ops.dialog_open() && !waiting)
         };
@@ -117,7 +117,7 @@ fn delete_asks_with_exact_counts_and_cancel_has_the_focus() -> anyhow::Result<()
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
     assert!(!e.file_ops.confirming());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(ids_left(&e).len(), 4);
     assert!(ids_left(&e).contains(&copy));
     // Escape too.
@@ -158,7 +158,7 @@ fn a_held_key_does_nothing_until_released_and_tab_then_return_removes() -> anyho
     tap(&mut e, Key::Tab, Modifiers::NONE);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(ids_left(&e), [ids[1]]);
     assert!(d.path().join("photos/a.RAF").is_file(), "the file stays");
     assert!(
@@ -261,7 +261,7 @@ fn the_open_edit_is_saved_first_and_a_failed_save_asks_nothing() -> anyhow::Resu
     e.request_photo_removal(vec![ids[0]]);
     settle(&mut e);
     assert!(!e.file_ops.confirming());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(e.document.edit.save_state().needs_save());
     // Once it can be saved, it is, before anything is asked.
     e.library
@@ -321,7 +321,7 @@ fn the_outcome_is_read_from_the_journal_even_when_the_worker_stopped() -> anyhow
     let mut other = crate::catalog::Catalog::open(&location)?;
     let _ = crate::catalog::file_ops::execute(&mut other, plan, &Unavailable, Cancel::NEVER)?;
     e.file_op_done(batch, Err("Stopped unexpectedly".into()));
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(ids_left(&e), [ids[1]]);
     assert!(
         e.core.messages.line().contains("Removed"),
@@ -341,7 +341,7 @@ fn an_outcome_for_another_catalog_is_dropped() -> anyhow::Result<()> {
     let (_d2, other, _) = editor_with_catalog(&["x.RAF"])?;
     e.library = other.library;
     e.file_op_done(batch, Ok(Default::default()));
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(ids_left(&e).len(), 1);
     Ok(())
 }
@@ -354,7 +354,7 @@ fn closing_waits_for_a_file_operation() -> anyhow::Result<()> {
     assert!(e.file_ops.confirming());
     assert!(e.quitting_would_cut_off_work());
     // Autosave and undo wait while it holds the catalog.
-    assert!(e.activity.holds_catalog_writes());
+    assert!(e.core.activity.holds_catalog_writes());
     Ok(())
 }
 
@@ -502,7 +502,7 @@ fn an_unreadable_outcome_forgets_every_photo_that_may_be_gone() -> anyhow::Resul
         .db_for_tests()
         .execute_batch("ALTER TABLE file_operations RENAME TO hidden")?;
     e.file_op_done(batch, Err("Stopped unexpectedly".into()));
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(e.document.catalog_photo, None, "it may be gone");
     assert_eq!(ids_left(&e), [ids[1]], "the lists are read again");
     assert!(
@@ -537,7 +537,7 @@ fn a_plan_confirmed_for_a_catalog_no_longer_shown_is_not_run() -> anyhow::Result
     e.library = other.library;
     e.confirm_file_op();
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     let first = crate::catalog::Catalog::open(d.path().join("test.rawmakase"))?;
     assert_eq!(first.photos()?.len(), 1, "nothing was removed from it");
     Ok(())
@@ -596,7 +596,7 @@ fn stop_asks_the_run_to_stop_between_photos() -> anyhow::Result<()> {
     e.confirm_file_op();
     assert!(e.file_ops.stopping());
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(ids_left(&e), ids);
     Ok(())
 }

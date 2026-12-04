@@ -59,7 +59,7 @@ fn catalog_metadata_keys_work_in_both_modules_without_zoom_or_dialog_edits() -> 
         assert_eq!((photo.rating, photo.flag), (expected_rating, expected_flag));
         assert!(!e.view.zoom.on);
     }
-    assert!(e.activity.begin_dialog());
+    assert!(e.core.activity.begin_dialog());
     let mut output = ctx.run_ui(
         egui::RawInput {
             events: vec![egui::Event::Key {

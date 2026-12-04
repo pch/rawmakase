@@ -42,14 +42,7 @@ pub(in crate::app) enum CatalogDialog {
     Folder(FolderAction),
 }
 
-#[derive(Clone)]
-pub(crate) enum FolderAction {
-    Add,
-    RelinkRoot(crate::catalog::RootId),
-    /// The folder of a root at a logical path, with or without a catalog
-    /// folder of its own.
-    RelinkFolder(crate::catalog::RootId, String),
-}
+pub(crate) use crate::app::shell::host::FolderAction;
 
 /// Continuation carried across an asynchronous [`HostRequest`] file dialog
 /// until its [`Event::HostDialog`] completion arrives.
@@ -218,7 +211,7 @@ impl Editor {
     }
 
     pub(in crate::app) fn dialog(&mut self, kind: FileDialog, _ctx: &egui::Context) {
-        if !self.activity.begin_dialog() {
+        if !self.core.activity.begin_dialog() {
             return;
         }
         let request = match kind {
@@ -295,14 +288,14 @@ impl Editor {
                 Some(path) => self.run_catalog_create(path, ctx),
                 None => {
                     self.core.set_catalog_work(None);
-                    self.activity.finish_dialog();
+                    self.core.activity.finish_dialog();
                 }
             },
             DialogPurpose::CatalogOpen => match paths.into_iter().next() {
                 Some(path) => self.run_catalog_open(path, ctx),
                 None => {
                     self.core.set_catalog_work(None);
-                    self.activity.finish_dialog();
+                    self.core.activity.finish_dialog();
                 }
             },
             DialogPurpose::CatalogImportLightroomSource => match paths.into_iter().next() {
@@ -323,7 +316,7 @@ impl Editor {
                 }
                 None => {
                     self.core.set_catalog_work(None);
-                    self.activity.finish_dialog();
+                    self.core.activity.finish_dialog();
                 }
             },
             DialogPurpose::CatalogImportLightroomDestination(source) => {
@@ -333,7 +326,7 @@ impl Editor {
                     }
                     None => {
                         self.core.set_catalog_work(None);
-                        self.activity.finish_dialog();
+                        self.core.activity.finish_dialog();
                     }
                 }
             }
@@ -341,11 +334,11 @@ impl Editor {
                 Some(source) => self.run_import_lightroom_here(source, ctx),
                 None => {
                     self.core.set_catalog_work(None);
-                    self.activity.finish_dialog();
+                    self.core.activity.finish_dialog();
                 }
             },
             DialogPurpose::CatalogImportCatalog => {
-                self.activity.finish_dialog();
+                self.core.activity.finish_dialog();
                 if let Some(source) = paths.into_iter().next() {
                     self.start_catalog_import(source, ctx);
                 }
@@ -354,7 +347,7 @@ impl Editor {
                 Some(path) => self.run_catalog_folder_action(action, current, path, ctx),
                 None => {
                     self.core.set_catalog_work(None);
-                    self.activity.finish_dialog();
+                    self.core.activity.finish_dialog();
                 }
             },
             DialogPurpose::CatalogExport { catalog, request } => match paths.into_iter().next() {
@@ -362,14 +355,14 @@ impl Editor {
                 None => self.catalog_exported(Ok(None)),
             },
             DialogPurpose::FileOnDisk(photo) => {
-                self.activity.finish_dialog();
+                self.core.activity.finish_dialog();
                 if let Some(file) = paths.into_iter().next() {
                     self.start_find_on_disk(photo, file);
                 }
             }
             DialogPurpose::ExportPresets { paths: src, zip } => match paths.into_iter().next() {
                 Some(to) => self.run_export_presets(src, to, zip, ctx),
-                None => self.activity.finish_dialog(),
+                None => self.core.activity.finish_dialog(),
             },
             DialogPurpose::Extension(target) => {
                 let chosen = paths.into_iter().next();
@@ -466,10 +459,10 @@ mod tests {
         let ctx = editor.context.clone();
 
         editor.dialog(FileDialog::MonitorProfile, &ctx);
-        assert!(editor.activity.is_busy());
+        assert!(editor.core.activity.is_busy());
         editor.events(&ctx);
 
-        assert!(!editor.activity.is_busy());
+        assert!(!editor.core.activity.is_busy());
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 1);
         assert!(matches!(
@@ -495,13 +488,13 @@ mod tests {
         let ctx = editor.context.clone();
 
         editor.catalog_dialog(CatalogDialog::ImportLightroom, &ctx);
-        assert!(editor.activity.is_busy());
+        assert!(editor.core.activity.is_busy());
         assert!(editor.core.catalog_work().is_none());
 
         // Step 1 completes and issues step 2 (`SaveFile`), which immediately replies `Cancelled`.
         editor.events(&ctx);
 
-        assert!(!editor.activity.is_busy());
+        assert!(!editor.core.activity.is_busy());
         assert!(editor.core.catalog_work().is_none());
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 2);

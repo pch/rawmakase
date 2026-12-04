@@ -449,9 +449,9 @@ fn keys_rest_while_typing_in_a_dialog_or_closing() {
     step_with(&mut e, press(), &|_| {});
     e.view.shortcuts = false;
     // A busy task.
-    assert!(e.activity.begin_dialog());
+    assert!(e.core.activity.begin_dialog());
     step_with(&mut e, press(), &|_| {});
-    e.activity = Default::default();
+    e.core.activity = Default::default();
     // Closing, or about to.
     for set in [
         |e: &mut Editor| {

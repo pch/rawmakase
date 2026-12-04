@@ -35,14 +35,14 @@ enum Next {
 impl Editor {
     /// Saves the open edit, asks where to write the catalog and writes it.
     pub(in crate::app) fn export_as_catalog(&mut self, request: CatalogExportRequest) {
-        if !self.ready_for_catalog() || !self.activity.begin_dialog() {
+        if !self.ready_for_catalog() || !self.core.activity.begin_dialog() {
             self.core
                 .messages
                 .warn("Export as Catalog waits for the work in progress");
             return;
         }
         let Some(library) = &self.library else {
-            self.activity.finish_dialog();
+            self.core.activity.finish_dialog();
             return;
         };
         let catalog = library.session.catalog().location().clone();
@@ -98,7 +98,7 @@ impl Editor {
     /// Shows what an export wrote, or why it failed.
     pub(in crate::app) fn catalog_exported(&mut self, result: Result<Option<Exported>, String>) {
         self.core.set_catalog_work(None);
-        self.activity.finish_dialog();
+        self.core.activity.finish_dialog();
         match result {
             Ok(Some(exported)) => {
                 self.core.messages.note(format!(

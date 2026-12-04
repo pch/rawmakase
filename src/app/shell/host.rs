@@ -12,6 +12,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Which catalog folder action a folder dialog or starting-directory lookup is for.
+#[derive(Clone)]
+pub(crate) enum FolderAction {
+    Add,
+    RelinkRoot(crate::catalog::RootId),
+    /// The folder of a root at a logical path, with or without a catalog
+    /// folder of its own.
+    RelinkFolder(crate::catalog::RootId, String),
+}
+
 /// File extension filter passed with a [`HostRequest`] file dialog.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::app) struct FileFilter {

@@ -100,7 +100,7 @@ fn moving_asks_with_its_counts_and_the_files_rows_and_open_photo_follow() -> any
     // Return alone cancels: nothing moved.
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.file_ops.confirming() && !e.activity.is_busy());
+    assert!(!e.file_ops.confirming() && !e.core.activity.is_busy());
     assert!(d.path().join("photos/a.RAF").is_file());
     // Tab to Move, then Return.
     e.request_photo_move(vec![a, b], root(&e), "sub".into(), "sub".into());
@@ -108,7 +108,7 @@ fn moving_asks_with_its_counts_and_the_files_rows_and_open_photo_follow() -> any
     tap(&mut e, Key::Tab, Modifiers::NONE);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/sub/a.RAF").is_file());
     assert!(d.path().join("photos/sub/a.xmp").is_file());
     assert!(!d.path().join("photos/a.RAF").exists());
@@ -148,7 +148,7 @@ fn move_to_folder_keeps_keys_from_the_photos_and_escape_closes_it() -> anyhow::R
     assert!(e.file_ops.dialog_open());
     tap(&mut e, Key::Escape, Modifiers::NONE);
     assert!(!e.file_ops.dialog_open());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(ids_left(&e).len(), 2);
     Ok(())
 }
@@ -193,7 +193,7 @@ fn new_folder_inside_takes_a_typed_name_and_moves_the_selection_into_it() -> any
     tap(&mut e, Key::Tab, Modifiers::NONE);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/Selects/a.RAF").is_file());
     assert!(folder(&e, "Selects").is_some(), "the catalog has it");
     assert_eq!(at(&e, &d, a), "Selects/a.RAF");
@@ -315,7 +315,7 @@ fn what_a_crash_left_unfinished_is_asked_about_when_the_catalog_opens() -> anyho
     settle(&mut e);
     frame(&mut e, Vec::new());
     assert!(!e.file_ops.dialog_open());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(e.core.messages.line(), "Kept as it is");
     assert!(made.is_dir(), "the folder stays");
     assert!(folder(&e, "Selects").is_none());
@@ -346,7 +346,7 @@ fn an_open_edit_that_cant_be_saved_puts_off_the_check_once() -> anyhow::Result<(
     // Not tried again every frame: given up, and said so.
     assert!(e.file_ops.pending_recovery.is_none());
     assert!(matches!(e.file_ops.state, State::Idle));
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(
         e.core
             .messages
@@ -398,7 +398,7 @@ fn a_catalog_with_nothing_unfinished_is_not_held_when_it_opens() -> anyhow::Resu
     e.recover_files_later(catalog);
     frame(&mut e, Vec::new());
     // Nothing to recover: keys and saves aren't held up for it.
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(matches!(e.file_ops.state, State::Idle));
     assert!(e.file_ops.pending_recovery.is_none());
     Ok(())

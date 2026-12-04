@@ -154,7 +154,7 @@ impl Editor {
     /// Whether no work in progress stops a catalog change and the open edit
     /// is saved; it is saved only when nothing is in progress.
     pub(in crate::app) fn ready_for_catalog(&mut self) -> bool {
-        !self.activity.is_busy() && self.flush()
+        !self.core.activity.is_busy() && self.flush()
     }
     pub(in crate::app) fn load_catalog(&mut self, path: PathBuf, ctx: &egui::Context) {
         self.open_catalog_file(path, false, ctx);
@@ -171,7 +171,7 @@ impl Editor {
         source: Option<PathBuf>,
         ctx: &egui::Context,
     ) {
-        if !self.ready_for_catalog() || !self.activity.begin_dialog() {
+        if !self.ready_for_catalog() || !self.core.activity.begin_dialog() {
             return;
         }
         match source {
@@ -252,7 +252,7 @@ impl Editor {
         if !self.ready_for_catalog() {
             return;
         }
-        if !self.activity.begin_dialog() {
+        if !self.core.activity.begin_dialog() {
             return;
         }
         self.core.messages.note("Opening catalog…");
@@ -296,8 +296,8 @@ impl Editor {
             return false;
         }
         match kind {
-            CatalogDialog::Folder(_) => self.activity.begin_folder_change(),
-            _ => self.activity.begin_dialog(),
+            CatalogDialog::Folder(_) => self.core.activity.begin_folder_change(),
+            _ => self.core.activity.begin_dialog(),
         }
     }
     pub(in crate::app) fn catalog_dialog(&mut self, kind: CatalogDialog, _ctx: &egui::Context) {
@@ -342,7 +342,7 @@ impl Editor {
             }
             CatalogDialog::ImportCatalog => {
                 if self.library.is_none() {
-                    self.activity.finish_dialog();
+                    self.core.activity.finish_dialog();
                     self.core.messages.fail("Open a catalog first");
                     return;
                 }
@@ -358,7 +358,7 @@ impl Editor {
             }
             CatalogDialog::Folder(action) => {
                 let Some(library) = &self.library else {
-                    self.activity.finish_dialog();
+                    self.core.activity.finish_dialog();
                     self.core.messages.fail("Open a catalog first");
                     return;
                 };
@@ -657,7 +657,7 @@ impl Editor {
             self.core.messages.warn("Open a catalog first");
             return;
         };
-        if !self.ready_for_catalog() || !self.activity.begin_folder_change() {
+        if !self.ready_for_catalog() || !self.core.activity.begin_folder_change() {
             return;
         }
         let name = source
@@ -750,7 +750,7 @@ impl Editor {
             return;
         };
         // A folder change: closing the window waits for it.
-        if folders.is_empty() || !self.ready_for_catalog() || !self.activity.begin_folder_change() {
+        if folders.is_empty() || !self.ready_for_catalog() || !self.core.activity.begin_folder_change() {
             return;
         }
         self.core
@@ -850,7 +850,7 @@ impl Editor {
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
         else {
-            if self.activity.is_dialog() {
+            if self.core.activity.is_dialog() {
                 // The catalog is still opening; add the photo once it is ready.
                 self.waiting.open_once_ready(path);
             } else {
@@ -868,7 +868,7 @@ impl Editor {
             };
             parent.to_path_buf()
         };
-        if !self.ready_for_catalog() || !self.activity.begin_folder_change() {
+        if !self.ready_for_catalog() || !self.core.activity.begin_folder_change() {
             return;
         }
         if is_folder {
@@ -1070,7 +1070,7 @@ impl Editor {
                 self.modal = Some(crate::app::Modal::RemoveCopy(id));
                 return;
             }
-            _ if self.activity.is_busy() => {
+            _ if self.core.activity.is_busy() => {
                 self.core
                     .messages
                     .warn("Virtual copy not made: wait for the work in progress to finish.");
@@ -1118,7 +1118,7 @@ impl Editor {
         &mut self,
         asked: crate::app::library::NewCollection,
     ) {
-        if self.activity.is_busy() {
+        if self.core.activity.is_busy() {
             self.core
                 .messages
                 .warn("Collection not made: wait for the work in progress to finish.");

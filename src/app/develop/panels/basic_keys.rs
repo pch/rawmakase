@@ -203,7 +203,7 @@ impl Editor {
     /// closing, being left for files dropped on the window, or waiting to close.
     pub(in crate::app) fn basic_keys_ready(&self, ctx: &egui::Context) -> bool {
         self.require_develop().is_ok()
-            && !self.activity.is_busy()
+            && !self.core.activity.is_busy()
             && !self.onboarding.visible
             && !self.workspace_modal()
             && !ctx.text_edit_focused()

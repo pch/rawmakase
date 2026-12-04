@@ -394,13 +394,13 @@ impl Editor {
             self.core.messages.warn("Finish exporting before updating");
             return;
         }
-        if self.activity.is_syncing() {
+        if self.core.activity.is_syncing() {
             self.core
                 .messages
                 .warn("Wait for Sync Settings to finish before updating");
             return;
         }
-        if self.activity.is_changing_files() {
+        if self.core.activity.is_changing_files() {
             self.core
                 .messages
                 .warn("Wait for the file operation to finish before updating");

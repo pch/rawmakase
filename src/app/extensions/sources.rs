@@ -116,7 +116,7 @@ impl Editor {
         };
         // Excludes Add Folder, Synchronize, batch edits, file operations,
         // another report and a catalog change until the worker reports back.
-        if !self.activity.begin_folder_change() {
+        if !self.core.activity.begin_folder_change() {
             return Answer::Now(Err(RemoteError::new(
                 ErrorCode::Busy,
                 "RAWmakase is busy with the catalog; report again shortly",
@@ -197,7 +197,7 @@ impl Editor {
             show,
             result,
         } = done;
-        self.activity.finish_dialog();
+        self.core.activity.finish_dialog();
         let added = match result {
             Ok(added) => added,
             Err(err) => {

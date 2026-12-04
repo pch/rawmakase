@@ -243,7 +243,7 @@ impl Editor {
             (ctx.text_edit_focused(), Guards::TYPING),
             (popup, Guards::POPUP),
             (ctx.memory(|m| m.focused().is_some()), Guards::FOCUS),
-            (self.activity.is_busy(), Guards::BUSY),
+            (self.core.activity.is_busy(), Guards::BUSY),
             (self.workspace_modal(), Guards::MODAL),
         ] {
             if on {
@@ -295,7 +295,7 @@ impl Editor {
 
     pub(in crate::app) fn metadata_shortcuts(&mut self, ctx: &egui::Context) {
         self.keys(ctx);
-        if self.activity.is_busy() {
+        if self.core.activity.is_busy() {
             return;
         }
         // With a brush tool open, [ and ] size the brush instead of rating the
@@ -448,7 +448,7 @@ impl Editor {
         // nothing over it and nothing else changing the catalog.
         let stack_bursts = self.module == Module::Library
             && !self.onboarding.visible
-            && !self.activity.is_busy()
+            && !self.core.activity.is_busy()
             && !self.workspace_modal()
             && !self.core.close.is_confirming_work();
         if stack_bursts && let Some(library) = &mut self.library {
@@ -534,7 +534,7 @@ impl Editor {
         // Entering a module draws its chrome: the whole-window mode belongs to
         // the module it was turned on in.
         let loupe = self.library.as_ref().is_some_and(|l| l.loupe_open());
-        let entered = self.chrome.follow(self.module, loupe);
+        let entered = self.core.chrome.follow(self.module, loupe);
         self.chrome_view(entered);
         // Before any of the frame's keys are read.
         crate::app::library::take_folder_filter_escape(&ctx);
@@ -563,21 +563,21 @@ impl Editor {
                 && FrameKeys::of(&ctx).take(&bindings::SHOW_CHROME).is_some()
             {
                 self.lights = Lights::On;
-            } else if self.chrome.hidden(self.module)
+            } else if self.core.chrome.hidden(self.module)
                 && !menu
                 && FrameKeys::of(&ctx).take(&bindings::SHOW_CHROME).is_some()
             {
-                let shown = self.chrome.show();
+                let shown = self.core.chrome.show();
                 self.chrome_view(shown);
             }
             self.fullscreen_key(&ctx);
             self.metadata_shortcuts(&ctx);
             self.workspace_shortcuts(&ctx);
-            if !self.activity.is_busy() {
+            if !self.core.activity.is_busy() {
                 self.extension_keys(&ctx);
             }
             self.preferences_shortcut(&ctx);
-            if !self.onboarding.visible && !self.activity.is_busy() {
+            if !self.onboarding.visible && !self.core.activity.is_busy() {
                 self.panel_keys(&ctx);
             }
             // Lightroom's Cmd+F, from a field too, but not with a menu open or
@@ -585,7 +585,7 @@ impl Editor {
             // the view they were pressed in.
             if self.module == Module::Library
                 && !egui::Popup::is_any_open(&ctx)
-                && !self.activity.is_busy()
+                && !self.core.activity.is_busy()
                 && self.keys(&ctx).take(&bindings::LIBRARY_FIND).is_some()
             {
                 self.find_in_library();
@@ -600,12 +600,12 @@ impl Editor {
         } else {
             crate::app::library::Action::None
         };
-        if self.chrome.shown(self.module) {
+        if self.core.chrome.shown(self.module) {
             self.workspace_bar(ui, sidebar_shown);
         }
         // A file dialog or a running Sync: nothing behind them takes clicks, so no
         // catalog action is chosen only to be dropped.
-        if self.activity.is_busy() {
+        if self.core.activity.is_busy() {
             ui.disable();
         }
         if self.onboarding.visible {
@@ -643,7 +643,7 @@ impl Editor {
             // The panels on the right run up to the bar; the toolbar sits
             // under the photos.
             self.develop_side_panels(ui);
-            if self.chrome.shown(self.module) {
+            if self.core.chrome.shown(self.module) {
                 self.toolbar(ui);
             }
             // Reference View's panel docks inside the room above the
@@ -697,7 +697,7 @@ impl Editor {
         if self.module == Module::Develop && !self.onboarding.visible {
             self.reconcile_view();
         }
-        if self.chrome.hidden(self.module) {
+        if self.core.chrome.hidden(self.module) {
             title_bar_pad(ui);
         }
         self.library_requests(&ctx);
@@ -864,13 +864,13 @@ impl Editor {
         }
     }
     fn workspace_shortcuts(&mut self, ctx: &egui::Context) {
-        if !self.activity.is_busy() && self.keys(ctx).take(&bindings::SAVE_METADATA).is_some() {
+        if !self.core.activity.is_busy() && self.keys(ctx).take(&bindings::SAVE_METADATA).is_some() {
             let ids = self.preview_command_scope();
             if !ids.is_empty() {
                 self.save_metadata_to_files(ids);
             }
         }
-        if !self.activity.is_busy() && !ctx.text_edit_focused() {
+        if !self.core.activity.is_busy() && !ctx.text_edit_focused() {
             // The Loupe zooms with Develop's keys, whatever the photo; a menu
             // or popup takes the keys first.
             if self.module == Module::Library
@@ -980,21 +980,21 @@ impl Editor {
     /// chrome still up, if it could not be. With no photo for the Library's
     /// next step, the chrome comes back.
     pub(in crate::app) fn toggle_chrome(&mut self) -> bool {
-        if self.chrome.shown(self.module)
+        if self.core.chrome.shown(self.module)
             && self.module == Module::Library
             && !self.commit_library_drafts()
         {
             return false;
         }
         let loupe = self.library.as_ref().is_some_and(|l| l.loupe_open());
-        let view = self.chrome.toggle(self.module, loupe);
+        let view = self.core.chrome.toggle(self.module, loupe);
         self.chrome_view(view);
         // No photo to give the window to, as a search matching none leaves
         // the grid: the press brings the chrome back instead.
         if view == crate::app::shell::chrome::View::OpenLoupe
             && !self.library.as_ref().is_some_and(|l| l.loupe_open())
         {
-            let shown = self.chrome.show();
+            let shown = self.core.chrome.show();
             self.chrome_view(shown);
         }
         true
@@ -1003,8 +1003,8 @@ impl Editor {
     /// own keys do: the lights come on and the whole-window mode ends.
     fn find_in_library(&mut self) {
         self.lights = Lights::On;
-        if self.chrome.hidden(self.module) {
-            let view = self.chrome.show();
+        if self.core.chrome.hidden(self.module) {
+            let view = self.core.chrome.show();
             self.chrome_view(view);
         }
         if let Some(library) = &mut self.library {
@@ -1199,7 +1199,7 @@ impl Editor {
             egui::FontId::proportional(text::BODY),
             palette.tone(Tone::BRIGHT),
         );
-        let busy = self.activity.is_busy();
+        let busy = self.core.activity.is_busy();
         // In the bar, every element is painted in a 28 px slot so all centers line up.
         let size = match width {
             Some(width) => Vec2::new(width, 40.),
@@ -1334,7 +1334,7 @@ impl Editor {
                     // The panel toggles: none in the setup view, which has no panels.
                     let toggles = !self.onboarding.visible;
                     if toggles && !sidebar {
-                        ui.add_enabled_ui(!self.activity.is_busy(), |ui| {
+                        ui.add_enabled_ui(!self.core.activity.is_busy(), |ui| {
                             self.panel_toggle(ui, WorkspacePanel::Left);
                         });
                         ui.add_space(space::M);
@@ -1344,7 +1344,7 @@ impl Editor {
                         self.catalog_switcher(ui, None);
                         ui.add_space(space::M);
                     }
-                    if self.activity.is_busy() {
+                    if self.core.activity.is_busy() {
                         crate::app::ui::widgets::spinner(ui, 14.);
                     }
                     let start = ui.cursor().left();
@@ -1365,7 +1365,7 @@ impl Editor {
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 0.;
-                        ui.add_enabled_ui(!self.activity.is_busy(), |ui| {
+                        ui.add_enabled_ui(!self.core.activity.is_busy(), |ui| {
                             if toggles {
                                 self.panel_toggle(ui, WorkspacePanel::Right);
                                 ui.add_space(space::XXS);
@@ -1497,7 +1497,7 @@ impl Editor {
         let ctx = ui.ctx().clone();
         // Export… and Export with Previous work in the Library too, on its selection.
         // Behind any dialog they don't; the chord is read from the key press itself.
-        if !self.command_modal() && !self.activity.is_busy() && !ctx.text_edit_focused() {
+        if !self.command_modal() && !self.core.activity.is_busy() && !ctx.text_edit_focused() {
             let keys = self.keys(&ctx);
             let export = keys.take_first(&[
                 &bindings::LIBRARY_EXPORT,
@@ -1577,7 +1577,7 @@ impl Editor {
         if self.panel_shown(WorkspacePanel::Right) {
             action.then(self.library_right_panel(ui));
         }
-        let chrome = self.chrome.shown(self.module);
+        let chrome = self.core.chrome.shown(self.module);
         let area = egui::CentralPanel::default()
             .frame(egui::Frame::new())
             .show(ui, |ui| action.then(self.library_view(ui, chrome)));
@@ -1596,7 +1596,7 @@ impl Editor {
     /// Does what the Library's grid, filmstrip or sidebar asked, unless a
     /// file dialog or Sync is running.
     fn library_action(&mut self, action: crate::app::library::Action, ctx: &egui::Context) {
-        if !self.activity.is_busy() {
+        if !self.core.activity.is_busy() {
             match action {
                 crate::app::library::Action::Develop(id) => self.develop_catalog_photo(id),
                 crate::app::library::Action::RelinkRoot(id) => {
@@ -1630,7 +1630,7 @@ impl Editor {
                     .inner_margin(design::margin(inset::PANEL, 0.)),
             )
             .show(ui, |ui| {
-                let busy = self.activity.is_busy();
+                let busy = self.core.activity.is_busy();
                 let _side = crate::app::ui::widgets::SectionSide::enter(ui, crate::app::ui::widgets::SectionGroup::LibraryLeft);
                 // Preferences and the shortcuts at the foot, with the Library's
                 // Export… for the photos selected; Develop's toolbar has its own.
@@ -1949,13 +1949,13 @@ impl Editor {
     }
     pub(in crate::app) fn develop_shortcuts(&mut self, ctx: &egui::Context) {
         self.view.masking.expire_rename(ctx.cumulative_pass_nr());
-        if !self.activity.is_busy() && self.keys(ctx).take(&bindings::SAVE_METADATA).is_some() {
+        if !self.core.activity.is_busy() && self.keys(ctx).take(&bindings::SAVE_METADATA).is_some() {
             let ids = self.preview_command_scope();
             if !ids.is_empty() {
                 self.save_metadata_to_files(ids);
             }
         }
-        if !self.activity.is_busy() && !ctx.text_edit_focused() {
+        if !self.core.activity.is_busy() && !ctx.text_edit_focused() {
             self.zoom_keys(ctx);
             self.develop_delete_key(ctx);
             // Every key is read with the modifiers held for it, not the frame's,
@@ -2219,23 +2219,23 @@ impl Editor {
             }
             // As in Lightroom, Shift+Cmd+C opens Copy Settings. Not while a folder is
             // being picked: the folder question that follows would replace it.
-            if copy && !self.activity.is_busy() {
+            if copy && !self.core.activity.is_busy() {
                 self.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::Copy);
             }
-            if match_exposures && !self.sync_targets().is_empty() && !self.activity.is_busy() {
+            if match_exposures && !self.sync_targets().is_empty() && !self.core.activity.is_busy() {
                 self.start_sync(crate::app::library::sync::BatchChange::MatchTotalExposures);
             }
             if auto_sync {
                 self.toggle_auto_sync();
             }
-            if new_preset && !self.activity.is_busy() {
+            if new_preset && !self.core.activity.is_busy() {
                 self.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::NewPreset);
             }
             // Not with a menu open, as Delete: a snapshot's menu acts on the list.
             if new_snapshot && !egui::Popup::is_any_open(ctx) {
                 self.new_snapshot();
             }
-            if sync && !self.sync_targets().is_empty() && !self.activity.is_busy() {
+            if sync && !self.sync_targets().is_empty() && !self.core.activity.is_busy() {
                 self.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::Sync);
             }
             if reset {
@@ -2353,9 +2353,9 @@ impl Editor {
     /// photo open here highlighted.
     fn filmstrip(&mut self, ui: &mut egui::Ui) {
         let buttons = crate::app::develop::settings_transfer::TransferButtons {
-            can_copy: !self.activity.is_busy(),
+            can_copy: !self.core.activity.is_busy(),
             can_paste: self.clipboard.is_some(),
-            can_sync: self.sync_target_count() > 0 && !self.activity.is_busy(),
+            can_sync: self.sync_target_count() > 0 && !self.core.activity.is_busy(),
             auto_sync: self.session.auto_sync,
             syncing: self.auto_sync_slow(),
         };
@@ -2395,7 +2395,7 @@ impl Editor {
                 crate::app::library::Pick::Show(id) | crate::app::library::Pick::Develop(id),
             ) = strip.pick
                 && Some(id) != current
-                && !self.activity.is_busy()
+                && !self.core.activity.is_busy()
             {
                 self.develop_catalog_photo(id);
             }
@@ -2615,7 +2615,7 @@ impl Editor {
                 self.file_ops.stop();
                 let outcome = if !anyway && self.closing_waits_for().is_some() {
                     CloseOutcome::WaitingForWork
-                } else if anyway && self.activity.is_changing_files() {
+                } else if anyway && self.core.activity.is_changing_files() {
                     CloseOutcome::Ready
                 } else {
                     match self.flush_by(until) {
@@ -2777,7 +2777,7 @@ impl Editor {
                 }
             });
         }
-        if ctx.input(|i| !i.raw.hovered_files.is_empty()) && !self.activity.is_busy() {
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) && !self.core.activity.is_busy() {
             let catalog = self
                 .library
                 .as_ref()

@@ -74,7 +74,7 @@ fn settle(e: &mut Editor) {
         e.add_merged();
     }
     assert!(e.merge_hdr.running.is_none(), "the merge never ended");
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(e.closing_waits_for(), None);
 }
 
@@ -221,7 +221,7 @@ fn a_cancelled_merge_publishes_and_adds_nothing() -> Result<()> {
     e.events(&e.context.clone());
     assert!(!dir.path().join("photos/IMG_1-HDR.dng").exists());
     assert_eq!(photos_in_catalog(&e), 3);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     Ok(())
 }
 
@@ -258,7 +258,7 @@ fn a_merge_done_as_it_was_cancelled_is_named_not_added() -> Result<()> {
             .ends_with("IMG_1-HDR.dng, not added to the catalog")
     );
     assert_eq!(photos_in_catalog(&e), 3);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     Ok(())
 }
 
@@ -346,7 +346,7 @@ fn a_merge_waits_for_the_catalog_while_other_work_holds_it() -> Result<()> {
         }),
     );
     // A file dialog holds the catalog's foreground activity.
-    assert!(e.activity.begin_dialog());
+    assert!(e.core.activity.begin_dialog());
     release.send(())?;
     let deadline = Instant::now() + Duration::from_secs(10);
     while !matches!(
@@ -367,7 +367,7 @@ fn a_merge_waits_for_the_catalog_while_other_work_holds_it() -> Result<()> {
     // Closing waits for it, and offers to give up on adding it.
     assert_eq!(e.closing_waits_for().as_deref(), Some(MERGE_HDR));
     assert_eq!(photos_in_catalog(&e), 3);
-    e.activity.finish_dialog();
+    e.core.activity.finish_dialog();
     settle(&mut e);
     assert!(listed(&e, "IMG_1-HDR.dng").is_some());
     Ok(())

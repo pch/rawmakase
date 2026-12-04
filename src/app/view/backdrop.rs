@@ -9,86 +9,22 @@ use crate::app::ui::theme::Palette;
 use crate::app::ui::widgets::{context_menu, menu_item, menu_separator, menu_width};
 use eframe::egui::{self, Color32, Rect, Sense};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Backdrop {
-    /// The palette's photo backdrop, which follows the theme.
-    #[default]
-    Default,
-    White,
-    LightGray,
-    MediumGray,
-    DarkGray,
-    DarkerGray,
-    Black,
+pub(crate) use super::backdrop_choice::Backdrop;
+
+/// The color drawn behind the photo with `palette`, sRGB-encoded.
+pub(in crate::app) fn fill(backdrop: Backdrop, palette: &Palette) -> Color32 {
+    backdrop
+        .gray_fill()
+        .map_or_else(|| palette.photo_backdrop(), Color32::from_gray)
 }
 
-impl Backdrop {
-    /// In the menu's order: the default, then Lightroom's shades from light to
-    /// dark.
-    pub(in crate::app) const ALL: [Self; 7] = [
-        Self::Default,
-        Self::White,
-        Self::LightGray,
-        Self::MediumGray,
-        Self::DarkGray,
-        Self::DarkerGray,
-        Self::Black,
-    ];
-
-    /// The name the session keeps; the default keeps none.
-    pub(in crate::app) fn key(self) -> Option<&'static str> {
-        match self {
-            Self::Default => None,
-            Self::White => Some("white"),
-            Self::LightGray => Some("light-gray"),
-            Self::MediumGray => Some("medium-gray"),
-            Self::DarkGray => Some("dark-gray"),
-            Self::DarkerGray => Some("darker-gray"),
-            Self::Black => Some("black"),
-        }
-    }
-    /// A name this release doesn't know reads as the default.
-    pub(in crate::app) fn from_key(key: Option<&str>) -> Self {
-        Self::ALL
-            .into_iter()
-            .find(|b| b.key().is_some() && b.key() == key)
-            .unwrap_or_default()
-    }
-    pub(in crate::app) fn label(self) -> &'static str {
-        match self {
-            Self::Default => "Default",
-            Self::White => "White",
-            Self::LightGray => "Light Gray",
-            Self::MediumGray => "Medium Gray",
-            Self::DarkGray => "Dark Gray",
-            Self::DarkerGray => "Darker Gray",
-            Self::Black => "Black",
-        }
-    }
-    /// The color drawn behind the photo with `palette`, sRGB-encoded. The
-    /// shades are the grey levels Lightroom Classic 15's interface code fills
-    /// with: 1, 0.82, 0.5, 0.25, 0.15 and 0.
-    pub(in crate::app) fn fill(self, palette: &Palette) -> Color32 {
-        match self {
-            Self::Default => palette.photo_backdrop(),
-            Self::White => Color32::WHITE,
-            Self::LightGray => Color32::from_gray(209),
-            Self::MediumGray => Color32::from_gray(128),
-            Self::DarkGray => Color32::from_gray(64),
-            Self::DarkerGray => Color32::from_gray(38),
-            Self::Black => Color32::BLACK,
-        }
-    }
-    /// Text drawn straight on the backdrop, such as "Loading…": the theme's
-    /// `tone` on its own color, else a grey that reads on the shade whatever
-    /// the theme, dark on the lighter shades and light on the darker ones.
-    pub(in crate::app) fn text(self, palette: &Palette, tone: Tone) -> Color32 {
-        match self {
-            Self::Default => palette.tone(tone),
-            Self::White | Self::LightGray | Self::MediumGray => Color32::from_gray(40),
-            Self::DarkGray | Self::DarkerGray | Self::Black => Color32::from_gray(190),
-        }
-    }
+/// Text drawn straight on the backdrop, such as "Loading…": the theme's
+/// `tone` on its own color, else a grey that reads on the shade whatever
+/// the theme, dark on the lighter shades and light on the darker ones.
+pub(in crate::app) fn text(backdrop: Backdrop, palette: &Palette, tone: Tone) -> Color32 {
+    backdrop
+        .gray_text()
+        .map_or_else(|| palette.tone(tone), Color32::from_gray)
 }
 
 /// Opens the Background Color menu on a right click (or Control-click on
@@ -121,7 +57,7 @@ impl crate::app::Editor {
     pub(in crate::app) fn backdrop_stage(&mut self, ui: &mut egui::Ui, outer: Rect) -> Rect {
         let palette = crate::app::ui::theme::palette(ui.ctx());
         ui.painter()
-            .rect_filled(outer, 0., self.view.backdrop.fill(&palette));
+            .rect_filled(outer, 0., fill(self.view.backdrop, &palette));
         // Sensed before the photo's view so that, drawn over it, the view keeps
         // its own clicks.
         let stage = ui.interact(outer, ui.id().with("backdrop-stage"), Sense::click());
@@ -161,8 +97,8 @@ mod tests {
     #[test]
     fn the_default_follows_the_palette() {
         let palette = Palette::DEFAULT;
-        assert_eq!(Backdrop::Default.fill(&palette), palette.photo_backdrop());
-        assert_eq!(Backdrop::MediumGray.fill(&palette), Color32::from_gray(128));
+        assert_eq!(fill(Backdrop::Default, &palette), palette.photo_backdrop());
+        assert_eq!(fill(Backdrop::MediumGray, &palette), Color32::from_gray(128));
     }
 
     #[test]
@@ -170,8 +106,8 @@ mod tests {
         let palette = Palette::DEFAULT;
         for backdrop in Backdrop::ALL.into_iter().skip(1) {
             let [text, fill] = [
-                backdrop.text(&palette, Tone::FAINT),
-                backdrop.fill(&palette),
+                text(backdrop, &palette, Tone::FAINT),
+                fill(backdrop, &palette),
             ]
             .map(|c| i32::from(c.r()));
             assert!((text - fill).abs() >= 80, "{backdrop:?}");

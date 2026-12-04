@@ -1,3 +1,4 @@
+use super::outbox::{Outbox, Request};
 use super::*;
 use crate::app::library::cell::PhotoAction;
 use crate::app::testing::editor_with_catalog;
@@ -158,7 +159,7 @@ fn a_new_folder_whose_photos_are_gone_is_still_asked_for() {
 #[test]
 fn a_virtual_copy_refused_while_work_is_in_progress_says_why() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    assert!(e.activity.begin_dialog());
+    assert!(e.core.activity.begin_dialog());
     choose(
         &mut e,
         ids[0],
@@ -178,7 +179,7 @@ fn a_virtual_copy_refused_while_work_is_in_progress_says_why() -> anyhow::Result
 #[test]
 fn find_on_disk_while_a_file_dialog_is_open_says_why() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    assert!(e.activity.begin_dialog());
+    assert!(e.core.activity.begin_dialog());
     choose(&mut e, ids[0], PhotoAction::FindOnDisk);
     carry_out(&mut e);
     assert!(

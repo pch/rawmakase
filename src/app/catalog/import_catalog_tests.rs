@@ -88,7 +88,7 @@ fn importing_a_catalog_holds_the_close_guard_until_done() -> anyhow::Result<()> 
 
     editor.start_catalog_import(trip, &ctx);
 
-    assert!(editor.activity.is_changing_folder());
+    assert!(editor.core.activity.is_changing_folder());
     assert!(editor.closing_waits_for().is_some());
     assert!(
         editor
@@ -99,7 +99,7 @@ fn importing_a_catalog_holds_the_close_guard_until_done() -> anyhow::Result<()> 
 
     crate::app::testing::settle_catalog(&mut editor, &ctx);
 
-    assert!(!editor.activity.is_busy());
+    assert!(!editor.core.activity.is_busy());
     assert_eq!(editor.closing_waits_for(), None);
     assert_eq!(editor.core.catalog_work(), None);
     assert_eq!(editor.library.as_ref().unwrap().session.photos().len(), 2);

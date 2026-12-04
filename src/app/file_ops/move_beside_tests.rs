@@ -113,7 +113,7 @@ fn move_folder_offers_the_drive_and_the_folder_becomes_a_root() -> anyhow::Resul
     e.choose_beside_for_tests(&drive);
     settle(&mut e);
     confirm(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(at(&e, &d, a), "2022/a.RAF");
     assert_eq!(at(&e, &d, b), "2022/sub/b.RAF");
     assert!(d.path().join("2022/a.xmp").is_file());
@@ -225,7 +225,7 @@ fn a_folder_of_its_name_the_catalog_doesn_t_know_is_merged_with_and_becomes_a_ro
     assert_eq!(at(&e, &d, c), "photos/2023/2024/c.RAF");
     ask(&mut e);
     confirm(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(at(&e, &d, c), "2024/c.RAF");
     // An emptied folder goes to the Trash only where file ids are proven.
     if !ids_proven(&d) {
@@ -261,7 +261,7 @@ fn a_name_taken_after_the_question_moves_nothing() -> anyhow::Result<()> {
     assert!(e.file_ops.confirming());
     std::fs::create_dir(top.join("2022"))?;
     confirm(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/2023/2022/a.RAF").is_file());
     assert!(root_at(&e, &top.join("2022")).is_none());
     // Said once, of the folder, not as a photo left.

@@ -215,7 +215,7 @@ impl Editor {
             }),
             folders: catalog.and_then(|c| c.folders().ok().map(|f| f.len())),
         };
-        self.preferences.stale = self.activity.is_dialog();
+        self.preferences.stale = self.core.activity.is_dialog();
         self.save_computer_name();
         self.preferences.locations = None;
     }
@@ -224,7 +224,7 @@ impl Editor {
         use crate::app::shell::commands::registry::bindings;
         let keys = self.keys(ctx);
         if !self.preferences.open
-            && !self.activity.is_busy()
+            && !self.core.activity.is_busy()
             && keys.take(&bindings::PREFERENCES).is_some()
         {
             self.open_preferences(Tab::General);
@@ -266,7 +266,7 @@ impl Editor {
         if !self.preferences.open {
             return;
         }
-        if self.preferences.stale && !self.activity.is_dialog() {
+        if self.preferences.stale && !self.core.activity.is_dialog() {
             self.measure_usage();
         }
         let response = egui::Modal::new(egui::Id::new("preferences"))
@@ -2221,6 +2221,7 @@ mod external_editing;
 mod map;
 pub(in crate::app) mod monitor;
 pub(in crate::app) mod raw_defaults;
+pub(in crate::app) mod raw_defaults_data;
 pub(crate) mod session;
 #[cfg(test)]
 mod session_editor_tests;

@@ -46,7 +46,7 @@ fn f2_renames_one_photo_and_its_sidecar_and_the_open_photo_follows() -> anyhow::
     assert!(shown.can_rename);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/Keeper.RAF").is_file());
     assert!(d.path().join("photos/Keeper.xmp").is_file());
     assert!(!d.path().join("photos/a.RAF").exists());
@@ -78,7 +78,7 @@ fn a_name_taken_there_is_said_at_once_and_renames_nothing() -> anyhow::Result<()
     tap(&mut e, Key::Escape, Modifiers::NONE);
     frame(&mut e, Vec::new());
     assert!(e.file_ops.rename_shown().is_none());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     Ok(())
 }
 
@@ -117,7 +117,7 @@ fn several_photos_are_renamed_in_the_order_they_were_taken() -> anyhow::Result<(
     assert!(shown.can_rename);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(at(&e, &d, ids[1]), "Trip-1.RAF");
     assert_eq!(at(&e, &d, ids[2]), "Trip-2.RAF");
     assert_eq!(at(&e, &d, ids[0]), "Trip-3.RAF");
@@ -140,7 +140,7 @@ fn a_batch_with_one_name_taken_renames_none() -> anyhow::Result<()> {
     assert!(shown.rows.iter().all(|r| r.2.is_some()), "{:?}", shown.rows);
     tap(&mut e, Key::Escape, Modifiers::NONE);
     frame(&mut e, Vec::new());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/a.RAF").is_file());
     Ok(())
 }
@@ -159,7 +159,7 @@ fn rename_folder_renames_it_on_disk_and_in_the_catalog() -> anyhow::Result<()> {
     retype(&mut e, "Iceland");
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/Iceland/day1/b.RAF").is_file());
     assert!(!d.path().join("photos/trip").exists());
     assert_eq!(at(&e, &d, a), "Iceland/a.RAF");
@@ -178,7 +178,7 @@ fn a_folder_name_taken_there_renames_nothing_and_says_why() -> anyhow::Result<()
     retype(&mut e, "other");
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/trip/a.RAF").is_file());
     assert!(
         e.core.messages.line().contains("already there"),
@@ -227,18 +227,18 @@ fn reading_the_photos_order_can_be_cancelled_and_its_answer_is_then_dropped() ->
         .clone();
     let order = file_ops::rename_order(e.library.as_ref().unwrap().session.catalog(), &ids)?;
     e.request_rename(ids);
-    assert!(e.activity.is_busy(), "the catalog is held while it reads");
+    assert!(e.core.activity.is_busy(), "the catalog is held while it reads");
     let cancel = e.file_ops.ordering_cancel().expect("reading");
     e.cancel_ordering();
     assert!(
         cancel.load(std::sync::atomic::Ordering::Relaxed),
         "the worker is told"
     );
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     // Its answer, coming after, opens nothing.
     e.rename_ordered(catalog, cancel, Ok(order));
     assert!(e.file_ops.rename_shown().is_none());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     Ok(())
 }
 
@@ -288,7 +288,7 @@ fn a_name_made_invalid_in_the_frame_it_is_returned_keeps_the_dialog() -> anyhow:
     assert!(d.path().join("photos/a.RAF").is_file());
     tap(&mut e, Key::Escape, Modifiers::NONE);
     frame(&mut e, Vec::new());
-    assert!(!e.activity.is_busy(), "the catalog is let go");
+    assert!(!e.core.activity.is_busy(), "the catalog is let go");
     Ok(())
 }
 
@@ -331,11 +331,11 @@ fn a_plan_answering_other_input_a_failed_one_or_one_for_a_closed_dialog_runs_not
     let late = e.file_ops.rename_request().expect("planned on a worker");
     tap(&mut e, Key::Escape, Modifiers::NONE);
     assert!(e.file_ops.rename_shown().is_none());
-    assert!(!e.activity.is_busy(), "the catalog is let go");
+    assert!(!e.core.activity.is_busy(), "the catalog is let go");
     e.rename_planned(RenamePlanned::failed(late, "late"));
     settle(&mut e);
     assert!(e.file_ops.rename_shown().is_none(), "nothing opens again");
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/a.RAF").is_file());
     Ok(())
 }
@@ -373,7 +373,7 @@ fn escape_in_the_frame_a_rename_asked_for_is_planned_cancels_it() -> anyhow::Res
     tap(&mut e, Key::Escape, Modifiers::NONE);
     settle(&mut e);
     assert!(e.file_ops.rename_shown().is_none());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/a.RAF").is_file());
     assert!(!d.path().join("photos/Keeper.RAF").exists());
     Ok(())
@@ -390,7 +390,7 @@ fn a_rename_asked_for_before_its_plan_runs_in_the_frame_after_it_lands() -> anyh
     );
     e.file_ops.hold_plans = false;
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/Keeper.RAF").is_file());
     Ok(())
 }
@@ -420,7 +420,7 @@ fn typing_in_the_frame_a_rename_asked_for_is_planned_waits_for_another_return() 
     e.file_ops.hold_plans = false;
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/Keeper2.RAF").is_file());
     Ok(())
 }
@@ -521,7 +521,7 @@ fn several_photos_are_named_by_a_template_made_in_the_editor() -> anyhow::Result
     assert_eq!(names, ["ILCE-7RM6-01.RAF", "ILCE-7RM6-02.RAF"]);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(at(&e, &d, ids[1]), "ILCE-7RM6-01.RAF");
     assert_eq!(at(&e, &d, ids[0]), "ILCE-7RM6-02.RAF");
     assert_eq!(e.file_ops.rename_settings.tokens.as_deref(), Some(MODEL));
@@ -557,7 +557,7 @@ fn escape_closes_the_editor_then_the_dialog_and_its_read() -> anyhow::Result<()>
     tap(&mut e, Key::Escape, Modifiers::NONE);
     settle(&mut e);
     assert!(!e.file_ops.dialog_open());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     open.send(())?;
     open.send(())?;
     for _ in 0..20 {
@@ -566,7 +566,7 @@ fn escape_closes_the_editor_then_the_dialog_and_its_read() -> anyhow::Result<()>
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(!e.file_ops.dialog_open());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/x.RAF").is_file());
     assert_eq!(
         e.file_ops.rename_settings,
@@ -601,7 +601,7 @@ fn a_failed_read_is_said_and_rename_goes_on_without_it() -> anyhow::Result<()> {
     );
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(at(&e, &d, ids[1]), "-01.RAF");
     Ok(())
 }
@@ -629,7 +629,7 @@ fn a_read_no_longer_needed_lets_a_rename_asked_for_run() -> anyhow::Result<()> {
     e.rename_planned(answer);
     e.file_ops.hold_plans = false;
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(at(&e, &d, ids[1]), "Trip-1.RAF");
     Ok(())
 }

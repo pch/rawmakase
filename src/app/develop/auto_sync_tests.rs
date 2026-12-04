@@ -116,7 +116,7 @@ fn hold_batches(e: &mut Editor) -> mpsc::Sender<()> {
 }
 
 fn finish_batch(e: &mut Editor) {
-    wait(e, "the batch", |e| !e.activity.is_syncing());
+    wait(e, "the batch", |e| !e.core.activity.is_syncing());
 }
 
 fn saved(e: &Editor, photo: &Photo) -> Recipe {
@@ -167,7 +167,7 @@ fn with_auto_sync_off_an_edit_changes_only_the_open_photo() -> anyhow::Result<()
     let (_d, mut e, photos) = three_selected()?;
     assert!(!e.session.auto_sync);
     edit(&mut e, |r| r.exposure = 0.5);
-    assert!(!e.auto_sync_busy() && !e.activity.is_syncing());
+    assert!(!e.auto_sync_busy() && !e.core.activity.is_syncing());
     assert_eq!(saved(&e, &photos[1]).exposure, 0.);
     assert_eq!(saved(&e, &photos[2]).exposure, 0.);
     Ok(())
@@ -265,7 +265,7 @@ fn a_batch_runs_without_blocking_the_window() -> anyhow::Result<()> {
     let messages = e.core.messages.entry_count();
     edit(&mut e, |r| r.exposure = 0.5);
     assert!(e.auto_sync_busy());
-    assert!(!e.activity.is_busy(), "the window is not disabled");
+    assert!(!e.core.activity.is_busy(), "the window is not disabled");
     assert!(e.modal.is_none());
     edit(&mut e, |r| r.contrast = 0.4);
     assert_eq!(e.document.edit.recipe().contrast, 0.4);
@@ -1047,7 +1047,7 @@ fn the_filmstrip_bar_copies_pastes_syncs_and_turns_auto_sync() -> anyhow::Result
     let button = labelled(&tree, "Auto Sync, sync now").expect("the Sync button");
     assert!(!button.is_disabled());
     click(&mut e, "Auto Sync, sync now");
-    assert!(e.activity.is_syncing() && e.modal.is_none());
+    assert!(e.core.activity.is_syncing() && e.modal.is_none());
     finish_batch(&mut e);
     click(&mut e, "Auto Sync");
     assert!(!e.session.auto_sync);

@@ -82,7 +82,7 @@ impl Editor {
             open_error: self
                 .open_failed()
                 .and_then(|_| self.document.failed.clone()),
-            busy: self.activity.is_busy(),
+            busy: self.core.activity.is_busy(),
             modal: self.command_modal(),
             black_and_white: develop && recipe.effects.monochrome,
             mixer_channel: (["hue", "sat", "lum"][self.view.mixer_adjust.min(2)]),
@@ -123,7 +123,7 @@ impl Editor {
                 .filter(|_| !self.document.edit.save_state().is_protected()),
             treatment_pending: self.document.pending_treatment.is_some(),
             panels: self.shown_panels(),
-            chrome: if self.chrome.hidden(self.module) {
+            chrome: if self.core.chrome.hidden(self.module) {
                 "hidden"
             } else {
                 "shown"
@@ -341,7 +341,7 @@ impl Editor {
                 note,
             } => return self.command_photo_text(photo, title, caption, note),
             Operation::BuildPreviews(kind) => {
-                if self.activity.is_busy() || self.command_modal() {
+                if self.core.activity.is_busy() || self.command_modal() {
                     return Err(Error::new(
                         "busy",
                         "Close the dialog or wait for the current operation",
@@ -394,7 +394,7 @@ impl Editor {
             checked.photo_id = None;
         }
         self.check_target(&checked)?;
-        if self.activity.is_busy() || self.command_modal() {
+        if self.core.activity.is_busy() || self.command_modal() {
             return Err(Error::new(
                 "busy",
                 "Close the dialog or wait for the current operation",
@@ -688,7 +688,7 @@ impl Editor {
         if self.document.metadata.is_none() {
             return Err(Error::new("no_document", "No photo is open"));
         }
-        if self.activity.is_busy() || self.command_modal() {
+        if self.core.activity.is_busy() || self.command_modal() {
             return Err(Error::new(
                 "busy",
                 "Close the dialog or wait for the current operation",

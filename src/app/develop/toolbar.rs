@@ -144,7 +144,7 @@ impl Editor {
                                 ui,
                                 "Sync Settings…",
                                 &sync,
-                                targets > 0 && !self.activity.is_busy(),
+                                targets > 0 && !self.core.activity.is_busy(),
                                 false,
                             ) {
                                 self.open_copy_dialog(
@@ -168,7 +168,7 @@ impl Editor {
                             // Lightroom's Match Total Exposures, for the photos selected
                             // with this one, from their aperture, shutter speed and ISO.
                             let matchable = targets > 0
-                                && !self.activity.is_busy()
+                                && !self.core.activity.is_busy()
                                 && self
                                     .document
                                     .metadata

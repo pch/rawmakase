@@ -14,12 +14,12 @@ impl Editor {
     /// Whether the module open shows `panel`. The whole-window mode (see
     /// `chrome`) hides every panel without changing the layout kept for it.
     pub(in crate::app) fn panel_shown(&self, panel: WorkspacePanel) -> bool {
-        self.chrome.shown(self.module) && self.panels.of(self.module).shown(panel)
+        self.core.chrome.shown(self.module) && self.panels.of(self.module).shown(panel)
     }
     /// The open module's panels as drawn: all hidden while the whole-window
     /// mode is on, whatever the layout kept for them.
     pub(in crate::app) fn shown_panels(&self) -> PanelLayout {
-        if self.chrome.hidden(self.module) {
+        if self.core.chrome.hidden(self.module) {
             let hidden = Visibility::Hidden;
             return PanelLayout {
                 left: hidden,
@@ -70,8 +70,8 @@ impl Editor {
     /// back with the layout as it was, rather than changing a layout no one
     /// sees. Returns false if a change could not be made.
     pub(in crate::app) fn request_panels(&mut self, change: PanelChange) -> bool {
-        if self.chrome.hidden(self.module) {
-            let view = self.chrome.show();
+        if self.core.chrome.hidden(self.module) {
+            let view = self.core.chrome.show();
             self.chrome_view(view);
             return true;
         }

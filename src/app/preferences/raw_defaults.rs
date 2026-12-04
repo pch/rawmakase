@@ -9,7 +9,7 @@ use crate::app::ui::theme;
 use crate::app::ui::widgets::{self, DROPDOWN_HEIGHT, dropdown_row, dropdown_text_edit, form_row};
 use crate::app::worker::Event;
 use crate::camera_data::{Metadata, Source};
-use crate::camera_profiles::{CameraProfile, Groups, ProfileLibrary};
+use crate::camera_profiles::{CameraProfile, ProfileLibrary};
 use crate::photo::LensProfiles;
 use crate::raw_defaults::{
     DefaultChoice, DevelopDefaults, RawDefaults, Resolved, camera_name, same_camera, same_name,
@@ -25,32 +25,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const NO_ONLINE_RAW_HINT: &str =
     "Open or connect a RAW photo from this camera to choose one of its profiles.";
 
-/// Which camera picker in Preferences > Raw Defaults a profile listing belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum ProfileSlotKind {
-    CameraOverride,
-    PictureStyle,
-}
-
-/// Compatible camera profiles discovered on a worker thread for one camera.
-#[derive(Clone)]
-pub(in crate::app) struct CameraProfiles {
-    /// Normalized camera make (e.g. `"Nikon"`), used for curated picture style suggestions.
-    pub(in crate::app) make: String,
-    /// Deduplicated profiles compatible with the camera, excluding `Camera Look (fitted)`.
-    pub(in crate::app) profiles: Vec<Arc<CameraProfile>>,
-    /// Profile menu grouping and titles returned by [`ProfileLibrary::listed`].
-    pub(in crate::app) groups: Groups,
-}
-
-/// Worker result for [`Event::RawDefaultProfiles`].
-pub(crate) struct ListedCameraProfiles {
-    pub(in crate::app) slot: ProfileSlotKind,
-    pub(in crate::app) generation: u64,
-    pub(in crate::app) camera: String,
-    pub(in crate::app) fingerprint: String,
-    pub(in crate::app) result: Option<CameraProfiles>,
-}
+pub(in crate::app) use super::raw_defaults_data::{CameraProfiles, ProfileSlotKind};
+pub(crate) use super::raw_defaults_data::ListedCameraProfiles;
 
 #[derive(Clone, Default)]
 enum ProfileState {

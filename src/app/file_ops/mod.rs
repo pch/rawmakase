@@ -2004,7 +2004,7 @@ impl Editor {
         ) {
             self.file_ops.state = State::Idle;
         }
-        if self.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
+        if self.core.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
             self.core.messages.warn("Finish what is running first");
             return;
         }
@@ -2024,7 +2024,7 @@ impl Editor {
             ));
             return;
         }
-        if !self.activity.begin_file_change() {
+        if !self.core.activity.begin_file_change() {
             return;
         }
         let pause_gate = self.library.as_ref().map(|l| l.sidecar_pause_gate());
@@ -2792,7 +2792,7 @@ impl Editor {
     /// Lets the catalog go: what waited may write again, and the
     /// background reads go on.
     fn release_files(&mut self) {
-        self.activity.finish_file_change();
+        self.core.activity.finish_file_change();
         if let Some(library) = &mut self.library {
             library.resume_background_reads();
         }

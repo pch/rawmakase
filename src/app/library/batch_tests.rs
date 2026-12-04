@@ -118,7 +118,7 @@ fn select(e: &mut Editor, ids: &[PhotoId]) {
 
 /// Waits for the running batch to report back.
 fn finish_batch(e: &mut Editor) {
-    wait(e, "the batch", |e| !e.activity.is_syncing());
+    wait(e, "the batch", |e| !e.core.activity.is_syncing());
 }
 
 fn saved(e: &Editor, photo: &Photo) -> Option<crate::model::recipe::Recipe> {
@@ -179,7 +179,7 @@ fn library_auto_settings_key_applies_to_the_whole_selection() -> anyhow::Result<
     e.library.as_mut().unwrap().select(None);
     assert_eq!(e.batch_target_count(), 0);
     press(&mut e, egui::Key::U, auto);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     // A single photo is a selection too.
     select(&mut e, &ids[..1]);
     assert_eq!(e.batch_target_count(), 1);
@@ -187,7 +187,7 @@ fn library_auto_settings_key_applies_to_the_whole_selection() -> anyhow::Result<
     select(&mut e, &ids[..2]);
     assert_eq!(e.batch_targets().len(), 2);
     press(&mut e, egui::Key::U, auto);
-    let progress = e.activity.batch().expect("a batch runs");
+    let progress = e.core.activity.batch().expect("a batch runs");
     assert_eq!(progress.name(), "Auto Settings");
     assert_eq!(progress.counts().1, 2);
     // A second press while it runs starts nothing.
@@ -210,7 +210,7 @@ fn library_auto_settings_key_applies_to_the_whole_selection() -> anyhow::Result<
         .unwrap()
         .edit_selection(crate::app::library::photo_metadata::Edit::Flag(1), false)?;
     press(&mut e, egui::Key::U, egui::Modifiers::NONE);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     let library = e.library.as_ref().unwrap();
     assert_eq!(
         library.photo(ids[2]).unwrap().flag,
@@ -221,7 +221,7 @@ fn library_auto_settings_key_applies_to_the_whole_selection() -> anyhow::Result<
     // Behind a dialog, the key does nothing.
     e.modal = Some(Modal::RemoveCopy(ids[2]));
     press(&mut e, egui::Key::U, auto);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     e.modal = None;
     // The automation command keeps its meaning: Auto on the photo open in Develop.
     let ctx = e.context.clone();
@@ -232,7 +232,7 @@ fn library_auto_settings_key_applies_to_the_whole_selection() -> anyhow::Result<
         &ctx,
     );
     assert!(refused.is_err());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     Ok(())
 }
 
@@ -246,7 +246,7 @@ fn library_rotate_keys_turn_the_whole_selection_in_one_step() -> anyhow::Result<
     select(&mut e, &ids[..2]);
     press(&mut e, egui::Key::CloseBracket, egui::Modifiers::COMMAND);
     assert_eq!(
-        e.activity.batch().expect("a batch runs").name(),
+        e.core.activity.batch().expect("a batch runs").name(),
         "Rotate Right"
     );
     finish_batch(&mut e);
@@ -297,7 +297,7 @@ fn quick_develop_requests_apply_to_the_selection() -> anyhow::Result<()> {
     });
     select(&mut e, &ids);
     e.quick_develop_request(super::QuickRequest::Preset(0));
-    assert_eq!(e.activity.batch().unwrap().name(), "Apply Preset: Bright");
+    assert_eq!(e.core.activity.batch().unwrap().name(), "Apply Preset: Bright");
     // The library changing while it runs does not change what it applies.
     e.core.presets.library = Arc::new(crate::presets::Library::default());
     finish_batch(&mut e);
@@ -326,7 +326,7 @@ fn quick_develop_requests_apply_to_the_selection() -> anyhow::Result<()> {
         e.core.messages.line()
     );
     e.quick_develop_request(super::QuickRequest::AutoSettings);
-    assert_eq!(e.activity.batch().unwrap().name(), "Auto Settings");
+    assert_eq!(e.core.activity.batch().unwrap().name(), "Auto Settings");
     finish_batch(&mut e);
     Ok(())
 }
@@ -451,7 +451,7 @@ fn the_open_photo_is_saved_first_and_opens_again() -> anyhow::Result<()> {
     e.start_batch(BatchChange::AutoSettings);
     assert!(!e.document.edit.save_state().needs_save());
     assert_eq!(saved(&e, &photos[0]).unwrap().effects.clarity, 0.4);
-    assert!(e.activity.batch().unwrap().cancel());
+    assert!(e.core.activity.batch().unwrap().cancel());
     finish_batch(&mut e);
     assert!(
         e.core.messages.line().contains("cancelled"),
@@ -485,7 +485,7 @@ fn an_open_edit_that_cannot_be_saved_holds_the_batch() -> anyhow::Result<()> {
     e.document.edit.setup_mut().exposure = 0.3;
     e.document.edit.save_state_mut().mark_changed();
     e.start_batch(BatchChange::AutoSettings);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(photos.iter().all(|p| saved(&e, p).is_none()));
     Ok(())
 }
@@ -519,7 +519,7 @@ fn a_batch_waits_for_auto_or_straighten_on_the_open_photo() -> anyhow::Result<()
     let _straighten = e.document.straighten.start();
     assert_eq!(e.batch_target_count(), 0);
     e.start_batch(BatchChange::AutoSettings);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     e.document.straighten = Default::default();
     let _auto = e.document.auto.start();
     assert_eq!(e.batch_target_count(), 0);
@@ -648,11 +648,11 @@ fn quick_develops_auto_negative_levels_levels_each_converted_frame() -> anyhow::
     let ids: Vec<_> = photos.iter().map(|p| p.0).collect();
     e.library.as_mut().unwrap().select(None);
     assert!(!negative_levels_button(&mut e, true));
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     select(&mut e, &ids);
     let undo = e.core.undo_log.len().0;
     assert!(negative_levels_button(&mut e, true));
-    let progress = e.activity.batch().expect("a batch runs");
+    let progress = e.core.activity.batch().expect("a batch runs");
     assert_eq!(progress.name(), "Auto Negative Levels");
     // Only the converted frames are measured.
     assert_eq!(progress.counts().1, 3);
@@ -699,7 +699,7 @@ fn auto_negative_levels_without_a_converted_photo_says_why() -> anyhow::Result<(
         editor_with_negatives(&[("a.png", 0.1, 0.8, false), ("b.png", 0.4, 1.8, false)])?;
     select(&mut e, &[photos[0].0, photos[1].0]);
     assert!(negative_levels_button(&mut e, true));
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     let line = e.core.messages.line();
     assert!(
         line.contains("none of the selected photos has a negative conversion"),
@@ -723,7 +723,7 @@ fn auto_negative_levels_saves_the_open_photo_first() -> anyhow::Result<()> {
     e.module = Module::Library;
     select(&mut e, &[photos[0].0, photos[1].0]);
     e.quick_develop_request(super::QuickRequest::NegativeLevels);
-    assert_eq!(e.activity.batch().expect("a batch runs").counts().1, 2);
+    assert_eq!(e.core.activity.batch().expect("a batch runs").counts().1, 2);
     finish_batch(&mut e);
     assert!(
         e.core

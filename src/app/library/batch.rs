@@ -182,7 +182,7 @@ impl Editor {
     /// rest of the window waits for the batch. Cancel is refused once the batch is
     /// saving; the batch ends when its worker reports back either way.
     pub(in crate::app) fn batch_window(&mut self, ctx: &egui::Context) {
-        let Some(progress) = self.activity.batch() else {
+        let Some(progress) = self.core.activity.batch() else {
             return;
         };
         let elapsed = progress.elapsed();

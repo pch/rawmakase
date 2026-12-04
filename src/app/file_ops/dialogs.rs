@@ -115,7 +115,7 @@ impl Editor {
     /// The catalog shown, when no file operation or other work is under
     /// way; says so when there is.
     fn idle_catalog(&mut self) -> Option<CatalogLocation> {
-        if self.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
+        if self.core.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
             self.core.messages.warn("Finish what is running first");
             return None;
         }
@@ -343,7 +343,7 @@ impl Editor {
     /// operations) leaves it for later, silently.
     pub(in crate::app) fn poll_file_recovery(&mut self) {
         if self.file_ops.pending_recovery.is_none()
-            || self.activity.is_busy()
+            || self.core.activity.is_busy()
             || !matches!(self.file_ops.state, State::Idle)
         {
             return;
@@ -375,7 +375,7 @@ impl Editor {
             self.core.messages.fail("Unfinished file operations weren't checked: the open photo couldn't be saved. Open the catalog again to check them.");
             return;
         }
-        if !self.activity.begin_file_change() {
+        if !self.core.activity.begin_file_change() {
             self.file_ops.pending_recovery = Some(catalog);
             return;
         }
@@ -622,7 +622,7 @@ impl Editor {
         let State::Unfinished { catalog, items } = std::mem::take(&mut self.file_ops.state) else {
             return;
         };
-        if self.activity.is_busy() || !self.flush() || !self.activity.begin_file_change() {
+        if self.core.activity.is_busy() || !self.flush() || !self.core.activity.begin_file_change() {
             self.core.messages.warn("Finish what is running first");
             self.file_ops.state = State::Unfinished { catalog, items };
             return;

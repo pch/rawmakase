@@ -552,7 +552,7 @@ impl Editor {
         }
         // From here on it is a batch, and the batch holds the catalog's
         // photos while it runs.
-        if self.activity.is_busy() {
+        if self.core.activity.is_busy() {
             refused.extend(closed.iter().map(|p| Refused {
                 photo: p.target.id.0,
                 code: ErrorCode::Busy,
@@ -717,7 +717,7 @@ impl Editor {
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
             .expect("a proposal's catalog is open");
-        let started = self.activity.begin_sync(progress.clone());
+        let started = self.core.activity.begin_sync(progress.clone());
         debug_assert!(started, "checked idle by the caller");
         let defaults = self.core.raw_defaults().clone();
         let decoding = Decoding {
@@ -779,7 +779,7 @@ impl Editor {
     /// its previews and one Undo, the open photo opens again if it was
     /// written, and the program is answered.
     pub(super) fn proposal_finished(&mut self, finished: Finished) {
-        self.activity.finish_sync();
+        self.core.activity.finish_sync();
         let Finished {
             ticket,
             catalog,

@@ -37,7 +37,7 @@ fn a_folder_moves_into_another_with_its_photos_once_confirmed() -> anyhow::Resul
     tap(&mut e, Key::Tab, Modifiers::NONE);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/2025/day1/sub/b.RAF").is_file());
     assert!(!d.path().join("photos/2024/day1").exists());
     assert_eq!(at(&e, &d, a), "2025/day1/a.RAF");
@@ -71,7 +71,7 @@ fn a_folder_into_itself_is_refused_and_says_why() -> anyhow::Result<()> {
     e.request_folder_move(r, "2024/day1".into(), r, "2024/day1/sub".into());
     settle(&mut e);
     assert!(!e.file_ops.confirming());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(
         e.core.messages.line().contains("into itself"),
         "{}",
@@ -205,7 +205,7 @@ fn a_folder_moves_into_another_roots_folder_once_confirmed() -> anyhow::Result<(
     tap(&mut e, Key::Tab, Modifiers::NONE);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("elsewhere/trips/day1/sub/b.RAF").is_file());
     assert!(!d.path().join("photos/2024/day1").exists());
     let now = &e.library.as_ref().unwrap().photo(a).unwrap().path;
@@ -290,7 +290,7 @@ fn a_root_moves_into_another_roots_folder_once_confirmed() -> anyhow::Result<()>
     tap(&mut e, Key::Tab, Modifiers::NONE);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(
         d.path()
             .join("elsewhere/trips/photos/2024/day1/b.xmp")
@@ -329,7 +329,7 @@ fn a_root_into_itself_is_refused_and_says_why() -> anyhow::Result<()> {
     e.request_folder_move(mine, String::new(), mine, "2024".into());
     settle(&mut e);
     assert!(!e.file_ops.confirming());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(
         e.core.messages.line().contains("into itself"),
         "{}",

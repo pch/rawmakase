@@ -240,7 +240,7 @@ fn a_refused_open_leaves_the_photo_and_its_load_as_they_were() -> anyhow::Result
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
     assert!(e.load_raw(photo_path(&e, ids[0]), Some(ids[0])));
     let loading = e.document.load_id();
-    assert!(e.activity.begin_dialog());
+    assert!(e.core.activity.begin_dialog());
     assert!(!e.load_raw(photo_path(&e, ids[1]), Some(ids[1])));
     assert_eq!(e.document.catalog_photo, Some(ids[0]));
     assert_eq!(e.document.load_id(), loading);

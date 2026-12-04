@@ -344,7 +344,7 @@ impl Editor {
         zip: bool,
         _ctx: &egui::Context,
     ) {
-        if !self.activity.begin_dialog() {
+        if !self.core.activity.begin_dialog() {
             return;
         }
         let (kind, extension) = if zip {

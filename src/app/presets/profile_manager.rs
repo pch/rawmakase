@@ -19,6 +19,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+pub(crate) use super::data::Managed;
 pub(crate) use super::menu_choices::MenuChoices;
 
 /// A change asked of the library.
@@ -38,18 +39,6 @@ enum Op {
         renaming: Option<String>,
     },
     Trash(Vec<PathBuf>),
-}
-
-/// What a job did, for [`Editor::profiles_managed`].
-pub(crate) struct Managed {
-    generation: u64,
-    entries: Vec<Entry>,
-    /// What to say, or why it failed.
-    said: Result<String, String>,
-    /// Whether any file changed.
-    changed: bool,
-    /// A whole group renamed: its old name and its new.
-    renamed_group: Option<(String, String)>,
 }
 
 /// What the window asks before a change.
@@ -72,15 +61,6 @@ enum Prompt {
         /// The looks the removal leaves without their base profile.
         dependents: Vec<String>,
     },
-}
-
-/// The change running on the library, if any. Kept by the editor rather than the
-/// window, so closing the window while a change runs keeps imports and downloads
-/// waiting for it, and a window opened again doesn't start a second one.
-#[derive(Debug, Default)]
-pub(crate) struct Jobs {
-    generation: u64,
-    running: Option<u64>,
 }
 
 /// The window's state.
@@ -198,7 +178,7 @@ impl Editor {
     }
     /// Whether a change to the library is running.
     pub(in crate::app) fn managing_profiles(&self) -> bool {
-        self.profile_jobs.running.is_some()
+        self.core.profile_jobs.running.is_some()
     }
     /// Starts `op` in the background, unless another change, an import or a
     /// download is writing to the library; the window says why not. A listing asked
@@ -216,16 +196,16 @@ impl Editor {
         let Some(manager) = self.profile_manager.as_mut() else {
             return;
         };
-        if self.profile_jobs.running.is_some() {
+        if self.core.profile_jobs.running.is_some() {
             return;
         }
         if let Some(why) = blocked.filter(|_| !matches!(op, Op::List)) {
             manager.error = Some(why);
             return;
         }
-        self.profile_jobs.generation += 1;
-        let generation = self.profile_jobs.generation;
-        self.profile_jobs.running = Some(generation);
+        self.core.profile_jobs.generation += 1;
+        let generation = self.core.profile_jobs.generation;
+        self.core.profile_jobs.running = Some(generation);
         manager.error = None;
         let (library, trash) = (manager.library.clone(), manager.trash.clone());
         let renaming = match &op {
@@ -269,10 +249,10 @@ impl Editor {
     /// A job's result: the listing, what to say, and the open photo's profiles
     /// listed again after a change.
     pub(in crate::app) fn profiles_managed(&mut self, done: Managed) {
-        if self.profile_jobs.running != Some(done.generation) {
+        if self.core.profile_jobs.running != Some(done.generation) {
             return;
         }
-        self.profile_jobs.running = None;
+        self.core.profile_jobs.running = None;
         // A window opened again since the change began shows its result too.
         if let Some(manager) = self.profile_manager.as_mut() {
             manager

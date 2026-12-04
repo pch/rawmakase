@@ -8,6 +8,28 @@ use std::time::{Duration, Instant};
 /// How long a preset is hovered before the photo previews it.
 pub(in crate::app) const HOVER_PREVIEW: Duration = Duration::from_millis(300);
 
+/// What a Manage Profiles job did, carried back by `Event::ProfilesManaged`.
+pub(crate) struct Managed {
+    pub(super) generation: u64,
+    pub(super) entries: Vec<crate::camera_profiles::manage::Entry>,
+    /// What to say, or why it failed.
+    pub(super) said: Result<String, String>,
+    /// Whether any file changed.
+    pub(super) changed: bool,
+    /// A whole group renamed: its old name and its new.
+    pub(super) renamed_group: Option<(String, String)>,
+}
+
+/// The Manage Profiles change running on the profile library, if any. Kept on
+/// [`crate::app::core::AppCore`] rather than the window, so closing the window
+/// while a change runs keeps imports and downloads waiting for it, and a window
+/// opened again doesn't start a second one.
+#[derive(Debug, Default)]
+pub(crate) struct Jobs {
+    pub(super) generation: u64,
+    pub(super) running: Option<u64>,
+}
+
 /// Whether an Amount change changed the photo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum AmountChange {

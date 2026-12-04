@@ -391,7 +391,7 @@ impl Editor {
     /// The list: Check for Updates and Add Extension over a table of the
     /// extensions, and developer mode under it.
     fn extension_list(&mut self, ui: &mut egui::Ui) {
-        let busy = self.extension_page.busy || self.activity.is_busy();
+        let busy = self.extension_page.busy || self.core.activity.is_busy();
         let count = self.extensions.extensions().len();
         flush(ui, |ui| {
             ui.horizontal(|ui| {
@@ -510,7 +510,7 @@ impl Editor {
     /// Install from GitHub…: the repository to look in.
     fn github_sheet(&mut self, ctx: &egui::Context) {
         let palette = theme::palette(ctx);
-        let busy = self.extension_page.busy || self.activity.is_busy();
+        let busy = self.extension_page.busy || self.core.activity.is_busy();
         let (mut find, mut cancel) = (false, false);
         let response = egui::Modal::new(egui::Id::new("extension-github"))
             .frame(
@@ -610,7 +610,7 @@ impl Editor {
             return;
         }
         group(ui, "Available");
-        let busy = self.extension_page.busy || self.activity.is_busy();
+        let busy = self.extension_page.busy || self.core.activity.is_busy();
         for available in missing {
             form_row(ui, available.name, |ui| {
                 if ui

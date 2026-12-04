@@ -94,7 +94,7 @@ fn delete_offers_the_trash_and_the_catalog_and_tab_twice_trashes() -> anyhow::Re
     tap(&mut e, Key::Tab, Modifiers::NONE);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(trash.join("a.RAF").is_file() && trash.join("b.RAF").is_file());
     assert!(
         trash.join("a.RAF.xmp").is_file(),
@@ -246,7 +246,7 @@ fn a_volume_with_no_trash_keeps_the_file_and_the_photo() -> anyhow::Result<()> {
     tap(&mut e, Key::Tab, Modifiers::NONE);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/a.RAF").is_file());
     assert_eq!(ids_left(&e).len(), 2);
     assert!(
@@ -424,7 +424,7 @@ fn delete_on_a_drive_without_a_trash_asks_twice_before_deleting_permanently() ->
     tap(&mut e, Key::Tab, Modifiers::NONE);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(!d.path().join("photos/a.RAF").exists());
     assert!(!d.path().join("photos/a.RAF.xmp").exists());
     assert!(d.path().join("photos/b.RAF").is_file());

@@ -11,6 +11,7 @@
 #   orphan-rule E0116 when listed files move into a separate crate).
 # - Only add files here as they become clean; never remove a listed file to bypass
 #   the check.
+src/app/activity.rs
 src/app/core.rs
 src/app/develop/auto_kind.rs
 src/app/develop/autosave.rs
@@ -32,18 +33,21 @@ src/app/file_ops/import/settings.rs
 src/app/formatting.rs
 src/app/image_buffer.rs
 src/app/library/availability.rs
+src/app/library/batch_progress.rs
 src/app/library/facets_data.rs
 src/app/library/filter.rs
 src/app/library/folder_selection.rs
 src/app/library/keyword_entry.rs
 src/app/library/map/fetch.rs
 src/app/library/map/tiles.rs
+src/app/library/outbox.rs
 src/app/library/place.rs
 src/app/library/previews/edits.rs
 src/app/library/previews/progress.rs
 src/app/library/previews/render.rs
 src/app/library/previews/source.rs
 src/app/library/previews/thumbnails.rs
+src/app/library/requests.rs
 src/app/library/screen.rs
 src/app/library/selection_state.rs
 src/app/library/sidecar_writer.rs
@@ -56,6 +60,7 @@ src/app/looks/choice.rs
 src/app/looks/data.rs
 src/app/looks/profile_layout.rs
 src/app/preferences/display_profile.rs
+src/app/preferences/raw_defaults_data.rs
 src/app/preferences/session.rs
 src/app/presets/data.rs
 src/app/presets/menu_choices.rs
@@ -86,6 +91,7 @@ src/app/shell/keymap/rules.rs
 src/app/shell/messages_state.rs
 src/app/shell/undo_log.rs
 src/app/task/lifecycle.rs
+src/app/view/backdrop_choice.rs
 src/app/view/zoom.rs
 src/app/worker/editable_preview.rs
 src/app/worker/latest.rs

@@ -96,21 +96,21 @@ impl Editor {
                     self.system_probed(generation, *system)
                 }
                 Event::Monitor(p) => {
-                    self.activity.finish_dialog();
+                    self.core.activity.finish_dialog();
                     self.view.monitor = crate::app::preferences::monitor::MonitorProfile::Custom(p);
                     let _ = self.save_session();
                     self.schedule();
                 }
                 Event::DecodeCacheFolder(folder) => {
-                    self.activity.finish_dialog();
+                    self.core.activity.finish_dialog();
                     self.move_decode_cache(Some(folder));
                 }
                 Event::ExternalEditor(program) => {
-                    self.activity.finish_dialog();
+                    self.core.activity.finish_dialog();
                     self.add_external_editor(program);
                 }
                 Event::PresetLoad(p) => {
-                    self.activity.finish_dialog();
+                    self.core.activity.finish_dialog();
                     self.ensure_aspect_read();
                     let loaded = crate::presets::load_preset(&p).and_then(|preset| {
                         let m =
@@ -244,7 +244,7 @@ impl Editor {
                 // Profiles imported for a photo no longer open: none keeps its preview.
                 Event::Profiles { imported: true, .. } => self.refresh_library_defaults(),
                 Event::Import(kind, paths) => {
-                    self.activity.finish_dialog();
+                    self.core.activity.finish_dialog();
                     self.import(kind, paths, ctx);
                 }
                 Event::OnboardingScanned { generation, found } => {
@@ -255,14 +255,14 @@ impl Editor {
                 Event::RawDefaultProfiles(listed) => self.raw_default_profiles_ready(*listed),
                 Event::Synced(result) => self.synced(*result),
                 Event::PresetsExported(result) => {
-                    self.activity.finish_dialog();
+                    self.core.activity.finish_dialog();
                     match result {
                         Ok(done) => self.core.messages.done(done),
                         Err(e) => self.core.messages.fail(e),
                     }
                 }
                 Event::PresetSave(p) => {
-                    self.activity.finish_dialog();
+                    self.core.activity.finish_dialog();
                     let m = self.document.metadata.clone().unwrap_or_default();
                     match crate::presets::save_preset(&p, self.document.edit.recipe(), &m) {
                         Ok(()) => self.core.messages.done("Preset saved"),
@@ -539,7 +539,7 @@ impl Editor {
                 }
                 Event::DialogClosed => {
                     self.core.set_catalog_work(None);
-                    self.activity.finish_dialog();
+                    self.core.activity.finish_dialog();
                 }
                 Event::Extensions(done) => self.extension_done(*done),
                 Event::MergeHdr(done) => self.merge_hdr_done(*done),
@@ -575,7 +575,7 @@ impl Editor {
         result: Result<Box<crate::app::library::Library>, String>,
         follow: Option<crate::app::catalog::Follow>,
     ) {
-        self.activity.finish_dialog();
+        self.core.activity.finish_dialog();
         // Folder locations may have changed with it.
         self.save_computer_name();
         self.preferences.locations = None;

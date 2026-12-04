@@ -48,7 +48,7 @@ impl Editor {
             self.add_to_library(path);
             return;
         }
-        if self.activity.is_busy() {
+        if self.core.activity.is_busy() {
             return;
         }
         if path.extension().is_some_and(|e| e == "rawmakase") {
@@ -69,7 +69,7 @@ impl Editor {
     /// the Library's Loupe shows it through the same pipeline as Develop.
     /// False when work in progress or an unsaved edit prevents it.
     pub(in crate::app) fn load_raw(&mut self, path: PathBuf, photo: Option<PhotoId>) -> bool {
-        if self.activity.is_busy() {
+        if self.core.activity.is_busy() {
             return false;
         }
         if !self.flush() {
@@ -199,7 +199,7 @@ impl Editor {
     pub(in crate::app) fn flush(&mut self) -> bool {
         // A Sync may be writing the open photo: nothing is saved over it until it is
         // done (see `autosave`).
-        if self.activity.holds_catalog_writes() {
+        if self.core.activity.holds_catalog_writes() {
             return false;
         }
         if !self.commit_library_drafts() {
@@ -267,7 +267,7 @@ impl Editor {
         // again once the Sync is done, or saves then if it was not a target.
         if !self.document.edit.autosave_due_at(now)
             || self.core.autosave.busy()
-            || self.activity.holds_catalog_writes()
+            || self.core.activity.holds_catalog_writes()
         {
             return;
         }
@@ -345,7 +345,7 @@ impl Editor {
     /// closing. A save still running then goes on, and the edit stays unsaved.
     pub(in crate::app) fn flush_by(&mut self, until: Instant) -> Flushed {
         // Saved once a Sync, which may be writing the open photo, is done.
-        if self.activity.holds_catalog_writes() {
+        if self.core.activity.holds_catalog_writes() {
             return Flushed::Late;
         }
         if !self.commit_library_drafts() {

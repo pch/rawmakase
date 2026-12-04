@@ -216,9 +216,9 @@ fn photos_are_copied_into_date_folders_named_by_the_template() -> anyhow::Result
     let plan = e.file_ops.import_plan().expect("planned")?;
     assert!(plan.can_run(), "{plan:?}");
     e.press_import();
-    assert!(e.activity.is_busy(), "the run holds the catalog");
+    assert!(e.core.activity.is_busy(), "the run holds the catalog");
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     let dated = library.join("2026/2026-04-24");
     let mut copied: Vec<String> = std::fs::read_dir(&dated)?
         .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
@@ -278,7 +278,7 @@ fn a_failed_save_stops_the_import_and_copies_nothing() -> anyhow::Result<()> {
     assert!(e.file_ops.import_plan().expect("planned")?.can_run());
     e.press_import();
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(e.file_ops.import_open(), "the dialog stays");
     assert!(
         e.core.messages.line().contains("nothing was imported"),
@@ -300,7 +300,7 @@ fn the_catalog_is_let_go_when_the_run_fails_panics_or_is_stopped() -> anyhow::Re
     e.file_ops.stop_first = true;
     e.press_import();
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(!e.file_ops.import_open());
     assert!(
         e.core.messages.line().contains("2 photos not imported"),
@@ -314,7 +314,7 @@ fn the_catalog_is_let_go_when_the_run_fails_panics_or_is_stopped() -> anyhow::Re
     e.file_ops.import_panics = true;
     e.press_import();
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(
         e.core.messages.line().contains("Stopped unexpectedly"),
         "{}",
@@ -327,7 +327,7 @@ fn the_catalog_is_let_go_when_the_run_fails_panics_or_is_stopped() -> anyhow::Re
     lock.lock()?;
     e.press_import();
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(
         e.core.messages.line().contains("stopped"),
         "{}",
@@ -351,7 +351,7 @@ fn a_plan_changed_under_the_lock_is_shown_again_and_copies_nothing() -> anyhow::
     std::fs::write(library.join("IMG_1.RAF"), b"someone else's")?;
     e.press_import();
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(e.file_ops.import_open() && e.file_ops.import_changed());
     let plan = e.file_ops.import_plan().unwrap()?;
     assert_eq!(
@@ -493,7 +493,7 @@ fn the_reporters_fujifilm_raf_is_imported_by_date_with_a_template() -> anyhow::R
     assert_eq!(to.parent().unwrap(), library.join(year).join(date));
     e.press_import();
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(to.is_file(), "{} not copied", to.display());
     assert_eq!(
         std::fs::metadata(&to)?.len(),
@@ -528,7 +528,7 @@ fn a_run_failing_after_photos_were_added_says_what_it_added() -> anyhow::Result<
     assert!(plan.can_run(), "{plan:?}");
     e.press_import();
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     let line = e.core.messages.line();
     assert!(
         line.contains("Imported 2 photos") && line.contains("stopped"),

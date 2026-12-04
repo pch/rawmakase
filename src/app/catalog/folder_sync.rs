@@ -165,7 +165,7 @@ impl Editor {
                 .warn("A synchronization is already running.");
             return;
         }
-        if !self.activity.begin_dialog() {
+        if !self.core.activity.begin_dialog() {
             self.core
                 .messages
                 .warn("Find on Disk waits for the work in progress; try again once it is done.");
@@ -869,7 +869,7 @@ impl Editor {
         // The open edit is saved first. Saving fails when its own file was
         // moved: then only a verified move of it lets synchronizing go on,
         // keeping the edit pending, saved on the new path afterwards.
-        if self.activity.is_busy() {
+        if self.core.activity.is_busy() {
             self.core
                 .messages
                 .warn("Finish what is running first, then synchronize.");
@@ -886,7 +886,7 @@ impl Editor {
             self.folder_sync.review = Some(review);
             return;
         }
-        if !self.activity.begin_folder_change() {
+        if !self.core.activity.begin_folder_change() {
             self.folder_sync.review = Some(review);
             return;
         }
@@ -982,7 +982,7 @@ impl Editor {
         let synced = match result {
             Ok(synced) => synced,
             Err(e) => {
-                self.activity.finish_dialog();
+                self.core.activity.finish_dialog();
                 // Nothing applied: resume background reads and XMP sidecar writes.
                 if let Some(library) = &mut self.library {
                     library.resume_background_reads();
@@ -1006,7 +1006,7 @@ impl Editor {
             Err(e) => {
                 // Applied, but not shown again: the open photo still
                 // follows its file, so its edit saves there.
-                self.activity.finish_dialog();
+                self.core.activity.finish_dialog();
                 if let Some((id, Some(path))) = relink
                     && self.document.catalog_photo == Some(id)
                 {
@@ -2289,11 +2289,11 @@ mod tests {
     fn applied(e: &mut Editor) {
         let ctx = e.context.clone();
         let until = Instant::now() + Duration::from_secs(10);
-        while e.activity.is_busy() && Instant::now() < until {
+        while e.core.activity.is_busy() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(10));
             e.events(&ctx);
         }
-        assert!(!e.activity.is_busy(), "applying never finished");
+        assert!(!e.core.activity.is_busy(), "applying never finished");
     }
 
     #[test]
@@ -2390,9 +2390,9 @@ mod tests {
         )?;
         // Applying stops them; it fails.
         library.stop_background_reads();
-        assert!(e.activity.begin_folder_change());
+        assert!(e.core.activity.begin_folder_change());
         e.folder_synced(Err("boom".into()));
-        assert!(!e.activity.is_busy());
+        assert!(!e.core.activity.is_busy());
         assert!(
             e.library.as_ref().unwrap().session.reading_import_stacks(),
             "read again"
@@ -2745,7 +2745,7 @@ mod tests {
         e.start_find_on_disk(a, elsewhere.join("a.dng"));
         scanned(&mut e);
         e.poll_folder_sync();
-        assert!(!e.activity.is_busy());
+        assert!(!e.core.activity.is_busy());
         assert!(e.folder_sync.showing, "{}", e.core.messages.line());
         let review = e.folder_sync.review.as_ref().unwrap();
         assert!(review.plan.moves.iter().all(|m| m.offline && m.verified));
@@ -2763,7 +2763,7 @@ mod tests {
         e.start_find_on_disk(a, out.join("a.dng"));
         scanned(&mut e);
         assert!(e.folder_sync.review.is_none() && !e.folder_sync.is_scanning());
-        assert!(!e.activity.is_busy());
+        assert!(!e.core.activity.is_busy());
         assert!(
             e.core
                 .messages
@@ -2833,7 +2833,7 @@ mod tests {
                 .line()
                 .contains("Find on Disk stopped unexpectedly")
         );
-        assert!(!e.activity.is_busy());
+        assert!(!e.core.activity.is_busy());
         Ok(())
     }
 
@@ -2891,7 +2891,7 @@ mod tests {
                 e.start_find_on_disk(a, to.clone());
                 scanned(e);
                 assert!(e.folder_sync.review.is_none());
-                assert!(!e.activity.is_busy());
+                assert!(!e.core.activity.is_busy());
                 assert!(
                     e.core.messages.line().contains("is open in Develop"),
                     "{}",
@@ -2932,7 +2932,7 @@ mod tests {
             e.start_find_on_disk(a, to.clone());
             scanned(&mut e);
             // Not verified: reviewed, never applied at once.
-            assert!(!e.activity.is_busy());
+            assert!(!e.core.activity.is_busy());
             e.poll_folder_sync();
             assert!(e.folder_sync.showing, "{}", e.core.messages.line());
             let ctx = e.context.clone();
@@ -3047,7 +3047,7 @@ mod tests {
 
         // Path 2: apply succeeded, reopen failed -> library kept and resumed.
         e.library.as_mut().unwrap().suspend_background_reads();
-        assert!(e.activity.begin_folder_change());
+        assert!(e.core.activity.begin_folder_change());
         assert!(e.library.as_ref().unwrap().sidecar_pause_gate().is_paused());
         e.folder_synced(Ok(Box::new(Synced {
             library: Err("reopen failed".into()),
@@ -3076,7 +3076,7 @@ mod tests {
             e.core.keyword_sets(),
         );
         e.library.as_mut().unwrap().suspend_background_reads();
-        assert!(e.activity.begin_folder_change());
+        assert!(e.core.activity.begin_folder_change());
         e.folder_synced(Ok(Box::new(Synced {
             library: Ok(Box::new(fresh)),
             applied: Applied::default(),

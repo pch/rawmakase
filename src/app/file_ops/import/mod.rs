@@ -420,7 +420,7 @@ impl Editor {
     /// shown. Its drives are listed on a worker, and a camera's card among
     /// them, else the folder last imported from, is scanned.
     pub(in crate::app) fn request_import(&mut self) {
-        if self.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
+        if self.core.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
             self.core.messages.warn("Finish what is running first");
             return;
         }
@@ -673,7 +673,7 @@ impl Editor {
         if !self.showing_catalog(&d.catalog) {
             return;
         }
-        if self.activity.is_busy() {
+        if self.core.activity.is_busy() {
             self.core.messages.warn("Finish what is running first");
             self.file_ops.state = State::Importing(d);
             return;
@@ -687,7 +687,7 @@ impl Editor {
             self.file_ops.state = State::Importing(d);
             return;
         }
-        if !self.activity.begin_file_change() {
+        if !self.core.activity.begin_file_change() {
             self.file_ops.state = State::Importing(d);
             return;
         }

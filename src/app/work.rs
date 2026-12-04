@@ -225,7 +225,7 @@ const WORK: &[Row] = &[
     // Its window, with its progress and Cancel.
     Row {
         kind: Kind::Batch,
-        running: Some(|e| e.activity.batch().is_some()),
+        running: Some(|e| e.core.activity.batch().is_some()),
         closing: Some(Label::Batch),
         status: None,
         slows_previews: false,
@@ -246,7 +246,7 @@ const WORK: &[Row] = &[
     // Its dialog, until the catalog has opened again.
     Row {
         kind: Kind::FolderChange,
-        running: Some(|e| e.activity.is_changing_folder()),
+        running: Some(|e| e.core.activity.is_changing_folder()),
         closing: Some(Label::Fixed(FOLDER_CHANGE)),
         status: None,
         slows_previews: false,
@@ -256,7 +256,7 @@ const WORK: &[Row] = &[
     // Its progress in the bar, from planning and confirming to the outcome.
     Row {
         kind: Kind::FileChange,
-        running: Some(|e| e.activity.is_changing_files()),
+        running: Some(|e| e.core.activity.is_changing_files()),
         closing: Some(Label::Fixed(FILE_CHANGE)),
         status: None,
         slows_previews: false,
@@ -640,7 +640,7 @@ impl Editor {
             .filter(|row| row.closing.is_some() && running(self, row))
             .find_map(|row| match row.closing? {
                 Label::Fixed(text) => Some(text.into()),
-                Label::Batch => self.activity.batch().map(|b| b.name().to_string().into()),
+                Label::Batch => self.core.activity.batch().map(|b| b.name().to_string().into()),
                 Label::ManualSidecarSave => self
                     .library
                     .as_ref()

@@ -449,7 +449,8 @@ impl Editor {
         if axis == Axis::LeftRight {
             // The edit's side leaves the header's height empty, so the two
             // photos share their top edge.
-            let backdrop = self.view.backdrop.fill(&theme::palette(ui.ctx()));
+            let backdrop =
+                crate::app::view::backdrop::fill(self.view.backdrop, &theme::palette(ui.ctx()));
             egui::Panel::top("develop-reference-beside-header")
                 .resizable(false)
                 .show_separator_line(false)
@@ -510,7 +511,7 @@ impl Editor {
         let palette = theme::palette(ui.ctx());
         let whole = ui.max_rect();
         ui.painter()
-            .rect_filled(whole, 0., self.view.backdrop.fill(&palette));
+            .rect_filled(whole, 0., crate::app::view::backdrop::fill(self.view.backdrop, &palette));
         let margin = crate::app::shell::workspace::PHOTO_MARGIN;
         let header = Rect::from_min_max(
             Pos2::new(whole.left() + margin, whole.top() + margin),
@@ -539,7 +540,7 @@ impl Editor {
                     egui::Align2::CENTER_CENTER,
                     text,
                     egui::FontId::proportional(text::BODY),
-                    self.view.backdrop.text(&palette, Tone::SECONDARY),
+                    crate::app::view::backdrop::text(self.view.backdrop, &palette, Tone::SECONDARY),
                 );
             }
         }
@@ -549,7 +550,7 @@ impl Editor {
                 egui::Align2::CENTER_CENTER,
                 error,
                 egui::FontId::proportional(text::LABEL),
-                self.view.backdrop.text(&palette, Tone::LABEL),
+                crate::app::view::backdrop::text(self.view.backdrop, &palette, Tone::LABEL),
             );
         }
         if std::mem::take(&mut self.reference.away) {

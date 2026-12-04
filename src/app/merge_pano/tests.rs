@@ -104,7 +104,7 @@ fn settle(e: &mut Editor) {
     pump(e, "the end of the stitch", |e| {
         e.merge_pano.running.is_none()
     });
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(e.closing_waits_for(), None);
 }
 
@@ -216,7 +216,7 @@ fn a_merge_refused_before_it_starts_keeps_the_window_and_its_solve() -> Result<(
         }),
     );
     // A file operation holds the catalog's writes, so nothing can be saved.
-    assert!(e.activity.begin_file_change());
+    assert!(e.core.activity.begin_file_change());
     let dialog = e.merge_pano.dialog.take().expect("the window is open");
     e.start_merge_pano(dialog);
     assert!(e.merge_pano.running.is_none());
@@ -227,7 +227,7 @@ fn a_merge_refused_before_it_starts_keeps_the_window_and_its_solve() -> Result<(
     );
     assert!(e.merge_pano.dialog_open(), "the window stays open");
     assert!(e.merge_pano.can_merge(), "with its solve");
-    e.activity.finish_file_change();
+    e.core.activity.finish_file_change();
     merge(&mut e, false, false, publishing(|_| Ok(())));
     settle(&mut e);
     assert_eq!(solves.load(Ordering::SeqCst), 1);
@@ -494,7 +494,7 @@ fn a_cancelled_stitch_publishes_and_adds_nothing() -> Result<()> {
     let ctx = e.context.clone();
     e.events(&ctx);
     assert_eq!(listed(&e, "IMG_1-Pano.dng"), None);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     Ok(())
 }
 

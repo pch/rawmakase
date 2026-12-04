@@ -550,7 +550,8 @@ impl Library {
         }
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
-        ui.painter().rect_filled(rect, 0., backdrop.fill(&palette));
+        ui.painter()
+            .rect_filled(rect, 0., crate::app::view::backdrop::fill(backdrop, &palette));
         // A right click anywhere chooses the backdrop, on the photo too, as
         // nothing else takes it there.
         let action = crate::app::view::backdrop::menu(&response, backdrop)
@@ -802,7 +803,11 @@ impl Library {
                 egui::Align2::LEFT_BOTTOM,
                 note,
                 egui::FontId::proportional(text::SMALL),
-                backdrop.text(&palette, crate::app::ui::design::Tone::LABEL),
+                crate::app::view::backdrop::text(
+                    backdrop,
+                    &palette,
+                    crate::app::ui::design::Tone::LABEL,
+                ),
             );
         }
         self.loupe_overlay(ui.painter(), rect);

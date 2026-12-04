@@ -1017,7 +1017,7 @@ fn develop_takes_no_edit_while_a_proposal_with_the_open_photo_runs() {
     // Brighten on both, the open photo among them: its worker holds, before
     // the batch window shows.
     let barrier = brighten_held(e, &[a.0, b.0]);
-    assert!(e.activity.is_syncing());
+    assert!(e.core.activity.is_syncing());
     // Neither a key nor a control request edits the photo the worker is
     // about to write.
     step_exposure(e);
@@ -1050,7 +1050,7 @@ fn settle(e: &mut Editor) {
         e.events(&ctx);
         let loaded = e.document.catalog_photo.is_none()
             || (!e.document.loading() && e.document.full().is_some());
-        if !e.activity.is_busy() && loaded {
+        if !e.core.activity.is_busy() && loaded {
             return;
         }
         assert!(Instant::now() < until, "the editor never settled");
@@ -1089,7 +1089,7 @@ fn a_proposal_for_photos_not_open_runs_on_a_worker_and_is_answered_when_it_is_do
     let barrier = brighten_held(e, &ids);
     // The UI thread goes on while the worker holds: the proposal is the
     // running batch, and its command waits for the answer.
-    assert!(e.activity.is_syncing());
+    assert!(e.core.activity.is_syncing());
     let (outcomes, _) = e.extensions_poll(Instant::now());
     assert!(result(&outcomes, "Brighten").is_none());
     assert!(e.extensions.working(ID));
@@ -1103,7 +1103,7 @@ fn a_proposal_for_photos_not_open_runs_on_a_worker_and_is_answered_when_it_is_do
     assert_eq!(proposed.applied, vec![ids[0].0, ids[1].0]);
     // Issue 998: the session hears of the edits, so smart collections see them.
     assert!(revision(e) > before);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(exposure(e, &f.photos[0]), Some(0.5));
     assert_eq!(exposure(e, &f.photos[1]), Some(0.5));
 }
@@ -1139,13 +1139,13 @@ fn a_proposal_stopped_while_its_worker_runs_changes_no_photo() {
                 Stop::Cancelled => drop(e.extensions.stop_work(ID)),
                 Stop::Disabled => e.set_extension_enabled(ID, false),
                 Stop::Quitting => e.extensions.cancel_requests(),
-                Stop::BatchCancel => assert!(e.activity.batch().unwrap().cancel()),
+                Stop::BatchCancel => assert!(e.core.activity.batch().unwrap().cancel()),
                 Stop::Panic => unreachable!(),
             }
             barrier.wait();
         }
         settle(e);
-        assert!(!e.activity.is_busy(), "{stop:?}");
+        assert!(!e.core.activity.is_busy(), "{stop:?}");
         assert_eq!(exposure(e, &f.photos[0]), None, "{stop:?}");
         assert_eq!(exposure(e, &f.photos[1]), None, "{stop:?}");
         assert!(!e.extensions.proposing(), "{stop:?}");
@@ -1201,7 +1201,7 @@ fn a_proposal_whose_command_stops_while_its_worker_runs_is_answered_at_once() {
                 .ends_with("not_admitted"),
             "{stopped}: {outcomes:?}"
         );
-        assert!(e.activity.is_syncing(), "{stopped}");
+        assert!(e.core.activity.is_syncing(), "{stopped}");
         barrier.wait();
         settle(e);
         assert_eq!(exposure(e, &f.photos[0]), None, "{stopped}");
@@ -1229,7 +1229,7 @@ fn a_proposal_the_program_cancels_while_its_worker_runs_changes_no_photo() {
     pump(e, "the cancel", |e, _| !e.extensions.proposing());
     assert!(e.extensions.working(ID));
     assert!(
-        e.activity.batch().unwrap().stage() == crate::app::library::sync::BatchStage::Cancelling
+        e.core.activity.batch().unwrap().stage() == crate::app::library::sync::BatchStage::Cancelling
     );
     barrier.wait();
     settle(e);
@@ -1248,7 +1248,7 @@ fn a_proposal_past_its_deadline_when_it_comes_to_write_changes_no_photo() {
     barrier.wait();
     let ctx = e.context.clone();
     let until = Instant::now() + Duration::from_secs(20);
-    while e.activity.is_busy() {
+    while e.core.activity.is_busy() {
         assert!(Instant::now() < until, "the proposal never finished");
         e.events(&ctx);
         std::thread::sleep(Duration::from_millis(2));

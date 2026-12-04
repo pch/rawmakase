@@ -71,7 +71,7 @@ fn several_folders_move_into_another_root_with_one_question() -> anyhow::Result<
     e.request_folders_move(set, other, String::new());
     settle(&mut e);
     confirm(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("elsewhere/2023-04-20/a.xmp").is_file());
     assert!(d.path().join("elsewhere/2023-04-21/sub/c.RAF").is_file());
     assert!(d.path().join("photos/2023/2023-04-22/d.RAF").is_file());
@@ -121,7 +121,7 @@ fn a_folder_that_can_t_go_stays_and_the_others_move() -> anyhow::Result<()> {
         "{lines:?}"
     );
     confirm(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("elsewhere/2023-04-20/a.RAF").is_file());
     assert!(d.path().join("photos/2023/2023-04-21/b.RAF").is_file());
     assert_eq!(
@@ -133,7 +133,7 @@ fn a_folder_that_can_t_go_stays_and_the_others_move() -> anyhow::Result<()> {
     e.request_folders_move(chosen(mine, &["2023/2023-04-21"]), other, String::new());
     settle(&mut e);
     assert!(!e.file_ops.confirming());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     let line = e.core.messages.line();
     assert!(line.starts_with("Folder not moved: "), "{line}");
     assert!(line.contains("already there"), "{line}");
@@ -165,7 +165,7 @@ fn a_folder_that_doesn_t_move_when_its_turn_comes_stays_and_the_rest_go() -> any
     // The second's name is taken there while the question is open.
     std::fs::write(d.path().join("elsewhere/2023-04-21"), b"notes")?;
     confirm(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("elsewhere/2023-04-20/a.RAF").is_file());
     assert!(d.path().join("photos/2023/2023-04-21/b.RAF").is_file());
     assert!(d.path().join("elsewhere/2023-04-22/d.RAF").is_file());

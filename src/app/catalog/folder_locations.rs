@@ -412,7 +412,7 @@ impl Editor {
     }
     /// Carries out a settled folder change and opens the catalog again.
     fn folder_job(&mut self, catalog: CatalogLocation, job: FolderJob, ctx: &egui::Context) {
-        if !self.activity.begin_folder_change() {
+        if !self.core.activity.begin_folder_change() {
             return;
         }
         // A panic ends the folder change as a failure does, so closing never waits

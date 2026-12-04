@@ -23,7 +23,6 @@ pub(crate) struct Editor {
     pub(in crate::app) core: core::AppCore,
     #[cfg(target_os = "macos")]
     native_menu: bool,
-    activity: activity::Activity,
     view: ViewState,
     preview: PreviewState,
     document: Document,
@@ -37,9 +36,6 @@ pub(crate) struct Editor {
     library: Option<Box<crate::app::library::Library>>,
     /// The module shown: the Library grid, or Develop.
     module: Module,
-    /// Whether the module's chrome is hidden, leaving the photo alone (see
-    /// `chrome`); not saved, so every launch opens in the normal window.
-    chrome: crate::app::shell::chrome::Chrome,
     /// Lights Out (see `lights`); not saved, as in Lightroom.
     lights: crate::app::shell::lights::Lights,
     tx: Sender<Event>,
@@ -76,8 +72,6 @@ pub(crate) struct Editor {
     lut_import: Option<crate::camera_profiles::LutSpace>,
     /// Manage Profiles, while it is open.
     profile_manager: Option<crate::app::presets::profile_manager::ProfileManager>,
-    /// The Manage Profiles change running on the library, if any.
-    profile_jobs: crate::app::presets::profile_manager::Jobs,
     /// Reopening it maximized, until the window manager has done so.
     restoring_maximized: crate::app::shell::workspace::RestoreMaximized,
     /// The panels each module shows (Tab, Shift+Tab, F6–F8).
@@ -455,7 +449,6 @@ impl Editor {
             core,
             #[cfg(target_os = "macos")]
             native_menu: false,
-            activity: Default::default(),
             view: ViewState {
                 monitor: crate::app::preferences::monitor::MonitorProfile::from_session(
                     session.monitor,
@@ -490,7 +483,6 @@ impl Editor {
             session: session_state,
             library: None,
             module: Module::Develop,
-            chrome: Default::default(),
             lights: Default::default(),
             tx,
             rx,
@@ -519,7 +511,6 @@ impl Editor {
             curves: Default::default(),
             lut_import: None,
             profile_manager: None,
-            profile_jobs: Default::default(),
             restoring_maximized: if session.maximized {
                 crate::app::shell::workspace::RestoreMaximized::Pending
             } else {

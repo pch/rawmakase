@@ -465,7 +465,7 @@ impl Editor {
 
     /// Opens a file dialog for `target`, off the UI thread.
     pub(in crate::app) fn extension_dialog(&mut self, target: PathTarget) {
-        if !self.activity.begin_dialog() {
+        if !self.core.activity.begin_dialog() {
             return;
         }
         use crate::app::shell::host::{FileFilter, HostRequest};
@@ -527,7 +527,7 @@ impl Editor {
     pub(in crate::app) fn extension_done(&mut self, done: Done) {
         match done {
             Done::Chosen(target, path) => {
-                self.activity.finish_dialog();
+                self.core.activity.finish_dialog();
                 if let Some(path) = path {
                     self.extension_path_chosen(target, path);
                 }

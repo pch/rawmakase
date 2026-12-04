@@ -325,7 +325,7 @@ impl Editor {
                         egui::Label::new(
                             egui::RichText::new(name)
                                 .size(text::LABEL)
-                                .color(backdrop.text(&palette, Tone::SECONDARY)),
+                                .color(crate::app::view::backdrop::text(backdrop, &palette, Tone::SECONDARY)),
                         )
                         .truncate(),
                     );
@@ -334,7 +334,7 @@ impl Editor {
             ui.label(
                 egui::RichText::new(title)
                     .size(text::BODY)
-                    .color(backdrop.text(&palette, Tone::STRONG)),
+                    .color(crate::app::view::backdrop::text(backdrop, &palette, Tone::STRONG)),
             );
         });
     }

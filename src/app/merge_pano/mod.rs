@@ -1026,7 +1026,7 @@ impl Editor {
         // Excludes Add Folder, Synchronize, batch edits, file operations, a
         // source's report, Merge to HDR's import and a catalog change until
         // the worker reports back.
-        if !self.activity.begin_folder_change() {
+        if !self.core.activity.begin_folder_change() {
             return;
         }
         let running = self.merge_pano.running.as_mut().expect("checked above");
@@ -1099,7 +1099,7 @@ impl Editor {
         if !ours {
             return;
         }
-        self.activity.finish_dialog();
+        self.core.activity.finish_dialog();
         let running = self.merge_pano.running.take().expect("checked above");
         let Phase::Adding(published) = running.phase else {
             unreachable!("checked above");

@@ -827,7 +827,7 @@ pub(in crate::app) fn caption(
     let galley = ui.painter().layout_no_wrap(
         text.to_owned(),
         egui::FontId::proportional(text::LABEL),
-        backdrop.text(&palette, crate::app::ui::design::Tone::LABEL),
+        crate::app::view::backdrop::text(backdrop, &palette, crate::app::ui::design::Tone::LABEL),
     );
     let shown = photo.intersect(pane.clip);
     let left = shown.left().max(pane.clip.left());

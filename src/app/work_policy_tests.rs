@@ -29,27 +29,27 @@ fn closing_waits_for_each_blocking_kind_of_work_by_its_name() {
     let mut e = editor();
     assert_eq!(e.closing_waits_for(), None);
     // Choosing a file is not work closing would cut off.
-    assert!(e.activity.begin_dialog());
+    assert!(e.core.activity.begin_dialog());
     assert_eq!(e.closing_waits_for(), None);
-    e.activity.finish_dialog();
+    e.core.activity.finish_dialog();
     assert!(
-        e.activity
+        e.core.activity
             .begin_sync(Arc::new(BatchProgress::new("Sync Settings", 3)))
     );
     assert_eq!(e.closing_waits_for().as_deref(), Some("Sync Settings"));
-    e.activity.finish_sync();
-    assert!(e.activity.begin_folder_change());
+    e.core.activity.finish_sync();
+    assert!(e.core.activity.begin_folder_change());
     assert_eq!(
         e.closing_waits_for().as_deref(),
         Some(crate::app::work::FOLDER_CHANGE)
     );
-    e.activity.finish_dialog();
-    assert!(e.activity.begin_file_change());
+    e.core.activity.finish_dialog();
+    assert!(e.core.activity.begin_file_change());
     assert_eq!(
         e.closing_waits_for().as_deref(),
         Some(crate::app::work::FILE_CHANGE)
     );
-    e.activity.finish_file_change();
+    e.core.activity.finish_file_change();
     e.core.automation.hold_running_output();
     assert_eq!(
         e.closing_waits_for().as_deref(),
@@ -64,23 +64,23 @@ fn a_foreground_operation_is_named_before_a_commands_output() {
     let mut e = editor();
     e.core.automation.hold_running_output();
     assert!(
-        e.activity
+        e.core.activity
             .begin_sync(Arc::new(BatchProgress::new("Auto Settings", 2)))
     );
     assert_eq!(e.closing_waits_for().as_deref(), Some("Auto Settings"));
-    e.activity.finish_sync();
-    assert!(e.activity.begin_folder_change());
+    e.core.activity.finish_sync();
+    assert!(e.core.activity.begin_folder_change());
     assert_eq!(
         e.closing_waits_for().as_deref(),
         Some(crate::app::work::FOLDER_CHANGE)
     );
-    e.activity.finish_dialog();
-    assert!(e.activity.begin_file_change());
+    e.core.activity.finish_dialog();
+    assert!(e.core.activity.begin_file_change());
     assert_eq!(
         e.closing_waits_for().as_deref(),
         Some(crate::app::work::FILE_CHANGE)
     );
-    e.activity.finish_file_change();
+    e.core.activity.finish_file_change();
     assert_eq!(
         e.closing_waits_for().as_deref(),
         Some(crate::app::work::OUTPUT)
@@ -147,7 +147,7 @@ fn edited_previews_slow_down_for_develops_load_and_a_commands_output_only() {
     e.document.auto.start();
     e.core.set_catalog_work(Some("Opening the catalog…".into()));
     assert!(
-        e.activity
+        e.core.activity
             .begin_sync(Arc::new(BatchProgress::new("Sync Settings", 3)))
     );
     assert_eq!(e.preview_pace(), Pace::Full);

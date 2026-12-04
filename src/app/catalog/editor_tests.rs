@@ -239,7 +239,7 @@ fn dropping_several_folders_adds_each_of_them() -> anyhow::Result<()> {
 
     editor.dropped(vec![trip, home]);
     // Writing the catalog: closing the window waits for it.
-    assert!(editor.activity.is_changing_folder());
+    assert!(editor.core.activity.is_changing_folder());
     settle_catalog(&mut editor, &ctx);
     assert_eq!(names(&editor), ["h.ARW", "t.ARW"]);
 
@@ -725,7 +725,7 @@ fn a_photo_opened_while_the_catalog_opens_waits_then_is_added_and_opened() -> an
         None,
     );
     // The catalog is opening (its dialog), and the photo comes meanwhile.
-    assert!(editor.activity.begin_dialog());
+    assert!(editor.core.activity.begin_dialog());
     editor.open(raw.clone());
     assert!(editor.waiting.photo_waits());
     editor.catalog_ready(Ok(Box::new(library::Library::load(&path, ctx.clone())?)));
@@ -754,7 +754,7 @@ fn a_photo_still_missing_once_its_folder_is_added_is_given_up() -> anyhow::Resul
         .open_once_added(d.path().join("photos/missing.RAF"));
     e.catalog_ready(Ok(reread(&d)));
     assert!(!e.waiting.photo_waits());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(
         e.core.messages.line().contains("could not be added"),
         "{}",

@@ -172,10 +172,10 @@ fn escape_brings_the_hidden_chrome_back_before_it_closes_anything() {
     // The Loupe: the chrome first, then the Loupe.
     let mut f = Fixture::new(Place::Loupe);
     f.tap(Key::F, NONE);
-    assert!(f.e.chrome.hidden(Module::Library));
+    assert!(f.e.core.chrome.hidden(Module::Library));
     let o = tap_in(&mut f, Key::Escape, NONE);
     assert!(o.taken && o.get("chrome").is_some(), "{o:?}");
-    assert!(f.e.chrome.shown(Module::Library));
+    assert!(f.e.core.chrome.shown(Module::Library));
     assert!(
         f.e.library.as_ref().unwrap().loupe_open(),
         "the Loupe stays"
@@ -200,10 +200,10 @@ fn escape_brings_the_hidden_chrome_back_before_it_closes_anything() {
     // A menu closes first: the chrome stays hidden and the Loupe open.
     let mut f = Fixture::new(Place::LoupePopup);
     f.tap(Key::F, NONE);
-    let hidden = f.e.chrome.hidden(Module::Library);
+    let hidden = f.e.core.chrome.hidden(Module::Library);
     let o = tap_in(&mut f, Key::Escape, NONE);
     assert!(o.is("popup", "false"), "{o:?}");
-    assert_eq!(f.e.chrome.hidden(Module::Library), hidden);
+    assert_eq!(f.e.core.chrome.hidden(Module::Library), hidden);
     assert!(f.e.library.as_ref().unwrap().loupe_open());
 }
 
@@ -808,9 +808,9 @@ fn cmd_f_types_into_the_librarys_search() {
     let mut f = Fixture::new(Place::Grid);
     f.tap(Key::F, NONE);
     f.e.lights = crate::app::shell::lights::Lights::Dim;
-    assert!(f.e.chrome.hidden(Module::Library));
+    assert!(f.e.core.chrome.hidden(Module::Library));
     tap_in(&mut f, Key::F, cmd());
-    assert!(f.e.chrome.shown(Module::Library));
+    assert!(f.e.core.chrome.shown(Module::Library));
     assert_eq!(f.e.lights, crate::app::shell::lights::Lights::On);
     assert_eq!(typed(&mut f).1, "DSC");
     let mut f = Fixture::new(Place::LoupePopup);
@@ -818,7 +818,7 @@ fn cmd_f_types_into_the_librarys_search() {
     assert_eq!(typed(&mut f), ("loupe".into(), "".into()));
     // Nor while work holds the window, as a system file dialog does.
     let mut f = Fixture::new(Place::Loupe);
-    assert!(f.e.activity.begin_dialog());
+    assert!(f.e.core.activity.begin_dialog());
     tap_in(&mut f, Key::F, cmd());
     assert_eq!(f.library().layout().view, "loupe");
     // Taken after the frame's other keys, which act in the view they were
@@ -840,7 +840,7 @@ fn cmd_f_types_into_the_librarys_search() {
     f.library().find();
     f.frame(Vec::new());
     f.tap(Key::Escape, NONE);
-    assert!(f.e.chrome.shown(Module::Library));
+    assert!(f.e.core.chrome.shown(Module::Library));
     assert_eq!(typed(&mut f).1, "");
 }
 
@@ -1903,8 +1903,8 @@ fn auto_advance_moves_on_after_every_metadata_key() {
 fn busy_work_holds_the_keyboard_shortcuts() {
     // A system file dialog open is busy work.
     let mut f = Fixture::new(Place::Grid);
-    assert!(f.e.activity.begin_dialog());
-    assert!(f.e.activity.is_busy());
+    assert!(f.e.core.activity.begin_dialog());
+    assert!(f.e.core.activity.is_busy());
     for (key, m) in [
         (Key::Num3, NONE),
         (Key::F, NONE),
@@ -2604,10 +2604,10 @@ fn cmd_n_shows_the_hidden_panels_and_waits_for_a_menu() {
     // Return names it, and the keys reach the window again.
     f.tap(Key::Enter, NONE);
     f.tap(Key::F, NONE);
-    assert!(f.e.chrome.hidden(Module::Develop));
+    assert!(f.e.core.chrome.hidden(Module::Develop));
     tap_in(&mut f, Key::N, cmd());
     assert_eq!(f.e.document.snapshots.list.len(), 2);
-    assert!(f.e.chrome.shown(Module::Develop));
+    assert!(f.e.core.chrome.shown(Module::Develop));
     assert!(f.e.panel_shown(WorkspacePanel::Presets));
     // Lights Out comes off.
     f.tap(Key::Enter, NONE);

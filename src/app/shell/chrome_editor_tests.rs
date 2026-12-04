@@ -428,7 +428,7 @@ fn a_loupe_reopened_by_hand_in_the_mode_stays_on_leaving_it() -> anyhow::Result<
     press(&mut e, egui::Key::E);
     assert!(e.library.as_ref().unwrap().loupe_open());
     press(&mut e, egui::Key::F);
-    assert!(!e.chrome.hidden(e.module));
+    assert!(!e.core.chrome.hidden(e.module));
     assert!(e.library.as_ref().unwrap().loupe_open());
     Ok(())
 }
@@ -459,7 +459,7 @@ fn hiding_the_chrome_saves_a_library_field_being_typed_first() -> anyhow::Result
         e.library.as_ref().unwrap().photo(copy).unwrap().copy_name,
         "Typed name"
     );
-    let view = e.chrome.show();
+    let view = e.core.chrome.show();
     e.chrome_view(view);
     // A field that cannot be saved keeps the panel, and the command says why.
     let library = e.library.as_mut().unwrap();
@@ -538,7 +538,7 @@ fn escape_closes_a_menu_before_it_leaves_the_mode() -> anyhow::Result<()> {
         FocusedButton::No,
     );
     assert!(!egui::Popup::is_any_open(&ctx));
-    assert!(e.chrome.hidden(e.module));
+    assert!(e.core.chrome.hidden(e.module));
     Ok(())
 }
 
@@ -564,9 +564,9 @@ fn f_leaves_the_mode_over_a_library_view_with_no_photo() -> anyhow::Result<()> {
         panel_frame(e, vec![], FocusedButton::No);
     };
     f(&mut e);
-    assert!(e.chrome.hidden(e.module));
+    assert!(e.core.chrome.hidden(e.module));
     f(&mut e);
-    assert!(!e.chrome.hidden(e.module));
+    assert!(!e.core.chrome.hidden(e.module));
     assert!(!e.library.as_ref().unwrap().loupe_open());
     Ok(())
 }

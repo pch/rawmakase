@@ -80,7 +80,7 @@ fn the_question_counts_what_goes_and_return_alone_cancels() -> anyhow::Result<()
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
     assert!(!e.file_ops.confirming());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/trip/a.RAF").is_file());
     assert!(std::fs::read_dir(&trash)?.next().is_none());
     Ok(())
@@ -103,7 +103,7 @@ fn confirmed_the_folder_goes_and_the_library_leaves_it() -> anyhow::Result<()> {
     tap(&mut e, Key::Tab, Modifiers::NONE);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(
         e.core.messages.line(),
         "Moved folder trip to the Trash with 2 photos"

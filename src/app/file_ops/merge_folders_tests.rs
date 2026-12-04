@@ -155,7 +155,7 @@ fn a_folder_moved_where_one_of_its_name_is_asks_to_merge_and_cancel_leaves_it() 
     // Return alone cancels: nothing moves.
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/2023/2023-04-21/c.RAF").is_file());
     assert!(!d.path().join("elsewhere/2023-04-21/c.RAF").exists());
     Ok(())
@@ -173,7 +173,7 @@ fn merging_moves_what_is_free_into_it_and_leaves_the_clashes() -> anyhow::Result
     );
     ask(&mut e, mine, other);
     confirm(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     // The free photo, the folder whose name is free, and the folder merged
     // in turn.
     assert_eq!(at(&e, &d, c).as_deref(), Some("elsewhere/2023-04-21/c.RAF"));
@@ -237,7 +237,7 @@ fn duplicates_go_to_the_trash_and_collisions_keep_both_when_chosen() -> anyhow::
         ]
     );
     confirm(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     // The duplicate went to the Trash with its sidecar; the copies there
     // stay.
     assert!(e.library.as_ref().unwrap().photo(a).is_none());
@@ -374,7 +374,7 @@ fn a_change_on_disk_after_the_question_moves_nothing() -> anyhow::Result<()> {
     // isn't one any more.
     std::fs::write(d.path().join("elsewhere/2023-04-21/a.RAF"), "not the same")?;
     confirm(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/2023/2023-04-21/a.RAF").is_file());
     assert!(d.path().join("photos/2023/2023-04-21/c.RAF").is_file());
     assert_eq!(
@@ -393,7 +393,7 @@ fn stop_while_files_are_compared_moves_nothing() -> anyhow::Result<()> {
     e.file_ops.stop_planning = true;
     ask(&mut e, mine, other);
     assert!(!e.file_ops.confirming());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(e.core.messages.line(), "Folder not moved: Stopped.");
     assert!(d.path().join("photos/2023/2023-04-21/c.RAF").is_file());
     Ok(())
@@ -569,7 +569,7 @@ fn a_merge_beside_a_folder_that_stays_says_both() -> anyhow::Result<()> {
     e.request_folders_move(set, other, String::new());
     settle(&mut e);
     confirm(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("elsewhere/2023-04-21/c.RAF").is_file());
     let line = e.core.messages.line();
     assert!(
@@ -642,7 +642,7 @@ fn an_emptied_folder_the_trash_refuses_is_said_to_be_left_not_a_photo() -> anyho
         collisions: Collisions::KeepBoth,
     }));
     confirm(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     // An emptied folder goes to the Trash only where file ids are proven.
     if !ids_proven(&d) {
         return Ok(());

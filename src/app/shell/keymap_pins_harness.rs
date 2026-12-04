@@ -730,7 +730,7 @@ impl Fixture {
                 "closed".into()
             },
         );
-        put("chrome", format!("{:?}", e.chrome).replace("Chrome ", ""));
+        put("chrome", format!("{:?}", e.core.chrome).replace("Chrome ", ""));
         put("lights", format!("{:?}", e.lights));
         put("panels", panels(&e.panels));
         put("tab panel", e.develop_tabs_shown().to_string());
@@ -815,7 +815,7 @@ impl Fixture {
             "busy",
             format!(
                 "{} auto {}",
-                e.activity.is_busy(),
+                e.core.activity.is_busy(),
                 e.document.auto.is_running()
             ),
         );

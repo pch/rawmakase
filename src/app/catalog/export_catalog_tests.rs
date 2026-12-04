@@ -42,7 +42,7 @@ fn exported_trip() -> anyhow::Result<(tempfile::TempDir, Editor, FolderRemoval)>
         empty_root: None,
         exported: export.removal.clone(),
     };
-    assert!(editor.activity.begin_dialog());
+    assert!(editor.core.activity.begin_dialog());
     editor.catalog_exported(Ok(Some(Exported {
         export,
         removal: Some(removal.clone()),
@@ -53,7 +53,7 @@ fn exported_trip() -> anyhow::Result<(tempfile::TempDir, Editor, FolderRemoval)>
 #[test]
 fn an_export_ends_its_activity_and_offers_the_folders_removal() -> anyhow::Result<()> {
     let (_dir, mut editor, removal) = exported_trip()?;
-    assert!(!editor.activity.is_busy());
+    assert!(!editor.core.activity.is_busy());
     let Some(Modal::CatalogExported(exported)) = &editor.modal else {
         panic!("no export dialog");
     };
@@ -65,9 +65,9 @@ fn an_export_ends_its_activity_and_offers_the_folders_removal() -> anyhow::Resul
     );
 
     // A failure, or a panic, ends it too.
-    assert!(editor.activity.begin_dialog());
+    assert!(editor.core.activity.begin_dialog());
     editor.catalog_exported(Err("Stopped unexpectedly: boom".into()));
-    assert!(!editor.activity.is_busy());
+    assert!(!editor.core.activity.is_busy());
     assert!(
         editor.core.messages.line().contains("boom"),
         "{}",

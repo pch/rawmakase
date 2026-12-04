@@ -219,7 +219,7 @@ impl Editor {
     /// mean, so no batch starts: a Sync or file operation, profiles being
     /// imported, Read Metadata from Files.
     fn auto_sync_held(&self) -> bool {
-        self.activity.holds_catalog_writes()
+        self.core.activity.holds_catalog_writes()
             || self.importing.is_some()
             || self.library.as_ref().is_none_or(|l| l.rereading())
     }

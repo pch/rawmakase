@@ -245,7 +245,7 @@ fn a_source_turned_on_for_the_catalog_adds_what_it_reports_in_its_scope() {
     let library = f.editor.library.as_ref().unwrap();
     assert!(library.session.previous_import().contains(&c_id));
     assert!(library.session.previous_import().contains(&d_id));
-    assert!(!f.editor.activity.is_busy(), "the catalog is free again");
+    assert!(!f.editor.core.activity.is_busy(), "the catalog is free again");
     // Reported again, as after a reconnection: nothing is added twice.
     let again = report(&mut f, std::slice::from_ref(&c), false, None);
     assert_eq!(again["added"], json!(0));
@@ -401,7 +401,7 @@ fn a_report_while_other_work_holds_the_catalog_is_added_once_it_is_free() {
     let mut f = fixture();
     turn_on(&mut f.editor);
     hear(&mut f.editor, "started 1 test");
-    assert!(f.editor.activity.begin_dialog());
+    assert!(f.editor.core.activity.begin_dialog());
     let c = f.captures.join("c.png");
     picture(&c, 120);
     ask(&f, std::slice::from_ref(&c), false, None);
@@ -409,7 +409,7 @@ fn a_report_while_other_work_holds_the_catalog_is_added_once_it_is_free() {
     pump(&mut f.editor, "a while", |_, _| Instant::now() >= until);
     assert!(!f.folder.join("reported.json").exists(), "it waits");
     assert!(photo_at(&f.editor, &c).is_none());
-    f.editor.activity.finish_dialog();
+    f.editor.core.activity.finish_dialog();
     let reply = answered(&mut f);
     assert_eq!(reply["added"], json!(1), "{reply}");
 }
@@ -442,7 +442,7 @@ fn a_report_withdrawn_before_its_write_adds_nothing() {
     let reply = answered(&mut f);
     assert_eq!(reply, json!({"error": "not_admitted"}));
     barrier.wait();
-    pump(&mut f.editor, "the worker", |e, _| !e.activity.is_busy());
+    pump(&mut f.editor, "the worker", |e, _| !e.core.activity.is_busy());
     assert!(photo_at(&f.editor, &c).is_none());
     let catalog =
         crate::catalog::Catalog::open(crate::catalog::CatalogLocation::File(f.catalog.clone()))

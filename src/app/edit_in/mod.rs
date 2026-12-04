@@ -514,7 +514,7 @@ impl Editor {
             }
             // Excludes Add Folder, Synchronize, batch edits, file operations,
             // a merge and a catalog change until the worker reports back.
-            if !self.activity.begin_folder_change() {
+            if !self.core.activity.begin_folder_change() {
                 return;
             }
             let next = self.edit_in.waiting.pop_front().expect("checked above");
@@ -552,7 +552,7 @@ impl Editor {
         if !ours {
             return;
         }
-        self.activity.finish_dialog();
+        self.core.activity.finish_dialog();
         let (_, rendered) = self.edit_in.adding.take().expect("checked above");
         let (path, added) = match added.result {
             Ok(done) => done,
@@ -971,7 +971,7 @@ impl Editor {
     /// and its previews are made again. Whether the photo shown is it, to open
     /// again; why not, otherwise.
     fn follow_save(&mut self, sent: &Sent, now: &Identity) -> Result<bool, NotFollowed> {
-        if self.activity.is_busy() {
+        if self.core.activity.is_busy() {
             return Err(NotFollowed::Later("the catalog is busy".into()));
         }
         let was = &sent.identity;

@@ -155,7 +155,7 @@ impl Editor {
         if !self.settle_auto_sync() {
             return false;
         }
-        if self.activity.holds_catalog_writes() {
+        if self.core.activity.holds_catalog_writes() {
             return false;
         }
         let applied = self.step(if redo {

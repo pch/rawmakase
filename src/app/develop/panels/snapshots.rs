@@ -143,8 +143,8 @@ impl Editor {
             return;
         }
         self.lights = crate::app::shell::lights::Lights::On;
-        if self.chrome.hidden(self.module) {
-            let view = self.chrome.show();
+        if self.core.chrome.hidden(self.module) {
+            let view = self.core.chrome.show();
             self.chrome_view(view);
         }
         if !self.panel_shown(WorkspacePanel::Right) {

@@ -9,12 +9,12 @@ use std::sync::Arc;
 /// Delivers worker events until no catalog work is under way.
 pub(in crate::app) fn settle_catalog(editor: &mut Editor, ctx: &egui::Context) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while editor.activity.is_busy() && std::time::Instant::now() < deadline {
+    while editor.core.activity.is_busy() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(20));
         editor.events(ctx);
     }
     assert!(
-        !editor.activity.is_busy(),
+        !editor.core.activity.is_busy(),
         "the catalog work never finished"
     );
 }

@@ -8,6 +8,7 @@
 //! orchestration move onto `AppCore` inside the `deps-app-core` closure
 //! ratchet.
 use crate::ai_denoise::Service as AiDenoiseService;
+use crate::app::activity::Activity;
 use crate::app::develop::autosave::Autosave;
 use crate::app::develop::curve_histogram::CurveHistograms;
 use crate::app::develop::gestures::GestureLeases;
@@ -16,10 +17,11 @@ use crate::app::develop::hdr_preview::{self, HdrPreview};
 use crate::app::develop::stand_in::StandIns;
 use crate::app::develop::vectorscope::Vectorscopes;
 use crate::app::looks::data::LookBrowser;
-use crate::app::presets::data::{PresetBrowser, PresetView};
+use crate::app::presets::data::{Jobs as ProfileJobs, PresetBrowser, PresetView};
 use crate::app::presets::menu_choices::MenuChoices;
 use crate::app::presets::thumbnails::Thumbnails;
 use crate::app::shell::automation::hub::Hub;
+use crate::app::shell::chrome::Chrome;
 use crate::app::shell::close::CloseGuard;
 use crate::app::shell::commands::types::Automation;
 use crate::app::shell::host::{DialogRunner, HostState, ScheduleAccumulator, TickSchedule, Wake};
@@ -89,6 +91,12 @@ pub(crate) struct AppCore {
     pub(in crate::app) looks: LookBrowser,
     /// The Profile menu's hidden groups and favourites.
     pub(in crate::app) profile_menu: MenuChoices,
+    /// Manage Profiles job state, kept across closing and reopening the dialog.
+    pub(in crate::app) profile_jobs: ProfileJobs,
+    /// Whole-window chrome hiding (F): hides chrome without altering saved panel layout.
+    pub(in crate::app) chrome: Chrome,
+    /// Mutually exclusive foreground activity (dialogs, folder changes, sync batches, file ops).
+    pub(in crate::app) activity: Activity,
     /// Stored Standard previews read for the photo opening and its neighbour.
     pub(in crate::app) stand_ins: StandIns,
     /// Background catalog autosave worker.
@@ -183,6 +191,9 @@ impl AppCore {
             presets,
             looks,
             profile_menu: init.profile_menu,
+            profile_jobs: ProfileJobs::default(),
+            chrome: Chrome::default(),
+            activity: Activity::default(),
             wake,
             host: HostState::occluded(init.now),
             tick_now: None,

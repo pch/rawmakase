@@ -403,7 +403,7 @@ impl Editor {
         );
         ui.add_space(space::XXXL);
 
-        let enabled = !self.activity.is_busy() && self.importing.is_none();
+        let enabled = !self.core.activity.is_busy() && self.importing.is_none();
         let scanning = self.onboarding.scanning();
         let mut catalog_action = None;
         let mut chosen = None;
@@ -670,7 +670,7 @@ impl Editor {
     pub(in crate::app) fn library_start(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let palette = theme::palette(&ctx);
-        let busy = self.activity.is_busy();
+        let busy = self.core.activity.is_busy();
         let default = self.default_catalog();
         // Folders added that held no photos still show in the Folders panel.
         let folders = self.library.as_ref().map(|l| l.session.roots().len());

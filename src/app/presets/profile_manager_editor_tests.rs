@@ -358,7 +358,7 @@ fn closing_the_window_keeps_a_running_change_in_charge() {
     );
     assert!(editor.importing.is_none(), "the import waits");
     editor.open_profile_manager_on(library, Arc::new(Bin(None)), &ctx);
-    let generation = editor.profile_jobs.generation;
+    let generation = editor.core.profile_jobs.generation;
     editor.manage_profiles(
         Op::Rename {
             file: portra.clone(),
@@ -367,7 +367,7 @@ fn closing_the_window_keeps_a_running_change_in_charge() {
         &ctx,
     );
     assert_eq!(
-        editor.profile_jobs.generation, generation,
+        editor.core.profile_jobs.generation, generation,
         "no second change"
     );
     settle(&mut editor, &ctx);

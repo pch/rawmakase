@@ -107,7 +107,7 @@ fn closing_during_a_folder_change_waits_for_it_then_closes() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    assert!(e.activity.begin_folder_change());
+    assert!(e.core.activity.begin_folder_change());
     assert!(e.quitting_would_cut_off_work());
     let commands = |e: &mut Editor, input| {
         let mut output = ctx.run_ui(input, |ui| e.pending_work(ui.ctx()));
@@ -121,7 +121,7 @@ fn closing_during_a_folder_change_waits_for_it_then_closes() {
     // Still running: the window stays open and asks nothing more.
     assert!(!commands(&mut e, Default::default()).contains(&egui::ViewportCommand::Close));
     // Once the catalog opens again, the close goes ahead.
-    e.activity.finish_dialog();
+    e.core.activity.finish_dialog();
     assert!(commands(&mut e, Default::default()).contains(&egui::ViewportCommand::Close));
     assert!(!e.core.close.is_confirming_work());
 }
@@ -135,7 +135,7 @@ fn closing_anyway_does_not_wait_for_a_folder_change() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    assert!(e.activity.begin_folder_change());
+    assert!(e.core.activity.begin_folder_change());
     // Close anyway, as the question offers: the next close goes ahead.
     e.core.close.request_close_anyway();
     let mut output = ctx.run_ui(close_request(), |ui| e.pending_work(ui.ctx()));
@@ -249,7 +249,7 @@ fn keep_editing_after_quit_asks_again_next_time() {
         },
         None,
     );
-    assert!(e.activity.begin_folder_change());
+    assert!(e.core.activity.begin_folder_change());
     assert!(e.core.close.answer_quit(true));
     let mut output = ctx.run_ui(close_request(), |ui| e.pending_work(ui.ctx()));
     output.textures_delta.clear();
@@ -258,7 +258,7 @@ fn keep_editing_after_quit_asks_again_next_time() {
         "the folder change holds the close"
     );
     e.keep_editing();
-    e.activity.finish_dialog();
+    e.core.activity.finish_dialog();
     let mut output = ctx.run_ui(close_request(), |ui| e.pending_work(ui.ctx()));
     output.textures_delta.clear();
     assert!(e.core.close.is_asking_to_quit());
@@ -379,7 +379,7 @@ fn catalog_folder_dialog_holds_the_close_guard() -> anyhow::Result<()> {
             .commands
             .contains(&egui::ViewportCommand::CancelClose)
     );
-    e.activity.finish_dialog();
+    e.core.activity.finish_dialog();
     assert!(!e.quitting_would_cut_off_work());
     Ok(())
 }
@@ -456,7 +456,7 @@ fn ask_before_quitting_survives_waiting_for_work_and_auto_closes() {
         },
         None,
     );
-    assert!(e.activity.begin_folder_change());
+    assert!(e.core.activity.begin_folder_change());
 
     // First close asks "Quit RAWmakase?".
     assert!(
@@ -478,7 +478,7 @@ fn ask_before_quitting_survives_waiting_for_work_and_auto_closes() {
     assert!(e.core.close.quit_answered());
 
     // Once the folder change finishes, pending_work automatically sends Close.
-    e.activity.finish_dialog();
+    e.core.activity.finish_dialog();
     assert!(run_pending_work(&mut e, Default::default()).contains(&egui::ViewportCommand::Close));
     assert!(!e.core.close.is_confirming_work());
     assert!(!e.core.close.is_waiting_for_work());
@@ -527,7 +527,7 @@ fn restart_to_update_skips_ask_before_quitting_across_idle_and_waiting_for_work(
             },
             None,
         );
-        assert!(e.activity.begin_folder_change());
+        assert!(e.core.activity.begin_folder_change());
         e.core.close.confirm_for_restart();
         assert!(
             run_pending_work(&mut e, close_request()).contains(&egui::ViewportCommand::CancelClose)
@@ -535,7 +535,7 @@ fn restart_to_update_skips_ask_before_quitting_across_idle_and_waiting_for_work(
         assert!(e.core.close.is_waiting_for_work());
         assert!(!e.core.close.is_asking_to_quit());
 
-        e.activity.finish_dialog();
+        e.core.activity.finish_dialog();
         assert!(
             run_pending_work(&mut e, Default::default()).contains(&egui::ViewportCommand::Close)
         );
@@ -556,13 +556,13 @@ fn restart_to_update_skips_ask_before_quitting_across_idle_and_waiting_for_work(
             },
             None,
         );
-        assert!(e.activity.begin_folder_change());
+        assert!(e.core.activity.begin_folder_change());
         e.core.close.confirm_for_restart();
         assert!(
             run_pending_work(&mut e, close_request()).contains(&egui::ViewportCommand::CancelClose)
         );
         e.keep_editing();
-        e.activity.finish_dialog();
+        e.core.activity.finish_dialog();
         assert!(
             run_pending_work(&mut e, close_request()).contains(&egui::ViewportCommand::CancelClose)
         );
@@ -688,7 +688,7 @@ fn close_anyway_button_arms_one_shot_override_and_closes() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    assert!(e.activity.begin_folder_change());
+    assert!(e.core.activity.begin_folder_change());
     assert!(
         run_pending_work(&mut e, close_request()).contains(&egui::ViewportCommand::CancelClose)
     );
@@ -736,9 +736,9 @@ fn macos_terminate_routing_and_exit_deadline_contract() -> anyhow::Result<()> {
     e.core.close.set_confirm_quit(false);
     assert!(!(e.quitting_would_cut_off_work() || e.core.close.confirm_quit()));
 
-    assert!(e.activity.begin_folder_change());
+    assert!(e.core.activity.begin_folder_change());
     assert!(e.quitting_would_cut_off_work());
-    e.activity.finish_dialog();
+    e.core.activity.finish_dialog();
     assert!(!e.quitting_would_cut_off_work());
 
     // Close-guard-approved close stores a deadline that exit() consumes.
@@ -934,13 +934,13 @@ fn host_quit_api_drives_close_guard_without_viewport_commands() -> anyhow::Resul
     assert_eq!(e.answer_quit_prompt(true), Some(QuitDecision::ExitNow));
 
     // Pending work defers with PendingWork; finishing work causes poll_quit_decision -> ExitNow.
-    assert!(e.activity.begin_folder_change());
+    assert!(e.core.activity.begin_folder_change());
     assert_eq!(
         e.on_close_requested(now),
         QuitDecision::Defer(PendingModal::PendingWork)
     );
     assert_eq!(e.poll_quit_decision(), None);
-    e.activity.finish_dialog();
+    e.core.activity.finish_dialog();
     assert_eq!(e.poll_quit_decision(), Some(QuitDecision::ExitNow));
 
     // Next close proceeds with Allow and records the shared exit deadline.
@@ -965,7 +965,7 @@ fn host_quit_api_close_anyway_and_restart_to_update() {
 
     // Close anyway cancels work and allows the following close without re-prompting.
     e.core.close.set_confirm_quit(true);
-    assert!(e.activity.begin_folder_change());
+    assert!(e.core.activity.begin_folder_change());
     assert_eq!(
         e.on_close_requested(now),
         QuitDecision::Defer(PendingModal::ConfirmQuit)
