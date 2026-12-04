@@ -86,8 +86,9 @@ pub(in crate::app) fn identity(
 }
 
 /// Whether the stored recipe `text` holds a film negative conversion, read from its
-/// one field.
-fn converts_a_negative(text: &str) -> bool {
+/// one field. Only a saved edit can: a Lightroom edit, an XMP preset and the raw
+/// defaults have no conversion.
+pub(super) fn converts_a_negative(text: &str) -> bool {
     #[derive(serde::Deserialize)]
     struct Fields {
         #[serde(default)]
