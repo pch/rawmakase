@@ -268,6 +268,18 @@ class AppCoreRatchetTests(unittest.TestCase):
             self.assertTrue(any("platform must not reach app" in e for e in errors), errors)
             self.assertTrue(any("session must not reach catalog" in e for e in errors), errors)
 
+    def test_app_crate_fails_closed_when_rule_files_are_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            app_src = root / "crates" / "rawmakase-app" / "src"
+            app_src.mkdir(parents=True)
+            (app_src / "lib.rs").write_text("pub mod session;\n", encoding="utf-8")
+            (app_src / "session.rs").write_text("", encoding="utf-8")
+            deps._STRIPPED_CACHE.clear()
+            errors = deps.check_app_crate(root=root, report_errors=False)
+            self.assertTrue(any("deps-app-allowed.txt" in e for e in errors), errors)
+            self.assertTrue(any("deps-app-closures.txt" in e for e in errors), errors)
+
     def test_catalog_free_root_modules_reject_direct_catalog_crate_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

@@ -111,6 +111,48 @@ pub const CORE_KINDS: &[Kind] = &[
     Kind::SidecarWrite,
 ];
 
+/// Whether core-owned work `kind` slows Library edited previews while running.
+pub const fn core_kind_slows_previews(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Loader | Kind::PreviewBuilds | Kind::AiDenoise | Kind::Outputs
+    )
+}
+
+/// Whether core-owned work `kind` pauses catalog checksum reads while running.
+pub const fn core_kind_pauses_checksums(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Loader | Kind::PreviewBuilds | Kind::EditableBuilds
+    )
+}
+
+/// Whether core-owned work `kind` has a worker stopped at exit.
+pub const fn core_kind_has_stop(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Loader
+            | Kind::Renderer
+            | Kind::ReferenceLoader
+            | Kind::HdrPreview
+            | Kind::HdrHistogram
+            | Kind::CurveHistogram
+            | Kind::Vectorscope
+            | Kind::PresetThumbnails
+            | Kind::PreviewBuilds
+            | Kind::EditableBuilds
+            | Kind::StandIns
+            | Kind::AiDenoise
+            | Kind::AiLoupe
+            | Kind::Lensfun
+            | Kind::Outputs
+            | Kind::Controls
+            | Kind::Extensions
+            | Kind::LibraryPreviews
+            | Kind::SidecarWrite
+    )
+}
+
 /// What the close guard calls a manual Save Metadata to Files batch.
 pub const SIDECAR_SAVE: &str = "saving metadata to files";
 /// What the close guard calls an export or preview a control command started.
@@ -285,17 +327,16 @@ impl AppCore {
 
     /// Whether any core work is running that slows Library edited previews.
     pub fn core_work_slows_previews(&self) -> bool {
-        self.core_work_running(Kind::Loader)
-            || self.core_work_running(Kind::PreviewBuilds)
-            || self.core_work_running(Kind::AiDenoise)
-            || self.core_work_running(Kind::Outputs)
+        CORE_KINDS
+            .iter()
+            .any(|&kind| core_kind_slows_previews(kind) && self.core_work_running(kind))
     }
 
     /// Whether any core work is running that pauses catalog checksum reads.
     pub fn core_work_pauses_checksums(&self) -> bool {
-        self.core_work_running(Kind::Loader)
-            || self.core_work_running(Kind::PreviewBuilds)
-            || self.core_work_running(Kind::EditableBuilds)
+        CORE_KINDS
+            .iter()
+            .any(|&kind| core_kind_pauses_checksums(kind) && self.core_work_running(kind))
     }
 
     /// Preview rendering pace for the Library and editable-preview builds.

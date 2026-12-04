@@ -15,6 +15,10 @@ use std::collections::BTreeMap;
 pub enum CoreCommandOutcome {
     /// Handled completely by [`AppCore`] without needing a GUI frontend.
     Handled(Result<Outcome>),
+    /// Applied on [`AppCore`] (never re-execute the command), and the frontend
+    /// should open `PhotoId` in Develop to show where the undone/redone command
+    /// took place.
+    HandledOpenDevelop(PhotoId),
     /// Requires a GUI frontend (`Editor` or native app) to execute.
     Frontend(Command),
 }
@@ -271,21 +275,18 @@ impl AppCore {
             let next = if let Some(id) = id {
                 library.edit_metadata(id, edit, advance)
             } else if is_library {
-                match library.view() {
-                    crate::app::library::core::View::Compare
-                    | crate::app::library::core::View::Survey => {
+                match (library.view(), library.selection.active) {
+                    (
+                        crate::app::library::core::View::Compare
+                        | crate::app::library::core::View::Survey,
+                        _,
+                    ) => {
                         return Ok(CoreMetadataOutcome::NeedsFrontend);
                     }
-                    crate::app::library::core::View::Loupe => {
-                        if let Some(active) = library.selection.active {
-                            library.edit_metadata(active, edit, advance).map(|_| None)
-                        } else {
-                            Ok(None)
-                        }
+                    (crate::app::library::core::View::Loupe, Some(active)) => {
+                        library.edit_metadata(active, edit, advance).map(|_| None)
                     }
-                    crate::app::library::core::View::Grid => {
-                        library.edit_selection(edit, advance).map(|_| None)
-                    }
+                    _ => library.edit_selection(edit, advance).map(|_| None),
                 }
             } else {
                 return Err(Error::new("no_document", "No catalog photo is open"));
@@ -363,12 +364,13 @@ impl AppCore {
                         "history_unavailable",
                         "No history step could be applied",
                     ))),
-                    UndoStepOutcome::NeedsFrontend | UndoStepOutcome::NeedsDevelopPhoto(_) => {
-                        CoreCommandOutcome::Frontend(Command {
-                            operation: Operation::Action(action),
-                            target: command.target,
-                        })
+                    UndoStepOutcome::NeedsDevelopPhoto(id) => {
+                        CoreCommandOutcome::HandledOpenDevelop(id)
                     }
+                    UndoStepOutcome::NeedsFrontend => CoreCommandOutcome::Frontend(Command {
+                        operation: Operation::Action(action),
+                        target: command.target,
+                    }),
                 }
             }
             Operation::Metadata { edit, advance } => {

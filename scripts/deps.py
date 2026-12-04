@@ -1832,34 +1832,43 @@ def check_app_crate(root=ROOT, report_errors=True):
     # Enforce top-level module layering, cycles, and closures inside `crates/rawmakase-app/src/`.
     app_allowed = root / "scripts" / "deps-app-allowed.txt"
     app_closures = root / "scripts" / "deps-app-closures.txt"
-    if (app_src / "lib.rs").is_file() and app_allowed.is_file() and app_closures.is_file():
-        app_edges = production_edges(with_crates=False, src_dir=app_src, root=root)
-        allowed = read_allowed(app_allowed)
-        for edge in sorted(set(app_edges) - allowed):
-            sites = ", ".join(app_edges[edge][:3])
+    if (app_src / "lib.rs").is_file():
+        if not app_allowed.is_file():
             errors.append(
-                f"rawmakase-app: new dependency {edge_line(edge)} ({sites}); not in {app_allowed.relative_to(root)}"
+                f"rawmakase-app: missing layering rule file {app_allowed.relative_to(root)}"
             )
-        for edge in sorted(allowed - set(app_edges)):
+        if not app_closures.is_file():
             errors.append(
-                f"rawmakase-app: {edge_line(edge)} is no longer used: delete it from {app_allowed.relative_to(root)}"
+                f"rawmakase-app: missing closure rule file {app_closures.relative_to(root)}"
             )
-        for component in cycles(app_edges):
-            errors.append("rawmakase-app: cycle between " + ", ".join(component))
-        app_edges_with_crates = production_edges(with_crates=True, src_dir=app_src, root=root)
-        known = set(top_level_modules(app_src)) | set(crate_modules(app_src))
-        for module, forbidden in read_closures(app_closures):
-            for name in [module, *forbidden]:
-                if name not in known:
-                    errors.append(
-                        f"{app_closures.relative_to(root)} names {name}, which is no top-level module in rawmakase-app"
-                    )
-            reached = reaches(app_edges_with_crates, module)
-            for other in forbidden:
-                if other in reached:
-                    errors.append(
-                        f"rawmakase-app: {module} must not reach {other}, but does: {path_to(app_edges_with_crates, module, other)}"
-                    )
+        if app_allowed.is_file() and app_closures.is_file():
+            app_edges = production_edges(with_crates=False, src_dir=app_src, root=root)
+            allowed = read_allowed(app_allowed)
+            for edge in sorted(set(app_edges) - allowed):
+                sites = ", ".join(app_edges[edge][:3])
+                errors.append(
+                    f"rawmakase-app: new dependency {edge_line(edge)} ({sites}); not in {app_allowed.relative_to(root)}"
+                )
+            for edge in sorted(allowed - set(app_edges)):
+                errors.append(
+                    f"rawmakase-app: {edge_line(edge)} is no longer used: delete it from {app_allowed.relative_to(root)}"
+                )
+            for component in cycles(app_edges):
+                errors.append("rawmakase-app: cycle between " + ", ".join(component))
+            app_edges_with_crates = production_edges(with_crates=True, src_dir=app_src, root=root)
+            known = set(top_level_modules(app_src)) | set(crate_modules(app_src))
+            for module, forbidden in read_closures(app_closures):
+                for name in [module, *forbidden]:
+                    if name not in known:
+                        errors.append(
+                            f"{app_closures.relative_to(root)} names {name}, which is no top-level module in rawmakase-app"
+                        )
+                reached = reaches(app_edges_with_crates, module)
+                for other in forbidden:
+                    if other in reached:
+                        errors.append(
+                            f"rawmakase-app: {module} must not reach {other}, but does: {path_to(app_edges_with_crates, module, other)}"
+                        )
     if report_errors:
         for err in errors:
             print(err)

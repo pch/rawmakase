@@ -11,7 +11,7 @@ use crate::edit_session::save_state::SaveTicket;
 use crate::session::Module;
 use std::time::{Duration, Instant};
 
-const UNIDENTIFIED: &str = "the file could not be identified when it was opened";
+const UNIDENTIFIED: &str = "the photo's file could not be read when it was opened";
 
 impl AppCore {
     /// Builds a headless [`LibraryCore`] from a catalog opened on a worker.
@@ -37,6 +37,9 @@ impl AppCore {
     /// document (so a stale `document.catalog_photo` can never be paired with
     /// the new catalog), clears cross-catalog undo history when switching
     /// catalogs, absorbs catalog messages, and switches to Library.
+    ///
+    /// Callers switching away from a dirty Develop document must flush it first
+    /// (for example via [`Self::flush_dirty_edit_by`]) before invoking this.
     pub fn replace_library_core(&mut self, mut library: Box<LibraryCore>) {
         self.close_document_core();
         self.messages.absorb(&mut library.messages);
@@ -161,9 +164,7 @@ impl AppCore {
         {
             let ticket = job.edit.ticket;
             if self.autosave.submit(job, &self.wake).is_err() {
-                self.document
-                    .edit
-                    .finish_save(ticket, Err("the autosave thread could not start".into()));
+                self.save_failed_core(ticket, "the autosave thread could not start".into());
                 submit_failed = true;
             }
         }

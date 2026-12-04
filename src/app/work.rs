@@ -45,16 +45,16 @@ struct Row {
     stop: Option<fn(&mut Editor, Instant) -> Vec<task::Stopping>>,
 }
 
-const fn core_row(kind: Kind, slows_previews: bool, pauses_checksums: bool, has_stop: bool) -> Row {
+const fn core_row(kind: Kind) -> Row {
     Row {
         kind,
         core: true,
         running: None,
         closing: None,
         status: None,
-        slows_previews,
-        pauses_checksums,
-        has_stop,
+        slows_previews: crate::app::work_core::core_kind_slows_previews(kind),
+        pauses_checksums: crate::app::work_core::core_kind_pauses_checksums(kind),
+        has_stop: crate::app::work_core::core_kind_has_stop(kind),
         stop: None,
     }
 }
@@ -71,21 +71,21 @@ fn work(key: &'static str, text: &str) -> Work {
 /// comment says where its progress shows instead.
 const WORK: &[Row] = &[
     // Shows on the photo (its badge) and the Develop toolbar's spinner.
-    core_row(Kind::Loader, true, true, true),
+    core_row(Kind::Loader),
     // The Develop toolbar's spinner, shared with the loader.
-    core_row(Kind::Renderer, false, false, true),
+    core_row(Kind::Renderer),
     // Reference View's own pane.
-    core_row(Kind::ReferenceLoader, false, false, true),
+    core_row(Kind::ReferenceLoader),
     // Develop's HDR preview, on a worker of its own.
-    core_row(Kind::HdrPreview, false, false, true),
+    core_row(Kind::HdrPreview),
     // Develop's HDR histogram, on a worker of its own.
-    core_row(Kind::HdrHistogram, false, false, true),
+    core_row(Kind::HdrHistogram),
     // The Tone Curve panel's histogram, on a worker of its own.
-    core_row(Kind::CurveHistogram, false, false, true),
+    core_row(Kind::CurveHistogram),
     // Develop's vectorscope and its Reference View ghost, each on a worker of its own.
-    core_row(Kind::Vectorscope, false, false, true),
+    core_row(Kind::Vectorscope),
     // The Presets and Looks tabs' tiles, each on a worker of its own.
-    core_row(Kind::PresetThumbnails, false, false, true),
+    core_row(Kind::PresetThumbnails),
     // Its progress in the bar. Queued exports count, not only the one running.
     Row {
         kind: Kind::Export,
@@ -113,7 +113,7 @@ const WORK: &[Row] = &[
         stop: None,
     },
     // Its window, with its progress and Cancel.
-    core_row(Kind::Batch, false, false, false),
+    core_row(Kind::Batch),
     // The spinner beside Auto Sync's switch. Closing waits until every step is
     // written; the batch writing is joined under the deadline.
     Row {
@@ -128,9 +128,9 @@ const WORK: &[Row] = &[
         stop: Some(|e, _| e.stop_auto_sync()),
     },
     // Its dialog, until the catalog has opened again.
-    core_row(Kind::FolderChange, false, false, false),
+    core_row(Kind::FolderChange),
     // Its progress in the bar, from planning and confirming to the outcome.
-    core_row(Kind::FileChange, false, false, false),
+    core_row(Kind::FileChange),
     // Its progress and Cancel in the bar, from Merge until its DNG waits to
     // be added; once the import has begun, the folder change it holds is
     // what closing waits for. Quitting cancels it, and a cancel publishes
@@ -161,16 +161,16 @@ const WORK: &[Row] = &[
         stop: Some(|e, _| e.merge_pano.stop()),
     },
     // Its progress in the bar; a finished build's report is not running.
-    core_row(Kind::PreviewBuilds, true, true, true),
+    core_row(Kind::PreviewBuilds),
     // Its progress and Cancel in the bar; a finished build's report is not
     // running. Quitting cancels it: the originals are still there to build
     // from again. It goes at the edited previews' pace without slowing them,
     // sharing the cores with their renders at the same priority. Measured on
     // macOS, a 640 px render on 17 threads beside a 17-thread build was still
     // faster than one on two threads with no build (#1351).
-    core_row(Kind::EditableBuilds, false, true, true),
+    core_row(Kind::EditableBuilds),
     // Stand-ins replace a preview where it shows.
-    core_row(Kind::StandIns, false, false, true),
+    core_row(Kind::StandIns),
     // Its tile (Subject, Sky, an extension's mask generator), and the status
     // line while a request is in flight, until its reply, error, cancel, the
     // program's crash or hang, disabling or a new photo ends it.
@@ -206,26 +206,26 @@ const WORK: &[Row] = &[
         stop: Some(|e, _| e.ai_remove.stop()),
     },
     // Detail's AI Denoise status line; its model installer is stopped with it.
-    core_row(Kind::AiDenoise, true, false, true),
+    core_row(Kind::AiDenoise),
     // The Loupe's load of a finished AI Denoise result.
-    core_row(Kind::AiLoupe, false, false, true),
-    core_row(Kind::Auto, false, false, false),
-    core_row(Kind::CameraLook, false, false, false),
-    core_row(Kind::Upright, false, false, false),
-    core_row(Kind::Straighten, false, false, false),
-    core_row(Kind::Lensfun, false, false, true),
-    core_row(Kind::MetadataReread, false, false, false),
-    core_row(Kind::CatalogWork, false, false, false),
-    core_row(Kind::Import, false, false, false),
+    core_row(Kind::AiLoupe),
+    core_row(Kind::Auto),
+    core_row(Kind::CameraLook),
+    core_row(Kind::Upright),
+    core_row(Kind::Straighten),
+    core_row(Kind::Lensfun),
+    core_row(Kind::MetadataReread),
+    core_row(Kind::CatalogWork),
+    core_row(Kind::Import),
     // A library operation: shown wherever the user is, not only in its offer.
-    core_row(Kind::ProfileDownload, false, false, false),
+    core_row(Kind::ProfileDownload),
     // An output a command started reports to the command; counts while running
     // and not cancelled.
-    core_row(Kind::Outputs, true, false, true),
+    core_row(Kind::Outputs),
     // The MIDI listeners and the control socket.
-    core_row(Kind::Controls, false, false, true),
+    core_row(Kind::Controls),
     // Extensions' programs.
-    core_row(Kind::Extensions, false, false, true),
+    core_row(Kind::Extensions),
     // Its own progress in the folder's row.
     Row {
         kind: Kind::FolderSync,
@@ -252,9 +252,9 @@ const WORK: &[Row] = &[
         stop: Some(|e, _| vec![task::Stopping::new(e.edit_in.stop_watching())]),
     },
     // Their own spinner and "Preparing previews…"/"Rendering …".
-    core_row(Kind::LibraryPreviews, false, false, true),
+    core_row(Kind::LibraryPreviews),
     // Background XMP sidecar writing and manual Save Metadata to Files.
-    core_row(Kind::SidecarWrite, false, false, true),
+    core_row(Kind::SidecarWrite),
     // Map tiles are fetched only while the map shows; no status or spinner.
     Row {
         kind: Kind::MapTiles,

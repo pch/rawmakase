@@ -354,4 +354,96 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn headless_undo_of_closed_develop_metadata_returns_handled_open_develop() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos)?;
+        std::fs::write(photos.join("a.ARW"), b"synthetic raw a")?;
+        let catalog_path = dir.path().join("undo-open.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+
+        let start = Instant::now();
+        let (mut core, _) = headless_core(start);
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let lib = core.install_ready_catalog(crate::app::catalog::types::ReadyCatalog::new(opened));
+        core.replace_library_core(lib);
+        let first = core.library.as_ref().unwrap().session.photos()[0].id;
+
+        // Record a metadata edit while Develop was showing `first`.
+        core.module = Module::Develop;
+        core.document.catalog_photo = Some(first);
+        let res = core.execute_core_operation(Command {
+            operation: Operation::Metadata {
+                edit: Edit::Rating(5),
+                advance: false,
+            },
+            target: Target::default(),
+        });
+        assert!(matches!(res, CoreCommandOutcome::Handled(Ok(_))));
+        assert_eq!(
+            core.library.as_ref().unwrap().photo(first).unwrap().rating,
+            5
+        );
+
+        // Close the Develop document so `first` is no longer open, then Undo
+        // through `execute_core_operation`: must apply once and return
+        // `HandledOpenDevelop(first)`, never `Frontend(Undo)`.
+        core.close_document_core();
+        core.module = Module::Library;
+        let undo_res = core.execute_core_operation(Command::new(Operation::Action(
+            crate::app::shell::commands::types::Action::Undo,
+        )));
+        assert!(
+            matches!(undo_res, CoreCommandOutcome::HandledOpenDevelop(id) if id == first),
+            "expected HandledOpenDevelop({first:?})"
+        );
+        assert_eq!(
+            core.library.as_ref().unwrap().photo(first).unwrap().rating,
+            0
+        );
+        assert!(!core.can_undo_core());
+        assert!(core.can_redo_core());
+
+        let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
+        Ok(())
+    }
+
+    #[test]
+    fn headless_tick_reports_failed_autosave_submit() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos)?;
+        let raw_path = photos.join("a.ARW");
+        std::fs::write(&raw_path, b"synthetic raw a")?;
+        let catalog_path = dir.path().join("autosave-fail.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+
+        let start = Instant::now();
+        let (mut core, _) = headless_core(start);
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let lib = core.install_ready_catalog(crate::app::catalog::types::ReadyCatalog::new(opened));
+        core.replace_library_core(lib);
+        let first = core.library.as_ref().unwrap().session.photos()[0].id;
+
+        core.document.path = Some(raw_path.clone());
+        core.document.catalog_photo = Some(first);
+        core.document.file = Some(crate::storage::Identity::read(&raw_path)?);
+        core.autosave = crate::app::develop::autosave::Autosave::gone();
+        core.document.edit.save_state_mut().mark_changed_at(start);
+
+        let _ = core.tick(HostState::occluded(start + Duration::from_secs(5)));
+        assert!(
+            core.messages
+                .line()
+                .contains("Edits not saved: the autosave thread could not start"),
+            "expected save-failure message, got {:?}",
+            core.messages.line()
+        );
+
+        let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
+        Ok(())
+    }
 }
