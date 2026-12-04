@@ -14,6 +14,7 @@
 src/app/activity.rs
 src/app/catalog/types.rs
 src/app/core.rs
+src/app/develop/ai_denoise_state.rs
 src/app/develop/auto_kind.rs
 src/app/develop/autosave.rs
 src/app/develop/clipping.rs
@@ -24,6 +25,8 @@ src/app/develop/hdr_preview.rs
 src/app/develop/lensfun.rs
 src/app/develop/model_installer.rs
 src/app/develop/ops.rs
+src/app/develop/profile_download_state.rs
+src/app/develop/settings_transfer_state.rs
 src/app/develop/stand_in.rs
 src/app/develop/step_name.rs
 src/app/develop/tools/ai_remove_types.rs
@@ -50,6 +53,7 @@ src/app/formatting.rs
 src/app/image_buffer.rs
 src/app/library/availability.rs
 src/app/library/batch_progress.rs
+src/app/library/editable_previews_worker.rs
 src/app/library/facets_data.rs
 src/app/library/filter.rs
 src/app/library/folder_selection.rs
@@ -58,6 +62,7 @@ src/app/library/map/fetch.rs
 src/app/library/map/tiles.rs
 src/app/library/outbox.rs
 src/app/library/place.rs
+src/app/library/preview_build_worker.rs
 src/app/library/previews/edits.rs
 src/app/library/previews/progress.rs
 src/app/library/previews/render.rs
@@ -81,6 +86,7 @@ src/app/merge_pano/types.rs
 src/app/preferences/display_profile.rs
 src/app/preferences/raw_defaults_data.rs
 src/app/preferences/session.rs
+src/app/presets/bulk_import_state.rs
 src/app/presets/data.rs
 src/app/presets/menu_choices.rs
 src/app/presets/thumbnails.rs
@@ -107,8 +113,10 @@ src/app/shell/keymap/file.rs
 src/app/shell/keymap/key.rs
 src/app/shell/keymap/mod.rs
 src/app/shell/keymap/rules.rs
+src/app/shell/lights_state.rs
 src/app/shell/messages_state.rs
 src/app/shell/undo_log.rs
+src/app/shell/updates_state.rs
 src/app/task/lifecycle.rs
 src/app/task/mod.rs
 src/app/view/backdrop_choice.rs

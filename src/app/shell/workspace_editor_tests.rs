@@ -52,7 +52,7 @@ fn a_tools_drawer_takes_the_adjustments_place_beside_the_tabs() {
     assert!(tabs_drawn(&ctx));
     // Switching the tab keeps the tool.
     click(&mut e, rail_id(DevelopTab::History));
-    assert_eq!(e.panels.develop_tab, DevelopTab::History);
+    assert_eq!(e.core.panels.develop_tab, DevelopTab::History);
     assert_eq!(e.view.tool(), crate::app::develop::state::Tool::Crop);
     assert!(tabs_drawn(&ctx));
     // Edit closes the drawer, the tab panel stays.
@@ -157,7 +157,7 @@ fn a_narrow_window_folds_develops_tabs_until_one_is_asked_for() {
     panel_frame(&mut e, vec![button(false)], FocusedButton::No);
     panel_frame(&mut e, vec![], FocusedButton::No);
     // Asked for, it opens on that tab; the layout saved is unchanged.
-    assert_eq!(e.panels.develop_tab, DevelopTab::History);
+    assert_eq!(e.core.panels.develop_tab, DevelopTab::History);
     assert!(drawn(&ctx));
     assert!(e.panel_shown(WorkspacePanel::Presets));
 }

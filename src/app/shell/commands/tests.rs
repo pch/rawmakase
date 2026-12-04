@@ -1105,7 +1105,7 @@ fn panels_presets_opens_develops_tab_panel_in_a_narrow_window_as_the_rail_does()
     };
     // 1200 points leave no room beside the sidebar and adjustments: folded.
     assert!(!frame(&mut e));
-    assert_eq!(e.panels.develop_tab, DevelopTab::Presets);
+    assert_eq!(e.core.panels.develop_tab, DevelopTab::Presets);
     run(&mut e);
     assert!(frame(&mut e), "panels:presets opens it");
     run(&mut e);
@@ -1114,9 +1114,9 @@ fn panels_presets_opens_develops_tab_panel_in_a_narrow_window_as_the_rail_does()
     // From the Library it folds Develop's, the only one there is.
     e.module = Module::Library;
     run(&mut e);
-    assert!(!e.panels.develop.shown(WorkspacePanel::Presets));
+    assert!(!e.core.panels.develop.shown(WorkspacePanel::Presets));
     run(&mut e);
-    assert!(e.panels.develop.shown(WorkspacePanel::Presets));
+    assert!(e.core.panels.develop.shown(WorkspacePanel::Presets));
     e.module = Module::Develop;
     // A tool's drawer is in the adjustments' place: it neither opens the
     // panel nor ends when the tab opens.

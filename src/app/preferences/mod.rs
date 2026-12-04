@@ -756,7 +756,7 @@ impl Editor {
                 );
             });
         }
-        let mut size = self.preview_builds.standard_size;
+        let mut size = self.core.preview_builds.standard_size;
         form_row(ui, "Standard Preview Size", |ui| {
             crate::app::ui::widgets::named_menu(
                 crate::app::ui::widgets::dropdown(ui, "standard-preview-size")
@@ -770,11 +770,11 @@ impl Editor {
                 "Standard Preview Size",
             );
         });
-        if size != self.preview_builds.standard_size {
-            self.preview_builds.standard_size = size;
+        if size != self.core.preview_builds.standard_size {
+            self.core.preview_builds.standard_size = size;
             let _ = self.save_session();
         }
-        let mut discard = self.preview_builds.discard_one_to_one_after;
+        let mut discard = self.core.preview_builds.discard_one_to_one_after;
         form_row(ui, "Discard 1:1 Previews", |ui| {
             let name = |days| {
                 crate::app::library::preview_build::DISCARD_CHOICES
@@ -794,8 +794,8 @@ impl Editor {
                 "Discard 1:1 Previews",
             );
         });
-        if discard != self.preview_builds.discard_one_to_one_after {
-            self.preview_builds.discard_one_to_one_after = discard;
+        if discard != self.core.preview_builds.discard_one_to_one_after {
+            self.core.preview_builds.discard_one_to_one_after = discard;
             let _ = self.save_session();
             self.expire_previews();
         }
@@ -1062,8 +1062,8 @@ impl Editor {
     fn lensfun_block(&mut self, ui: &mut egui::Ui) {
         use crate::app::develop::lensfun::Job;
         group(ui, "Lensfun profiles");
-        let installed = self.lensfun.installed();
-        let running = self.lensfun.running();
+        let installed = self.core.lensfun.installed();
+        let running = self.core.lensfun.running();
         let mut start = None;
         form_row(ui, "Installed", |ui| match &installed {
             Some(m) => value(
@@ -1078,7 +1078,7 @@ impl Editor {
         });
         if let Some(job) = running {
             form_row(ui, "", |ui| {
-                match (job, self.lensfun.progress()) {
+                match (job, self.core.lensfun.progress()) {
                     (Job::Install, Some((done, total))) if total > 0 => {
                         ui.add(
                             egui::ProgressBar::new(done as f32 / total as f32)
@@ -1091,7 +1091,7 @@ impl Editor {
                     }
                 }
                 if ui.button("Cancel").clicked() {
-                    self.lensfun.cancel();
+                    self.core.lensfun.cancel();
                 }
             });
         } else if installed.is_none() {
@@ -1124,7 +1124,7 @@ impl Editor {
             });
         } else {
             form_row(ui, "", |ui| {
-                match self.lensfun.newer() {
+                match self.core.lensfun.newer() {
                     Some(newer) => {
                         let [y, m, d, ..] = crate::time::utc(newer);
                         if ui
@@ -1143,26 +1143,26 @@ impl Editor {
                 if ui.button("Remove…").clicked() {
                     self.preferences.lensfun_remove = true;
                 }
-                if let Some(dir) = self.lensfun.dir() {
+                if let Some(dir) = self.core.lensfun.dir() {
                     reveal_button(ui, &dir);
                 }
             });
-            if self.lensfun.up_to_date() {
+            if self.core.lensfun.up_to_date() {
                 form_row(ui, "", |ui| hint(ui, "Up to date"));
             }
         }
         for job in [Job::Install, Job::Check, Job::Remove] {
-            if let Some(why) = self.lensfun.failure(job) {
+            if let Some(why) = self.core.lensfun.failure(job) {
                 form_row(ui, "", |ui| hint(ui, why));
             }
         }
         form_row(ui, "", |ui| {
-            let mut suggest = self.lensfun.suggest;
+            let mut suggest = self.core.lensfun.suggest;
             if ui
                 .checkbox(&mut suggest, "Suggest Lensfun profiles in Lens Corrections")
                 .changed()
             {
-                self.lensfun.suggest = suggest;
+                self.core.lensfun.suggest = suggest;
                 let _ = self.save_session();
             }
         });
@@ -1178,7 +1178,7 @@ impl Editor {
             crate::app::develop::panels::inspector::lensfun_terms,
         );
         if let Some(job) = start {
-            self.lensfun
+            self.core.lensfun
                 .start(job, self.tx.clone(), self.core.wake.clone());
         }
     }
@@ -1875,14 +1875,14 @@ mod tests {
         // (whose program can't start here, which the page says).
         let dir = tempfile::tempdir().unwrap();
         let shown = cut_off_in(Tab::Extensions, |e| {
-            e.extensions = crate::app::extensions::Host::with_example_for_tests(dir.path());
+            e.core.extensions = crate::app::extensions::Host::with_example_for_tests(dir.path());
         });
         assert_eq!(shown, Vec::<String>::new(), "Extensions with one loaded");
         // The example's own page, each of its tabs.
         use crate::app::extensions::Section;
         for section in [Section::Settings, Section::Commands, Section::About] {
             let shown = cut_off_in(Tab::Extensions, |e| {
-                e.extensions = crate::app::extensions::Host::with_example_for_tests(dir.path());
+                e.core.extensions = crate::app::extensions::Host::with_example_for_tests(dir.path());
                 e.extension_page.select("dev.rawmakase.example");
                 e.extension_page.show(section);
             });
@@ -2182,7 +2182,7 @@ mod tests {
                     env: Vec::new(),
                     log: std::path::PathBuf::new(),
                 };
-                e.extensions = crate::app::extensions::Host::start_for_tests(
+                e.core.extensions = crate::app::extensions::Host::start_for_tests(
                     &data,
                     missing,
                     rawmakase_extensions::session::REQUEST_DEADLINE,

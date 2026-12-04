@@ -184,9 +184,9 @@ fn fixture_with(names: &[&str], deadline: Duration) -> Fixture {
     .unwrap();
     let data = dir.path().join("data");
     Store::new(&data).add_developer(&folder).unwrap();
-    editor.extensions = Host::start_for_tests(&data, example(), deadline);
+    editor.core.extensions = Host::start_for_tests(&data, example(), deadline);
     editor.sync_extension_commands();
-    assert!(editor.extensions.get(ID).is_some(), "the example is loaded");
+    assert!(editor.core.extensions.get(ID).is_some(), "the example is loaded");
     Fixture {
         dir,
         editor,
@@ -254,7 +254,7 @@ fn run(e: &mut Editor, command: &str, title: &str) -> Result<Value, RemoteError>
 fn read_target(e: &mut Editor) {
     let ctx = e.context.clone();
     let until = Instant::now() + Duration::from_secs(20);
-    while e.extensions.reading() {
+    while e.core.extensions.reading() {
         assert!(Instant::now() < until, "the target was never read");
         e.events(&ctx);
         std::thread::sleep(Duration::from_millis(2));
@@ -264,7 +264,7 @@ fn read_target(e: &mut Editor) {
 /// Whether the program's command runs and says so in the status line: past
 /// the point where a cancellation would stop it before it ran.
 fn waiting(e: &Editor, _: &[Outcome]) -> bool {
-    e.extensions.get(ID).unwrap().status.as_deref() == Some("Waiting")
+    e.core.extensions.get(ID).unwrap().status.as_deref() == Some("Waiting")
 }
 
 fn exposure(e: &Editor, photo: &(PhotoId, PathBuf)) -> Option<f32> {
@@ -301,7 +301,7 @@ fn propose_now(e: &mut Editor, proposal: ProposeSettings, name: &str) -> Propose
         Ok(Proposing::Done(proposed)) => proposed,
         Ok(Proposing::Started(_)) => {
             settle(e);
-            let (_, reply) = e
+            let (_, reply) = e.core
                 .extensions
                 .finished
                 .iter()
@@ -340,7 +340,7 @@ fn a_command_runs_with_its_settings_its_panel_and_what_it_reads() {
         Ok(json!({"step": 0.5}))
     );
     // A setting is written to extensions.json and reaches the running program.
-    e.extensions.set_setting(ID, "step", json!(1.0)).unwrap();
+    e.core.extensions.set_setting(ID, "step", json!(1.0)).unwrap();
     let state = State::read(&f.data).unwrap();
     assert_eq!(state.extensions[ID].settings["step"], json!(1.0));
     assert_eq!(
@@ -375,25 +375,25 @@ fn a_command_runs_with_its_settings_its_panel_and_what_it_reads() {
     );
     // The panel: drawn from the program's controls, a bad value answered with
     // its help.
-    e.extensions.open_panel(ID, "note").unwrap();
+    e.core.extensions.open_panel(ID, "note").unwrap();
     pump(e, "the panel", |e, _| {
-        e.extensions
+        e.core.extensions
             .panel(ID, "note")
             .is_some_and(|p| !p.waiting && !p.controls.is_empty())
     });
-    e.extensions
+    e.core.extensions
         .panel_changed(ID, "note", "text", json!("far too long a note"))
         .unwrap();
     pump(e, "the refusal", |e, _| {
-        e.extensions
+        e.core.extensions
             .panel(ID, "note")
             .is_some_and(|p| !p.waiting && p.controls[0].help.is_some())
     });
-    e.extensions
+    e.core.extensions
         .panel_changed(ID, "note", "text", json!("short"))
         .unwrap();
     pump(e, "the note", |e, _| {
-        e.extensions.panel(ID, "note").is_some_and(|p| {
+        e.core.extensions.panel(ID, "note").is_some_and(|p| {
             !p.waiting
                 && p.controls[0].help.is_none()
                 && matches!(&p.controls[0].kind,
@@ -402,20 +402,20 @@ fn a_command_runs_with_its_settings_its_panel_and_what_it_reads() {
     });
     // A change the program refuses counts as unsent again, so leaving the
     // page can send it once more.
-    assert!(e.extensions.panel(ID, "note").unwrap().sent.is_empty());
-    e.extensions
+    assert!(e.core.extensions.panel(ID, "note").unwrap().sent.is_empty());
+    e.core.extensions
         .panel_changed(ID, "note", "nothing", json!("x"))
         .unwrap();
     assert_eq!(
-        e.extensions.panel(ID, "note").unwrap().sent.get("nothing"),
+        e.core.extensions.panel(ID, "note").unwrap().sent.get("nothing"),
         Some(&json!("x"))
     );
     pump(e, "the error", |e, _| {
-        e.extensions
+        e.core.extensions
             .panel(ID, "note")
             .is_some_and(|p| !p.waiting && p.error.is_some())
     });
-    assert!(e.extensions.panel(ID, "note").unwrap().sent.is_empty());
+    assert!(e.core.extensions.panel(ID, "note").unwrap().sent.is_empty());
 }
 
 #[test]
@@ -532,7 +532,7 @@ fn a_programs_read_of_photos_not_open_runs_on_a_worker() {
     e.run_extension_command(&format!("{ID}/read"), RunBy::Button)
         .unwrap();
     // The program's read.selection waits for its worker; the UI goes on.
-    pump(e, "the read", |e, _| e.extensions.proposing());
+    pump(e, "the read", |e, _| e.core.extensions.proposing());
     barrier.wait();
     let (outcomes, _) = e.extensions_poll(Instant::now());
     assert!(result(&outcomes, "Read the Editor").is_none());
@@ -567,13 +567,13 @@ fn a_command_whose_target_is_being_read_can_be_stopped() {
             .unwrap();
         barrier.wait();
         // Running while its target is read, and said so.
-        assert!(e.extensions.working(ID), "{stop:?}");
-        assert_eq!(e.extensions.status(), vec!["Example: Brighten…"]);
+        assert!(e.core.extensions.working(ID), "{stop:?}");
+        assert_eq!(e.core.extensions.status(), vec!["Example: Brighten…"]);
         let stopped = match stop {
-            Stop::Stopped => e.extensions.stop_work(ID),
-            Stop::Disabled => e.extensions.set_enabled(ID, false).unwrap(),
+            Stop::Stopped => e.core.extensions.stop_work(ID),
+            Stop::Disabled => e.core.extensions.set_enabled(ID, false).unwrap(),
             Stop::Quitting => {
-                e.extensions.cancel_requests();
+                e.core.extensions.cancel_requests();
                 Vec::new()
             }
         };
@@ -583,8 +583,8 @@ fn a_command_whose_target_is_being_read_can_be_stopped() {
                 "{stop:?}: {stopped:?}"
             );
         }
-        assert!(!e.extensions.working(ID), "{stop:?}");
-        assert!(e.extensions.status().is_empty(), "{stop:?}");
+        assert!(!e.core.extensions.working(ID), "{stop:?}");
+        assert!(e.core.extensions.status().is_empty(), "{stop:?}");
         barrier.wait();
         // The read's report comes, and the command is never sent.
         let ctx = e.context.clone();
@@ -595,7 +595,7 @@ fn a_command_whose_target_is_being_read_can_be_stopped() {
             assert!(result(&outcomes, "Brighten").is_none(), "{stop:?}");
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(!e.extensions.get(ID).unwrap().running(), "{stop:?}");
+        assert!(!e.core.extensions.get(ID).unwrap().running(), "{stop:?}");
         assert_eq!(exposure(e, &f.photos[0]), None, "{stop:?}");
     }
 }
@@ -608,10 +608,10 @@ fn a_programs_read_on_a_worker_ends_with_its_session() {
     let barrier = hold_read(e);
     e.run_extension_command(&format!("{ID}/read"), RunBy::Button)
         .unwrap();
-    pump(e, "the read", |e, _| e.extensions.proposing());
+    pump(e, "the read", |e, _| e.core.extensions.proposing());
     barrier.wait();
     e.set_extension_enabled(ID, false);
-    assert!(!e.extensions.proposing());
+    assert!(!e.core.extensions.proposing());
     barrier.wait();
     // Its report finds no one to answer.
     let ctx = e.context.clone();
@@ -621,7 +621,7 @@ fn a_programs_read_on_a_worker_ends_with_its_session() {
         e.extensions_poll(Instant::now());
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(!e.extensions.get(ID).unwrap().running());
+    assert!(!e.core.extensions.get(ID).unwrap().running());
 }
 
 #[test]
@@ -1076,7 +1076,7 @@ fn brighten_held(e: &mut Editor, photos: &[PhotoId]) -> Arc<std::sync::Barrier> 
     let barrier = hold(e);
     e.run_extension_command(&format!("{ID}/brighten"), RunBy::Button)
         .unwrap();
-    pump(e, "the proposal", |e, _| e.extensions.proposing());
+    pump(e, "the proposal", |e, _| e.core.extensions.proposing());
     barrier.wait();
     barrier
 }
@@ -1092,7 +1092,7 @@ fn a_proposal_for_photos_not_open_runs_on_a_worker_and_is_answered_when_it_is_do
     assert!(e.core.activity.is_syncing());
     let (outcomes, _) = e.extensions_poll(Instant::now());
     assert!(result(&outcomes, "Brighten").is_none());
-    assert!(e.extensions.working(ID));
+    assert!(e.core.extensions.working(ID));
     assert_eq!(exposure(e, &f.photos[0]), None);
     let revision = |e: &Editor| e.library.as_ref().unwrap().session.query_revision();
     let before = revision(e);
@@ -1136,9 +1136,9 @@ fn a_proposal_stopped_while_its_worker_runs_changes_no_photo() {
         } else {
             let barrier = brighten_held(e, &ids);
             match stop {
-                Stop::Cancelled => drop(e.extensions.stop_work(ID)),
+                Stop::Cancelled => drop(e.core.extensions.stop_work(ID)),
                 Stop::Disabled => e.set_extension_enabled(ID, false),
-                Stop::Quitting => e.extensions.cancel_requests(),
+                Stop::Quitting => e.core.extensions.cancel_requests(),
                 Stop::BatchCancel => assert!(e.core.activity.batch().unwrap().cancel()),
                 Stop::Panic => unreachable!(),
             }
@@ -1148,7 +1148,7 @@ fn a_proposal_stopped_while_its_worker_runs_changes_no_photo() {
         assert!(!e.core.activity.is_busy(), "{stop:?}");
         assert_eq!(exposure(e, &f.photos[0]), None, "{stop:?}");
         assert_eq!(exposure(e, &f.photos[1]), None, "{stop:?}");
-        assert!(!e.extensions.proposing(), "{stop:?}");
+        assert!(!e.core.extensions.proposing(), "{stop:?}");
         let expected = match stop {
             Stop::BatchCancel => Some(ErrorCode::Cancelled),
             Stop::Panic => Some(ErrorCode::Other("failed".into())),
@@ -1188,7 +1188,7 @@ fn a_proposal_whose_command_stops_while_its_worker_runs_is_answered_at_once() {
         let ids: Vec<PhotoId> = f.photos.iter().map(|p| p.0).collect();
         let barrier = brighten_held(e, &ids);
         if stopped == "by the user" {
-            drop(e.extensions.stop_work(ID));
+            drop(e.core.extensions.stop_work(ID));
         }
         // The worker still holds: the program is answered without waiting
         // for it, and goes on.
@@ -1205,7 +1205,7 @@ fn a_proposal_whose_command_stops_while_its_worker_runs_is_answered_at_once() {
         barrier.wait();
         settle(e);
         assert_eq!(exposure(e, &f.photos[0]), None, "{stopped}");
-        assert!(!e.extensions.proposing(), "{stopped}");
+        assert!(!e.core.extensions.proposing(), "{stopped}");
     }
 }
 
@@ -1218,7 +1218,7 @@ fn a_proposal_the_program_cancels_while_its_worker_runs_changes_no_photo() {
     let barrier = hold(e);
     e.run_extension_command(&format!("{ID}/brighten-briefly"), RunBy::Button)
         .unwrap();
-    pump(e, "the proposal", |e, _| e.extensions.proposing());
+    pump(e, "the proposal", |e, _| e.core.extensions.proposing());
     barrier.wait();
     // The program stops waiting after 200 ms and cancels its proposal, while
     // its command runs on: the work is cancelled before it writes.
@@ -1226,8 +1226,8 @@ fn a_proposal_the_program_cancels_while_its_worker_runs_changes_no_photo() {
         brighten_refused(o).is_some()
     });
     assert!(brighten_refused(&outcomes).unwrap().ends_with("deadline"));
-    pump(e, "the cancel", |e, _| !e.extensions.proposing());
-    assert!(e.extensions.working(ID));
+    pump(e, "the cancel", |e, _| !e.core.extensions.proposing());
+    assert!(e.core.extensions.working(ID));
     assert!(
         e.core.activity.batch().unwrap().stage() == crate::app::library::sync::BatchStage::Cancelling
     );
@@ -1235,7 +1235,7 @@ fn a_proposal_the_program_cancels_while_its_worker_runs_changes_no_photo() {
     settle(e);
     assert_eq!(exposure(e, &f.photos[0]), None);
     assert_eq!(exposure(e, &f.photos[1]), None);
-    drop(e.extensions.stop_work(ID));
+    drop(e.core.extensions.stop_work(ID));
 }
 
 #[test]
@@ -1254,7 +1254,7 @@ fn a_proposal_past_its_deadline_when_it_comes_to_write_changes_no_photo() {
         std::thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(exposure(e, &f.photos[0]), None);
-    let (_, reply) = e.extensions.finished.last().unwrap();
+    let (_, reply) = e.core.extensions.finished.last().unwrap();
     assert_eq!(reply.as_ref().unwrap_err().code, ErrorCode::NotAdmitted);
     let outcomes = pump(e, "Brighten", |_, o| result(o, "Brighten").is_some());
     assert!(result(&outcomes, "Brighten").unwrap().is_err());
@@ -1315,7 +1315,7 @@ fn proposals_after_a_command_was_stopped_or_timed_out_change_nothing() {
     e.run_extension_command(&format!("{ID}/propose-late"), RunBy::Button)
         .unwrap();
     pump(e, "the command to run", waiting);
-    let stopped = e.extensions.stop_work(ID);
+    let stopped = e.core.extensions.stop_work(ID);
     assert!(
         matches!(&stopped[..], [Outcome::Command { result: Err(err), .. }] if err.code == ErrorCode::Cancelled)
     );
@@ -1372,11 +1372,11 @@ fn an_on_demand_program_idles_from_when_its_work_ends() {
         std::thread::sleep(Duration::from_millis(2));
     }
     assert!(
-        e.extensions.get(ID).unwrap().running(),
+        e.core.extensions.get(ID).unwrap().running(),
         "stopped the moment its long request finished"
     );
     e.extensions_poll(late + super::IDLE_STOP);
-    assert!(!e.extensions.get(ID).unwrap().running(), "never idled out");
+    assert!(!e.core.extensions.get(ID).unwrap().running(), "never idled out");
 }
 
 #[test]
@@ -1390,10 +1390,10 @@ fn disabling_an_extension_mid_request_stops_it_and_takes_its_commands_away() {
     let work = e.running_work();
     let entry = work.iter().find(|w| w.key == "extensions").unwrap();
     assert_eq!(entry.text, "Example: Waiting");
-    let killer_count = e.extensions.killers.len();
+    let killer_count = e.core.extensions.killers.len();
     assert_eq!(killer_count, 1);
     e.set_extension_enabled(ID, false);
-    let x = e.extensions.get(ID).unwrap();
+    let x = e.core.extensions.get(ID).unwrap();
     assert!(!x.enabled() && !x.running());
     assert!(!State::read(&f.data).unwrap().developer[ID].enabled);
     assert!(e.core.keymap.effective().command(&id).is_none());
@@ -1403,7 +1403,7 @@ fn disabling_an_extension_mid_request_stops_it_and_takes_its_commands_away() {
         "unknown_action"
     );
     let until = Instant::now() + Duration::from_secs(10);
-    while !e.extensions.all_ended() {
+    while !e.core.extensions.all_ended() {
         assert!(Instant::now() < until, "the program outlived its extension");
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -1466,19 +1466,19 @@ fn the_command_line_and_the_app_change_extensions_json_without_losing_each_other
     let e = &mut f.editor;
     // The command line turns it off while the app changes a setting.
     Store::new(&f.data).set_enabled(ID, false, &[]).unwrap();
-    e.extensions.set_setting(ID, "step", json!(1.5)).unwrap();
+    e.core.extensions.set_setting(ID, "step", json!(1.5)).unwrap();
     let state = State::read(&f.data).unwrap();
     assert!(!state.developer[ID].enabled);
     assert_eq!(state.extensions[ID].settings["step"], json!(1.5));
     // The page opening reads it again.
     e.extensions_page_opened();
-    assert!(!e.extensions.get(ID).unwrap().enabled());
+    assert!(!e.core.extensions.get(ID).unwrap().enabled());
     // A file this RAWmakase won't write: nothing changes, here or there.
     std::fs::write(f.data.join("extensions.json"), r#"{"version": 99}"#).unwrap();
-    assert!(e.extensions.set_setting(ID, "step", json!(0.25)).is_err());
-    assert_eq!(e.extensions.get(ID).unwrap().settings()["step"], json!(1.5));
-    assert!(e.extensions.set_enabled(ID, true).is_err());
-    assert!(!e.extensions.get(ID).unwrap().enabled());
+    assert!(e.core.extensions.set_setting(ID, "step", json!(0.25)).is_err());
+    assert_eq!(e.core.extensions.get(ID).unwrap().settings()["step"], json!(1.5));
+    assert!(e.core.extensions.set_enabled(ID, true).is_err());
+    assert!(!e.core.extensions.get(ID).unwrap().enabled());
     assert_eq!(
         std::fs::read_to_string(f.data.join("extensions.json")).unwrap(),
         r#"{"version": 99}"#
@@ -1525,7 +1525,7 @@ fn a_package_file_is_shown_for_review_before_it_is_installed() {
     assert!(
         matches!(&offer, super::page::Offered::File { manifest, .. } if manifest.access.network)
     );
-    assert!(e.extensions.get("dev.test.filed").is_none());
+    assert!(e.core.extensions.get("dev.test.filed").is_none());
     assert!(
         !State::read(&f.data)
             .unwrap()
@@ -1535,7 +1535,7 @@ fn a_package_file_is_shown_for_review_before_it_is_installed() {
     // Confirmed, it is installed.
     e.install_offered(offer);
     wait(e, "the install");
-    let installed = e.extensions.get("dev.test.filed").expect("installed");
+    let installed = e.core.extensions.get("dev.test.filed").expect("installed");
     assert_eq!(installed.origin, super::Origin::Installed);
 }
 
@@ -1560,9 +1560,9 @@ fn a_developer_folder_whose_manifest_breaks_stays_watched_and_says_why() {
     let good = include_str!("../../../extensions/example/rawmakase-extension.toml");
     rewrite_manifest(&f, "[extension]\nid = \"broken", 2);
     let e = &mut f.editor;
-    e.extensions.reload_changed_folders();
+    e.core.extensions.reload_changed_folders();
     e.sync_extension_commands();
-    let broken = e.extensions.get(ID).expect("still listed");
+    let broken = e.core.extensions.get(ID).expect("still listed");
     assert!(broken.problem.is_some(), "the page says why");
     assert!(
         e.run_extension_command(&format!("{ID}/settings"), RunBy::Button)
@@ -1571,9 +1571,9 @@ fn a_developer_folder_whose_manifest_breaks_stays_watched_and_says_why() {
     // Fixed, it loads again with its commands.
     rewrite_manifest(&f, good, 4);
     let e = &mut f.editor;
-    e.extensions.reload_changed_folders();
+    e.core.extensions.reload_changed_folders();
     e.sync_extension_commands();
-    assert_eq!(e.extensions.get(ID).unwrap().problem, None);
+    assert_eq!(e.core.extensions.get(ID).unwrap().problem, None);
     assert_eq!(
         run(e, "settings", "Show Settings"),
         Ok(json!({"step": 0.5}))
@@ -1584,7 +1584,7 @@ fn a_developer_folder_whose_manifest_breaks_stays_watched_and_says_why() {
 fn three_crashes_in_a_row_make_an_extension_failed_until_retry() {
     let mut f = fixture(&["a.png"]);
     let e = &mut f.editor;
-    let crashed = |e: &Editor| !e.extensions.get(ID).unwrap().running();
+    let crashed = |e: &Editor| !e.core.extensions.get(ID).unwrap().running();
     // Two crashes, then useful work: the count starts again.
     for _ in 0..2 {
         assert_eq!(
@@ -1601,16 +1601,16 @@ fn three_crashes_in_a_row_make_an_extension_failed_until_retry() {
         run(e, "crash", "Crash").unwrap_err();
         pump(e, "the crash", |e, _| crashed(e));
     }
-    assert!(!e.extensions.get(ID).unwrap().failed);
+    assert!(!e.core.extensions.get(ID).unwrap().failed);
     run(e, "crash", "Crash").unwrap_err();
     pump(e, "the crash", |e, _| crashed(e));
-    let x = e.extensions.get(ID).unwrap();
+    let x = e.core.extensions.get(ID).unwrap();
     assert!(x.failed);
     assert!(
         e.run_extension_command(&format!("{ID}/settings"), RunBy::Button)
             .is_err()
     );
-    e.extensions.retry(ID);
+    e.core.extensions.retry(ID);
     assert_eq!(
         run(e, "settings", "Show Settings"),
         Ok(json!({"step": 0.5}))
@@ -1629,14 +1629,14 @@ fn starts_that_only_shake_hands_before_crashing_count_as_crashes() {
             run(e, "refuse", "Refuse").unwrap_err().code,
             ErrorCode::InvalidRequest
         );
-        e.extensions.broadcast(
+        e.core.extensions.broadcast(
             &rawmakase_extensions::protocol::method::AppEvent::SelectionChanged(Default::default()),
         );
         pump(e, "the crash", |e, _| {
-            !e.extensions.get(ID).unwrap().running()
+            !e.core.extensions.get(ID).unwrap().running()
         });
     }
-    assert!(e.extensions.get(ID).unwrap().failed);
+    assert!(e.core.extensions.get(ID).unwrap().failed);
 }
 
 #[test]
@@ -1646,7 +1646,7 @@ fn quitting_with_a_hung_program_ends_it_by_the_deadline() {
     e.run_extension_command(&format!("{ID}/hang"), RunBy::Button)
         .unwrap();
     pump(e, "the program to hang", |e, _| {
-        e.extensions.get(ID).unwrap().status.as_deref() == Some("Hanging")
+        e.core.extensions.get(ID).unwrap().status.as_deref() == Some("Hanging")
     });
     let started = Instant::now();
     e.exit_within(Duration::from_millis(1500));
@@ -1656,7 +1656,7 @@ fn quitting_with_a_hung_program_ends_it_by_the_deadline() {
         started.elapsed()
     );
     let until = Instant::now() + Duration::from_secs(5);
-    while !e.extensions.all_ended() {
+    while !e.core.extensions.all_ended() {
         assert!(Instant::now() < until, "the hung program outlived quitting");
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -1669,7 +1669,7 @@ fn quitting_after_the_deadline_has_passed_still_ends_the_program() {
     e.run_extension_command(&format!("{ID}/hang"), RunBy::Button)
         .unwrap();
     pump(e, "the program to hang", |e, _| {
-        e.extensions.get(ID).unwrap().status.as_deref() == Some("Hanging")
+        e.core.extensions.get(ID).unwrap().status.as_deref() == Some("Hanging")
     });
     let started = Instant::now();
     e.exit_within(Duration::ZERO);
@@ -1679,7 +1679,7 @@ fn quitting_after_the_deadline_has_passed_still_ends_the_program() {
         started.elapsed()
     );
     let until = Instant::now() + Duration::from_secs(5);
-    while !e.extensions.all_ended() {
+    while !e.core.extensions.all_ended() {
         assert!(Instant::now() < until, "the program outlived quitting");
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -1822,18 +1822,18 @@ fn a_hung_program_counts_as_a_crash_and_clears_its_busy_state() {
     launch
         .env
         .push((SENDS_A_HANDLE.into(), "on-request".into()));
-    f.editor.extensions = Host::start_for_tests(&f.data, launch, Duration::from_secs(30));
+    f.editor.core.extensions = Host::start_for_tests(&f.data, launch, Duration::from_secs(30));
     f.editor.sync_extension_commands();
     let e = &mut f.editor;
     e.run_extension_command(&format!("{ID}/hang"), RunBy::Button)
         .unwrap();
     pump(e, "the program to hang", |e, _| {
-        e.extensions.get(ID).unwrap().status.as_deref() == Some("Hanging")
+        e.core.extensions.get(ID).unwrap().status.as_deref() == Some("Hanging")
     });
-    assert!(e.extensions.get(ID).unwrap().busy());
+    assert!(e.core.extensions.get(ID).unwrap().busy());
     std::fs::write(f.folder.join("send-handle"), b"").unwrap();
     let outcomes = pump(e, "the hang-up", |e, _| {
-        !e.extensions.get(ID).unwrap().running()
+        !e.core.extensions.get(ID).unwrap().running()
     });
     let hangs: Vec<_> = outcomes
         .iter()
@@ -1844,7 +1844,7 @@ fn a_hung_program_counts_as_a_crash_and_clears_its_busy_state() {
         .collect();
     assert_eq!(hangs.len(), 1, "{outcomes:?}");
     assert_eq!(hangs[0].as_ref().unwrap_err().code, ErrorCode::Exited);
-    let x = e.extensions.get(ID).unwrap();
+    let x = e.core.extensions.get(ID).unwrap();
     assert!(!x.busy());
     assert_eq!(x.crashes, 1);
     assert!(
@@ -1856,10 +1856,10 @@ fn a_hung_program_counts_as_a_crash_and_clears_its_busy_state() {
     for _ in 0..2 {
         assert_eq!(run(e, "hang", "Hang").unwrap_err().code, ErrorCode::Exited);
         pump(e, "the hang-up", |e, _| {
-            !e.extensions.get(ID).unwrap().running()
+            !e.core.extensions.get(ID).unwrap().running()
         });
     }
-    let x = e.extensions.get(ID).unwrap();
+    let x = e.core.extensions.get(ID).unwrap();
     assert!(x.failed);
     assert!(!x.busy());
 }
@@ -1872,12 +1872,12 @@ fn a_hung_program_counts_as_a_crash_and_clears_its_busy_state() {
 fn a_restarted_extension_keeps_its_ledger() {
     use rawmakase_extensions::shm::Buffers;
     let mut f = fixture(&["a.png"]);
-    let ledger = f.editor.extensions.get(ID).unwrap().ledger.clone();
+    let ledger = f.editor.core.extensions.get(ID).unwrap().ledger.clone();
     // A lease the test holds, standing for an earlier program's.
     let mut held = Buffers::new(&ledger);
     held.output(16).unwrap();
     let counted = |e: &Editor| {
-        let run = e.extensions.get(ID).unwrap().run.as_ref().unwrap();
+        let run = e.core.extensions.get(ID).unwrap().run.as_ref().unwrap();
         run.session.ledger().in_use()
     };
     let e = &mut f.editor;
@@ -1888,7 +1888,7 @@ fn a_restarted_extension_keeps_its_ledger() {
     assert_eq!(counted(e), 16);
     run(e, "crash", "Crash").unwrap_err();
     pump(e, "the crash", |e, _| {
-        !e.extensions.get(ID).unwrap().running()
+        !e.core.extensions.get(ID).unwrap().running()
     });
     run(e, "settings", "Show Settings").unwrap();
     assert_eq!(counted(e), 16, "the restart shares the ledger");
@@ -1898,11 +1898,11 @@ fn a_restarted_extension_keeps_its_ledger() {
     assert_ne!(changed, manifest);
     rewrite_manifest(&f, &changed, 2);
     let e = &mut f.editor;
-    e.extensions.reload_changed_folders();
+    e.core.extensions.reload_changed_folders();
     e.sync_extension_commands();
-    assert_eq!(e.extensions.get(ID).unwrap().name(), "Example, renamed");
+    assert_eq!(e.core.extensions.get(ID).unwrap().name(), "Example, renamed");
     assert!(
-        !e.extensions.get(ID).unwrap().running(),
+        !e.core.extensions.get(ID).unwrap().running(),
         "the entry was replaced"
     );
     run(e, "settings", "Show Settings").unwrap();
@@ -1910,11 +1910,11 @@ fn a_restarted_extension_keeps_its_ledger() {
 
     // Uninstalled, its entry goes; installed again, the new entry's sessions
     // count against the same ledger.
-    e.extensions.uninstall(ID).unwrap();
-    assert!(e.extensions.get(ID).is_none());
+    e.core.extensions.uninstall(ID).unwrap();
+    assert!(e.core.extensions.get(ID).is_none());
     Store::new(&f.data).add_developer(&f.folder).unwrap();
     let e = &mut f.editor;
-    e.extensions.reload();
+    e.core.extensions.reload();
     e.sync_extension_commands();
     run(e, "settings", "Show Settings").unwrap();
     assert_eq!(counted(e), 16, "the reinstalled extension keeps the ledger");
@@ -1928,7 +1928,7 @@ fn fixture_sending_a_handle(names: &[&str], mode: &str) -> Fixture {
     let mut f = fixture(names);
     let mut launch = example();
     launch.env.push((SENDS_A_HANDLE.into(), mode.into()));
-    f.editor.extensions = Host::start_for_tests(&f.data, launch, Duration::from_secs(30));
+    f.editor.core.extensions = Host::start_for_tests(&f.data, launch, Duration::from_secs(30));
     f.editor.sync_extension_commands();
     f
 }
@@ -1945,9 +1945,9 @@ fn a_hang_before_the_handshake_counts_one_crash() {
         ErrorCode::Exited
     );
     pump(e, "the hang-up", |e, _| {
-        !e.extensions.get(ID).unwrap().running()
+        !e.core.extensions.get(ID).unwrap().running()
     });
-    let x = e.extensions.get(ID).unwrap();
+    let x = e.core.extensions.get(ID).unwrap();
     assert_eq!(x.crashes, 1, "{:?}", x.errors);
     assert!(!x.failed);
     assert!(!x.busy());
@@ -1971,7 +1971,7 @@ fn a_program_gone_while_a_target_is_read_fails_the_command_once() {
     std::fs::write(f.folder.join("send-handle"), b"").unwrap();
     // Gone, without the host hearing of it yet.
     let until = Instant::now() + Duration::from_secs(20);
-    while !e
+    while !e.core
         .extensions
         .get(ID)
         .unwrap()
@@ -1988,7 +1988,7 @@ fn a_program_gone_while_a_target_is_read_fails_the_command_once() {
     select(e, &ids);
     e.run_extension_command(&format!("{ID}/brighten"), RunBy::Key)
         .unwrap();
-    assert!(e.extensions.reading(), "the target is being read");
+    assert!(e.core.extensions.reading(), "the target is being read");
     // The host alone, so the read stays unfinished.
     let (outcomes, _) = e.extensions_poll(Instant::now());
     let brightened = |outcomes: &[Outcome]| {
@@ -2005,10 +2005,10 @@ fn a_program_gone_while_a_target_is_read_fails_the_command_once() {
     let first = brightened(&outcomes);
     assert_eq!(first.len(), 1, "{outcomes:?}");
     assert_eq!(first[0].as_ref().unwrap_err().code, ErrorCode::Exited);
-    let x = e.extensions.get(ID).unwrap();
+    let x = e.core.extensions.get(ID).unwrap();
     assert!(!x.running());
     assert!(!x.busy(), "busy clears at once");
-    assert!(!e.extensions.reading());
+    assert!(!e.core.extensions.reading());
     assert_eq!(x.crashes, 1, "{:?}", x.errors);
     assert!(
         x.errors.iter().any(|m| m.contains("ended unexpectedly")),
@@ -2025,7 +2025,7 @@ fn a_program_gone_while_a_target_is_read_fails_the_command_once() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(brightened(&later).is_empty(), "{later:?}");
-    assert!(!e.extensions.get(ID).unwrap().running());
+    assert!(!e.core.extensions.get(ID).unwrap().running());
 }
 
 fn escape(e: &mut Editor) {
@@ -2051,7 +2051,7 @@ fn a_row_opens_its_extensions_page_and_escape_goes_back_to_the_list() {
     let e = &mut f.editor;
     let tree = extensions_page(e);
     assert_eq!(e.extension_page.opened(), None, "the list shows first");
-    let name = e.extensions.get(ID).unwrap().name().to_string();
+    let name = e.core.extensions.get(ID).unwrap().name().to_string();
     click_first(e, &tree, &name);
     assert_eq!(e.extension_page.opened(), Some(ID));
     let tree = window_frame(e, Vec::new());
@@ -2080,14 +2080,14 @@ fn a_rows_switch_turns_the_extension_off_without_opening_it() {
     let mut f = fixture(&["a.png"]);
     let e = &mut f.editor;
     let tree = extensions_page(e);
-    let name = e.extensions.get(ID).unwrap().name().to_string();
+    let name = e.core.extensions.get(ID).unwrap().name().to_string();
     let label = format!("Enable {name}");
     click_first(e, &tree, &label);
-    assert!(!e.extensions.get(ID).unwrap().enabled());
+    assert!(!e.core.extensions.get(ID).unwrap().enabled());
     assert_eq!(e.extension_page.opened(), None);
     let tree = window_frame(e, Vec::new());
     click_first(e, &tree, &label);
-    assert!(e.extensions.get(ID).unwrap().enabled());
+    assert!(e.core.extensions.get(ID).unwrap().enabled());
     assert_eq!(e.extension_page.opened(), None);
 }
 
@@ -2117,7 +2117,7 @@ fn uninstall_asks_before_it_removes_the_extension() {
     let tree = window_frame(e, Vec::new());
     click_first(e, &tree, "Cancel");
     window_frame(e, Vec::new());
-    assert!(e.extensions.get(ID).is_some(), "Cancel keeps it");
+    assert!(e.core.extensions.get(ID).is_some(), "Cancel keeps it");
     let tree = window_frame(e, Vec::new());
     click_first(e, &tree, "Uninstall…");
     // The dialog's first frame only measures it.
@@ -2125,7 +2125,7 @@ fn uninstall_asks_before_it_removes_the_extension() {
     let tree = window_frame(e, Vec::new());
     click_first(e, &tree, "Uninstall");
     window_frame(e, Vec::new());
-    assert!(e.extensions.get(ID).is_none(), "Uninstall removes it");
+    assert!(e.core.extensions.get(ID).is_none(), "Uninstall removes it");
     assert_eq!(e.extension_page.opened(), None);
     assert!(e.preferences.open);
 }
@@ -2140,15 +2140,15 @@ fn a_panel_opens_after_its_extension_is_turned_off_and_on_from_its_page() {
     let e = &mut f.editor;
     e.extension_page.select(ID);
     let tree = extensions_page(e);
-    let name = e.extensions.get(ID).unwrap().name().to_string();
+    let name = e.core.extensions.get(ID).unwrap().name().to_string();
     let label = format!("Enable {name}");
     click_first(e, &tree, &label);
-    assert!(!e.extensions.get(ID).unwrap().enabled());
+    assert!(!e.core.extensions.get(ID).unwrap().enabled());
     let tree = window_frame(e, Vec::new());
     click_first(e, &tree, &label);
-    assert!(e.extensions.get(ID).unwrap().enabled());
+    assert!(e.core.extensions.get(ID).unwrap().enabled());
     window_frame(e, Vec::new());
-    let error = e.extensions.panel(ID, "note").and_then(|v| v.error.clone());
+    let error = e.core.extensions.panel(ID, "note").and_then(|v| v.error.clone());
     assert!(
         error
             .as_deref()
@@ -2163,7 +2163,7 @@ fn a_panel_opens_after_its_extension_is_turned_off_and_on_from_its_page() {
 fn an_extension_that_cant_be_read_is_listed_on_the_page() {
     let mut f = fixture(&["a.png"]);
     let e = &mut f.editor;
-    let store = e.extensions.store().cloned().unwrap();
+    let store = e.core.extensions.store().cloned().unwrap();
     let dir = store.version_dir("dev.test.broken", "1.0.0");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -2271,7 +2271,7 @@ fn text_typed_then_left_for_another_tab_or_the_list_is_saved() {
         2,
     );
     let e = &mut f.editor;
-    e.extensions.reload_changed_folders();
+    e.core.extensions.reload_changed_folders();
     e.sync_extension_commands();
     e.extension_page.select(ID);
     let tree = extensions_page(e);
@@ -2281,7 +2281,7 @@ fn text_typed_then_left_for_another_tab_or_the_list_is_saved() {
     click_first(e, &tree, "About");
     window_frame(e, Vec::new());
     assert_eq!(
-        e.extensions.get(ID).unwrap().settings()["label"],
+        e.core.extensions.get(ID).unwrap().settings()["label"],
         json!("hello")
     );
 
@@ -2289,7 +2289,7 @@ fn text_typed_then_left_for_another_tab_or_the_list_is_saved() {
     let tree = window_frame(e, Vec::new());
     click_first(e, &tree, "Settings");
     pump(e, "the note panel", |e, _| {
-        e.extensions
+        e.core.extensions
             .panel(ID, "note")
             .is_some_and(|p| !p.controls.is_empty())
     });
@@ -2301,7 +2301,7 @@ fn text_typed_then_left_for_another_tab_or_the_list_is_saved() {
     escape(e);
     assert_eq!(e.extension_page.opened(), None);
     pump(e, "the note", |e, _| {
-        e.extensions.panel(ID, "note").is_some_and(|p| {
+        e.core.extensions.panel(ID, "note").is_some_and(|p| {
             p.controls.iter().any(|c| {
                 matches!(&c.kind, rawmakase_extensions::protocol::controls::ControlKind::Text { value, .. } if value == "memo")
             })
@@ -2324,7 +2324,7 @@ fn text_whose_save_fails_is_kept_as_typed() {
         2,
     );
     let e = &mut f.editor;
-    e.extensions.reload_changed_folders();
+    e.core.extensions.reload_changed_folders();
     e.sync_extension_commands();
     e.extension_page.select(ID);
     let tree = extensions_page(e);
@@ -2346,11 +2346,11 @@ fn text_whose_save_fails_is_kept_as_typed() {
     let field = page_fields(&tree)[0];
     let (_, node) = tree.nodes.iter().find(|(id, _)| *id == field).unwrap();
     assert_eq!(node.value(), Some("hello"));
-    assert_eq!(e.extensions.get(ID).unwrap().settings()["label"], json!(""));
+    assert_eq!(e.core.extensions.get(ID).unwrap().settings()["label"], json!(""));
     // And so does leaving the tab and coming back.
     click_first(e, &tree, "About");
     window_frame(e, Vec::new());
-    assert_eq!(e.extensions.get(ID).unwrap().settings()["label"], json!(""));
+    assert_eq!(e.core.extensions.get(ID).unwrap().settings()["label"], json!(""));
     let tree = window_frame(e, Vec::new());
     click_first(e, &tree, "Settings");
     window_frame(e, Vec::new());
@@ -2388,13 +2388,13 @@ fn a_listed_extension_from_its_own_repository_is_official_and_any_other_copy_is_
         None,
     )
     .unwrap();
-    let app = f.editor.extensions.app_version().clone();
-    let store = f.editor.extensions.store().cloned().unwrap();
+    let app = f.editor.core.extensions.app_version().clone();
+    let store = f.editor.core.extensions.store().cloned().unwrap();
     let mut badge_from = |source: Source| {
         let _ = store.remove(id);
         store.install(&package, &source, &app).unwrap();
-        f.editor.extensions.reload();
-        super::page::badge(f.editor.extensions.get(id).expect("installed"))
+        f.editor.core.extensions.reload();
+        super::page::badge(f.editor.core.extensions.get(id).expect("installed"))
     };
     assert_eq!(
         badge_from(Source::Github {
@@ -2425,14 +2425,14 @@ fn setting_change_during_handshake_reaches_the_program() {
     // still Handshake::Waiting (hello sent, reply not yet read).
     e.run_extension_command(&format!("{ID}/settings"), RunBy::Button)
         .unwrap();
-    let idx = e.extensions.index(ID).unwrap();
+    let idx = e.core.extensions.index(ID).unwrap();
     assert!(
-        e.extensions.extensions[idx].run.is_some()
-            && e.extensions.extensions[idx].ready_session().is_none(),
+        e.core.extensions.extensions[idx].run.is_some()
+            && e.core.extensions.extensions[idx].ready_session().is_none(),
         "extension should be in Handshake::Waiting right after spawn"
     );
     // Change a non-secret setting while waiting for hello's reply.
-    e.extensions.set_setting(ID, "step", json!(1.25)).unwrap();
+    e.core.extensions.set_setting(ID, "step", json!(1.25)).unwrap();
     // Wait for the queued command to complete; the program should have received
     // the setting-changed event queued right after hello.
     let outcomes = pump(e, "settings after handshake", |_, o| {

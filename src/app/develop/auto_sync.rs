@@ -220,7 +220,7 @@ impl Editor {
     /// imported, Read Metadata from Files.
     fn auto_sync_held(&self) -> bool {
         self.core.activity.holds_catalog_writes()
-            || self.importing.is_some()
+            || self.core.importing.is_some()
             || self.library.as_ref().is_none_or(|l| l.rereading())
     }
     /// Whether a batch has been writing for longer than [`SLOW`].

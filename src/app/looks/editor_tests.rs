@@ -16,7 +16,7 @@ fn editor() -> (egui::Context, Editor) {
     let listed = crate::camera_profiles::listed_from(&[], &image.metadata);
     editor.document.profiles = listed.profiles;
     editor.document.profile_groups = listed.groups;
-    editor.panels.develop_tab = crate::app::shell::panels::DevelopTab::Looks;
+    editor.core.panels.develop_tab = crate::app::shell::panels::DevelopTab::Looks;
     (ctx, editor)
 }
 
@@ -255,7 +255,7 @@ fn browse_looks_opens_the_tab_on_the_current_group() {
     use crate::app::shell::panels::DevelopTab;
     use crate::app::testing::{centre, controls_frame, labelled, press_and_release};
     let (ctx, mut editor) = editor();
-    editor.panels.develop_tab = DevelopTab::Presets;
+    editor.core.panels.develop_tab = DevelopTab::Presets;
     let (title, look) = fuji(&editor).remove(3);
     editor.document.edit.setup_mut().profile = Some(look);
     ctx.data_mut(|d| {
@@ -271,7 +271,7 @@ fn browse_looks_opens_the_tab_on_the_current_group() {
     let [down, up] = press_and_release(centre(&node(&tree, "Browse looks")));
     controls_frame(&ctx, &mut editor, down);
     controls_frame(&ctx, &mut editor, up);
-    assert_eq!(editor.panels.develop_tab, DevelopTab::Looks);
+    assert_eq!(editor.core.panels.develop_tab, DevelopTab::Looks);
     #[cfg(not(target_os = "windows"))]
     assert!(editor.develop_tabs_shown());
     let tree = frame(&ctx, &mut editor, 1., vec![]);
@@ -298,14 +298,14 @@ fn browse_looks_switches_from_another_open_tab() {
     use crate::app::shell::panels::DevelopTab;
     use crate::app::testing::{centre, controls_frame, press_and_release};
     let (ctx, mut editor) = editor();
-    editor.panels.develop_tab = DevelopTab::Presets;
+    editor.core.panels.develop_tab = DevelopTab::Presets;
     assert!(editor.open_develop_tabs());
     controls_frame(&ctx, &mut editor, vec![]);
     let tree = controls_frame(&ctx, &mut editor, vec![]);
     let [down, up] = press_and_release(centre(&node(&tree, "Browse looks")));
     controls_frame(&ctx, &mut editor, down);
     controls_frame(&ctx, &mut editor, up);
-    assert_eq!(editor.panels.develop_tab, DevelopTab::Looks);
+    assert_eq!(editor.core.panels.develop_tab, DevelopTab::Looks);
     assert!(editor.develop_tabs_shown());
 }
 
@@ -413,7 +413,7 @@ fn the_tabs_leave_the_profile_menus_preview_alone() {
         crate::app::shell::panels::DevelopTab::Presets,
         crate::app::shell::panels::DevelopTab::Looks,
     ] {
-        editor.panels.develop_tab = tab;
+        editor.core.panels.develop_tab = tab;
         frame(&ctx, &mut editor, 0., vec![]);
         ctx.run_ui(Default::default(), |ui| editor.develop_tab_panel(ui, true))
             .textures_delta
@@ -521,7 +521,7 @@ fn with_scene(e: &mut Editor, photo: bool) {
         e.document.set_image(image);
         e.document.path = Some("scene.dng".into());
     }
-    e.panels.develop_tab = crate::app::shell::panels::DevelopTab::Looks;
+    e.core.panels.develop_tab = crate::app::shell::panels::DevelopTab::Looks;
 }
 
 /// Renders the tiles of every open section as the worker does, except those

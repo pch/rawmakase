@@ -1080,7 +1080,7 @@ impl Editor {
             && (self.document.pending_lightroom.is_some()
                 || self.document.auto.is_running()
                 || self.document.straighten.is_running()))
-            && self.importing.is_none()
+            && self.core.importing.is_none()
             && !library.rereading()
     }
     /// Every selected photo, the active and the open one included, which Auto

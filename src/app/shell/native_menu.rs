@@ -199,7 +199,7 @@ impl Editor {
             Action::Filmstrip => self.panel_shown(WorkspacePanel::Filmstrip),
             Action::Histogram => self.view.histogram_shown,
             Action::Vectorscope => self.view.vectorscope.shown,
-            Action::LightsOut => self.lights != crate::app::shell::lights::Lights::On,
+            Action::LightsOut => self.core.lights != crate::app::shell::lights::Lights::On,
             Action::Fullscreen => ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
             _ => false,
         };
@@ -297,7 +297,7 @@ impl Editor {
             }
             Action::Histogram => self.toggle_histogram(),
             Action::Vectorscope => self.toggle_vectorscope(),
-            Action::LightsOut => self.lights = self.lights.next(),
+            Action::LightsOut => self.core.lights = self.core.lights.next(),
             Action::Fullscreen => crate::app::shell::workspace::toggle_fullscreen(ctx),
             Action::Shortcuts => self.view.shortcuts = true,
             Action::ReportIssue => self.open_report_issue(),

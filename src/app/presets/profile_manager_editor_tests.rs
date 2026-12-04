@@ -204,8 +204,8 @@ fn changes_and_imports_never_overlap() {
     let temp = tempfile::tempdir().unwrap();
     let (ctx, mut editor) = open(temp.path(), None);
     let portra = file(&editor, "Portra");
-    editor.importing = Some(Arc::new(
-        crate::app::presets::bulk_import::ImportProgress::for_test(ctx.clone()),
+    editor.core.importing = Some(Arc::new(
+        crate::app::presets::bulk_import::ImportProgress::for_test(crate::app::shell::host::noop_wake()),
     ));
     editor.manage_profiles(
         Op::Rename {
@@ -221,7 +221,7 @@ fn changes_and_imports_never_overlap() {
             .as_deref()
             .is_some_and(|e| e.contains("An import"))
     );
-    editor.importing = None;
+    editor.core.importing = None;
     editor.manage_profiles(
         Op::Rename {
             file: portra,
@@ -235,7 +235,7 @@ fn changes_and_imports_never_overlap() {
         vec![temp.path().join("Film/Portra.cube")],
         &ctx,
     );
-    assert!(editor.importing.is_none(), "the import waits");
+    assert!(editor.core.importing.is_none(), "the import waits");
     settle(&mut editor, &ctx);
     assert!(names(&editor).iter().any(|(n, _)| n == "Kodak Portra"));
 }
@@ -356,7 +356,7 @@ fn closing_the_window_keeps_a_running_change_in_charge() {
         vec![temp.path().join("Film/Portra.cube")],
         &ctx,
     );
-    assert!(editor.importing.is_none(), "the import waits");
+    assert!(editor.core.importing.is_none(), "the import waits");
     editor.open_profile_manager_on(library, Arc::new(Bin(None)), &ctx);
     let generation = editor.core.profile_jobs.generation;
     editor.manage_profiles(

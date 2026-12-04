@@ -110,13 +110,13 @@ impl Editor {
         // Moving on cancels the previous photo's prefetch; this photo's waits
         // for its first full-size render (`start_neighbour_prefetch`).
         let ahead = photo.and_then(|id| self.prefetch_neighbour(id));
-        self.neighbour_prefetch.open(ahead, self.session.demosaic);
+        self.core.neighbour_prefetch.open(ahead, self.session.demosaic);
         // The photo being left is Paste from Previous's source; opening the same photo
         // again (as a new demosaic setting does) leaves Previous as it was.
         let another =
             self.document.catalog_photo != photo || self.document.path.as_ref() != Some(&path);
         if another && let Some(settings) = self.current_settings() {
-            self.previous_settings = Some(settings);
+            self.core.previous_settings = Some(settings);
         }
         self.clear_gesture_holds();
         let (id, cancel) = self.document.open(photo);
@@ -143,7 +143,7 @@ impl Editor {
         }
         .into();
         self.core.messages.note(text);
-        self.loader.submit(LoadJob {
+        self.core.loader.submit(LoadJob {
             id,
             path,
             from,
@@ -163,8 +163,8 @@ impl Editor {
     /// find nothing waiting. (Before's own first render, when Before is shown,
     /// may still run beside the prefetch.)
     pub(in crate::app) fn start_neighbour_prefetch(&mut self) {
-        if let Some(job) = self.neighbour_prefetch.take() {
-            self.loader.prefetch(job);
+        if let Some(job) = self.core.neighbour_prefetch.take() {
+            self.core.loader.prefetch(job);
         }
     }
     /// The photo to decode ahead of time while `id` is shown: the next one in
@@ -639,7 +639,7 @@ impl Editor {
             let hdr = self.hdr_preview_due().ok().map(|due| due.key.headroom());
             self.preview.last_hdr = hdr;
             let measure_crop = self.measure_crop(&recipe);
-            let replaced = self.renderer.submit(RenderJob {
+            let replaced = self.core.renderer.submit(RenderJob {
                 pane: crate::app::worker::Pane::After,
                 max_edge,
                 cancel,

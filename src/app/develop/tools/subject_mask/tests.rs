@@ -159,13 +159,13 @@ fn fixture_with(level: f32, setup: Setup<'_>) -> Fixture {
     if setup.models {
         rawmakase_ai_masks::fake::install_all(&local);
     }
-    editor.extensions = Host::with_bundled_for_tests(
+    editor.core.extensions = Host::with_bundled_for_tests(
         &data,
         ID,
         program(&local, setup.endpoint, setup.report),
         rawmakase_extensions::session::QUEUE,
     );
-    assert!(editor.extensions.get(ID).is_some(), "AI masks is bundled");
+    assert!(editor.core.extensions.get(ID).is_some(), "AI masks is bundled");
     Fixture {
         _dir: dir,
         editor,
@@ -199,7 +199,7 @@ fn image(level: f32) -> Arc<CameraImage> {
 
 /// The tile `name` (Subject, Sky or Background) offers, asking for `target`.
 fn tile(e: &Editor, name: &str, target: Target) -> Request {
-    let (offer, why) = e
+    let (offer, why) = e.core
         .extensions
         .mask_tiles()
         .into_iter()
@@ -266,7 +266,7 @@ fn begin_aimed(editor: &mut Editor, request: Request) -> u64 {
 fn start(editor: &mut Editor, request: Request, aimed: bool) -> u64 {
     let (generation, cancel) = editor.selection.task.start();
     let guard = Guard::of(&editor.document.edit, request.target);
-    let lifecycle = editor
+    let lifecycle = editor.core
         .extensions
         .mask_lifecycle(&request.generator.extension)
         .unwrap();
@@ -327,7 +327,7 @@ fn settled(e: &Editor) -> bool {
 }
 /// What the extension was asked so far: each request's generator and input.
 fn asked(e: &Editor) -> Vec<(String, Option<ViewerInput>)> {
-    e.extensions
+    e.core.extensions
         .masks_sent()
         .iter()
         .map(|m| (m.generator.clone(), m.input.clone()))
@@ -1349,7 +1349,7 @@ fn a_setup_finishing_during_another_selection_says_to_ask_again() {
 #[test]
 fn the_tiles_are_subject_sky_and_background() {
     let f = fixture(0.2);
-    let tiles = f.editor.extensions.mask_tiles();
+    let tiles = f.editor.core.extensions.mask_tiles();
     let tiles = super::ui::ordered(tiles);
     let named: Vec<_> = tiles
         .iter()
@@ -2594,7 +2594,7 @@ fn a_selection_runs_through_the_remote_worker_into_one_mask() {
     e.cancel_selection();
     assert_eq!(e.core.messages.line(), "Selection cancelled");
     pump(e, "the cancel to reach the program", |e| {
-        e.extensions.mask_ledger(ID).unwrap().in_use() == 0
+        e.core.extensions.mask_ledger(ID).unwrap().in_use() == 0
     });
     assert_eq!(*e.document.edit.recipe(), before);
     assert!(e.selection.pending.is_none());
@@ -2688,15 +2688,15 @@ fn saved_masks_render_and_keep_their_labels_without_the_extension() {
         draw_masking_panel(e);
     };
     e.set_extension_enabled(ID, false);
-    assert!(e.extensions.mask_tiles().is_empty());
+    assert!(e.core.extensions.mask_tiles().is_empty());
     check(e, "AI Masks is disabled");
     // Its program missing beside the app: the tiles say why.
-    e.extensions = Host::with_search_dirs_for_tests(&f.data.join("other"), Vec::new());
+    e.core.extensions = Host::with_search_dirs_for_tests(&f.data.join("other"), Vec::new());
     let missing = format!(
         "{} is not installed beside RAWmakase",
         rawmakase_extensions::bundled::program_name("rawmakase-ai-masks")
     );
-    let tiles = e.extensions.mask_tiles();
+    let tiles = e.core.extensions.mask_tiles();
     assert_eq!(tiles.len(), 3);
     assert!(
         tiles
@@ -2705,7 +2705,7 @@ fn saved_masks_render_and_keep_their_labels_without_the_extension() {
     );
     check(e, &missing);
     // No extensions at all.
-    e.extensions = Host::inert();
+    e.core.extensions = Host::inert();
     check(e, "Made by rawmakase.ai-masks, which isn't installed");
 }
 
@@ -2722,7 +2722,7 @@ fn the_built_program_answers_a_request() {
     let target = program.parent().unwrap().to_path_buf();
     let mut f = fixture(0.31);
     let e = &mut f.editor;
-    e.extensions = Host::with_search_dirs_for_tests(&f.data, vec![target]);
+    e.core.extensions = Host::with_search_dirs_for_tests(&f.data, vec![target]);
     let mut aimed = sky(e);
     aimed.generator.prompt = true;
     aim(e, aimed);
@@ -2731,10 +2731,10 @@ fn the_built_program_answers_a_request() {
     let failure = e.selection.failure.clone().expect("an answer").failure;
     assert_eq!(failure, Failure::Failed("sky takes no such input".into()));
     pump(e, "the request's buffers to be let go of", |e| {
-        e.extensions.mask_ledger(ID).unwrap().in_use() == 0
+        e.core.extensions.mask_ledger(ID).unwrap().in_use() == 0
     });
     assert!(e.document.edit.recipe().masks.is_empty());
-    e.extensions.stop(Instant::now() + Duration::from_secs(2));
+    e.core.extensions.stop(Instant::now() + Duration::from_secs(2));
 }
 
 /// The real models through the extension: a click on the photo's subject
@@ -2781,7 +2781,7 @@ fn the_real_model_selects_through_the_extension_and_the_mask_changes_the_render(
     let mut launch = program(&f._dir.path().join("local"), endpoint.as_deref(), None);
     launch.env.push((REAL.into(), "1".into()));
     let e = &mut f.editor;
-    e.extensions =
+    e.core.extensions =
         Host::with_bundled_for_tests(&f.data, ID, launch, rawmakase_extensions::session::QUEUE);
     e.document.set_image(image.clone());
     aim(e, subject(e));

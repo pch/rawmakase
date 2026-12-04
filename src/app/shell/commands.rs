@@ -109,7 +109,7 @@ impl Editor {
             },
             selected_mask: self.selected_mask(),
             exporting: self.exporting(),
-            building_previews: self
+            building_previews: self.core
                 .preview_builds
                 .progress()
                 .filter(crate::app::library::preview_build::Progress::running)
@@ -766,7 +766,7 @@ impl Editor {
                     Copy => self
                         .open_copy_dialog(crate::app::develop::settings_transfer::Transfer::Copy),
                     Paste => {
-                        if self.clipboard.is_none() {
+                        if self.core.clipboard.is_none() {
                             return Err(Error::new(
                                 "empty_clipboard",
                                 "No settings have been copied",
@@ -775,7 +775,7 @@ impl Editor {
                         self.paste_settings();
                     }
                     PastePrevious => {
-                        if self.previous_settings.is_none() {
+                        if self.core.previous_settings.is_none() {
                             return Err(Error::new(
                                 "no_previous",
                                 "No previous photo settings are available",

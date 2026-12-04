@@ -363,11 +363,11 @@ impl Fixture {
             },
             metadata: blue_photo().metadata.clone(),
         };
-        f.e.clipboard = Some(crate::app::develop::settings_transfer::Clipboard {
+        f.e.core.clipboard = Some(crate::app::develop::settings_transfer::Clipboard {
             settings: settings(1.),
             groups: Default::default(),
         });
-        f.e.previous_settings = Some(settings(-1.));
+        f.e.core.previous_settings = Some(settings(-1.));
         f.e.view.selected_setting = Some(crate::model::params::ParameterId::Exposure);
         match place {
             Place::Grid | Place::GridTyping | Place::GridButton | Place::GridModal => {}
@@ -731,8 +731,8 @@ impl Fixture {
             },
         );
         put("chrome", format!("{:?}", e.core.chrome).replace("Chrome ", ""));
-        put("lights", format!("{:?}", e.lights));
-        put("panels", panels(&e.panels));
+        put("lights", format!("{:?}", e.core.lights));
+        put("panels", panels(&e.core.panels));
         put("tab panel", e.develop_tabs_shown().to_string());
         put(
             "clipping",
@@ -872,7 +872,7 @@ impl Fixture {
 
 /// Each module's panels, upper case when shown: Left, Right, Filmstrip, the
 /// Presets tab panel and the Adjustments, then Develop's tab.
-fn panels(p: &crate::app::shell::panels::WorkspacePanels) -> String {
+fn panels(p: &crate::session::WorkspacePanels) -> String {
     use crate::app::shell::panels::Visibility;
     let layout = |l: &crate::app::shell::panels::PanelLayout| -> String {
         [

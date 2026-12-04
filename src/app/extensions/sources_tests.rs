@@ -104,9 +104,9 @@ fn fixture() -> Fixture {
     .unwrap();
     let data = dir.path().join("data");
     Store::new(&data).add_developer(&folder).unwrap();
-    editor.extensions = Host::start_for_tests(&data, program(), Duration::from_secs(30));
+    editor.core.extensions = Host::start_for_tests(&data, program(), Duration::from_secs(30));
     assert!(
-        editor.extensions.get(ID).is_some(),
+        editor.core.extensions.get(ID).is_some(),
         "the extension is loaded"
     );
     Fixture {
@@ -157,9 +157,9 @@ fn hear(e: &mut Editor, text: &str) {
 /// Turns the source on for the open catalog once the program runs.
 fn turn_on(e: &mut Editor) {
     pump(e, "the program", |e, _| {
-        e.extensions.get(ID).unwrap().running()
+        e.core.extensions.get(ID).unwrap().running()
     });
-    e.extensions.set_source_on(ID, "drop", true).unwrap();
+    e.core.extensions.set_source_on(ID, "drop", true).unwrap();
 }
 
 /// Asks the program to report `files` from the captures folder (in `scope`
@@ -201,14 +201,14 @@ fn a_source_turned_on_for_the_catalog_adds_what_it_reports_in_its_scope() {
     // Off until turned on for this catalog: the program runs, and no scope
     // starts.
     let outcomes = pump(&mut f.editor, "the program", |e, _| {
-        e.extensions.get(ID).unwrap().running()
+        e.core.extensions.get(ID).unwrap().running()
     });
     assert!(
         !outcomes
             .iter()
             .any(|o| matches!(o, Outcome::Message { .. }))
     );
-    assert_eq!(f.editor.extensions.source_on(ID, "drop"), Some(false));
+    assert_eq!(f.editor.core.extensions.source_on(ID, "drop"), Some(false));
     turn_on(&mut f.editor);
     hear(&mut f.editor, "started 1 test");
     let state = State::read(&f.data).unwrap();
@@ -376,7 +376,7 @@ fn a_scope_stops_when_its_source_is_turned_off_or_its_catalog_closes() {
     let mut f = fixture();
     turn_on(&mut f.editor);
     hear(&mut f.editor, "started 1 test");
-    f.editor
+    f.editor.core
         .extensions
         .set_source_on(ID, "drop", false)
         .unwrap();
@@ -387,7 +387,7 @@ fn a_scope_stops_when_its_source_is_turned_off_or_its_catalog_closes() {
     assert_eq!(reply, json!({"error": "not_admitted"}));
     assert!(photo_at(&f.editor, &c).is_none());
     // On again: a scope of its own, never one used before.
-    f.editor.extensions.set_source_on(ID, "drop", true).unwrap();
+    f.editor.core.extensions.set_source_on(ID, "drop", true).unwrap();
     hear(&mut f.editor, "started 2 test");
     // The catalog closes: its scope stops, and its reports are refused.
     f.editor.library = None;
@@ -429,13 +429,13 @@ fn a_report_withdrawn_before_its_write_adds_nothing() {
     picture(&c, 120);
     ask(&f, std::slice::from_ref(&c), false, None);
     pump(&mut f.editor, "the report's worker", |e, _| {
-        e.extensions.proposing()
+        e.core.extensions.proposing()
     });
     barrier.wait();
     // Its scope stops while the worker is held, its files read and nothing
     // written yet: the program is answered at once, and the worker, let go,
     // writes nothing.
-    f.editor
+    f.editor.core
         .extensions
         .set_source_on(ID, "drop", false)
         .unwrap();

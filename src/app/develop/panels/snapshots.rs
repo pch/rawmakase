@@ -142,7 +142,7 @@ impl Editor {
         if self.document.metadata.is_none() || self.document.catalog_photo.is_none() {
             return;
         }
-        self.lights = crate::app::shell::lights::Lights::On;
+        self.core.lights = crate::app::shell::lights::Lights::On;
         if self.core.chrome.hidden(self.module) {
             let view = self.core.chrome.show();
             self.chrome_view(view);

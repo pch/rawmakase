@@ -483,7 +483,7 @@ impl Editor {
     /// pace the frame already changed.
     fn pace_editable_builds(&mut self) {
         let pace = self.preview_pace();
-        self.editable_builds.set_pace(pace);
+        self.core.editable_builds.set_pace(pace);
     }
     pub(in crate::app) fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -557,12 +557,12 @@ impl Editor {
             // open over the view closes first, and a field being typed in lets
             // go of its own Escape before the lights come on.
             let menu = egui::Popup::is_any_open(&ctx);
-            if self.lights != Lights::On
+            if self.core.lights != Lights::On
                 && !menu
                 && !ctx.text_edit_focused()
                 && FrameKeys::of(&ctx).take(&bindings::SHOW_CHROME).is_some()
             {
-                self.lights = Lights::On;
+                self.core.lights = Lights::On;
             } else if self.core.chrome.hidden(self.module)
                 && !menu
                 && FrameKeys::of(&ctx).take(&bindings::SHOW_CHROME).is_some()
@@ -790,7 +790,7 @@ impl Editor {
         self.take_library_messages();
         crate::app::shell::lights::paint(
             ui,
-            self.lights,
+            self.core.lights,
             self.drop_area,
             self.messages_ui.line_rect(),
         );
@@ -1005,7 +1005,7 @@ impl Editor {
     /// Cmd+F: the grid's Search field, first bringing back what hides it, as its
     /// own keys do: the lights come on and the whole-window mode ends.
     fn find_in_library(&mut self) {
-        self.lights = Lights::On;
+        self.core.lights = Lights::On;
         if self.core.chrome.hidden(self.module) {
             let view = self.core.chrome.show();
             self.chrome_view(view);
@@ -2357,7 +2357,7 @@ impl Editor {
     fn filmstrip(&mut self, ui: &mut egui::Ui) {
         let buttons = crate::app::develop::settings_transfer::TransferButtons {
             can_copy: !self.core.activity.is_busy(),
-            can_paste: self.clipboard.is_some(),
+            can_paste: self.core.clipboard.is_some(),
             can_sync: self.sync_target_count() > 0 && !self.core.activity.is_busy(),
             auto_sync: self.session.auto_sync,
             syncing: self.auto_sync_slow(),

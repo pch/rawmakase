@@ -440,7 +440,7 @@ impl Editor {
             Some(why) => Some(why.to_owned()),
             None => self
                 .room_for(request)
-                .and_then(|()| self.extensions.mask_ready(&request.generator))
+                .and_then(|()| self.core.extensions.mask_ready(&request.generator))
                 .err(),
         };
         match why {
@@ -526,7 +526,7 @@ impl Editor {
     /// Whether `generator` can be aimed with now: it takes clicks, and its
     /// extension can run. What its models need it says at the first click.
     fn can_aim(&self, generator: &Offer) -> bool {
-        generator.takes_prompt() && self.extensions.mask_ready(generator).is_ok()
+        generator.takes_prompt() && self.core.extensions.mask_ready(generator).is_ok()
     }
     /// Aims at the subject by hand, for what the models do not know (a sign, a car, a
     /// rocket): the clicks make the mask, a new one or the one `request` names.
@@ -665,7 +665,7 @@ impl Editor {
             .source
             .as_ref()
             .map_or(FEATURE_SUBJECT, |s| s.feature.as_str());
-        self.extensions.mask_generator(provenance, invert)
+        self.core.extensions.mask_generator(provenance, invert)
     }
     /// Where a mask's raster came from, for the component settings: Subject's
     /// and Sky's as [`source_text`] says, from their saved provenance alone,
@@ -673,7 +673,7 @@ impl Editor {
     pub(in crate::app) fn raster_source_text(&self, b: &BitmapMask) -> String {
         match b.source.as_ref().map(|s| s.feature.as_str()) {
             None | Some(FEATURE_SUBJECT | FEATURE_SKY) => source_text(b),
-            Some(provenance) => self.extensions.mask_source_text(provenance),
+            Some(provenance) => self.core.extensions.mask_source_text(provenance),
         }
     }
     /// A click on the photo while aiming: a point on the object (or, with `positive`
@@ -761,8 +761,8 @@ impl Editor {
         let load = self.document.load_id();
         let offer = request.generator.clone();
         let (Some(ledger), Some(lifecycle)) = (
-            self.extensions.mask_ledger(&offer.extension),
-            self.extensions.mask_lifecycle(&offer.extension),
+            self.core.extensions.mask_ledger(&offer.extension),
+            self.core.extensions.mask_lifecycle(&offer.extension),
         ) else {
             self.core
                 .messages
@@ -841,7 +841,7 @@ impl Editor {
             }
         };
         let asked = ready.params.clone();
-        match self
+        match self.core
             .extensions
             .generate_mask(&offer, ready.params, ready.buffers)
         {
@@ -944,7 +944,7 @@ impl Editor {
                 },
             ..
         }) = &self.selection.pending
-            && !self
+            && !self.core
                 .extensions
                 .mask_in_flight(&request.generator.extension, *ticket)
         {
@@ -960,7 +960,7 @@ impl Editor {
             self.selection_done(done);
         }
         if let Some(Prompting { request, .. }) = &self.selection.prompting
-            && let Err(why) = self.extensions.mask_ready(&request.generator)
+            && let Err(why) = self.core.extensions.mask_ready(&request.generator)
         {
             self.selection.end_prompting();
             self.core.messages.note(why);
@@ -977,7 +977,7 @@ impl Editor {
             return false;
         };
         let offer = &request.generator;
-        let now = self.extensions.mask_lifecycle(&offer.extension);
+        let now = self.core.extensions.mask_lifecycle(&offer.extension);
         if now == Some(call.lifecycle) {
             return false;
         }
@@ -1001,7 +1001,7 @@ impl Editor {
     /// The setup card's Download: asks the generator's extension to set it up.
     pub(in crate::app) fn setup_generator(&mut self, offer: &Offer) {
         self.core.wake_now();
-        if let Err(why) = self
+        if let Err(why) = self.core
             .extensions
             .setup_mask(&offer.extension, &offer.generator)
         {
@@ -1142,7 +1142,7 @@ impl Editor {
         };
         // An extension disabled, uninstalled or loaded again since: its
         // answer is void, even one that came before.
-        if self.extensions.mask_lifecycle(&request.generator.extension)
+        if self.core.extensions.mask_lifecycle(&request.generator.extension)
             != Some(pending.call.lifecycle)
         {
             self.discard_generated(Some(generated));
@@ -1313,7 +1313,7 @@ impl Editor {
     pub(in crate::app) fn install_model(&mut self) {
         self.core.wake_now();
         let (tx, wake) = (self.tx.clone(), self.core.wake.clone());
-        self.ai_denoise_model.install(None, tx, wake);
+        self.core.ai_denoise_model.install(None, tx, wake);
     }
 }
 

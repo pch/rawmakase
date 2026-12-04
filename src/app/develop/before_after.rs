@@ -576,7 +576,7 @@ impl Editor {
         shown.pending_mode = job.region.map_or(TextureMode::Whole, TextureMode::Region);
         shown.pending_frame = [geometry.width, geometry.height];
         shown.submitted = Some(job.clone());
-        self.renderer.submit(crate::app::worker::RenderJob {
+        self.core.renderer.submit(crate::app::worker::RenderJob {
             id,
             pane: side.pane(),
             image: job.image,

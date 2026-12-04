@@ -6,7 +6,7 @@ use crate::app::Editor;
 use crate::app::Module;
 use crate::app::ui::design::{Tone, radius};
 pub(crate) use crate::session::{
-    DevelopTab, PanelChange, PanelLayout, Tabbed, Visibility, WorkspacePanel, WorkspacePanels,
+    DevelopTab, PanelChange, PanelLayout, Visibility, WorkspacePanel,
 };
 use eframe::egui;
 
@@ -14,7 +14,7 @@ impl Editor {
     /// Whether the module open shows `panel`. The whole-window mode (see
     /// `chrome`) hides every panel without changing the layout kept for it.
     pub(in crate::app) fn panel_shown(&self, panel: WorkspacePanel) -> bool {
-        self.core.chrome.shown(self.module) && self.panels.of(self.module).shown(panel)
+        self.core.chrome.shown(self.module) && self.core.panels.of(self.module).shown(panel)
     }
     /// The open module's panels as drawn: all hidden while the whole-window
     /// mode is on, whatever the layout kept for them.
@@ -29,7 +29,7 @@ impl Editor {
                 adjustments: hidden,
             };
         }
-        self.panels.of(self.module)
+        self.core.panels.of(self.module)
     }
     /// Changes the open module's panels. A panel being hidden first lets go of
     /// what it was doing: the Library's info panel saves a field still being
@@ -37,8 +37,8 @@ impl Editor {
     /// presets panel ends a hover preview and keeps a snapshot name being typed.
     /// Returns whether the panels changed.
     pub(in crate::app) fn change_panels(&mut self, change: PanelChange) -> bool {
-        let layout = self.panels.of(self.module);
-        let last = self
+        let layout = self.core.panels.of(self.module);
+        let last = self.core
             .tabbed
             .filter(|(module, _)| *module == self.module)
             .map(|(_, tabbed)| tabbed);
@@ -58,8 +58,8 @@ impl Editor {
                 _ => {}
             }
         }
-        self.panels.set(self.module, next);
-        self.tabbed = tabbed.map(|tabbed| (self.module, tabbed));
+        self.core.panels.set(self.module, next);
+        self.core.tabbed = tabbed.map(|tabbed| (self.module, tabbed));
         self.save_panels();
         true
     }
@@ -83,22 +83,22 @@ impl Editor {
         }
         // The Library has no tab panel: Develop's folds or opens, as it shows
         // there next.
-        self.panels.develop = self.panels.develop.changed(change, Module::Develop);
+        self.core.panels.develop = self.core.panels.develop.changed(change, Module::Develop);
         self.save_panels();
         true
     }
     /// Switches Develop's tab panel to `tab`. The tab left first lets go of
     /// what it was doing, as hiding the panel does.
     pub(in crate::app) fn set_develop_tab(&mut self, tab: DevelopTab) {
-        if self.panels.develop_tab == tab {
+        if self.core.panels.develop_tab == tab {
             return;
         }
-        match self.panels.develop_tab {
+        match self.core.panels.develop_tab {
             DevelopTab::Presets => self.end_preset_hover(),
             DevelopTab::Looks => self.end_look_hover(),
             DevelopTab::History => self.commit_snapshot_rename(),
         }
-        self.panels.develop_tab = tab;
+        self.core.panels.develop_tab = tab;
         self.save_panels();
     }
     fn save_panels(&mut self) {
@@ -144,7 +144,7 @@ impl Editor {
             self.request_panels(change);
         }
         if self.keys(ctx).take(&b::LIGHTS_OUT).is_some() {
-            self.lights = self.lights.next();
+            self.core.lights = self.core.lights.next();
         }
     }
 }

@@ -14,6 +14,7 @@ pub(in crate::app) mod host;
 pub(in crate::app) mod key_match;
 pub(in crate::app) mod keymap;
 pub(in crate::app) mod lights;
+pub(in crate::app) mod lights_state;
 pub(in crate::app) mod messages;
 pub(in crate::app) mod messages_state;
 #[cfg(any(target_os = "macos", test))]
@@ -25,4 +26,5 @@ pub(in crate::app) mod shortcuts;
 pub(in crate::app) mod undo;
 pub(in crate::app) mod undo_log;
 pub(in crate::app) mod updates;
+pub(in crate::app) mod updates_state;
 pub(in crate::app) mod workspace;

@@ -267,7 +267,7 @@ impl Editor {
         let wanted = (id, source.tag);
         let (ticket, cancel) = self.reference.load.start();
         self.reference.pending = Some(wanted);
-        self.reference_loader.submit(ReferenceJob {
+        self.core.reference_loader.submit(ReferenceJob {
             ticket,
             path: source.path,
             edit: source.edit,

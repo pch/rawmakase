@@ -114,7 +114,7 @@ impl Editor {
                                 ui,
                                 "Paste Settings",
                                 &paste,
-                                self.clipboard.is_some(),
+                                self.core.clipboard.is_some(),
                                 false,
                             ) {
                                 self.paste_settings();
@@ -132,7 +132,7 @@ impl Editor {
                                 ui,
                                 "Paste Settings from Previous",
                                 &previous,
-                                self.previous_settings.is_some(),
+                                self.core.previous_settings.is_some(),
                                 false,
                             ) {
                                 self.paste_previous();

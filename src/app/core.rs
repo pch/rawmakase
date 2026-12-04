@@ -9,14 +9,24 @@
 //! ratchet.
 use crate::ai_denoise::Service as AiDenoiseService;
 use crate::app::activity::Activity;
+use crate::app::develop::ai_denoise_state::CachedLoad;
 use crate::app::develop::autosave::Autosave;
 use crate::app::develop::curve_histogram::CurveHistograms;
 use crate::app::develop::gestures::GestureLeases;
 use crate::app::develop::hdr_histogram::HdrHistograms;
 use crate::app::develop::hdr_preview::{self, HdrPreview};
+use crate::app::develop::lensfun::Lensfun;
+use crate::app::develop::model_installer::Installer as ModelInstaller;
+use crate::app::develop::profile_download_state::Downloads as ProfileDownloads;
+use crate::app::develop::settings_transfer_state::{Clipboard, Settings as TransferSettings};
 use crate::app::develop::stand_in::StandIns;
 use crate::app::develop::vectorscope::Vectorscopes;
+use crate::app::extensions::host::Host as ExtensionsHost;
+use crate::app::extensions::types::Told as ExtensionsTold;
+use crate::app::library::editable_previews_worker::EditableBuilds;
+use crate::app::library::preview_build_worker::PreviewBuilds;
 use crate::app::looks::data::LookBrowser;
+use crate::app::presets::bulk_import_state::ImportProgress;
 use crate::app::presets::data::{Jobs as ProfileJobs, PresetBrowser, PresetView};
 use crate::app::presets::menu_choices::MenuChoices;
 use crate::app::presets::thumbnails::Thumbnails;
@@ -26,16 +36,21 @@ use crate::app::shell::close::CloseGuard;
 use crate::app::shell::commands::types::Automation;
 use crate::app::shell::host::{DialogRunner, HostState, ScheduleAccumulator, TickSchedule, Wake};
 use crate::app::shell::keymap::file::KeymapFile;
+use crate::app::shell::lights_state::Lights;
 use crate::app::shell::messages_state::Messages;
 use crate::app::shell::undo_log::UndoLog;
+use crate::app::shell::updates_state::Updates;
 use crate::app::task::lifecycle::Stopping;
 use crate::app::worker::editable_preview::Copies;
+use crate::app::worker::{Latest, Loader, NeighbourPrefetch, ReferenceJob, Renderer};
+use crate::camera_profiles::LutSpace;
 use crate::catalog::PhotoId;
 use crate::develop::ExportBackend;
 use crate::keyword_sets::KeywordSets;
 use crate::libraries::Libraries;
 use crate::platform::memory::Release;
 use crate::raw_defaults::DevelopDefaults;
+use crate::session::{Module, Tabbed, WorkspacePanels};
 use crate::watermark::Watermarks;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -136,6 +151,46 @@ pub(crate) struct AppCore {
     pub(in crate::app) undo_log: UndoLog,
     /// What a running catalog import or open is doing.
     catalog_work: Option<String>,
+    /// Develop photo loader worker.
+    pub(in crate::app) loader: Loader,
+    /// Develop preview renderer worker.
+    pub(in crate::app) renderer: Renderer,
+    /// Reference View photo loader worker.
+    pub(in crate::app) reference_loader: Latest<ReferenceJob>,
+    /// The open photo's neighbour, decoded ahead once the first full-size render is done.
+    pub(in crate::app) neighbour_prefetch: NeighbourPrefetch,
+    /// AI Denoise's model pack installer.
+    pub(in crate::app) ai_denoise_model: ModelInstaller,
+    /// Loads finished AI Denoise results for the Library's Loupe.
+    pub(in crate::app) ai_loupe: Latest<CachedLoad>,
+    /// Lensfun lens database manager.
+    pub(in crate::app) lensfun: Lensfun,
+    /// Extensions runtime host: inert in a test editor.
+    pub(in crate::app) extensions: ExtensionsHost,
+    /// What the extensions were last told of the editor.
+    pub(in crate::app) extensions_told: ExtensionsTold,
+    /// App update checker and downloader.
+    pub(in crate::app) updates: Updates,
+    /// Build Standard-Sized and 1:1 Previews worker queue.
+    pub(in crate::app) preview_builds: PreviewBuilds,
+    /// Build Editable Previews worker queue.
+    pub(in crate::app) editable_builds: EditableBuilds,
+    /// Develop Copy/Paste settings clipboard.
+    pub(in crate::app) clipboard: Option<Clipboard>,
+    /// Settings of the photo open before this one, for Paste from Previous.
+    pub(in crate::app) previous_settings: Option<TransferSettings>,
+    /// Community camera profile downloads.
+    pub(in crate::app) profile_download: ProfileDownloads,
+    /// Lights Out mode state.
+    pub(in crate::app) lights: Lights,
+    /// Import LUTs color space choice while the dialog is open.
+    pub(in crate::app) lut_import: Option<LutSpace>,
+    /// Progress of a running profile or preset import.
+    pub(in crate::app) importing: Option<Arc<ImportProgress>>,
+    /// The panels each module shows (Tab, Shift+Tab, F6–F8).
+    pub(in crate::app) panels: WorkspacePanels,
+    /// What the last Tab or Shift+Tab hid, and in which module.
+    pub(in crate::app) tabbed: Option<(Module, Tabbed)>,
 }
 
 /// Construction parameters for [`AppCore::new`].
@@ -148,6 +203,14 @@ pub(in crate::app) struct AppCoreInit {
     pub(in crate::app) watermarks: Watermarks,
     pub(in crate::app) keyword_sets: KeywordSets,
     pub(in crate::app) ai_denoise: AiDenoiseService,
+    pub(in crate::app) ai_denoise_model: ModelInstaller,
+    pub(in crate::app) ai_loupe: Latest<CachedLoad>,
+    pub(in crate::app) lensfun: Lensfun,
+    pub(in crate::app) loader: Loader,
+    pub(in crate::app) renderer: Renderer,
+    pub(in crate::app) reference_loader: Latest<ReferenceJob>,
+    pub(in crate::app) updates: Updates,
+    pub(in crate::app) preview_builds: PreviewBuilds,
     pub(in crate::app) export_backend: Arc<ExportBackend>,
     pub(in crate::app) copies: Copies,
     pub(in crate::app) stand_ins: StandIns,
@@ -156,6 +219,8 @@ pub(in crate::app) struct AppCoreInit {
     pub(in crate::app) preset_list: bool,
     pub(in crate::app) look_list: bool,
     pub(in crate::app) profile_menu: MenuChoices,
+    pub(in crate::app) profile_download: ProfileDownloads,
+    pub(in crate::app) panels: WorkspacePanels,
 }
 
 impl AppCore {
@@ -220,6 +285,26 @@ impl AppCore {
             messages: Messages::starting_with("Pick a photo in the Library to begin"),
             undo_log: UndoLog::default(),
             catalog_work: None,
+            loader: init.loader,
+            renderer: init.renderer,
+            reference_loader: init.reference_loader,
+            neighbour_prefetch: NeighbourPrefetch::default(),
+            ai_denoise_model: init.ai_denoise_model,
+            ai_loupe: init.ai_loupe,
+            lensfun: init.lensfun,
+            extensions: ExtensionsHost::inert(),
+            extensions_told: ExtensionsTold::default(),
+            updates: init.updates,
+            preview_builds: init.preview_builds,
+            editable_builds: EditableBuilds::default(),
+            clipboard: None,
+            previous_settings: None,
+            profile_download: init.profile_download,
+            lights: Lights::default(),
+            lut_import: None,
+            importing: None,
+            panels: init.panels,
+            tabbed: None,
         }
     }
 
@@ -482,6 +567,7 @@ mod tests {
         );
         let export_backend = Arc::new(crate::environment::export_backend());
         let wake = noop_wake();
+        let (tx, _rx) = std::sync::mpsc::channel();
         let stand_ins = StandIns::new(
             |_| {},
             wake.clone(),
@@ -492,6 +578,31 @@ mod tests {
         );
         let profile_library = libraries.profiles.fingerprint();
         let copies = decoder(libraries.clone());
+        let loader = Loader::new(
+            tx.clone(),
+            wake.clone(),
+            libraries.decoded.clone(),
+            libraries.clone(),
+        );
+        let renderer = crate::app::worker::renderer_with_backend(
+            tx.clone(),
+            wake.clone(),
+            crate::app::worker::RenderBackend::Cpu,
+        );
+        let reference_loader = crate::app::worker::reference_loader(
+            tx.clone(),
+            wake.clone(),
+            libraries.decoded.clone(),
+            libraries.clone(),
+        );
+        let ai_loupe =
+            crate::app::develop::ai_denoise_state::cached_loader(tx, wake.clone());
+        let lensfun = Lensfun::suggesting(true, libraries.lensfun.clone());
+        let preview_builds = PreviewBuilds::new(
+            crate::session::DEFAULT_STANDARD_SIZE,
+            crate::session::DEFAULT_DISCARD_DAYS,
+            export_backend.clone(),
+        );
         AppCore::new(AppCoreInit {
             wake,
             now,
@@ -501,6 +612,14 @@ mod tests {
             watermarks: crate::environment::watermarks(),
             keyword_sets: crate::environment::keyword_sets(),
             ai_denoise,
+            ai_denoise_model: ModelInstaller::new(crate::environment::ai_denoise_model()),
+            ai_loupe,
+            lensfun,
+            loader,
+            renderer,
+            reference_loader,
+            updates: Updates::default(),
+            preview_builds,
             export_backend,
             copies,
             stand_ins,
@@ -509,6 +628,8 @@ mod tests {
             preset_list: false,
             look_list: false,
             profile_menu: MenuChoices::default(),
+            profile_download: ProfileDownloads::default(),
+            panels: WorkspacePanels::default(),
         })
     }
 

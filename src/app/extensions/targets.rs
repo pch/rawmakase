@@ -452,7 +452,7 @@ impl Editor {
                 "The catalog the photos were read from is closed or was read again",
             ))
         };
-        let outcomes = self.extensions.finish_read(ticket, result);
+        let outcomes = self.core.extensions.finish_read(ticket, result);
         self.extension_outcomes(outcomes);
         self.sync_extension_commands();
     }
@@ -831,7 +831,7 @@ impl Editor {
                 Ok(serde_json::to_value(proposed).expect("a reply is JSON"))
             }
         };
-        self.extensions.finish_proposal(ticket, reply);
+        self.core.extensions.finish_proposal(ticket, reply);
     }
 
     /// Photos a proposal wrote: their previews, the open photo opened again

@@ -52,7 +52,7 @@ impl Editor {
         }
         let reason = self.selection_unavailable();
         // Three to a row, the first labelled.
-        let tiles = ordered(self.extensions.mask_tiles());
+        let tiles = ordered(self.core.extensions.mask_tiles());
         for (row, tiles) in tiles.chunks(3).enumerate() {
             control_label(ui, if row == 0 { "Select" } else { "" }, |ui| {
                 let gap = 4.;
@@ -266,7 +266,7 @@ impl Editor {
             Some(Prompt::Setup { setup, .. }) => Some(setup.clone()),
             _ => None,
         };
-        let state = self
+        let state = self.core
             .extensions
             .mask_setup(&offer.extension, &offer.generator)
             .cloned();
@@ -342,7 +342,7 @@ impl Editor {
                     }
                 }
                 if ui.button("Cancel download").clicked() {
-                    self.extensions
+                    self.core.extensions
                         .cancel_mask_setup(&offer.extension, &offer.generator);
                 }
                 return;
@@ -392,7 +392,7 @@ impl Editor {
             crate::app::ui::widgets::spinner(ui, 14.);
             // No percentage: the runtime reports none for a run. Where it
             // runs, when the program says (a remote worker).
-            let where_at = self
+            let where_at = self.core
                 .extensions
                 .mask_progress(&request.generator.extension)
                 .map(|text| format!(" ({text})"))
@@ -458,7 +458,7 @@ impl Editor {
     ) {
         ui.separator();
         let reason = self.selection_unavailable();
-        let tiles = ordered(self.extensions.mask_tiles())
+        let tiles = ordered(self.core.extensions.mask_tiles())
             .into_iter()
             .filter(|(offer, _)| offer.takes_none());
         for (generator, why) in tiles {

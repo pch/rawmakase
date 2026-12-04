@@ -178,8 +178,8 @@ fn fixture() -> Fixture {
         env: Vec::new(),
         log: PathBuf::new(),
     };
-    editor.extensions = Host::start_for_tests(&data, never, Duration::from_secs(30));
-    assert!(editor.extensions.adapter_enabled("rawmakase.mcp/mcp"));
+    editor.core.extensions = Host::start_for_tests(&data, never, Duration::from_secs(30));
+    assert!(editor.core.extensions.adapter_enabled("rawmakase.mcp/mcp"));
     let (tx, rx) = mpsc::sync_channel(256);
     editor.core.controls = Hub::new(Settings::default(), rx);
     editor.core.controls.socket = Some(
@@ -268,7 +268,7 @@ fn an_mcp_client_edits_through_the_bundled_extension_until_it_is_disabled() {
     let taken = take_queued(e, 1);
 
     e.set_extension_enabled(MCP, false);
-    assert!(!e.extensions.adapter_enabled("rawmakase.mcp/mcp"));
+    assert!(!e.core.extensions.adapter_enabled("rawmakase.mcp/mcp"));
     for message in taken {
         f.tx.send(message).unwrap();
     }

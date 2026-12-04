@@ -21,7 +21,7 @@ fn lensfun_row_stays_inside_a_narrow_panel() -> anyhow::Result<()> {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.lensfun =
+    editor.core.lensfun =
         crate::app::develop::lensfun::Lensfun::in_folder(dir.path().to_path_buf(), archive.clone());
     editor.document.metadata = Some(crate::lens::lensfun::fixture::photo());
     let frame = |editor: &mut Editor| {
@@ -118,7 +118,7 @@ fn lensfun_is_offered_downloaded_and_used_in_one_step() -> anyhow::Result<()> {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.lensfun =
+    editor.core.lensfun =
         crate::app::develop::lensfun::Lensfun::in_folder(dir.path().to_path_buf(), archive.clone());
     editor.document.metadata = Some(crate::lens::lensfun::fixture::photo());
     // Tall and wide enough for the whole panel, Lens Corrections being far down.

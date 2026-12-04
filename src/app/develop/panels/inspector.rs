@@ -681,19 +681,19 @@ impl Editor {
         ui.add_space(space::S);
         // Lensfun's database as the Lens Corrections panel shows it this frame.
         let lensfun_view = lensfun::View {
-            db: self.lensfun.database(),
-            running: self.lensfun.running(),
-            progress: self.lensfun.progress(),
-            failure: self
+            db: self.core.lensfun.database(),
+            running: self.core.lensfun.running(),
+            progress: self.core.lensfun.progress(),
+            failure: self.core
                 .lensfun
                 .failure(crate::app::develop::lensfun::Job::Install)
                 .map(str::to_string),
-            suggest: self.lensfun.suggest,
+            suggest: self.core.lensfun.suggest,
         };
         let ai_view = ai_denoise::View {
-            installed: self.ai_denoise_model.installed(),
-            progress: self.ai_denoise_model.progress(),
-            install_failure: self.ai_denoise_model.failure().map(str::to_string),
+            installed: self.core.ai_denoise_model.installed(),
+            progress: self.core.ai_denoise_model.progress(),
+            install_failure: self.core.ai_denoise_model.failure().map(str::to_string),
             megabytes: crate::ai_denoise::pack::megabytes(),
             status: self.document.ai.status().cloned(),
             unavailable: self
@@ -966,7 +966,7 @@ impl Editor {
             self.dialog(FileDialog::CameraProfile, &ui.ctx().clone());
         }
         if show_community_profiles && let Some(m) = self.document.metadata.clone() {
-            self.profile_download.request(&m);
+            self.core.profile_download.request(&m);
         }
         if let Some(action) = offer_action {
             self.profile_offer_action(action, &ui.ctx().clone());
@@ -980,19 +980,19 @@ impl Editor {
             }
             Some(ai_denoise::Action::Remove) => self.remove_ai_denoise_model(),
             Some(ai_denoise::Action::Cancel) => {
-                self.ai_denoise_model.cancel();
+                self.core.ai_denoise_model.cancel();
             }
             None => {}
         }
         match lensfun_action {
             Some(lensfun::Action::Download) => {
-                self.lensfun.start(
+                self.core.lensfun.start(
                     crate::app::develop::lensfun::Job::Install,
                     self.tx.clone(),
                     self.core.wake.clone(),
                 );
             }
-            Some(lensfun::Action::Cancel) => self.lensfun.cancel(),
+            Some(lensfun::Action::Cancel) => self.core.lensfun.cancel(),
             None => {}
         }
         if let Some(kind) = import_folder {

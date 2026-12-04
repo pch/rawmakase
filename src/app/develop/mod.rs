@@ -1,5 +1,6 @@
 //! Develop: the open photo, its edit, its rendering and the views of it.
 pub(crate) mod ai_denoise;
+pub(crate) mod ai_denoise_state;
 pub(in crate::app) mod auto;
 pub(in crate::app) mod auto_kind;
 pub(in crate::app) mod auto_sync;
@@ -29,10 +30,12 @@ pub(in crate::app) mod ops;
 pub(in crate::app) mod panels;
 pub(in crate::app) mod peek;
 pub(in crate::app) mod profile_download;
+pub(in crate::app) mod profile_download_state;
 pub(in crate::app) mod readout;
 pub(in crate::app) mod reference;
 pub(in crate::app) mod sample_points;
 pub(in crate::app) mod settings_transfer;
+pub(in crate::app) mod settings_transfer_state;
 pub(in crate::app) mod stand_in;
 mod stand_in_editor;
 pub(in crate::app) mod state;

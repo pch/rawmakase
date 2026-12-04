@@ -477,7 +477,7 @@ impl Editor {
         let (id, cancel) = magnifier.task.start();
         magnifier.pending = Some(region);
         magnifier.submitted = Some(job.clone());
-        self.renderer.submit(crate::app::worker::RenderJob {
+        self.core.renderer.submit(crate::app::worker::RenderJob {
             id,
             pane: crate::app::worker::Pane::Magnifier,
             image: job.image,

@@ -1,137 +1,17 @@
-//! AI Denoise in the desktop editor: the open photo's request and result, shown in
-//! Develop and (a finished result only) in the Library's Loupe, and the Loupe's
-//! loader of finished results. The service itself is [`crate::ai_denoise`].
+//! AI Denoise orchestration on `Editor` (state and cached-result loader live in
+//! [`super::ai_denoise_state`]).
+pub(crate) use super::ai_denoise_state::{CachedLoad, Photo};
+pub(in crate::app) use super::ai_denoise_state::{CONNECT_FOR_AI_DENOISE, cached_loader};
 use crate::ai_denoise::{CHANGED_SINCE_OPENED, Request, State, Update, finished};
 use crate::camera_data::CameraImage;
+#[cfg(test)]
 use crate::develop::AiSource;
-use rawmakase_cancel::Cancel;
 use rawmakase_decode::ai::cache::AiCache;
-use rawmakase_decode::ai::denoise::{ModelOutput, assemble};
 use std::path::Path;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-
-/// A finished result the Library's Loupe shows: `key`'s entry in `cache`, assembled
-/// over `plain`, the image it was found for.
-pub(crate) struct CachedLoad {
-    cache: AiCache,
-    key: String,
-    plain: Arc<CameraImage>,
-    /// Set once the photo is left or another load replaces this one.
-    cancel: Arc<AtomicBool>,
-}
-
-/// The worker that loads the Loupe's finished results, one at a time, the latest
-/// first: a load asked for meanwhile replaces the one waiting. It hands each result
-/// over as Develop's final result is (`Event::AiDenoise`), and stops between loads at
-/// exit; a cancelled load stops between its stages and sends nothing.
-pub(in crate::app) fn cached_loader(
-    tx: std::sync::mpsc::Sender<crate::app::worker::Event>,
-    wake: crate::app::shell::host::Wake,
-) -> crate::app::worker::Latest<CachedLoad> {
-    crate::app::worker::Latest::new(move |job: CachedLoad| {
-        let cancelled = || job.cancel.load(Ordering::Relaxed);
-        if cancelled() {
-            return;
-        }
-        let Some(entry) = job.cache.load(&job.key) else {
-            return;
-        };
-        if cancelled() {
-            return;
-        }
-        let output = ModelOutput {
-            layout: entry.layout,
-            rgb: &entry.rgb,
-            done: None,
-            clipped: &entry.clipped,
-        };
-        let source = assemble(&output, &job.plain, Cancel::new(&job.cancel))
-            .and_then(|image| AiSource::recover(image, Cancel::new(&job.cancel)));
-        if let Ok(source) = source
-            && !cancelled()
-        {
-            let _ = tx.send(crate::app::worker::Event::AiDenoise(Box::new(Update {
-                plain: Arc::downgrade(&job.plain),
-                state: State::Ready(source),
-            })));
-            wake();
-        }
-    })
-}
-
-/// AI Denoise for the open photo's decoded image: the request in flight, the latest
-/// result (partial or final) and what the Detail panel says. Replaced with the image, and
-/// dropping it tells the service the photo is no longer wanted.
-#[derive(Default)]
-pub(crate) struct Photo {
-    /// The image asked for and whether it is still wanted.
-    requested: Option<(std::sync::Weak<CameraImage>, Arc<AtomicBool>)>,
-    source: Option<AiSource>,
-    /// `source` is the final result, not a partial one.
-    complete: bool,
-    /// The last request failed: not asked again for this image (a reinstalled model
-    /// or a reopened photo asks again).
-    failed: bool,
-    status: Option<State>,
-    /// The image the Library's Loupe looked for a finished result for, found or not:
-    /// not looked for again until one is stored.
-    looked_up: Option<std::sync::Weak<CameraImage>>,
-    /// Cancels the Loupe's load of a finished result, once the photo is left.
-    loading: Option<Arc<AtomicBool>>,
-}
-impl Drop for Photo {
-    fn drop(&mut self) {
-        self.release();
-    }
-}
-impl Photo {
-    /// The latest result.
-    pub(crate) fn source(&self) -> Option<&AiSource> {
-        self.source.as_ref()
-    }
-    /// Whether [`source`](Self::source) is the final result, not a partial one.
-    pub(crate) fn is_complete(&self) -> bool {
-        self.complete
-    }
-    /// What happened last: running, ready, or why there is none.
-    pub(crate) fn status(&self) -> Option<&State> {
-        self.status.as_ref()
-    }
-    /// Tells the service a queued request is no longer wanted. A result already
-    /// received is kept, so switching back on shows it at once.
-    fn release(&mut self) {
-        if let Some((_, wanted)) = self.requested.take() {
-            wanted.store(false, Ordering::Relaxed);
-        }
-        // A load given up before it was shown is looked for again next time.
-        if let Some(cancel) = self.loading.take() {
-            cancel.store(true, Ordering::Relaxed);
-            self.looked_up = None;
-        }
-    }
-    /// Whether `image` should be asked for: not a draft, not asked for already, and
-    /// without a final result or a failure. A partial result switched off before the
-    /// final one arrived asks again (the job finished and stored: a cache hit).
-    fn needs_request(&self, image: &Arc<CameraImage>) -> bool {
-        !image.fast && !self.asked_for(image) && !self.complete && !self.failed
-    }
-    fn asked_for(&self, image: &Arc<CameraImage>) -> bool {
-        self.requested
-            .as_ref()
-            .is_some_and(|(asked, _)| std::ptr::eq(asked.as_ptr(), Arc::as_ptr(image)))
-    }
-    #[cfg(test)]
-    pub(in crate::app) fn begin_test_request(&mut self, image: &Arc<CameraImage>) {
-        self.requested = Some((Arc::downgrade(image), Arc::new(AtomicBool::new(true))));
-    }
-}
-
-/// Why AI Denoise is off for a photo opened from its editable preview: it
-/// needs the RAW's sensor data, which the copy doesn't keep.
-pub(in crate::app) const CONNECT_FOR_AI_DENOISE: &str = "Connect the original to use AI Denoise";
 
 impl crate::app::Editor {
     /// Asks for the open photo's AI Denoise result when its edit renders AI Denoise and
@@ -169,7 +49,7 @@ impl crate::app::Editor {
             self.load_finished_ai(image, &file);
             return;
         }
-        let model = self.ai_denoise_model.path();
+        let model = self.core.ai_denoise_model.path();
         if model.is_none() {
             self.document.ai.status = Some(State::Failed(
                 "Install the AI Denoise model to use it.".into(),
@@ -226,7 +106,7 @@ impl crate::app::Editor {
         if let Some(earlier) = self.document.ai.loading.replace(cancel.clone()) {
             earlier.store(true, Ordering::Relaxed);
         }
-        self.ai_loupe.submit(CachedLoad {
+        self.core.ai_loupe.submit(CachedLoad {
             cache: self.ai_denoise_cache().clone(),
             key,
             plain: image.clone(),
@@ -262,7 +142,7 @@ impl crate::app::Editor {
     /// and the photo shown asks again (and is told to install it) when next rendered.
     pub(in crate::app) fn remove_ai_denoise_model(&mut self) {
         let service = self.core.ai_denoise().clone();
-        self.ai_denoise_model.remove(
+        self.core.ai_denoise_model.remove(
             move || service.unload(),
             self.tx.clone(),
             self.core.wake.clone(),
@@ -273,7 +153,7 @@ impl crate::app::Editor {
     /// The service as exports reach it, with the installed model (or none, when every
     /// photo with AI Denoise on fails with the reason).
     pub(in crate::app) fn ai_service(&self) -> rawmakase_decode::ai::denoise::AiService {
-        self.core.ai_denoise().set_model(self.ai_denoise_model.path());
+        self.core.ai_denoise().set_model(self.core.ai_denoise_model.path());
         rawmakase_decode::ai::denoise::AiService(Arc::new(self.core.ai_denoise().clone()))
     }
     /// The results' disk cache, which follows the decode cache's folder.

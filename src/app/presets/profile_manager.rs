@@ -184,10 +184,10 @@ impl Editor {
     /// download is writing to the library; the window says why not. A listing asked
     /// while a change runs is left to that change's, which lists the library too.
     fn manage_profiles(&mut self, op: Op, _ctx: &egui::Context) {
-        let blocked = if self.importing.is_some() {
+        let blocked = if self.core.importing.is_some() {
             Some("An import is writing to the profile library. Try again when it finishes.".into())
         } else {
-            self.profile_download.downloading().map(|name| {
+            self.core.profile_download.downloading().map(|name| {
                 format!(
                     "{name} is downloading into the profile library. Try again when it finishes."
                 )

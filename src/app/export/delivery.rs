@@ -87,7 +87,7 @@ impl Editor {
             options: serde_json::Map::new(),
         };
         let chosen = settings.send_to_options.get(key);
-        let (to, begin) = match self.extensions.prepare_delivery(key, begin, chosen) {
+        let (to, begin) = match self.core.extensions.prepare_delivery(key, begin, chosen) {
             Ok(prepared) => prepared,
             Err(why) => {
                 self.core.messages.fail(format!("Not sent: {why}"));
@@ -142,7 +142,7 @@ impl Editor {
         let d = self.exports.deliveries.get_mut(&id).expect("found above");
         let begin = d.begin.take().expect("waiting");
         let to = d.to.clone();
-        if let Err(why) = self.extensions.begin_delivery(&to, begin) {
+        if let Err(why) = self.core.extensions.begin_delivery(&to, begin) {
             self.delivery_failed(&id, &why);
         }
     }
@@ -243,7 +243,7 @@ impl Editor {
                 if let Some(other) = ended.files.iter().find(|r| !d.sent.contains_key(&r.index)) {
                     let why = format!("it answered for file {}, which it wasn't sent", other.index);
                     let to = d.to.clone();
-                    let told = self.extensions.refuse_end(&to, id);
+                    let told = self.core.extensions.refuse_end(&to, id);
                     self.extension_outcomes(told);
                     return self
                         .delivery_failed(id, &RemoteError::new(ErrorCode::InvalidRequest, why));
@@ -293,7 +293,7 @@ impl Editor {
     pub(in crate::app) fn stop_all_deliveries(&mut self) {
         for (id, d) in std::mem::take(&mut self.exports.deliveries) {
             if d.begin.is_none() {
-                let outcomes = self.extensions.stop_delivery(&d.to, &id);
+                let outcomes = self.core.extensions.stop_delivery(&d.to, &id);
                 self.extension_outcomes(outcomes);
             }
         }
@@ -308,7 +308,7 @@ impl Editor {
         // so they say nothing more.
         // Its own requests settle as cancelled and find it gone; another's,
         // if its program had to be stopped, are said.
-        let outcomes = self.extensions.stop_delivery(&d.to, id);
+        let outcomes = self.core.extensions.stop_delivery(&d.to, id);
         self.extension_outcomes(outcomes);
         self.core
             .messages
@@ -330,7 +330,7 @@ impl Editor {
         while d.in_flight < WINDOW && !d.waiting.is_empty() {
             let file = d.waiting.remove(0);
             let (index, name) = (file.index, file.name.clone());
-            if let Err(why) = self.extensions.send_file(&to, file) {
+            if let Err(why) = self.core.extensions.send_file(&to, file) {
                 return self.cut_off(id, &why);
             }
             d = self.exports.deliveries.get_mut(id).expect("still open");
@@ -345,7 +345,7 @@ impl Editor {
         }
         d.ending = true;
         let files = u32::try_from(d.sent.len()).unwrap_or(u32::MAX);
-        if let Err(why) = self.extensions.end_delivery(&to, id, files, cancelled) {
+        if let Err(why) = self.core.extensions.end_delivery(&to, id, files, cancelled) {
             self.cut_off(id, &why);
         }
     }
@@ -369,7 +369,7 @@ impl Editor {
         };
         // Its own requests settle as cancelled and find it gone; another's,
         // if its program had to be stopped, are said.
-        let outcomes = self.extensions.stop_delivery(&d.to, id);
+        let outcomes = self.core.extensions.stop_delivery(&d.to, id);
         self.extension_outcomes(outcomes);
         self.start_delivery(&d.to.extension);
         let name = &d.to.name;
@@ -409,7 +409,7 @@ impl Editor {
             return;
         };
         let d = &self.exports.deliveries[&id];
-        let progress = self.extensions.delivery_progress(&d.to, &id);
+        let progress = self.core.extensions.delivery_progress(&d.to, &id);
         let palette = theme::palette(ui.ctx());
         let (rect, _) = ui.allocate_exact_size(Vec2::new(210., 28.), Sense::hover());
         let mut label = format!("Sending to {}", d.to.name);

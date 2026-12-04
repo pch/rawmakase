@@ -1,53 +1,22 @@
-//! Community camera profiles from the catalogue (`camera_profiles::catalogue`):
-//! the offer under Develop's Profile menu, downloads, and applying one.
-//!
-//! The catalogue has three owners. The model's `camera_profiles::catalogue` owns
-//! the checked-in data (`data/camera-profiles`), its validation, matching by the
-//! same camera rule the profile library lists by, verification of downloaded bytes,
-//! installation through the no-clobber importer and the generator; it never reaches
-//! the network. This module owns the HTTP request, the task and what the offer shows
-//! for the open photo: which profiles match, measured once per camera and profile
-//! library rather than every frame, when it shows (by default while the photo keeps
-//! its raw defaults' profile and no Adobe profile is imported), and the per-camera
-//! dismissal the session keeps. `app::develop::panels::inspector::profile_offer` draws the offer under
-//! Basic › Profile and only reports clicks.
-//!
-//! A download is a library operation, independent of the open document: it
-//! captures its profile, camera metadata and destination once, and navigation does
-//! not cancel it. Its completion calls `bulk_import::list_profiles_after_import`,
-//! the refresh a manual camera-profile import runs, without touching a running
-//! import's state or status line, so profiles, raw defaults (with the fitted default
-//! kept for a photo without color data), preset support, Library previews (keeping
-//! only the unchanged open photo's) and the reference refresh exactly as after a
-//! manual import. Only then is the profile applied, and only to the photo it was
-//! asked for, if that photo is still open (same load), its file still has the
-//! [`Identity`] it was opened with (checked when the download starts and again at
-//! completion: an outside replacement or deletion causes no new load), still has the
-//! profile it had and no camera-look fit was asked for since: one History step
-//! through `change_edit`, as a Profile menu choice is. Otherwise it is only
-//! installed.
-//!
-//! What applies is `Entry::read_installed`: the installed file read once, bounded,
-//! and verified as the download was, so a file substituted after installation is
-//! never applied or credited. An installed profile's Apply is clicked during
-//! Develop's edit frame and changes the profile in place, as the menu does, so the
-//! frame records its one step. Measuring keeps each installed profile's verified
-//! content, which says whether the photo uses it: sources may share a profile name
-//! and camera. Cancellation and publication claim one atomic state, so a published
-//! install cannot be reported as cancelled. Task generations reject cancelled,
-//! superseded and duplicate completions; a panicking worker reports a failure
-//! through the task wrapper, which clears the busy state.
+//! Community camera profile downloads orchestration on `Editor` (state lives in
+//! [`super::profile_download_state`]).
+pub(in crate::app) use super::profile_download_state::{Downloads, Offer, OfferAction, Offered};
+#[cfg(test)]
+use super::profile_download_state::{Listed, measure_key};
+use super::profile_download_state::{Job, Measured, Origin, camera_key};
 use crate::app::{Editor, task, worker::Event};
+#[cfg(test)]
 use crate::camera_data::Metadata;
 use crate::camera_profiles::CameraProfile;
-use crate::camera_profiles::catalogue::{Entry, MAX_BYTES, Status, catalogue};
+#[cfg(test)]
+use crate::camera_profiles::catalogue::catalogue;
+use crate::camera_profiles::catalogue::{Entry, MAX_BYTES, Status};
 use crate::develop::black_white::TreatmentChoice;
 use crate::storage::Identity;
 use anyhow::{Context, Result, ensure};
 use eframe::egui;
 use rawmakase_cancel::Cancel;
 use std::{
-    collections::{BTreeSet, HashSet},
     io::Read,
     path::{Path, PathBuf},
     sync::{
@@ -57,187 +26,6 @@ use std::{
     time::Duration,
 };
 
-#[derive(Default)]
-pub(in crate::app) struct Downloads {
-    pub(in crate::app) task: task::Task,
-    job: Option<Job>,
-    progress: Arc<AtomicUsize>,
-    /// 0 downloading, 1 publishing, 2 cancelled. Claiming publication and
-    /// cancellation are exclusive, so Cancel can never report a published file
-    /// as cancelled. Once publication starts the UI waits for its result.
-    publication: Arc<AtomicU8>,
-    /// The last download's failure, by catalogue profile id, for its Retry.
-    failure: Option<(&'static str, String)>,
-    /// Cameras whose offer the user dismissed, kept with the session: dismissing
-    /// one camera's offer leaves every other camera's.
-    dismissed: BTreeSet<String>,
-    /// Cameras whose offer was asked for from the Profile menu this session: shown
-    /// even where it would stay quiet, dismissed or not.
-    requested: HashSet<String>,
-    /// The open photo's catalogue profiles and where they are installed, measured
-    /// when its camera or the profile library changes rather than every frame.
-    measured: Option<Measured>,
-}
-
-struct Measured {
-    key: (String, String),
-    profiles: Vec<Listed>,
-}
-
-/// A catalogue profile for the open photo, as measured.
-struct Listed {
-    entry: &'static Entry,
-    status: Status,
-    /// The installed file's profile, read and verified as it was measured: what
-    /// tells whether the photo uses this one, not its name, which another source's
-    /// profile for the camera may share.
-    installed: Option<Arc<CameraProfile>>,
-}
-
-impl Listed {
-    fn measure(entry: &'static Entry, status: Status, m: &Metadata) -> Self {
-        let installed = match &status {
-            Status::Installed(path) => entry.read_installed(path, m).ok().map(Arc::new),
-            _ => None,
-        };
-        Self {
-            entry,
-            status,
-            installed,
-        }
-    }
-}
-
-/// A running download and the photo it was asked for.
-struct Job {
-    entry: &'static Entry,
-    origin: Origin,
-}
-
-/// The open photo when its offer was taken: the load, its file, the profile it
-/// had, and the camera-look fits asked for so far. Any change means the user moved
-/// on. `file` is the photo's file as opened, checked still there then: `None`, if
-/// it couldn't be, and the download only installs.
-struct Origin {
-    load: u64,
-    file: Option<Identity>,
-    profile: Option<Arc<CameraProfile>>,
-    fits: u64,
-}
-
-/// What the offer under the Profile menu shows this frame.
-pub(in crate::app) struct Offer {
-    pub(in crate::app) profiles: Vec<Offered>,
-    /// The running download: its profile, the fraction done, and whether it can
-    /// still be cancelled.
-    pub(in crate::app) running: Option<(&'static str, f32, bool)>,
-}
-
-pub(in crate::app) struct Offered {
-    pub(in crate::app) entry: &'static Entry,
-    pub(in crate::app) status: Status,
-    pub(in crate::app) in_use: bool,
-    pub(in crate::app) failure: Option<String>,
-}
-
-/// What the user asked of the offer.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::app) enum OfferAction {
-    Download(&'static str),
-    Apply(&'static str),
-    Cancel,
-    Dismiss,
-}
-
-/// What the measured profiles depend on: the names the photo's camera matches by,
-/// and the profile library.
-fn measure_key(m: &Metadata, library: &str) -> (String, String) {
-    (
-        format!(
-            "{}\0{}\0{}\0{}",
-            m.make,
-            m.model,
-            m.adobe_names.join("\0"),
-            m.is_rendered()
-        ),
-        library.to_string(),
-    )
-}
-
-/// The camera an offer is dismissed or asked for by.
-fn camera_key(m: &Metadata) -> String {
-    format!("{} {}", m.make.trim(), m.model.trim()).to_lowercase()
-}
-
-impl Downloads {
-    pub(in crate::app) fn cancel(&mut self) {
-        if self.task.is_running()
-            && self
-                .publication
-                .compare_exchange(0, 2, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
-        {
-            self.task.invalidate();
-            self.job = None;
-        }
-    }
-
-    /// The profile being downloaded, if any.
-    pub(in crate::app) fn downloading(&self) -> Option<&'static str> {
-        let job = self.job.as_ref().filter(|_| self.task.is_running())?;
-        Some(job.entry.profile.name.as_str())
-    }
-
-    fn cancellable(&self) -> bool {
-        self.task.is_running() && self.publication.load(Ordering::SeqCst) == 0
-    }
-
-    /// The offer state the session keeps: the cameras whose offer was dismissed.
-    pub(in crate::app) fn with_dismissed(dismissed: BTreeSet<String>) -> Self {
-        Self {
-            dismissed,
-            ..Default::default()
-        }
-    }
-
-    pub(in crate::app) fn dismissed(&self) -> &BTreeSet<String> {
-        &self.dismissed
-    }
-
-    /// Shows the open camera's offer again, even where it would stay quiet.
-    pub(in crate::app) fn request(&mut self, m: &Metadata) {
-        // An explicit search also rechecks files changed outside the app.
-        self.measured = None;
-        self.requested.insert(camera_key(m));
-    }
-
-    fn dismiss(&mut self, m: &Metadata) {
-        let camera = camera_key(m);
-        self.requested.remove(&camera);
-        self.dismissed.insert(camera);
-    }
-
-    /// The catalogue's profiles for photo `m`, with where each is installed.
-    /// Measured once per camera and profile library (`library`, its fingerprint).
-    fn measure(
-        &mut self,
-        m: &Metadata,
-        installed: &crate::camera_profiles::ProfileLibrary,
-        library: &str,
-    ) -> &[Listed] {
-        let key = measure_key(m, library);
-        if self.measured.as_ref().is_none_or(|c| c.key != key) {
-            let profiles = catalogue()
-                .matching(m)
-                .into_iter()
-                .map(|e| Listed::measure(e, e.status(installed), m))
-                .collect();
-            self.measured = Some(Measured { key, profiles });
-        }
-        &self.measured.as_ref().expect("measured above").profiles
-    }
-}
-
 impl Editor {
     /// Whether the open photo has catalogue profiles: a RAW of a camera the
     /// catalogue covers. Only then does the Profile menu offer them.
@@ -245,7 +33,7 @@ impl Editor {
         let library = self.core.profile_library().to_owned();
         let installed = self.core.libraries.profiles.clone();
         match &self.document.metadata {
-            Some(m) => !self
+            Some(m) => !self.core
                 .profile_download
                 .measure(m, &installed, &library)
                 .is_empty(),
@@ -266,24 +54,24 @@ impl Editor {
         let installed = self.core.libraries.profiles.clone();
         let current = self.document.edit.recipe().profile.clone();
         let camera = camera_key(&m);
-        let requested = self.profile_download.requested.contains(&camera);
-        let dismissed = self.profile_download.dismissed.contains(&camera);
+        let requested = self.core.profile_download.requested.contains(&camera);
+        let dismissed = self.core.profile_download.dismissed.contains(&camera);
         let adobe = self
             .document
             .profiles
             .iter()
             .any(|p| p.name == "Adobe Standard");
         let chosen_by_hand = !self.has_default_profile();
-        let failure = self.profile_download.failure.clone();
-        let running = self.profile_download.job.as_ref().map(|job| {
+        let failure = self.core.profile_download.failure.clone();
+        let running = self.core.profile_download.job.as_ref().map(|job| {
             (
                 job.entry.profile.id.as_str(),
-                self.profile_download.progress.load(Ordering::Relaxed) as f32
+                self.core.profile_download.progress.load(Ordering::Relaxed) as f32
                     / job.entry.profile.size as f32,
-                self.profile_download.cancellable(),
+                self.core.profile_download.cancellable(),
             )
         });
-        let profiles: Vec<Offered> = self
+        let profiles: Vec<Offered> = self.core
             .profile_download
             .measure(&m, &installed, &library)
             .iter()
@@ -352,19 +140,19 @@ impl Editor {
         };
         match action {
             OfferAction::Dismiss => {
-                self.profile_download.dismiss(&m);
+                self.core.profile_download.dismiss(&m);
                 let _ = self.save_session();
             }
-            OfferAction::Cancel => self.profile_download.cancel(),
+            OfferAction::Cancel => self.core.profile_download.cancel(),
             OfferAction::Download(id) => {
-                if let Some((entry, _)) = listed(&self.profile_download.measured, id) {
+                if let Some((entry, _)) = listed(&self.core.profile_download.measured, id) {
                     self.download_profile(entry, _ctx);
                 }
             }
             OfferAction::Apply(id) => {
                 // Installed already, as measured: its file is checked again now,
                 // with no network.
-                let Some((entry, status)) = listed(&self.profile_download.measured, id) else {
+                let Some((entry, status)) = listed(&self.core.profile_download.measured, id) else {
                     return;
                 };
                 let verified = match status {
@@ -372,7 +160,7 @@ impl Editor {
                     _ => None,
                 };
                 let Some(profile) = verified else {
-                    self.profile_download.measured = None;
+                    self.core.profile_download.measured = None;
                     self.core
                         .messages
                         .warn(format!("{} is no longer installed", entry.profile.name));
@@ -398,12 +186,12 @@ impl Editor {
         _ctx: &egui::Context,
         transport: fn(&Entry, Cancel<'_>, &AtomicUsize) -> Result<Vec<u8>>,
     ) {
-        if self.profile_download.task.is_running() {
+        if self.core.profile_download.task.is_running() {
             return;
         }
         // The import publishes into the same library; its result decides what this
         // one would be.
-        if self.importing.is_some() {
+        if self.core.importing.is_some() {
             self.core.messages.warn(format!(
                 "{} was not downloaded: wait for the import to finish",
                 entry.profile.name
@@ -434,12 +222,12 @@ impl Editor {
             ));
             return;
         };
-        let (id, cancel) = self.profile_download.task.start();
+        let (id, cancel) = self.core.profile_download.task.start();
         let progress = Arc::new(AtomicUsize::new(0));
         let publication = Arc::new(AtomicU8::new(0));
-        self.profile_download.publication = publication.clone();
-        self.profile_download.progress = progress.clone();
-        self.profile_download.failure = None;
+        self.core.profile_download.publication = publication.clone();
+        self.core.profile_download.progress = progress.clone();
+        self.core.profile_download.failure = None;
         // The file as opened, if it still is: read once now, and again only if the
         // download finishes for this photo.
         let file = self.document.file.clone().filter(|opened| {
@@ -450,7 +238,7 @@ impl Editor {
                 .as_ref()
                 == Some(opened)
         });
-        self.profile_download.job = Some(Job {
+        self.core.profile_download.job = Some(Job {
             entry,
             origin: Origin {
                 load: self.document.load_id(),
@@ -489,21 +277,21 @@ impl Editor {
 
     pub(in crate::app) fn profile_downloaded(&mut self, id: u64, result: Result<PathBuf, String>) {
         // A cancellation, retry or duplicate completion cannot finish another job.
-        if !self.profile_download.task.is_running() || id != self.profile_download.task.id() {
+        if !self.core.profile_download.task.is_running() || id != self.core.profile_download.task.id() {
             return;
         }
-        self.profile_download.task.finish(id);
-        let Some(job) = self.profile_download.job.take() else {
+        self.core.profile_download.task.finish(id);
+        let Some(job) = self.core.profile_download.job.take() else {
             return;
         };
-        self.profile_download.measured = None;
+        self.core.profile_download.measured = None;
         let name = &job.entry.profile.name;
         match result {
             Err(why) => {
                 self.core
                     .messages
                     .fail(format!("{name} was not installed: {why}"));
-                self.profile_download.failure = Some((&job.entry.profile.id, why));
+                self.core.profile_download.failure = Some((&job.entry.profile.id, why));
             }
             Ok(path) => {
                 // Decided before the refresh, which may give an untouched photo
@@ -682,7 +470,7 @@ impl Editor {
         profiles: Vec<(&'static Entry, Status)>,
     ) {
         let m = self.document.metadata.clone().expect("a photo");
-        self.profile_download.measured = Some(Measured {
+        self.core.profile_download.measured = Some(Measured {
             key: measure_key(&m, self.core.profile_library()),
             profiles: profiles
                 .into_iter()

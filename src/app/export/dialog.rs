@@ -720,7 +720,7 @@ impl Editor {
                 form_row(ui, "", |_| {});
             }
         }
-        let destinations = self.extensions.export_destinations();
+        let destinations = self.core.extensions.export_destinations();
         let s = &mut self.exports.draft;
         section(ui, "Post-Processing");
         form_row(ui, "After Export", |ui| {
@@ -802,7 +802,7 @@ impl Editor {
         if !keep {
             return;
         }
-        let Some(destination) = self
+        let Some(destination) = self.core
             .extensions
             .export_destinations()
             .into_iter()

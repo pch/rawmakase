@@ -52,10 +52,10 @@ fn a_render_overtaken_by_an_edit_still_shows_with_its_own_settings() {
         true,
     );
     // Only the results sent here arrive: the renderer takes a job and holds it.
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
     let (taken_tx, taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(40., 40.);
     e.schedule();
     let first = e.preview.task.id();
@@ -142,10 +142,10 @@ fn only_the_latest_render_becomes_the_library_thumbnail() -> anyhow::Result<()> 
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
     let (taken_tx, taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     let library = library::Library::load(&path, ctx.clone())?;
     let photo = library.session.photos()[0].id;
     e.library = Some(Box::new(library));
@@ -209,10 +209,10 @@ fn develop_renders_with_ai_denoise_are_kept_apart_from_plain_previews() -> anyho
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     let mut library = library::Library::load(&path, ctx.clone())?;
     let sent = library.detach_edited_previews();
     let photo = library.session.photos()[0].id;
@@ -686,10 +686,10 @@ fn a_region_overtaken_by_a_pan_still_shows_where_it_was_rendered() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
     let (taken_tx, taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.preview.texture = Some(
         ctx.load_texture(
             "photo",
@@ -790,7 +790,7 @@ fn ai_denoise_model_events_reach_its_own_installer() {
     ))))
     .unwrap();
     e.events(&ctx);
-    assert_eq!(e.ai_denoise_model.failure(), Some("timed out"));
+    assert_eq!(e.core.ai_denoise_model.failure(), Some("timed out"));
     e.tx.send(Event::ModelRemoved(Ok(()))).unwrap();
     e.events(&ctx);
     assert_eq!(e.core.messages.line(), "AI Denoise model removed");
@@ -839,8 +839,8 @@ fn editor_with_a_neighbour_waiting(
     let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/corpus/charts/synthetic-d65.dng");
     let cache = crate::decode_cache::DecodeCache::new(cache.into(), u64::MAX, "test");
-    task::wait_for(e.loader.stop().into(), std::time::Duration::from_secs(5));
-    e.loader = worker::Loader::new(
+    task::wait_for(e.core.loader.stop().into(), std::time::Duration::from_secs(5));
+    e.core.loader = worker::Loader::new(
         e.tx.clone(),
         e.core.wake.clone(),
         cache.clone(),
@@ -849,13 +849,13 @@ fn editor_with_a_neighbour_waiting(
             ..Default::default()
         },
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
     let (taken, _) = std::sync::mpsc::channel();
     let (hold, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken, release);
+    e.core.renderer = worker::holding(taken, release);
     e.view.viewport = Vec2::new(40., 40.);
     let cached = crate::decode::FullSize::with_cache(&chart, e.session.demosaic, cache);
-    e.neighbour_prefetch.open(Some(chart), e.session.demosaic);
+    e.core.neighbour_prefetch.open(Some(chart), e.session.demosaic);
     (e, image, cached, hold)
 }
 
@@ -886,7 +886,7 @@ fn the_neighbour_is_decoded_ahead_after_the_first_full_size_render() {
     e.tx.send(after_render(e.preview.task.id(), worker::RenderStage::Fit))
         .unwrap();
     e.events(&ctx);
-    assert!(e.neighbour_prefetch.waiting().is_some());
+    assert!(e.core.neighbour_prefetch.waiting().is_some());
     // Nor is a reduced render of the full-size image that comes before its
     // own: the image's noise reduction is still to run.
     e.document.set_image(image);
@@ -895,13 +895,13 @@ fn the_neighbour_is_decoded_ahead_after_the_first_full_size_render() {
     e.tx.send(after_render(full, worker::RenderStage::Draft))
         .unwrap();
     e.events(&ctx);
-    assert!(e.neighbour_prefetch.waiting().is_some());
+    assert!(e.core.neighbour_prefetch.waiting().is_some());
     assert!(!cached.is_cached());
     // The full-size image's own render starts it, once.
     e.tx.send(after_render(full, worker::RenderStage::Fit))
         .unwrap();
     e.events(&ctx);
-    assert!(e.neighbour_prefetch.waiting().is_none());
+    assert!(e.core.neighbour_prefetch.waiting().is_none());
     assert!(decoded_ahead(&cached));
 }
 
@@ -920,7 +920,7 @@ fn the_neighbour_is_decoded_ahead_when_the_first_full_size_render_fails() {
     })
     .unwrap();
     e.events(&ctx);
-    assert!(e.neighbour_prefetch.waiting().is_none());
+    assert!(e.core.neighbour_prefetch.waiting().is_none());
     assert!(decoded_ahead(&cached));
 }
 
@@ -933,16 +933,16 @@ fn a_render_of_the_photo_left_starts_no_prefetch() {
     let (mut e, _, cached, _hold) = editor_with_a_neighbour_waiting(&ctx, dir.path());
     e.schedule();
     let left = e.preview.task.id();
-    let job_of_the_photo_left = e.neighbour_prefetch.waiting().map(|p| p.to_path_buf());
+    let job_of_the_photo_left = e.core.neighbour_prefetch.waiting().map(|p| p.to_path_buf());
     // The next photo starts opening, as `load_raw` does it: the last one's
     // renders no longer count, and its neighbour gives way to this one's.
     e.preview.clear_document();
-    e.neighbour_prefetch
+    e.core.neighbour_prefetch
         .open(job_of_the_photo_left, e.session.demosaic);
     e.tx.send(after_render(left, worker::RenderStage::Fit))
         .unwrap();
     e.events(&ctx);
-    assert!(e.neighbour_prefetch.waiting().is_some());
+    assert!(e.core.neighbour_prefetch.waiting().is_some());
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(!cached.is_cached());
 }
@@ -959,10 +959,10 @@ fn a_turned_photo_shows_its_last_render_turned_until_the_new_one_lands() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(400., 400.);
     e.schedule();
     e.tx.send(Event::Rendered {
@@ -1034,10 +1034,10 @@ fn a_region_rendered_after_a_turn_shows_at_once() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     let rendered = |id, width: usize, height: usize| Event::Rendered {
         id,
         pane: worker::Pane::After,
@@ -1114,10 +1114,10 @@ fn a_region_alone_is_drawn_turned_until_the_one_for_the_turn_lands() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     let frame = |e: &mut Editor| {
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -1195,10 +1195,10 @@ fn the_minimap_turns_its_picture_from_before_a_turn() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(400., 400.);
     e.schedule();
     e.tx.send(Event::Rendered {
@@ -1241,10 +1241,10 @@ fn a_flip_leaves_the_region_drawn() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     let rendered = |id, width: usize, height: usize| Event::Rendered {
         id,
         pane: worker::Pane::After,
@@ -1324,10 +1324,10 @@ fn the_minimap_thumbnail_counts_turns_from_the_edit_opened() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     let (generation, _) = e.document.start_load();
     let opened = Recipe {
         rotation: 1,
@@ -1394,10 +1394,10 @@ fn a_turn_with_the_crop_tool_open_renders_the_library_thumbnail() -> anyhow::Res
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     let mut library = library::Library::load(&path, ctx.clone())?;
     let sent = library.detach_edited_previews();
     let photo = library.session.photos()[0].id;
@@ -1459,10 +1459,10 @@ fn the_vectorscope_follows_the_previews_frames() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(40., 40.);
     let before = e.preview.task.id();
     e.toggle_vectorscope();
@@ -1539,10 +1539,10 @@ fn a_render_of_a_view_left_mid_drag_never_shows() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
     let (taken_tx, taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(40., 40.);
     // Whites held with Alt: its threshold view's render is taken and runs.
     in_edit_frame(&ctx, &mut e, |e| {
@@ -1578,10 +1578,10 @@ fn a_render_of_a_view_left_in_a_panning_frame_never_shows() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
     let (taken_tx, taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(40., 40.);
     e.view.zoom.on = true;
     e.view.zoom.level = 4.;
@@ -1621,10 +1621,10 @@ fn leaving_develop_mid_view_renders_the_photo_again() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
     let (taken_tx, taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(40., 40.);
     in_edit_frame(&ctx, &mut e, |e| {
         e.view.alt_view = Some(AltView::Threshold(ClipSide::Highlights));
@@ -1659,10 +1659,10 @@ fn an_alt_views_whole_frame_goes_under_the_photos_first_region() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(40., 40.);
     let rendered = |id, stage| Event::Rendered {
         id,
@@ -1738,10 +1738,10 @@ fn a_render_asked_for_mid_frame_follows_the_view_the_frame_ends_with() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(40., 40.);
     let held = Some(AltView::Threshold(ClipSide::Highlights));
     in_edit_frame(&ctx, &mut e, |e| e.view.alt_view = held);
@@ -1767,10 +1767,10 @@ fn a_failed_render_after_an_alt_view_leaves_none_of_its_frames() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(40., 40.);
     let land = |e: &mut Editor, stage| {
         e.tx.send(Event::Rendered {

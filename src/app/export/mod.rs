@@ -631,7 +631,7 @@ impl Editor {
             Some("Auto is still working on it")
         } else if d.edit.save_state().is_protected() {
             Some("its edit is protected, as the file changed since it was saved")
-        } else if self.importing.is_some() {
+        } else if self.core.importing.is_some() {
             Some("camera profiles are still being imported")
         } else if d.upright.is_running()
             // On the half-size draft it starts once the full size is here.

@@ -108,7 +108,6 @@ pub(in crate::app) mod viewer_input;
 pub(in crate::app) use destinations::{Destination, option_values};
 pub(in crate::app) use devices::Devices;
 pub(in crate::app) use host::*;
-pub(in crate::app) use types::Told;
 pub(crate) use types::{Done, PathTarget};
 #[cfg(test)]
 pub(in crate::app) use page::AVAILABLE;

@@ -263,7 +263,7 @@ impl Editor {
     /// Extension `id`'s status as its row says it.
     #[cfg(test)]
     pub(in crate::app) fn extension_status(&self, id: &str) -> &'static str {
-        let e = self.extensions.get(id).expect("loaded");
+        let e = self.core.extensions.get(id).expect("loaded");
         Status::of(e, self.local_access()).text()
     }
 
@@ -283,7 +283,7 @@ impl Editor {
             .map(|(key, text)| (key.clone(), text.clone()))
             .collect();
         for ((extension, setting), text) in drafts {
-            let saved = self
+            let saved = self.core
                 .extensions
                 .get(&extension)
                 .and_then(|e| e.settings().get(&setting).cloned());
@@ -291,7 +291,7 @@ impl Editor {
             let result = if saved.as_ref() == Some(&value) {
                 Ok(())
             } else {
-                self.extensions.set_setting(&extension, &setting, value)
+                self.core.extensions.set_setting(&extension, &setting, value)
             };
             match result {
                 Ok(()) => {
@@ -306,7 +306,7 @@ impl Editor {
         let Some(id) = self.extension_page.open.clone() else {
             return;
         };
-        let panels: Vec<String> = self
+        let panels: Vec<String> = self.core
             .extensions
             .get(&id)
             .map(|e| e.manifest.panels.iter().map(|p| p.id.clone()).collect())
@@ -314,13 +314,13 @@ impl Editor {
         for panel in panels {
             // Sent drafts stay until the program answers with a new tree, as
             // they do when a field commits on its own.
-            let unsent = self
+            let unsent = self.core
                 .extensions
                 .panel(&id, &panel)
                 .map(panels::unsent)
                 .unwrap_or_default();
             for (control, value) in unsent {
-                if let Err(why) = self.extensions.panel_changed(&id, &panel, &control, value) {
+                if let Err(why) = self.core.extensions.panel_changed(&id, &panel, &control, value) {
                     self.core.messages.fail(why);
                 }
             }
@@ -337,21 +337,21 @@ impl Editor {
     /// The page was opened: `extensions.json` is read again, so what the
     /// command line changed meanwhile shows.
     pub(in crate::app) fn extensions_page_opened(&mut self) {
-        self.extensions.reload();
+        self.core.extensions.reload();
         self.sync_extension_commands();
         // Said on the page, in full, rather than cut short in the status line.
-        self.extension_page.problems = self.extensions.take_errors();
+        self.extension_page.problems = self.core.extensions.take_errors();
     }
 
     /// The name of the extension whose own page shows, for the bar over the
     /// page: "Preferences / Extensions / MIDI".
     pub(in crate::app) fn extension_crumb(&self) -> Option<&str> {
         let id = self.extension_page.opened()?;
-        self.extensions.get(id).map(Extension::name)
+        self.core.extensions.get(id).map(Extension::name)
     }
 
     pub(in crate::app) fn extensions_page(&mut self, ui: &mut egui::Ui) {
-        if !self.extensions.active() {
+        if !self.core.extensions.active() {
             group(ui, "Extensions");
             hint(ui, "Extensions are off in this editor.");
             return;
@@ -363,7 +363,7 @@ impl Editor {
                 .is_none_or(|at| at.elapsed() >= WATCH);
             if due {
                 self.extension_page.watched = Some(Instant::now());
-                self.extensions.reload_changed_folders();
+                self.core.extensions.reload_changed_folders();
                 self.sync_extension_commands();
             }
             ui.ctx().request_repaint_after(WATCH);
@@ -380,7 +380,7 @@ impl Editor {
             .extension_page
             .open
             .clone()
-            .filter(|id| self.extensions.get(id).is_some());
+            .filter(|id| self.core.extensions.get(id).is_some());
         self.extension_page.open.clone_from(&open);
         match open {
             Some(id) => self.extension_detail(ui, &id),
@@ -392,7 +392,7 @@ impl Editor {
     /// extensions, and developer mode under it.
     fn extension_list(&mut self, ui: &mut egui::Ui) {
         let busy = self.extension_page.busy || self.core.activity.is_busy();
-        let count = self.extensions.extensions().len();
+        let count = self.core.extensions.extensions().len();
         flush(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -419,7 +419,7 @@ impl Editor {
             );
         } else {
             let access = self.local_access();
-            let rows: Vec<Row> = self
+            let rows: Vec<Row> = self.core
                 .extensions
                 .extensions()
                 .iter()
@@ -565,7 +565,7 @@ impl Editor {
     /// Uninstall…'s question; the extension is uninstalled only once it is
     /// answered with Uninstall.
     fn uninstall_confirmation(&mut self, ctx: &egui::Context, id: &str) {
-        let Some(e) = self.extensions.get(id) else {
+        let Some(e) = self.core.extensions.get(id) else {
             self.extension_page.uninstall = None;
             return;
         };
@@ -604,7 +604,7 @@ impl Editor {
     fn extensions_available(&mut self, ui: &mut egui::Ui) {
         let missing: Vec<&Available> = AVAILABLE
             .iter()
-            .filter(|a| self.extensions.get(a.id).is_none())
+            .filter(|a| self.core.extensions.get(a.id).is_none())
             .collect();
         if missing.is_empty() {
             return;
@@ -635,10 +635,10 @@ impl Editor {
     }
 
     fn inspect_repository(&mut self) {
-        let Some(store) = self.extensions.store().cloned() else {
+        let Some(store) = self.core.extensions.store().cloned() else {
             return;
         };
-        let app = self.extensions.app_version().clone();
+        let app = self.core.extensions.app_version().clone();
         let url = self.extension_page.repository.trim().to_string();
         self.extension_work(
             move || {
@@ -653,10 +653,10 @@ impl Editor {
     }
 
     fn check_extension_updates(&mut self) {
-        let Some(store) = self.extensions.store().cloned() else {
+        let Some(store) = self.core.extensions.store().cloned() else {
             return;
         };
-        let app = self.extensions.app_version().clone();
+        let app = self.core.extensions.app_version().clone();
         self.extension_work(
             move || {
                 super::Done::Checked(
@@ -742,10 +742,10 @@ impl Editor {
         match offer {
             Offered::Github(offer) => self.install_offer(*offer),
             Offered::File { path, manifest } => {
-                let Some(store) = self.extensions.store().cloned() else {
+                let Some(store) = self.core.extensions.store().cloned() else {
                     return;
                 };
-                let app = self.extensions.app_version().clone();
+                let app = self.core.extensions.app_version().clone();
                 self.extension_work(
                     move || {
                         // The file is read again: what is installed must be
@@ -780,7 +780,7 @@ impl Editor {
     /// One extension's own page: who it is, its switch and what it can be
     /// asked to do now over tabs for its settings, commands and the rest.
     fn extension_detail(&mut self, ui: &mut egui::Ui, id: &str) {
-        let Some(e) = self.extensions.get(id) else {
+        let Some(e) = self.core.extensions.get(id) else {
             return;
         };
         let m = e.manifest.clone();
@@ -793,7 +793,7 @@ impl Editor {
         let problem = e.problem.clone();
         let palette = theme::palette(ui.ctx());
         let update = self.extension_page.updates.iter().position(|u| u.id == id);
-        let running = self.extensions.working(id);
+        let running = self.core.extensions.working(id);
 
         let why = status.explain(e, access);
         flush(ui, |ui| {
@@ -836,13 +836,13 @@ impl Editor {
                         }
                     }
                     if failed && ui.button("Retry").clicked() {
-                        self.extensions.retry(id);
+                        self.core.extensions.retry(id);
                     }
                     if running && ui.button("Stop").clicked() {
                         // The editor's deliveries go first, so the outcomes of
                         // their cancelled requests start none in their place.
                         self.stop_deliveries_to(id);
-                        let outcomes = self.extensions.stop_work(id);
+                        let outcomes = self.core.extensions.stop_work(id);
                         self.extension_outcomes(outcomes);
                     }
                 });
@@ -902,7 +902,7 @@ impl Editor {
         ui.add_space(space::L);
         // Read again: the switch over them may have turned it on or off in
         // this frame, and a panel must not be opened for it as it was.
-        let Some(e) = self.extensions.get(id) else {
+        let Some(e) = self.core.extensions.get(id) else {
             return;
         };
         let (enabled, failed, problem) = (e.enabled(), e.failed, e.problem.clone());
@@ -924,7 +924,7 @@ impl Editor {
         m: &rawmakase_extensions::Manifest,
         runs: bool,
     ) {
-        let Some(e) = self.extensions.get(id) else {
+        let Some(e) = self.core.extensions.get(id) else {
             return;
         };
         let enabled = e.enabled();
@@ -951,7 +951,7 @@ impl Editor {
                     form_row(ui, "", |ui| setting_help(ui, help));
                 }
                 if let Some(value) = set {
-                    match self.extensions.set_setting(id, &s.id, value) {
+                    match self.core.extensions.set_setting(id, &s.id, value) {
                         Ok(()) => {
                             self.extension_page
                                 .form
@@ -986,7 +986,7 @@ impl Editor {
             for source in &m.sources {
                 let mut set = None;
                 form_row(ui, source.name(), |ui| {
-                    match (self.extensions.source_on(id, &source.id), &catalog) {
+                    match (self.core.extensions.source_on(id, &source.id), &catalog) {
                         (Some(mut on), Some(catalog)) => {
                             let label = format!("Add its photos to {catalog}");
                             if ui
@@ -1000,7 +1000,7 @@ impl Editor {
                     }
                 });
                 if let Some(on) = set
-                    && let Err(why) = self.extensions.set_source_on(id, &source.id, on)
+                    && let Err(why) = self.core.extensions.set_source_on(id, &source.id, on)
                 {
                     self.core.messages.fail(why);
                 }
@@ -1061,12 +1061,12 @@ impl Editor {
         m: &rawmakase_extensions::Manifest,
         origin: &Origin,
     ) {
-        let Some(e) = self.extensions.get(id) else {
+        let Some(e) = self.core.extensions.get(id) else {
             return;
         };
         let errors: Vec<String> = e.errors.iter().cloned().collect();
         let source = source_label(e);
-        let log = self
+        let log = self.core
             .extensions
             .store()
             .map(|s| s.extension_data_dir(id).join("log.txt"));
@@ -1285,7 +1285,7 @@ impl Editor {
     /// says Set only once the credential store has it.
     fn secret_control(&mut self, ui: &mut egui::Ui, id: &str, setting: &str) {
         use super::secrets::{State, Writing};
-        let Some(e) = self.extensions.get(id) else {
+        let Some(e) = self.core.extensions.get(id) else {
             return;
         };
         let writing = e.secret_writes.get(setting).cloned();
@@ -1342,9 +1342,9 @@ impl Editor {
         });
         let result = if save {
             self.extension_page.secrets.remove(&key);
-            self.extensions.set_secret(id, setting, Some(text))
+            self.core.extensions.set_secret(id, setting, Some(text))
         } else if remove {
-            self.extensions.set_secret(id, setting, None)
+            self.core.extensions.set_secret(id, setting, None)
         } else {
             Ok(())
         };
@@ -1363,12 +1363,12 @@ impl Editor {
         panel: &str,
         layout: panels::Layout,
     ) {
-        let opened = self.extensions.panel(id, panel).is_some_and(|v| v.opened);
-        if !opened && let Err(why) = self.extensions.open_panel(id, panel) {
+        let opened = self.core.extensions.panel(id, panel).is_some_and(|v| v.opened);
+        if !opened && let Err(why) = self.core.extensions.open_panel(id, panel) {
             hint(ui, &why);
             return;
         }
-        let Some(view) = self.extensions.panel_mut(id, panel) else {
+        let Some(view) = self.core.extensions.panel_mut(id, panel) else {
             return;
         };
         if let Some(error) = view.error.clone() {
@@ -1381,10 +1381,10 @@ impl Editor {
         for action in actions {
             let result = match action {
                 panels::Action::Changed { control, value } => {
-                    self.extensions.panel_changed(id, panel, &control, value)
+                    self.core.extensions.panel_changed(id, panel, &control, value)
                 }
                 panels::Action::Clicked { control } => {
-                    self.extensions.panel_clicked(id, panel, &control)
+                    self.core.extensions.panel_clicked(id, panel, &control)
                 }
                 panels::Action::Choose {
                     control,
@@ -1415,10 +1415,10 @@ impl Editor {
 
     /// Installs a downloaded package off the UI thread.
     fn install_offer(&mut self, offer: github::Offer) {
-        let Some(store) = self.extensions.store().cloned() else {
+        let Some(store) = self.core.extensions.store().cloned() else {
             return;
         };
-        let app = self.extensions.app_version().clone();
+        let app = self.core.extensions.app_version().clone();
         self.extension_work(
             move || {
                 super::Done::Installed(

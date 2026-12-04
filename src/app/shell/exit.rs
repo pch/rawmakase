@@ -58,7 +58,7 @@ impl Editor {
         // Whatever an extension's program left running (its stopper detached,
         // the deadline already past, a helper it started) is ended now; this
         // never blocks.
-        self.extensions.kill_remaining();
+        self.core.extensions.kill_remaining();
         // Exports cut off at the deadline end with the process, which leaves their
         // temporary files behind.
         let removing = std::thread::Builder::new()
@@ -71,25 +71,25 @@ impl Editor {
     }
     /// Every job in progress stops at its next check.
     fn cancel_jobs(&mut self) {
-        self.profile_download.cancel();
+        self.core.profile_download.cancel();
         self.document.invalidate_load();
         self.preview.task.invalidate();
         self.preview.before.task.invalidate();
         self.preview.reference.task.invalidate();
         self.preview.magnifier.task.invalidate();
         self.reference.cancel_load();
-        self.neighbour_prefetch.cancel();
+        self.core.neighbour_prefetch.cancel();
         self.core.automation.cancel_outputs();
         self.merge_hdr.cancel();
         self.merge_pano.close_dialog();
         self.merge_pano.cancel();
-        self.extensions.cancel_requests();
+        self.core.extensions.cancel_requests();
     }
     /// Drops the channel ends workers wait on, so none waits for the interface.
     fn close_channels(&mut self) {
-        self.updates.close();
+        self.core.updates.close();
         self.core.controls.close_requests();
-        self.extensions.close_channels();
+        self.core.extensions.close_channels();
     }
 }
 

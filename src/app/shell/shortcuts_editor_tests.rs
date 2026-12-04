@@ -493,7 +493,7 @@ fn shift_cmd_c_and_v_reach_develop_though_winit_reads_them_as_the_clipboard() {
     assert_eq!(editor.document.edit.recipe().exposure, copied + 1.5);
     assert!(!editor.document.edit.recipe().effects.monochrome);
     // Not V: no Black & White, even with nothing copied to paste.
-    editor.clipboard = None;
+    editor.core.clipboard = None;
     frame(&mut editor, egui::Event::Paste("text".into()), shift);
     assert!(!editor.document.edit.recipe().effects.monochrome);
     // Plain Cmd+C stays the clipboard's: no Copy Settings.

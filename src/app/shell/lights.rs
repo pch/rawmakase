@@ -6,32 +6,14 @@
 //! launch starts with the lights on.
 use eframe::egui::{self, Color32, Rect};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(in crate::app) enum Lights {
-    #[default]
-    On,
-    /// Everything but the photo under black at 80%.
-    Dim,
-    /// Everything but the photo black.
-    Off,
-}
+pub(in crate::app) use super::lights_state::Lights;
 
-impl Lights {
-    /// What the next press of L gives.
-    pub(in crate::app) fn next(self) -> Self {
-        match self {
-            Self::On => Self::Dim,
-            Self::Dim => Self::Off,
-            Self::Off => Self::On,
-        }
-    }
-    fn shade(self) -> Option<Color32> {
-        match self {
-            Self::On => None,
-            // Lightroom's default Dim Level.
-            Self::Dim => Some(Color32::from_black_alpha(204)),
-            Self::Off => Some(Color32::BLACK),
-        }
+fn shade(lights: Lights) -> Option<Color32> {
+    match lights {
+        Lights::On => None,
+        // Lightroom's default Dim Level.
+        Lights::Dim => Some(Color32::from_black_alpha(204)),
+        Lights::Off => Some(Color32::BLACK),
     }
 }
 
@@ -96,7 +78,7 @@ pub(in crate::app) fn paint(
     let mut lit = ctx
         .data_mut(|d| d.remove_temp::<Vec<Rect>>(lit_id()))
         .unwrap_or_default();
-    let Some(color) = lights.shade() else {
+    let Some(color) = shade(lights) else {
         return;
     };
     if lit.is_empty() {
@@ -140,9 +122,9 @@ mod tests {
         assert_eq!(Lights::On.next(), Lights::Dim);
         assert_eq!(Lights::Dim.next(), Lights::Off);
         assert_eq!(Lights::Off.next(), Lights::On);
-        assert_eq!(Lights::Dim.shade().map(|c| c.a()), Some(204));
-        assert_eq!(Lights::Off.shade(), Some(Color32::BLACK));
-        assert_eq!(Lights::On.shade(), None);
+        assert_eq!(shade(Lights::Dim).map(|c| c.a()), Some(204));
+        assert_eq!(shade(Lights::Off), Some(Color32::BLACK));
+        assert_eq!(shade(Lights::On), None);
     }
 
     #[test]

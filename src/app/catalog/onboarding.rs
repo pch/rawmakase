@@ -380,7 +380,7 @@ impl Editor {
         );
         ui.add_space(space::XXXL);
 
-        let enabled = !self.core.activity.is_busy() && self.importing.is_none();
+        let enabled = !self.core.activity.is_busy() && self.core.importing.is_none();
         let scanning = self.onboarding.scanning();
         let mut catalog_action = None;
         let mut chosen = None;
@@ -591,7 +591,7 @@ impl Editor {
             choose: ChooseWith::FolderOrFiles,
         };
         let cameras = || found.cameras.iter().cloned().collect::<Vec<_>>().join(", ");
-        if self.importing.is_some() && self.onboarding.importing == Some(kind) {
+        if self.core.importing.is_some() && self.onboarding.importing == Some(kind) {
             row.mark = Mark::Working;
             row.status = "Importing…".into();
         } else if let Some(result) = self.onboarding.result(kind) {

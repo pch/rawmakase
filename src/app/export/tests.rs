@@ -1532,7 +1532,7 @@ fn load_destinations(e: &mut Editor, dir: &std::path::Path) {
         env: vec![(DESTINATIONS.into(), "1".into())],
         log: std::path::PathBuf::new(),
     };
-    e.extensions = crate::app::extensions::Host::start_for_tests(
+    e.core.extensions = crate::app::extensions::Host::start_for_tests(
         &data,
         program,
         std::time::Duration::from_secs(30),
@@ -1563,7 +1563,7 @@ fn said(e: &mut Editor, ctx: &egui::Context, start: &str) -> String {
 fn send_to_sends_each_file_as_it_is_written_and_says_how_each_went() -> anyhow::Result<()> {
     let (dir, mut e, ids, ctx) = editor()?;
     load_destinations(&mut e, dir.path());
-    let offered: Vec<_> = e
+    let offered: Vec<_> = e.core
         .extensions
         .export_destinations()
         .into_iter()
@@ -1898,7 +1898,7 @@ fn a_delivery_between_its_requests_ends_when_its_extension_is_disabled() {
     // Waiting for its export, nothing in flight: disabling ends it all the
     // same, and its file is no longer held.
     drop(
-        e.extensions
+        e.core.extensions
             .set_enabled("dev.rawmakase.destinations", false),
     );
     e.extensions_frame(&ctx);
@@ -1984,7 +1984,7 @@ fn closing_waits_for_the_files_being_sent() {
     e.stop_all_deliveries();
     assert_eq!(e.closing_waits_for(), None);
     assert!(!e.exports.deliveries.contains_key(&second));
-    assert!(!e.extensions.working("dev.rawmakase.destinations"));
+    assert!(!e.core.extensions.working("dev.rawmakase.destinations"));
 }
 
 /// A request answered, then another failed, in one poll: the host has
@@ -2016,7 +2016,7 @@ fn a_delivery_the_host_ended_says_why_not_that_it_stopped() {
     e.delivery_photo(&id, 0, &written);
     e.delivery_exported(&id, "Exported 1 of 1".into(), false);
     // The host closes it, as it does when a request of it fails.
-    drop(e.extensions.stop_work("dev.rawmakase.destinations"));
+    drop(e.core.extensions.stop_work("dev.rawmakase.destinations"));
     e.extension_outcomes(vec![
         Told::Delivery {
             delivery: id.clone(),
@@ -2054,30 +2054,30 @@ fn stop_on_the_extensions_page_ends_a_delivery_between_its_requests() {
         count: 1,
         options: serde_json::Map::new(),
     };
-    let (to, begin) = e
+    let (to, begin) = e.core
         .extensions
         .prepare_delivery("dev.rawmakase.destinations/index", begin, None)
         .unwrap();
     assert_eq!(to.name, "Index File");
-    e.extensions.begin_delivery(&to, begin.clone()).unwrap();
+    e.core.extensions.begin_delivery(&to, begin.clone()).unwrap();
     answered(&mut e, "1", Step::Begin).unwrap();
     // Begun and waiting for its export: nothing in flight, still under way.
     let id = "dev.rawmakase.destinations";
-    assert!(e.extensions.working(id));
-    assert!(e.extensions.status().is_empty(), "the top bar shows it");
-    assert!(e.extensions.stop_work(id).is_empty());
-    assert!(!e.extensions.working(id));
+    assert!(e.core.extensions.working(id));
+    assert!(e.core.extensions.status().is_empty(), "the top bar shows it");
+    assert!(e.core.extensions.stop_work(id).is_empty());
+    assert!(!e.core.extensions.working(id));
     // Nothing more goes once it is stopped.
     let file = dir.path().join("a.jpg");
     std::fs::write(&file, b"").unwrap();
     let sent = FileFacts::default().file("1", 0, &file, (1, 1));
     assert_eq!(
-        e.extensions.send_file(&to, sent).unwrap_err().code,
+        e.core.extensions.send_file(&to, sent).unwrap_err().code,
         ErrorCode::Cancelled
     );
     // The program was told and forgot it: the same delivery begins again,
     // which it refuses for one it still holds.
-    e.extensions.begin_delivery(&to, begin).unwrap();
+    e.core.extensions.begin_delivery(&to, begin).unwrap();
     answered(&mut e, "1", Step::Begin).unwrap();
 }
 

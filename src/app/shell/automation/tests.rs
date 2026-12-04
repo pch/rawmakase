@@ -476,7 +476,7 @@ mod integration_tests {
             env: Vec::new(),
             log: std::path::PathBuf::new(),
         };
-        e.extensions = crate::app::extensions::Host::start_for_tests(
+        e.core.extensions = crate::app::extensions::Host::start_for_tests(
             dir.path(),
             never,
             Duration::from_secs(30),

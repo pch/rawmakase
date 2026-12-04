@@ -197,7 +197,7 @@ impl Editor {
                 Event::AiDenoise(update) => self.ai_denoise_update(*update),
                 Event::AiDenoiseStored(path) => self.ai_result_stored(&path),
                 Event::ModelInstalled(result) => {
-                    self.ai_denoise_model.finished(&result);
+                    self.core.ai_denoise_model.finished(&result);
                     if matches!(result, Err(crate::model_install::InstallError::Cancelled)) {
                         self.core.messages.note("Model download cancelled");
                     } else {
@@ -209,12 +209,12 @@ impl Editor {
                     job,
                     result,
                 } => {
-                    if let Some((level, said)) = self.lensfun.finished(generation, job, result) {
+                    if let Some((level, said)) = self.core.lensfun.finished(generation, job, result) {
                         self.core.messages.say(level, said);
                     }
                 }
                 Event::ModelRemoved(result) => {
-                    self.ai_denoise_model.removed();
+                    self.core.ai_denoise_model.removed();
                     match result {
                         Ok(()) => self.core.messages.done("AI Denoise model removed"),
                         Err(e) => self.core.messages.fail(format!("Model not removed: {e}")),
@@ -635,7 +635,7 @@ impl Editor {
                 self.onboarding.catalog_error = None;
                 // The photo being left is Previous, as when moving between photos.
                 if let Some(settings) = self.current_settings() {
-                    self.previous_settings = Some(settings);
+                    self.core.previous_settings = Some(settings);
                 }
                 self.close_document();
                 self.selection.clear_catalog();

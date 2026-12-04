@@ -142,7 +142,7 @@ impl Editor {
     /// request naming no adapter always may.
     fn adapter_refused(&self, adapter: Option<&str>) -> Option<commands::Error> {
         let adapter = adapter?;
-        (!self.extensions.adapter_enabled(adapter)).then(|| {
+        (!self.core.extensions.adapter_enabled(adapter)).then(|| {
             commands::Error::new(
                 "adapter_disabled",
                 format!(

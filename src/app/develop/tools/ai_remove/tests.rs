@@ -114,13 +114,13 @@ fn fixture(level: f32) -> Fixture {
     .unwrap();
     let data = dir.path().join("data");
     Store::new(&data).add_developer(&folder).unwrap();
-    editor.extensions = Host::start_for_tests(&data, program(), Duration::from_secs(30));
+    editor.core.extensions = Host::start_for_tests(&data, program(), Duration::from_secs(30));
     assert!(
-        editor.extensions.get(ID).is_some(),
+        editor.core.extensions.get(ID).is_some(),
         "the extension is loaded"
     );
     let secrets = Arc::new(MemoryStore::default());
-    editor
+    editor.core
         .extensions
         .use_secret_store_for_tests(secrets.clone());
     Fixture {
@@ -156,7 +156,7 @@ fn image(level: f32) -> Arc<CameraImage> {
 
 /// The extension's generator `id`, as the Remove tool offers it.
 fn offer(e: &Editor, id: &str) -> Offer {
-    let (offer, why) = e
+    let (offer, why) = e.core
         .extensions
         .retouch_offers()
         .into_iter()
@@ -212,7 +212,7 @@ fn busy_row(e: &Editor) -> bool {
     e.running_work().iter().any(|w| w.key == "ai-remove")
 }
 fn leased(e: &Editor) -> u64 {
-    e.extensions.mask_ledger(ID).unwrap().in_use()
+    e.core.extensions.mask_ledger(ID).unwrap().in_use()
 }
 fn generated(e: &Editor) -> Vec<RetouchOp> {
     e.document
@@ -251,11 +251,11 @@ fn ai_remove_asks_once_before_uploading_then_adds_a_generated_spot() {
     assert!(e.ai_remove.consent.is_some() && settled(e));
     e.answer_ai_remove_consent(false);
     assert!(e.ai_remove.consent.is_none() && settled(e));
-    assert!(e.extensions.retouches_sent().is_empty());
+    assert!(e.core.extensions.retouches_sent().is_empty());
 
     remove_with(e, "fill");
     e.answer_ai_remove_consent(true);
-    assert!(e.extensions.uploads_allowed(ID));
+    assert!(e.core.extensions.uploads_allowed(ID));
     let state = std::fs::read_to_string(f.data.join("extensions.json")).unwrap();
     assert!(state.contains("\"uploads_allowed\": true"), "{state}");
     assert!(e.ai_remove.running().is_some() && busy_row(e));
@@ -272,7 +272,7 @@ fn ai_remove_asks_once_before_uploading_then_adds_a_generated_spot() {
     assert_eq!(last_step(e), "Fill");
     // What was asked: the region of the painted area, its coverage and a
     // result buffer, all of the region's size.
-    let asked = &e.extensions.retouches_sent()[0];
+    let asked = &e.core.extensions.retouches_sent()[0];
     assert_eq!(asked.generator, "fill");
     assert_eq!(
         (patch.width, patch.height),
@@ -316,9 +316,9 @@ fn a_generator_s_panel_feeds_its_requests() {
     let ask = offer(e, "ask");
     assert_eq!(ask.panel.as_deref(), Some("ask"));
     e.choose_ai_generator(&ask);
-    e.extensions.open_panel(ID, "ask").unwrap();
+    e.core.extensions.open_panel(ID, "ask").unwrap();
     pump(e, "the panel", |e| {
-        e.extensions
+        e.core.extensions
             .panel(ID, "ask")
             .is_some_and(|v| !v.controls.is_empty())
     });
@@ -332,7 +332,7 @@ fn a_generator_s_panel_feeds_its_requests() {
     assert!(message.contains("Say what to put there first"), "{message}");
     assert_eq!(e.ai_remove.draft.len(), 1, "painted again");
     // Typed and not committed (the field still has the keyboard): sent first.
-    e.extensions
+    e.core.extensions
         .panel_mut(ID, "ask")
         .unwrap()
         .drafts
@@ -458,7 +458,7 @@ fn a_rail_taller_than_the_window_scrolls() {
     let manifest =
         include_str!("../../../../../extensions/example/remove/rawmakase-extension.toml");
     let header = &manifest[..manifest.find("[[retouch-generator]]").unwrap()];
-    let store = f.editor.extensions.store().cloned().unwrap();
+    let store = f.editor.core.extensions.store().cloned().unwrap();
     for i in 0..20 {
         let folder = f.folder.with_file_name(format!("more-{i}"));
         std::fs::create_dir_all(folder.join("icons")).unwrap();
@@ -479,7 +479,7 @@ fn a_rail_taller_than_the_window_scrolls() {
         store.add_developer(&folder).unwrap();
     }
     let e = &mut f.editor;
-    e.extensions.reload();
+    e.core.extensions.reload();
     assert_eq!(e.rail_generators().len(), 21);
     e.module = crate::app::Module::Develop;
     e.onboarding.visible = false;
@@ -618,7 +618,7 @@ fn painting_gathers_an_area_that_goes_only_when_sent() {
     e.add_ai_stroke(vec![[0.3, 0.4], [0.35, 0.4]]);
     e.add_ai_stroke(vec![[0.7, 0.6]]);
     assert_eq!(e.ai_remove.draft.len(), 2);
-    assert!(e.extensions.retouches_sent().is_empty() && settled(e));
+    assert!(e.core.extensions.retouches_sent().is_empty() && settled(e));
     assert_eq!(e.ai_send_blocked(), None);
     e.send_ai_draft();
     assert!(e.ai_remove.draft.is_empty());
@@ -661,7 +661,7 @@ fn painting_while_asked_keeps_the_area_asked_about() {
         "{}",
         e.core.messages.line()
     );
-    assert!(e.extensions.retouches_sent().is_empty() && settled(e));
+    assert!(e.core.extensions.retouches_sent().is_empty() && settled(e));
 }
 
 /// A dark photo is sent exposed up, and its answer is inverted through that
@@ -705,7 +705,7 @@ fn a_result_for_pixels_that_changed_is_dropped_and_other_edits_survive() {
     hold(&folder);
     remove_with(e, "gate");
     started(e, &folder);
-    let sent = e.extensions.retouches_sent().len();
+    let sent = e.core.extensions.retouches_sent().len();
     e.change_edit(Some(crate::app::history::Step::new("Spot", "")), |r| {
         r.add_retouch(RetouchOp {
             mode: RetouchMode::Heal,
@@ -723,7 +723,7 @@ fn a_result_for_pixels_that_changed_is_dropped_and_other_edits_survive() {
         e.core.messages.line()
     );
     pump(e, "nothing more", |_| true);
-    assert_eq!(e.extensions.retouches_sent().len(), sent);
+    assert_eq!(e.core.extensions.retouches_sent().len(), sent);
 
     // So does noise reduction changing.
     hold(&folder);
@@ -790,7 +790,7 @@ fn the_extension_crashing_or_being_disabled_ends_the_request() {
     pump(e, "nothing more", |_| true);
     assert!(generated(e).is_empty());
     // Disabled, it isn't offered.
-    assert!(e.extensions.retouch_offers().is_empty());
+    assert!(e.core.extensions.retouch_offers().is_empty());
 }
 
 #[test]
@@ -843,7 +843,7 @@ fn failures_say_why_and_a_secret_setting_sets_the_extension_up() {
     assert!(message.starts_with("Setup needs setting up: "), "{message}");
     // Until its settings change, painting for that extension again sends
     // nothing: it says to set it up.
-    let sent = e.extensions.retouches_sent().len();
+    let sent = e.core.extensions.retouches_sent().len();
     e.view.set_tool(crate::app::develop::state::Tool::AiRetouch);
     e.choose_ai_generator(&offer(e, "fill"));
     e.add_ai_stroke(vec![[0.5, 0.5]]);
@@ -852,7 +852,7 @@ fn failures_say_why_and_a_secret_setting_sets_the_extension_up() {
     e.clear_ai_draft();
     remove_with(e, "setup");
     assert!(settled(e));
-    assert_eq!(e.extensions.retouches_sent().len(), sent);
+    assert_eq!(e.core.extensions.retouches_sent().len(), sent);
     assert!(
         e.core.messages.line().contains("Set up"),
         "{}",
@@ -874,16 +874,16 @@ fn failures_say_why_and_a_secret_setting_sets_the_extension_up() {
     // written off the UI thread, and the refusal may arrive before or after
     // that write, so both are waited for.
     remove_with(e, "setup");
-    e.extensions
+    e.core.extensions
         .set_secret(ID, "key", Some("sk-SENTINEL-other-key".into()))
         .unwrap();
     pump(e, "the request to end and the key to be saved", |e| {
-        settled(e) && e.extensions.get(ID).unwrap().secret_writes.is_empty()
+        settled(e) && e.core.extensions.get(ID).unwrap().secret_writes.is_empty()
     });
     assert!(!e.ai_setup_needed(&offer(e, "setup")));
-    e.extensions.set_secret(ID, "key", None).unwrap();
+    e.core.extensions.set_secret(ID, "key", None).unwrap();
     pump(e, "the key to be removed", |e| {
-        e.extensions.get(ID).unwrap().secret("key") != Some(&secrets_state("sk-SENTINEL-other-key"))
+        e.core.extensions.get(ID).unwrap().secret("key") != Some(&secrets_state("sk-SENTINEL-other-key"))
     });
     assert!(matches!(
         retouch_generator::failure(RemoteError::new(
@@ -895,11 +895,11 @@ fn failures_say_why_and_a_secret_setting_sets_the_extension_up() {
 
     // The key, typed on the extension's page: kept in the store, recorded as
     // set, and sent to the program, which sets it up.
-    e.extensions
+    e.core.extensions
         .set_secret(ID, "key", Some(SENTINEL.into()))
         .unwrap();
     pump(e, "the key to be saved", |e| {
-        e.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state(SENTINEL))
+        e.core.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state(SENTINEL))
     });
     // Compared, never printed: a failure must not show the key.
     let stored = f
@@ -916,7 +916,7 @@ fn failures_say_why_and_a_secret_setting_sets_the_extension_up() {
     assert!(!state.contains("SENTINEL"), "extensions.json holds the key");
     // What the page and every comparison read is empty.
     assert!(
-        e.extensions.get(ID).unwrap().settings()["key"] == serde_json::json!(""),
+        e.core.extensions.get(ID).unwrap().settings()["key"] == serde_json::json!(""),
         "the settings show the key"
     );
     // The request sent while the key changed may have been set up already.
@@ -945,7 +945,7 @@ fn secret_settings_never_reach_extensions_json_or_an_error() {
     let e = &mut f.editor;
     use crate::app::extensions::secrets::{State, Writing};
     // Never through the settings path, whose errors would format the value.
-    let error = e
+    let error = e.core
         .extensions
         .set_setting(ID, "key", serde_json::json!(SENTINEL))
         .unwrap_err();
@@ -957,16 +957,16 @@ fn secret_settings_never_reach_extensions_json_or_an_error() {
         SecretError::Locked("the keyring is locked".into()),
     ] {
         f.secrets.unavailable(failure.clone());
-        e.extensions
+        e.core.extensions
             .set_secret(ID, "key", Some(SENTINEL.into()))
             .unwrap();
         pump(e, "the write to fail", |e| {
             matches!(
-                e.extensions.get(ID).unwrap().secret_writes.get("key"),
+                e.core.extensions.get(ID).unwrap().secret_writes.get("key"),
                 Some(Writing::Failed(_))
             )
         });
-        let x = e.extensions.get(ID).unwrap();
+        let x = e.core.extensions.get(ID).unwrap();
         assert_eq!(x.secret("key"), Some(&State::Unset));
         let Some(Writing::Failed(why)) = x.secret_writes.get("key") else {
             unreachable!()
@@ -989,11 +989,11 @@ fn secret_settings_never_reach_extensions_json_or_an_error() {
         (Some("sk-SENTINEL-second"), "replaced"),
         (None, "removed"),
     ] {
-        e.extensions
+        e.core.extensions
             .set_secret(ID, "key", value.map(Into::into))
             .unwrap();
         pump(e, said, |e| {
-            e.extensions.get(ID).unwrap().secret_writes.is_empty()
+            e.core.extensions.get(ID).unwrap().secret_writes.is_empty()
                 && e.core.messages.line().contains(said)
         });
         assert!(
@@ -1002,7 +1002,7 @@ fn secret_settings_never_reach_extensions_json_or_an_error() {
         );
     }
     assert_eq!(
-        e.extensions.get(ID).unwrap().secret("key"),
+        e.core.extensions.get(ID).unwrap().secret("key"),
         Some(&State::Unset)
     );
     assert!(
@@ -1034,7 +1034,7 @@ fn ai_remove_runs_only_on_a_catalog_photo_it_can_change() {
         Some(crate::develop::retouch::rendition::HDR_REFUSAL)
     );
     remove_with(e, "local");
-    assert!(settled(e) && e.extensions.retouches_sent().is_empty());
+    assert!(settled(e) && e.core.extensions.retouches_sent().is_empty());
     e.change_edit(None, |r| r.hdr.enabled = false);
     e.document.catalog_photo = None;
     assert_eq!(
@@ -1214,7 +1214,7 @@ fn drafts_and_a_switched_off_panel_count() {
     e.document.set_image(Arc::new(draft));
     assert!(e.ai_remove_unavailable().is_some());
     remove_with(e, "local");
-    assert!(settled(e) && e.extensions.retouches_sent().is_empty());
+    assert!(settled(e) && e.core.extensions.retouches_sent().is_empty());
     e.document.set_image(image(0.43));
     // AI Denoise on waits for its result, unless Detail switched off bypasses it.
     e.change_edit(None, |r| r.ai_denoise.enabled = true);
@@ -1283,7 +1283,7 @@ fn a_secret_is_read_again_and_recorded_before_its_first_write() {
     let state = || std::fs::read_to_string(f.data.join("extensions.json")).unwrap_or_default();
     f.secrets
         .unavailable(SecretError::Unavailable("none here".into()));
-    e.extensions
+    e.core.extensions
         .set_secret(ID, "key", Some(SENTINEL.into()))
         .unwrap();
     assert!(
@@ -1291,7 +1291,7 @@ fn a_secret_is_read_again_and_recorded_before_its_first_write() {
         "extensions.json doesn't list the key"
     );
     pump(e, "the write to fail", |e| {
-        e.extensions
+        e.core.extensions
             .get(ID)
             .unwrap()
             .secret_writes
@@ -1303,11 +1303,11 @@ fn a_secret_is_read_again_and_recorded_before_its_first_write() {
         "extensions.json still lists the key"
     );
     f.secrets.heal();
-    e.extensions
+    e.core.extensions
         .set_secret(ID, "key", Some(SENTINEL.into()))
         .unwrap();
     pump(e, "the key to be saved", |e| {
-        e.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state(SENTINEL))
+        e.core.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state(SENTINEL))
     });
     let account = rawmakase_extensions::secrets::account(ID, "key");
     f.secrets
@@ -1316,14 +1316,14 @@ fn a_secret_is_read_again_and_recorded_before_its_first_write() {
             &rawmakase_extensions::secrets::Secret::new("sk-SENTINEL-other"),
         )
         .unwrap();
-    e.extensions.reload();
+    e.core.extensions.reload();
     pump(e, "the key to be read again", |e| {
-        e.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state("sk-SENTINEL-other"))
+        e.core.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state("sk-SENTINEL-other"))
     });
     f.secrets.delete(&account).unwrap();
-    e.extensions.reload();
+    e.core.extensions.reload();
     pump(e, "the key to be gone", |e| {
-        e.extensions.get(ID).unwrap().secret("key") == Some(&State::Unset)
+        e.core.extensions.get(ID).unwrap().secret("key") == Some(&State::Unset)
     });
 }
 
@@ -1386,24 +1386,24 @@ fn stale_reads_never_bring_a_key_back_and_a_failed_write_settles() {
     let mut f = fixture(0.49);
     let e = &mut f.editor;
     let gated = Arc::new(Gated::default());
-    e.extensions.use_secret_store_for_tests(gated.clone());
-    e.extensions
+    e.core.extensions.use_secret_store_for_tests(gated.clone());
+    e.core.extensions
         .set_secret(ID, "key", Some(SENTINEL.into()))
         .unwrap();
     pump(e, "the key to be saved", |e| {
-        e.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state(SENTINEL))
+        e.core.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state(SENTINEL))
     });
     // A read again, held; then the key is unrecorded elsewhere.
     gated.close();
-    e.extensions.reload();
+    e.core.extensions.reload();
     rawmakase_extensions::state::State::update(&f.data, |s| {
         s.entry(ID).secrets.remove("key");
         Ok(())
     })
     .unwrap();
-    e.extensions.reload();
+    e.core.extensions.reload();
     assert_eq!(
-        e.extensions.get(ID).unwrap().secret("key"),
+        e.core.extensions.get(ID).unwrap().secret("key"),
         Some(&State::Unset)
     );
     gated.open();
@@ -1411,7 +1411,7 @@ fn stale_reads_never_bring_a_key_back_and_a_failed_write_settles() {
     std::thread::sleep(Duration::from_millis(50));
     pump(e, "nothing more", |_| true);
     assert_eq!(
-        e.extensions.get(ID).unwrap().secret("key"),
+        e.core.extensions.get(ID).unwrap().secret("key"),
         Some(&State::Unset)
     );
 
@@ -1423,18 +1423,18 @@ fn stale_reads_never_bring_a_key_back_and_a_failed_write_settles() {
     })
     .unwrap();
     gated.close();
-    e.extensions.reload();
+    e.core.extensions.reload();
     assert_eq!(
-        e.extensions.get(ID).unwrap().secret("key"),
+        e.core.extensions.get(ID).unwrap().secret("key"),
         Some(&State::Loading)
     );
     gated.fail.store(true, std::sync::atomic::Ordering::SeqCst);
-    e.extensions
+    e.core.extensions
         .set_secret(ID, "key", Some("sk-SENTINEL-new".into()))
         .unwrap();
     gated.open();
     pump(e, "the key to settle", |e| {
-        e.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state(SENTINEL))
+        e.core.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state(SENTINEL))
     });
 }
 
@@ -1445,15 +1445,15 @@ fn stale_reads_never_bring_a_key_back_and_a_failed_write_settles() {
 fn uninstalling_takes_the_keys_with_it() {
     let mut f = fixture(0.41);
     let e = &mut f.editor;
-    e.extensions
+    e.core.extensions
         .set_secret(ID, "key", Some(SENTINEL.into()))
         .unwrap();
     pump(e, "the key to be saved", |e| {
-        e.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state(SENTINEL))
+        e.core.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state(SENTINEL))
     });
     let account = rawmakase_extensions::secrets::account(ID, "key");
     assert!(f.secrets.get(&account).unwrap().is_some());
-    e.extensions.uninstall(ID).unwrap();
+    e.core.extensions.uninstall(ID).unwrap();
     pump(e, "the key to be deleted", |_| {
         f.secrets.get(&account).unwrap().is_none()
     });
@@ -1480,7 +1480,7 @@ fn uninstalling_takes_the_keys_with_it() {
     })
     .unwrap();
     let e = &mut f.editor;
-    e.extensions.use_secret_store_for_tests(f.secrets.clone());
+    e.core.extensions.use_secret_store_for_tests(f.secrets.clone());
     pump(e, "the left key to be deleted", |_| {
         f.secrets.get(&left).unwrap().is_none()
             && Store::new(&f.data).forgotten_keys().unwrap().is_empty()
@@ -1495,14 +1495,14 @@ fn a_save_finishing_never_stands_for_the_delete_after_it() {
     let mut f = fixture(0.42);
     let e = &mut f.editor;
     let store = Arc::new(Gated::default());
-    e.extensions.use_secret_store_for_tests(store.clone());
+    e.core.extensions.use_secret_store_for_tests(store.clone());
     store
         .fail_deletes
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    e.extensions
+    e.core.extensions
         .set_secret(ID, "key", Some(SENTINEL.into()))
         .unwrap();
-    e.extensions.uninstall(ID).unwrap();
+    e.core.extensions.uninstall(ID).unwrap();
     pump(e, "the delete to fail", |e| {
         e.core.messages.line().contains("couldn't be removed")
     });
@@ -1521,20 +1521,20 @@ fn a_panel_value_that_can_t_be_delivered_stops_the_send() {
     e.view.set_tool(Tool::AiRetouch);
     let ask = offer(e, "ask");
     e.choose_ai_generator(&ask);
-    e.extensions.open_panel(ID, "ask").unwrap();
+    e.core.extensions.open_panel(ID, "ask").unwrap();
     pump(e, "the panel", |e| {
-        e.extensions
+        e.core.extensions
             .panel(ID, "ask")
             .is_some_and(|v| !v.controls.is_empty())
     });
-    e.extensions
+    e.core.extensions
         .panel_mut(ID, "ask")
         .unwrap()
         .drafts
         .insert("text".into(), serde_json::json!("x".repeat(2 << 20)));
     e.add_ai_stroke(vec![[0.4, 0.5]]);
     e.send_ai_draft();
-    assert!(e.extensions.retouches_sent().is_empty() && settled(e));
+    assert!(e.core.extensions.retouches_sent().is_empty() && settled(e));
     assert_eq!(e.ai_remove.draft.len(), 1);
     assert!(
         e.core.messages.line().contains("not sent"),

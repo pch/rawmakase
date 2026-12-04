@@ -144,7 +144,7 @@ impl Editor {
                         .messages
                         .fail(format!("{title}: photos not added: {}", err.message));
                 }
-                self.extensions.finish_report(ticket, Err(err));
+                self.core.extensions.finish_report(ticket, Err(err));
                 return;
             }
         };
@@ -212,7 +212,7 @@ impl Editor {
             self.show_reported(last);
         }
         let value = serde_json::to_value(&reported).expect("a reply is JSON");
-        self.extensions.finish_report(ticket, Ok(value));
+        self.core.extensions.finish_report(ticket, Ok(value));
     }
 
     /// Shows a photo a source just added, as a tethered capture is shown:

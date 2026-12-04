@@ -187,7 +187,7 @@ fn every_write_holds_the_other_owners_settings_and_the_unknown_fields() -> anyho
         serde_json::from_slice(&std::fs::read(&path)?)?;
     let ctx = egui::Context::default();
     let mut e = Editor::with_context(&ctx, None, loaded, Some(path.clone()));
-    e.updates.automatic = false;
+    e.core.updates.automatic = false;
     e.save_session()?;
     e.session.auto_advance = !e.session.auto_advance;
     e.save_session()?;

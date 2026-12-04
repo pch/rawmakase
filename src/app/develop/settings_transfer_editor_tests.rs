@@ -152,7 +152,7 @@ fn return_confirms_copy_settings_and_escape_cancels_it() {
     frame(&mut editor, vec![]);
     frame(&mut editor, vec![key(egui::Key::Escape)]);
     assert!(editor.modal.is_none());
-    assert!(editor.clipboard.is_none());
+    assert!(editor.core.clipboard.is_none());
     // Return confirms, even with a checkbox focused, which keeps its state.
     editor.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::Copy);
     let chosen = GroupSelection::default();
@@ -165,7 +165,7 @@ fn return_confirms_copy_settings_and_escape_cancels_it() {
     frame(&mut editor, vec![key(egui::Key::Enter)]);
     frame(&mut editor, vec![]);
     assert!(editor.modal.is_none());
-    let clipboard = editor.clipboard.as_ref().expect("settings copied");
+    let clipboard = editor.core.clipboard.as_ref().expect("settings copied");
     assert_eq!(clipboard.groups, chosen);
 }
 

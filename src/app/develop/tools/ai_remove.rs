@@ -247,7 +247,7 @@ impl Editor {
     /// Every retouch generator enabled extensions offer, each a mode of the
     /// Remove tool, with why it can't run now.
     pub(in crate::app) fn ai_remove_offers(&self) -> Vec<(Offer, Option<String>)> {
-        self.extensions.retouch_offers()
+        self.core.extensions.retouch_offers()
     }
     /// The retouch generator new AI spots go to: the one chosen
     /// ([`Editor::choose_ai_generator`]), or the first offered when none was
@@ -542,13 +542,13 @@ impl Editor {
         let Some(panel) = &offer.panel else {
             return Ok(());
         };
-        let unsent = self
+        let unsent = self.core
             .extensions
             .panel(&offer.extension, panel)
             .map(crate::app::extensions::panels::unsent)
             .unwrap_or_default();
         for (control, value) in unsent {
-            self.extensions
+            self.core.extensions
                 .panel_changed(&offer.extension, panel, &control, value)?;
         }
         Ok(())
@@ -558,8 +558,8 @@ impl Editor {
     pub(in crate::app) fn ai_setup_needed(&self, offer: &Offer) -> bool {
         self.ai_remove.setup_needed.as_ref().is_some_and(|s| {
             s.extension == offer.extension
-                && self.extensions.settings_fingerprint(&s.extension) == Some(s.settings)
-                && self.extensions.mask_lifecycle(&s.extension) == s.lifecycle
+                && self.core.extensions.settings_fingerprint(&s.extension) == Some(s.settings)
+                && self.core.extensions.mask_lifecycle(&s.extension) == s.lifecycle
         })
     }
     /// Why AI Remove can't run on the open photo now, for the tool to say.
@@ -673,7 +673,7 @@ impl Editor {
         op.offset = [0.; 2];
         op.patch = None;
         self.dismiss_ai_failure();
-        if offer.uploads && !self.extensions.uploads_allowed(&offer.extension) {
+        if offer.uploads && !self.core.extensions.uploads_allowed(&offer.extension) {
             self.ai_remove.consent = Some(Consent { offer, op });
             return;
         }
@@ -689,7 +689,7 @@ impl Editor {
         if !allow {
             return self.restore_ai_draft();
         }
-        if let Err(why) = self.extensions.allow_uploads(&offer.extension) {
+        if let Err(why) = self.core.extensions.allow_uploads(&offer.extension) {
             self.core.messages.fail(why);
             return self.restore_ai_draft();
         }
@@ -708,13 +708,13 @@ impl Editor {
         let Some(image) = self.document.full().cloned() else {
             return;
         };
-        if let Err(why) = self.extensions.retouch_ready(&offer) {
+        if let Err(why) = self.core.extensions.retouch_ready(&offer) {
             self.core.messages.warn(why);
             return;
         }
         let (Some(ledger), Some(lifecycle)) = (
-            self.extensions.mask_ledger(&offer.extension),
-            self.extensions.mask_lifecycle(&offer.extension),
+            self.core.extensions.mask_ledger(&offer.extension),
+            self.core.extensions.mask_lifecycle(&offer.extension),
         ) else {
             self.core
                 .messages
@@ -739,7 +739,7 @@ impl Editor {
             ledger,
             generator: offer.generator.clone(),
         };
-        let settings = self.extensions.settings_fingerprint(&offer.extension);
+        let settings = self.core.extensions.settings_fingerprint(&offer.extension);
         self.ai_remove.pending = Some(Pending {
             offer,
             settings,
@@ -794,7 +794,7 @@ impl Editor {
             .map(|p| p.offer.clone())
             .expect("checked above");
         let asked = ready.params.clone();
-        match self
+        match self.core
             .extensions
             .generate_retouch(&offer, ready.params, ready.buffers)
         {
@@ -903,7 +903,7 @@ impl Editor {
             generation,
             ..
         }) = &self.ai_remove.pending
-            && !self
+            && !self.core
                 .extensions
                 .retouch_in_flight(&offer.extension, sent.ticket)
         {
@@ -919,7 +919,7 @@ impl Editor {
         }
         // A consent question for an extension that can't run any more is moot.
         if let Some(consent) = &self.ai_remove.consent
-            && let Err(why) = self.extensions.retouch_ready(&consent.offer)
+            && let Err(why) = self.core.extensions.retouch_ready(&consent.offer)
             && !why.contains("credential store")
         {
             self.ai_remove.consent = None;
@@ -936,7 +936,7 @@ impl Editor {
         let Some(pending) = &self.ai_remove.pending else {
             return false;
         };
-        let now = self.extensions.mask_lifecycle(&pending.offer.extension);
+        let now = self.core.extensions.mask_lifecycle(&pending.offer.extension);
         if now == Some(pending.lifecycle) {
             return false;
         }
@@ -1009,14 +1009,14 @@ impl Editor {
             }
             Err(failure) => {
                 let id = &pending.offer.extension;
-                let now = self.extensions.settings_fingerprint(id);
+                let now = self.core.extensions.settings_fingerprint(id);
                 if matches!(failure, Failure::NeedsSetup(_))
                     && let Some(settings) = now.filter(|now| Some(*now) == pending.settings)
                 {
                     self.ai_remove.setup_needed = Some(SetupNeeded {
                         extension: id.clone(),
                         settings,
-                        lifecycle: self.extensions.mask_lifecycle(id),
+                        lifecycle: self.core.extensions.mask_lifecycle(id),
                     });
                 }
                 self.core
@@ -1027,7 +1027,7 @@ impl Editor {
                 return;
             }
         };
-        if self.extensions.mask_lifecycle(&pending.offer.extension) != Some(pending.lifecycle) {
+        if self.core.extensions.mask_lifecycle(&pending.offer.extension) != Some(pending.lifecycle) {
             self.discard_generated_patch(Some(generated));
             return;
         }

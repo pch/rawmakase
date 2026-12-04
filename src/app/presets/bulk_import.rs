@@ -1,58 +1,21 @@
 //! Importing camera profiles, lens profiles and presets from the files and
-//! folders the user chooses: the import is `rawmakase-interop`'s
-//! ([`crate::import`]); the editor runs it as a task, shows what it is doing
-//! in the status line and, once it is done, lists the photo's profiles or
-//! presets again.
+//! folders the user chooses (progress state lives in [`super::bulk_import_state`]).
+pub(in crate::app) use super::bulk_import_state::ImportProgress;
 use crate::app::{Editor, worker::Event};
 use crate::import::{Destinations, ImportKind, Summary};
 use eframe::egui;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-/// What an import is doing, for the status line. Setting it wakes the interface,
-/// so the status line follows without polling.
-#[derive(Default)]
-pub(in crate::app) struct ImportProgress {
-    text: Mutex<String>,
-    ctx: Option<egui::Context>,
-}
-impl ImportProgress {
-    fn new(ctx: egui::Context) -> Self {
-        Self {
-            text: Mutex::default(),
-            ctx: Some(ctx),
-        }
-    }
-    /// An import's progress, for tests that need one under way.
-    #[cfg(test)]
-    pub(in crate::app) fn for_test(ctx: egui::Context) -> Self {
-        Self::new(ctx)
-    }
-    fn set(&self, text: String) {
-        *self
-            .text
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = text;
-        if let Some(ctx) = &self.ctx {
-            ctx.request_repaint();
-        }
-    }
-    pub(in crate::app) fn text(&self) -> String {
-        self.text
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    }
-}
 impl Editor {
     /// Starts importing `picks` in the background; the status line follows it.
     pub(in crate::app) fn import(
         &mut self,
         kind: ImportKind,
         picks: Vec<PathBuf>,
-        ctx: &egui::Context,
+        _ctx: &egui::Context,
     ) {
-        if self.importing.is_some() || picks.is_empty() {
+        if self.core.importing.is_some() || picks.is_empty() {
             return;
         }
         // A profile download publishes into the same library: profiles, looks and
@@ -65,7 +28,7 @@ impl Editor {
             return;
         }
         if !matches!(kind, ImportKind::LensProfiles)
-            && let Some(name) = self.profile_download.downloading()
+            && let Some(name) = self.core.profile_download.downloading()
         {
             self.core.messages.warn(format!(
                 "Not imported: {name} is downloading into the profile library. Import again when it finishes."
@@ -82,8 +45,8 @@ impl Editor {
                 .fail("Not imported: there is no data folder to import into.");
             return;
         };
-        let progress = Arc::new(ImportProgress::new(ctx.clone()));
-        self.importing = Some(progress.clone());
+        let progress = Arc::new(ImportProgress::new(self.core.wake.clone()));
+        self.core.importing = Some(progress.clone());
         let (tx, wake) = (self.tx.clone(), self.core.wake.clone());
         let first = picks[0].clone();
         let presets = self.core.libraries.presets.clone();
@@ -105,7 +68,7 @@ impl Editor {
         );
     }
     pub(in crate::app) fn imported(&mut self, summary: Summary, ctx: &egui::Context) {
-        self.importing = None;
+        self.core.importing = None;
         // A preset import takes the looks among its files too.
         let profiles = match summary.kind {
             ImportKind::CameraProfiles | ImportKind::Luts(_) => summary.imported,

@@ -126,7 +126,7 @@ const WORK: &[Row] = &[
         status: None,
         slows_previews: true,
         pauses_checksums: true,
-        stop: Some(|e, _| Vec::from(e.loader.stop())),
+        stop: Some(|e, _| Vec::from(e.core.loader.stop())),
     },
     // The Develop toolbar's spinner, shared with the loader.
     Row {
@@ -136,7 +136,7 @@ const WORK: &[Row] = &[
         status: None,
         slows_previews: false,
         pauses_checksums: false,
-        stop: Some(|e, _| vec![e.renderer.stop()]),
+        stop: Some(|e, _| vec![e.core.renderer.stop()]),
     },
     // Reference View's own pane.
     Row {
@@ -146,7 +146,7 @@ const WORK: &[Row] = &[
         status: None,
         slows_previews: false,
         pauses_checksums: false,
-        stop: Some(|e, _| vec![e.reference_loader.stop()]),
+        stop: Some(|e, _| vec![e.core.reference_loader.stop()]),
     },
     // Develop's HDR preview, on a worker of its own.
     Row {
@@ -291,12 +291,12 @@ const WORK: &[Row] = &[
     // Its progress in the bar; a finished build's report is not running.
     Row {
         kind: Kind::PreviewBuilds,
-        running: Some(|e| e.preview_builds.running()),
+        running: Some(|e| e.core.preview_builds.running()),
         closing: None,
         status: None,
         slows_previews: true,
         pauses_checksums: true,
-        stop: Some(|e, _| vec![task::Stopping::new(e.preview_builds.close())]),
+        stop: Some(|e, _| vec![task::Stopping::new(e.core.preview_builds.close())]),
     },
     // Its progress and Cancel in the bar; a finished build's report is not
     // running. Quitting cancels it: the originals are still there to build
@@ -306,12 +306,12 @@ const WORK: &[Row] = &[
     // faster than one on two threads with no build (#1351).
     Row {
         kind: Kind::EditableBuilds,
-        running: Some(|e| e.editable_builds.running()),
+        running: Some(|e| e.core.editable_builds.running()),
         closing: None,
         status: None,
         slows_previews: false,
         pauses_checksums: true,
-        stop: Some(|e, _| vec![task::Stopping::new(e.editable_builds.close())]),
+        stop: Some(|e, _| vec![task::Stopping::new(e.core.editable_builds.close())]),
     },
     // Stand-ins replace a preview where it shows.
     Row {
@@ -368,7 +368,7 @@ const WORK: &[Row] = &[
         pauses_checksums: false,
         stop: Some(|e, _| {
             let mut stopping = vec![task::Stopping::new(e.core.ai_denoise().stop())];
-            stopping.extend(e.ai_denoise_model.stop());
+            stopping.extend(e.core.ai_denoise_model.stop());
             stopping
         }),
     },
@@ -381,7 +381,7 @@ const WORK: &[Row] = &[
         status: None,
         slows_previews: false,
         pauses_checksums: false,
-        stop: Some(|e, _| vec![e.ai_loupe.stop()]),
+        stop: Some(|e, _| vec![e.core.ai_loupe.stop()]),
     },
     Row {
         kind: Kind::Auto,
@@ -446,13 +446,13 @@ const WORK: &[Row] = &[
         running: None,
         closing: None,
         status: Some(|e| {
-            e.lensfun
+            e.core.lensfun
                 .running()
                 .map(|job| work("lensfun", job.running_text()))
         }),
         slows_previews: false,
         pauses_checksums: false,
-        stop: Some(|e, _| e.lensfun.stop()),
+        stop: Some(|e, _| e.core.lensfun.stop()),
     },
     Row {
         kind: Kind::MetadataReread,
@@ -487,7 +487,7 @@ const WORK: &[Row] = &[
         running: None,
         closing: None,
         status: Some(|e| {
-            e.importing
+            e.core.importing
                 .as_ref()
                 .map(|progress| work("import", &progress.text()))
         }),
@@ -501,7 +501,7 @@ const WORK: &[Row] = &[
         running: None,
         closing: None,
         status: Some(|e| {
-            e.profile_download
+            e.core.profile_download
                 .downloading()
                 .map(|name| work("profile download", &format!("Downloading {name}…")))
         }),
@@ -540,12 +540,12 @@ const WORK: &[Row] = &[
         running: None,
         closing: None,
         status: Some(|e| {
-            let entries = e.extensions.status();
+            let entries = e.core.extensions.status();
             (!entries.is_empty()).then(|| work("extensions", &entries.join(" · ")))
         }),
         slows_previews: false,
         pauses_checksums: false,
-        stop: Some(|e, deadline| e.extensions.stop(deadline)),
+        stop: Some(|e, deadline| e.core.extensions.stop(deadline)),
     },
     // Its own progress in the folder's row.
     Row {

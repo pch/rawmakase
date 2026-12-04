@@ -1327,6 +1327,7 @@ mod editor_tests;
 pub(in crate::app) mod thumbnails_editor_tests;
 
 pub(in crate::app) mod bulk_import;
+pub(in crate::app) mod bulk_import_state;
 pub(in crate::app) mod data;
 pub(in crate::app) mod lut_import;
 pub(in crate::app) mod manager;

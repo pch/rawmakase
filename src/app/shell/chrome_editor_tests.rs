@@ -68,7 +68,7 @@ fn tab_hides_develops_side_panels_and_the_photo_takes_their_room() {
     // for Develop only.
     let saved: crate::app::preferences::session::Session =
         serde_json::from_slice(&std::fs::read(&session).unwrap()).unwrap();
-    assert_eq!(saved.panels, e.panels);
+    assert_eq!(saved.panels, e.core.panels);
     assert!(!saved.panels.library.shown(WorkspacePanel::Left));
     assert!(saved.panels.library.shown(WorkspacePanel::Right));
     // Shift+Tab hides the filmstrip and status bar too; again brings back
@@ -123,7 +123,7 @@ fn f_gives_the_photo_the_window_without_touching_the_window() -> anyhow::Result<
         panel_frame(&mut e, vec![], FocusedButton::No);
     }
     let with_chrome = e.view.viewport;
-    let layout = e.panels;
+    let layout = e.core.panels;
     let commands = panel_frame_commands(&mut e, key_down(egui::Key::F, egui::Modifiers::NONE));
     panel_frame(&mut e, vec![], FocusedButton::No);
     // The mode is the app's own: no display is filled and the window keeps its
@@ -154,7 +154,7 @@ fn f_gives_the_photo_the_window_without_touching_the_window() -> anyhow::Result<
         Vec2::new(1200., 800.) - Vec2::splat(2. * margin)
     );
     // Only what is drawn changed: the panels keep the layout saved for them.
-    assert_eq!(e.panels, layout);
+    assert_eq!(e.core.panels, layout);
     // F again brings the window back, as it was.
     panel_frame(&mut e, key_up(egui::Key::F), FocusedButton::No);
     panel_frame(
@@ -374,7 +374,7 @@ fn panel_keys_bring_the_hidden_chrome_back_as_it_was() {
     e.module = Module::Develop;
     e.onboarding.visible = false;
     panel_frame(&mut e, vec![], FocusedButton::No);
-    let layout = e.panels;
+    let layout = e.core.panels;
     // Each panel key, with every panel hidden by the mode, brings the chrome
     // back with the layout it had, rather than changing one no one sees.
     for (key, modifiers) in [
@@ -394,7 +394,7 @@ fn panel_keys_bring_the_hidden_chrome_back_as_it_was() {
         panel_frame(&mut e, key_down(key, modifiers), FocusedButton::No);
         panel_frame(&mut e, key_up(key), FocusedButton::No);
         panel_frame(&mut e, vec![], FocusedButton::No);
-        assert_eq!(e.panels, layout, "{modifiers:?} {key:?}");
+        assert_eq!(e.core.panels, layout, "{modifiers:?} {key:?}");
         for panel in [
             WorkspacePanel::Left,
             WorkspacePanel::Right,

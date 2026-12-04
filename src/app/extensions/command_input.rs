@@ -107,11 +107,11 @@ impl Editor {
         if self.module != Module::Develop || self.document.full().is_none() {
             return Err(Error::new("no_document", "Open a photo in Develop first"));
         }
-        let lifecycle = self
+        let lifecycle = self.core
             .extensions
             .lifecycle(extension)
             .ok_or_else(|| Error::new("unknown_action", format!("No extension {extension}")))?;
-        let title = self
+        let title = self.core
             .extensions
             .get(extension)
             .and_then(|e| e.manifest.commands.iter().find(|c| c.id == command))
@@ -168,8 +168,8 @@ impl Editor {
             || self.view.tools_taken() != c.tools
             || self.document.load_id() != c.load
             || self.document.full().is_none()
-            || self.extensions.lifecycle(&c.extension) != Some(c.lifecycle)
-            || self.extensions.ready(&c.extension).is_err();
+            || self.core.extensions.lifecycle(&c.extension) != Some(c.lifecycle)
+            || self.core.extensions.ready(&c.extension).is_err();
         if stale {
             self.end_command_input();
         }
@@ -181,7 +181,7 @@ impl Editor {
     /// does.
     fn command_input_busy(&self) -> bool {
         self.command_input.as_ref().is_some_and(|c| {
-            c.kind == Input::Prompt && self.extensions.command_running(&c.extension)
+            c.kind == Input::Prompt && self.core.extensions.command_running(&c.extension)
         })
     }
 

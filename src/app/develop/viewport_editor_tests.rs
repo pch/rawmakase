@@ -1116,10 +1116,10 @@ fn a_draft_region_stays_in_place_when_the_full_size_image_arrives() -> anyhow::R
     let (_dir, ctx, mut e, [a, _]) = crate::app::testing::two_photo_editor()?;
     e.module = Module::Develop;
     // Only the results sent here arrive: the renderer takes a job and holds it.
-    crate::app::task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    crate::app::task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
     let (taken_tx, taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = crate::app::worker::holding(taken_tx, release);
+    e.core.renderer = crate::app::worker::holding(taken_tx, release);
     e.develop_catalog_photo(a);
     e.document.invalidate_load();
     let (metadata, draft) = photo_of(1600, 1200, true);

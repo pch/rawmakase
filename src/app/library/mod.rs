@@ -2053,6 +2053,7 @@ mod compare;
 mod copy_name;
 mod descriptive;
 pub(in crate::app) mod editable_previews;
+pub(in crate::app) mod editable_previews_worker;
 mod facets;
 mod facets_data;
 pub(crate) mod filmstrip;
@@ -2135,6 +2136,7 @@ pub(in crate::app) mod batch_progress;
 mod collections_tests;
 pub(in crate::app) mod photo_metadata;
 pub(in crate::app) mod preview_build;
+pub(in crate::app) mod preview_build_worker;
 pub(in crate::app) mod refusal;
 pub(in crate::app) mod requests;
 #[cfg(test)]
