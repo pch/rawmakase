@@ -266,6 +266,37 @@ fn xmp_with_ai_denoise_is_refused_at_capture_without_model() {
 }
 
 #[test]
+fn xmp_enabling_detail_panel_over_ai_denoise_recipe_is_detected_at_capture() {
+    use rawmakase_model::model::ai_denoise::AiDenoise;
+    use rawmakase_model::model::panels::{Panel, PanelState};
+    let s = Setup::new();
+    let mut recipe = Recipe {
+        ai_denoise: AiDenoise {
+            enabled: true,
+            amount: 0.5,
+        },
+        ..Recipe::default()
+    };
+    recipe.panels.set(Panel::Detail, PanelState::Off);
+    assert!(!recipe.as_rendered().ai_denoise.renders());
+    let xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Version="18.7"
+    crs:ProcessVersion="15.4"
+    crs:EnableDetail="True"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    let mut req = request("ai-detail.png", None);
+    req["recipe"] = serde_json::json!({ "inline": saved_format::to_text(&recipe) });
+    req["xmp"] = serde_json::json!({ "inline": xmp });
+    let err = s.capture(req).unwrap_err();
+    assert_eq!(err.code(), "missing_model", "{err}");
+    assert_eq!(err.http_status(), 422);
+}
+
+#[test]
 fn local_no_clobber_race_during_publish_reports_conflict_409() {
     let s = Setup::new();
     let job = s.capture(request("race.png", None)).unwrap();

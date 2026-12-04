@@ -115,7 +115,7 @@ where
     // Read on its own thread so a stop signal is seen while stdin is idle.
     // Each line goes over as bytes: one that is not UTF-8 or exceeds
     // `max_line_bytes` is answered, not allowed to end or exhaust the worker.
-    let (lines_tx, lines_rx) = std::sync::mpsc::channel::<Result<Vec<u8>, ()>>();
+    let (lines_tx, lines_rx) = std::sync::mpsc::sync_channel::<Result<Vec<u8>, ()>>(1);
     let mut input = input;
     std::thread::Builder::new()
         .name("rawmakase-worker-stdin".into())

@@ -582,6 +582,22 @@ pub struct CaptureContext<'a> {
     pub staging_dir: &'a Path,
 }
 
+/// Predicts whether `base_recipe` layered with `xmp` may render AI Denoise.
+///
+/// When an XMP preset is present without an explicit Denoise amount, checks the
+/// stored `base_recipe.ai_denoise` (rather than `as_rendered()`) because the
+/// XMP may switch the Detail panel back on (`crs:EnableDetail="True"`),
+/// activating an already-enabled `ai_denoise` setting.
+fn predicts_ai_denoise(base_recipe: Option<&Recipe>, xmp: Option<&CapturedXmp>) -> bool {
+    match xmp {
+        Some(x) => match x.preset.ai_denoise_amount() {
+            Some(amount) => amount > 0.0,
+            None => base_recipe.is_some_and(|r| r.ai_denoise.renders()),
+        },
+        None => base_recipe.is_some_and(|r| r.as_rendered().ai_denoise.renders()),
+    }
+}
+
 /// Checks that `recipe` references no raster mask bitmaps and no generated
 /// retouch patches (neither of which a headless job carries).
 pub fn validate_no_uncarried_mask_assets(recipe: &Recipe) -> Result<(), CaptureError> {
@@ -647,13 +663,7 @@ pub fn capture_job(
         ));
     }
 
-    let recipe_uses_ai = match edit.xmp.as_ref().and_then(|x| x.preset.ai_denoise_amount()) {
-        Some(amount) => amount > 0.0,
-        None => edit
-            .base_recipe
-            .as_ref()
-            .is_some_and(|r| r.as_rendered().ai_denoise.renders()),
-    };
+    let recipe_uses_ai = predicts_ai_denoise(edit.base_recipe.as_deref(), edit.xmp.as_ref());
     let ai_denoise = if recipe_uses_ai {
         let model_dir = ctx.ai_denoise_model_dir.ok_or_else(|| {
             CaptureError::MissingModel(
@@ -1881,15 +1891,7 @@ fn render_to_staged_file(
     // pixels (`Opened::Raw` has not demosaiced yet), so we never drop a
     // reservation while holding a decoded `CameraImage`.
     let mut ai_reserved = job.ai_denoise.is_some();
-    let planned_ai = match job
-        .edit
-        .xmp
-        .as_ref()
-        .and_then(|x| x.preset.ai_denoise_amount())
-    {
-        Some(amount) => amount > 0.0,
-        None => recipe.as_rendered().ai_denoise.renders(),
-    };
+    let planned_ai = predicts_ai_denoise(Some(&recipe), job.edit.xmp.as_ref());
     if planned_ai && !ai_reserved {
         if !matches!(&opened, Opened::Raw(_)) {
             return Err(RenderPhaseError::Failed(
