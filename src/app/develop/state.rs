@@ -77,6 +77,16 @@ pub(in crate::app) struct Document {
     pub(in crate::app) auto_input: Option<Recipe>,
     /// The recipe as Auto last left it; while it is unchanged, Auto has nothing to do.
     pub(in crate::app) auto_applied: Option<Recipe>,
+    /// The last Auto tone estimate computed for the current image and its basis
+    /// ([`crate::develop::auto_tone_basis`]), so Auto or a Shift-double-click again
+    /// with the same basis skips measuring the photo. The estimate still arrives as
+    /// [`crate::app::worker::Event::Auto`], applied outside the edit frame.
+    pub(in crate::app) auto_tone_cache: Option<(Recipe, crate::develop::AutoTone)>,
+    /// Incremented whenever [`Self::set_image`] installs a new image, and captured when
+    /// an Auto job starts, so an estimate from an earlier decode (such as half-size) is
+    /// not cached against a later one.
+    pub(in crate::app) image_generation: u64,
+    pub(in crate::app) auto_started_image: Option<u64>,
     /// The recipe [`Editor::auto_in_effect`] last answered for, and its answer, so the
     /// Basic panel does not rebuild what Auto measures on every frame.
     ///
@@ -1368,6 +1378,8 @@ impl Document {
     }
     pub(crate) fn set_image(&mut self, full: Arc<CameraImage>) {
         self.image = Some(full);
+        self.image_generation += 1;
+        self.auto_tone_cache = None;
         self.color_spread = Default::default();
         // A result belongs to the image it was made for, as does the file it came from.
         self.ai = Default::default();

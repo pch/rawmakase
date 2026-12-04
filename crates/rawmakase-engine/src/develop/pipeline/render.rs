@@ -467,6 +467,62 @@ pub(crate) fn develop_samples_in(
 ) -> Result<Rendered> {
     develop_samples_to(im, r, samples, cancel, weights, PixelOutput::Display, space)
 }
+/// `region` of the output at [`PixelOutput::AutoBasis`] without masks, texture or
+/// photo measurements: samples and processes each pixel in one pass, matching
+/// [`stage_samples`] without allocating intermediate sample buffers or measuring the
+/// scene tone stage that `AutoBasis` replaces.
+pub(crate) fn auto_basis_samples(
+    im: Source,
+    r: &Recipe,
+    g: &Geometry,
+    region: [u32; 4],
+    cancel: Cancel<'_>,
+) -> Result<Rendered> {
+    let [x0, y0, w, h] = region;
+    ensure!(
+        w > 0
+            && h > 0
+            && x0.checked_add(w).is_some_and(|r| r <= g.width)
+            && y0.checked_add(h).is_some_and(|b| b <= g.height),
+        "Invalid viewport region"
+    );
+    let camera = camera_stage(&im.metadata, r);
+    let mut lut = CurveSet::new_for(r, im.metadata.is_rendered());
+    lut.output = PixelOutput::AutoBasis;
+    lut.space = crate::color::OutputSpace::Srgb;
+    let warp = LensWarp::new(&im, r);
+    let mut pixels = vec![[0.; 3]; w as usize * h as usize];
+    pixels.par_iter_mut().enumerate().for_each(|(i, out)| {
+        if cancel.is_cancelled() {
+            return;
+        }
+        let x = x0 + i as u32 % w;
+        let y = y0 + i as u32 / w;
+        let [sx, sy] = g.source(
+            (x as f32 + 0.5) / g.width as f32,
+            (y as f32 + 0.5) / g.height as f32,
+        );
+        if g.outside(sx, sy) {
+            *out = [1.; 3];
+            return;
+        }
+        let (p, pos) = match &warp {
+            Some(w) => (w.sample(im, sx, sy, 0.), w.map.forward(sx, sy)),
+            None => (footprint_sample(im, sx, sy, 0.), [sx, sy]),
+        };
+        *out = if im.empty_at(pos[0], pos[1]) {
+            [1.; 3]
+        } else {
+            process_pixel(p, r, &lut, camera, pos, None)
+        };
+    });
+    cancel.check("Render superseded")?;
+    Ok(Rendered {
+        width: w,
+        height: h,
+        pixels,
+    })
+}
 /// `region` of the output as a dropper samples it at the stage `output` names,
 /// through the same sampling, lens correction, retouching and masks as the render.
 pub(crate) fn stage_samples(
