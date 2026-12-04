@@ -318,7 +318,7 @@ fn hovering_a_profile_in_the_menu_previews_it() {
     let layout = crate::app::develop::panels::inspector::profile_menu::layout(
         &editor.document.profiles,
         &editor.document.profile_groups,
-        &editor.profile_menu,
+        &editor.core.profile_menu,
     );
     let current = editor.document.edit.recipe().profile.clone();
     let (title, other) = layout
@@ -363,7 +363,7 @@ fn clicking_a_previewed_menu_profile_renders_once() {
     let layout = crate::app::develop::panels::inspector::profile_menu::layout(
         &editor.document.profiles,
         &editor.document.profile_groups,
-        &editor.profile_menu,
+        &editor.core.profile_menu,
     );
     let current = editor.document.edit.recipe().profile.clone();
     let (title, other) = layout
@@ -382,7 +382,7 @@ fn clicking_a_previewed_menu_profile_renders_once() {
     controls_frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(at)]);
     std::thread::sleep(crate::app::presets::HOVER_PREVIEW);
     controls_frame(&ctx, &mut editor, vec![]);
-    assert!(editor.presets.preview.is_some());
+    assert!(editor.core.presets.preview.is_some());
     assert_eq!(editor.settings_on_screen().profile.as_ref(), Some(&other));
 
     let before = editor.preview.task.id();
@@ -390,8 +390,8 @@ fn clicking_a_previewed_menu_profile_renders_once() {
     controls_frame(&ctx, &mut editor, down);
     controls_frame(&ctx, &mut editor, up);
     assert_eq!(editor.document.edit.recipe().profile.as_ref(), Some(&other));
-    assert!(editor.presets.preview.is_none());
-    assert!(editor.looks.menu_hover.is_none());
+    assert!(editor.core.presets.preview.is_none());
+    assert!(editor.core.looks.menu_hover.is_none());
     assert_eq!(
         editor.preview.task.id(),
         before + 1,
@@ -407,8 +407,8 @@ fn the_tabs_leave_the_profile_menus_preview_alone() {
     let (_, look) = fuji(&editor).remove(0);
     let m = editor.document.metadata.clone().unwrap();
     let preview = super::chosen(editor.document.edit.recipe(), Some(&look), &m);
-    editor.looks.menu_hover = Some((Some(look), std::time::Instant::now()));
-    editor.presets.preview = Some(preview.clone());
+    editor.core.looks.menu_hover = Some((Some(look), std::time::Instant::now()));
+    editor.core.presets.preview = Some(preview.clone());
     for tab in [
         crate::app::shell::panels::DevelopTab::Presets,
         crate::app::shell::panels::DevelopTab::Looks,
@@ -418,10 +418,14 @@ fn the_tabs_leave_the_profile_menus_preview_alone() {
         ctx.run_ui(Default::default(), |ui| editor.develop_tab_panel(ui, true))
             .textures_delta
             .clear();
-        assert_eq!(editor.presets.preview.as_ref(), Some(&preview), "{tab:?}");
+        assert_eq!(
+            editor.core.presets.preview.as_ref(),
+            Some(&preview),
+            "{tab:?}"
+        );
     }
     editor.end_menu_profile_hover();
-    assert!(editor.presets.preview.is_none());
+    assert!(editor.core.presets.preview.is_none());
 }
 
 /// A frame of the window without Basic's panel (a tool's drawer in its place,
@@ -450,19 +454,19 @@ fn the_menus_preview_ends_when_its_panel_is_not_drawn() {
         window(&mut editor);
         let (_, look) = fuji(&editor).remove(0);
         let m = editor.document.metadata.clone().unwrap();
-        editor.presets.preview = Some(super::chosen(
+        editor.core.presets.preview = Some(super::chosen(
             editor.document.edit.recipe(),
             Some(&look),
             &m,
         ));
-        editor.looks.menu_hover = Some((Some(look), std::time::Instant::now()));
+        editor.core.looks.menu_hover = Some((Some(look), std::time::Instant::now()));
         match away {
             "drawer" => editor.view.set_tool(Tool::Crop),
             _ => editor.module = Module::Library,
         }
         window(&mut editor);
-        assert!(editor.presets.preview.is_none(), "{away}");
-        assert!(editor.looks.menu_hover.is_none(), "{away}");
+        assert!(editor.core.presets.preview.is_none(), "{away}");
+        assert!(editor.core.looks.menu_hover.is_none(), "{away}");
     }
 }
 

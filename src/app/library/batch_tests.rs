@@ -650,7 +650,7 @@ fn quick_develops_auto_negative_levels_levels_each_converted_frame() -> anyhow::
     assert!(!negative_levels_button(&mut e, true));
     assert!(!e.activity.is_busy());
     select(&mut e, &ids);
-    let undo = e.undo_log.len().0;
+    let undo = e.core.undo_log.len().0;
     assert!(negative_levels_button(&mut e, true));
     let progress = e.activity.batch().expect("a batch runs");
     assert_eq!(progress.name(), "Auto Negative Levels");

@@ -51,8 +51,8 @@ fn a_tone_slider_held_with_alt_shows_its_threshold_view_while_held() {
     // and keeps it; Alt let go mid-drag shows the photo again.
     let whites = rail("Whites");
     frame(&ctx, &mut e, alt, button(whites, true, alt));
-    crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
-        e.document.edit.recipe_mut().contrast = 0.2;
+    e.change_edit(None, |r| {
+        r.contrast = 0.2;
     });
     assert_eq!(e.overlay(), highlights);
     frame(&ctx, &mut e, none, vec![]);

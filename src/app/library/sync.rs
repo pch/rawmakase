@@ -1276,9 +1276,10 @@ impl Editor {
         let name = BatchChange::NegativeLevels.name();
         match converted {
             Err(e) => self
+                .core
                 .messages
                 .fail(format!("{name}: the catalog could not be read: {e:#}")),
-            Ok(converted) if converted.is_empty() => self.messages.warn_with_detail(
+            Ok(converted) if converted.is_empty() => self.core.messages.warn_with_detail(
                 format!("{name}: none of the selected photos has a negative conversion"),
                 "Convert a frame in Develop's Negative panel, then sync its conversion to \
                  the others"

@@ -1547,7 +1547,7 @@ fn a_render_of_a_view_left_mid_drag_never_shows() {
     // Whites held with Alt: its threshold view's render is taken and runs.
     in_edit_frame(&ctx, &mut e, |e| {
         e.view.alt_view = Some(AltView::Threshold(ClipSide::Highlights));
-        e.document.edit.recipe_mut().whites = 0.2;
+        e.change_edit(None, |r| r.whites = 0.2);
     });
     let threshold = e.preview.task.id();
     assert_eq!(
@@ -1557,7 +1557,7 @@ fn a_render_of_a_view_left_mid_drag_never_shows() {
     // Alt let go while the slider moves on, in one frame.
     in_edit_frame(&ctx, &mut e, |e| {
         e.view.alt_view = None;
-        e.document.edit.recipe_mut().whites = 0.3;
+        e.change_edit(None, |r| r.whites = 0.3);
     });
     assert!(e.preview.task.id() > threshold);
     assert!(
@@ -1836,7 +1836,8 @@ fn a_failed_render_after_an_alt_view_leaves_none_of_its_frames() {
             "the canvas says so, not that it is loading"
         );
         // Dismissing the top bar's error leaves the canvas saying it.
-        e.messages
+        e.core
+            .messages
             .settle(crate::app::shell::messages::Topic::Render);
         assert_eq!(e.placeholder_failure(), Some("Couldn't show this photo"));
     }
@@ -1847,9 +1848,7 @@ fn a_failed_render_after_an_alt_view_leaves_none_of_its_frames() {
         ..(*crate::app::testing::blue_image()).clone()
     });
     e.document.set_image(fast);
-    in_edit_frame(&ctx, &mut e, |e| {
-        e.document.edit.recipe_mut().exposure = 0.5
-    });
+    e.change_edit(None, |r| r.exposure = 0.5);
     fail(&mut e);
     assert_eq!(
         e.placeholder_failure(),
@@ -1858,9 +1857,7 @@ fn a_failed_render_after_an_alt_view_leaves_none_of_its_frames() {
     );
     // A frame of the photo ends it.
     e.document.set_image(crate::app::testing::blue_image());
-    in_edit_frame(&ctx, &mut e, |e| {
-        e.document.edit.recipe_mut().exposure = 0.6
-    });
+    e.change_edit(None, |r| r.exposure = 0.6);
     fail(&mut e);
     assert!(e.placeholder_failure().is_some());
     land(&mut e, worker::RenderStage::Fit);
