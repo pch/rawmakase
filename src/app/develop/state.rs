@@ -307,8 +307,17 @@ pub(in crate::app) struct Pending {
     /// The AI Denoise result the render was given.
     pub(in crate::app) ai: RenderedAi,
     /// A slider's Alt view ([`AltView`]): not the photo, so it must not overwrite
-    /// the edit's histogram, vectorscope or samples.
+    /// the edit's vectorscope or samples.
     pub(in crate::app) alt_view: bool,
+    /// Whether the render's histogram is the edit's: all but a Sharpening view's and
+    /// an HDR master's threshold view's. A threshold view's of the SDR rendition is the
+    /// photo it replaces, judged from the render it shows; an HDR master's comes
+    /// unjudged, as the HDR histogram measures the master apart.
+    pub(in crate::app) measures: bool,
+    /// A slider's threshold view of the HDR master, and how it judged it, which
+    /// follows the display's headroom as the master does.
+    pub(in crate::app) threshold_hdr:
+        Option<(crate::rendered::ClipSide, crate::develop::HdrThreshold)>,
 }
 /// What a slider held with Alt (Option) shows in place of the photo, as in
 /// Lightroom.
@@ -330,6 +339,8 @@ impl Default for Pending {
             crop: [0., 0., 1., 1.],
             ai: RenderedAi::None,
             alt_view: false,
+            measures: true,
+            threshold_hdr: None,
         }
     }
 }
@@ -368,6 +379,10 @@ pub(in crate::app) struct PreviewState {
     pub(in crate::app) task: crate::app::task::Task,
     /// The last whole-photo render, always drawn so zooming never shows a gap.
     pub(in crate::app) texture: Option<Picture>,
+    /// The threshold view of the HDR master the last frame to land shows
+    /// ([`Pending::threshold_hdr`]), which the Basic panel's note names.
+    pub(in crate::app) shown_threshold_hdr:
+        Option<(crate::rendered::ClipSide, crate::develop::HdrThreshold)>,
     /// Whether `texture` is a slider's Alt view rather than the photo: the first
     /// region of the photo to land over it lets it go, as zoomed in nothing else
     /// would replace it.
@@ -454,6 +469,7 @@ impl Default for PreviewState {
             task: Default::default(),
             texture: None,
             texture_alt_view: false,
+            shown_threshold_hdr: None,
             region: None,
             region_alt_view: false,
             failed: false,
@@ -1084,6 +1100,7 @@ impl PreviewState {
     }
     /// Lets go of the frames of a slider's Alt view, whole and region.
     pub(in crate::app) fn forget_alt_view_frames(&mut self) {
+        self.shown_threshold_hdr = None;
         if std::mem::take(&mut self.texture_alt_view) {
             self.texture = None;
         }
@@ -1097,6 +1114,7 @@ impl PreviewState {
         self.overtaken.clear();
         self.texture = None;
         self.texture_alt_view = false;
+        self.shown_threshold_hdr = None;
         self.region = None;
         self.region_alt_view = false;
         self.failed = false;

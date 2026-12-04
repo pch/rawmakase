@@ -85,8 +85,24 @@ uniform! {
         halo: f32,
         dark: f32,
         grain_fine: f32,
-        pad3: u32,
-        pad4: u32,
+        /// `OutputSpace` code of the developed pixels: 0 sRGB, 2 ProPhoto.
+        output_space: u32,
+        /// A threshold view in place of the photo: 0 none, 1 the highlights', 2 the
+        /// shadows' ([`crate::develop::threshold::view`]).
+        view: u32,
+        /// [`crate::rendered::ClipSide::romm_cutoff`] of that view's side.
+        view_cutoff: f32,
+        pad5: u32,
+        pad6: u32,
+        pad7: u32,
+        /// 1 when `judged` holds the photo's ProPhoto render, which the histogram and
+        /// the clipping overlay judge in Melissa RGB ([`crate::rendered::Judged`]).
+        judge: u32,
+        /// [`crate::rendered::ClipSide::romm_cutoff`] of the highlights and the
+        /// shadows: the histogram's clipped counts and the overlay judge against them.
+        high_cutoff: f32,
+        low_cutoff: f32,
+        pad8: u32,
     }
 }
 
@@ -109,7 +125,9 @@ uniform! {
         /// The HDR limit's peak and the display's headroom, over graphics white.
         peak: f32,
         headroom: f32,
-        pad0: u32,
+        /// 1 writes the master, after the limit, back into the developed pixels
+        /// instead of the window's texture ([`super::Processor::master_hdr`]).
+        master: u32,
         pad1: u32,
         /// Linear ProPhoto to linear sRGB primaries, row by row.
         m00: f32,
@@ -249,6 +267,21 @@ mod tests {
         assert_eq!(size, std::mem::size_of::<PresentParams>());
     }
 
+    /// WGSL assumes finite math: a constant expression that is NaN or infinite is a
+    /// shader-creation error on a validator that enforces it (Dawn), though Naga
+    /// accepts it, so the HDR present pass writes no such constant.
+    #[test]
+    fn the_hdr_present_pass_holds_no_constant_nan_or_infinity() {
+        let source = include_str!("present_hdr.wgsl").to_lowercase();
+        for pattern in [
+            "bitcast<f32>(0x7f",
+            "bitcast<f32>(0xff",
+            "0.0 / 0.0",
+            "1.0 / 0.0",
+        ] {
+            assert!(!source.contains(pattern), "{pattern}");
+        }
+    }
     #[test]
     fn hdr_present_params_match_the_shader() {
         let (members, size) = shader_params(include_str!("present_hdr.wgsl"));

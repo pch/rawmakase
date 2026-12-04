@@ -484,7 +484,9 @@ impl Editor {
         };
         match self.view.alt_view {
             Some(AltView::Sharpening(view)) => return Overlay::Sharpening(view),
-            Some(AltView::Threshold(side)) => return Overlay::Threshold(side),
+            Some(AltView::Threshold(side)) => {
+                return Overlay::Threshold(side, self.hdr_threshold());
+            }
             None => {}
         }
         match self.view.tool() {
@@ -625,6 +627,8 @@ impl Editor {
                     crop: geometry.crop(),
                     ai: rendered_ai,
                     alt_view: overlay.replaces_photo(),
+                    measures: overlay.measures(),
+                    threshold_hdr: threshold_hdr(overlay),
                 },
             );
             self.request_ai_denoise(&image, &geometry, region);
@@ -843,5 +847,16 @@ mod editable_preview_editor_tests;
 fn oriented(slot: &mut Option<Picture>, orientation: Option<Orientation>) {
     if let Some(picture) = slot {
         picture.orientation = orientation;
+    }
+}
+
+/// The end and judgment of `overlay`, if it is a slider's threshold view of the HDR
+/// master.
+pub(in crate::app) fn threshold_hdr(
+    overlay: crate::app::worker::Overlay,
+) -> Option<(crate::rendered::ClipSide, crate::develop::HdrThreshold)> {
+    match overlay {
+        crate::app::worker::Overlay::Threshold(side, Some(hdr)) => Some((side, hdr)),
+        _ => None,
     }
 }

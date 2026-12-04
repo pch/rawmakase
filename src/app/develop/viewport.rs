@@ -1531,6 +1531,24 @@ impl crate::app::Editor {
             "a visualization is shown",
         )
     }
+    /// How a slider's threshold view judges the edit, as Lightroom's does: an edit with
+    /// HDR on whose master renders, unless Preview for SDR display is on, by its
+    /// master's light above white and the display's headroom now, which the histogram
+    /// and readout mark too (1 where no HDR shows), to a tenth of a stop; `None`
+    /// judges its SDR rendition.
+    pub(in crate::app) fn hdr_threshold(&self) -> Option<crate::develop::HdrThreshold> {
+        if self.view.sdr_preview || self.module != Module::Develop {
+            return None;
+        }
+        let image = self.document.full()?;
+        let recipe = self.effective_recipe();
+        crate::develop::check_hdr_master(image, &recipe.checked().ok()?).ok()?;
+        let stops = (self.view.hdr_display.shown_headroom().log2() * 10.).round() / 10.;
+        Some(crate::develop::HdrThreshold {
+            headroom: stops.exp2(),
+            visualize: self.view.visualize_hdr,
+        })
+    }
     /// The HDR preview due for `recipe` of `image`, shown as `part` with `under` it
     /// (see [`HdrDue`]), or why its SDR rendition shows.
     pub(in crate::app) fn hdr_due_for(
@@ -1688,7 +1706,9 @@ impl crate::app::Editor {
     pub(in crate::app) fn follow_hdr_display(&mut self) {
         if self.module == Module::Develop
             && self.document.full().is_some()
-            && self.hdr_preview_due().ok().map(|due| due.key.headroom()) != self.preview.last_hdr
+            && (self.hdr_preview_due().ok().map(|due| due.key.headroom()) != self.preview.last_hdr
+                || crate::app::develop::workflow::threshold_hdr(self.overlay())
+                    != self.preview.pending.threshold_hdr)
         {
             self.schedule();
         }
@@ -1697,6 +1717,14 @@ impl crate::app::Editor {
     pub(in crate::app) fn hdr_presentation(
         &self,
     ) -> crate::app::develop::hdr_preview::Presentation {
+        // The view shown, not the slider's: a slider sets its Alt view again only as
+        // it is drawn, after the panels read this.
+        if let Some((side, hdr)) = self.preview.shown_threshold_hdr {
+            return crate::app::develop::hdr_preview::Presentation::Threshold {
+                side,
+                visualize: hdr.visualize,
+            };
+        }
         let due = self.hdr_preview_due();
         let gpu = self.gpu_hdr_shown(due.as_ref().ok(), None);
         self.presentation_of(due, None, gpu)
@@ -1781,6 +1809,15 @@ impl crate::app::Editor {
         gpu: GpuHdr,
     ) {
         use crate::app::develop::hdr_preview::Part;
+        // A slider's threshold view of the master marks the light the display shows
+        // by its headroom, which macOS reports only while EDR is asked for, and the
+        // master shows again when the slider is let go.
+        if matches!(
+            self.overlay(),
+            crate::app::worker::Overlay::Threshold(_, Some(_))
+        ) {
+            self.view.hdr_shown = true;
+        }
         let Ok(due) = due else {
             return;
         };

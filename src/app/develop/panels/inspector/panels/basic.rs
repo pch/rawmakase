@@ -684,6 +684,18 @@ fn presentation_note(shown: &crate::app::develop::hdr_preview::Presentation) -> 
         Presentation::Rendering => "Showing the SDR rendition while HDR renders".to_owned(),
         Presentation::Failed(e) => format!("Showing the SDR rendition. HDR preview failed: {e}"),
         Presentation::Sdr(why) => format!("Showing the SDR rendition: {why}"),
+        Presentation::Threshold {
+            side: crate::rendered::ClipSide::Shadows,
+            ..
+        } => "Showing the master's crushed channels".to_owned(),
+        Presentation::Threshold {
+            visualize: false, ..
+        } => "Showing the master's light above white: orange where this display shows it, \
+              red beyond"
+            .to_owned(),
+        Presentation::Threshold {
+            visualize: true, ..
+        } => "Showing the master's light above white by its stops".to_owned(),
     }
 }
 
