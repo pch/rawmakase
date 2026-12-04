@@ -284,10 +284,14 @@ white on a display without HDR, or while the window shows the SDR rendition) is
 dimmed under a red bar, as Lightroom marks what the display can't show. The
 highlight triangle stays unlit wherever the master judges the clipping warning,
 the SDR histogram shown while the HDR one renders included, as Lightroom Classic
-15.6's did in every HDR state measured (on DSCF2959 and on a synthetic TIFF whose light reached beyond the
-display's headroom), though Adobe's documentation says it lights yellow or red; a
-click or hover still shows its warning, which marks that light
+15.6's did for light within and beyond the display's headroom (on DSCF2959 and on a
+synthetic TIFF), though Adobe's documentation says it lights yellow or red; a click
+or hover still shows its warning, which marks that light
 ([Clipping warning](#clipping-warning)). The shadow triangle works as in SDR.
+Lightroom's does light, white, in one state RAWmakase doesn't reach: its HDR
+histogram spans a fixed four stops or so whatever the limit, and with a limit
+above that (5.3 or 8 on DSCF2959 at Exposure +3.45) light past its right end lights
+the triangle; RAWmakase's histogram ends at the limit, where light is flattened.
 
 The RGB readout under the histogram reads the master too: from the HDR preview shown
 there (its 100% region, or the whole photo, kept as half floats), otherwise from the
