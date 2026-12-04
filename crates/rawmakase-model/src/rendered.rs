@@ -494,7 +494,7 @@ pub const WHITE_ROUNDING: f32 = 1.001;
 /// channels above it by stops above white. Channels are the master's in linear sRGB
 /// primaries, as the HDR preview shows them; negative values count as 0. Nothing in
 /// it depends on a display: headroom is applied by whoever draws it
-/// ([`HdrHistogram::above`]).
+/// ([`HdrHistogram::above`], [`HdrHistogram::brightest`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct HdrHistogram {
     /// 256 bins per channel from 0 to graphics white, by sRGB-encoded value.
@@ -767,6 +767,27 @@ mod tests {
         assert_eq!(h.above(0.), [3; 3]);
         assert_eq!(h.above(-1.), [3; 3]);
         assert_eq!(h.above(8.), [0; 3]);
+        // Nothing past the four stops shown, the top at the limit included; the
+        // brightest channel is the one at the limit.
+        assert_eq!(h.past_shown, [0; 3]);
+        assert!((h.brightest - 15.99).abs() < 0.05, "{}", h.brightest);
+        let past = HdrImage {
+            width: 2,
+            height: 1,
+            pixels: vec![[16.; 3], [16.5, 0.5, 0.5]],
+            peak: 256.,
+        }
+        .histogram();
+        // A neutral channel at four stops is no further, through the rounding.
+        assert_eq!(past.past_shown, [1, 0, 0]);
+        let dim = HdrImage {
+            width: 1,
+            height: 1,
+            pixels: vec![[0.5; 3]],
+            peak: 16.,
+        }
+        .histogram();
+        assert_eq!(dim.brightest, 0., "none above white");
         // Light beyond the bins' 8 stops lands in the last; a pixel that isn't a
         // number counts as black.
         let bright = HdrImage {

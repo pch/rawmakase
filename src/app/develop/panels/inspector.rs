@@ -203,7 +203,8 @@ impl Editor {
                     0.,
                     BEYOND_HEADROOM,
                 );
-                if shown > 0.05 {
+                // The headroom's own line, where it falls within the histogram.
+                if shown > 0.05 && shown < HDR_SPAN {
                     painter.line_segment(line(x), Stroke::new(1., Color32::from_white_alpha(140)));
                 }
             }
@@ -1448,12 +1449,13 @@ const HDR_SPAN: f32 = crate::rendered::HDR_SHOWN_STOPS;
 /// beyond the headroom too; otherwise nowhere.
 fn beyond_marked_from(h: &crate::rendered::HdrHistogram, headroom: f32) -> Option<f32> {
     let shown = headroom.log2();
-    if shown < HDR_SPAN {
-        return Some(shown);
-    }
     let last = HDR_SPAN - 1. / crate::rendered::HDR_BINS_PER_STOP as f32;
-    // Beyond the rounding light at the headroom gets through the primaries.
-    (h.brightest > headroom * crate::rendered::WHITE_ROUNDING).then_some(last)
+    // Light past the headroom, beyond the rounding light at it gets through the
+    // primaries, marks the last bar whole wherever the headroom falls in it.
+    if h.brightest > headroom * crate::rendered::WHITE_ROUNDING {
+        return Some(shown.min(last));
+    }
+    (shown < HDR_SPAN).then_some(shown)
 }
 
 /// Where `stops` above graphics white falls across an HDR histogram:
@@ -1491,20 +1493,24 @@ fn hdr_columns(h: &crate::rendered::HdrHistogram) -> Vec<Column> {
     use crate::rendered::HDR_BINS_PER_STOP;
     let per = HDR_BINS_PER_STOP as f32;
     let n = ((HDR_SPAN * per) as usize).clamp(1, h.hdr[0].len());
-    let bins = h.hdr.map(|c| c[..n].to_vec());
+    // The last bar holds its bin and the light past the span, unsmoothed: light
+    // flattened at the end, which a primaries conversion splits across it, stays
+    // there, and sets no scale.
+    let bins = h.hdr.map(|c| c[..n - 1].to_vec());
     let mut columns = sdr_columns(&h.sdr, 0., SDR_SHARE);
     columns.extend(spread(
         &bins,
         |i| (hdr_x(i as f32 / per), hdr_x((i + 1) as f32 / per)),
-        |i| i + 1 < n,
+        |_| true,
     ));
-    // Light past the span, after smoothing: it piles in the last bar alone.
-    if let Some(last) = columns.last_mut() {
-        let width = ((last.to - last.from) * 256.).max(1e-6);
-        for (count, c) in last.counts.iter_mut().zip(&h.hdr) {
-            *count += c[n..].iter().sum::<u32>() as f32 / width;
-        }
-    }
+    let (from, to) = (hdr_x((n - 1) as f32 / per), hdr_x(n as f32 / per));
+    let width = ((to - from) * 256.).max(1e-6);
+    columns.push(Column {
+        from,
+        to,
+        counts: h.hdr.map(|c| c[n - 1..].iter().sum::<u32>() as f32 / width),
+        scaled: false,
+    });
     columns
 }
 
@@ -1613,6 +1619,25 @@ mod histogram_tests {
         assert!(scale <= 20., "{scale}");
     }
 
+    /// Neutral light flattened at a four-stop limit, which the conversion to sRGB
+    /// primaries splits across the end, stays in the last bar: none is smoothed into
+    /// the bar before it, which sets the scale.
+    #[test]
+    fn light_at_four_stops_stays_in_the_last_bar() {
+        let mut pixels = vec![[15.9999; 3]; 4000];
+        pixels.extend(vec![[0.5; 3]; 20]);
+        let master = crate::rendered::HdrImage {
+            width: pixels.len() as u32,
+            height: 1,
+            pixels,
+            peak: 16.,
+        };
+        let columns = hdr_columns(&master.histogram());
+        let n = columns.len();
+        assert_eq!(columns[n - 2].counts, [0.; 3]);
+        assert!(columns[n - 1].counts.iter().all(|&c| c > 0.));
+    }
+
     /// Where the display shows four stops or more, what it can't show of the light
     /// piled past them is still marked, at the last bar; light within it isn't.
     #[test]
@@ -1638,6 +1663,8 @@ mod histogram_tests {
             None,
             "at the headroom"
         );
+        // A headroom within the last bar, light past it piled there: the whole bar.
+        assert_eq!(beyond_marked_from(&master(32.), 15.99), Some(last));
     }
 }
 

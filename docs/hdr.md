@@ -285,8 +285,10 @@ change shows at once and renders nothing: what lies beyond it (all light above
 white on a display without HDR, or while the window shows the SDR rendition) is
 dimmed under a red bar, as Lightroom marks what the display can't show; on a
 display with four stops of headroom or more, the last bar is marked so while the
-light piled in it lies beyond the headroom. That light is added to the last bar
-alone, after the bars are smoothed, and sets no scale. Wherever
+light piled in it lies beyond the headroom, the whole bar wherever the headroom
+falls in it. The last bar, which holds its bin and that light, isn't smoothed with
+the bar before it and sets no scale, so light flattened at a four-stop limit, which
+the conversion to sRGB primaries splits across the end, stays there. Wherever
 the master judges the clipping warning, the highlight triangle lights only for light
 past the histogram's four stops, by its channels (white when all three reach
 there; a neutral channel at the end, which the conversion to the histogram's
