@@ -85,8 +85,24 @@ uniform! {
         halo: f32,
         dark: f32,
         grain_fine: f32,
-        pad3: u32,
-        pad4: u32,
+        /// `OutputSpace` code of the developed pixels: 0 sRGB, 2 ProPhoto.
+        output_space: u32,
+        /// A threshold view in place of the photo: 0 none, 1 the highlights', 2 the
+        /// shadows' ([`crate::develop::threshold::view`]).
+        view: u32,
+        /// [`crate::rendered::ClipSide::romm_cutoff`] of that view's side.
+        view_cutoff: f32,
+        pad5: u32,
+        pad6: u32,
+        pad7: u32,
+        /// 1 when `judged` holds the photo's ProPhoto render, which the histogram and
+        /// the clipping overlay judge in Melissa RGB ([`crate::rendered::Judged`]).
+        judge: u32,
+        /// [`crate::rendered::ClipSide::romm_cutoff`] of the highlights and the
+        /// shadows: the histogram's clipped counts and the overlay judge against them.
+        high_cutoff: f32,
+        low_cutoff: f32,
+        pad8: u32,
     }
 }
 

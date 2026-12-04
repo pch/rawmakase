@@ -263,3 +263,69 @@ fn a_sharpening_view_render_keeps_histogram_scope_and_samples() {
     );
     assert_eq!(e.preview.samples.as_ref(), Some(&sample_pixels));
 }
+
+/// A threshold view's render keeps the histogram live, as Lightroom does while a
+/// slider is held with Alt: the renderer judges the photo from the render the view
+/// shows. The vectorscope frame and readout samples, which it can't give, stay.
+#[test]
+fn a_threshold_view_render_keeps_the_histogram_live() {
+    let ctx = egui::Context::default();
+    let (mut e, _) = crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+    let recipe = e.effective_recipe();
+    let out = crate::rendered::Rendered {
+        width: 4,
+        height: 4,
+        pixels: vec![[0.6, 0.4, 0.2]; 16],
+    };
+    e.show_rendered(&out, recipe.clone());
+    let before_scope = crate::app::develop::vectorscope::Key::of_frame(
+        e.preview.scope.as_ref().expect("scope frame"),
+    );
+    e.preview.samples_requested = true;
+    let sample_pixels = image::RgbImage::from_pixel(4, 4, image::Rgb([150, 100, 50]));
+    e.preview.keep_samples(false, Some(sample_pixels.clone()));
+    e.preview.samples_recipe = Some(recipe);
+
+    e.view.alt_view = Some(crate::app::develop::state::AltView::Threshold(
+        crate::rendered::ClipSide::Highlights,
+    ));
+    // Only the result sent here arrives: the renderer takes the job and holds it.
+    crate::app::task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    let (taken_tx, taken) = std::sync::mpsc::channel();
+    let (_release, release) = std::sync::mpsc::channel();
+    e.renderer = crate::app::worker::holding(taken_tx, release);
+    e.schedule();
+    assert_eq!(
+        taken.recv_timeout(std::time::Duration::from_secs(5)),
+        Ok(e.preview.task.id())
+    );
+    let id = e.preview.task.id();
+    let mut held = crate::rendered::Histogram::EMPTY;
+    held.add([1.; 3]);
+    e.tx.send(crate::app::worker::Event::Rendered {
+        id,
+        pane: crate::app::worker::Pane::After,
+        preview: crate::app::worker::PreviewSurface::CpuRgb8 {
+            image: out.clone(),
+            display_rgb: vec![255; 4 * 4 * 3],
+            navigator: None,
+        },
+        histogram: Box::new(held),
+        thumbnail: None,
+        samples: None,
+        scope: None,
+        stage: crate::app::worker::RenderStage::Fit,
+        status: String::new(),
+    })
+    .unwrap();
+    e.events(&ctx);
+    assert_eq!(e.preview.histogram, held, "the histogram counts on");
+    assert!(
+        e.preview
+            .scope
+            .as_ref()
+            .is_some_and(|s| crate::app::develop::vectorscope::Key::of_frame(s) == before_scope),
+        "vectorscope frame kept"
+    );
+    assert_eq!(e.preview.samples.as_ref(), Some(&sample_pixels));
+}

@@ -30,9 +30,15 @@ pub struct PreviewRenderer {
     /// ([`Self::set_threshold`]).
     threshold: Option<crate::rendered::ClipSide>,
     /// Whether a threshold view's render made the CPU noise-reduced copy `retouch`
-    /// holds: a view reads the photo back where a presented render keeps it on the
-    /// GPU alone, and the copy goes when the view ends.
+    /// holds: a view rendered without a display, or one the GPU can't present, reads
+    /// the photo back where a presented render keeps it on the GPU alone, and the copy
+    /// goes when the view ends.
     threshold_denoised: bool,
+    /// Whether the render under way is the photo's ProPhoto render, which judges it in
+    /// Melissa RGB for its histogram and clipping warnings ([`Self::output`]).
+    judging: bool,
+    /// Whether pixels leave unjudged ([`Self::set_judged`]).
+    unjudged: bool,
     /// An HDR file's master on the GPU ([`HdrFileScenes`]), apart from the stages and
     /// caches its SDR rendition renders with, so the two don't replace each other's.
     hdr_files: HdrFileScenes,
@@ -118,8 +124,9 @@ pub(crate) struct Backend {
     /// develop keep working.
     pub(crate) pyramid_fallback: Option<String>,
     /// Keep a GPU-only noise-reduced photo on the device when a render reads it back:
-    /// set while a threshold view shows, which reads it back only for as long as it
-    /// shows, so the photo's renders after it don't run noise reduction again.
+    /// set while a threshold view shows, whose renders without a display read it back
+    /// only for as long as it shows, so the photo's renders after it don't run noise
+    /// reduction again.
     pub(crate) keep_denoised: bool,
 }
 /// What preview stages keep between renders: the stage cache and the GPU backend, and
@@ -134,9 +141,33 @@ pub(crate) struct Stages<'a> {
     pub(crate) hdr: Option<f32>,
     /// Crop override for negative measurements while displaying the uncropped frame.
     pub(crate) measure_crop: Option<super::MeasureCrop>,
-    /// The space the pixels are encoded in: sRGB, or ProPhoto for a threshold view
-    /// ([`PreviewRenderer::set_threshold`]), which is never presented.
-    pub(crate) space: crate::color::OutputSpace,
+    /// The threshold view the render shows in place of the photo
+    /// ([`PreviewRenderer::set_threshold`]), if any.
+    pub(crate) threshold: Option<crate::rendered::ClipSide>,
+    /// The render judges the photo in Melissa RGB for its histogram and clipping
+    /// warnings ([`PreviewRenderer::output`]): in ProPhoto, as a threshold view, but
+    /// never presented.
+    pub(crate) judging: bool,
+    /// Whether a presented frame of the whole photo counts its histogram, which a
+    /// caller with none to show turns off ([`PreviewRenderer::set_judged`]).
+    pub(crate) histogram: bool,
+}
+impl Stages<'_> {
+    /// Whether the render is judged in Melissa RGB: a threshold view's, or the
+    /// photo's ProPhoto render for its histogram. It renders in ProPhoto and marks
+    /// the pixels outside the photo ([`super::threshold::mark_outside`]).
+    pub(crate) fn judged(&self) -> bool {
+        self.threshold.is_some() || self.judging
+    }
+    /// The space the pixels are encoded in: sRGB, or ProPhoto for a render judged
+    /// in Melissa RGB ([`Self::judged`]).
+    pub(crate) fn space(&self) -> crate::color::OutputSpace {
+        if self.judged() {
+            crate::color::OutputSpace::ProPhoto
+        } else {
+            crate::color::OutputSpace::Srgb
+        }
+    }
 }
 /// Pixel budget of a reduced 100% drag preview.
 const PREVIEW_PIXELS: u64 = 600_000;
@@ -371,8 +402,9 @@ impl PreviewRenderer {
     }
     /// Lightroom's threshold view of `side` in place of the photo, while a Basic tone
     /// slider is held with Alt; `None` renders the photo. The view renders in ProPhoto
-    /// and is judged in Melissa RGB ([`super::threshold`]): it is never presented on
-    /// the GPU, is always SDR, and its ProPhoto pixels never leave the renderer.
+    /// and is judged in Melissa RGB ([`super::threshold`]), presented on the GPU as
+    /// the photo is, or judged on the CPU from its pixels. It is always SDR, and its
+    /// ProPhoto pixels never leave the renderer.
     pub fn set_threshold(&mut self, side: Option<crate::rendered::ClipSide>) {
         if side.is_none() && std::mem::take(&mut self.threshold_denoised) {
             self.retouch.forget_denoised();
@@ -380,44 +412,120 @@ impl PreviewRenderer {
         self.threshold = side;
         self.backend.keep_denoised = side.is_some();
     }
-    /// The space the stages render in: ProPhoto for a threshold view.
+    /// Whether the pixels [`Self::render_to`] gives come judged in Melissa RGB, and a
+    /// frame of the whole photo counts its histogram, as they do unless this turns it
+    /// off: judging the photo renders it once more, in ProPhoto, which a caller with
+    /// no histogram or clipping warnings doesn't need. Unjudged pixels come with an
+    /// empty [`crate::rendered::Judged`]; a frame with clipping warnings still judges
+    /// them.
+    pub fn set_judged(&mut self, judged: bool) {
+        self.unjudged = !judged;
+    }
+    /// The space the stages render in: ProPhoto for a threshold view and for judging
+    /// the photo.
     fn space(&self) -> crate::color::OutputSpace {
-        match self.threshold {
-            Some(_) => crate::color::OutputSpace::ProPhoto,
-            None => crate::color::OutputSpace::Srgb,
+        if self.threshold.is_some() || self.judging {
+            crate::color::OutputSpace::ProPhoto
+        } else {
+            crate::color::OutputSpace::Srgb
         }
     }
-    /// The recipe a render shows: a threshold view judges the swatches as they
-    /// adjust the photo, as an export does, since Visualize Range draws on sRGB
-    /// values.
+    /// The recipe a render shows: a ProPhoto render, which judges clipping, takes
+    /// the swatches as they adjust the photo, as an export does, since Visualize
+    /// Range draws on sRGB values.
     fn shown<'a>(&self, recipe: &'a Recipe) -> std::borrow::Cow<'a, Recipe> {
         use crate::model::point_color::{SwatchView, without_visualization};
         let visualized = recipe
             .point_colors
             .iter()
             .any(|p| p.view != SwatchView::Adjust);
-        if self.threshold.is_none() || !visualized {
+        if self.space() == crate::color::OutputSpace::Srgb || !visualized {
             return std::borrow::Cow::Borrowed(recipe);
         }
         let mut recipe = recipe.clone();
         without_visualization(&mut recipe.point_colors);
         std::borrow::Cow::Owned(recipe)
     }
-    /// A render's view: the photo, or its threshold view. `denoised` is the CPU
-    /// noise-reduced copy kept before the render ([`super::retouch::RetouchCache::denoised_count`]):
-    /// a threshold view's render that made another one notes it.
-    fn viewed(&mut self, out: Result<Rendering>, denoised: Option<u64>) -> Result<Rendering> {
+    /// Notes a threshold view's render that made a CPU noise-reduced copy: `denoised`
+    /// is the copy kept before the render ([`super::retouch::RetouchCache::denoised_count`]).
+    fn note_denoised(&mut self, denoised: Option<u64>) {
         let now = self.retouch.denoised_count();
         if self.threshold.is_some() && now.is_some() && now != denoised {
             self.threshold_denoised = true;
         }
+    }
+    /// What pixels show: the photo, or its threshold view of the ProPhoto render.
+    fn view(&self, pixels: Rendered) -> Rendered {
         match self.threshold {
-            None => out,
-            Some(side) => Ok(Rendering::pixels(super::threshold::view(
-                out?.into_pixels()?,
-                side,
-            ))),
+            Some(side) => super::threshold::view(pixels, side),
+            None => pixels,
         }
+    }
+    /// `out` as it leaves the renderer. Pixels come judged in Melissa RGB, as the
+    /// threshold view judges them: a view's from the ProPhoto render it shows, so the
+    /// histogram counts on while it shows; the photo's from its ProPhoto render, which
+    /// `judge` makes. A frame was judged on the GPU.
+    fn output(
+        &mut self,
+        out: Rendering,
+        judge: impl FnOnce(&mut Self) -> Result<Rendering>,
+    ) -> Result<Output> {
+        let pixels = match out {
+            Rendering::Pixels(pixels) => pixels,
+            Rendering::Frame(frame) => return Ok(Output::Frame(frame)),
+            Rendering::Hdr(_) => anyhow::bail!("An SDR render gave an HDR master"),
+        };
+        if self.unjudged {
+            return Ok(Output::Pixels(self.view(pixels), Default::default()));
+        }
+        if self.threshold.is_some() {
+            let judged = crate::rendered::Judged::of(&pixels.pixels);
+            return Ok(Output::Pixels(self.view(pixels), judged));
+        }
+        // Whether the render used the GPU is the photo's: the judging render, which
+        // may finish on the CPU, doesn't take that away.
+        let used_gpu = self.backend.used_gpu;
+        let prophoto = self.judging(judge);
+        self.backend.used_gpu |= used_gpu;
+        let prophoto = prophoto?.into_pixels()?;
+        anyhow::ensure!(
+            (prophoto.width, prophoto.height) == (pixels.width, pixels.height),
+            "The photo's ProPhoto render has another size"
+        );
+        let judged = crate::rendered::Judged::of(&prophoto.pixels);
+        Ok(Output::Pixels(pixels, judged))
+    }
+    /// `render`, a render of the photo in ProPhoto that judges it in Melissa RGB,
+    /// back in the photo's space afterwards, even after a panic.
+    fn judging<T>(&mut self, render: impl FnOnce(&mut Self) -> T) -> T {
+        struct Judging<'a>(&'a mut PreviewRenderer);
+        impl Drop for Judging<'_> {
+            fn drop(&mut self) {
+                self.0.judging = false;
+            }
+        }
+        let judging = Judging(self);
+        judging.0.judging = true;
+        render(judging.0)
+    }
+    /// The whole photo within `max_edge` judged in Melissa RGB, as [`Self::render_to`]
+    /// judges it, without rendering the sRGB photo: for a histogram alone.
+    pub fn judge(
+        &mut self,
+        image: &CameraImage,
+        recipe: &Recipe,
+        max_edge: u32,
+        cancel: Cancel<'_>,
+    ) -> Result<crate::rendered::Judged> {
+        let render = |p: &mut Self| p.render_in(image, recipe, max_edge, None, cancel, None, None);
+        // A threshold view's stages render in ProPhoto already.
+        let prophoto = match self.threshold {
+            Some(_) => render(self),
+            None => self.judging(render),
+        };
+        Ok(crate::rendered::Judged::of(
+            &prophoto?.into_pixels()?.pixels,
+        ))
     }
     /// Sets a crop override for negative measurements on the next renders, so an
     /// uncropped view (such as the Crop tool) still measures inside the active crop.
@@ -443,6 +551,28 @@ impl PreviewRenderer {
     pub(super) fn backend(&mut self) -> &mut Backend {
         &mut self.backend
     }
+    /// The ProPhoto pixels a threshold view's render judges, before the view: the
+    /// whole photo within `max_edge`, a 100% `region`, or that region's drag preview.
+    /// For the GPU tests, which tell a channel at the cutoff from one past it.
+    #[cfg(test)]
+    pub(super) fn threshold_render(
+        &mut self,
+        image: &CameraImage,
+        recipe: &Recipe,
+        max_edge: u32,
+        region: Option<[u32; 4]>,
+        preview: bool,
+        cancel: Cancel<'_>,
+    ) -> Result<Rendered> {
+        anyhow::ensure!(self.threshold.is_some(), "Not a threshold view");
+        match (preview, region) {
+            (true, Some(region)) => {
+                self.region_preview_in(image, recipe, region, cancel, None, None)
+            }
+            _ => self.render_in(image, recipe, max_edge, region, cancel, None, None),
+        }?
+        .into_pixels()
+    }
     /// Whether a full-resolution CPU noise-reduced image is cached in `retouch`.
     #[cfg(test)]
     pub(super) fn has_cpu_denoised(&self) -> bool {
@@ -461,8 +591,8 @@ impl PreviewRenderer {
         region: Option<[u32; 4]>,
         cancel: Cancel<'_>,
     ) -> Result<Rendered> {
-        self.render_in(image, recipe, max_edge, region, cancel, None, None)?
-            .into_pixels()
+        let out = self.render_in(image, recipe, max_edge, region, cancel, None, None)?;
+        Ok(self.view(out.into_pixels()?))
     }
     /// As [`Self::render`], presented into a texture for `display` when the GPU renders
     /// the recipe, and otherwise as pixels.
@@ -475,8 +605,10 @@ impl PreviewRenderer {
         cancel: Cancel<'_>,
         display: Option<&gpu::Display>,
     ) -> Result<Output> {
-        self.render_in(image, recipe, max_edge, region, cancel, display, None)?
-            .sdr()
+        let out = self.render_in(image, recipe, max_edge, region, cancel, display, None)?;
+        self.output(out, |p| {
+            p.render_in(image, recipe, max_edge, region, cancel, None, None)
+        })
     }
     /// The HDR master of an edit with HDR on, as [`Self::render_to`] views it (the
     /// whole photo within `max_edge`, or a 100% `region`), presented for `display`
@@ -551,19 +683,19 @@ impl PreviewRenderer {
         let denoised = self.retouch.denoised_count();
         let out = self.render_view(image, &recipe, max_edge, region, cancel, display, hdr);
         self.forget_gone();
-        self.viewed(out, denoised)
+        self.note_denoised(denoised);
+        out
     }
-    /// The display and HDR headroom a render may use: neither for a threshold view,
-    /// whose pixels are read back to be drawn. An HDR master has no threshold view.
+    /// The display and HDR headroom a render may use. An HDR master has no threshold
+    /// view.
     fn unpresented<'a>(
         &self,
         display: Option<&'a gpu::Display>,
         hdr: Option<f32>,
     ) -> Result<(Option<&'a gpu::Display>, Option<f32>)> {
         match self.threshold {
-            None => Ok((display, hdr)),
             Some(_) if hdr.is_some() => Err(quality::HdrNotOnGpu.into()),
-            Some(_) => Ok((None, None)),
+            _ => Ok((display, hdr)),
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -645,13 +777,12 @@ impl PreviewRenderer {
             ai.as_ref(),
             max_edge,
             region,
-            stages.space,
+            stages.space(),
             cancel,
             Some(&mut stages),
         )
     }
     fn stages<'a>(&'a mut self, display: Option<&'a gpu::Display>) -> Stages<'a> {
-        let space = self.space();
         Stages {
             cache: &mut self.cache,
             retouch: &mut self.retouch,
@@ -659,7 +790,9 @@ impl PreviewRenderer {
             display,
             hdr: None,
             measure_crop: self.measure_crop,
-            space,
+            threshold: self.threshold,
+            judging: self.judging,
+            histogram: !self.unjudged,
         }
     }
     /// Fit and zoomed-out views from the smallest pyramid level with at least one
@@ -710,8 +843,8 @@ impl PreviewRenderer {
         region: [u32; 4],
         cancel: Cancel<'_>,
     ) -> Result<Rendered> {
-        self.region_preview_in(image, recipe, region, cancel, None, None)?
-            .into_pixels()
+        let out = self.region_preview_in(image, recipe, region, cancel, None, None)?;
+        Ok(self.view(out.into_pixels()?))
     }
     /// As [`Self::render_region_preview`], presented for `display` when possible.
     pub fn render_region_preview_to(
@@ -722,8 +855,10 @@ impl PreviewRenderer {
         cancel: Cancel<'_>,
         display: Option<&gpu::Display>,
     ) -> Result<Output> {
-        self.region_preview_in(image, recipe, region, cancel, display, None)?
-            .sdr()
+        let out = self.region_preview_in(image, recipe, region, cancel, display, None)?;
+        self.output(out, |p| {
+            p.region_preview_in(image, recipe, region, cancel, None, None)
+        })
     }
     /// As [`Self::render_region_preview_to`] for an HDR master, as
     /// [`Self::render_hdr_to`] presents it.
@@ -759,7 +894,8 @@ impl PreviewRenderer {
         let denoised = self.retouch.denoised_count();
         let out = self.region_preview_view(image, &recipe, region, cancel, display, hdr);
         self.forget_gone();
-        self.viewed(out, denoised)
+        self.note_denoised(denoised);
+        out
     }
     fn region_preview_view(
         &mut self,
@@ -895,7 +1031,9 @@ impl PreviewRenderer {
             display,
             hdr: Some(headroom),
             measure_crop: None,
-            space: crate::color::OutputSpace::Srgb,
+            threshold: None,
+            judging: false,
+            histogram: true,
         };
         quality::render_level(
             &scene,
@@ -1102,6 +1240,7 @@ impl Backend {
         }
         self.run(cancel, |gpu| gpu.develop(samples, params, cancel))
     }
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn present(
         &mut self,
         samples: &Arc<super::pipeline::Samples>,
@@ -1109,6 +1248,8 @@ impl Backend {
         recipe: &Recipe,
         finish: &gpu::Finish,
         display: &gpu::Display,
+        threshold: Option<crate::rendered::ClipSide>,
+        histogram: bool,
         cancel: Cancel<'_>,
     ) -> Option<gpu::Frame> {
         if !self.fits_frame(samples, params, finish) {
@@ -1121,6 +1262,8 @@ impl Backend {
                 recipe,
                 finish,
                 display,
+                threshold,
+                histogram,
                 cancel,
             )
         })
@@ -1330,6 +1473,221 @@ mod tests {
         p.set_threshold(None);
         let photo = p.render(&im, &recipe, 0, None, Cancel::NEVER).unwrap();
         assert_eq!(photo.pixels, srgb.pixels);
+    }
+    /// A renderer with no histogram or warnings to judge judges nothing, a threshold
+    /// view's pixels included: it shows the view and gives an empty judgement.
+    #[test]
+    fn an_unjudged_threshold_view_judges_nothing() {
+        use crate::rendered::{ClipSide, Judged};
+        let im = image(16, 12, 0.4);
+        let mut p = PreviewRenderer::default();
+        p.set_judged(false);
+        p.set_threshold(Some(ClipSide::Highlights));
+        let Ok(Output::Pixels(view, judged)) =
+            p.render_to(&im, &Recipe::default(), 0, None, Cancel::NEVER, None)
+        else {
+            panic!("pixels");
+        };
+        assert_eq!(judged, Judged::default());
+        assert!(
+            view.pixels.iter().flatten().all(|v| *v == 0. || *v == 1.),
+            "the view"
+        );
+    }
+    /// Judging the photo alone judges it as rendering and judging it does, with or
+    /// without a threshold view, and leaves the renderer in sRGB.
+    #[test]
+    fn judging_alone_judges_as_rendering_does() {
+        use crate::rendered::ClipSide;
+        let im = image(48, 32, 0.6);
+        let recipe = Recipe {
+            exposure: 1.,
+            saturation: 0.6,
+            ..Recipe::default()
+        };
+        let mut p = PreviewRenderer::default();
+        for edge in [0, 24] {
+            let Ok(Output::Pixels(_, judged)) =
+                p.render_to(&im, &recipe, edge, None, Cancel::NEVER, None)
+            else {
+                panic!("pixels");
+            };
+            assert_eq!(p.judge(&im, &recipe, edge, Cancel::NEVER).unwrap(), judged);
+            assert_eq!(p.space(), crate::color::OutputSpace::Srgb);
+            p.set_threshold(Some(ClipSide::Shadows));
+            assert_eq!(p.judge(&im, &recipe, edge, Cancel::NEVER).unwrap(), judged);
+            p.set_threshold(None);
+        }
+    }
+    /// A judging render that panics leaves the renderer in the photo's space: its next
+    /// render is sRGB again.
+    #[test]
+    fn a_judging_render_that_panics_leaves_the_photos_space() {
+        let mut p = PreviewRenderer::default();
+        let out = Rendering::pixels(Rendered {
+            width: 1,
+            height: 1,
+            pixels: vec![[0.5; 3]],
+        });
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = p.output(out, |_| panic!("a render panics"));
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(p.space(), crate::color::OutputSpace::Srgb);
+    }
+    /// The photo's histogram and clipping warnings judge it as its threshold view
+    /// does: its ProPhoto render in Melissa RGB. The band green Saturation pushes
+    /// beyond sRGB, which sRGB crushes in red, counts as unclipped at full size, at
+    /// 100%, at Fit and in a region's drag preview, and the histogram counts on while
+    /// the view shows in place of the photo.
+    #[test]
+    fn a_photo_is_judged_as_its_threshold_view_judges_it() {
+        use crate::color::OutputSpace;
+        use crate::rendered::{ClipSide, Judged};
+        let mut im = image(64, 48, 0.3);
+        for (i, p) in im.pixels.iter_mut().enumerate() {
+            if i % 64 < 16 {
+                *p = [0.08, 0.3, 0.12];
+            }
+        }
+        let recipe = Recipe {
+            saturation: 1.,
+            ..Recipe::default()
+        };
+        let r = recipe.checked().unwrap();
+        let export = |space| {
+            super::super::render_export(&im, &r, None, 0, space, Cancel::NEVER)
+                .unwrap()
+                .pixels()
+                .to_vec()
+        };
+        let srgb = export(OutputSpace::Srgb);
+        let prophoto = export(OutputSpace::ProPhoto);
+        let crushed = |h: &crate::rendered::Histogram| h.clipped.shadows[0];
+        let srgb_histogram = Rendered {
+            width: 64,
+            height: 48,
+            pixels: srgb.clone(),
+        }
+        .histogram();
+        assert!(crushed(&srgb_histogram) >= 16 * 48, "sRGB crushes the band");
+        let region = [8, 4, 24, 20];
+        let cropped: Vec<_> = (4..24)
+            .flat_map(|y| prophoto[y * 64 + 8..y * 64 + 32].to_vec())
+            .collect();
+
+        let mut p = PreviewRenderer::default();
+        let judged = |p: &mut PreviewRenderer, edge, region| match p.render_to(
+            &im,
+            &recipe,
+            edge,
+            region,
+            Cancel::NEVER,
+            None,
+        ) {
+            Ok(Output::Pixels(photo, judged)) => (photo, judged),
+            _ => panic!("pixels"),
+        };
+        let (photo, whole) = judged(&mut p, 0, None);
+        assert_eq!(photo.pixels, srgb, "the photo is shown in sRGB");
+        assert_eq!(whole, Judged::of(&prophoto));
+        assert_eq!(crushed(&whole.histogram), 0);
+        assert_eq!(judged(&mut p, 0, Some(region)).1, Judged::of(&cropped));
+        let fit = judged(&mut p, 32, None).1;
+        assert_eq!(fit.histogram.total(), 32 * 24);
+        assert_eq!(crushed(&fit.histogram), 0);
+        let draft =
+            match p.render_region_preview_to(&im, &recipe, [0, 0, 64, 48], Cancel::NEVER, None) {
+                Ok(Output::Pixels(_, judged)) => judged,
+                _ => panic!("pixels"),
+            };
+        assert!(draft.histogram.total() > 0);
+        assert_eq!(crushed(&draft.histogram), 0);
+
+        p.set_threshold(Some(ClipSide::Shadows));
+        let (view, held) = judged(&mut p, 0, None);
+        assert_ne!(view.pixels, srgb, "the view shows");
+        assert_eq!(held, whole, "the histogram counts on under the view");
+    }
+    /// Where a transform leaves no photo, the render is white, but a threshold view
+    /// shows nothing clipped there, as Lightroom Classic 15.6 leaves those corners out
+    /// of its view: black in the highlights' view and white in the shadows', at full
+    /// size, at Fit, at 100% and in a region's drag preview.
+    #[test]
+    fn a_threshold_view_shows_the_corners_outside_the_photo_unclipped() {
+        use crate::rendered::ClipSide;
+        let im = image(64, 48, 0.3);
+        let mut recipe = Recipe::default();
+        recipe.transform.rotate = 10.;
+        recipe.transform.scale = 0.8;
+        let photo = PreviewRenderer::default()
+            .render(&im, &recipe, 0, None, Cancel::NEVER)
+            .unwrap();
+        assert_eq!(photo.pixels[0], [1.; 3], "the corner is outside the photo");
+        let mut p = PreviewRenderer::default();
+        for (side, unclipped) in [(ClipSide::Highlights, 0.), (ClipSide::Shadows, 1.)] {
+            p.set_threshold(Some(side));
+            let views = [
+                p.render(&im, &recipe, 0, None, Cancel::NEVER).unwrap(),
+                p.render(&im, &recipe, 32, None, Cancel::NEVER).unwrap(),
+                p.render(&im, &recipe, 0, Some([0, 0, 24, 20]), Cancel::NEVER)
+                    .unwrap(),
+                p.render_region_preview(&im, &recipe, [0, 0, 64, 48], Cancel::NEVER)
+                    .unwrap(),
+            ];
+            for (i, view) in views.iter().enumerate() {
+                assert!(
+                    view.pixels.iter().flatten().all(|v| *v == unclipped),
+                    "{side:?}, view {i}: {:?}",
+                    view.pixels[0]
+                );
+            }
+        }
+    }
+    /// The corners are those of the grid the render sampled: a Fit from a pyramid
+    /// level whose size isn't the photo's halved exactly, and a drag preview of a
+    /// region starting at an odd pixel, show no pixel outside the photo lit along the
+    /// photo's edge.
+    #[test]
+    fn a_threshold_view_finds_the_corners_on_the_grid_it_rendered() {
+        use crate::rendered::ClipSide;
+        let mut p = PreviewRenderer::default();
+        p.set_threshold(Some(ClipSide::Highlights));
+        let black = |out: Rendered, what: &str| {
+            let lit = out.pixels.iter().position(|p| *p != [0.; 3]);
+            assert_eq!(lit, None, "{what}: {}x{}", out.width, out.height);
+        };
+        let im = image(641, 480, 0.3);
+        let mut recipe = Recipe::default();
+        recipe.transform.rotate = 10.;
+        black(
+            p.render(&im, &recipe, 320, None, Cancel::NEVER).unwrap(),
+            "Fit",
+        );
+        let im = image(64, 48, 0.3);
+        let mut recipe = Recipe::default();
+        recipe.transform.offset_x = 0.025;
+        black(
+            p.render_region_preview(&im, &recipe, [1, 0, 24, 20], Cancel::NEVER)
+                .unwrap(),
+            "drag preview",
+        );
+        // A panorama whose right half has no image.
+        let mut im = image(64, 48, 0.3);
+        let values = (0..64 * 48)
+            .map(|i| if i % 64 < 32 { 255 } else { 0 })
+            .collect();
+        let coverage = crate::camera_data::Coverage::new(64, 48, values).unwrap();
+        im.metadata.coverage = Some(std::sync::Arc::new(coverage));
+        let photo = PreviewRenderer::default()
+            .render(&im, &Recipe::default(), 41, None, Cancel::NEVER)
+            .unwrap();
+        assert_eq!(photo.pixels[photo.width as usize - 1], [1.; 3], "no image");
+        black(
+            p.render(&im, &Recipe::default(), 41, None, Cancel::NEVER)
+                .unwrap(),
+            "panorama",
+        );
     }
     /// A render in a space other than its stages' never reaches the preview's GPU or
     /// caches: given them, it is refused before anything renders. The stages are sRGB's
