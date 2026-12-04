@@ -83,3 +83,15 @@ fn a_hovered_clipping_triangle_shows_its_warning_until_the_pointer_leaves() {
         crate::rendered::ClipOverlay::NONE
     );
 }
+
+/// The tooltip names the clipping view on exactly the sliders that show it.
+#[test]
+fn the_tooltip_tells_of_the_clipping_view_where_it_shows() {
+    use crate::app::develop::clipping::threshold_side;
+    use crate::app::ui::widgets::alt_view;
+    use crate::model::params::ParameterId;
+    for id in ParameterId::ALL {
+        let clipping = alt_view(id) == Some("show clipping alone");
+        assert_eq!(clipping, threshold_side(id).is_some(), "{id:?}");
+    }
+}

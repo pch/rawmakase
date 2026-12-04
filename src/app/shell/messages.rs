@@ -441,7 +441,7 @@ impl Messages {
     /// a tool should not close with it. Free in Lightroom, unlike Cmd+.
     pub(in crate::app) fn dismiss_key(&mut self, ctx: &egui::Context) {
         if !self.entries.is_empty()
-            && crate::app::shell::keymap::FrameKeys::of(ctx)
+            && crate::app::shell::frame_keys::FrameKeys::of(ctx)
                 .take(&crate::app::shell::commands::registry::bindings::DISMISS_MESSAGES)
                 .is_some()
         {

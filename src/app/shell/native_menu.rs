@@ -94,7 +94,7 @@ fn reassigned(map: &Effective, action: Action) -> bool {
 impl Editor {
     /// Each keyed menu item's key equivalent in the key map in effect.
     pub(in crate::app) fn menu_keys(&self) -> Vec<(Action, Option<KeyEquivalent>)> {
-        let map = self.keymap.effective();
+        let map = self.core.keymap.effective();
         KEYED
             .iter()
             .map(|a| {
@@ -113,7 +113,7 @@ impl Editor {
         if !installed {
             return Vec::new();
         }
-        let map = self.keymap.effective();
+        let map = self.core.keymap.effective();
         KEYED
             .iter()
             .filter(|a| self.menu_state(**a, ctx).0)
@@ -122,8 +122,9 @@ impl Editor {
     }
 
     pub(in crate::app) fn menu_state(&self, action: Action, ctx: &egui::Context) -> (bool, bool) {
-        let free =
-            !self.activity.is_busy() && !self.workspace_modal() && !self.close.is_confirming_work();
+        let free = !self.activity.is_busy()
+            && !self.workspace_modal()
+            && !self.core.close.is_confirming_work();
         let text = ctx.text_edit_focused();
         let library = self.library.is_some();
         let selected = self.library.as_ref().and_then(|l| l.selected()).is_some();
@@ -131,7 +132,7 @@ impl Editor {
         let enabled = match action {
             Action::Close | Action::Fullscreen => true,
             // Like the sidebar's button, while a background task runs too.
-            Action::ReportIssue => !self.workspace_modal() && !self.close.is_confirming_work(),
+            Action::ReportIssue => !self.workspace_modal() && !self.core.close.is_confirming_work(),
             Action::Cut | Action::Copy | Action::Paste => text && !self.activity.is_busy(),
             Action::Undo | Action::Redo if text => !self.activity.is_busy(),
             Action::SelectAll if text => !self.activity.is_busy(),
@@ -178,11 +179,13 @@ impl Editor {
         // focused control has it, or its context isn't the one in front).
         // [`Self::menu_chords`] holds the key from the bindings by the same
         // answer, so a press is run once.
-        let keyed = command_of(action).filter(|_| reassigned(&self.keymap.effective(), action));
+        let keyed =
+            command_of(action).filter(|_| reassigned(&self.core.keymap.effective(), action));
         let enabled = enabled
             && keyed.is_none_or(|id| {
                 let live = self.live_keys(ctx);
-                self.keymap
+                self.core
+                    .keymap
                     .effective()
                     .bindings_of(id)
                     .iter()
@@ -239,7 +242,7 @@ impl Editor {
             Action::Export => self.open_export_dialog(),
             Action::EditIn => self.edit_in_chosen(0),
             Action::Close => {
-                self.close.request_host_close();
+                self.core.close.request_host_close();
                 self.apply_pending_quit_decision(ctx);
             }
             Action::Undo => self.undo(),
@@ -357,9 +360,12 @@ mod tests {
         let f9 = equivalent("Cmd+Alt+F9");
         assert_eq!(f9.key, "\u{F70C}");
         assert!(f9.command && f9.option && !f9.shift);
-        let ctrl = Chord::new(Key::K, Mods::CMD.with(Mods::CTRL))
-            .key_equivalent()
-            .unwrap();
+        let ctrl = Chord::new(
+            crate::app::shell::keymap::KeyCode::K,
+            Mods::CMD.with(Mods::CTRL),
+        )
+        .key_equivalent()
+        .unwrap();
         assert!(ctrl.command && ctrl.control);
     }
 
@@ -445,9 +451,9 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                let keys = crate::app::shell::keymap::FrameKeys::begin(
+                let keys = crate::app::shell::frame_keys::FrameKeys::begin(
                     ui.ctx(),
-                    editor.keymap.effective(),
+                    editor.core.keymap.effective(),
                 );
                 keys.set_menu_chords(held.clone());
                 editor.shortcuts_window(ui.ctx());
@@ -495,11 +501,12 @@ mod tests {
         assert_eq!(key(&editor, Action::Preferences).as_deref(), Some(","));
         assert_eq!(key(&editor, Action::Export).as_deref(), Some("e"));
         editor
+            .core
             .keymap
             .set("preferences", &[chord("Cmd+Alt+P")])
             .expect("bound");
         assert_eq!(key(&editor, Action::Preferences).as_deref(), Some("p"));
-        editor.keymap.set("preferences", &[]).expect("unbound");
+        editor.core.keymap.set("preferences", &[]).expect("unbound");
         assert_eq!(key(&editor, Action::Preferences), None);
         assert!(
             editor.menu_keys().iter().all(|(a, _)| !a.fixed_key()),
@@ -535,8 +542,10 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    let keys =
-                        crate::app::shell::keymap::FrameKeys::begin(ui.ctx(), Default::default());
+                    let keys = crate::app::shell::frame_keys::FrameKeys::begin(
+                        ui.ctx(),
+                        Default::default(),
+                    );
                     keys.set_menu_chords(held.clone());
                     taken = keys.take(&bindings::PREFERENCES);
                 },
@@ -556,6 +565,7 @@ mod tests {
         let ctx = editor.context.clone();
         editor.onboarding.visible = false;
         editor
+            .core
             .keymap
             .set("library", &[chord("Cmd+F1")])
             .expect("bound");
@@ -575,7 +585,7 @@ mod tests {
         // Preferences runs while typing, as its key does.
         assert!(editor.menu_state(Action::Preferences, &ctx).0);
         // With no key of its own, an item stays clickable.
-        editor.keymap.reset("library").expect("reset");
+        editor.core.keymap.reset("library").expect("reset");
         assert!(editor.menu_state(Action::Library, &ctx).0);
         Ok(())
     }
@@ -611,8 +621,8 @@ mod tests {
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     events: vec![egui::Event::Key {
-                        key: c.key,
-                        physical_key: Some(c.key),
+                        key: crate::app::shell::frame_keys::key_to_egui(c.key),
+                        physical_key: Some(crate::app::shell::frame_keys::key_to_egui(c.key)),
                         pressed: true,
                         repeat: false,
                         modifiers,
@@ -620,9 +630,9 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    let keys = crate::app::shell::keymap::FrameKeys::begin(
+                    let keys = crate::app::shell::frame_keys::FrameKeys::begin(
                         ui.ctx(),
-                        editor.keymap.effective(),
+                        editor.core.keymap.effective(),
                     );
                     keys.set_live(editor.live_keys(ui.ctx()));
                     keys.set_menu_chords(held.clone());
@@ -645,6 +655,7 @@ mod tests {
         // A key the user gave it waits while typing, as its bindings do, and
         // reaches neither.
         editor
+            .core
             .keymap
             .set("export_dialog", &[chord("Cmd+F9")])
             .expect("bound");
@@ -660,7 +671,7 @@ mod tests {
                 typing();
             }
             for action in KEYED {
-                let Some(c) = menu_chord(&editor.keymap.effective(), action, true) else {
+                let Some(c) = menu_chord(&editor.core.keymap.effective(), action, true) else {
                     continue;
                 };
                 assert_eq!(
@@ -741,6 +752,7 @@ mod tests {
         let ctx = editor.context.clone();
         editor.onboarding.visible = false;
         editor
+            .core
             .keymap
             .set("panels:left", &[chord("Cmd+F9")])
             .expect("bound");

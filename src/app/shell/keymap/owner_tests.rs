@@ -91,6 +91,7 @@ fn test_file(relative: &str) -> bool {
         // The keymap pins' shared helpers, compiled for tests only.
         || relative.ends_with("_harness.rs")
         || relative.starts_with("shell/keymap/")
+        || relative == "shell/frame_keys.rs"
 }
 
 /// `source` up to its unit tests, a `#[cfg(test)]` module at its end.

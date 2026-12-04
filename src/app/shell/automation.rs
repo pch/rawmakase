@@ -19,10 +19,12 @@ mod socket;
 use crate::app::Editor;
 use crate::app::Module;
 use crate::app::shell::commands::{self, Command, Param};
+use crate::app::shell::host::Wake;
+use crate::app::shell::keymap::{KeyCode as Key, Mods};
 use config::Settings;
 use mapping::*;
 
-use eframe::egui::{self, Key, Modifiers};
+use eframe::egui;
 use legacy::Legacy;
 use rawmakase_extensions::protocol::method::{AdapterOperate, Operated, Operation};
 use rawmakase_extensions::protocol::{ErrorCode, RemoteError};
@@ -99,7 +101,7 @@ pub(in crate::app) struct Hub {
     // own, whatever devices an extension runs.
     legacy: Legacy,
     photo_dials: Vec<PhotoDial>,
-    link: Option<(Sender<Msg>, egui::Context)>,
+    link: Option<(Sender<Msg>, Wake)>,
     socket: Option<socket::Handle>,
     load_error: Option<String>,
     /// Control requests waiting for a photo to load or an output to finish.
@@ -132,7 +134,7 @@ impl Hub {
             waits: Vec::new(),
         }
     }
-    pub(crate) fn start(ctx: &egui::Context) -> Self {
+    pub(crate) fn start(wake: Wake) -> Self {
         let (tx, rx) = mpsc::sync_channel(256);
         let (settings, error) = match Settings::load() {
             Ok(s) => (s, None),
@@ -143,7 +145,7 @@ impl Hub {
         };
         let mut hub = Self::new(settings, rx);
         hub.load_error = error;
-        hub.link = Some((tx, ctx.clone()));
+        hub.link = Some((tx, wake));
         hub.set_socket(hub.settings.socket);
         hub
     }
@@ -176,8 +178,8 @@ impl Hub {
                 true
             }
         });
-        if on && let Some((tx, ctx)) = &self.link {
-            self.socket = socket::start(tx.clone(), ctx.clone());
+        if on && let Some((tx, wake)) = &self.link {
+            self.socket = socket::start(tx.clone(), wake.clone());
         }
     }
     fn apply(&mut self, settings: Settings) {

@@ -3,8 +3,7 @@
 //! fails when told to.
 use super::*;
 use crate::app::shell::commands::registry::bindings;
-use crate::app::shell::keymap::Mods;
-use eframe::egui::Key;
+use crate::app::shell::keymap::{KeyCode as Key, Mods};
 use std::sync::{Arc as Shared, Mutex};
 
 /// How the next write fails.

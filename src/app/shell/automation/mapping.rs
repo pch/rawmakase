@@ -5,9 +5,9 @@ use super::*;
 pub(super) enum Action {
     Named(commands::Action),
     /// Legacy shortcut notation, resolved to a named action before execution.
-    Key(Key, Modifiers),
+    Key(Key, Mods),
     /// Acts as a modifier while held.
-    Hold(Modifiers),
+    Hold(Mods),
     /// Shows Hue, Saturation or Luminance (0..=2) in the Color Mixer, which is
     /// what the Band faders then turn.
     Mixer(usize),
@@ -15,17 +15,9 @@ pub(super) enum Action {
     ToggleMono,
 }
 
-pub(super) const SHIFT: Modifiers = Modifiers {
-    shift: true,
-    ..Modifiers::NONE
-};
-pub(super) fn command() -> Modifiers {
-    Modifiers {
-        command: true,
-        mac_cmd: cfg!(target_os = "macos"),
-        ctrl: !cfg!(target_os = "macos"),
-        ..Modifiers::NONE
-    }
+pub(super) const SHIFT: Mods = Mods::SHIFT;
+pub(super) const fn command() -> Mods {
+    Mods::CMD
 }
 /// A key by name, in any case: "Backslash", "z", "left" or "ArrowLeft".
 fn key_named(name: &str) -> Option<Key> {
@@ -57,14 +49,16 @@ pub(super) fn parse_action(text: &str) -> Option<Action> {
         Some(rest) => (true, rest),
         None => (false, text),
     };
-    let mut modifiers = Modifiers::NONE;
+    let mut modifiers = Mods::NONE;
     let mut key = None;
     for part in text.split('+').map(str::trim) {
         match part.to_ascii_lowercase().as_str() {
-            "cmd" | "command" | "ctrl" | "control" | "primary" => modifiers |= command(),
-            "control-key" => modifiers.ctrl = true,
-            "shift" => modifiers.shift = true,
-            "alt" | "option" => modifiers.alt = true,
+            "cmd" | "command" | "ctrl" | "control" | "primary" => {
+                modifiers = modifiers.with(command());
+            }
+            "control-key" => modifiers = modifiers.with(Mods::CTRL),
+            "shift" => modifiers = modifiers.with(Mods::SHIFT),
+            "alt" | "option" => modifiers = modifiers.with(Mods::ALT),
             _ => key = Some(key_named(part)?),
         }
     }
@@ -86,17 +80,17 @@ pub(super) fn supported_action(text: &str) -> Option<Action> {
 }
 /// The text `parse_action` reads back: `cmd+shift+z`, `hold:shift`, `mixer:hue`.
 pub(super) fn action_spec(action: Action) -> String {
-    let modifiers = |m: Modifiers| {
+    let modifiers = |m: Mods| {
         let mut parts = Vec::new();
-        if m.command || m.mac_cmd {
+        if m.contains(Mods::CMD) {
             parts.push("cmd");
-        } else if m.ctrl {
+        } else if m.contains(Mods::CTRL) {
             parts.push("control-key");
         }
-        if m.shift {
+        if m.contains(Mods::SHIFT) {
             parts.push("shift");
         }
-        if m.alt {
+        if m.contains(Mods::ALT) {
             parts.push("alt");
         }
         parts
@@ -129,7 +123,7 @@ pub(super) fn resolve(action: Action) -> Option<commands::Action> {
 /// and does nothing else; anything else acts on the press, its spec carrying
 /// the held modifiers. Shift, held or in the binding, moves on after a
 /// metadata action.
-pub(super) fn press(held: &mut Modifiers, action: Action, down: bool) -> Option<DeviceOp> {
+pub(super) fn press(held: &mut Mods, action: Action, down: bool) -> Option<DeviceOp> {
     if let Action::Hold(m) = action {
         *held = if down { *held | m } else { without(*held, m) };
         return None;
@@ -137,7 +131,8 @@ pub(super) fn press(held: &mut Modifiers, action: Action, down: bool) -> Option<
     if !down {
         return None;
     }
-    let advance = held.shift || matches!(action, Action::Key(_, m) if m.shift);
+    let advance = held.contains(Mods::SHIFT)
+        || matches!(action, Action::Key(_, m) if m.contains(Mods::SHIFT));
     let action = match action {
         Action::Key(k, m) => Action::Key(k, m | *held),
         action => action,
@@ -147,11 +142,16 @@ pub(super) fn press(held: &mut Modifiers, action: Action, down: bool) -> Option<
         advance,
     })
 }
-pub(super) fn shortcut_action(key: Key, m: Modifiers) -> Option<commands::Action> {
+pub(super) fn shortcut_action(key: Key, m: Mods) -> Option<commands::Action> {
     use crate::app::shell::panels::{PanelChange, WorkspacePanel};
     use commands::Action as A;
     Some(
-        match (key, m.command || m.ctrl || m.mac_cmd, m.shift, m.alt) {
+        match (
+            key,
+            m.contains(Mods::CMD) || m.contains(Mods::CTRL),
+            m.contains(Mods::SHIFT),
+            m.contains(Mods::ALT),
+        ) {
             (Key::Z, true, false, false) => A::Undo,
             (Key::Z, true, true, false) | (Key::Y, true, false, false) => A::Redo,
             (Key::C, true, true, false) => A::Copy,
@@ -208,12 +208,6 @@ pub(super) fn shortcut_action(key: Key, m: Modifiers) -> Option<commands::Action
 }
 
 /// `a` without the modifiers that are on in `b`.
-pub(super) fn without(a: Modifiers, b: Modifiers) -> Modifiers {
-    Modifiers {
-        alt: a.alt && !b.alt,
-        ctrl: a.ctrl && !b.ctrl,
-        shift: a.shift && !b.shift,
-        mac_cmd: a.mac_cmd && !b.mac_cmd,
-        command: a.command && !b.command,
-    }
+pub(super) const fn without(a: Mods, b: Mods) -> Mods {
+    a.without(b)
 }

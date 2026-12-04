@@ -889,7 +889,8 @@ impl Editor {
         // master's family.
         let relink = open.map(|id| (id, open_master.unwrap_or(id), open_move));
         let ctx = ctx.clone();
-        let (libraries, keyword_sets) = (self.libraries.clone(), self.keyword_sets.clone());
+        let (libraries, keyword_sets) =
+            (self.core.libraries.clone(), self.core.keyword_sets.clone());
         crate::app::task::spawn(
             self.tx.clone(),
             ctx.clone(),
@@ -3046,8 +3047,8 @@ mod tests {
         let fresh = crate::app::library::Library::new(
             reopened,
             e.context.clone(),
-            &e.libraries,
-            &e.keyword_sets,
+            &e.core.libraries,
+            &e.core.keyword_sets,
         );
         e.library.as_mut().unwrap().suspend_background_reads();
         assert!(e.activity.begin_folder_change());

@@ -7,6 +7,7 @@ pub(in crate::app) mod guided_tool;
 pub(in crate::app) mod live_brush;
 #[cfg(test)]
 mod live_brush_tests;
+mod live_brush_textures;
 pub(in crate::app) mod mask_gradient;
 pub(in crate::app) mod mask_tool;
 pub(in crate::app) mod overlay;

@@ -178,7 +178,7 @@ fn open_decoded(e: &mut Editor, id: PhotoId) {
     e.document.metadata = Some(image.metadata.clone());
     e.document.catalog_photo = Some(id);
     e.document.set_image(image);
-    e.loupe_tried = Some(id);
+    e.core.loupe_tried = Some(id);
 }
 
 /// What every editor of one place is built from: a catalog of [`PHOTOS`] small

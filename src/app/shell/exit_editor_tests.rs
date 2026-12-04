@@ -30,7 +30,7 @@ fn editor_with_a_stalled_catalog() -> anyhow::Result<(tempfile::TempDir, Editor)
     e.module = Module::Develop;
     e.document.catalog_photo = Some(ids[0]);
     e.document.opened_at(d.path().join("photos/a.RAF"));
-    e.autosave = crate::app::develop::autosave::Autosave::stalled();
+    e.core.autosave = crate::app::develop::autosave::Autosave::stalled();
     let before = e.document.edit.recipe().clone();
     e.document.edit.setup_mut().exposure = 0.7;
     e.commit_edit(before, None);
@@ -89,11 +89,11 @@ fn closing_while_the_catalog_does_not_answer_keeps_the_window_open() -> anyhow::
             .commands
             .contains(&egui::ViewportCommand::CancelClose)
     );
-    assert!(e.close.is_confirming_work());
-    assert!(e.autosave.busy(), "the save goes on");
+    assert!(e.core.close.is_confirming_work());
+    assert!(e.core.autosave.busy(), "the save goes on");
     // Closes once the save is done, without asking again.
-    assert!(e.close.is_waiting_for_work());
-    assert!(e.close.deadline().is_none());
+    assert!(e.core.close.is_waiting_for_work());
+    assert!(e.core.close.deadline().is_none());
     assert!(e.document.edit.save_state().needs_save());
     Ok(())
 }
@@ -117,13 +117,13 @@ fn closing_during_a_folder_change_waits_for_it_then_closes() {
             .clone()
     };
     assert!(commands(&mut e, close_request()).contains(&egui::ViewportCommand::CancelClose));
-    assert!(e.close.is_confirming_work());
+    assert!(e.core.close.is_confirming_work());
     // Still running: the window stays open and asks nothing more.
     assert!(!commands(&mut e, Default::default()).contains(&egui::ViewportCommand::Close));
     // Once the catalog opens again, the close goes ahead.
     e.activity.finish_dialog();
     assert!(commands(&mut e, Default::default()).contains(&egui::ViewportCommand::Close));
-    assert!(!e.close.is_confirming_work());
+    assert!(!e.core.close.is_confirming_work());
 }
 
 #[test]
@@ -137,13 +137,13 @@ fn closing_anyway_does_not_wait_for_a_folder_change() {
     );
     assert!(e.activity.begin_folder_change());
     // Close anyway, as the question offers: the next close goes ahead.
-    e.close.request_close_anyway();
+    e.core.close.request_close_anyway();
     let mut output = ctx.run_ui(close_request(), |ui| e.pending_work(ui.ctx()));
     output.textures_delta.clear();
     let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
     assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
-    assert!(e.close.deadline().is_some());
-    assert!(!e.close.is_close_anyway(), "for that close only");
+    assert!(e.core.close.deadline().is_some());
+    assert!(!e.core.close.is_close_anyway(), "for that close only");
 }
 
 /// With Ask before quitting on, a close is refused until it is answered: Cancel
@@ -170,9 +170,9 @@ fn ask_before_quitting_holds_the_close_until_answered() {
     };
     let asked = commands(&mut e, close_request());
     assert!(asked.contains(&egui::ViewportCommand::CancelClose));
-    assert!(e.close.is_asking_to_quit());
+    assert!(e.core.close.is_asking_to_quit());
     assert!(
-        e.close.deadline().is_none(),
+        e.core.close.deadline().is_none(),
         "nothing is stopped or saved yet"
     );
     let mut escape = egui::RawInput::default();
@@ -184,13 +184,16 @@ fn ask_before_quitting_holds_the_close_until_answered() {
         modifiers: Default::default(),
     });
     assert!(!commands(&mut e, escape).contains(&egui::ViewportCommand::Close));
-    assert!(!e.close.is_asking_to_quit(), "Escape cancels");
+    assert!(!e.core.close.is_asking_to_quit(), "Escape cancels");
     assert!(commands(&mut e, close_request()).contains(&egui::ViewportCommand::CancelClose));
-    assert!(e.close.is_asking_to_quit(), "the next close asks again");
+    assert!(
+        e.core.close.is_asking_to_quit(),
+        "the next close asks again"
+    );
     // Answered Quit: the close it sends goes through the guard.
-    assert!(e.close.answer_quit(true));
+    assert!(e.core.close.answer_quit(true));
     assert!(!commands(&mut e, close_request()).contains(&egui::ViewportCommand::CancelClose));
-    assert!(e.close.deadline().is_some());
+    assert!(e.core.close.deadline().is_some());
 }
 
 /// The question is modal: the workspace's own keys (Escape restoring hidden
@@ -205,9 +208,9 @@ fn the_quit_question_is_modal() {
         None,
     );
     assert!(!e.workspace_modal());
-    e.close.set_confirm_quit(true);
+    e.core.close.set_confirm_quit(true);
     assert_eq!(
-        e.close.on_close_requested(),
+        e.core.close.on_close_requested(),
         crate::app::shell::close::CloseDecision::AskQuit
     );
     assert!(e.workspace_modal());
@@ -223,13 +226,13 @@ fn quitting_asks_nothing_by_default() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    assert!(!e.close.confirm_quit());
+    assert!(!e.core.close.confirm_quit());
     let mut output = ctx.run_ui(close_request(), |ui| e.pending_work(ui.ctx()));
     output.textures_delta.clear();
     let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
     assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
-    assert!(!e.close.is_asking_to_quit());
-    assert!(e.close.deadline().is_some());
+    assert!(!e.core.close.is_asking_to_quit());
+    assert!(e.core.close.deadline().is_some());
 }
 
 /// Quit answered, then Keep editing in the pending work's window: the next
@@ -247,18 +250,18 @@ fn keep_editing_after_quit_asks_again_next_time() {
         None,
     );
     assert!(e.activity.begin_folder_change());
-    assert!(e.close.answer_quit(true));
+    assert!(e.core.close.answer_quit(true));
     let mut output = ctx.run_ui(close_request(), |ui| e.pending_work(ui.ctx()));
     output.textures_delta.clear();
     assert!(
-        e.close.is_confirming_work(),
+        e.core.close.is_confirming_work(),
         "the folder change holds the close"
     );
     e.keep_editing();
     e.activity.finish_dialog();
     let mut output = ctx.run_ui(close_request(), |ui| e.pending_work(ui.ctx()));
     output.textures_delta.clear();
-    assert!(e.close.is_asking_to_quit());
+    assert!(e.core.close.is_asking_to_quit());
 }
 
 /// The input of a frame in which the window is asked to close.
@@ -345,7 +348,7 @@ fn a_quit_with_an_edit_whose_next_save_fails_keeps_the_window_open() -> anyhow::
             .commands
             .contains(&egui::ViewportCommand::CancelClose)
     );
-    assert!(editor.close.is_confirming_work());
+    assert!(editor.core.close.is_confirming_work());
     assert!(editor.document.edit.save_state().needs_save());
     let saved = editor
         .library
@@ -388,9 +391,9 @@ fn close_without_saving_clears_close_after_work() -> anyhow::Result<()> {
     let ctx = e.context.clone();
     let mut output = ctx.run_ui(close_request(), |ui| e.pending_work(ui.ctx()));
     output.textures_delta.clear();
-    assert!(e.close.is_confirming_work());
-    assert!(e.close.is_waiting_for_work());
-    assert!(e.autosave.busy());
+    assert!(e.core.close.is_confirming_work());
+    assert!(e.core.close.is_waiting_for_work());
+    assert!(e.core.autosave.busy());
     let mut harness = egui_kittest::Harness::new_ui_state(
         |ui, e: &mut Editor| {
             e.pending_work(ui.ctx());
@@ -400,9 +403,9 @@ fn close_without_saving_clears_close_after_work() -> anyhow::Result<()> {
     harness.run();
     harness.get_by_label("Close without saving").click();
     harness.run();
-    assert!(!harness.state().close.is_confirming_work());
+    assert!(!harness.state().core.close.is_confirming_work());
     assert!(
-        !harness.state().close.is_waiting_for_work(),
+        !harness.state().core.close.is_waiting_for_work(),
         "Close without saving must clear waiting_for_work"
     );
     Ok(())
@@ -459,33 +462,33 @@ fn ask_before_quitting_survives_waiting_for_work_and_auto_closes() {
     assert!(
         run_pending_work(&mut e, close_request()).contains(&egui::ViewportCommand::CancelClose)
     );
-    assert!(e.close.is_asking_to_quit());
-    assert!(!e.close.is_confirming_work());
+    assert!(e.core.close.is_asking_to_quit());
+    assert!(!e.core.close.is_confirming_work());
 
     // Answering Quit sends Close and records quit_answered.
-    assert!(e.close.answer_quit(true));
-    assert!(e.close.quit_answered());
+    assert!(e.core.close.answer_quit(true));
+    assert!(e.core.close.quit_answered());
 
     // Next close sees the running folder change and waits for it.
     assert!(
         run_pending_work(&mut e, close_request()).contains(&egui::ViewportCommand::CancelClose)
     );
-    assert!(e.close.is_confirming_work());
-    assert!(e.close.is_waiting_for_work());
-    assert!(e.close.quit_answered());
+    assert!(e.core.close.is_confirming_work());
+    assert!(e.core.close.is_waiting_for_work());
+    assert!(e.core.close.quit_answered());
 
     // Once the folder change finishes, pending_work automatically sends Close.
     e.activity.finish_dialog();
     assert!(run_pending_work(&mut e, Default::default()).contains(&egui::ViewportCommand::Close));
-    assert!(!e.close.is_confirming_work());
-    assert!(!e.close.is_waiting_for_work());
-    assert!(e.close.quit_answered());
+    assert!(!e.core.close.is_confirming_work());
+    assert!(!e.core.close.is_waiting_for_work());
+    assert!(e.core.close.quit_answered());
 
     // That re-requested close goes straight through without prompting again.
     let commands = run_pending_work(&mut e, close_request());
     assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
-    assert!(!e.close.is_asking_to_quit());
-    assert!(e.close.deadline().is_some());
+    assert!(!e.core.close.is_asking_to_quit());
+    assert!(e.core.close.deadline().is_some());
 }
 
 /// Restart to Update sets `quit_answered` so Ask before quitting does not prompt,
@@ -505,11 +508,11 @@ fn restart_to_update_skips_ask_before_quitting_across_idle_and_waiting_for_work(
             },
             None,
         );
-        e.close.confirm_for_restart();
+        e.core.close.confirm_for_restart();
         let commands = run_pending_work(&mut e, close_request());
         assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
-        assert!(!e.close.is_asking_to_quit());
-        assert!(e.close.deadline().is_some());
+        assert!(!e.core.close.is_asking_to_quit());
+        assert!(e.core.close.deadline().is_some());
     }
 
     // Case 2: waiting for work preserves the Restart-to-Update answer until done.
@@ -525,12 +528,12 @@ fn restart_to_update_skips_ask_before_quitting_across_idle_and_waiting_for_work(
             None,
         );
         assert!(e.activity.begin_folder_change());
-        e.close.confirm_for_restart();
+        e.core.close.confirm_for_restart();
         assert!(
             run_pending_work(&mut e, close_request()).contains(&egui::ViewportCommand::CancelClose)
         );
-        assert!(e.close.is_waiting_for_work());
-        assert!(!e.close.is_asking_to_quit());
+        assert!(e.core.close.is_waiting_for_work());
+        assert!(!e.core.close.is_asking_to_quit());
 
         e.activity.finish_dialog();
         assert!(
@@ -538,7 +541,7 @@ fn restart_to_update_skips_ask_before_quitting_across_idle_and_waiting_for_work(
         );
         let commands = run_pending_work(&mut e, close_request());
         assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
-        assert!(e.close.deadline().is_some());
+        assert!(e.core.close.deadline().is_some());
     }
 
     // Case 3: Keep editing cancels the Restart-to-Update close and resets quit_answered.
@@ -554,7 +557,7 @@ fn restart_to_update_skips_ask_before_quitting_across_idle_and_waiting_for_work(
             None,
         );
         assert!(e.activity.begin_folder_change());
-        e.close.confirm_for_restart();
+        e.core.close.confirm_for_restart();
         assert!(
             run_pending_work(&mut e, close_request()).contains(&egui::ViewportCommand::CancelClose)
         );
@@ -563,7 +566,7 @@ fn restart_to_update_skips_ask_before_quitting_across_idle_and_waiting_for_work(
         assert!(
             run_pending_work(&mut e, close_request()).contains(&egui::ViewportCommand::CancelClose)
         );
-        assert!(e.close.is_asking_to_quit());
+        assert!(e.core.close.is_asking_to_quit());
     }
 }
 
@@ -574,20 +577,20 @@ fn restart_to_update_skips_ask_before_quitting_across_idle_and_waiting_for_work(
 fn stalled_autosave_close_without_saving_preserves_quit_answer() -> anyhow::Result<()> {
     use egui_kittest::kittest::Queryable;
     let (_d, mut e) = editor_with_a_stalled_catalog()?;
-    e.close.set_confirm_quit(true);
+    e.core.close.set_confirm_quit(true);
 
     assert!(
         run_pending_work(&mut e, close_request()).contains(&egui::ViewportCommand::CancelClose)
     );
-    assert!(e.close.is_asking_to_quit());
-    assert!(e.close.answer_quit(true));
+    assert!(e.core.close.is_asking_to_quit());
+    assert!(e.core.close.answer_quit(true));
 
     assert!(
         run_pending_work(&mut e, close_request()).contains(&egui::ViewportCommand::CancelClose)
     );
-    assert!(e.close.is_confirming_work());
-    assert!(e.close.is_waiting_for_work());
-    assert!(e.autosave.busy());
+    assert!(e.core.close.is_confirming_work());
+    assert!(e.core.close.is_waiting_for_work());
+    assert!(e.core.autosave.busy());
 
     let mut harness = egui_kittest::Harness::new_ui_state(
         |ui, e: &mut Editor| {
@@ -599,16 +602,16 @@ fn stalled_autosave_close_without_saving_preserves_quit_answer() -> anyhow::Resu
     harness.get_by_label("Close without saving").click();
     harness.run();
     let e = harness.state_mut();
-    assert!(!e.close.is_confirming_work());
-    assert!(!e.close.is_waiting_for_work());
-    assert!(e.close.quit_answered());
+    assert!(!e.core.close.is_confirming_work());
+    assert!(!e.core.close.is_waiting_for_work());
+    assert!(e.core.close.quit_answered());
     assert!(!e.document.edit.save_state().needs_save());
 
     // The re-requested close skips both Ask before quitting and the stalled save.
     let commands = run_pending_work(e, close_request());
     assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
-    assert!(!e.close.is_asking_to_quit());
-    assert!(e.close.deadline().is_some());
+    assert!(!e.core.close.is_asking_to_quit());
+    assert!(e.core.close.deadline().is_some());
     Ok(())
 }
 
@@ -623,7 +626,7 @@ fn save_failed_never_auto_closes_and_close_without_saving_proceeds() -> anyhow::
     e.module = Module::Develop;
     e.document.catalog_photo = Some(ids[0]);
     e.document.opened_at(photo);
-    e.close.set_confirm_quit(true);
+    e.core.close.set_confirm_quit(true);
     e.library
         .as_ref()
         .unwrap()
@@ -640,18 +643,18 @@ fn save_failed_never_auto_closes_and_close_without_saving_proceeds() -> anyhow::
     assert!(
         run_pending_work(&mut e, close_request()).contains(&egui::ViewportCommand::CancelClose)
     );
-    assert!(e.close.answer_quit(true));
+    assert!(e.core.close.answer_quit(true));
 
     // Close fails to save -> SaveFailed (confirming_work without waiting_for_work).
     assert!(
         run_pending_work(&mut e, close_request()).contains(&egui::ViewportCommand::CancelClose)
     );
-    assert!(e.close.is_confirming_work());
-    assert!(!e.close.is_waiting_for_work());
+    assert!(e.core.close.is_confirming_work());
+    assert!(!e.core.close.is_waiting_for_work());
 
     // Idle frames do not auto-close while SaveFailed is showing.
     assert!(!run_pending_work(&mut e, Default::default()).contains(&egui::ViewportCommand::Close));
-    assert!(e.close.is_confirming_work());
+    assert!(e.core.close.is_confirming_work());
 
     let mut harness = egui_kittest::Harness::new_ui_state(
         |ui, e: &mut Editor| {
@@ -663,12 +666,12 @@ fn save_failed_never_auto_closes_and_close_without_saving_proceeds() -> anyhow::
     harness.get_by_label("Close without saving").click();
     harness.run();
     let e = harness.state_mut();
-    assert!(!e.close.is_confirming_work());
-    assert!(e.close.quit_answered());
+    assert!(!e.core.close.is_confirming_work());
+    assert!(e.core.close.quit_answered());
 
     let commands = run_pending_work(e, close_request());
     assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
-    assert!(e.close.deadline().is_some());
+    assert!(e.core.close.deadline().is_some());
     Ok(())
 }
 
@@ -689,8 +692,8 @@ fn close_anyway_button_arms_one_shot_override_and_closes() {
     assert!(
         run_pending_work(&mut e, close_request()).contains(&egui::ViewportCommand::CancelClose)
     );
-    assert!(e.close.is_confirming_work());
-    assert!(e.close.is_waiting_for_work());
+    assert!(e.core.close.is_confirming_work());
+    assert!(e.core.close.is_waiting_for_work());
 
     let mut harness = egui_kittest::Harness::new_ui_state(
         |ui, e: &mut Editor| {
@@ -702,14 +705,14 @@ fn close_anyway_button_arms_one_shot_override_and_closes() {
     harness.get_by_label("Close anyway").click();
     harness.run();
     let e = harness.state_mut();
-    assert!(!e.close.is_confirming_work());
-    assert!(!e.close.is_waiting_for_work());
-    assert!(e.close.is_close_anyway());
+    assert!(!e.core.close.is_confirming_work());
+    assert!(!e.core.close.is_waiting_for_work());
+    assert!(e.core.close.is_close_anyway());
 
     let commands = run_pending_work(e, close_request());
     assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
-    assert!(!e.close.is_close_anyway());
-    assert!(e.close.deadline().is_some());
+    assert!(!e.core.close.is_close_anyway());
+    assert!(e.core.close.deadline().is_some());
 }
 
 /// Verifies the macOS `terminate:` and `Editor::exit` deadline contracts:
@@ -726,12 +729,12 @@ fn macos_terminate_routing_and_exit_deadline_contract() -> anyhow::Result<()> {
     e.document.opened_at(photo);
 
     // Table of conditions that force macOS `terminate:` through the close guard.
-    assert!(!e.quitting_would_cut_off_work() && !e.close.confirm_quit());
+    assert!(!e.quitting_would_cut_off_work() && !e.core.close.confirm_quit());
 
-    e.close.set_confirm_quit(true);
-    assert!(e.quitting_would_cut_off_work() || e.close.confirm_quit());
-    e.close.set_confirm_quit(false);
-    assert!(!(e.quitting_would_cut_off_work() || e.close.confirm_quit()));
+    e.core.close.set_confirm_quit(true);
+    assert!(e.quitting_would_cut_off_work() || e.core.close.confirm_quit());
+    e.core.close.set_confirm_quit(false);
+    assert!(!(e.quitting_would_cut_off_work() || e.core.close.confirm_quit()));
 
     assert!(e.activity.begin_folder_change());
     assert!(e.quitting_would_cut_off_work());
@@ -741,19 +744,19 @@ fn macos_terminate_routing_and_exit_deadline_contract() -> anyhow::Result<()> {
     // Close-guard-approved close stores a deadline that exit() consumes.
     let commands = run_pending_work(&mut e, close_request());
     assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
-    assert!(e.close.deadline().is_some());
+    assert!(e.core.close.deadline().is_some());
     let _ = e.exit();
     assert!(
-        e.close.deadline().is_none(),
+        e.core.close.deadline().is_none(),
         "exit() must consume the close guard's recorded deadline"
     );
 
     // Direct exit without a recorded deadline still runs cleanly.
     let (_d2, mut e2, _) = editor_with_catalog(&["b.RAF"])?;
-    assert!(e2.close.deadline().is_none());
+    assert!(e2.core.close.deadline().is_none());
     let waited = e2.exit();
     assert_eq!(waited.detached, 0);
-    assert!(e2.close.deadline().is_none());
+    assert!(e2.core.close.deadline().is_none());
     Ok(())
 }
 
@@ -796,8 +799,8 @@ fn close_guard_phases_control_modals_menus_and_report_issue() {
         Case {
             name: "AskingQuit",
             enter: |e| {
-                e.close.set_confirm_quit(true);
-                assert_eq!(e.close.on_close_requested(), CloseDecision::AskQuit);
+                e.core.close.set_confirm_quit(true);
+                assert_eq!(e.core.close.on_close_requested(), CloseDecision::AskQuit);
             },
             expected: Expected {
                 workspace_modal: true,
@@ -810,7 +813,7 @@ fn close_guard_phases_control_modals_menus_and_report_issue() {
         Case {
             name: "WaitingForWork",
             enter: |e| {
-                let _ = e.close.finish_close_evaluation(
+                let _ = e.core.close.finish_close_evaluation(
                     CloseOutcome::WaitingForWork,
                     std::time::Instant::now(),
                 );
@@ -827,6 +830,7 @@ fn close_guard_phases_control_modals_menus_and_report_issue() {
             name: "SaveFailed",
             enter: |e| {
                 let _ = e
+                    .core
                     .close
                     .finish_close_evaluation(CloseOutcome::SaveFailed, std::time::Instant::now());
             },
@@ -841,7 +845,7 @@ fn close_guard_phases_control_modals_menus_and_report_issue() {
         Case {
             name: "CloseAnyway",
             enter: |e| {
-                e.close.request_close_anyway();
+                e.core.close.request_close_anyway();
             },
             expected: Expected {
                 workspace_modal: false,
@@ -855,6 +859,7 @@ fn close_guard_phases_control_modals_menus_and_report_issue() {
             name: "Closing",
             enter: |e| {
                 let _ = e
+                    .core
                     .close
                     .finish_close_evaluation(CloseOutcome::Ready, std::time::Instant::now());
             },
@@ -891,7 +896,7 @@ fn close_guard_phases_control_modals_menus_and_report_issue() {
             exp.menu_preferences,
             "{name}: menu Preferences"
         );
-        assert_eq!(e.close.is_active(), exp.close_active, "{name}: active");
+        assert_eq!(e.core.close.is_active(), exp.close_active, "{name}: active");
 
         e.open_report_issue();
         assert_eq!(
@@ -910,14 +915,17 @@ fn host_quit_api_drives_close_guard_without_viewport_commands() -> anyhow::Resul
     let now = std::time::Instant::now();
 
     // Ask before quitting defers with ConfirmQuit, then answering Quit returns ExitNow.
-    e.close.set_confirm_quit(true);
+    e.core.close.set_confirm_quit(true);
     assert_eq!(
         e.on_quit_requested(now),
         QuitDecision::Defer(PendingModal::ConfirmQuit)
     );
-    assert_eq!(e.close.pending_modal(), Some(PendingModal::ConfirmQuit));
+    assert_eq!(
+        e.core.close.pending_modal(),
+        Some(PendingModal::ConfirmQuit)
+    );
     assert_eq!(e.answer_quit_prompt(false), None);
-    assert_eq!(e.close.pending_modal(), None);
+    assert_eq!(e.core.close.pending_modal(), None);
 
     assert_eq!(
         e.on_close_requested(now),
@@ -937,7 +945,11 @@ fn host_quit_api_drives_close_guard_without_viewport_commands() -> anyhow::Resul
 
     // Next close proceeds with Allow and records the shared exit deadline.
     assert_eq!(e.on_close_requested(now), QuitDecision::Allow);
-    let until = e.close.take_deadline().expect("deadline recorded on Allow");
+    let until = e
+        .core
+        .close
+        .take_deadline()
+        .expect("deadline recorded on Allow");
     let waited = e.exit_by(until);
     assert_eq!(waited.detached, 0);
     Ok(())
@@ -952,7 +964,7 @@ fn host_quit_api_close_anyway_and_restart_to_update() {
     let now = std::time::Instant::now();
 
     // Close anyway cancels work and allows the following close without re-prompting.
-    e.close.set_confirm_quit(true);
+    e.core.close.set_confirm_quit(true);
     assert!(e.activity.begin_folder_change());
     assert_eq!(
         e.on_close_requested(now),
@@ -968,9 +980,9 @@ fn host_quit_api_close_anyway_and_restart_to_update() {
 
     // Core-initiated Restart to Update triggers ExitNow on poll and skips AskQuit.
     let mut e2 = Editor::with_context(&ctx, None, Default::default(), None);
-    e2.close.set_confirm_quit(true);
-    e2.close.confirm_for_restart();
-    e2.close.request_host_close();
+    e2.core.close.set_confirm_quit(true);
+    e2.core.close.confirm_for_restart();
+    e2.core.close.request_host_close();
     assert_eq!(e2.poll_quit_decision(), Some(QuitDecision::ExitNow));
     assert_eq!(e2.poll_quit_decision(), None);
     assert_eq!(e2.on_close_requested(now), QuitDecision::Allow);

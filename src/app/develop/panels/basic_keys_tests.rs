@@ -455,20 +455,20 @@ fn keys_rest_while_typing_in_a_dialog_or_closing() {
     // Closing, or about to.
     for set in [
         |e: &mut Editor| {
-            let _ = e.close.finish_close_evaluation(
+            let _ = e.core.close.finish_close_evaluation(
                 crate::app::shell::close::CloseOutcome::SaveFailed,
                 std::time::Instant::now(),
             );
         },
         |e: &mut Editor| {
-            let _ = e.close.finish_close_evaluation(
+            let _ = e.core.close.finish_close_evaluation(
                 crate::app::shell::close::CloseOutcome::WaitingForWork,
                 std::time::Instant::now(),
             );
         },
-        |e: &mut Editor| e.close.request_close_anyway(),
+        |e: &mut Editor| e.core.close.request_close_anyway(),
         |e: &mut Editor| {
-            let _ = e.close.finish_close_evaluation(
+            let _ = e.core.close.finish_close_evaluation(
                 crate::app::shell::close::CloseOutcome::Ready,
                 std::time::Instant::now(),
             );
@@ -476,7 +476,7 @@ fn keys_rest_while_typing_in_a_dialog_or_closing() {
     ] {
         set(&mut e);
         step_with(&mut e, press(), &|_| {});
-        e.close.keep_editing();
+        e.core.close.keep_editing();
     }
     let mut closing = press();
     closing.viewports.insert(

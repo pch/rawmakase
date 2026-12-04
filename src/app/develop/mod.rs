@@ -3,10 +3,14 @@ pub(crate) mod ai_denoise;
 pub(in crate::app) mod auto;
 pub(in crate::app) mod auto_sync;
 pub(in crate::app) mod autosave;
+#[cfg(test)]
+mod autosave_editor_tests;
 pub(in crate::app) mod before_after;
 pub(in crate::app) mod camera_look;
 pub(in crate::app) mod camera_thumbnail;
 pub(in crate::app) mod clipping;
+#[cfg(test)]
+mod clipping_editor_tests;
 pub(in crate::app) mod curve_histogram;
 pub(in crate::app) mod editing;
 pub(in crate::app) mod hdr_histogram;
@@ -24,6 +28,7 @@ pub(in crate::app) mod reference;
 pub(in crate::app) mod sample_points;
 pub(in crate::app) mod settings_transfer;
 pub(in crate::app) mod stand_in;
+mod stand_in_editor;
 pub(in crate::app) mod state;
 pub(in crate::app) mod step_name;
 #[cfg(test)]
@@ -33,6 +38,7 @@ pub(in crate::app) mod tools;
 pub(in crate::app) mod treatment;
 pub(in crate::app) mod upright;
 pub(in crate::app) mod vectorscope;
+pub(in crate::app) mod vectorscope_editor;
 pub(in crate::app) mod view_controls;
 pub(in crate::app) mod viewport;
 pub(in crate::app) mod workflow;

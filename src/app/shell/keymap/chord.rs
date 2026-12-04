@@ -2,7 +2,7 @@
 //!
 //! A chord is written `Cmd+Ctrl+Alt+Shift+Key`, the modifiers in that order and
 //! the key as the reference card writes it ("Cmd+Shift+E", "Esc", "Page Up",
-//! "Cmd+'"). `Cmd` is egui's command key: ⌘ on macOS, Ctrl elsewhere. `Ctrl` is
+//! "Cmd+'"). `Cmd` is the primary command key: ⌘ on macOS, Ctrl elsewhere. `Ctrl` is
 //! the Mac's Control key, a modifier of its own only there; elsewhere `Ctrl` is
 //! read as `Cmd`. `Option` is read as `Alt`.
 //!
@@ -10,7 +10,7 @@
 //! modifiers [`Chord::accepts`] is told are free: a command's variants, and
 //! Shift and Alt on a punctuation key, which many layouts need to type the
 //! symbol at all.
-use eframe::egui::{Key, Modifiers};
+use super::KeyCode as Key;
 use std::fmt;
 
 /// A set of the modifiers a chord names.
@@ -19,7 +19,7 @@ pub(in crate::app) struct Mods(u8);
 
 impl Mods {
     pub(in crate::app) const NONE: Self = Self(0);
-    /// egui's command key: ⌘ on macOS, Ctrl elsewhere.
+    /// The primary command key: ⌘ on macOS, Ctrl elsewhere.
     pub(in crate::app) const CMD: Self = Self(1);
     /// The Mac's Control key. Elsewhere Ctrl is [`Mods::CMD`].
     pub(in crate::app) const CTRL: Self = Self(2);
@@ -39,26 +39,6 @@ impl Mods {
     /// The modifiers both hold.
     pub(in crate::app) const fn and(self, other: Self) -> Self {
         Self(self.0 & other.0)
-    }
-
-    /// The modifiers held for a press, as a chord names them. Ctrl counts only
-    /// where it is not the command key: on a Mac, or with ⌘ as well. ⌘ alone
-    /// (`mac_cmd` without `command`, which egui-winit never sends) is still Cmd.
-    pub(in crate::app) fn of(m: Modifiers) -> Self {
-        let mut out = Self::NONE;
-        if m.command || m.mac_cmd {
-            out = out.with(Self::CMD);
-        }
-        if m.ctrl && (m.mac_cmd || !m.command) {
-            out = out.with(Self::CTRL);
-        }
-        if m.alt {
-            out = out.with(Self::ALT);
-        }
-        if m.shift {
-            out = out.with(Self::SHIFT);
-        }
-        out
     }
 }
 

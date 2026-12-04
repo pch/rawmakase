@@ -154,8 +154,9 @@ fn frame(library: &mut Library) {
     let ctx = library.ctx.clone();
     let photo = library.session.photos()[0].clone();
     library.cache.publish_shown();
-    library.request_previews(&photo, &ctx);
-    library.cache.poll(&ctx);
+    library.request_previews(&photo);
+    library.cache.poll();
+    library.sync_textures(&ctx);
 }
 
 /// Shows the Library's only photo frame after frame until `done` or 30 s have
@@ -269,7 +270,6 @@ fn a_raw_without_a_usable_preview_gets_a_developed_thumbnail() -> Result<()> {
 #[test]
 fn a_photo_without_an_edit_or_a_thumbnail_is_developed_with_the_defaults() -> Result<()> {
     let (_directory, mut library) = library_with(scanner_dng)?;
-    let ctx = library.ctx.clone();
     let photo = library.session.photos()[0].clone();
     let sent = library.detach_edited_previews();
     let (thumbs, asked) = std::sync::mpsc::sync_channel(8);
@@ -278,7 +278,7 @@ fn a_photo_without_an_edit_or_a_thumbnail_is_developed_with_the_defaults() -> Re
     library.cache.thumb_rx = answered;
     let (renders, rendered) = std::sync::mpsc::channel();
     library.cache.edit_rx = rendered;
-    library.request_previews(&photo, &ctx);
+    library.request_previews(&photo);
     assert_eq!(asked.try_iter().count(), 1);
     assert!(
         sent.try_recv().is_none(),
@@ -291,8 +291,8 @@ fn a_photo_without_an_edit_or_a_thumbnail_is_developed_with_the_defaults() -> Re
         cache_error: None,
         skipped: false,
     })?;
-    library.cache.poll(&ctx);
-    library.request_previews(&photo, &ctx);
+    library.cache.poll();
+    library.request_previews(&photo);
     let Some(previews::EditJob::Render {
         source,
         ahead,
@@ -308,14 +308,14 @@ fn a_photo_without_an_edit_or_a_thumbnail_is_developed_with_the_defaults() -> Re
         previews::EditSource::Defaults(library.defaults.clone()).tag()
     );
     // Asked for once.
-    library.request_previews(&photo, &ctx);
+    library.request_previews(&photo);
     assert!(sent.try_recv().is_none());
     assert_eq!(asked.try_iter().count(), 0);
     assert!(busy(&library));
     renders.send(previews::EditResult::Failed(photo.id, ticket))?;
-    library.cache.poll(&ctx);
+    library.cache.poll();
     assert!(!busy(&library));
-    library.request_previews(&photo, &ctx);
+    library.request_previews(&photo);
     assert!(sent.try_recv().is_none());
     assert_eq!(asked.try_iter().count(), 0);
     assert!(library.texture(&photo).is_none());
@@ -328,7 +328,7 @@ fn a_raw_with_a_jpeg_preview_shows_it_without_developing() -> Result<()> {
     let (_directory, mut library) = library_with(crate::environment::preview_reads::fixture::dng)?;
     let sent = library.detach_edited_previews();
     assert!(show_until(&mut library, |l, photo| {
-        l.cache.thumbs.contains_key(&photo.path)
+        l.cache.thumbs().contains_key(&photo.path)
     }));
     stays_settled(&mut library, 20);
     let photo = library.session.photos()[0].clone();
@@ -363,7 +363,6 @@ fn without_its_thumbnail(
     previews::Sent,
     std::sync::mpsc::Sender<previews::EditResult>,
 )> {
-    let ctx = library.ctx.clone();
     let photo = library.session.photos()[0].clone();
     let sent = library.detach_edited_previews();
     let (thumbs, _asked) = std::sync::mpsc::sync_channel(8);
@@ -372,7 +371,7 @@ fn without_its_thumbnail(
     library.cache.thumb_rx = answered;
     let (renders, rendered) = std::sync::mpsc::channel();
     library.cache.edit_rx = rendered;
-    library.request_previews(&photo, &ctx);
+    library.request_previews(&photo);
     results.send(previews::PreviewResult {
         path: photo.path.clone(),
         image: None,
@@ -380,7 +379,7 @@ fn without_its_thumbnail(
         cache_error: None,
         skipped: false,
     })?;
-    library.cache.poll(&ctx);
+    library.cache.poll();
     Ok((sent, renders))
 }
 
@@ -405,10 +404,9 @@ fn other_defaults() -> PreviewDefaults {
 #[test]
 fn a_defaults_change_drops_a_developed_thumbnail_still_rendering() -> Result<()> {
     let (_directory, mut library) = library_with(scanner_dng)?;
-    let ctx = library.ctx.clone();
     let photo = library.session.photos()[0].clone();
     let (sent, renders) = without_its_thumbnail(&mut library)?;
-    library.request_previews(&photo, &ctx);
+    library.request_previews(&photo);
     let Some(previews::EditJob::Render { ticket, .. }) = sent.try_recv() else {
         panic!("no render asked for");
     };
@@ -419,12 +417,12 @@ fn a_defaults_change_drops_a_developed_thumbnail_still_rendering() -> Result<()>
         ticket,
         image::RgbImage::new(4, 3),
     ))?;
-    library.cache.poll(&ctx);
+    library.cache.poll();
     assert!(
         library.texture(&photo).is_none(),
         "shown with the old defaults"
     );
-    library.request_previews(&photo, &ctx);
+    library.request_previews(&photo);
     let Some(previews::EditJob::Render { source, .. }) = sent.try_recv() else {
         panic!("not developed again");
     };
@@ -440,7 +438,7 @@ fn status(library: &Library) -> Vec<String> {
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
         if library.cache.progress_active() {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                library.cache.show_progress(ui);
+                library.preview_progress(ui);
             });
         }
     });
@@ -471,7 +469,7 @@ fn the_status_line_tells_a_developed_thumbnail_from_an_unavailable_one() -> Resu
         let ctx = library.ctx.clone();
         let photo = library.session.photos()[0].clone();
         let (sent, renders) = without_its_thumbnail(&mut library)?;
-        library.request_previews(&photo, &ctx);
+        library.request_previews(&photo);
         let Some(previews::EditJob::Render { ticket, .. }) = sent.try_recv() else {
             panic!("no render asked for");
         };
@@ -483,7 +481,8 @@ fn the_status_line_tells_a_developed_thumbnail_from_an_unavailable_one() -> Resu
         } else {
             previews::EditResult::Failed(photo.id, ticket)
         })?;
-        library.cache.poll(&ctx);
+        library.cache.poll();
+        library.sync_textures(&ctx);
         assert!(!busy(&library));
         assert_eq!(library.texture(&photo).is_some(), develops);
         let shown = status(&library);
@@ -508,10 +507,12 @@ fn a_developed_thumbnail_follows_the_profile_library() -> Result<()> {
     let (sent, renders) = without_its_thumbnail(&mut library)?;
     let mut editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
     editor.library = Some(Box::new(library));
-    editor.profile_library = "before the import".into();
+    editor
+        .core
+        .set_profile_library_for_test("before the import".into());
     editor.refresh_library_defaults();
     let library = editor.library.as_mut().unwrap();
-    library.request_previews(&photo, &ctx);
+    library.request_previews(&photo);
     let Some(previews::EditJob::Render {
         ticket,
         source: before,
@@ -525,13 +526,16 @@ fn a_developed_thumbnail_follows_the_profile_library() -> Result<()> {
         ticket,
         image::RgbImage::new(4, 3),
     ))?;
-    library.cache.poll(&ctx);
+    library.cache.poll();
+    library.sync_textures(&ctx);
     assert!(library.texture(&photo).is_some());
     // Profiles imported: the editor reads the library again and tells the Library.
-    editor.profile_library = "after the import".into();
+    editor
+        .core
+        .set_profile_library_for_test("after the import".into());
     editor.refresh_library_defaults();
     let library = editor.library.as_mut().unwrap();
-    library.request_previews(&photo, &ctx);
+    library.request_previews(&photo);
     let Some(previews::EditJob::Render { source: after, .. }) = sent.try_recv() else {
         panic!("not developed again");
     };
@@ -545,7 +549,6 @@ fn a_developed_thumbnail_follows_the_profile_library() -> Result<()> {
 #[test]
 fn a_developed_thumbnail_that_failed_is_tried_again_with_the_files() -> Result<()> {
     let (_directory, mut library) = library_with(scanner_dng)?;
-    let ctx = library.ctx.clone();
     let photo = library.session.photos()[0].clone();
     let sent = library.detach_edited_previews();
     let (thumbs, asked) = std::sync::mpsc::sync_channel(8);
@@ -563,23 +566,23 @@ fn a_developed_thumbnail_that_failed_is_tried_again_with_the_files() -> Result<(
             skipped: false,
         })
     };
-    library.request_previews(&photo, &ctx);
+    library.request_previews(&photo);
     thumbnail_fails()?;
-    library.cache.poll(&ctx);
-    library.request_previews(&photo, &ctx);
+    library.cache.poll();
+    library.request_previews(&photo);
     let Some(previews::EditJob::Render { ticket, .. }) = sent.try_recv() else {
         panic!("no render asked for");
     };
     renders.send(previews::EditResult::Failed(photo.id, ticket))?;
-    library.cache.poll(&ctx);
+    library.cache.poll();
     assert_eq!(asked.try_iter().count(), 1);
     // The file is back: the Library checks its files again.
     library.check_files();
-    library.request_previews(&photo, &ctx);
+    library.request_previews(&photo);
     assert_eq!(asked.try_iter().count(), 1, "the thumbnail not asked again");
     thumbnail_fails()?;
-    library.cache.poll(&ctx);
-    library.request_previews(&photo, &ctx);
+    library.cache.poll();
+    library.request_previews(&photo);
     assert!(
         matches!(sent.try_recv(), Some(previews::EditJob::Render { .. })),
         "not developed again"
@@ -597,14 +600,14 @@ fn a_photo_shown_from_develop_is_not_counted_unavailable() -> Result<()> {
     let (_sent, _renders) = without_its_thumbnail(&mut library)?;
     assert_eq!(status(&library), ["1 preview unavailable"]);
     library.update_edited(
-        &ctx,
         photo.id,
         None,
         previews::PreviewAi::Off,
         image::RgbImage::new(4, 3),
         &crate::model::recipe::Recipe::default(),
     );
-    library.request_previews(&photo, &ctx);
+    library.request_previews(&photo);
+    library.sync_textures(&ctx);
     assert!(library.texture(&photo).is_some());
     let shown = status(&library);
     assert!(shown.is_empty(), "{shown:?}");
@@ -638,7 +641,6 @@ fn a_raster_whose_thumbnail_fails_is_not_developed() -> Result<()> {
 #[test]
 fn a_developed_thumbnail_rendering_as_the_files_are_checked_is_tried_again() -> Result<()> {
     let (_directory, mut library) = library_with(scanner_dng)?;
-    let ctx = library.ctx.clone();
     let photo = library.session.photos()[0].clone();
     let sent = library.detach_edited_previews();
     let (thumbs, _asked) = std::sync::mpsc::sync_channel(8);
@@ -656,20 +658,20 @@ fn a_developed_thumbnail_rendering_as_the_files_are_checked_is_tried_again() -> 
             skipped: false,
         })
     };
-    library.request_previews(&photo, &ctx);
+    library.request_previews(&photo);
     thumbnail_fails()?;
-    library.cache.poll(&ctx);
-    library.request_previews(&photo, &ctx);
+    library.cache.poll();
+    library.request_previews(&photo);
     let Some(previews::EditJob::Render { ticket, .. }) = sent.try_recv() else {
         panic!("no render asked for");
     };
     library.check_files();
     renders.send(previews::EditResult::Failed(photo.id, ticket))?;
-    library.cache.poll(&ctx);
-    library.request_previews(&photo, &ctx);
+    library.cache.poll();
+    library.request_previews(&photo);
     thumbnail_fails()?;
-    library.cache.poll(&ctx);
-    library.request_previews(&photo, &ctx);
+    library.cache.poll();
+    library.request_previews(&photo);
     assert!(
         matches!(sent.try_recv(), Some(previews::EditJob::Render { .. })),
         "not developed again"
@@ -682,18 +684,17 @@ fn a_developed_thumbnail_rendering_as_the_files_are_checked_is_tried_again() -> 
 #[test]
 fn a_developed_thumbnail_that_failed_is_tried_again_with_new_defaults() -> Result<()> {
     let (_directory, mut library) = library_with(scanner_dng)?;
-    let ctx = library.ctx.clone();
     let photo = library.session.photos()[0].clone();
     let (sent, renders) = without_its_thumbnail(&mut library)?;
-    library.request_previews(&photo, &ctx);
+    library.request_previews(&photo);
     let Some(previews::EditJob::Render { ticket, .. }) = sent.try_recv() else {
         panic!("no render asked for");
     };
     renders.send(previews::EditResult::Failed(photo.id, ticket))?;
-    library.cache.poll(&ctx);
+    library.cache.poll();
     let defaults = other_defaults();
     library.set_defaults(defaults.clone());
-    library.request_previews(&photo, &ctx);
+    library.request_previews(&photo);
     let Some(previews::EditJob::Render { source, .. }) = sent.try_recv() else {
         panic!("not developed again");
     };

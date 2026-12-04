@@ -408,7 +408,7 @@ impl Library {
             Module::Develop => egui::Sense::click_and_drag(),
         };
         let response = ui.interact(rect, ui.id().with(photo.id), sense);
-        self.request_previews(photo, ui.ctx());
+        self.request_previews(photo);
         // One palette read per cell, shared by everything the cell paints.
         let palette = theme::palette(ui.ctx());
         let image = paint_cell(

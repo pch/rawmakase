@@ -265,3 +265,99 @@ fn import_profiles_lensfun_and_thumbnail_work_headless() -> Result<()> {
 
     Ok(())
 }
+
+/// `worker` renders the JSON-line jobs piped to it, reports each on stdout,
+/// and exits once input ends and the jobs are done.
+#[test]
+fn worker_renders_piped_jobs_and_exits_at_end_of_input() -> Result<()> {
+    use std::io::Write;
+    let dir = tempfile::tempdir()?;
+    let (input, output) = (dir.path().join("in"), dir.path().join("out"));
+    std::fs::create_dir_all(&input)?;
+    std::fs::create_dir_all(&output)?;
+    std::fs::copy(chart_path(), input.join("chart.dng"))?;
+    let mut child = cli(
+        &dir.path().join("data"),
+        &dir.path().join("cache"),
+        dir.path(),
+    )
+    .arg("worker")
+    .arg("--allow-root")
+    .arg(&input)
+    .arg("--allow-output-root")
+    .arg(&output)
+    .arg("--staging-dir")
+    .arg(dir.path().join("staging"))
+    .stdin(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::piped())
+    .spawn()?;
+    let job = serde_json::json!({
+        "id": "one",
+        "source": {"kind": "local", "path": "chart.dng"},
+        "destination": {"kind": "local", "path": "chart.jpg"},
+        "max_edge": 64,
+    });
+    writeln!(child.stdin.take().expect("stdin"), "{job}")?;
+    let out = child.wait_with_output()?;
+    assert!(out.status.success(), "{out:?}");
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(report["status"], "completed", "{report}");
+    assert_eq!(report["upload"]["status"], "local_written");
+    assert!(output.join("chart.jpg").is_file());
+    Ok(())
+}
+
+/// `serve` answers its health check, and SIGTERM stops it cleanly.
+#[cfg(unix)]
+#[test]
+fn serve_answers_health_and_exits_on_sigterm() -> Result<()> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("in");
+    std::fs::create_dir_all(&input)?;
+    let mut child = cli(
+        &dir.path().join("data"),
+        &dir.path().join("cache"),
+        dir.path(),
+    )
+    .arg("serve")
+    .arg("--listen")
+    .arg("127.0.0.1:0")
+    .arg("--allow-root")
+    .arg(&input)
+    .arg("--staging-dir")
+    .arg(dir.path().join("staging"))
+    .stderr(std::process::Stdio::piped())
+    .spawn()?;
+    let mut stderr = BufReader::new(child.stderr.take().expect("stderr"));
+    let mut line = String::new();
+    stderr.read_line(&mut line)?;
+    let addr = line
+        .trim()
+        .rsplit(' ')
+        .next()
+        .expect("listening address")
+        .to_string();
+    let mut stream = std::net::TcpStream::connect(&addr)?;
+    stream.write_all(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n")?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer)?;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(answer.contains("\"draining\":false"), "{answer}");
+    let pid = libc::pid_t::try_from(child.id())?;
+    // SAFETY: `pid` is our own child process.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            assert!(status.success(), "{status:?}");
+            break;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "serve did not exit after SIGTERM"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Ok(())
+}
