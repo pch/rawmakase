@@ -843,7 +843,7 @@ fn pasting_the_same_curve_leaves_no_history_step_and_does_not_name_the_next_edit
                 let primary_down = ui.input(|i| i.pointer.primary_down());
                 let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
                 e.commit_pointer_draft(
-                    crate::edit_session::GestureId::INSPECTOR,
+                    crate::app::develop::gestures::id::INSPECTOR,
                     primary_down,
                     drag_cancelled,
                     step.take(),

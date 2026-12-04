@@ -629,6 +629,9 @@ impl Editor {
             self.settle_mask_selection();
             if !modal {
                 self.develop_shortcuts(&ctx);
+                // If a shortcut (such as `R`) opened Crop in this pass, read and
+                // apply any remembered aspect before panel widgets clone drafts.
+                self.ensure_aspect_read();
             }
             // The catalog's sidebar, drawn before the bar, runs the window's
             // height; the filmstrip and toolbar take the rest of its width.

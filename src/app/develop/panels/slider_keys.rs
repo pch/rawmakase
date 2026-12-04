@@ -29,7 +29,6 @@ use crate::app::shell::commands::Param;
 use crate::app::shell::commands::registry::bindings;
 use crate::app::shell::frame_keys::{FrameKeys, key_from_egui, mods_from_egui, press_from_egui};
 use crate::app::shell::keymap::{Binding, Context, KeyCode, Mods, Press};
-use crate::edit_session::GestureId;
 use crate::model::params::{KeyStep, ParameterId};
 use eframe::egui;
 #[cfg(test)]
@@ -417,7 +416,7 @@ impl Editor {
 
     /// Ends the History step Slider Keys has under way.
     fn end_slider_step(&mut self) {
-        self.release_gesture(GestureId::SLIDER_KEYS);
+        self.release_gesture(crate::app::develop::gestures::id::SLIDER_KEYS);
         let keys = &mut self.view.slider_keys;
         keys.moving = None;
         keys.shown = None;
@@ -459,7 +458,7 @@ impl Editor {
         }
         if self.view.slider_keys.moving.is_none() {
             // A drag or earlier hold that ended while the steps waited is a step of its own.
-            self.release_gesture(GestureId::SLIDER_KEYS);
+            self.release_gesture(crate::app::develop::gestures::id::SLIDER_KEYS);
             self.finish_gesture();
         }
         let keys = &mut self.view.slider_keys;
@@ -484,7 +483,12 @@ impl Editor {
         };
         if outcome.changed {
             let step = outcome.step();
-            self.edit_gesture(GestureId::SLIDER_KEYS, HoldKind::Key, step, |r| *r = draft);
+            self.edit_gesture(
+                crate::app::develop::gestures::id::SLIDER_KEYS,
+                HoldKind::Key,
+                step,
+                |r| *r = draft,
+            );
             if target.mask.is_some() {
                 // As a mask slider's drag does, the change hides the red overlay.
                 self.view.masking.adjusted();

@@ -1176,23 +1176,25 @@ fn a_removal_finishing_mid_drag_is_its_own_history_step() {
     remove_with(e, "gate");
     started(e, &folder);
     let start = e.document.edit.recipe().clone();
-    e.document.edit.setup_mut().exposure = 0.5;
+    e.edit_gesture(
+        crate::app::develop::gestures::id::INSPECTOR,
+        crate::app::develop::gestures::HoldKind::Pointer,
+        None,
+        |r| r.exposure = 0.5,
+    );
     let mid = e.document.edit.recipe().clone();
-    e.document
-        .edit
-        .history_mut()
-        .observe(start.clone(), &mid, true);
     release(&folder);
     pump(e, "the removal", settled);
     let with_spot = e.document.edit.recipe().clone();
     assert_eq!(generated(e).len(), 1, "{}", e.core.messages.line());
     assert_eq!(with_spot.exposure, 0.5);
-    e.document.edit.setup_mut().exposure = 0.8;
-    let end = e.document.edit.recipe().clone();
-    e.document
-        .edit
-        .history_mut()
-        .observe(with_spot.clone(), &end, false);
+    e.edit_gesture(
+        crate::app::develop::gestures::id::INSPECTOR,
+        crate::app::develop::gestures::HoldKind::Pointer,
+        None,
+        |r| r.exposure = 0.8,
+    );
+    e.release_gesture(crate::app::develop::gestures::id::INSPECTOR);
     e.undo();
     assert_eq!(*e.document.edit.recipe(), with_spot);
     e.undo();

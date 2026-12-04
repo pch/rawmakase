@@ -943,7 +943,7 @@ impl Editor {
                     if angle != cur.straighten || crop != cur.crop {
                         let step = straighten::ruler_step(angle);
                         self.edit_gesture(
-                            crate::edit_session::GestureId::CROP_DRAG,
+                            crate::app::develop::gestures::id::CROP_DRAG,
                             crate::app::develop::gestures::HoldKind::Pointer,
                             Some(step),
                             |r| {
@@ -965,7 +965,7 @@ impl Editor {
                     let drag = *drag;
                     let next_crop = drag.crop(moved.into(), rect.size().into(), ratio);
                     self.edit_gesture(
-                        crate::edit_session::GestureId::CROP_DRAG,
+                        crate::app::develop::gestures::id::CROP_DRAG,
                         crate::app::develop::gestures::HoldKind::Pointer,
                         None,
                         |r| r.crop = next_crop,
@@ -982,7 +982,7 @@ impl Editor {
             if response.drag_stopped() {
                 self.view.crop_drag = None;
                 self.view.crop_turn = None;
-                self.release_gesture(crate::edit_session::GestureId::CROP_DRAG);
+                self.release_gesture(crate::app::develop::gestures::id::CROP_DRAG);
             }
             // As in Lightroom, a double-click inside the crop applies it, as Enter
             // does. Not on a handle or a side, nor outside the crop where a drag turns

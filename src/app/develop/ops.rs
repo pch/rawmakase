@@ -1,10 +1,12 @@
-//! Window-free typed Develop edit operations shared by UI controls, keyboard
-//! shortcuts, and automation commands.
+//! Window-free Develop parameter operations shared by Basic slider keys,
+//! Slider Keys, and automation/control commands.
 //!
-//! Parameter addressing ([`Param`]), side-effect application
-//! (`rawmakase_model::edit::change_setting`), and History [`Step`] naming live
-//! here so every frontend (egui, commands, keyboard, future native hosts)
-//! mutates [`Recipe`] through one authoritative owner.
+//! Free functions over `&mut Recipe` (`apply_param`, `apply_param_batch`,
+//! `apply_key_steps`, `apply_curve`) centralize parameter addressing ([`Param`]),
+//! side-effect application (`rawmakase_model::edit::change_setting`), and
+//! History [`Step`] naming for keyboard and command paths; pointer-driven
+//! inspector panels currently call `model::edit::change_setting` directly on
+//! local drafts committed through `Editor::commit_pointer_draft`.
 use crate::camera_data::Metadata;
 use crate::color::curve::ToneCurve;
 use crate::edit_session::history::Step;

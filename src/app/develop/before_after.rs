@@ -449,10 +449,8 @@ impl Editor {
         if let Some(before) = out.before {
             self.document.before = Some(before);
         }
-        if let Some((edit, step)) = out.after
-            && self.document.edit.replace_as_step(edit, Some(step))
-        {
-            self.ensure_analysis();
+        if let Some((edit, step)) = out.after {
+            self.replace_edit(edit, Some(step));
         }
         self.schedule();
     }

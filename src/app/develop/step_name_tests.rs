@@ -6,7 +6,6 @@ use crate::app::Editor;
 use crate::app::develop::gestures::HoldKind;
 use crate::app::develop::step_name::StepName;
 use crate::app::history::Step;
-use crate::edit_session::GestureId;
 use eframe::egui;
 
 fn editor(ctx: &egui::Context) -> Editor {
@@ -39,7 +38,7 @@ fn navigating_to_another_photo_drops_any_in_flight_gesture_name() {
     let ctx = egui::Context::default();
     let mut e = editor(&ctx);
     e.edit_gesture(
-        GestureId::INSPECTOR,
+        crate::app::develop::gestures::id::INSPECTOR,
         HoldKind::Pointer,
         Some(Step::new("Exposure", "+0.50")),
         |r| r.exposure = 0.5,
@@ -65,19 +64,19 @@ fn a_gesture_that_ends_where_it_began_leaves_no_step_or_lingering_name() {
     let ctx = egui::Context::default();
     let mut e = editor(&ctx);
     e.edit_gesture(
-        GestureId::INSPECTOR,
+        crate::app::develop::gestures::id::INSPECTOR,
         HoldKind::Pointer,
         Some(Step::new("Exposure", "+0.50")),
         |r| r.exposure = 0.5,
     );
     assert!(e.document.edit.history().in_gesture());
     e.edit_gesture(
-        GestureId::INSPECTOR,
+        crate::app::develop::gestures::id::INSPECTOR,
         HoldKind::Pointer,
         Some(Step::new("Exposure", "0.00")),
         |r| r.exposure = 0.,
     );
-    e.release_gesture(GestureId::INSPECTOR);
+    e.release_gesture(crate::app::develop::gestures::id::INSPECTOR);
     assert!(!e.document.edit.history().in_gesture());
     assert!(steps(&e).is_empty());
     e.change_edit(None, |r| r.contrast = 0.5);
@@ -89,18 +88,18 @@ fn a_drag_is_one_step_named_by_the_last_name_given_while_it_was_held() {
     let ctx = egui::Context::default();
     let mut e = editor(&ctx);
     e.edit_gesture(
-        GestureId::INSPECTOR,
+        crate::app::develop::gestures::id::INSPECTOR,
         HoldKind::Pointer,
         Some(Step::new("Exposure", "+0.30")),
         |r| r.exposure = 0.3,
     );
     e.edit_gesture(
-        GestureId::INSPECTOR,
+        crate::app::develop::gestures::id::INSPECTOR,
         HoldKind::Pointer,
         Some(Step::new("Exposure", "+0.50")),
         |r| r.exposure = 0.5,
     );
-    e.release_gesture(GestureId::INSPECTOR);
+    e.release_gesture(crate::app::develop::gestures::id::INSPECTOR);
     let (all, applied) = e.document.edit.history().steps();
     assert_eq!(applied, 1);
     assert_eq!(

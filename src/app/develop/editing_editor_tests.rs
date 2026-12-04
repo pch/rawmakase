@@ -310,7 +310,7 @@ fn navigation_during_a_gesture_cannot_dirty_the_next_document() {
         None,
     );
     editor.edit_gesture(
-        crate::edit_session::GestureId::INSPECTOR,
+        crate::app::develop::gestures::id::INSPECTOR,
         crate::app::develop::gestures::HoldKind::Pointer,
         None,
         |r| r.exposure = 1.25,
@@ -327,7 +327,7 @@ fn navigation_during_a_gesture_cannot_dirty_the_next_document() {
         std::path::PathBuf::from("missing-navigation-fixture.ARW"),
         None,
     );
-    editor.release_gesture(crate::edit_session::GestureId::INSPECTOR);
+    editor.release_gesture(crate::app::develop::gestures::id::INSPECTOR);
     editor.reconcile_view();
     assert!(!editor.document.edit.save_state().needs_save());
     assert!(!editor.document.edit.history().can_undo());
@@ -342,12 +342,14 @@ fn navigation_during_a_gesture_cannot_dirty_the_next_document() {
 /// nothing and does not dirty its save state.
 #[test]
 fn a_gesture_finished_against_another_session_records_nothing() {
-    use crate::edit_session::{EditSession, GestureId};
+    use crate::edit_session::EditSession;
     let mut first = EditSession::default();
-    first.edit_gesture(GestureId::INSPECTOR, None, |r| r.exposure = 0.5);
+    first.edit_gesture(crate::app::develop::gestures::id::INSPECTOR, None, |r| {
+        r.exposure = 0.5
+    });
     let mut next = EditSession::default();
     next.setup_mut().exposure = 1.;
-    assert!(!next.finish_gesture_if(GestureId::INSPECTOR));
+    assert!(!next.finish_gesture_if(crate::app::develop::gestures::id::INSPECTOR));
     assert_eq!(next.history().steps().1, 0);
     assert!(!next.save_state().needs_save());
 }
@@ -596,4 +598,183 @@ fn editor_tick_enforces_gesture_lease_focus_loss_and_occluded_dial_deadlines() {
     });
     assert_eq!(editor.document.edit.current_gesture(), None);
     assert_eq!(editor.document.edit.history().steps().1, 2);
+}
+
+#[test]
+fn reset_paste_snapshot_and_history_jump_schedule_renders() {
+    use crate::app::testing::editor_with_blue_photo;
+    use crate::catalog::{Snapshot, SnapshotSettings};
+    use crate::model::settings_groups::GroupSelection;
+
+    let ctx = egui::Context::default();
+    let (mut editor, _) = editor_with_blue_photo(&ctx, Default::default(), true);
+    let start_mark = editor.document.edit.history().start();
+
+    // 1. Establish a baseline edit and capture its settings for Paste.
+    editor.change_edit(None, |r| r.exposure = 1.25);
+    editor.copy_settings(GroupSelection::all());
+    let task_after_edit = editor.preview.task.id();
+    let rev_after_edit = editor.automation.revision;
+
+    // 2. Reset All Settings must schedule a render and bump automation.revision.
+    editor.reset_settings();
+    assert_ne!(
+        editor.preview.task.id(),
+        task_after_edit,
+        "reset_settings must schedule a preview render"
+    );
+    assert_ne!(editor.automation.revision, rev_after_edit);
+    let task_after_reset = editor.preview.task.id();
+    let rev_after_reset = editor.automation.revision;
+
+    // 3. Paste Settings must schedule a render and bump automation.revision.
+    editor.paste_settings();
+    assert_eq!(editor.document.edit.recipe().exposure, 1.25);
+    assert_ne!(
+        editor.preview.task.id(),
+        task_after_reset,
+        "paste_settings must schedule a preview render"
+    );
+    assert_ne!(editor.automation.revision, rev_after_reset);
+    let task_after_paste = editor.preview.task.id();
+    let rev_after_paste = editor.automation.revision;
+
+    // 4. Applying a Snapshot must schedule a render and bump automation.revision.
+    let mut snap_recipe = editor.document.edit.recipe().clone();
+    snap_recipe.exposure = -0.75;
+    editor.document.snapshots.list.push(Snapshot {
+        id: 1,
+        name: "Darker".into(),
+        settings: SnapshotSettings::Recipe(Box::new(snap_recipe)),
+    });
+    editor.apply_snapshot(1);
+    assert_eq!(editor.document.edit.recipe().exposure, -0.75);
+    assert_ne!(
+        editor.preview.task.id(),
+        task_after_paste,
+        "apply_snapshot must schedule a preview render"
+    );
+    assert_ne!(editor.automation.revision, rev_after_paste);
+    let task_after_snap = editor.preview.task.id();
+    let rev_after_snap = editor.automation.revision;
+
+    // 5. Clicking a History row (`jump_history`) must schedule a render and bump automation.revision.
+    assert!(editor.jump_history(start_mark));
+    assert_eq!(editor.document.edit.recipe().exposure, 0.0);
+    assert_ne!(
+        editor.preview.task.id(),
+        task_after_snap,
+        "jump_history must schedule a preview render"
+    );
+    assert_ne!(editor.automation.revision, rev_after_snap);
+}
+
+#[test]
+fn tone_curve_histogram_releases_when_decoded_photo_becomes_none() {
+    use crate::app::testing::editor_with_blue_photo;
+
+    let ctx = egui::Context::default();
+    let (mut editor, _) = editor_with_blue_photo(&ctx, Default::default(), true);
+    editor.onboarding.visible = false;
+
+    let draw_frame = |e: &mut Editor| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(1200., 4000.),
+                )),
+                ..Default::default()
+            },
+            |ui| e.draw(ui),
+        );
+        output.textures_delta.clear();
+    };
+
+    // Frame 1: decoded photo present -> curve histogram worker receives a request.
+    draw_frame(&mut editor);
+    assert!(
+        !editor.core.curve_histogram.is_released(),
+        "Tone Curve panel with a decoded photo should request its histogram"
+    );
+
+    // Frame 2: next photo opens (not yet decoded, `document.full() == None`) while
+    // the Tone Curve panel stays expanded -> previous photo's request/cache must release.
+    editor.document.close();
+    assert!(editor.document.full().is_none());
+    draw_frame(&mut editor);
+    assert!(
+        editor.core.curve_histogram.is_released(),
+        "Tone Curve histogram must release while the next photo has not decoded"
+    );
+}
+
+#[test]
+fn shortcut_opening_crop_in_same_frame_as_panel_edit_keeps_remembered_crop() {
+    use crate::app::develop::state::Tool;
+    use crate::app::testing::editor_with_blue_photo;
+    use crate::edit_session::crop;
+
+    let ctx = egui::Context::default();
+    let (mut editor, _) = editor_with_blue_photo(&ctx, Default::default(), true);
+    editor.onboarding.visible = false;
+    editor.view.remember_aspect = true;
+    editor.view.chosen_aspect = crop::ASPECTS
+        .iter()
+        .find(|a| a.2 == "16x9")
+        .map(|a| a.0)
+        .unwrap();
+    editor.view.aspect_carried = false;
+    editor.view.aspect_read = false;
+    assert_eq!(editor.document.edit.recipe().crop, [0., 0., 1., 1.]);
+
+    // Press `R` in a full draw pass: `develop_shortcuts` opens Crop, and
+    // `ensure_aspect_read` runs before panel drafts are cloned.
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1200., 1200.),
+            )),
+            events: vec![
+                egui::Event::Key {
+                    key: egui::Key::R,
+                    physical_key: Some(egui::Key::R),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Key {
+                    key: egui::Key::R,
+                    physical_key: Some(egui::Key::R),
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+        |ui| editor.draw(ui),
+    );
+    output.textures_delta.clear();
+    assert!(editor.view.is(Tool::Crop));
+    let expected_crop = editor.document.edit.recipe().crop;
+    assert_ne!(
+        expected_crop,
+        [0., 0., 1., 1.],
+        "opening Crop with a remembered 1:1 aspect should crop an uncropped photo"
+    );
+    // A panel draft cloned after `develop_shortcuts` + `ensure_aspect_read`
+    // carries `expected_crop` and therefore preserves it when committed.
+    let mut draft = editor.document.edit.recipe().clone();
+    draft.exposure = 0.5;
+    editor.commit_pointer_draft(
+        crate::app::develop::gestures::id::INSPECTOR,
+        false,
+        false,
+        None,
+        draft,
+    );
+    assert_eq!(editor.document.edit.recipe().crop, expected_crop);
+    assert_eq!(editor.document.edit.recipe().exposure, 0.5);
 }

@@ -14,6 +14,37 @@ use crate::edit_session::GestureId;
 use std::collections::HashMap;
 use std::time::Instant;
 
+/// Desktop app gesture identities (reserved slots in `0..1024`, owned here
+/// rather than in the domain crate `rawmakase-editing`).
+pub(in crate::app) mod id {
+    use crate::edit_session::GestureId;
+
+    /// Key-held slider stepping (`slider_keys`: `+`/`-`/`Up`/`Down`).
+    pub(in crate::app) const SLIDER_KEYS: GestureId = GestureId::reserved(2);
+    /// Brush/spot mouse-wheel sizing (`brush_scroll`).
+    pub(in crate::app) const WHEEL: GestureId = GestureId::reserved(3);
+    /// Inspector panel controls (Basic, Tone Curve, Mixer, Color Grading, Detail, etc.).
+    pub(in crate::app) const INSPECTOR: GestureId = GestureId::reserved(4);
+    /// Histogram tone drag.
+    pub(in crate::app) const TONE_DRAG: GestureId = GestureId::reserved(5);
+    /// Viewport crop handle or angle turn drag.
+    pub(in crate::app) const CROP_DRAG: GestureId = GestureId::reserved(6);
+    /// Masking viewport brush, gradient handle, or move drag.
+    pub(in crate::app) const MASK_DRAG: GestureId = GestureId::reserved(7);
+    /// Spot Removal / AI Retouch drag or slider drag.
+    pub(in crate::app) const RETOUCH_DRAG: GestureId = GestureId::reserved(8);
+    /// Red Eye correction drag or slider drag.
+    pub(in crate::app) const RED_EYE_DRAG: GestureId = GestureId::reserved(9);
+    /// Targeted Adjustment Tool drag.
+    pub(in crate::app) const TARGETED_DRAG: GestureId = GestureId::reserved(10);
+    /// Preset Amount slider drag.
+    pub(in crate::app) const PRESET_AMOUNT: GestureId = GestureId::reserved(11);
+    /// Masking component-controls slider section.
+    pub(in crate::app) const MASK_COMPONENT_SLIDERS: GestureId = GestureId::reserved(12);
+    /// Masking local-adjustment slider section.
+    pub(in crate::app) const MASK_ADJUST_SLIDERS: GestureId = GestureId::reserved(13);
+}
+
 /// How a live gesture hold expires when not explicitly ended by its source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum HoldKind {
@@ -344,8 +375,8 @@ mod tests {
         // Part B: focus loss clears both key hold and pointer hold, leaving timed hold intact.
         let mut session2 = EditSession::default();
         let mut leases2 = GestureLeases::default();
-        let key_hold = GestureId::SLIDER_KEYS;
-        let wheel = GestureId::WHEEL;
+        let key_hold = id::SLIDER_KEYS;
+        let wheel = id::WHEEL;
         leases2.hold_key(key_hold);
         leases2.hold_until(wheel, t0 + Duration::from_millis(500));
         session2.edit_gesture(key_hold, None, |r| r.contrast = 15.0);

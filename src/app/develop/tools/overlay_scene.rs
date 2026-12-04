@@ -40,33 +40,7 @@ impl Rgba {
     }
 }
 
-/// Axis-aligned rectangle in screen points (`[left, top, right, bottom]`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(in crate::app) struct Rect2 {
-    pub(in crate::app) min: [f32; 2],
-    pub(in crate::app) max: [f32; 2],
-}
-
-impl Rect2 {
-    pub(in crate::app) const fn from_min_max(min: [f32; 2], max: [f32; 2]) -> Self {
-        Self { min, max }
-    }
-
-    pub(in crate::app) fn from_center_size(center: [f32; 2], size: [f32; 2]) -> Self {
-        let half = [size[0] * 0.5, size[1] * 0.5];
-        Self {
-            min: [center[0] - half[0], center[1] - half[1]],
-            max: [center[0] + half[0], center[1] + half[1]],
-        }
-    }
-
-    pub(in crate::app) fn expand(self, by: f32) -> Self {
-        Self {
-            min: [self.min[0] - by, self.min[1] - by],
-            max: [self.max[0] + by, self.max[1] + by],
-        }
-    }
-}
+pub(in crate::app) use crate::app::image_buffer::Rect2;
 
 /// Stroke placement relative to a rectangle's boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

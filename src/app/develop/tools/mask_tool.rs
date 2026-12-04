@@ -818,7 +818,7 @@ impl Editor {
                     let moved = move_handle(original, *h, space, *start, at);
                     if let Some((m, c)) = selected {
                         self.edit_gesture(
-                            crate::edit_session::GestureId::MASK_DRAG,
+                            crate::app::develop::gestures::id::MASK_DRAG,
                             crate::app::develop::gestures::HoldKind::Pointer,
                             None,
                             |r| {
@@ -844,7 +844,7 @@ impl Editor {
                     let (mask, moved) = (*mask, moved.clone());
                     // `drag_kept` found the mask as last moved this frame.
                     self.edit_gesture(
-                        crate::edit_session::GestureId::MASK_DRAG,
+                        crate::app::develop::gestures::id::MASK_DRAG,
                         crate::app::develop::gestures::HoldKind::Pointer,
                         None,
                         |r| {
@@ -864,7 +864,7 @@ impl Editor {
             // made now, unless by a spent press.
             let end = response.interact_pointer_pos().map(to_image);
             let drag = std::mem::take(&mut self.view.masking.drag);
-            self.release_gesture(crate::edit_session::GestureId::MASK_DRAG);
+            self.release_gesture(crate::app::develop::gestures::id::MASK_DRAG);
             if !spent {
                 match drag {
                     Drag::Sample { from, target } => {
@@ -1247,7 +1247,7 @@ impl Editor {
         points: std::sync::Arc<[[f32; 2]]>,
     ) {
         self.edit_gesture(
-            crate::edit_session::GestureId::MASK_DRAG,
+            crate::app::develop::gestures::id::MASK_DRAG,
             crate::app::develop::gestures::HoldKind::Pointer,
             None,
             |r| {
@@ -1302,7 +1302,7 @@ impl Editor {
         };
         if as_gesture {
             self.edit_gesture(
-                crate::edit_session::GestureId::MASK_DRAG,
+                crate::app::develop::gestures::id::MASK_DRAG,
                 crate::app::develop::gestures::HoldKind::Pointer,
                 None,
                 push,
@@ -2038,7 +2038,7 @@ impl Editor {
             let primary_down = ui.input(|i| i.pointer.primary_down());
             let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
             self.commit_pointer_draft(
-                crate::edit_session::GestureId::MASK_DRAG,
+                crate::app::develop::gestures::id::MASK_COMPONENT_SLIDERS,
                 primary_down,
                 drag_cancelled,
                 step.take(),
@@ -2117,7 +2117,7 @@ impl Editor {
             let primary_down = ui.input(|i| i.pointer.primary_down());
             let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
             self.commit_pointer_draft(
-                crate::edit_session::GestureId::MASK_DRAG,
+                crate::app::develop::gestures::id::MASK_ADJUST_SLIDERS,
                 primary_down,
                 drag_cancelled,
                 step.take(),

@@ -179,7 +179,7 @@ impl Editor {
             self.view.retouch.drag =
                 match edit_retouch::press(&ops, hit(origin), at, command && !generating) {
                     Press::Place(drag) => {
-                        self.add_spot(at, [0., 0.]);
+                        self.add_spot(at, [0., 0.], true);
                         Drag::Spot(drag)
                     }
                     Press::Select(i, drag) => {
@@ -211,7 +211,7 @@ impl Editor {
                 && i < self.document.edit.recipe().retouch.len()
             {
                 self.edit_gesture(
-                    crate::edit_session::GestureId::RETOUCH_DRAG,
+                    crate::app::develop::gestures::id::RETOUCH_DRAG,
                     crate::app::develop::gestures::HoldKind::Pointer,
                     None,
                     |r| {
@@ -232,7 +232,7 @@ impl Editor {
                 }
             }
             self.view.retouch.drag = Drag::None;
-            self.release_gesture(crate::edit_session::GestureId::RETOUCH_DRAG);
+            self.release_gesture(crate::app::develop::gestures::id::RETOUCH_DRAG);
         }
         if response.clicked()
             && let Some(pos) = response.interact_pointer_pos()
@@ -241,7 +241,7 @@ impl Editor {
                 Some(Target::Spot(i) | Target::Source(i)) => self.view.retouch.select(Some(i)),
                 // A click in AI Retouch is a stroke of one dab.
                 None if generating => self.add_ai_stroke(vec![to_image(pos)]),
-                None => self.add_spot(to_image(pos), [f32::NAN; 2]),
+                None => self.add_spot(to_image(pos), [f32::NAN; 2], false),
             }
         }
 
@@ -472,16 +472,21 @@ impl Editor {
         Some(egui::Shape::mesh(mesh))
     }
     /// A new spot at image position `at` with the tool's brush. A NaN offset asks
-    /// for an automatic source.
-    fn add_spot(&mut self, at: [f32; 2], offset: [f32; 2]) {
-        self.push_op(self.view.retouch.brush.spot(at, offset));
+    /// for an automatic source. When `as_gesture` is true (Cmd-drag placement),
+    /// the new spot opens `RETOUCH_DRAG` so placing and dragging its source
+    /// coalesce into one History step.
+    fn add_spot(&mut self, at: [f32; 2], offset: [f32; 2], as_gesture: bool) {
+        self.push_op(self.view.retouch.brush.spot(at, offset), as_gesture);
     }
     /// A brushed area along `stroke` with the tool's brush, its source found
     /// automatically.
     fn add_brush(&mut self, stroke: Stroke) {
-        self.push_op(self.view.retouch.brush.brushed(stroke, [f32::NAN; 2]));
+        self.push_op(
+            self.view.retouch.brush.brushed(stroke, [f32::NAN; 2]),
+            false,
+        );
     }
-    fn push_op(&mut self, op: RetouchOp) {
+    fn push_op(&mut self, op: RetouchOp, as_gesture: bool) {
         let ops = &self.document.edit.recipe().retouch;
         let op = match edit_retouch::spot_to_add(ops, op, |op| self.automatic_source(op, &[])) {
             Ok(op) => op,
@@ -490,7 +495,16 @@ impl Editor {
                 return;
             }
         };
-        self.change_edit(None, |r| r.add_retouch(op));
+        if as_gesture {
+            self.edit_gesture(
+                crate::app::develop::gestures::id::RETOUCH_DRAG,
+                crate::app::develop::gestures::HoldKind::Pointer,
+                None,
+                |r| r.add_retouch(op),
+            );
+        } else {
+            self.change_edit(None, |r| r.add_retouch(op));
+        }
         let i = self.document.edit.recipe().retouch.len() - 1;
         self.view.retouch.select(Some(i));
     }
@@ -763,7 +777,7 @@ impl Editor {
             } else {
                 self.view.retouch.brush = brush;
                 self.commit_pointer_draft(
-                    crate::edit_session::GestureId::RETOUCH_DRAG,
+                    crate::app::develop::gestures::id::RETOUCH_DRAG,
                     primary_down,
                     drag_cancelled,
                     step.take(),

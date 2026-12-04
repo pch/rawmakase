@@ -719,21 +719,21 @@ impl Editor {
         let step = crate::app::history::Step::new("Preset Amount", format!("{:.0}", amount * 100.));
         let changed = if held {
             self.replace_gesture(
-                crate::edit_session::GestureId::PRESET_AMOUNT,
+                crate::app::develop::gestures::id::PRESET_AMOUNT,
                 crate::app::develop::gestures::HoldKind::Pointer,
                 shown,
                 Some(step),
             )
         } else if self.document.edit.current_gesture()
-            == Some(crate::edit_session::GestureId::PRESET_AMOUNT)
+            == Some(crate::app::develop::gestures::id::PRESET_AMOUNT)
         {
             let changed = self.replace_gesture(
-                crate::edit_session::GestureId::PRESET_AMOUNT,
+                crate::app::develop::gestures::id::PRESET_AMOUNT,
                 crate::app::develop::gestures::HoldKind::Pointer,
                 shown,
                 Some(step),
             );
-            self.release_gesture(crate::edit_session::GestureId::PRESET_AMOUNT);
+            self.release_gesture(crate::app::develop::gestures::id::PRESET_AMOUNT);
             changed
         } else {
             let before = self.document.edit.recipe().clone();
@@ -811,7 +811,7 @@ impl Editor {
                 );
             }
         } else if drag_cancelled {
-            if self.cancel_gesture_id(crate::edit_session::GestureId::PRESET_AMOUNT) {
+            if self.cancel_gesture_id(crate::app::develop::gestures::id::PRESET_AMOUNT) {
                 self.end_stale_preset_amount();
             }
         } else if amount != current_amount {
@@ -820,9 +820,9 @@ impl Editor {
             && self
                 .core
                 .gestures
-                .contains(crate::edit_session::GestureId::PRESET_AMOUNT)
+                .contains(crate::app::develop::gestures::id::PRESET_AMOUNT)
         {
-            self.release_gesture(crate::edit_session::GestureId::PRESET_AMOUNT);
+            self.release_gesture(crate::app::develop::gestures::id::PRESET_AMOUNT);
         }
     }
 }

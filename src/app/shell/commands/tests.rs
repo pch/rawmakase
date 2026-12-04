@@ -1317,15 +1317,19 @@ fn photos_are_found_by_capture_date() {
 fn command_preserves_live_host_pointer_hold_for_open_gesture() {
     use crate::app::develop::gestures::HoldKind;
     use crate::app::shell::host::HostState;
-    use crate::edit_session::GestureId;
     use std::time::Instant;
 
     let (mut e, ctx) = editor();
     let now = Instant::now();
     // A pointer drag stays open while the host window is focused with pointer_down.
-    e.edit_gesture(GestureId::INSPECTOR, HoldKind::Pointer, None, |r| {
-        r.exposure = 0.5;
-    });
+    e.edit_gesture(
+        crate::app::develop::gestures::id::INSPECTOR,
+        HoldKind::Pointer,
+        None,
+        |r| {
+            r.exposure = 0.5;
+        },
+    );
     e.tick(HostState {
         pointer_down: true,
         ..HostState::visible_at(now)
@@ -1347,9 +1351,14 @@ fn command_preserves_live_host_pointer_hold_for_open_gesture() {
     );
 
     // A stale pointer_down while unfocused must not keep a pointer gesture open.
-    e.edit_gesture(GestureId::INSPECTOR, HoldKind::Pointer, None, |r| {
-        r.exposure = 0.75;
-    });
+    e.edit_gesture(
+        crate::app::develop::gestures::id::INSPECTOR,
+        HoldKind::Pointer,
+        None,
+        |r| {
+            r.exposure = 0.75;
+        },
+    );
     e.tick(HostState {
         focused: false,
         pointer_down: true,

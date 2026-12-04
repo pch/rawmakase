@@ -338,14 +338,14 @@ fn the_chosen_aspect_ends_a_held_slider_drag_first() {
     }));
     // Exposure dragged to +1.25, the button still held as R opens Crop.
     editor.edit_gesture(
-        crate::edit_session::GestureId::INSPECTOR,
+        crate::app::develop::gestures::id::INSPECTOR,
         crate::app::develop::gestures::HoldKind::Pointer,
         None,
         |r| r.exposure = 1.25,
     );
     editor.view.toggle(crate::app::develop::state::Tool::Crop);
     editor.ensure_aspect_read();
-    editor.release_gesture(crate::edit_session::GestureId::INSPECTOR);
+    editor.release_gesture(crate::app::develop::gestures::id::INSPECTOR);
     // The drag and the crop are a step each: Undo takes back the crop alone, then
     // the exposure.
     assert!(editor.document.edit.undo());

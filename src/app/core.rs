@@ -241,6 +241,17 @@ impl AppCore {
         self.schedule.request_at(at);
     }
 
+    /// Registers or extends timed gesture lease `id` until `deadline` and
+    /// schedules a host wake at `deadline` atomically.
+    pub(in crate::app) fn hold_timed_gesture(
+        &mut self,
+        id: crate::edit_session::GestureId,
+        deadline: Instant,
+    ) {
+        self.gestures.hold_until(id, deadline);
+        self.schedule.request_at(deadline);
+    }
+
     /// Ask the host to wake after `delay` from [`Self::now`].
     pub(in crate::app) fn schedule_after(&mut self, delay: Duration) {
         let now = self.now();

@@ -251,7 +251,17 @@ mod tests {
                 self.history.label(step);
             }
             let down = self.ctx.input(|i| i.pointer.primary_down());
-            self.history.observe(before, &self.recipe, down);
+            if before != self.recipe {
+                if down {
+                    self.history.edit_gesture(before);
+                } else if self.history.in_gesture() {
+                    self.history.finish_gesture(&self.recipe);
+                } else {
+                    self.history.record(before, &self.recipe);
+                }
+            } else if !down {
+                self.history.finish_gesture(&self.recipe);
+            }
             shown
         }
         /// Presses `button` at `from`, moves through `to` and releases.

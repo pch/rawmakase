@@ -202,6 +202,11 @@ impl CurveHistograms {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
     }
+    /// Whether no request, cancel token, or cached measurement is currently held.
+    #[cfg(test)]
+    pub(in crate::app) fn is_released(&self) -> bool {
+        self.requested.is_none() && self.measured.is_none() && self.cancel.is_none()
+    }
 }
 
 /// Hands `job`'s result over, unless it was cancelled. [`CurveHistograms::set_shown`]

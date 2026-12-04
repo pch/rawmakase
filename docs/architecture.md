@@ -259,11 +259,12 @@ The target layering above the workspace domain crates is:
    violations when listed files move into a separate crate). Non-drawing state
    inside the ratchet owns host clock/scheduling and `Wake` routing, close guard,
    dialog runner, keymap, environment services, messages state, undo log,
-   preset/look/profile-menu data, gesture leases (`develop::gestures`), typed
-   Develop edit operations (`develop::ops`), plain CPU-buffer workers (`autosave`,
-   `vectorscope`, `hdr_preview`, `hdr_histogram`, `curve_histogram`,
-   `preset_thumbnails`, `look_thumbnails`, `stand_in`, driven by explicit
-   visibility transitions rather than per-frame sweeps), and plain value types
+   preset/look/profile-menu data, gesture leases (`develop::gestures`), plain
+   CPU-buffer workers (`autosave`, `vectorscope`, `hdr_preview`,
+   `hdr_histogram`, `curve_histogram`, `preset_thumbnails`, `look_thumbnails`,
+   `stand_in`, driven by explicit visibility transitions rather than per-frame
+   sweeps), shared parameter helpers for keyboard and command paths
+   (`develop::ops` free functions over `&mut Recipe`), and plain value types
    (`keymap::KeyCode`/`Mods`, `image_buffer::{RgbBuffer, RgbaBuffer, PackedRgba,
    Rect2}`, `view::zoom::Zoom`, `display_profile::DisplayProfile`, and
    `develop::tools::overlay_scene::OverlayScene`) instead of `egui` input,
@@ -593,19 +594,20 @@ same rule from the photo's edit record.
 `app/mod.rs` owns the `Editor`, initialization and lifecycle, wrapping the
 UI-free `AppCore` (`app/core.rs`) for host clock/scheduling and `Wake` routing,
 close guard, dialog runner, keymap, environment services, messages state, undo
-log, preset/look/profile-menu data, gesture leases (`GestureLeases`), typed
-Develop operations (`develop::ops`) and plain CPU-buffer workers while keeping
-`egui` texture caches and view state on the `Editor` side. Its fields remain
-private. UI and workflow methods have visibility limited to the app module, one
-file per tool, workflow or policy. `EditSession` has no outer frame wrapper:
-every mutation enters explicitly through `change_edit`, `edit_gesture`,
-`commit_pointer_draft` or `develop::ops`, with gesture leases and tick-driven
-expiry tracked separately on `AppCore::gestures` and slider/Before peeks cloned
-without mutating the session recipe. Each Develop adjustment panel has its own
-file in `inspector/panels/`: it edits a local recipe draft alongside a
-stack-local `StepName` and returns the actions it can't carry out itself (Auto,
-imports, dialogs), which `Editor::controls` commits via `commit_pointer_draft`
-and carries out after every panel is drawn. The
+log, preset/look/profile-menu data, gesture leases (`GestureLeases`), and plain
+CPU-buffer workers while keeping `egui` texture caches and view state on the
+`Editor` side. Its fields remain private. UI and workflow methods have
+visibility limited to the app module, one file per tool, workflow or policy.
+`EditSession` has no outer frame wrapper: every mutation enters explicitly
+through `change_edit`, `replace_edit`, `jump_history`, `edit_gesture`,
+`replace_gesture`, or `commit_pointer_draft` (with keyboard and control-command
+parameter edits sharing `develop::ops` free functions over `&mut Recipe`), with
+gesture leases and tick-driven expiry tracked separately on `AppCore::gestures`
+and slider/Before peeks cloned without mutating the session recipe. Each Develop
+adjustment panel has its own file in `inspector/panels/`: it edits a local
+recipe draft alongside a stack-local `StepName` and returns the actions it can't
+carry out itself (Auto, imports, dialogs), which `Editor::controls` commits via
+`commit_pointer_draft` and carries out after every panel is drawn. The
 [code map](code-map.md#desktop-application) lists them.
 
 The `Editor` takes what photos are opened with (`libraries::Libraries`: the

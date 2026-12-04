@@ -284,7 +284,7 @@ fn leaving_a_photo_mid_drag_saves_the_drag_as_a_history_step() -> anyhow::Result
     editor.document.opened_at(photo);
     // A slider still held down when Left or Right leaves the photo.
     editor.edit_gesture(
-        crate::edit_session::GestureId::INSPECTOR,
+        crate::app::develop::gestures::id::INSPECTOR,
         crate::app::develop::gestures::HoldKind::Pointer,
         None,
         |r| r.exposure = 0.6,
@@ -308,7 +308,7 @@ fn leaving_a_photo_mid_drag_saves_the_drag_as_a_history_step() -> anyhow::Result
     // still to be saved, and Undo reaches it.
     editor.document.catalog_photo = Some(PhotoId(id.0 + 1000));
     editor.edit_gesture(
-        crate::edit_session::GestureId::INSPECTOR,
+        crate::app::develop::gestures::id::INSPECTOR,
         crate::app::develop::gestures::HoldKind::Pointer,
         None,
         |r| r.exposure = 0.9,
@@ -333,7 +333,7 @@ fn undo_during_a_drag_takes_back_the_drag_and_can_be_redone() {
     let edit = |editor: &mut Editor, exposure: f32, held: bool| {
         if held {
             editor.edit_gesture(
-                crate::edit_session::GestureId::INSPECTOR,
+                crate::app::develop::gestures::id::INSPECTOR,
                 crate::app::develop::gestures::HoldKind::Pointer,
                 None,
                 |r| r.exposure = exposure,

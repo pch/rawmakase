@@ -235,7 +235,7 @@ impl Editor {
         let primary_down = ui.input(|i| i.pointer.primary_down());
         let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
         self.commit_pointer_draft(
-            crate::edit_session::GestureId::TONE_DRAG,
+            crate::app::develop::gestures::id::TONE_DRAG,
             primary_down,
             drag_cancelled,
             tone_step.take(),
@@ -655,7 +655,7 @@ impl Editor {
             let primary_down = ui.input(|i| i.pointer.primary_down());
             let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
             self.commit_pointer_draft(
-                crate::edit_session::GestureId::INSPECTOR,
+                crate::app::develop::gestures::id::INSPECTOR,
                 primary_down,
                 drag_cancelled,
                 step.take(),
@@ -805,9 +805,11 @@ impl Editor {
                 r,
                 view,
                 || {
-                    curve_histogram_drawn = true;
                     curve_histogram_due
-                        .and_then(|(key, image)| curve_histograms.shown(key, image).map(|h| h.bins))
+                        .and_then(|(key, image)| {
+                            curve_histogram_drawn = true;
+                            curve_histograms.shown(key, image).map(|h| h.bins)
+                        })
                         .unwrap_or(output_histogram)
                 },
                 targeted,
@@ -866,7 +868,7 @@ impl Editor {
             let primary_down = ui.input(|i| i.pointer.primary_down());
             let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
             self.commit_pointer_draft(
-                crate::edit_session::GestureId::INSPECTOR,
+                crate::app::develop::gestures::id::INSPECTOR,
                 primary_down,
                 drag_cancelled,
                 step.take(),

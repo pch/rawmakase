@@ -115,7 +115,7 @@ impl Editor {
         {
             let at = to_image(pos);
             self.edit_gesture(
-                crate::edit_session::GestureId::RED_EYE_DRAG,
+                crate::app::develop::gestures::id::RED_EYE_DRAG,
                 crate::app::develop::gestures::HoldKind::Pointer,
                 None,
                 |r| {
@@ -136,7 +136,7 @@ impl Editor {
                 self.add_red_eye(center, size);
             }
             self.view.red_eye.drag = None;
-            self.release_gesture(crate::edit_session::GestureId::RED_EYE_DRAG);
+            self.release_gesture(crate::app::develop::gestures::id::RED_EYE_DRAG);
         }
         if response.clicked()
             && let Some(pos) = response.interact_pointer_pos()
@@ -355,7 +355,7 @@ impl Editor {
                     let primary_down = ui.input(|i| i.pointer.primary_down());
                     let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
                     self.commit_pointer_draft(
-                        crate::edit_session::GestureId::RED_EYE_DRAG,
+                        crate::app::develop::gestures::id::RED_EYE_DRAG,
                         primary_down,
                         drag_cancelled,
                         step.take(),

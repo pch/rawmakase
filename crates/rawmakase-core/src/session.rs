@@ -61,6 +61,9 @@ impl Save {
     }
 }
 
+/// Gesture identity owned by the embedded `rawmakase-core` library session.
+const EMBEDDED_GESTURE: rawmakase_editing::GestureId = rawmakase_editing::GestureId::reserved(1);
+
 impl EditSession {
     /// A session editing `recipe`, which needs no saving: as a photo opens
     /// with its stored edit, or with [`Photo::starting_recipe`](crate::Photo::starting_recipe).
@@ -85,9 +88,7 @@ impl EditSession {
     pub fn edit<T>(&mut self, gesture: Gesture, change: impl FnOnce(&mut Recipe) -> T) -> T {
         let out = change(&mut self.recipe);
         self.session
-            .edit_gesture(rawmakase_editing::GestureId::EMBEDDED, None, |r| {
-                r.clone_from(&self.recipe.0)
-            });
+            .edit_gesture(EMBEDDED_GESTURE, None, |r| r.clone_from(&self.recipe.0));
         if gesture == Gesture::Released {
             self.session.finish_gesture();
         }

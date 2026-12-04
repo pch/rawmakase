@@ -93,7 +93,7 @@ impl Editor {
     /// Records a scroll still being grouped as its own History step and hands it to
     /// Undo, before something that isn't an edit (a rating, a flag) is logged after it.
     pub(in crate::app) fn finish_wheel_gesture(&mut self) {
-        self.release_gesture(crate::edit_session::GestureId::WHEEL);
+        self.release_gesture(crate::app::develop::gestures::id::WHEEL);
     }
     /// Whether the open tool has a size, which the wheel over the photo and `[` `]`
     /// change.
@@ -119,7 +119,7 @@ impl Editor {
                 let mut brush = self.view.retouch.brush;
                 let deadline = self.now() + GESTURE_PAUSE;
                 self.edit_gesture(
-                    crate::edit_session::GestureId::WHEEL,
+                    crate::app::develop::gestures::id::WHEEL,
                     crate::app::develop::gestures::HoldKind::Timed { deadline },
                     None,
                     |r| {

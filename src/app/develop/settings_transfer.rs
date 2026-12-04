@@ -269,10 +269,7 @@ impl Editor {
             },
             &self.core.libraries.lensfun,
         );
-        self.document
-            .edit
-            .replace_as_step(out.recipe, Some(crate::app::history::Step::new(step, "")));
-        self.ensure_analysis();
+        self.replace_edit(out.recipe, Some(crate::app::history::Step::new(step, "")));
         if out.notes.is_empty() {
             self.core.messages.note("Settings pasted");
         } else {

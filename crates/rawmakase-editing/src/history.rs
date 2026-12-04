@@ -93,7 +93,6 @@ pub struct History {
     /// States after each undone step, the next one last.
     redo: Vec<(Recipe, Step)>,
     gesture: Option<Recipe>,
-    replaying: bool,
     /// The name for the next recorded step; otherwise it is derived.
     label: Option<Step>,
 }
@@ -110,7 +109,6 @@ impl Default for History {
             undo: VecDeque::new(),
             redo: Vec::new(),
             gesture: None,
-            replaying: false,
             label: None,
         }
     }
@@ -293,8 +291,6 @@ impl History {
     /// Undo or redo from the shared log: back to state `at` when it is still
     /// here; otherwise `target` is set as a new step named `step`.
     pub fn restore(&mut self, at: Mark, target: &Recipe, current: &mut Recipe, step: Step) {
-        // Not an edit of the user's for `observe` to record.
-        self.replaying = true;
         // History's own states are kept up to date (e.g. by Upright's
         // analysis), so they win over the copy in the log.
         // Moves only when that state is still in History, so a miss leaves
@@ -325,7 +321,6 @@ impl History {
     /// Sets `target` as a new step named `step`, without handing it to the
     /// shared undo log.
     pub fn set(&mut self, target: &Recipe, current: &mut Recipe, step: Step) {
-        self.replaying = true;
         let before = std::mem::replace(current, target.clone());
         self.label(step);
         self.push(before, current);
@@ -392,10 +387,8 @@ impl History {
         self.gesture.is_some()
     }
     /// Starts a gesture from `before` if none is open, or continues the open
-    /// gesture, for an explicit out-of-frame incremental edit. Clears any
-    /// prior `replaying` flag left by an earlier Undo/Redo/jump.
+    /// gesture, for an explicit incremental edit.
     pub fn edit_gesture(&mut self, before: Recipe) {
-        self.replaying = false;
         self.gesture.get_or_insert(before);
     }
     /// Records a pointer gesture still in progress, up to `current`, so a step made
@@ -413,13 +406,6 @@ impl History {
         let before = self.gesture.take()?;
         self.label = None;
         Some(before)
-    }
-    /// Undo, redo or a History click changed the recipe this frame, not an edit.
-    pub fn is_replaying(&self) -> bool {
-        self.replaying
-    }
-    pub fn begin_frame(&mut self) {
-        self.replaying = false;
     }
 
     pub fn record(&mut self, before: Recipe, after: &Recipe) -> bool {
@@ -458,7 +444,6 @@ impl History {
         true
     }
     pub fn undo(&mut self, current: &mut Recipe) -> bool {
-        self.replaying = true;
         self.gesture = None;
         let Some((previous, step)) = self.undo.pop_back() else {
             return false;
@@ -467,7 +452,6 @@ impl History {
         true
     }
     pub fn redo(&mut self, current: &mut Recipe) -> bool {
-        self.replaying = true;
         self.gesture = None;
         let Some((next, step)) = self.redo.pop() else {
             return false;
@@ -497,21 +481,6 @@ impl History {
             .chain(self.redo.iter_mut())
             .map(|(r, _)| r)
             .chain(self.gesture.as_mut())
-    }
-    /// Observe UI edits after drawing. Undo/redo must not create a new undo entry.
-    pub fn observe(&mut self, before: Recipe, after: &Recipe, pointer_down: bool) -> bool {
-        let changed = before != *after;
-        if changed && !self.replaying {
-            if pointer_down {
-                self.gesture.get_or_insert(before);
-            } else if self.gesture.is_none() {
-                self.record(before, after);
-            }
-        }
-        if !pointer_down && let Some(before) = self.gesture.take() {
-            self.record(before, after);
-        }
-        changed
     }
 }
 
@@ -787,22 +756,19 @@ mod tests {
         );
     }
     #[test]
-    fn drag_is_one_undo_step_and_replay_does_not_record_itself() {
+    fn drag_is_one_undo_step_and_undo_redo_round_trip() {
         let mut history = History::default();
         let mut recipe = Recipe::default();
         let original = recipe.clone();
         for value in [0.25, 0.5, 1.] {
-            history.begin_frame();
             let before = recipe.clone();
             recipe.exposure = value;
-            assert!(history.observe(before, &recipe, true));
+            history.edit_gesture(before);
         }
-        history.observe(recipe.clone(), &recipe, false);
+        history.finish_gesture(&recipe);
         assert_eq!(history.undo.len(), 1);
-        let before = recipe.clone();
         assert!(history.undo(&mut recipe));
         assert_eq!(recipe, original);
-        history.observe(before, &recipe, false);
         assert!(!history.can_undo());
         assert!(history.can_redo());
         history.redo(&mut recipe);
@@ -833,10 +799,8 @@ mod tests {
     fn an_unchanged_gesture_leaves_no_history() {
         let mut history = History::default();
         let recipe = Recipe::default();
-        let mut changed = recipe.clone();
-        changed.exposure = 1.;
-        history.observe(recipe.clone(), &changed, true);
-        history.observe(changed, &recipe, false);
+        history.edit_gesture(recipe.clone());
+        history.finish_gesture(&recipe);
         assert!(!history.can_undo());
     }
     #[test]

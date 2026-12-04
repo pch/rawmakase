@@ -98,11 +98,7 @@ impl Editor {
             self.before_from_history(at);
         }
         if let Some(at) = go_to {
-            // A resize still being grouped is a step before the jump, so it isn't lost.
-            self.finish_wheel_gesture();
-            if self.document.edit.jump(at) {
-                self.ensure_analysis();
-            }
+            self.jump_history(at);
         }
         if let Some((i, use_step)) = lightroom
             && let Some(m) = &self.document.metadata
@@ -134,9 +130,7 @@ impl Editor {
                             .messages
                             .warn(format!("{name} · not rendered: {}", skipped.join(", ")));
                     }
-                    self.document
-                        .edit
-                        .replace_as_step(recipe, Some(crate::app::history::Step::new(name, "")));
+                    self.replace_edit(recipe, Some(crate::app::history::Step::new(name, "")));
                 }
                 Err(e) => self
                     .core
@@ -278,7 +272,7 @@ mod tests {
                 });
         }
         e.edit_gesture(
-            crate::edit_session::GestureId::WHEEL,
+            crate::app::develop::gestures::id::WHEEL,
             crate::app::develop::gestures::HoldKind::Timed {
                 deadline: e.now() + std::time::Duration::from_millis(400),
             },

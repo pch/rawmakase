@@ -231,7 +231,7 @@ impl Editor {
             if draft != *self.document.edit.recipe() {
                 let (name, value) = weights.step(&draft);
                 self.edit_gesture(
-                    crate::edit_session::GestureId::TARGETED_DRAG,
+                    crate::app::develop::gestures::id::TARGETED_DRAG,
                     crate::app::develop::gestures::HoldKind::Pointer,
                     Some(crate::app::history::Step::new(name, value)),
                     |r| *r = draft,
@@ -254,7 +254,7 @@ impl Editor {
             Some(drag) if drag.weights.is_none() => drag.pointer = Pointer::Released,
             _ => {
                 self.view.targeted = None;
-                self.release_gesture(crate::edit_session::GestureId::TARGETED_DRAG);
+                self.release_gesture(crate::app::develop::gestures::id::TARGETED_DRAG);
             }
         }
     }

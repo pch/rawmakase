@@ -96,9 +96,16 @@ pub(in crate::app) struct HostState {
     /// minimized). Ungated background work always runs; visible-only polls run
     /// only when `visible` is `true`.
     pub(in crate::app) visible: bool,
-    /// Whether the window currently has keyboard/application focus.
+    /// Whether the window currently has keyboard/application focus, reflecting
+    /// input already delivered to the editor for this pass. Losing focus ends
+    /// pointer and key gesture leases (timed holds still expire on deadline).
     pub(in crate::app) focused: bool,
-    /// Whether the primary pointer button is currently held down.
+    /// Whether the primary pointer button is still held down with respect to
+    /// input already delivered to the editor's widgets. Immediate-mode hosts
+    /// that tick before drawing defer reporting pointer-up until after widgets
+    /// process the release (and any same-frame Escape or final drag delta),
+    /// then tick gestures again at the end of the pass with the actual button
+    /// state so stranded pointer leases still close promptly.
     pub(in crate::app) pointer_down: bool,
     /// Whether a text-editing control currently has keyboard focus.
     pub(in crate::app) text_focused: bool,

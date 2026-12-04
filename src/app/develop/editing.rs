@@ -18,11 +18,17 @@ impl Editor {
         }
     }
     /// Applies a remembered crop aspect to an uncropped photo before the next
-    /// editing operation, and advances the command revision if it changed the
-    /// recipe.
+    /// editing operation, advancing the command revision and scheduling a
+    /// render if the crop changed the recipe.
     pub(in crate::app) fn ensure_aspect_read(&mut self) {
+        let before = self.document.edit.recipe().clone();
         self.read_aspect();
-        self.sync_command_revision();
+        if *self.document.edit.recipe() != before {
+            self.edited();
+            self.schedule_after_edit(true);
+        } else {
+            self.sync_command_revision();
+        }
     }
     /// Reconciles pure view invariants against the current recipe and active
     /// tools without mutating the recipe, History or save state.
@@ -138,10 +144,11 @@ impl Editor {
             self.schedule_edit();
         }
     }
-    /// Sets the settings as a whole outside an edit frame (a preset loaded from
-    /// a file) as one History step, `step` or one named for what changed, with
-    /// what an edit frame does after a slider moves, and then measures what the
-    /// new settings need of the photo. Settings already `recipe` are no step.
+    /// Sets the settings as a whole (a preset, Reset, Paste, Snapshot,
+    /// Lightroom History step, or Before/After transfer) as one History step,
+    /// `step` or one named for what changed, reconciles view invariants,
+    /// schedules any analysis the new settings need, and schedules a render.
+    /// Settings already equal to `recipe` are no step.
     pub(in crate::app) fn replace_edit(
         &mut self,
         recipe: Recipe,
@@ -156,9 +163,27 @@ impl Editor {
         self.ensure_analysis();
         self.schedule_after_edit(changed);
     }
-    /// Changes the settings outside an edit frame (a result computed off the UI
-    /// thread, say) as one History step, `step` or one named for what changed, with
-    /// what an edit frame does after a slider moves. A change of nothing is no step.
+    /// Jumps History to `at` (clicking a row in the History panel), finishing
+    /// any pending wheel scroll or dial turn first, then updating command
+    /// revision, analysis and preview scheduling when the edit moved.
+    pub(in crate::app) fn jump_history(&mut self, at: crate::app::history::Mark) -> bool {
+        // A resize or dial turn still being grouped is a step before the jump,
+        // so it isn't lost.
+        self.finish_wheel_gesture();
+        self.end_command_turn();
+        if self.document.edit.jump(at) {
+            self.edited();
+            self.sync_turn_state();
+            self.ensure_analysis();
+            self.schedule_after_edit(true);
+            true
+        } else {
+            false
+        }
+    }
+    /// Changes the settings as one discrete History step, `step` or one named
+    /// for what changed, reconciling view invariants and scheduling a render
+    /// when the recipe changed. A change of nothing is no step.
     pub(in crate::app) fn change_edit<T>(
         &mut self,
         step: Option<crate::app::history::Step>,
@@ -215,8 +240,7 @@ impl Editor {
             HoldKind::Pointer => self.core.gestures.hold_pointer(id),
             HoldKind::Key => self.core.gestures.hold_key(id),
             HoldKind::Timed { deadline } => {
-                self.core.gestures.hold_until(id, deadline);
-                self.core.schedule_at(deadline);
+                self.core.hold_timed_gesture(id, deadline);
             }
         }
         self.sync_turn_state();
@@ -242,8 +266,7 @@ impl Editor {
             HoldKind::Pointer => self.core.gestures.hold_pointer(id),
             HoldKind::Key => self.core.gestures.hold_key(id),
             HoldKind::Timed { deadline } => {
-                self.core.gestures.hold_until(id, deadline);
-                self.core.schedule_at(deadline);
+                self.core.hold_timed_gesture(id, deadline);
             }
         }
         self.sync_turn_state();

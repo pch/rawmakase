@@ -824,6 +824,13 @@ impl Editor {
         };
         let save = matches!(operation, Operation::Save);
         let result = self.apply_command(operation, &target, turn_gesture, ctx);
+        // If a turn command failed before registering its timed lease, clear
+        // the turn state so it never stays stranded without a lease.
+        if let Some(id) = turn_gesture
+            && !self.core.gestures.contains(id)
+        {
+            self.automation.end_turn();
+        }
         self.reconcile_view();
         self.sync_undo();
         if save && result.is_ok() {
@@ -1041,8 +1048,7 @@ impl Editor {
             // Even when clamped at the slider's end, keep the turn's timed
             // lease alive while the dial continues turning.
             let deadline = self.now() + TURN_PAUSE;
-            self.core.gestures.hold_until(id, deadline);
-            self.core.schedule_at(deadline);
+            self.core.hold_timed_gesture(id, deadline);
         }
         Ok(())
     }
