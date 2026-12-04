@@ -42,6 +42,7 @@ impl Editor {
                 Event::FoldersAdded { result, source } => {
                     let added = result.is_ok();
                     self.core.set_catalog_work(None);
+                    let result = result.map(|ready| self.install_ready_catalog(*ready));
                     self.catalog_ready(result);
                     if added && let Some(library) = &mut self.library {
                         library.show_added_folders(&source);
@@ -50,6 +51,7 @@ impl Editor {
                 }
                 Event::CatalogReady(result) => {
                     self.core.set_catalog_work(None);
+                    let result = result.map(|ready| self.install_ready_catalog(*ready));
                     self.catalog_ready(result);
                 }
                 Event::FolderSyncScanned(scanned) => self.folder_sync_scanned(*scanned),
@@ -558,6 +560,18 @@ impl Editor {
                 _ => {}
             }
         }
+    }
+    /// Builds a `Library` on the UI thread from a catalog opened on a worker.
+    pub(in crate::app) fn install_ready_catalog(
+        &self,
+        ready: crate::app::catalog::types::ReadyCatalog,
+    ) -> Box<crate::app::library::Library> {
+        Box::new(crate::app::library::Library::from_ready(
+            ready,
+            self.context.clone(),
+            &self.core.libraries,
+            self.core.keyword_sets(),
+        ))
     }
     /// A catalog arrived (opened, or read again after adding or relinking a folder), or
     /// failed to.

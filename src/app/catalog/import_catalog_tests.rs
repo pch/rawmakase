@@ -1,6 +1,7 @@
 //! Import from Another Catalog in the app: what the status line says once it ran,
 //! and the Catalog menu's row.
 use crate::app::Event;
+use crate::app::catalog::types::ReadyCatalog;
 use crate::app::library::Library;
 use crate::catalog::{Catalog, CatalogImport};
 use eframe::egui;
@@ -15,20 +16,32 @@ fn library(dir: &std::path::Path) -> anyhow::Result<Box<Library>> {
     Ok(Box::new(Library::load(&path, egui::Context::default())?))
 }
 
+/// A ReadyCatalog on a catalog with one photo, in `dir`.
+fn ready_catalog(dir: &std::path::Path) -> anyhow::Result<Box<ReadyCatalog>> {
+    let photos = dir.join("photos");
+    std::fs::create_dir_all(&photos)?;
+    std::fs::write(photos.join("home.ARW"), b"identity fixture")?;
+    let path = dir.join("photos.rawmakase");
+    Catalog::create(&path)?.add_folder(&photos)?;
+    Ok(Box::new(ReadyCatalog::new(
+        crate::catalog_session::CatalogSession::open(&path.into())?,
+    )))
+}
+
 /// The Library's status line after `imported` was reported.
 fn said(imported: &CatalogImport) -> anyhow::Result<(String, Option<String>)> {
     let dir = tempfile::tempdir()?;
     let event = super::catalog_imported(
-        Event::CatalogReady(Ok(library(dir.path())?)),
+        Event::CatalogReady(Ok(ready_catalog(dir.path())?)),
         "Trip",
         imported,
     );
-    let Event::CatalogReady(Ok(library)) = event else {
+    let Event::CatalogReady(Ok(ready)) = event else {
         panic!("not a ready catalog");
     };
     Ok((
-        library.messages.line().to_string(),
-        library.messages.detail().map(str::to_string),
+        ready.messages.line().to_string(),
+        ready.messages.detail().map(str::to_string),
     ))
 }
 

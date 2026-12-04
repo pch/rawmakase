@@ -126,19 +126,7 @@ enum Phase {
     Adding(Published),
 }
 
-/// What the merge's and the import's workers send back.
-pub(crate) enum Done {
-    Merged {
-        generation: u64,
-        result: Result<Box<Published>, String>,
-        cancelled: bool,
-    },
-    Added {
-        generation: u64,
-        /// False when the catalog had the DNG already.
-        result: Result<bool, String>,
-    },
-}
+pub(crate) use types::Done;
 
 impl MergeHdr {
     pub(in crate::app) fn dialog_open(&self) -> bool {
@@ -860,3 +848,4 @@ fn file_name(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests;
+pub(in crate::app) mod types;

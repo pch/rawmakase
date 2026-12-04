@@ -23,13 +23,14 @@
 //! its History or Before names them, as Select Subject's rasters are.
 //!
 //! [`retouch_generator`]: crate::app::extensions::retouch_generator
+pub(crate) use super::ai_remove_types::{Done, Failure, Generated};
 use crate::app::Editor;
 use crate::app::develop::tools::subject_mask::Worker;
 use crate::app::extensions::retouch_generator::{self, Offer};
 use crate::app::task::{Stopping, Task};
 use crate::camera_data::CameraImage;
 use crate::model::recipe::Recipe;
-use crate::model::retouch::{RetouchMode, RetouchOp, RetouchPatch};
+use crate::model::retouch::{RetouchMode, RetouchOp};
 use rawmakase_extensions::protocol::RemoteError;
 use rawmakase_extensions::protocol::method::{RetouchGenerate, RetouchGenerated};
 use rawmakase_extensions::shm::Returned;
@@ -47,48 +48,6 @@ fn setup_first(offer: &Offer) -> String {
 
 /// What a result made from pixels that have since changed says.
 pub(in crate::app) const STALE: &str = "The photo changed while removing; paint again";
-
-/// Why AI Remove made no spot; the drawer says so.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Failure {
-    Cancelled,
-    /// The extension has to be set up first (an API key); its message.
-    NeedsSetup(String),
-    /// The service can't be reached or won't work now; why.
-    Unavailable(String),
-    /// The service declined the region's content; why.
-    Refused(String),
-    /// The generator needs something from the user first (a prompt in its
-    /// panel); what, in its words.
-    NeedsInput(String),
-    Failed(String),
-}
-impl Failure {
-    /// What the tool says, about the generator called `name` (`AI Replace`).
-    pub(in crate::app) fn message(&self, name: &str) -> String {
-        match self {
-            Self::Cancelled => format!("{name} cancelled"),
-            Self::NeedsSetup(why) => format!("{name} needs setting up: {why}"),
-            Self::Unavailable(why) => format!("{name} is unavailable: {why}"),
-            Self::Refused(why) => format!("The service declined this area: {why}"),
-            Self::NeedsInput(what) => what.clone(),
-            Self::Failed(why) => format!("{name} failed: {why}"),
-        }
-    }
-}
-
-/// A patch a request produced, registered unsaved in the asset store.
-#[derive(Debug)]
-pub(crate) struct Generated {
-    pub(crate) patch: RetouchPatch,
-}
-
-/// A request's outcome, tagged with what it was started for.
-pub(crate) struct Done {
-    pub(crate) load: u64,
-    pub(crate) generation: u64,
-    pub(crate) result: Result<Generated, Failure>,
-}
 
 /// What must still hold when a result arrives for it to be applied, read from
 /// the editor when the request starts and again at completion.

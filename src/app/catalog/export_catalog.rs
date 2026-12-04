@@ -9,20 +9,12 @@
 //! that waits for one starts meanwhile, and its end (success, failure or
 //! panic) always ends it. Quitting meanwhile leaves no catalog at the name
 //! chosen: at most a hidden folder beside it with the unfinished copy.
+pub(crate) use super::types::Exported;
 use crate::app::Editor;
 use crate::app::library::{CatalogExportRequest, FolderRemoval};
 use crate::app::ui::widgets::confirm_modal;
 use crate::app::worker::Event;
 use crate::catalog::CatalogExport;
-
-/// What Export as Catalog wrote.
-#[derive(Debug)]
-pub(crate) struct Exported {
-    pub(crate) export: CatalogExport,
-    /// For a folder, removing it from the catalog it was exported from, only
-    /// while it is still what was exported.
-    pub(crate) removal: Option<FolderRemoval>,
-}
 
 /// What the dialog after an export was closed with.
 #[derive(Clone, Copy, PartialEq)]

@@ -1178,7 +1178,8 @@ impl Editor {
             crate::app::develop::panels::inspector::lensfun_terms,
         );
         if let Some(job) = start {
-            self.lensfun.start(job, self.tx.clone(), ui.ctx().clone());
+            self.lensfun
+                .start(job, self.tx.clone(), self.core.wake.clone());
         }
     }
 

@@ -1,42 +1,25 @@
 //! Folder locations on this computer (see `catalog::locations`): their list
 //! in Preferences › Catalog, and the questions changing a root or adding a
 //! folder can raise.
+pub(crate) use super::types::FolderQuestion;
+use super::types::ReadyCatalog;
 use crate::app::Editor;
 use crate::app::preferences::{gap, group, hint};
 use crate::app::shell::dialogs::{CatalogDialog, FolderAction};
+use crate::app::shell::host::Wake;
+use crate::app::shell::messages_state::Messages;
 use crate::app::ui::design::{Tone, inset, radius, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{confirm_modal, form_row, pretty_path};
 use crate::app::worker::Event;
 use crate::catalog::{
-    Ambiguity, Catalog, CatalogLocation, Choice, Conflict, Override, Overrides, RootId,
-    RootLocations,
+    Catalog, CatalogLocation, Choice, Conflict, Overrides, RootId, RootLocations,
 };
 use eframe::egui;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// A question only the user can answer before a folder change is made.
-pub(crate) enum FolderQuestion {
-    /// A root, or its folder at logical path `relative`, moves while folders
-    /// below it have their own locations here.
-    Overrides {
-        catalog: CatalogLocation,
-        root: RootId,
-        relative: String,
-        path: PathBuf,
-        overrides: Vec<Override>,
-    },
-    /// Folders found on disk that equally close locations claim; asked one
-    /// at a time, then added with every choice.
-    Ambiguous {
-        catalog: CatalogLocation,
-        folder: PathBuf,
-        open: Vec<Ambiguity>,
-        chosen: Vec<Choice>,
-    },
-}
 /// What a folder change does once settled.
 enum FolderJob {
     Relink {
@@ -411,15 +394,13 @@ impl Editor {
         }
     }
     /// Carries out a settled folder change and opens the catalog again.
-    fn folder_job(&mut self, catalog: CatalogLocation, job: FolderJob, ctx: &egui::Context) {
+    fn folder_job(&mut self, catalog: CatalogLocation, job: FolderJob, _ctx: &egui::Context) {
         if !self.core.activity.begin_folder_change() {
             return;
         }
         // A panic ends the folder change as a failure does, so closing never waits
         // for it.
-        let opened = ctx.clone();
-        let libraries = self.core.libraries.clone();
-        let keyword_sets = self.core.keyword_sets().clone();
+        let wake = self.core.wake.clone();
         crate::app::task::spawn(
             self.tx.clone(),
             self.core.wake.clone(),
@@ -431,15 +412,7 @@ impl Editor {
                             report,
                             conflicts,
                         };
-                        reopened(
-                            &catalog,
-                            &libraries,
-                            &keyword_sets,
-                            false,
-                            change,
-                            tx,
-                            &opened,
-                        )
+                        reopened(&catalog, false, change, tx, &wake)
                     }
                     Err(e) => Event::CatalogReady(Err(format!("{e:#}"))),
                 };
@@ -564,12 +537,10 @@ fn entry(
 /// finds here at once with the imported lens profiles.
 pub(in crate::app) fn reopened(
     location: &CatalogLocation,
-    libraries: &crate::libraries::Libraries,
-    keyword_sets: &crate::keyword_sets::KeywordSets,
     chosen: bool,
     change: FolderChange,
     tx: &std::sync::mpsc::Sender<Event>,
-    ctx: &egui::Context,
+    wake: &Wake,
 ) -> Event {
     let FolderChange {
         relinked,
@@ -578,41 +549,47 @@ pub(in crate::app) fn reopened(
     } = change;
     Event::CatalogReady(
         if chosen {
-            super::open_for_user(location, &mut super::upgrade_progress(tx, ctx))
+            super::open_for_user(location, &mut super::upgrade_progress(tx, wake))
         } else {
             crate::catalog_session::CatalogSession::open_reporting(
                 location,
-                &mut super::upgrade_progress(tx, ctx),
+                &mut super::upgrade_progress(tx, wake),
             )
         }
         .map(|opened| {
-            crate::app::library::Library::new(opened, ctx.clone(), libraries, keyword_sets)
-        })
-        .map(|mut l| {
+            let mut ready = ReadyCatalog::new(opened);
             if relinked {
-                l.wait_for_availability();
-                let available = l.available_count();
+                let available_paths =
+                    crate::app::library::thumbnails::available_paths(ready.opened.session.photos());
+                let available = ready
+                    .opened
+                    .session
+                    .photos()
+                    .iter()
+                    .filter(|p| available_paths.contains(&p.path))
+                    .count();
                 let said = format!(
                     "Folder location changed. {available} of {} photos are available.",
-                    l.session.photos().len()
+                    ready.opened.session.photos().len()
                 );
                 if available == 0 {
-                    l.messages.warn(format!(
+                    ready.messages.warn(format!(
                         "{said} No files matched this location; check that the selected \
                              folder contains the expected subfolders."
                     ));
                 } else {
-                    l.messages.done(said);
+                    ready.messages.done(said);
                 }
+                ready.prechecked_availability = Some(available_paths);
             }
-            folder_added(&mut l, &report, &conflicts);
-            Box::new(l)
+            folder_added(&mut ready.messages, &report, &conflicts);
+            Box::new(ready)
         })
         .map_err(|e| format!("{e:#}")),
     )
 }
 /// What a folder change did that the catalog opened after it says: whether it
-/// relinked a folder (the Library then waits to see which photos are here),
+/// relinked a folder (the worker then checks which photos are here),
 /// the sidecars it couldn't read and the folders found elsewhere.
 #[derive(Default)]
 pub(in crate::app) struct FolderChange {
@@ -620,10 +597,10 @@ pub(in crate::app) struct FolderChange {
     pub(in crate::app) report: crate::catalog::SidecarReport,
     pub(in crate::app) conflicts: Vec<Conflict>,
 }
-/// Reports what adding a folder skipped, if anything, on the Library's
-/// status line: sidecars that could not be read and folders found elsewhere.
+/// Reports what adding a folder skipped, if anything, on the status line:
+/// sidecars that could not be read and folders found elsewhere.
 pub(in crate::app) fn folder_added(
-    library: &mut crate::app::library::Library,
+    messages: &mut Messages,
     report: &crate::catalog::SidecarReport,
     conflicts: &[Conflict],
 ) {
@@ -646,8 +623,6 @@ pub(in crate::app) fn folder_added(
         }
     }
     if !summary.is_empty() {
-        library
-            .messages
-            .warn_with_detail(format!("Folder added · {}", summary.join(" · ")), detail);
+        messages.warn_with_detail(format!("Folder added · {}", summary.join(" · ")), detail);
     }
 }

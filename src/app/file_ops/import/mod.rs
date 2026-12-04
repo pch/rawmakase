@@ -20,6 +20,7 @@
 //!
 //! The choices are kept for the next import (`import-copy.json`) once
 //! Import is asked for.
+use super::types::{Drive, Found, FoundSome, ImportPlanned, Pick, Scanned, Thumbnail};
 use super::State;
 use crate::app::Editor;
 use crate::app::export::naming::editor::{NameEditor, Outcome as EditorOutcome};
@@ -46,21 +47,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 mod scan;
 mod settings;
 pub(in crate::app) use scan::FileReader;
-pub(crate) use scan::{FoundSome, Scanned, Thumbnail};
 pub(in crate::app) use settings::ImportCopySettings;
 
 /// Tells each dialog, scan, plan and run of Import Photos from every other.
 static TASKS: AtomicU64 = AtomicU64::new(1);
 fn next_task() -> u64 {
     TASKS.fetch_add(1, Ordering::Relaxed)
-}
-
-/// An attached drive offered as a source; `card` is its `DCIM` folder.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Drive {
-    pub(crate) name: String,
-    pub(crate) mount: PathBuf,
-    pub(crate) card: Option<PathBuf>,
 }
 
 /// One photo the scan found.
@@ -80,13 +72,6 @@ enum Scan {
     },
     Done,
     Failed(String),
-}
-
-/// A folder chooser open for the source or the destination.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum Pick {
-    Source,
-    Destination,
 }
 
 /// Import Photos…, open. Holds nothing.
@@ -153,14 +138,6 @@ struct Inputs {
 
 struct Planned {
     inputs: Inputs,
-    plan: Result<ImportPlan, String>,
-}
-
-/// A plan of the dialog's choices, back from its worker.
-pub(crate) struct ImportPlanned {
-    dialog: u64,
-    request: u64,
-    reader: Option<crate::catalog::Catalog>,
     plan: Result<ImportPlan, String>,
 }
 
@@ -506,7 +483,7 @@ impl Editor {
         }
         for f in found.found {
             match f {
-                scan::Found::Photo(mut source) => {
+                Found::Photo(mut source) => {
                     // The region's number format, as Rename Photos names
                     // with it.
                     source.fields.decimal = d.decimal;
@@ -516,7 +493,7 @@ impl Editor {
                         checked: true,
                     });
                 }
-                scan::Found::Unreadable { path, why } => d.unreadable.push((path, why)),
+                Found::Unreadable { path, why } => d.unreadable.push((path, why)),
             }
         }
     }
@@ -560,13 +537,16 @@ impl Editor {
         if thumbnail.generation != d.generation || matches!(d.scan, Scan::Failed(_)) {
             return;
         }
-        if let Some(image) = thumbnail.image {
+        if let Some(mut image) = thumbnail.image
+            && let Some(pixels) = image.take_pixels()
+        {
             let name = format!(
                 "import-thumbnail-{}-{}",
                 d.generation,
                 thumbnail.path.display()
             );
-            let texture = ctx.load_texture(name, image, egui::TextureOptions::LINEAR);
+            let color_image = egui::ColorImage::from_rgb(image.usize_size(), &pixels);
+            let texture = ctx.load_texture(name, color_image, egui::TextureOptions::LINEAR);
             d.textures.insert(thumbnail.path, texture);
         }
     }

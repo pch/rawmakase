@@ -4,7 +4,9 @@
 //! [`Hub::photo_turn`], its own photo dial, so it works whether or not any MIDI
 //! device is configured, and no device's mapping or connection changes it.
 use super::hub::{DeviceOp, Input};
-use super::mapping::{Action, SHIFT, command, parse_action, press, resolve};
+use super::mapping::{Action, SHIFT, command, press};
+#[cfg(test)]
+use super::mapping::{parse_action, resolve};
 use crate::app::shell::commands::types::{self as commands, Param};
 use crate::app::shell::keymap::{KeyCode as Key, Mods};
 use crate::model::params::ParameterId;

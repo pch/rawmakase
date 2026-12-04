@@ -41,21 +41,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+pub(in crate::app) mod types;
+pub(in crate::app) use types::Pick as ImportPick;
+pub(crate) use types::Planned;
+
 mod dialogs;
 use dialogs::{Choosing, Naming};
 mod rename;
-pub(crate) use rename::RenamePlanned;
 use rename::{Renaming, RenamingFolder};
 mod folders;
 use folders::ChoosingParent;
 mod merge;
 use merge::Merged;
 mod import;
-pub(in crate::app) use import::Pick as ImportPick;
-pub(crate) use import::{
-    Drive, FoundSome as ImportFound, ImportPlanned, Scanned as ImportScanned,
-    Thumbnail as ImportThumbnail,
-};
 
 /// A Trash that takes nothing, for tests whose operations have no file to
 /// trash.
@@ -67,15 +65,6 @@ impl Trash for Unavailable {
     fn trash(&self, _: &Path) -> Result<TrashReceipt, TrashError> {
         Err(TrashError::Unsupported)
     }
-}
-
-/// What a worker planned for a file operation's question: the plan asked
-/// about, Delete's Move to Trash beside it, and Delete Permanently… for
-/// photos on a drive with no Trash.
-pub(crate) struct Planned {
-    plan: Plan,
-    trash: Option<Plan>,
-    permanent: Option<Plan>,
 }
 
 /// What an operation does, for what is said about it.

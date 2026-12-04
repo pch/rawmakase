@@ -221,6 +221,15 @@ impl Library {
         libraries: &crate::libraries::Libraries,
         keyword_sets: &crate::keyword_sets::KeywordSets,
     ) -> Self {
+        Self::new_inner(opened, ctx, libraries, keyword_sets, None)
+    }
+    fn new_inner(
+        opened: Opened,
+        ctx: egui::Context,
+        libraries: &crate::libraries::Libraries,
+        keyword_sets: &crate::keyword_sets::KeywordSets,
+        prechecked_availability: Option<HashSet<std::path::PathBuf>>,
+    ) -> Self {
         let Opened {
             mut session,
             not_compacted,
@@ -319,7 +328,14 @@ impl Library {
             sidecar_writer,
         };
         s.reloaded();
-        s.check_files();
+        if let Some(available) = prechecked_availability {
+            s.availability.set_available(available);
+            s.cache.retry_failed();
+            s.screen.retry_failed();
+            s.filter();
+        } else {
+            s.check_files();
+        }
         if let Ok(pending) = s.session.pending_sidecar_count()
             && pending > 0
             && s.session.sidecar_settings().auto_write
@@ -337,6 +353,23 @@ impl Library {
         }
         // Start with a selection, as Lightroom does, so the side panels are filled.
         s.select(s.visible.first().map(|i| s.session.photos()[*i].id));
+        s
+    }
+    /// Builds a `Library` from a catalog opened on a worker thread, preserving
+    /// any worker-produced status messages, flags and prechecked availability.
+    pub(in crate::app) fn from_ready(
+        mut ready: crate::app::catalog::types::ReadyCatalog,
+        ctx: egui::Context,
+        libraries: &crate::libraries::Libraries,
+        keyword_sets: &crate::keyword_sets::KeywordSets,
+    ) -> Self {
+        let prechecked = ready.prechecked_availability.take();
+        let mut s = Self::new_inner(ready.opened, ctx, libraries, keyword_sets, prechecked);
+        s.messages.absorb(&mut ready.messages);
+        s.offer_previous_import = ready.offer_previous_import;
+        if ready.note_unsupported_smart {
+            s.note_unsupported_smart();
+        }
         s
     }
     /// Opens the catalog at `path` with no imported libraries or caches, for
@@ -1972,116 +2005,9 @@ impl Library {
     }
 }
 /// Why Develop cannot open a photo: it edits RAW, JPEG, PNG, TIFF, WebP, AVIF,
-/// HEIF and JPEG XL files that are online and whose pixels it can read.
-#[derive(Clone, Debug, PartialEq)]
-pub(in crate::app) enum Refusal {
-    /// Offline, without an editable preview.
-    Offline,
-    /// Offline, with an editable preview that can't stand in for it.
-    Copy(Unusable),
-    /// A JPEG, PNG, TIFF, WebP, AVIF, HEIF or JPEG XL of a kind Develop can't edit: its `format` (e.g. "JPG")
-    /// and the `reason` (e.g. "CMYK").
-    Unsupported { format: String, reason: String },
-}
-impl Refusal {
-    /// What opening `path` failed with, when it is a refusal rather than an error:
-    /// a JPEG, PNG, TIFF, WebP, AVIF, HEIF or JPEG XL of a kind Develop can't edit.
-    pub(in crate::app) fn opening(path: &std::path::Path, error: &anyhow::Error) -> Option<Self> {
-        error
-            .downcast_ref::<crate::raster::Unsupported>()
-            .map(|unsupported| Self::unsupported(path, unsupported))
-    }
-    fn unsupported(path: &std::path::Path, unsupported: &crate::raster::Unsupported) -> Self {
-        Self::Unsupported {
-            format: path
-                .extension()
-                .map(|e| e.to_string_lossy().to_ascii_uppercase())
-                .unwrap_or_default(),
-            reason: unsupported.0.clone(),
-        }
-    }
-    /// A word or two, shown beside a greyed-out Open in Develop.
-    pub(in crate::app) fn label(&self) -> String {
-        match self {
-            Self::Offline | Self::Copy(_) => "Offline".into(),
-            Self::Unsupported { format, .. } => format!("{format} file"),
-        }
-    }
-    /// The reason in full, with what to do about it.
-    pub(in crate::app) fn detail(&self) -> String {
-        match self {
-            Self::Offline => {
-                "The photo is offline. Right-click it and choose Find on Disk… to pick its file, or relink its folder with Locate root folder or Locate this folder."
-                    .into()
-            }
-            Self::Copy(Unusable::OutOfDate) => {
-                "The photo is offline, and its editable preview is out of date. Build it again while the original is online, or right-click the photo and choose Find on Disk… to pick its file."
-                    .into()
-            }
-            Self::Copy(Unusable::NotAbsent) => {
-                "The photo's file is there but can't be read, so its editable preview can't stand in for it. Check that its drive or folder can be read."
-                    .into()
-            }
-            Self::Copy(Unusable::Unreadable(why)) => format!(
-                "The photo is offline, and its editable preview can't be read from the catalog: {why}"
-            ),
-            Self::Unsupported { reason, .. } => format!("RAWmakase can't edit {reason} images"),
-        }
-    }
-}
-/// The file a render of a photo in Develop was decoded from, as read before it
-/// was decoded: the photo's original, or its editable preview's file.
-#[derive(Clone, Copy, Debug)]
-pub(in crate::app) enum RenderedFrom<'a> {
-    Original(&'a crate::storage::Identity),
-    Copy(&'a std::path::Path, &'a crate::storage::Identity),
-}
-/// Why an offline photo's editable preview can't stand in for its original.
-#[derive(Clone, Debug, PartialEq)]
-pub(in crate::app) enum Unusable {
-    /// The catalog marks it out of date (the original came back as another
-    /// file), or its file is missing: it is built again while the original is
-    /// online.
-    OutOfDate,
-    /// Something is at the original's path that can't be read (a folder
-    /// without permission, a share that stopped answering): a copy stands in
-    /// only for a file that is certainly not there.
-    NotAbsent,
-    /// The catalog's record of it can't be read.
-    Unreadable(String),
-}
-/// A catalog photo as Develop would open it, from `Library::develop_source`.
-#[derive(Clone)]
-pub(in crate::app) struct DevelopSource {
-    pub path: std::path::PathBuf,
-    pub edit: EditSource,
-    /// Identifies `edit` (the defaults included), the file and the demosaic: it
-    /// changes whenever any of them does.
-    pub tag: String,
-}
-/// Why Develop cannot open a photo whose file is `available` or not, by what is
-/// known without reading the file: for work over many photos (export, preview
-/// builds), where reading every file's header first would hold the app up. Such
-/// work meets a file Develop can't edit when it opens it, as that photo's failure.
-pub(in crate::app) fn availability_refusal(available: bool) -> Option<Refusal> {
-    (!available).then_some(Refusal::Offline)
-}
-/// Why Develop cannot open `photo`, if it cannot, given whether its file is
-/// `available`: [`availability_refusal`], or a JPEG, PNG, TIFF, WebP, AVIF, HEIF or JPEG XL whose header
-/// says Develop can't edit its pixels (`raster::probe`). It reads the file (a
-/// whole JPEG), so it is for one photo at a time: opening it, or showing why it
-/// can't be. A RAW's file is not read.
-pub(in crate::app) fn develop_refusal(photo: &Photo, available: bool) -> Option<Refusal> {
-    if let Some(refusal) = availability_refusal(available) {
-        return Some(refusal);
-    }
-    if crate::storage::is_raw(&photo.path) {
-        return None;
-    }
-    crate::raster::probe(&photo.path)
-        .err()
-        .map(|unsupported| Refusal::unsupported(&photo.path, &unsupported))
-}
+pub(in crate::app) use refusal::{
+    DevelopSource, Refusal, RenderedFrom, Unusable, availability_refusal, develop_refusal,
+};
 /// What the Library says after the catalog it opened was upgraded.
 fn upgrade_note(upgraded: &crate::catalog::Upgraded) -> String {
     let mut note = format!(
@@ -2155,13 +2081,13 @@ pub(in crate::app) mod outbox;
 mod outbox_tests;
 mod photo_info;
 pub(in crate::app) mod place;
-mod previews;
+pub(in crate::app) mod previews;
 mod quick;
 mod rows;
 mod screen;
 mod selection;
 mod selection_state;
-mod sidebar;
+pub(in crate::app) mod sidebar;
 pub(in crate::app) mod sidecar_writer;
 #[cfg(test)]
 mod sidecar_writer_tests;
@@ -2176,7 +2102,7 @@ mod stage;
 mod survey;
 mod texture_cache;
 mod textures;
-mod thumbnails;
+pub(in crate::app) mod thumbnails;
 mod tree;
 pub(in crate::app) mod undo_commands;
 mod views;
@@ -2209,6 +2135,7 @@ pub(in crate::app) mod batch_progress;
 mod collections_tests;
 pub(in crate::app) mod photo_metadata;
 pub(in crate::app) mod preview_build;
+pub(in crate::app) mod refusal;
 pub(in crate::app) mod requests;
 #[cfg(test)]
 pub(in crate::app) mod stacks_tests;

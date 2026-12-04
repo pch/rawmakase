@@ -32,22 +32,22 @@ pub(crate) enum TaskKind {
 pub(crate) use crate::app::develop::auto_kind::AutoKind;
 pub(crate) enum Event {
     /// A file dialog or background work of Preferences > Extensions.
-    Extensions(Box<crate::app::extensions::Done>),
+    Extensions(Box<crate::app::extensions::types::Done>),
     /// Merge to HDR's merge, or its import, reported back.
-    MergeHdr(Box<crate::app::merge_hdr::Done>),
+    MergeHdr(Box<crate::app::merge_hdr::types::Done>),
     /// Merge to Panorama's solve, stitch or import reported back.
-    MergePano(Box<crate::app::merge_pano::Done>),
+    MergePano(Box<crate::app::merge_pano::types::Done>),
     /// Edit In's import of a TIFF reported back.
-    EditIn(Box<crate::app::edit_in::Added>),
+    EditIn(Box<crate::app::edit_in::types::Added>),
     /// Files sent to an editor may have changed: the system said so, or the
     /// slow look found it.
     EditInChanged(Vec<PathBuf>),
     /// Files sent to an editor whose folder can't be watched.
     EditInUnwatched(Vec<PathBuf>),
     /// Edit In's look at the files sent to an editor came back.
-    EditInLooked(Box<crate::app::edit_in::Looked>),
+    EditInLooked(Box<crate::app::edit_in::types::Looked>),
     /// Edit In's editor was started, or could not be.
-    EditInLaunched(Box<crate::app::edit_in::Launched>),
+    EditInLaunched(Box<crate::app::edit_in::types::Launched>),
     /// A verified camera profile was installed into the library, or why not.
     ProfileDownloaded {
         id: u64,
@@ -60,14 +60,14 @@ pub(crate) enum Event {
         system: Box<crate::diagnostics::System>,
     },
     /// A Subject or Background selection finished (or failed).
-    Selection(Box<crate::app::develop::tools::subject_mask::Done>),
+    Selection(Box<crate::app::develop::tools::subject_mask::types::Done>),
     /// An extension's mask request has its input rendered, ready to send.
     MaskPrepared(Box<crate::app::extensions::mask_generator::Prepared>),
     /// An AI Remove request's region, rendered into its buffers, or why it
     /// couldn't be.
     RetouchPrepared(Box<crate::app::extensions::retouch_generator::Prepared>),
     /// An AI Remove request ended: its patch kept, or why not.
-    AiRemoved(Box<crate::app::develop::tools::ai_remove::Done>),
+    AiRemoved(Box<crate::app::develop::tools::ai_remove_types::Done>),
     /// News of AI Denoise for a photo Develop asked for (`app::develop::ai_denoise`).
     AiDenoise(Box<crate::ai_denoise::Update>),
     /// An AI Denoise result was stored for the photo at this path, by any job.
@@ -83,21 +83,21 @@ pub(crate) enum Event {
     },
     /// A catalog import or open is under way, as a status line.
     CatalogWorking(String),
-    CatalogReady(Result<Box<crate::app::library::Library>, String>),
+    CatalogReady(Result<Box<crate::app::catalog::types::ReadyCatalog>, String>),
     /// Source keys resolved by the import worker travel with its result.
     FoldersAdded {
-        result: Result<Box<crate::app::library::Library>, String>,
+        result: Result<Box<crate::app::catalog::types::ReadyCatalog>, String>,
         source: Vec<String>,
     },
     /// A Synchronize Folder scan finished, or failed.
-    FolderSyncScanned(Box<crate::app::catalog::folder_sync::Scanned>),
+    FolderSyncScanned(Box<crate::app::catalog::types::Scanned>),
     /// Applying a synchronization finished: the catalog opened again.
-    FolderSyncApplied(Result<Box<crate::app::catalog::folder_sync::Synced>, String>),
+    FolderSyncApplied(Result<Box<crate::app::catalog::types::Synced>, String>),
     /// A folder change waiting for the user's answer.
-    FolderQuestion(Box<crate::app::catalog::folder_locations::FolderQuestion>),
+    FolderQuestion(Box<crate::app::catalog::types::FolderQuestion>),
     /// Export as Catalog finished: what it wrote, nothing when the user
     /// chose no file, or why it failed.
-    CatalogExported(Box<Result<Option<crate::app::catalog::export_catalog::Exported>, String>>),
+    CatalogExported(Box<Result<Option<crate::app::catalog::types::Exported>, String>>),
     /// What export file names need from the photos' files, for the read
     /// `request` (see `app::export::naming::read`).
     NamesRead {
@@ -113,21 +113,21 @@ pub(crate) enum Event {
         Box<Result<crate::catalog::file_ops::RenameOrder, String>>,
     ),
     /// A plan of the rename dialog's names (see `app::file_ops::rename`).
-    RenamePlanned(Box<crate::app::file_ops::RenamePlanned>),
+    RenamePlanned(Box<crate::app::file_ops::types::RenamePlanned>),
     /// A file operation was planned (see `app::file_ops`): the plan, with
     /// Delete's Move to Trash and Delete Permanently… beside it.
-    FileOpPlanned(Box<Result<crate::app::file_ops::Planned, String>>),
+    FileOpPlanned(Box<Result<crate::app::file_ops::types::Planned, String>>),
     /// Import Photos' attached drives, for dialog `.0` (see
     /// `app::file_ops::import`).
-    ImportVolumes(u64, Vec<crate::app::file_ops::Drive>),
+    ImportVolumes(u64, Vec<crate::app::file_ops::types::Drive>),
     /// What Import Photos' scan of its source found next, as it reads it.
-    ImportFound(Box<crate::app::file_ops::ImportFound>),
+    ImportFound(Box<crate::app::file_ops::types::FoundSome>),
     /// Import Photos' scan of its source finished, or failed.
-    ImportScanned(Box<crate::app::file_ops::ImportScanned>),
+    ImportScanned(Box<crate::app::file_ops::types::Scanned>),
     /// One of the scan's photos' thumbnails.
-    ImportThumbnail(Box<crate::app::file_ops::ImportThumbnail>),
+    ImportThumbnail(Box<crate::app::file_ops::types::Thumbnail>),
     /// A plan of Import Photos' choices.
-    ImportPlanned(Box<crate::app::file_ops::ImportPlanned>),
+    ImportPlanned(Box<crate::app::file_ops::types::ImportPlanned>),
     /// Import Photos' run `.0` ended, its thread's report of it.
     ImportDone(
         u64,
@@ -157,7 +157,7 @@ pub(crate) enum Event {
     },
     /// Starting directory resolved off the UI thread for Find Missing Folder.
     CatalogFolderDirectory {
-        action: crate::app::shell::dialogs::FolderAction,
+        action: crate::app::shell::host::FolderAction,
         current: crate::catalog::CatalogLocation,
         directory: Option<PathBuf>,
     },
@@ -170,11 +170,11 @@ pub(crate) enum Event {
     Import(crate::import::ImportKind, Vec<PathBuf>),
     Imported(Box<crate::import::Summary>),
     /// A Manage Profiles change, or listing, finished.
-    ProfilesManaged(Box<crate::app::presets::profile_manager::Managed>),
+    ProfilesManaged(Box<crate::app::presets::data::Managed>),
     /// Compatible camera profiles listed for Preferences > Raw Defaults.
-    RawDefaultProfiles(Box<crate::app::preferences::raw_defaults::ListedCameraProfiles>),
+    RawDefaultProfiles(Box<crate::app::preferences::raw_defaults_data::ListedCameraProfiles>),
     /// A Sync Settings finished.
-    Synced(Box<crate::app::library::sync::SyncResult>),
+    Synced(Box<crate::app::library::undo_commands::SyncResult>),
     Profiles {
         id: u64,
         profiles: Vec<Arc<crate::camera_profiles::CameraProfile>>,
@@ -244,7 +244,7 @@ pub(crate) enum Event {
     /// The setup assistant's scan for cameras, profiles and presets.
     OnboardingScanned {
         generation: u64,
-        found: Box<crate::app::catalog::onboarding::Found>,
+        found: Box<crate::app::catalog::types::OnboardingFound>,
     },
     XmpLibrary {
         scan: u64,

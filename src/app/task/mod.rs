@@ -1,7 +1,7 @@
 //! Generation and cancellation belong to the operation that owns them; [`spawn`]
 //! runs one-off background work so that a panic still reaches the UI.
 use crate::app::shell::host::Wake;
-use crate::app::worker::{Event, panic_message};
+use crate::app::worker::{Event, latest::panic_message};
 use std::{
     panic::{self, AssertUnwindSafe},
     sync::mpsc::Sender,

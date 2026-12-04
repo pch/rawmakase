@@ -27,10 +27,9 @@
 //! (docs/extensions/protocol.md#leases).
 //!
 //! [`Guard`]: crate::app::develop::tools::subject_mask::Guard
-use super::{Extension, Host, Pending};
-use crate::app::develop::tools::subject_mask::{
-    Done, Failure, Feature, Generated, keep, render_input,
-};
+use super::host::{Extension, Host, Pending};
+use crate::app::develop::tools::subject_mask::types::{Done, Failure, Feature, Generated};
+use crate::app::develop::tools::subject_mask::worker::{keep, render_input};
 use crate::app::worker::Event;
 use crate::camera_data::CameraImage;
 use crate::model::masks::{BitmapSource, FEATURE_SKY, FEATURE_SUBJECT};

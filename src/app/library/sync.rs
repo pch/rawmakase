@@ -47,7 +47,7 @@ pub(in crate::app) enum SyncSource {
     Photo(SyncTarget),
 }
 
-pub(in crate::app) use super::undo_commands::SyncCommand;
+pub(in crate::app) use super::undo_commands::{ProposalOutcome, ProposedOutcome, SyncCommand};
 pub(crate) use super::undo_commands::{
     AutoSyncChange, BatchChange, BatchPreset, EditBefore, ProposedSettings, SyncFailure, SyncNote,
     SyncResult, Synced,
@@ -231,28 +231,6 @@ pub(in crate::app) struct ProposedPhoto {
     pub expected: String,
     pub identity: crate::storage::Identity,
     pub change: BatchChange,
-}
-
-/// What [`apply_proposal`] did to one photo.
-#[derive(Debug)]
-pub(in crate::app) enum ProposedOutcome {
-    /// Written as one History step, or (`None`) left as it was because the
-    /// change changes nothing on it.
-    Applied(Option<Box<Synced>>),
-    /// Its edit, metadata or file changed since it was read: not written.
-    Moved,
-    /// It couldn't be prepared or written, and why: not written.
-    Failed(String),
-}
-
-/// What [`apply_proposal`] did.
-#[derive(Debug)]
-pub(in crate::app) struct ProposalOutcome {
-    /// False when it was cancelled, or no longer admitted when it came to
-    /// write: then nothing at all was written and `photos` is empty.
-    pub admitted: bool,
-    /// Each photo by its index in the proposal, in that order.
-    pub photos: Vec<(usize, ProposedOutcome)>,
 }
 
 /// Applies an extension's proposal to `photos`, none of them open in Develop

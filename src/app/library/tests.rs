@@ -262,7 +262,7 @@ fn a_folder_added_with_something_skipped_is_a_warning() -> Result<()> {
         unreadable: vec![("a.xmp".into(), "not XML".into())],
         ignored: Vec::new(),
     };
-    crate::app::catalog::folder_locations::folder_added(&mut library, &report, &[]);
+    crate::app::catalog::folder_locations::folder_added(&mut library.messages, &report, &[]);
     assert_eq!(
         library.messages.level(),
         crate::app::shell::messages::Level::Warning

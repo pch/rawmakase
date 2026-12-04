@@ -182,47 +182,8 @@ enum NotFollowed {
     /// It can't: the file is no longer followed.
     Never(String),
 }
-/// How long a changed file must stay as it is before it is read, so one the
-/// editor is still writing is not.
-pub(in crate::app) const SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
-
-/// What the import worker sends back: the file added (for a copy, where it
-/// was published) and whether the catalog added it (false when it had it
-/// already), or why not.
-pub(crate) struct Added {
-    generation: u64,
-    result: Result<(PathBuf, bool), String>,
-}
-
-/// What a look at a file sent out found.
-#[derive(Clone, Debug, PartialEq)]
-pub(in crate::app) enum Look {
-    /// It can't be read: moved or deleted.
-    Gone,
-    /// As it was taken up last.
-    Same,
-    /// Changed, with this size and modification time, and not settled yet.
-    Changing(crate::storage::Stamp),
-    /// Changed and settled: the version it is now.
-    Settled(Identity),
-}
-
-/// What the look worker sends back: each file looked at, what it found and
-/// when the look started.
-pub(crate) struct Looked {
-    /// Each file, the change it was looked at for ([`Sent::announced`]), and
-    /// what the look found.
-    looks: Vec<(PathBuf, u64, Look)>,
-    at: std::time::Instant,
-}
-
-/// What the launching worker sends back for `file`'s launch `launch`.
-pub(crate) struct Launched {
-    file: PathBuf,
-    launch: u64,
-    program: String,
-    result: Result<(), String>,
-}
+pub(in crate::app) use types::{Look, SETTLE};
+pub(crate) use types::{Added, Launched, Looked};
 
 impl EditIn {
     /// The programs and the color space of `session`'s Preferences.
@@ -754,7 +715,7 @@ impl Editor {
     pub(in crate::app) fn watch_sent_at(
         &mut self,
         now: std::time::Instant,
-        ctx: &eframe::egui::Context,
+        _ctx: &eframe::egui::Context,
     ) {
         let library = self.library.as_deref();
         let open = library.map(|l| l.session.catalog().location());
@@ -776,7 +737,9 @@ impl Editor {
             .map(|s| (s.path.clone(), s.identity.stamp()))
             .collect();
         if followed != self.edit_in.watched {
-            self.edit_in.watch.follow(&followed, &self.tx, ctx);
+            self.edit_in
+                .watch
+                .follow(&followed, &self.tx, &self.core.wake);
             self.edit_in.watched = followed;
         }
         if !self.edit_in.sent.iter().any(|s| s.pending) {
@@ -1110,4 +1073,5 @@ fn file_name(path: &Path) -> String {
 mod dialog;
 #[cfg(test)]
 mod tests;
+pub(in crate::app) mod types;
 mod watch;

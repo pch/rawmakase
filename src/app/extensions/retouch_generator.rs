@@ -22,8 +22,8 @@
 //!
 //! Cancelling, a new photo or a stale result leave the buffers to the host,
 //! which keeps their lease until the program answers.
-use super::{Host, Pending};
-use crate::app::develop::tools::ai_remove::{Done, Failure, Generated};
+use super::host::{Host, Pending};
+use crate::app::develop::tools::ai_remove_types::{Done, Failure, Generated};
 use crate::app::worker::Event;
 use crate::camera_data::CameraImage;
 use crate::develop::retouch::rendition::{self, Rendition};

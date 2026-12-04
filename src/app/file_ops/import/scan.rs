@@ -26,11 +26,12 @@
 //! Thumbnails are the photos' embedded previews, as the Library makes them,
 //! carried with the scan's generation too. These workers only read files,
 //! so at exit they are left to end with the process.
+use crate::app::file_ops::types::{Drive, Found, FoundSome, Scanned, Thumbnail};
+use crate::app::image_buffer::RgbBuffer;
 use crate::app::worker::Event;
 use crate::catalog::CatalogLocation;
 use crate::catalog::file_ops::{self, Duplicate, ImportSource, ScannedFile};
 use crate::export_settings::NameFields;
-use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc::Sender};
@@ -42,40 +43,6 @@ pub(in crate::app) type FileReader = Arc<dyn Fn(&Path) -> Result<NameFields, Str
 /// The real reader (`naming::read`'s), reading a photo's info with `lenses`.
 pub(super) fn file_reader(lenses: crate::photo::LensProfiles) -> FileReader {
     Arc::new(move |path| crate::app::export::naming::read::read_new_photo(path, &lenses))
-}
-
-/// What the scan found at one path.
-#[derive(Clone, Debug)]
-pub(super) enum Found {
-    Photo(Box<ImportSource>),
-    /// A photo file or folder that can't be read, with why.
-    Unreadable {
-        path: PathBuf,
-        why: String,
-    },
-}
-
-/// What a scan found next, in path order after what it sent before: the
-/// folders it couldn't read first, then its photos as they are read.
-pub(crate) struct FoundSome {
-    pub(super) generation: u64,
-    pub(super) found: Vec<Found>,
-}
-
-/// A scan's answer, once every [`FoundSome`] of it was sent.
-pub(crate) struct Scanned {
-    pub(super) generation: u64,
-    /// The suspected duplicate of each photo it sent, in their order; why
-    /// it couldn't scan when the source can't be read.
-    pub(super) result: Result<Vec<Option<Duplicate>>, String>,
-}
-
-/// The thumbnail of the photo file at `path`; `None` when it has none that
-/// can be read.
-pub(crate) struct Thumbnail {
-    pub(super) generation: u64,
-    pub(super) path: PathBuf,
-    pub(super) image: Option<egui::ColorImage>,
 }
 
 /// How far a scan is.
@@ -103,7 +70,7 @@ pub(super) fn list_volumes(
                     let mount = v.mount?;
                     let dcim = mount.join("DCIM");
                     let card = dcim.is_dir().then_some(dcim);
-                    Some(super::Drive {
+                    Some(Drive {
                         name: v.name,
                         mount,
                         card,
@@ -470,11 +437,9 @@ pub(super) fn thumbnails(
                 if cancel.load(Ordering::Relaxed) {
                     return;
                 }
-                let image = crate::app::library::thumbnail_of(&path, EDGE).ok();
-                let image = image.map(|image| {
-                    let size = [image.width() as usize, image.height() as usize];
-                    egui::ColorImage::from_rgb(size, image.as_raw())
-                });
+                let image = crate::app::library::thumbnails::thumbnail_of(&path, EDGE)
+                    .ok()
+                    .map(RgbBuffer::from_owned_rgb_image);
                 let thumbnail = Thumbnail {
                     generation,
                     path,

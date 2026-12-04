@@ -989,7 +989,7 @@ impl Editor {
                 self.lensfun.start(
                     crate::app::develop::lensfun::Job::Install,
                     self.tx.clone(),
-                    ui.ctx().clone(),
+                    self.core.wake.clone(),
                 );
             }
             Some(lensfun::Action::Cancel) => self.lensfun.cancel(),

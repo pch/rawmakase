@@ -14,9 +14,10 @@ use reply::{
 };
 pub(in crate::app) use reply::{Outcome, Reply};
 use types::{TURN_PAUSE, TurnScope};
+#[cfg(test)]
+use types::{CurveChannel, PresetTarget};
 pub(in crate::app) use types::{
-    Action, Command, CurveChannel, Error, Operation, PROTOCOL, Param, PhotoTarget, PresetTarget,
-    Result, Source, Target, Until,
+    Action, Command, Error, Operation, PROTOCOL, Param, PhotoTarget, Result, Source, Target, Until,
 };
 
 use crate::app::{Editor, develop::state::Tool};

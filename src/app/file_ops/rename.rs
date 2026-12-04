@@ -25,6 +25,8 @@
 //! given: one made before the files were read is replaced once they are,
 //! and Rename waits for that read. The choice is remembered for the next
 //! Rename Photos (`RenameSettings`) when Rename is asked for.
+pub(super) use super::types::RenamePlanned;
+use super::types::RenameRow as Row;
 use super::{State, Verb};
 use crate::app::export::naming::editor::{NameEditor, Outcome};
 use crate::app::export::naming::menu::{self, Choice};
@@ -92,37 +94,8 @@ struct Planned {
     plan: Option<Plan>,
 }
 
-/// A plan of the dialog's names, back from its worker.
-pub(crate) struct RenamePlanned {
-    request: u64,
-    reader: Option<crate::catalog::Catalog>,
-    /// The rows and plan; `Err` when the catalog could not be opened or the
-    /// worker stopped.
-    planned: Result<(Vec<Row>, Option<Plan>), String>,
-}
-
-#[cfg(test)]
-impl RenamePlanned {
-    /// The answer of plan `request` when its worker failed with `message`.
-    pub(super) fn failed(request: u64, message: &str) -> Self {
-        Self {
-            request,
-            reader: None,
-            planned: Err(message.into()),
-        }
-    }
-}
-
 /// Tells each plan of a rename dialog's names from every other.
 static PLANS: AtomicU64 = AtomicU64::new(0);
-
-/// A photo's name now and as renamed, and why it can't be.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Row {
-    old: String,
-    new: String,
-    problem: Option<String>,
-}
 
 /// What a rename dialog shows, for tests: once the names typed are planned.
 #[cfg(test)]

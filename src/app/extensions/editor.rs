@@ -2,6 +2,7 @@
 //! answering the programs' reads and proposals, running commands, telling
 //! programs what changed, and the file dialogs and background work of
 //! Preferences > Extensions.
+pub(crate) use super::types::{Done, PathTarget};
 use super::{Answer, Call, Host, Outcome, RunBy};
 use crate::app::Editor;
 use crate::app::worker::Event;
@@ -21,59 +22,6 @@ use std::time::Instant;
 /// A reply's value.
 fn value<T: serde::Serialize>(v: Result<T, RemoteError>) -> Result<Value, RemoteError> {
     v.map(|v| serde_json::to_value(v).expect("a reply is JSON"))
-}
-
-/// What a file dialog of Preferences > Extensions chooses for.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum PathTarget {
-    /// A `.rmext` package to install.
-    Package,
-    /// An unpacked extension's folder, in developer mode.
-    Folder,
-    /// A `file` or `folder` setting.
-    Setting {
-        extension: String,
-        setting: String,
-        folder: bool,
-    },
-    /// A panel's `file` or `folder` control.
-    Control {
-        extension: String,
-        panel: String,
-        control: String,
-        folder: bool,
-        extensions: Vec<String>,
-    },
-}
-
-/// Background work of Preferences > Extensions, reported as
-/// [`Event::Extensions`].
-pub(crate) enum Done {
-    /// A file dialog closed, with the path chosen or none.
-    Chosen(PathTarget, Option<PathBuf>),
-    /// A package was installed, or why not.
-    Installed(Result<String, String>),
-    /// A repository's newest package was downloaded for the user to review.
-    Offered(Result<Box<rawmakase_extensions::github::Offer>, String>),
-    /// A package file was read for the user to review.
-    Inspected(PathBuf, Result<Box<rawmakase_extensions::Manifest>, String>),
-    /// Check for Updates finished.
-    Checked(Result<Box<rawmakase_extensions::github::Checked>, String>),
-    /// A proposal's worker finished, or panicked.
-    Proposed(Box<super::targets::Finished>),
-    /// A read's worker finished, or panicked.
-    Read(Box<super::targets::ReadDone>),
-    /// A source's report was added to the catalog, or not.
-    Reported(Box<super::ReportDone>),
-}
-
-/// What the editor last told programs, to tell them only of changes.
-#[derive(Default)]
-pub(in crate::app) struct Told {
-    selection: Vec<PhotoId>,
-    photo: Option<PhotoId>,
-    catalog: Option<(PathBuf, u64)>,
-    commands: u64,
 }
 
 impl Editor {

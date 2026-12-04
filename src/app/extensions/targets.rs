@@ -47,6 +47,7 @@
 //! Cancel) before the worker begins its write leaves every photo unchanged;
 //! once the write has begun, it is the write's outcome that stands, with its
 //! Undo, and the program is answered if it is still there.
+pub(crate) use super::types::{Finished, ReadDone};
 use crate::app::Editor;
 use crate::app::library::sync::{
     BatchChange, BatchProgress, Decoding, ProposalOutcome, ProposedOutcome, ProposedPhoto,
@@ -92,23 +93,6 @@ struct TokenPhoto {
     clean: bool,
 }
 
-/// What a proposal's worker reports, as [`super::Done::Proposed`].
-pub(crate) struct Finished {
-    ticket: u64,
-    catalog: CatalogLocation,
-    name: String,
-    /// The photos in the proposal's order, for the reply's.
-    order: Vec<i64>,
-    /// Refused before the worker started.
-    refused: Vec<Refused>,
-    /// The ids of the photos the worker had, in the order its outcomes'
-    /// indices refer to.
-    ids: Vec<i64>,
-    /// None when the worker panicked or the catalog didn't open: then
-    /// nothing was written.
-    outcome: Result<ProposalOutcome, String>,
-}
-
 /// How [`Editor::propose`] went.
 pub(super) enum Proposing {
     Done(Proposed),
@@ -142,13 +126,6 @@ enum Entry {
     Open(Photo, TokenPhoto),
     /// Not open: read from the catalog and its file.
     Closed(SyncTarget),
-}
-
-/// What a read's worker reports, as [`super::Done::Read`].
-pub(crate) struct ReadDone {
-    ticket: u64,
-    key: (String, u64),
-    result: Result<Snapshot, RemoteError>,
 }
 
 impl Reading {

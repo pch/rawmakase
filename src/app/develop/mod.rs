@@ -19,6 +19,8 @@ pub(in crate::app) mod hdr_histogram;
 mod hdr_histogram_editor;
 pub(in crate::app) mod hdr_preview;
 pub(in crate::app) mod lensfun;
+#[cfg(test)]
+mod lensfun_editor_tests;
 pub(in crate::app) mod model_installer;
 pub(in crate::app) mod negative;
 #[cfg(test)]

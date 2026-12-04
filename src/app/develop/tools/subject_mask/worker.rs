@@ -7,9 +7,9 @@
 //!
 //! Quitting hands the thread to the shared shutdown deadline rather than
 //! joining it.
-use super::{Failure, Generated};
+use super::types::{Failure, Generated};
 use crate::app::shell::host::Wake;
-use crate::app::task::Stopping;
+use crate::app::task::lifecycle::Stopping;
 use crate::app::worker::Event;
 use crate::camera_data::CameraImage;
 use crate::model::masks::BitmapSource;

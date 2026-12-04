@@ -90,21 +90,8 @@ pub(in crate::app) struct Review {
     confirming: bool,
 }
 
-/// What a scan thread sends back.
-pub(crate) struct Scanned {
-    id: u64,
-    result: Result<SyncPlan, String>,
-}
-/// What applying sends back: the catalog opened again, and what changed.
-pub(crate) struct Synced {
-    /// The catalog opened again, or why it could not be.
-    library: Result<Box<crate::app::library::Library>, String>,
-    applied: Applied,
-    /// The photo open in Develop, still in the catalog, and its new file
-    /// when it was found moved and verified: the open document stays,
-    /// following it.
-    relink: Option<(PhotoId, Option<PathBuf>)>,
-}
+pub(crate) use super::types::{Scanned, Synced};
+use super::types::ReadyCatalog;
 
 impl Editor {
     /// Starts synchronizing `scope`, named `name`, in the background.
@@ -829,7 +816,7 @@ impl Editor {
     }
     /// Applies the review's choices as a folder change, then opens the
     /// catalog again.
-    fn apply_folder_sync(&mut self, ctx: &egui::Context) {
+    fn apply_folder_sync(&mut self, _ctx: &egui::Context) {
         let Some(review) = self.folder_sync.review.take() else {
             return;
         };
@@ -903,9 +890,6 @@ impl Editor {
         // The open photo's master, as the review saw it: what moves is the
         // master's family.
         let relink = open.map(|id| (id, open_master.unwrap_or(id), open_move));
-        let ctx = ctx.clone();
-        let (libraries, keyword_sets) =
-            (self.core.libraries.clone(), self.core.keyword_sets().clone());
         crate::app::task::spawn(
             self.tx.clone(),
             self.core.wake.clone(),
@@ -924,19 +908,11 @@ impl Editor {
                     drop(catalog);
                     // Applied: what follows must not lose it, nor where the
                     // open photo's file went.
-                    let opened =
-                        crate::catalog_session::CatalogSession::open(&location).map(|opened| {
-                            crate::app::library::Library::new(
-                                opened,
-                                ctx.clone(),
-                                &libraries,
-                                &keyword_sets,
-                            )
-                        });
-                    let library = match opened {
-                        Ok(mut library) => {
-                            synced_message(&mut library, &plan, &applied);
-                            Ok(Box::new(library))
+                    let catalog = match crate::catalog_session::CatalogSession::open(&location) {
+                        Ok(opened) => {
+                            let mut ready = ReadyCatalog::new(opened);
+                            synced_message(&mut ready, &plan, &applied);
+                            Ok(Box::new(ready))
                         }
                         Err(e) => Err(format!("{e:#}")),
                     };
@@ -944,13 +920,13 @@ impl Editor {
                     // it follows only a move that went through.
                     let relink = relink.and_then(|(id, master, to)| {
                         // Gone from the catalog: nothing to keep open.
-                        if let Ok(l) = &library {
-                            l.photo(id)?;
+                        if let Ok(ready) = &catalog {
+                            ready.opened.session.photos().iter().find(|p| p.id == id)?;
                         }
                         Some((id, to.filter(|_| applied.moved.contains(&master))))
                     });
                     Ok(Synced {
-                        library,
+                        catalog,
                         applied,
                         relink,
                     })
@@ -997,11 +973,11 @@ impl Editor {
             }
         };
         let Synced {
-            library,
+            catalog,
             applied,
             relink,
         } = *synced;
-        let library = match library {
+        let library = match catalog.map(|ready| self.install_ready_catalog(*ready)) {
             Ok(library) => library,
             Err(e) => {
                 // Applied, but not shown again: the open photo still
@@ -1078,7 +1054,7 @@ fn nothing_to_do(plan: &SyncPlan) -> bool {
 /// The top bar after applying: "Synchronized · 14 updated · 32 added ·
 /// 5 still missing", or Find on Disk's "Relinked 9 photos", with every
 /// detail on hover.
-fn synced_message(library: &mut crate::app::library::Library, plan: &SyncPlan, applied: &Applied) {
+fn synced_message(ready: &mut ReadyCatalog, plan: &SyncPlan, applied: &Applied) {
     if matches!(plan.kind(), PlanKind::FindOnDisk { .. }) {
         let mut summary = format!(
             "Relinked {}",
@@ -1099,13 +1075,13 @@ fn synced_message(library: &mut crate::app::library::Library, plan: &SyncPlan, a
             ));
         }
         if detail.is_empty() {
-            library.messages.done(summary);
+            ready.messages.done(summary);
         } else {
-            library
+            ready
                 .messages
                 .warn_with_detail(summary, detail.join("\n"));
         }
-        library.offer_previous_import = false;
+        ready.offer_previous_import = false;
         return;
     }
     let still_missing = plan
@@ -1154,18 +1130,18 @@ fn synced_message(library: &mut crate::app::library::Library, plan: &SyncPlan, a
     let said = format!("Synchronized · {}", summary.join(" · "));
     let nothing_done = applied.moved.is_empty() && applied.added == 0 && applied.removed.is_empty();
     if applied.add_error.is_some() && nothing_done {
-        library.messages.fail_with_detail(said, detail.join("\n"));
+        ready.messages.fail_with_detail(said, detail.join("\n"));
     } else if applied.add_error.is_some()
         || !applied.skipped.is_empty()
         || !applied.protected.is_empty()
         || !applied.report.details().is_empty()
         || !plan.not_checked.is_empty()
     {
-        library.messages.warn_with_detail(said, detail.join("\n"));
+        ready.messages.warn_with_detail(said, detail.join("\n"));
     } else {
-        library.messages.done_with_detail(said, detail.join("\n"));
+        ready.messages.done_with_detail(said, detail.join("\n"));
     }
-    library.offer_previous_import = applied.added > 0;
+    ready.offer_previous_import = applied.added > 0;
 }
 
 impl Review {
@@ -3050,7 +3026,7 @@ mod tests {
         assert!(e.core.activity.begin_folder_change());
         assert!(e.library.as_ref().unwrap().sidecar_pause_gate().is_paused());
         e.folder_synced(Ok(Box::new(Synced {
-            library: Err("reopen failed".into()),
+            catalog: Err("reopen failed".into()),
             applied: Applied::default(),
             relink: None,
         })));
@@ -3069,16 +3045,11 @@ mod tests {
             .location()
             .clone();
         let reopened = crate::catalog_session::CatalogSession::open(&location)?;
-        let fresh = crate::app::library::Library::new(
-            reopened,
-            e.context.clone(),
-            &e.core.libraries,
-            e.core.keyword_sets(),
-        );
+        let fresh = ReadyCatalog::new(reopened);
         e.library.as_mut().unwrap().suspend_background_reads();
         assert!(e.core.activity.begin_folder_change());
         e.folder_synced(Ok(Box::new(Synced {
-            library: Ok(Box::new(fresh)),
+            catalog: Ok(Box::new(fresh)),
             applied: Applied::default(),
             relink: None,
         })));

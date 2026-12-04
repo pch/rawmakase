@@ -3,10 +3,10 @@
 //! and which files the pack holds [`crate::ai_denoise::pack`]'s. The
 //! [`Installer`] is kept on the editor beside the AI Denoise service. Subject's
 //! and Sky's models are the AI masks extension's to install.
-use crate::app::task::Stopping;
+use crate::app::shell::host::Wake;
+use crate::app::task::lifecycle::Stopping;
 use crate::app::worker::Event;
 use crate::model_install::{InstallError, Progress};
-use eframe::egui;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc::Sender};
 use std::time::Duration;
@@ -92,7 +92,7 @@ impl Installer {
         &mut self,
         import: Option<PathBuf>,
         tx: Sender<Event>,
-        ctx: egui::Context,
+        wake: Wake,
     ) {
         if self.busy() || self.installed() {
             return;
@@ -118,7 +118,7 @@ impl Installer {
                     ))
                 });
                 let _ = tx.send(Event::ModelInstalled(result));
-                ctx.request_repaint();
+                wake();
             });
         match spawned {
             Ok(handle) => self.thread = Some(handle),

@@ -688,7 +688,9 @@ fn the_catalog_status_goes_when_its_result_arrives() -> anyhow::Result<()> {
     let ctx = e.context.clone();
     for result in [
         Event::CatalogReady(Err("broken".into())),
-        Event::CatalogReady(Ok(reread(&d))),
+        Event::CatalogReady(Ok(Box::new(super::types::ReadyCatalog::new(
+            crate::catalog_session::CatalogSession::open(&d.path().join("test.rawmakase").into())?,
+        )))),
         Event::FoldersAdded {
             result: Err("broken".into()),
             source: Vec::new(),
@@ -788,17 +790,15 @@ fn reopening_an_earlier_catalog_reports_its_upgrade() -> anyhow::Result<()> {
     earlier.set_edit(0, &crate::model::recipe::Recipe::default())?;
     earlier.close();
     let (tx, rx) = std::sync::mpsc::channel();
-    let ctx = egui::Context::default();
+    let wake = crate::app::shell::host::noop_wake();
     let event = super::folder_locations::reopened(
         &crate::catalog::CatalogLocation::File(earlier.path.clone()),
-        &crate::libraries::Libraries::default(),
-        &Default::default(),
         true,
         Default::default(),
         &tx,
-        &ctx,
+        &wake,
     );
-    let Event::CatalogReady(Ok(library)) = event else {
+    let Event::CatalogReady(Ok(ready)) = event else {
         panic!("the catalog opens");
     };
     let said: Vec<String> = rx
@@ -816,7 +816,7 @@ fn reopening_an_earlier_catalog_reports_its_upgrade() -> anyhow::Result<()> {
         said.last().map(String::as_str),
         Some("Upgrading catalog: 1 / 1 edits")
     );
-    assert_eq!(library.session.photos().len(), 2);
+    assert_eq!(ready.opened.session.photos().len(), 2);
     Ok(())
 }
 
@@ -829,16 +829,14 @@ fn opening_a_catalog_again_keeps_only_the_newest_backup() -> anyhow::Result<()> 
     let (f, earlier) = crate::catalog_session::upgrade_tests::with_earlier_backup()?;
     let location = crate::catalog::CatalogLocation::from(f.path.as_path());
     let (tx, _rx) = std::sync::mpsc::channel();
-    let ctx = egui::Context::default();
+    let wake = crate::app::shell::host::noop_wake();
     let open = |chosen: bool| {
         let event = super::folder_locations::reopened(
             &location,
-            &crate::libraries::Libraries::default(),
-            &Default::default(),
             chosen,
             Default::default(),
             &tx,
-            &ctx,
+            &wake,
         );
         let Event::CatalogReady(Ok(_)) = event else {
             panic!("the catalog opens");
