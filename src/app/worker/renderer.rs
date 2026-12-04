@@ -1163,7 +1163,7 @@ fn whole_histogram(
     let kept = whole
         .as_ref()
         .filter(|(i, a, r, mc, edge, _, scope)| same(i, a, r, *mc, *edge) && wanted(scope));
-    // Only a Fit render that measures the edit ([`super::Overlay::measures`]).
+    // Only a Fit render that measures the edit ([`Overlay::measures`]).
     let fitted = fit.as_ref().filter(|s| {
         same(&s.image, &s.ai, &s.recipe, s.measure_crop, s.max_edge)
             && s.overlay.measures()
