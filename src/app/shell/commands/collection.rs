@@ -1,7 +1,7 @@
 //! Collections by command: making collections and sets, and adding photos
 //! to a collection or taking them out. Each change is one undoable step,
 //! made through the Library's own methods, as the Collections panel makes it
-//! ([`crate::app::library::Library::create_collection`]); the catalog keeps
+//! ([`crate::app::library::LibraryCore::create_collection`]); the catalog keeps
 //! its naming rules. Files on disk are never touched.
 use super::{Error, Outcome, Result};
 use crate::app::Editor;

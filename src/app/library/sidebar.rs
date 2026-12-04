@@ -14,9 +14,9 @@ use std::ops::DerefMut;
 
 /// The sidebar's trees, as the catalog's lists were when they were built.
 pub(super) struct Trees {
-    /// What the lists were: see [`Library::lists_key`].
+    /// What the lists were: see [`super::LibraryHost::lists_key`].
     key: ListsKey,
-    /// The drive each of [`Library::anchors`] was on.
+    /// The drive each of [`super::LibraryCore::anchors`] was on.
     drives: Vec<crate::platform::volume::Volume>,
     /// The startup disk first, then other drives by name.
     volumes: Vec<Drive>,
@@ -46,7 +46,7 @@ pub(crate) fn take_folder_filter_escape(ctx: &egui::Context) {
         ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
     }
 }
-/// The key in [`Library::expanded`] that says drive `volume` is folded away
+/// The key in [`super::LibraryCore::expanded`] that says drive `volume` is folded away
 /// in the Folders panel. A drive the system gives an id (#891) is told apart
 /// from another of the same name by it.
 pub(super) fn collapsed_key(volume: &crate::platform::volume::Volume) -> String {

@@ -565,7 +565,7 @@ fn main() -> Result<()> {
                 "{}",
                 diagnostics::report(
                     &diagnostics::Build::current(),
-                    &diagnostics::System::probe(),
+                    &diagnostics::System::probe_with_display(rawmakase::linux_display_server()),
                     None
                 )
             );

@@ -12,9 +12,9 @@
 //! [`viewer_input`](crate::app::extensions::viewer_input). Saved masks, their
 //! rasters and their labels are the core's, and render whether or not the
 //! extension that made them is there.
-pub(in crate::app) mod types;
+pub(in crate::app) use rawmakase_app::app::develop::tools::subject_mask::types;
 mod ui;
-pub(in crate::app) mod worker;
+pub(in crate::app) use rawmakase_app::app::develop::tools::subject_mask::worker;
 
 pub(crate) use types::{Done, Failure, Generated};
 pub(in crate::app) use types::{Feature, Target, feature_of};

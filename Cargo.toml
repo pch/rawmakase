@@ -10,7 +10,7 @@ repository = "https://github.com/pch/rawmakase"
 # The control protocol and its command-line client build on their own, without
 # the app's GUI, GPU or native libraries.
 [workspace]
-members = ["crates/rawmakase-cancel", "crates/rawmakase-catalog", "crates/rawmakase-cli", "crates/rawmakase-core", "crates/rawmakase-decode", "crates/rawmakase-denoise", "crates/rawmakase-editing", "crates/rawmakase-engine", "crates/rawmakase-export", "crates/rawmakase-extension", "crates/rawmakase-extension-protocol", "crates/rawmakase-extensions", "crates/rawmakase-fs", "crates/rawmakase-hdr-merge", "crates/rawmakase-inference", "crates/rawmakase-interop", "crates/rawmakase-model", "crates/rawmakase-install", "crates/rawmakase-pack", "crates/rawmakase-pano", "crates/rawmakase-protocol", "crates/rawmakase-raw", "crates/rawmakase-remote", "crates/rawmakase-s3", "crates/rawmakase-selection", "crates/rawmakase-tiff", "extensions/ai-masks", "extensions/example", "extensions/mcp", "extensions/midi", "tools/cargo-rawmakase", "tools/rawmakase-ctl"]
+members = ["crates/rawmakase-app", "crates/rawmakase-cancel", "crates/rawmakase-catalog", "crates/rawmakase-cli", "crates/rawmakase-core", "crates/rawmakase-decode", "crates/rawmakase-denoise", "crates/rawmakase-editing", "crates/rawmakase-engine", "crates/rawmakase-export", "crates/rawmakase-extension", "crates/rawmakase-extension-protocol", "crates/rawmakase-extensions", "crates/rawmakase-fs", "crates/rawmakase-hdr-merge", "crates/rawmakase-inference", "crates/rawmakase-interop", "crates/rawmakase-model", "crates/rawmakase-install", "crates/rawmakase-pack", "crates/rawmakase-pano", "crates/rawmakase-protocol", "crates/rawmakase-raw", "crates/rawmakase-remote", "crates/rawmakase-s3", "crates/rawmakase-selection", "crates/rawmakase-tiff", "extensions/ai-masks", "extensions/example", "extensions/mcp", "extensions/midi", "tools/cargo-rawmakase", "tools/rawmakase-ctl"]
 
 # What every crate of the workspace shares. CI and `make check` read the minimum
 # Rust version from the `rust-version` line here.
@@ -62,6 +62,7 @@ unicode-normalization = "0.1"
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
 
 [dependencies]
+rawmakase-app = { path = "crates/rawmakase-app", version = "0.1.0" }
 rawmakase-cancel = { path = "crates/rawmakase-cancel", version = "0.1.0" }
 rawmakase-catalog = { path = "crates/rawmakase-catalog", version = "0.1.0" }
 # Headless CLI library (`environment`, `render_command`, `thumbnail`, file-only
@@ -208,6 +209,7 @@ windows-core = "0.62"
 
 # The model's fixtures, for the app's tests.
 [dev-dependencies]
+rawmakase-app = { path = "crates/rawmakase-app", version = "0.1.0", features = ["test-support"] }
 rawmakase-catalog = { path = "crates/rawmakase-catalog", version = "0.1.0", features = ["test-support", "unsynced-commits"] }
 rawmakase-cli = { path = "crates/rawmakase-cli", version = "0.1.0", features = ["test-support"] }
 rawmakase-decode = { path = "crates/rawmakase-decode", version = "0.1.0", features = ["test-support"] }

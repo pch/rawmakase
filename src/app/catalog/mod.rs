@@ -1369,7 +1369,7 @@ pub(in crate::app) mod folder_sync;
 #[cfg(test)]
 mod import_catalog_tests;
 pub(in crate::app) mod onboarding;
-pub(crate) mod types;
+pub(crate) use rawmakase_app::app::catalog::types;
 
 /// Opens the catalog the user chose (Open, New, the one opened last), then
 /// deletes the backups earlier upgrades left beside it

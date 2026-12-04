@@ -41,7 +41,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-pub(in crate::app) mod types;
+pub(in crate::app) use rawmakase_app::app::file_ops::types;
 pub(in crate::app) use types::Pick as ImportPick;
 pub(crate) use types::Planned;
 

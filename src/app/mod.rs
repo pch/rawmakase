@@ -1229,10 +1229,9 @@ fn survive_surface_errors(device: &wgpu::Device) {
 #[cfg(test)]
 mod accessibility_audit_tests;
 pub(crate) mod catalog;
-pub(in crate::app) mod core;
+pub(in crate::app) use rawmakase_app::app::core;
 pub(crate) mod develop;
 mod edit_in;
-pub(in crate::app) mod events_core;
 mod export;
 mod extensions;
 mod file_ops;
@@ -1247,24 +1246,24 @@ mod shell;
 mod testing;
 #[cfg(test)]
 mod tests;
-pub(in crate::app) mod tick;
 mod ui;
 mod view;
 mod work;
-pub(in crate::app) mod work_core;
+pub(in crate::app) use rawmakase_app::app::work_core;
 #[cfg(test)]
 mod work_policy_tests;
-pub(crate) mod worker;
+pub(crate) use rawmakase_app::app::worker;
 
 use crate::app::develop::state::{PreviewState, ViewState};
 use crate::edit_session::history;
 use library::Module;
 
-mod formatting;
-mod image_buffer;
-mod task;
+use rawmakase_app::app::formatting;
+use rawmakase_app::app::image_buffer;
+use rawmakase_app::app::task;
 
-mod activity;
+#[cfg(test)]
+use rawmakase_app::app::activity;
 
 mod events;
 

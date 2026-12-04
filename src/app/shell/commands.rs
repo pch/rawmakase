@@ -1,14 +1,13 @@
 //! Application operations shared by UI, MIDI and the authenticated local API.
 //! Adapters translate input; only the Editor executes commands and owns history.
 mod collection;
-mod output;
-mod parameter;
+use rawmakase_app::app::shell::commands::parameter;
 mod photo_text;
-mod preset;
-pub(in crate::app) mod registry;
-pub(in crate::app) mod reply;
-pub(in crate::app) mod types;
 use crate::app::Module;
+use rawmakase_app::app::shell::commands::preset;
+pub(in crate::app) use rawmakase_app::app::shell::commands::registry;
+pub(in crate::app) use rawmakase_app::app::shell::commands::reply;
+pub(in crate::app) use rawmakase_app::app::shell::commands::types;
 use reply::{Capabilities, CurveCapabilities, PhotoIdentity, PhotoSummary, State};
 pub(in crate::app) use reply::{Outcome, Reply};
 pub(in crate::app) use types::{

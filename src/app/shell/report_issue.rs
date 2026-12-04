@@ -64,7 +64,9 @@ impl ReportIssue {
             gpu,
             system: None,
             task: Default::default(),
-            probe: Arc::new(System::probe),
+            probe: Arc::new(|| {
+                System::probe_with_display(crate::window_platform::linux_display_server())
+            }),
             open_url: Arc::new(crate::platform::web::open),
         }
     }

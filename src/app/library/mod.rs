@@ -497,44 +497,37 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
     }
 }
 
-mod availability;
 pub(in crate::app) mod batch;
-pub(in crate::app) mod batch_progress;
-mod capture;
 mod capture_time;
 #[cfg(test)]
 mod capture_time_tests;
 /// Lightroom-style grid cells: the label tints the cell, while selection uses
 /// a lighter surround instead of the app's blue button fill.
 mod cell;
-mod checksums;
-mod collection_core;
+use rawmakase_app::app::library::collection_core;
 mod collection_edit;
 mod collections;
-mod collections_core;
+use rawmakase_app::app::library::collections_core;
 #[cfg(test)]
 mod collections_tests;
 mod compare;
 mod copy_name;
-pub(in crate::app) mod core;
-mod descriptive;
+pub(in crate::app) use rawmakase_app::app::library::core;
+use rawmakase_app::app::library::descriptive;
 pub(in crate::app) mod editable_previews;
-pub(in crate::app) mod editable_previews_worker;
+pub(in crate::app) use rawmakase_app::app::library::editable_previews_worker;
 #[cfg(test)]
 mod editor_tests;
-mod facets;
-mod facets_data;
+use rawmakase_app::app::library::facets;
 pub(crate) mod filmstrip;
-mod filter;
+use rawmakase_app::app::library::filter;
 mod filter_bar;
-mod folder_selection;
+use rawmakase_app::app::library::folder_selection;
 mod grid;
-mod import_stacks;
 #[cfg(test)]
 mod import_stacks_tests;
 mod info;
-mod keyword_core;
-mod keyword_entry;
+use rawmakase_app::app::library::keyword_entry;
 mod keyword_list;
 mod keyword_sets;
 #[cfg(test)]
@@ -543,61 +536,59 @@ mod kinetic;
 mod layout;
 mod loupe;
 pub(in crate::app) mod map;
-mod metadata;
 mod metadata_bar;
 mod metadata_fields;
 #[cfg(test)]
 mod monitor_tests;
 #[cfg(test)]
 mod no_preview_tests;
-pub(in crate::app) mod outbox;
+pub(in crate::app) use rawmakase_app::app::library::outbox;
 #[cfg(test)]
 mod outbox_tests;
 mod photo_info;
-mod photo_info_core;
 pub(in crate::app) mod photo_metadata;
-pub(in crate::app) mod place;
+pub(in crate::app) use rawmakase_app::app::library::place;
 pub(in crate::app) mod preview_build;
-pub(in crate::app) mod preview_build_worker;
+pub(in crate::app) use rawmakase_app::app::library::preview_build_worker;
 pub(in crate::app) mod previews;
-mod quick;
-pub(in crate::app) mod refusal;
-pub(in crate::app) mod requests;
+use rawmakase_app::app::library::quick;
+pub(in crate::app) use rawmakase_app::app::library::refusal;
+pub(in crate::app) use rawmakase_app::app::library::requests;
 mod rows;
-mod screen;
+use rawmakase_app::app::library::screen;
 mod selection;
-mod selection_core;
-mod selection_state;
+use rawmakase_app::app::library::selection_state;
 pub(in crate::app) mod sidebar;
-pub(in crate::app) mod sidebar_core;
-pub(in crate::app) mod sidecar_writer;
+pub(in crate::app) use rawmakase_app::app::library::sidebar_core;
+pub(in crate::app) use rawmakase_app::app::library::sidecar_writer;
 #[cfg(test)]
 mod sidecar_writer_tests;
-pub(in crate::app) mod smart;
+#[cfg(test)]
+pub(in crate::app) use rawmakase_app::app::library::smart;
 pub(in crate::app) mod smart_editor;
 #[cfg(test)]
 mod smart_tests;
-mod sort;
+use rawmakase_app::app::library::sort;
 mod stacks;
-mod stacks_core;
+use rawmakase_app::app::library::stacks_core;
 #[cfg(test)]
 pub(in crate::app) mod stacks_tests;
 mod stage;
 mod survey;
-pub(in crate::app) mod sync;
+pub(in crate::app) use rawmakase_app::app::library::sync;
 mod sync_editor;
 #[cfg(test)]
 mod tests;
 mod texture_cache;
-mod textures;
-pub(in crate::app) mod thumbnails;
+use rawmakase_app::app::library::textures;
+pub(in crate::app) use rawmakase_app::app::library::thumbnails;
 mod tree;
-mod tree_core;
-pub(in crate::app) mod undo_commands;
+use rawmakase_app::app::library::tree_core;
+pub(in crate::app) use rawmakase_app::app::library::undo_commands;
 mod views;
 mod volumes;
-mod volumes_core;
-mod zoom;
+use rawmakase_app::app::library::volumes_core;
+use rawmakase_app::app::library::zoom;
 #[cfg(test)]
 use thumbnails::thumbnail;
 

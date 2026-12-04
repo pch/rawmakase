@@ -34,9 +34,11 @@ pub use rawmakase_export::{export, watermark};
 // (crates/rawmakase-decode), and its development tools. Its `ai::denoise` is
 // reached by its crate path: this crate's own `ai_denoise` is the service.
 pub use rawmakase_decode::ai::cache as ai_cache;
+#[cfg(test)]
+pub(crate) use rawmakase_decode::decode;
 pub use rawmakase_decode::dev::{decode_dump, fingerprint, half_check};
+pub(crate) use rawmakase_decode::raster;
 pub use rawmakase_decode::{camera_look, color_management, decode_cache, libraries, photo, raw};
-pub(crate) use rawmakase_decode::{decode, editable_preview, file_info, raster};
 // AI Denoise's service, shared by the app and the command line, and the model pack
 // it runs (crates/rawmakase-denoise).
 pub use rawmakase_denoise as ai_denoise;
@@ -64,20 +66,24 @@ pub use rawmakase_model::{
 // Headless CLI library (crates/rawmakase-cli): environment policy, render/render-batch,
 // file-only commands and thumbnails shared with the standalone `rawmakase-cli` binary.
 pub use rawmakase_cli::{commands, environment, render_command, thumbnail};
+// Headless desktop application core, catalog session, workers and window-free
+// OS services (crates/rawmakase-app).
+pub use rawmakase_app::{
+    build_info, catalog_environment, catalog_session, diagnostics, merge_hdr, merge_pano, platform,
+    session, updates,
+};
 pub mod app;
 pub mod catalog_command;
-pub mod catalog_environment;
-pub(crate) mod catalog_session;
 pub mod comparison;
 pub mod denoise_command;
-pub mod diagnostics;
 pub mod merge_command;
-pub mod merge_hdr;
-pub mod merge_pano;
 pub mod pano_command;
-pub(crate) mod platform;
-pub mod session;
 pub(crate) mod window_platform;
+/// For `rawmakase system-info`: reports the Linux display server when built
+/// with the windowing frontend.
+pub fn linux_display_server() -> Option<diagnostics::Field> {
+    window_platform::linux_display_server()
+}
 /// For headless commands: whether a path's volume is mounted.
 pub use platform::volume::mounted as volume_mounted;
 /// For `rawmakase extensions remove`: deletes the keys extension `id` left
@@ -90,7 +96,6 @@ pub fn delete_forgotten_keys(data_dir: &std::path::Path, id: &str) -> anyhow::Re
         id,
     )
 }
-pub mod updates;
 
 #[cfg(test)]
 mod tests {
@@ -101,5 +106,32 @@ mod tests {
             rawmakase_export::build_info::SOFTWARE,
             concat!("RAWmakase ", env!("CARGO_PKG_VERSION"))
         );
+    }
+
+    /// `rawmakase-app` carries crate version `0.1.0`, yet every user-facing
+    /// version surface (sidecar CreatorTool, extension manifest check,
+    /// diagnostics, updates, crash log, map User-Agent, HDR/pano merges) must
+    /// report the desktop release version from the root `Cargo.toml`.
+    #[test]
+    fn app_core_reports_this_release() {
+        let release = env!("CARGO_PKG_VERSION");
+        assert_eq!(rawmakase_app::build_info::VERSION, release);
+        assert_eq!(
+            rawmakase_app::build_info::SOFTWARE,
+            concat!("RAWmakase ", env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(
+            rawmakase_app::diagnostics::Build::current().version,
+            release
+        );
+        assert_eq!(
+            rawmakase_app::app::extensions::host::app_version().to_string(),
+            release
+        );
+        // Ignore RAWMAKASE_PRETEND_VERSION if set in environment; check the
+        // build's own constant and default update version when unset.
+        if std::env::var_os("RAWMAKASE_PRETEND_VERSION").is_none() {
+            assert_eq!(rawmakase_app::updates::config().current_version, release);
+        }
     }
 }

@@ -88,24 +88,24 @@
 //! [`Ledger`]: rawmakase_extensions::shm::Ledger
 //! [`Update::Hung`]: rawmakase_extensions::session::Update::Hung
 pub(in crate::app) mod command_input;
-pub(in crate::app) mod destinations;
-mod devices;
+pub(in crate::app) use rawmakase_app::app::extensions::destinations;
+use rawmakase_app::app::extensions::devices;
 mod editor;
-pub(in crate::app) mod host;
-pub(in crate::app) mod mask_generator;
+pub(in crate::app) use rawmakase_app::app::extensions::host;
+pub(in crate::app) use rawmakase_app::app::extensions::mask_generator;
 #[cfg(test)]
 mod midi_tests;
 mod page;
 pub(in crate::app) mod panels;
-pub(in crate::app) mod retouch_generator;
-pub(in crate::app) mod secrets;
+pub(in crate::app) use rawmakase_app::app::extensions::retouch_generator;
+pub(in crate::app) use rawmakase_app::app::extensions::secrets;
 mod sources;
 #[cfg(test)]
 mod sources_tests;
 mod targets;
 #[cfg(test)]
 mod tests;
-pub(in crate::app) mod types;
+pub(in crate::app) use rawmakase_app::app::extensions::types;
 pub(in crate::app) mod viewer_input;
 
 pub(in crate::app) use destinations::{Destination, option_values};

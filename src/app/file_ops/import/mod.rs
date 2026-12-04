@@ -44,8 +44,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-mod scan;
-mod settings;
+use rawmakase_app::app::file_ops::import::scan;
+use rawmakase_app::app::file_ops::import::settings;
 pub(in crate::app) use scan::FileReader;
 pub(in crate::app) use settings::ImportCopySettings;
 

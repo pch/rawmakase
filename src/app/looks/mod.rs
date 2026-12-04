@@ -15,13 +15,13 @@ use eframe::egui::{self, Sense, Vec2};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub(in crate::app) mod choice;
-pub(in crate::app) mod data;
-pub(in crate::app) mod profile_layout;
 pub(in crate::app) use choice::{chosen, same};
 #[cfg(test)]
 pub(in crate::app) use data::{MATRIX, tile_key};
 pub(in crate::app) use data::{Section, SectionCache, SectionId, Tile, favorite_key, sections};
+pub(in crate::app) use rawmakase_app::app::looks::choice;
+pub(in crate::app) use rawmakase_app::app::looks::data;
+pub(in crate::app) use rawmakase_app::app::looks::profile_layout;
 
 fn group_open_id(id: &SectionId) -> egui::Id {
     egui::Id::new(("look-group", id))

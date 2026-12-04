@@ -850,4 +850,4 @@ fn file_name(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests;
-pub(in crate::app) mod types;
+pub(in crate::app) use rawmakase_app::app::merge_hdr::types;

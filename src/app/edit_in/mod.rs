@@ -1080,5 +1080,5 @@ fn file_name(path: &Path) -> String {
 mod dialog;
 #[cfg(test)]
 mod tests;
-pub(in crate::app) mod types;
-mod watch;
+pub(in crate::app) use rawmakase_app::app::edit_in::types;
+use rawmakase_app::app::edit_in::watch;

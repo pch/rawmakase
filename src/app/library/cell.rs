@@ -738,7 +738,7 @@ pub(in crate::app) struct MenuCollections<'a> {
     pub photo: &'a [(crate::catalog::CollectionId, String)],
     /// The label of Remove from Collection, offered only when the source
     /// shown is a collection photos can be taken out of: see
-    /// [`super::Library::collection_removal`].
+    /// [`super::LibraryCore::collection_removal`].
     pub remove_from: Option<&'static str>,
     /// The external editors' names, for Edit In.
     pub editors: &'a [String],

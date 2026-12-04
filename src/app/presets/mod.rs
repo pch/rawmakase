@@ -1330,12 +1330,12 @@ mod editor_tests;
 pub(in crate::app) mod thumbnails_editor_tests;
 
 pub(in crate::app) mod bulk_import;
-pub(in crate::app) mod bulk_import_state;
-pub(in crate::app) mod data;
+pub(in crate::app) use rawmakase_app::app::presets::bulk_import_state;
+pub(in crate::app) use rawmakase_app::app::presets::data;
 pub(in crate::app) mod lut_import;
 pub(in crate::app) mod manager;
-pub(in crate::app) mod menu_choices;
+pub(in crate::app) use rawmakase_app::app::presets::menu_choices;
 pub(in crate::app) mod profile_manager;
 pub(in crate::app) mod thumbnail_textures;
-pub(in crate::app) mod thumbnails;
+pub(in crate::app) use rawmakase_app::app::presets::thumbnails;
 pub(in crate::app) mod user_presets;

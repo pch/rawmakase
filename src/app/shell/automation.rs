@@ -9,19 +9,23 @@
 //! nothing in the Library grid, metadata actions follow Auto Advance and
 //! absolute values span the parameter's range. The control socket's legacy
 //! `cc` and `note` commands are such an adapter too, kept in the core
-//! ([`legacy`]).
-mod config;
-pub(in crate::app) mod hub;
-mod legacy;
-mod mapping;
+//! (`rawmakase_app::app::shell::automation::legacy`).
+#[cfg(test)]
+use rawmakase_app::app::shell::automation::config;
+pub(in crate::app) use rawmakase_app::app::shell::automation::hub;
+#[cfg(test)]
+use rawmakase_app::app::shell::automation::legacy;
+#[cfg(test)]
+use rawmakase_app::app::shell::automation::mapping;
 mod settings;
-mod socket;
 use crate::app::Editor;
 use crate::app::Module;
 use crate::app::shell::commands::{self, Command};
 use eframe::egui;
 use hub::{DeviceOp, Msg, Waiting, action_operation};
 pub(in crate::app) use hub::{Hub, LocalAccess, action_supported};
+#[cfg(test)]
+use rawmakase_app::app::shell::automation::socket;
 use rawmakase_extensions::protocol::method::{AdapterOperate, Operated};
 use rawmakase_extensions::protocol::{ErrorCode, RemoteError};
 use std::sync::atomic::Ordering;

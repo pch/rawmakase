@@ -2219,13 +2219,13 @@ mod third_party_tests {
     }
 }
 
-pub(in crate::app) mod display_profile;
+pub(in crate::app) use rawmakase_app::app::preferences::display_profile;
 mod external_editing;
 mod map;
 pub(in crate::app) mod monitor;
 pub(in crate::app) mod raw_defaults;
-pub(in crate::app) mod raw_defaults_data;
-pub(crate) mod session;
+pub(in crate::app) use rawmakase_app::app::preferences::raw_defaults_data;
+pub(crate) use rawmakase_app::app::preferences::session;
 #[cfg(test)]
 mod session_editor_tests;
 mod shortcuts;
