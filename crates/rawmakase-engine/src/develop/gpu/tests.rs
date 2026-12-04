@@ -5600,6 +5600,82 @@ fn threshold_edit(
     (recipe, unclipped)
 }
 
+/// How near a channel's ROMM value must lie to a clipping cutoff for another GPU's
+/// float rounding to put it on the other side: a pow an ulp off on NVIDIA's Vulkan
+/// did, at one pixel of [`threshold_photo`]. Far below the 1/255 a value moves per
+/// level, so a real difference still fails.
+const AT_THE_CUTOFF: f32 = 1e-5;
+
+/// Whether a channel's ROMM value lies at `side`'s cutoff, within [`AT_THE_CUTOFF`].
+fn at_the_cutoff(romm: f32, side: crate::rendered::ClipSide) -> bool {
+    (romm - side.romm_cutoff()).abs() <= AT_THE_CUTOFF
+}
+
+/// Asserts the GPU's threshold view of `side` is the CPU's, `expected`, channel for
+/// channel, but where `romm`, the CPU's ProPhoto render the view judged, lies at the
+/// cutoff: such a channel may land on either side, and only a few may.
+fn assert_view_is_the_cpus(
+    actual: &[[f32; 3]],
+    expected: &[[f32; 3]],
+    romm: &[[f32; 3]],
+    side: crate::rendered::ClipSide,
+    case: &str,
+) {
+    assert_eq!(actual.len(), expected.len(), "{case}");
+    assert_eq!(romm.len(), expected.len(), "{case}");
+    let mut flipped = 0;
+    for (i, ((a, e), r)) in actual.iter().zip(expected).zip(romm).enumerate() {
+        for c in 0..3 {
+            if a[c] != e[c] {
+                assert!(
+                    at_the_cutoff(r[c], side),
+                    "{case}: pixel {i} channel {c}: GPU {a:?} vs CPU {e:?}, ROMM {r:?}"
+                );
+                flipped += 1;
+            }
+        }
+    }
+    assert!(
+        flipped <= 4,
+        "{case}: {flipped} channels at the cutoff differ"
+    );
+}
+
+/// A channel an ulp from the cutoff counts as at it, one a level away doesn't, and
+/// the view's assertion takes the first and fails on the second.
+#[test]
+fn a_channel_an_ulp_from_the_cutoff_is_at_it() {
+    use crate::rendered::ClipSide;
+    for side in ClipSide::BOTH {
+        let cutoff = side.romm_cutoff();
+        let ulp = |up: bool| {
+            f32::from_bits(if up {
+                cutoff.to_bits() + 1
+            } else {
+                cutoff.to_bits() - 1
+            })
+        };
+        assert!(at_the_cutoff(cutoff, side));
+        assert!(at_the_cutoff(ulp(true), side) && at_the_cutoff(ulp(false), side));
+        assert!(!at_the_cutoff(cutoff - 1. / 255., side) && !at_the_cutoff(f32::NAN, side));
+        let (lit, dark) = ([1., 0., 0.], [0., 0., 0.]);
+        assert_view_is_the_cpus(
+            &[lit],
+            &[dark],
+            &[[ulp(false), 0.5, 0.5]],
+            side,
+            "an ulp off",
+        );
+        let far = std::panic::catch_unwind(|| {
+            assert_view_is_the_cpus(&[lit], &[dark], &[[0.5; 3]], side, "far")
+        });
+        assert!(
+            far.is_err(),
+            "{side:?}: a channel far from the cutoff must match"
+        );
+    }
+}
+
 /// A threshold view develops in ProPhoto on the GPU and judges what the CPU's view
 /// judges: the whole photo, its Fit, a 100% region and that region's reduced drag
 /// preview. Turned by the Transform panel, the corners outside the photo show
@@ -5628,7 +5704,21 @@ fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
                 let on_gpu = gpu.render(&image, &recipe, max_edge, region, Cancel::new(&cancel))?;
                 assert!(gpu.used_gpu(), "{side:?} {what}: developed on the GPU");
                 let on_cpu = cpu.render(&image, &recipe, max_edge, region, Cancel::new(&cancel))?;
-                assert_eq!(on_gpu.pixels, on_cpu.pixels, "{side:?} {what} {turned}");
+                let romm = cpu.threshold_render(
+                    &image,
+                    &recipe,
+                    max_edge,
+                    region,
+                    false,
+                    Cancel::new(&cancel),
+                )?;
+                assert_view_is_the_cpus(
+                    &on_gpu.pixels,
+                    &on_cpu.pixels,
+                    &romm.pixels,
+                    side,
+                    &format!("{side:?} {what} {turned}"),
+                );
                 assert!(
                     on_gpu.pixels.iter().any(|p| *p != unclipped),
                     "{side:?} {what}: something clips"
@@ -5644,10 +5734,14 @@ fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
             let draft = |p: &mut PreviewRenderer| {
                 p.render_region_preview(&image, &recipe, region, Cancel::new(&cancel))
             };
-            assert_eq!(
-                draft(&mut gpu)?.pixels,
-                draft(&mut cpu)?.pixels,
-                "{side:?} draft {turned}"
+            let romm =
+                cpu.threshold_render(&image, &recipe, 0, Some(region), true, Cancel::new(&cancel))?;
+            assert_view_is_the_cpus(
+                &draft(&mut gpu)?.pixels,
+                &draft(&mut cpu)?.pixels,
+                &romm.pixels,
+                side,
+                &format!("{side:?} draft {turned}"),
             );
         }
     }
@@ -5929,12 +6023,25 @@ fn a_threshold_view_presented_on_the_gpu_matches_the_cpus() -> Result<()> {
                 }
                 let (w, h, rgba) = frame.pixels.expect("the frame's pixels");
                 assert_eq!((w, h), (on_cpu.width, on_cpu.height), "{case}");
-                let expected: Vec<u8> = on_cpu
-                    .pixels
+                assert!(
+                    rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
+                    "{case}"
+                );
+                let shown: Vec<[f32; 3]> = rgba
+                    .as_chunks::<4>()
+                    .0
                     .iter()
-                    .flat_map(|p| [p[0], p[1], p[2], 1.].map(crate::rendered::unit_to_u8))
+                    .map(|p| [p[0], p[1], p[2]].map(|v| v as f32 / 255.))
                     .collect();
-                assert_eq!(rgba, expected, "{case}");
+                let romm = cpu.threshold_render(
+                    &image,
+                    &recipe,
+                    max_edge,
+                    at,
+                    preview,
+                    Cancel::new(&cancel),
+                )?;
+                assert_view_is_the_cpus(&shown, &on_cpu.pixels, &romm.pixels, side, &case);
                 assert!(on_cpu.pixels.contains(&unclipped), "{case}: not everything");
                 assert!(
                     on_cpu.pixels.iter().any(|p| *p != unclipped),
