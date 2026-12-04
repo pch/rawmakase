@@ -5,15 +5,16 @@ use super::super::{
     stacked_control, subheading, switch_row,
 };
 use super::Action;
+use crate::app::develop::clipping;
 use crate::app::develop::panels::basic_keys;
 use crate::app::develop::profile_download::Offer;
-use crate::app::develop::state::{Tool, ViewState};
+use crate::app::develop::state::{AltView, Tool, ViewState};
 use crate::app::develop::step_name::StepName;
 use crate::app::presets::profile_manager::MenuChoices;
 use crate::app::ui::design::{Tone, size, space};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{
-    adjustment_section, control_left, slider_with, toolbar_action_sized,
+    SliderEvent, adjustment_section, control_left, slider_with, toolbar_action_sized,
 };
 use crate::app::worker::AutoKind;
 use crate::camera_data::Metadata;
@@ -479,7 +480,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
             ParameterId::Blacks,
         ] {
             let moved = view.slider_keys.moved();
-            if let Some(slider) = basic_control(
+            let (auto, event) = basic_control(
                 ui,
                 step,
                 r,
@@ -488,8 +489,16 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 photo,
                 &mut view.selected_setting,
                 moved,
-            ) {
+            );
+            if let Some(slider) = auto {
                 actions.push(Action::Auto(AutoKind::Slider(slider)));
+            }
+            // Lightroom's threshold view while the slider is held with Alt; each
+            // frame that draws Develop clears it (`Editor::begin_develop_frame`).
+            if event == SliderEvent::AltHeld
+                && let Some(side) = clipping::threshold_side(id)
+            {
+                view.alt_view = Some(AltView::Threshold(side));
             }
         }
         subheading(ui, "Presence");
@@ -501,7 +510,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
             ParameterId::Saturation,
         ] {
             let moved = view.slider_keys.moved();
-            if let Some(slider) = basic_control(
+            if let (Some(slider), _) = basic_control(
                 ui,
                 step,
                 r,
@@ -777,3 +786,7 @@ mod tests {
         assert_eq!(drawn(true, off).len(), 1, "beside an HDR edit");
     }
 }
+
+#[cfg(test)]
+#[path = "basic_editor_tests.rs"]
+mod editor_tests;

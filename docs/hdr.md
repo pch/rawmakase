@@ -196,8 +196,8 @@ are kept; the SDR rendition renders them within their measured ranges
 Beside the edit, the Basic panel's note also says what the other side shows, named
 (Before or Reference), so a comparison of brightness says when one side is SDR.
 Everything else shows the SDR rendition, and the Basic panel's note says why: the
-camera's thumbnail, visualizations drawn into the render (the clipping warning,
-Remove's spots), a monitor profile chosen in RAWmakase (it converts the SDR rendition
+camera's thumbnail, visualizations drawn into the render (the clipping warning, a
+slider's Alt view, whose clipping is then the SDR rendition's, Remove's spots), a monitor profile chosen in RAWmakase (it converts the SDR rendition
 into device RGB, which has no extended range), the Library, other platforms, an SDR
 display, and an 8-bit surface (when wgpu offers no float format). A failed render is
 that edit's alone: its reason shows until the edit changes. The window asks for EDR

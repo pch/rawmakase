@@ -1734,6 +1734,10 @@ pub(in crate::app) struct SliderStyle<'a> {
     /// ([`SliderEvent::Auto`]), as on Lightroom's Basic sliders, rather than
     /// resetting it.
     pub auto: bool,
+    /// What the slider shows in place of the photo while it is held with Alt
+    /// (Option), for its tooltip: a tone slider's clipping, a Sharpening slider's
+    /// grayscale view ([`SliderEvent::AltHeld`]).
+    pub alt_view: Option<&'a str>,
 }
 /// The Temp slider's rail, blue to yellow.
 pub(in crate::app) const TEMPERATURE_GRADIENT: (Color32, Color32) = (
@@ -1776,16 +1780,39 @@ pub(in crate::app) fn keyed_setting_slider(
         }
         _ => None,
     };
-    descriptor_slider(
+    let alt_view = alt_view(id);
+    let d = id.descriptor();
+    let style = SliderStyle {
+        alt_view,
+        ..descriptor_style(d, gradient, selected, auto)
+    };
+    slider_styled(
         ui,
         step,
-        id.descriptor(),
+        d.label,
         value,
+        d.interactive.clone(),
         default,
-        gradient,
-        selected,
-        auto,
+        style,
     )
+}
+/// What a setting's slider shows in place of the photo while it is held with Alt
+/// (Option), for its tooltip: the panels show it on [`SliderEvent::AltHeld`], Basic's
+/// tone sliders their clipping (`develop::clipping::threshold_side`) and Detail's
+/// Sharpening sliders a grayscale view.
+pub(in crate::app) fn alt_view(id: ParameterId) -> Option<&'static str> {
+    match id {
+        ParameterId::Exposure
+        | ParameterId::Highlights
+        | ParameterId::Whites
+        | ParameterId::Shadows
+        | ParameterId::Blacks => Some("show clipping alone"),
+        ParameterId::SharpeningAmount
+        | ParameterId::SharpeningRadius
+        | ParameterId::SharpeningDetail
+        | ParameterId::SharpeningMasking => Some("see it in gray"),
+        _ => None,
+    }
 }
 /// The slider for a mask's adjustment, as its descriptor describes it: its
 /// label stands out while `selected`, the slider Slider Keys moves.
@@ -1824,7 +1851,25 @@ fn descriptor_slider<Id>(
     selected: bool,
     auto: bool,
 ) -> SliderEvent {
-    let style = SliderStyle {
+    let style = descriptor_style(d, gradient, selected, auto);
+    slider_styled(
+        ui,
+        step,
+        d.label,
+        value,
+        d.interactive.clone(),
+        default,
+        style,
+    )
+}
+/// How the slider for `d` looks and moves.
+fn descriptor_style<Id>(
+    d: &params::Descriptor<Id>,
+    gradient: Option<(Color32, Color32)>,
+    selected: bool,
+    auto: bool,
+) -> SliderStyle<'static> {
+    SliderStyle {
         name: None,
         display: Some((d.display.scale, d.display.decimals)),
         gradient,
@@ -1835,16 +1880,8 @@ fn descriptor_slider<Id>(
         typed: Some((*d.valid.start(), *d.valid.end())),
         selected,
         auto,
-    };
-    slider_styled(
-        ui,
-        step,
-        d.label,
-        value,
-        d.interactive.clone(),
-        default,
-        style,
-    )
+        alt_view: None,
+    }
 }
 /// How a slider's number field was changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1890,6 +1927,7 @@ pub(in crate::app) fn slider_styled(
         typed,
         selected,
         auto,
+        alt_view,
     } = style;
     // Shift as the last release of the primary button this frame had it, which ends
     // a double-click: Shift may be let go within the same frame.
@@ -2286,8 +2324,10 @@ pub(in crate::app) fn slider_styled(
         {
             ui.data_mut(|d| d.remove::<SliderDrag>(slider_drag_id()));
         }
+        // A disabled slider (Before alone) keeps a press it had, but shows no view.
         if !drag_cancelled
             && event == SliderEvent::None
+            && response.enabled()
             && response.is_pointer_button_down_on()
             && ui.input(|i| i.focused && i.pointer.primary_down() && i.modifiers.alt)
         {
@@ -2330,16 +2370,26 @@ pub(in crate::app) fn slider_styled(
         } else {
             ""
         };
+        let alt = if cfg!(target_os = "macos") {
+            "Option"
+        } else {
+            "Alt"
+        };
+        let alt_tip = alt_view.map_or(String::new(), |view| format!(" · {alt}-drag to {view}"));
+        // Not while the slider is held: it would cover the values below as they change.
+        if response.is_pointer_button_down_on() || response.dragged() {
+            return;
+        }
         response.on_hover_text(if peek_allowed(ui) {
             format!(
-                "Drag to adjust (Shift: finely, Esc: cancel) · double-click to reset{auto_tip} · \
-                 hold the name to see it at its default. Drag or type the number for precise \
-                 edits."
+                "Drag to adjust (Shift: finely, Esc: cancel){alt_tip} · double-click to \
+                 reset{auto_tip} · hold the name to see it at its default. Drag or type the \
+                 number for precise edits."
             )
         } else {
             format!(
-                "Drag to adjust (Shift: finely, Esc: cancel) · double-click to reset{auto_tip}. \
-                 Drag or type the number for precise edits."
+                "Drag to adjust (Shift: finely, Esc: cancel){alt_tip} · double-click to \
+                 reset{auto_tip}. Drag or type the number for precise edits."
             )
         });
     });

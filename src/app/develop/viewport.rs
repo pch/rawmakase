@@ -130,6 +130,24 @@ impl Editor {
             self.view.set_tool(Tool::None);
         }
     }
+    /// Why the placeholder shows no photo when nothing is still coming: the photo
+    /// couldn't be opened, or its render failed with nothing left to show, while no
+    /// other render runs and no full-size decode is still to replace a half-size
+    /// one. `None` while it is opening.
+    pub(in crate::app) fn placeholder_failure(&self) -> Option<&'static str> {
+        if self.document.failed.is_some() {
+            Some("Couldn't open this photo")
+        } else if self.preview.failed
+            && !self.preview.task.is_running()
+            // An original's half-size draft has its full-size decode still to come;
+            // a photo opened from its editable preview has nothing larger.
+            && (self.document.full().is_none() || self.document.largest().is_some())
+        {
+            Some("Couldn't show this photo")
+        } else {
+            None
+        }
+    }
     /// Before the first image arrives: the Library preview of the photo being
     /// opened with a spinner, or without one if it could not be opened, or a
     /// hint when nothing is open.
@@ -206,11 +224,11 @@ impl Editor {
         );
         ui.painter()
             .rect_filled(badge, 15., Color32::from_black_alpha(170));
-        if self.document.failed.is_some() {
+        if let Some(failure) = self.placeholder_failure() {
             ui.painter().text(
                 badge.center(),
                 egui::Align2::CENTER_CENTER,
-                "Couldn't open this photo",
+                failure,
                 egui::FontId::proportional(text::LABEL),
                 palette.tone(Tone::TEXT),
             );
@@ -1578,11 +1596,8 @@ impl crate::app::Editor {
             self.view.compare == before_after::Compare::CameraThumbnail,
             "the camera's thumbnail is shown",
         )?;
-        // Its colors would cover the gray view a held Sharpening slider shows.
-        refuse(
-            self.view.sharpening_preview.is_some(),
-            "a Sharpening view is shown",
-        )?;
+        // Its colors would cover the view a slider held with Alt shows.
+        refuse(self.view.alt_view.is_some(), "a slider's Alt view is shown")?;
         let image = self.document.full().ok_or("the photo is still opening")?;
         if self.preview.last_fit_edge == 0 {
             return Err("the photo is still opening");

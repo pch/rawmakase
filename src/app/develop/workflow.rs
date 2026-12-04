@@ -463,21 +463,28 @@ impl Editor {
     /// The swatch Point Color's Visualize Range shows, while its tab is open on a color
     /// photo in Develop.
     /// Not while an eyedropper is out, which samples the photo as it renders, nor in
-    /// Before, which shows the photo's defaults.
+    /// Before, which shows the photo's defaults, nor under a slider's Alt view, which
+    /// replaces the photo.
     pub(in crate::app) fn visualized_swatch(&self) -> Option<usize> {
         let pc = &self.view.point_color;
         let shown = pc.visualize
             && self.point_color_tab_shown()
             && !self.view.picks_color()
-            && !self.view.compare.before_only();
+            && !self.view.compare.before_only()
+            && self.view.alt_view.is_none();
         pc.selected
             .filter(|i| shown && *i < self.document.edit.recipe().point_colors.len())
     }
     /// What the active tool draws into the rendered preview.
     pub(in crate::app) fn overlay(&self) -> crate::app::worker::Overlay {
-        use crate::app::{develop::state::Tool, worker::Overlay};
-        if let Some(view) = self.view.sharpening_preview {
-            return Overlay::Sharpening(view);
+        use crate::app::{
+            develop::state::{AltView, Tool},
+            worker::Overlay,
+        };
+        match self.view.alt_view {
+            Some(AltView::Sharpening(view)) => return Overlay::Sharpening(view),
+            Some(AltView::Threshold(side)) => return Overlay::Threshold(side),
+            None => {}
         }
         match self.view.tool() {
             Tool::Remove | Tool::AiRetouch if self.view.retouch.visualize => {
@@ -581,14 +588,20 @@ impl Editor {
                 max_edge,
             };
             let last = self.preview.last_view.as_ref();
-            let let_finish = match change {
-                Change::View => false,
-                Change::Edit => last.is_some_and(|v| v.same(&view)),
-                Change::Pan => {
-                    last.is_some_and(|v| v.panned(&view))
-                        && self.preview.pending.recipe.as_ref() == Some(&recipe)
-                }
-            };
+            let overlay = self.overlay();
+            // A running render of a slider's Alt view is no picture of the photo,
+            // nor the reverse: only one showing the same kind of view may finish,
+            // or Alt let go in a frame that pans would show the view after it ended.
+            let same_kind = self.preview.pending.alt_view == overlay.replaces_photo();
+            let let_finish = same_kind
+                && match change {
+                    Change::View => false,
+                    Change::Edit => last.is_some_and(|v| v.same(&view)),
+                    Change::Pan => {
+                        last.is_some_and(|v| v.panned(&view))
+                            && self.preview.pending.recipe.as_ref() == Some(&recipe)
+                    }
+                };
             self.preview.last_view = Some(view);
             let ai = self.shown_ai_source(&image, &recipe.ai_denoise);
             let rendered_ai = match &ai {
@@ -598,7 +611,6 @@ impl Editor {
                 }
                 Some(_) => crate::app::develop::state::RenderedAi::Partial,
             };
-            let overlay = self.overlay();
             let (id, cancel) = self.preview.start(
                 let_finish,
                 crate::app::develop::state::Pending {
@@ -611,7 +623,7 @@ impl Editor {
                     frame: [geometry.width, geometry.height],
                     crop: geometry.crop(),
                     ai: rendered_ai,
-                    sharpening_view: matches!(overlay, crate::app::worker::Overlay::Sharpening(_)),
+                    alt_view: overlay.replaces_photo(),
                 },
             );
             self.request_ai_denoise(&image, &geometry, region);
@@ -664,6 +676,7 @@ impl Editor {
         let image = egui::ColorImage::from_rgb([w as usize, h as usize], data);
         if region {
             Picture::upload(&mut self.preview.region, ctx, "photo region", image);
+            self.preview.region_alt_view = false;
             oriented(&mut self.preview.region, orientation);
             // Zoomed in before the photo was decoded: the region is the live render.
             self.preview.stand_in = None;
@@ -681,6 +694,7 @@ impl Editor {
         }
         Picture::upload(&mut self.preview.texture, ctx, "photo", image);
         oriented(&mut self.preview.texture, orientation);
+        self.preview.texture_alt_view = false;
         // A live render replaces the stored preview; the embedded JPEG sets this
         // again once shown.
         self.preview.embedded = false;
@@ -698,12 +712,14 @@ impl Editor {
         let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba);
         if region {
             Picture::upload(&mut self.preview.region, ctx, "photo region", image);
+            self.preview.region_alt_view = false;
             oriented(&mut self.preview.region, orientation);
             self.preview.stand_in = None;
             return;
         }
         Picture::upload(&mut self.preview.texture, ctx, "photo", image);
         oriented(&mut self.preview.texture, orientation);
+        self.preview.texture_alt_view = false;
         self.preview.embedded = false;
         self.preview.stand_in = None;
     }
@@ -731,6 +747,7 @@ impl Editor {
         oriented(&mut picture, orientation);
         if region {
             self.preview.region = picture;
+            self.preview.region_alt_view = false;
             self.preview.stand_in = None;
             return;
         }
@@ -741,6 +758,7 @@ impl Editor {
             oriented(&mut self.preview.navigator, orientation);
         }
         self.preview.texture = picture;
+        self.preview.texture_alt_view = false;
         self.preview.embedded = false;
         self.preview.stand_in = None;
     }

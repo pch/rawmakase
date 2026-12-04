@@ -666,6 +666,7 @@ fn a_region_beyond_the_gpu_limits_renders_on_the_cpu_and_keeps_the_gpu() {
         weights: Vec::new(),
         grid: None,
         color: None,
+        space: crate::color::OutputSpace::Srgb,
     };
     // Over the develop memory budget, then over the device's buffer limits; their
     // size alone, as the region is refused before its pixels are read.
@@ -4681,7 +4682,7 @@ fn gpu_halve_rgb_and_sliced_readback_match_cpu() -> Result<()> {
         .denoised_measurement(&photo, &tag, true, Cancel::NEVER)?
         .expect("GPU denoised measurement must be built");
     let cpu_denoised = gpu
-        .readback_denoised(&photo, &denoise, false, Cancel::NEVER)?
+        .readback_denoised(&photo, &denoise, false, false, Cancel::NEVER)?
         .expect("GPU denoised buffer must read back");
     let mut old_pyr = crate::develop::pyramid::Pyramid::new(&cpu_denoised);
     let old_lvl = old_pyr.level_for(&cpu_denoised, 129.0);
@@ -5310,7 +5311,7 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
             .gpu
             .as_mut()
             .unwrap()
-            .readback_denoised(&recovered, &denoise, false, Cancel::new(&cancelled))
+            .readback_denoised(&recovered, &denoise, false, false, Cancel::new(&cancelled))
             .err()
             .expect("cancelled readback_denoised must fail");
         assert!(err.downcast_ref::<rawmakase_cancel::Cancelled>().is_some());
@@ -5535,5 +5536,231 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
         r_pfb.gpu().unwrap().denoised.is_none(),
         "pyramid_fallback must drop any previous GPU-only denoised buffer"
     );
+    Ok(())
+}
+
+/// A threshold view develops in ProPhoto on the GPU and judges what the CPU's view
+/// judges: the whole photo, its Fit, a 100% region and that region's reduced drag
+/// preview. Exposure clips the bright rows' highlights and the dark rows stay
+/// crushed; Saturation pushes the green band beyond sRGB.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+#[allow(clippy::approx_constant)] // Exact camera matrix coefficients.
+fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
+    use crate::{
+        camera_data::{CameraImage, Metadata},
+        camera_profiles::CameraProfile,
+        develop::PreviewRenderer,
+        rendered::ClipSide,
+    };
+    use std::sync::Arc;
+    let (w, h) = (96, 64);
+    let metadata = Metadata {
+        width: w,
+        height: h,
+        wb: [2.02, 1., 1.89],
+        cam_xyz: [
+            [1.1434, -0.4948, -0.121],
+            [-0.3746, 1.2042, 0.1903],
+            [-0.0666, 0.1479, 0.5235],
+        ],
+        ..Default::default()
+    };
+    let image = CameraImage {
+        width: w,
+        height: h,
+        pixels: (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                if x < 24 {
+                    return [0.03, 0.3, 0.05];
+                }
+                let v = 0.02 + 0.9 * y as f32 / h as f32 + 0.02 * (x as f32 * 0.7).sin();
+                [v * 1.2, v, v * 0.9]
+            })
+            .collect(),
+        metadata: metadata.clone(),
+        recovered: Default::default(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    };
+    let profile = CameraProfile::camera_matrix_default(&metadata)
+        .unwrap()
+        .with_test_tables();
+    let profile = Arc::new(profile);
+    let mut gpu = PreviewRenderer::with_gpu(&Default::default());
+    assert!(gpu.gpu().is_some(), "{:?}", gpu.fallback_reason());
+    let mut cpu = PreviewRenderer::default();
+    let cancel = AtomicBool::new(false);
+    let region = [10, 8, 60, 40];
+    for side in ClipSide::BOTH {
+        // Exposure clips the bright rows' highlights; darkened, the dark rows crush.
+        let (exposure, blacks, unclipped) = match side {
+            ClipSide::Highlights => (1.5, 0., [0.; 3]),
+            ClipSide::Shadows => (-2., -1., [1.; 3]),
+        };
+        let recipe = Recipe {
+            profile: Some(profile.clone()),
+            exposure,
+            blacks,
+            saturation: 1.,
+            ..Default::default()
+        };
+        for p in [&mut gpu, &mut cpu] {
+            p.set_threshold(Some(side));
+        }
+        for (what, max_edge, region) in [
+            ("whole", 0, None),
+            ("fit", 48, None),
+            ("region", 0, Some(region)),
+        ] {
+            let on_gpu = gpu.render(&image, &recipe, max_edge, region, Cancel::new(&cancel))?;
+            assert!(gpu.used_gpu(), "{side:?} {what}: developed on the GPU");
+            let on_cpu = cpu.render(&image, &recipe, max_edge, region, Cancel::new(&cancel))?;
+            assert_eq!(on_gpu.pixels, on_cpu.pixels, "{side:?} {what}");
+            assert!(
+                on_gpu.pixels.iter().any(|p| *p != unclipped),
+                "{side:?} {what}: something clips"
+            );
+            assert!(
+                on_gpu.pixels.contains(&unclipped),
+                "{side:?} {what}: not everything"
+            );
+        }
+        let draft = |p: &mut PreviewRenderer| {
+            p.render_region_preview(&image, &recipe, region, Cancel::new(&cancel))
+        };
+        assert_eq!(
+            draft(&mut gpu)?.pixels,
+            draft(&mut cpu)?.pixels,
+            "{side:?} draft"
+        );
+    }
+    Ok(())
+}
+
+/// A threshold view at 100% of a photo whose noise reduction stays on the GPU reads
+/// the noise-reduced photo back, as a render with no display does, and leaves it on
+/// the GPU; once the view ends, that CPU copy goes, and the photo's 100% region is
+/// GPU-only again, without running noise reduction again.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+#[allow(clippy::approx_constant)] // Exact camera matrix coefficients.
+fn a_threshold_view_leaves_no_cpu_denoised_copy_behind() -> Result<()> {
+    use crate::{
+        camera_data::{CameraImage, Metadata},
+        camera_profiles::CameraProfile,
+        develop::{PreviewRenderer, quality::Output},
+        rendered::ClipSide,
+    };
+    use std::sync::Arc;
+    let (w, h) = (320u32, 240u32);
+    let metadata = Metadata {
+        width: w,
+        height: h,
+        wb: [2.02, 1.0, 1.89],
+        cam_xyz: [
+            [1.1434, -0.4948, -0.121],
+            [-0.3746, 1.2042, 0.1903],
+            [-0.0666, 0.1479, 0.524],
+        ],
+        ..Default::default()
+    };
+    let photo = CameraImage {
+        width: w,
+        height: h,
+        pixels: (0..w * h)
+            .map(|i| {
+                let noise = ((i.wrapping_mul(2654435761) >> 13) & 0xff) as f32 / 255. - 0.5;
+                let v = 0.2 + 0.6 * (i % w) as f32 / w as f32;
+                [
+                    v * 1.15 + noise * 0.08,
+                    v + noise * 0.04,
+                    v * 0.85 - noise * 0.09,
+                ]
+            })
+            .collect(),
+        metadata: metadata.clone(),
+        recovered: Default::default(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    };
+    let recipe = Recipe {
+        profile: Some(Arc::new(
+            CameraProfile::camera_matrix_default(&metadata)
+                .unwrap()
+                .with_test_tables(),
+        )),
+        exposure: 1.,
+        noise_chroma: 0.35,
+        noise_luma: 0.25,
+        ..Default::default()
+    };
+    let display = super::Display {
+        slot: super::Slot::Region,
+        clipping: crate::rendered::ClipOverlay::NONE,
+        monitor: None,
+        navigator: None,
+        thumbnail: None,
+        scope: None,
+        samples: false,
+        pixels: false,
+    };
+    let region = Some([32, 24, 160, 120]);
+    let mut gpu = PreviewRenderer::with_gpu(&Default::default());
+    assert!(gpu.gpu().is_some(), "{:?}", gpu.fallback_reason());
+    let presented = |gpu: &mut PreviewRenderer, recipe: &Recipe| {
+        let out = gpu.render_to(&photo, recipe, 0, region, Cancel::NEVER, Some(&display));
+        assert!(
+            matches!(out, Ok(Output::Frame(_))),
+            "{:?}",
+            gpu.fallback_reason()
+        );
+        assert!(!gpu.has_cpu_denoised(), "GPU-only");
+    };
+    presented(&mut gpu, &recipe);
+    let denoised = gpu.gpu_denoised().expect("noise reduced on the GPU");
+    gpu.set_threshold(Some(ClipSide::Highlights));
+    gpu.render(&photo, &recipe, 0, region, Cancel::NEVER)?;
+    assert!(gpu.has_cpu_denoised(), "the view reads the photo back");
+    gpu.render(&photo, &recipe, 0, region, Cancel::NEVER)?;
+    assert!(gpu.has_cpu_denoised(), "and keeps it while it shows");
+    gpu.set_threshold(None);
+    assert!(!gpu.has_cpu_denoised(), "the view's copy goes with it");
+    presented(&mut gpu, &recipe);
+    // The photo's noise reduction stayed on the GPU through the view: the render
+    // after it doesn't run it again.
+    assert!(
+        gpu.gpu_denoised()
+            .is_some_and(|kept| std::sync::Arc::ptr_eq(&kept, &denoised)),
+        "the GPU's noise-reduced photo outlives the view"
+    );
+    // A copy made before the view stays; one the view makes in its place, for
+    // other noise reduction, goes.
+    gpu.render(&photo, &recipe, 0, region, Cancel::NEVER)?;
+    assert!(
+        gpu.has_cpu_denoised(),
+        "a render with no display reads it back"
+    );
+    gpu.set_threshold(Some(ClipSide::Shadows));
+    gpu.render(&photo, &recipe, 0, region, Cancel::NEVER)?;
+    gpu.set_threshold(None);
+    assert!(
+        gpu.has_cpu_denoised(),
+        "the copy from before the view stays"
+    );
+    let more = Recipe {
+        noise_luma: 0.5,
+        ..recipe.clone()
+    };
+    gpu.set_threshold(Some(ClipSide::Shadows));
+    gpu.render(&photo, &more, 0, region, Cancel::NEVER)?;
+    gpu.set_threshold(None);
+    assert!(!gpu.has_cpu_denoised(), "the view's replacement goes");
+    presented(&mut gpu, &more);
     Ok(())
 }

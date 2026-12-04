@@ -1554,3 +1554,343 @@ fn the_vectorscope_follows_the_previews_frames() {
     e.events(&ctx);
     assert!(e.vectorscope_due().is_none());
 }
+
+/// A frame that both moves a slider and changes what is shown in place of the
+/// photo, as letting go of Alt mid-drag ends the threshold view, cancels the
+/// running render: finishing, it would show the view after it was let go.
+#[test]
+fn a_render_of_a_view_left_mid_drag_never_shows() {
+    use crate::app::develop::{clipping::ClipSide, state::AltView};
+    let ctx = egui::Context::default();
+    let (mut e, _) = editor_with_blue_photo(
+        &ctx,
+        crate::app::preferences::session::Session::default(),
+        true,
+    );
+    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    let (taken_tx, taken) = std::sync::mpsc::channel();
+    let (_release, release) = std::sync::mpsc::channel();
+    e.renderer = worker::holding(taken_tx, release);
+    e.view.viewport = Vec2::new(40., 40.);
+    // Whites held with Alt: its threshold view's render is taken and runs.
+    in_edit_frame(&ctx, &mut e, |e| {
+        e.view.alt_view = Some(AltView::Threshold(ClipSide::Highlights));
+        e.document.edit.recipe_mut().whites = 0.2;
+    });
+    let threshold = e.preview.task.id();
+    assert_eq!(
+        taken.recv_timeout(std::time::Duration::from_secs(5)),
+        Ok(threshold)
+    );
+    // Alt let go while the slider moves on, in one frame.
+    in_edit_frame(&ctx, &mut e, |e| {
+        e.view.alt_view = None;
+        e.document.edit.recipe_mut().whites = 0.3;
+    });
+    assert!(e.preview.task.id() > threshold);
+    assert!(
+        e.preview.request(threshold).is_none(),
+        "the threshold view's render is dropped"
+    );
+}
+
+/// Alt let go in a frame that also pans (a minimap glide, a zoom animation, a
+/// resize) with the slider still: the pan's render would let the running
+/// threshold view's render finish, and it would show after the view ended.
+#[test]
+fn a_render_of_a_view_left_in_a_panning_frame_never_shows() {
+    use crate::app::develop::{clipping::ClipSide, state::AltView};
+    let ctx = egui::Context::default();
+    let (mut e, _) = editor_with_blue_photo(
+        &ctx,
+        crate::app::preferences::session::Session::default(),
+        true,
+    );
+    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    let (taken_tx, taken) = std::sync::mpsc::channel();
+    let (_release, release) = std::sync::mpsc::channel();
+    e.renderer = worker::holding(taken_tx, release);
+    e.view.viewport = Vec2::new(40., 40.);
+    e.view.zoom.on = true;
+    e.view.zoom.level = 4.;
+    in_edit_frame(&ctx, &mut e, |e| {
+        e.view.alt_view = Some(AltView::Threshold(ClipSide::Highlights));
+    });
+    let threshold = e.preview.task.id();
+    assert!(e.preview.pending.alt_view);
+    assert!(e.region().is_some(), "zoomed in");
+    assert_eq!(
+        taken.recv_timeout(std::time::Duration::from_secs(5)),
+        Ok(threshold)
+    );
+    in_edit_frame(&ctx, &mut e, |e| {
+        e.view.alt_view = None;
+        e.view.zoom.pan = [0.2, 0.2];
+        assert_ne!(e.region(), e.preview.last_region, "panned");
+        e.schedule_pan();
+    });
+    assert!(e.preview.task.id() > threshold);
+    assert!(!e.preview.pending.alt_view);
+    assert!(
+        e.preview.request(threshold).is_none(),
+        "the threshold view's render is dropped"
+    );
+}
+
+/// Leaving Develop while a slider's Alt view shows (E pressed as Alt is let go)
+/// renders the photo again and drops the view's render: the Library's Loupe
+/// draws through the same viewport, and would keep showing the view.
+#[test]
+fn leaving_develop_mid_view_renders_the_photo_again() {
+    use crate::app::develop::{clipping::ClipSide, state::AltView};
+    let ctx = egui::Context::default();
+    let (mut e, _) = editor_with_blue_photo(
+        &ctx,
+        crate::app::preferences::session::Session::default(),
+        true,
+    );
+    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    let (taken_tx, taken) = std::sync::mpsc::channel();
+    let (_release, release) = std::sync::mpsc::channel();
+    e.renderer = worker::holding(taken_tx, release);
+    e.view.viewport = Vec2::new(40., 40.);
+    in_edit_frame(&ctx, &mut e, |e| {
+        e.view.alt_view = Some(AltView::Threshold(ClipSide::Highlights));
+    });
+    let view = e.preview.task.id();
+    assert_eq!(
+        taken.recv_timeout(std::time::Duration::from_secs(5)),
+        Ok(view)
+    );
+    e.module = Module::Library;
+    e.left_develop();
+    assert_eq!(e.view.alt_view, None);
+    assert_eq!(e.overlay(), worker::Overlay::None);
+    assert!(e.preview.task.id() > view, "the photo renders again");
+    assert!(
+        e.preview.request(view).is_none(),
+        "the view's render is dropped"
+    );
+}
+
+/// A whole-photo frame of a slider's Alt view is no picture of the photo once the
+/// view ends. Zoomed in, only 100% regions render, so it would stay under them,
+/// showing wherever panning uncovers it: the first region of the photo to land over
+/// it lets it go. Until then it stays, so zooming in mid-drag never blanks the view,
+/// and the view's own regions keep it. A new document starts without it.
+#[test]
+fn an_alt_views_whole_frame_goes_under_the_photos_first_region() {
+    use crate::app::develop::{clipping::ClipSide, state::AltView};
+    let ctx = egui::Context::default();
+    let (mut e, _) = editor_with_blue_photo(
+        &ctx,
+        crate::app::preferences::session::Session::default(),
+        true,
+    );
+    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    let (taken_tx, _taken) = std::sync::mpsc::channel();
+    let (_release, release) = std::sync::mpsc::channel();
+    e.renderer = worker::holding(taken_tx, release);
+    e.view.viewport = Vec2::new(40., 40.);
+    let rendered = |id, stage| Event::Rendered {
+        id,
+        pane: worker::Pane::After,
+        preview: worker::PreviewSurface::CpuRgb8 {
+            image: crate::rendered::Rendered {
+                width: 1,
+                height: 1,
+                pixels: vec![[0.; 3]],
+            },
+            display_rgb: vec![0; 3],
+            navigator: None,
+        },
+        histogram: Box::new(crate::rendered::Histogram::EMPTY),
+        thumbnail: None,
+        samples: None,
+        scope: None,
+        stage,
+        status: String::new(),
+    };
+    let land = |e: &mut Editor, stage| {
+        e.tx.send(rendered(e.preview.task.id(), stage)).unwrap();
+        e.events(&ctx);
+    };
+    let held = Some(AltView::Threshold(ClipSide::Highlights));
+    in_edit_frame(&ctx, &mut e, |e| e.view.alt_view = held);
+    land(&mut e, worker::RenderStage::Fit);
+    assert!(e.preview.texture_alt_view);
+    // Zoomed in while the slider stays held: the view's own region.
+    in_edit_frame(&ctx, &mut e, |e| {
+        e.view.zoom.on = true;
+        e.view.zoom.level = 4.;
+    });
+    assert!(e.preview.texture.is_some(), "zooming in blanks nothing");
+    land(&mut e, worker::RenderStage::Region);
+    assert!(e.preview.texture.is_some(), "the view's region keeps it");
+    // Let go: the photo's region renders, and until it lands the frame stays.
+    in_edit_frame(&ctx, &mut e, |e| e.view.alt_view = None);
+    assert!(
+        e.preview.texture.is_some(),
+        "nothing blanks while it renders"
+    );
+    land(&mut e, worker::RenderStage::Region);
+    assert!(e.preview.texture.is_none(), "the photo's region lets it go");
+    assert!(!e.preview.texture_alt_view);
+    // A whole frame of the photo, as an embedded JPEG's, is the photo's.
+    in_edit_frame(&ctx, &mut e, |e| {
+        e.view.zoom.on = false;
+        e.view.alt_view = held;
+    });
+    land(&mut e, worker::RenderStage::Fit);
+    assert!(e.preview.texture_alt_view);
+    e.set_pixels(&ctx, false, [1, 1], &[0; 3], None, None);
+    assert!(!e.preview.texture_alt_view, "an embedded JPEG is the photo");
+    land(&mut e, worker::RenderStage::Fit);
+    e.preview.clear_document();
+    assert!(
+        !e.preview.texture_alt_view,
+        "a new document starts without it"
+    );
+}
+
+/// A shortcut run while the frame has the slider's Alt view cleared, before the
+/// slider sets it again (Cmd+Option+0 with Option and the slider held), asks for a
+/// render of the photo: the frame's end finds the view held and asks for it again,
+/// so the view stays.
+#[test]
+fn a_render_asked_for_mid_frame_follows_the_view_the_frame_ends_with() {
+    use crate::app::develop::{clipping::ClipSide, state::AltView};
+    let ctx = egui::Context::default();
+    let (mut e, _) = editor_with_blue_photo(
+        &ctx,
+        crate::app::preferences::session::Session::default(),
+        true,
+    );
+    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    let (taken_tx, _taken) = std::sync::mpsc::channel();
+    let (_release, release) = std::sync::mpsc::channel();
+    e.renderer = worker::holding(taken_tx, release);
+    e.view.viewport = Vec2::new(40., 40.);
+    let held = Some(AltView::Threshold(ClipSide::Highlights));
+    in_edit_frame(&ctx, &mut e, |e| e.view.alt_view = held);
+    assert!(e.preview.pending.alt_view);
+    in_edit_frame(&ctx, &mut e, |e| {
+        e.view.alt_view = None;
+        e.schedule();
+        assert!(!e.preview.pending.alt_view, "the shortcut's render");
+        e.view.alt_view = held;
+    });
+    assert!(e.preview.pending.alt_view, "the view is asked for again");
+}
+
+/// When the render that was to replace a slider's Alt view fails (Alt let go, then
+/// the photo's render fails), the view's frames go rather than stay on screen as
+/// the photo: the whole frame at Fit, and a 100% region's.
+#[test]
+fn a_failed_render_after_an_alt_view_leaves_none_of_its_frames() {
+    use crate::app::develop::{clipping::ClipSide, state::AltView};
+    let ctx = egui::Context::default();
+    let (mut e, _) = editor_with_blue_photo(
+        &ctx,
+        crate::app::preferences::session::Session::default(),
+        true,
+    );
+    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    let (taken_tx, _taken) = std::sync::mpsc::channel();
+    let (_release, release) = std::sync::mpsc::channel();
+    e.renderer = worker::holding(taken_tx, release);
+    e.view.viewport = Vec2::new(40., 40.);
+    let land = |e: &mut Editor, stage| {
+        e.tx.send(Event::Rendered {
+            id: e.preview.task.id(),
+            pane: worker::Pane::After,
+            preview: worker::PreviewSurface::CpuRgb8 {
+                image: crate::rendered::Rendered {
+                    width: 1,
+                    height: 1,
+                    pixels: vec![[0.; 3]],
+                },
+                display_rgb: vec![0; 3],
+                navigator: None,
+            },
+            histogram: Box::new(crate::rendered::Histogram::EMPTY),
+            thumbnail: None,
+            samples: None,
+            scope: None,
+            stage,
+            status: String::new(),
+        })
+        .unwrap();
+        e.events(&ctx);
+    };
+    let fail = |e: &mut Editor| {
+        e.tx.send(Event::Failed {
+            id: e.preview.task.id(),
+            task: worker::TaskKind::Render(worker::Pane::After),
+            error: "failed".into(),
+        })
+        .unwrap();
+        e.events(&ctx);
+    };
+    let held = Some(AltView::Threshold(ClipSide::Shadows));
+    for zoomed in [false, true] {
+        in_edit_frame(&ctx, &mut e, |e| {
+            e.view.zoom.on = zoomed;
+            e.view.zoom.level = 4.;
+            e.view.alt_view = held;
+        });
+        land(
+            &mut e,
+            if zoomed {
+                worker::RenderStage::Region
+            } else {
+                worker::RenderStage::Fit
+            },
+        );
+        let shown = |e: &Editor| {
+            if zoomed {
+                e.preview.region.is_some()
+            } else {
+                e.preview.texture.is_some()
+            }
+        };
+        assert!(shown(&e), "the view shows, zoomed in: {zoomed}");
+        in_edit_frame(&ctx, &mut e, |e| e.view.alt_view = None);
+        fail(&mut e);
+        assert!(!shown(&e), "the view's frame goes, zoomed in: {zoomed}");
+        assert_eq!(
+            e.placeholder_failure(),
+            Some("Couldn't show this photo"),
+            "the canvas says so, not that it is loading"
+        );
+        // Dismissing the top bar's error leaves the canvas saying it.
+        e.messages
+            .settle(crate::app::shell::messages::Topic::Render);
+        assert_eq!(e.placeholder_failure(), Some("Couldn't show this photo"));
+    }
+    // A failed render of the half-size decode, with the full-size one to come, is
+    // no reason to stop saying the photo is loading.
+    let fast = Arc::new(CameraImage {
+        fast: true,
+        ..(*crate::app::testing::blue_image()).clone()
+    });
+    e.document.set_image(fast);
+    in_edit_frame(&ctx, &mut e, |e| {
+        e.document.edit.recipe_mut().exposure = 0.5
+    });
+    fail(&mut e);
+    assert_eq!(
+        e.placeholder_failure(),
+        None,
+        "the full-size photo is coming"
+    );
+    // A frame of the photo ends it.
+    e.document.set_image(crate::app::testing::blue_image());
+    in_edit_frame(&ctx, &mut e, |e| {
+        e.document.edit.recipe_mut().exposure = 0.6
+    });
+    fail(&mut e);
+    assert!(e.placeholder_failure().is_some());
+    land(&mut e, worker::RenderStage::Fit);
+    assert_eq!(e.placeholder_failure(), None, "shown");
+}

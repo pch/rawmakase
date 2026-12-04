@@ -565,6 +565,10 @@ static DEVELOP: &[Row] = &[
         &[Text("Option+drag")],
         "Sharpening slider: grayscale view while held",
     ),
+    row(
+        &[Text("Option+drag")],
+        "Exposure, Highlights, Shadows, Whites, Blacks: clipping view while held",
+    ),
     row(&[Text("Up / Down")], "Nudge the hovered slider (Shift: 10)"),
     row(
         &[Keys(&b::BASIC_NEXT), Keys(&b::BASIC_PREVIOUS)],

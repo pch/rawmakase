@@ -371,7 +371,7 @@ pub(crate) fn render_level_for(
     if stages.hdr.is_some() {
         return Err(HdrNotOnGpu.into());
     }
-    let srgb = crate::color::OutputSpace::Srgb;
+    let space = stages.space;
     let (mut out, weights) = develop::render_base(
         &toned,
         &tonal_recipe,
@@ -380,17 +380,17 @@ pub(crate) fn render_level_for(
         spread,
         cancel,
         Some(stages),
-        srgb,
+        space,
     )?;
-    sharpen_with_radius(&mut out, r, sigma, weights.as_deref(), srgb, cancel)?;
-    local_noise(&mut out, weights.as_deref(), srgb);
+    sharpen_with_radius(&mut out, r, sigma, weights.as_deref(), space, cancel)?;
+    local_noise(&mut out, weights.as_deref(), space);
     crate::develop::effects::spatial_finish_scaled(
         &mut out,
         r,
         [left, top],
         [size.0, size.1],
         scale,
-        srgb,
+        space,
     );
     check_cancel(cancel)?;
     Ok(Some(Rendering::pixels(crop(
@@ -604,8 +604,8 @@ pub fn render_export(
     ))
 }
 /// `im` rendered with `resolved` (from [`resolve`] of `im`): the whole photo within
-/// `max_edge`, or `region` at 100%, encoded in `space`. Only an sRGB render may have
-/// `stages`, the preview's GPU and caches.
+/// `max_edge`, or `region` at 100%, encoded in `space`. A render with `stages`, the
+/// preview's GPU and caches, is in their space: sRGB, or ProPhoto for a threshold view.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_preview(
     im: &CameraImage,
@@ -618,8 +618,8 @@ pub(crate) fn render_preview(
     mut stages: Option<&mut Stages>,
 ) -> Result<Rendering> {
     ensure!(
-        space == crate::color::OutputSpace::Srgb || stages.is_none(),
-        "Only sRGB renders run on the GPU"
+        stages.as_ref().is_none_or(|s| s.space == space),
+        "A preview renders in its stages' space"
     );
     cancel.check("Render superseded")?;
     let r = resolved.recipe.as_ref();
@@ -745,7 +745,10 @@ pub(crate) fn render_preview(
     let spatial = r.effects.grain != 0. || r.effects.vignette != 0. || local_finish;
     let mut gpu_sharpened = false;
     let edge = if region.is_some() { 0 } else { max_edge };
+    // The GPU's finish sharpens sRGB luminance; another space finishes on the CPU.
+    let srgb = space == crate::color::OutputSpace::Srgb;
     if !spatial
+        && srgb
         && let Some(finished) = stages
             .as_mut()
             .and_then(|s| s.backend.finish(&out, r, sigma, edge, cancel))
@@ -775,7 +778,7 @@ pub(crate) fn render_preview(
     } else {
         // Spatial effects retain their CPU reference implementation. Resize can
         // still use compute after those effects, without sharpening twice.
-        if spatial {
+        if spatial && srgb {
             let mut finished_recipe = r.clone();
             finished_recipe.sharpening = 0.;
             let finished = stages.as_mut().and_then(|s| {

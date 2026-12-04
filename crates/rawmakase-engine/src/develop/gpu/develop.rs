@@ -39,7 +39,9 @@ pub(crate) struct Variant {
     /// HDR finish, written unclipped as linear ProPhoto in place of display values
     /// (`pixel_params_hdr`).
     pub(crate) hdr: bool,
-    /// Target export color space; sRGB (0) compiles out the matrix and alternate transfer curves.
+    /// The space the pass encodes its output in: an export's, or ProPhoto for a
+    /// preview's threshold view; sRGB (0) compiles out the matrix and the other
+    /// transfer curves.
     pub(crate) output_space: OutputSpace,
 }
 impl Variant {
@@ -83,9 +85,9 @@ impl Variant {
             Self::output_space_code(self.output_space),
         )
     }
-    /// What a pass with `params` needs in sRGB.
+    /// What a pass with `params` needs in their space.
     pub(super) fn of(params: &PixelParams) -> Self {
-        Self::of_in(params, OutputSpace::Srgb)
+        Self::of_in(params, params.space)
     }
     /// What a pass with `params` needs in `output_space`.
     pub(super) fn of_in(params: &PixelParams, output_space: OutputSpace) -> Self {

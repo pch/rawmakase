@@ -65,6 +65,16 @@ pub(crate) enum Overlay {
     /// A Sharpening slider's grayscale view while it is held with Alt, in place
     /// of the photo.
     Sharpening(crate::develop::sharpening::SharpeningPreview),
+    /// A Basic tone slider's threshold view of this end while it is held with
+    /// Alt, in place of the photo (`PreviewRenderer::set_threshold`).
+    Threshold(crate::rendered::ClipSide),
+}
+impl Overlay {
+    /// Whether it is shown in place of the photo, so the render is no measure of the
+    /// edit: no thumbnail, minimap, samples, histogram or vectorscope come from it.
+    pub(crate) fn replaces_photo(self) -> bool {
+        matches!(self, Self::Sharpening(_) | Self::Threshold(_))
+    }
 }
 
 /// A rendered frame of the whole photo as the vectorscope measures it: the finished
@@ -535,12 +545,18 @@ fn render(
     // frame or whole-photo histogram. A 100% region is rendered with a margin
     // for the view's blur and cropped back once the view is drawn (`inner`), so
     // its edges are as in the whole photo's view.
-    let mut inner = None;
-    let sharpened = matches!(job.overlay, Overlay::Sharpening(_)).then(|| {
+    //
+    // A threshold view renders the edit itself, in place of the photo, so it too
+    // is no measure of it.
+    let replaced = job.overlay.replaces_photo();
+    if replaced {
         job.thumbnail = false;
         job.navigator = false;
         job.samples = false;
         job.scope = false;
+    }
+    let mut inner = None;
+    let sharpened = matches!(job.overlay, Overlay::Sharpening(_)).then(|| {
         if let Some([x, y, w, h]) = job.region {
             let g = develop::Geometry::new(&job.image, &job.recipe, 0);
             if w > 0
@@ -570,7 +586,10 @@ fn render(
         }
         edit
     });
-    let drafts = sharpened.is_none();
+    // An Alt view comes at full resolution alone (see the test
+    // `an_alt_view_shows_no_reduced_preview_while_its_slider_moves`), and its
+    // render, read back from the GPU, says nothing of how quick the photo's is.
+    let drafts = !replaced;
     let RendererState {
         processor,
         lut,
@@ -616,8 +635,10 @@ fn render(
         });
         let t = Instant::now();
         let mut warning = String::new();
+        // Only a presented frame applies the monitor profile on the GPU, and a job
+        // with an overlay is drawn into CPU pixels: its LUT isn't built for it.
         let monitor = match (&job.monitor, presents_leases) {
-            (Some(path), true) => {
+            (Some(path), true) if job.overlay == Overlay::None => {
                 if lut.as_ref().is_none_or(|(p, _)| p != path) {
                     let built = gpu::MonitorLut::sample(|rgb| {
                         color_management::display_transform(path, rgb)
@@ -705,7 +726,9 @@ fn render(
             // A region's is the whole photo's, from `whole_histogram`.
             let scope = (job.scope && job.region.is_none()).then(|| scope_frame(&out));
             let mut warning = String::new();
-            if let Some(p) = &job.monitor
+            // A view in place of the photo shows its own colors, not the monitor's
+            // version of them.
+            if let Some(p) = job.monitor.as_ref().filter(|_| !replaced)
                 && let Err(e) = color_management::display_transform(p, &mut rgb)
             {
                 warning = format!(" • ICC failed: {e}");
@@ -744,9 +767,11 @@ fn render(
                         rgb = view;
                     }
                 }
+                // The view is the render itself.
+                Overlay::Threshold(_) => {}
             }
-            // The clipping warnings are of the photo, not of a sharpening view.
-            if !matches!(job.overlay, Overlay::Sharpening(_)) {
+            // The clipping warnings are of the photo, not of a view in its place.
+            if !replaced {
                 job.clipping.paint(&mut rgb, &out.pixels);
             }
             let navigator = (job.navigator && job.region.is_none())
@@ -755,7 +780,7 @@ fn render(
             emit(RenderEvent::Rendered {
                 id: job.id,
                 pane: job.pane,
-                histogram: Box::new(if sharpened.is_some() {
+                histogram: Box::new(if replaced {
                     crate::rendered::Histogram::EMPTY
                 } else {
                     out.histogram()
@@ -775,6 +800,10 @@ fn render(
         // The AI Denoise source and negative measurement crop this job captured.
         processor.set_ai(job.ai.clone());
         processor.set_measure_crop(job.measure_crop);
+        processor.set_threshold(match job.overlay {
+            Overlay::Threshold(side) => Some(side),
+            _ => None,
+        });
         let result = (|| -> anyhow::Result<()> {
             if job.cancel.load(Ordering::Relaxed) {
                 return Ok(());
@@ -891,7 +920,7 @@ fn render(
                     }),
                 }
                 *showing_region = job.region.is_some();
-                if sharpened.is_none() && job.region.is_some() && job.pane == Pane::After {
+                if !replaced && job.region.is_some() && job.pane == Pane::After {
                     whole_histogram(&job, processor, fit, whole_shown, emit)?;
                 }
                 return Ok(());
@@ -943,7 +972,9 @@ fn render(
                         zoomed_display.as_ref(),
                     )?;
                     // Only a frame presented on the GPU is finished when it returns.
-                    region_drafts.rendered(started.elapsed(), matches!(out, Output::Frame(_)));
+                    if drafts {
+                        region_drafts.rendered(started.elapsed(), matches!(out, Output::Frame(_)));
+                    }
                     out
                 };
                 let gpu = processor.used_gpu();
@@ -967,7 +998,7 @@ fn render(
                     .map(|out| Shown::new(&job, out));
                 *showing_region = true;
                 // Only the edit's histogram is shown.
-                if sharpened.is_none() && job.pane == Pane::After {
+                if !replaced && job.pane == Pane::After {
                     whole_histogram(&job, processor, fit, whole_shown, emit)?;
                 }
                 return Ok(());
@@ -1023,7 +1054,9 @@ fn render(
                 Cancel::new(&job.cancel),
                 whole.as_ref(),
             )?;
-            fit_drafts.rendered(started.elapsed(), matches!(out, Output::Frame(_)));
+            if drafts {
+                fit_drafts.rendered(started.elapsed(), matches!(out, Output::Frame(_)));
+            }
             let gpu = processor.used_gpu();
             let hdr = hdr_frame(processor, &out, whole.as_ref(), &|p, headroom, display| {
                 p.render_hdr_to(
@@ -1089,8 +1122,11 @@ fn whole_histogram(
     let kept = whole
         .as_ref()
         .filter(|(i, a, r, mc, _, scope)| same(i, a, r, *mc) && wanted(scope));
+    // A view in place of the photo renders the edit's own recipe, but is no measure
+    // of it.
     let fitted = fit.as_ref().filter(|s| {
         same(&s.image, &s.ai, &s.recipe, s.measure_crop)
+            && !s.overlay.replaces_photo()
             && match &s.out {
                 Shot::Pixels(_) => true,
                 Shot::Frame { scope, .. } => wanted(scope),
@@ -1801,12 +1837,12 @@ mod tests {
             .collect();
         assert_eq!(region, cropped);
     }
-    /// While a Sharpening slider is held with Alt, its view comes at full
-    /// resolution only: a reduced preview, sharpened at another scale, would
-    /// flash a different view while the slider moves. Moving the Sharpening
+    /// While a slider is held with Alt, its view comes at full resolution only: a
+    /// reduced preview, sharpened at another scale or judged on averaged pixels,
+    /// would flash a different view while the slider moves. Moving the Sharpening
     /// sliders redraws the view from the render already made.
     #[test]
-    fn a_sharpening_view_shows_no_reduced_preview_while_its_slider_moves() {
+    fn an_alt_view_shows_no_reduced_preview_while_its_slider_moves() {
         use crate::develop::sharpening::SharpeningPreview;
         let (worker, rx) = cpu_renderer();
         let image = image();
@@ -1885,6 +1921,15 @@ mod tests {
             );
             last = next;
         }
+        // Alt pressed on Whites: the threshold view too comes at full resolution
+        // alone. A reduced one would average small clipped spots away, which then
+        // pop back in with the full frame.
+        let whites = Overlay::Threshold(crate::rendered::ClipSide::Highlights);
+        shown(&recipe, whites);
+        recipe.exposure = 0.8;
+        let held = shown(&recipe, whites);
+        assert_eq!(held.len(), 1, "the full region alone");
+        assert_eq!(held[0].0, RenderStage::Region);
     }
     /// A sharpening view is rendered from a stripped recipe (no sharpening,
     /// grain or post-crop vignette), so it must not overwrite the minimap,
@@ -1980,6 +2025,99 @@ mod tests {
                     stage: RenderStage::Fit,
                     ..
                 } => break,
+                RenderEvent::Failed { error, .. } => panic!("{error}"),
+                _ => {}
+            }
+        }
+    }
+    /// A threshold view renders the edit itself, as the engine's threshold view,
+    /// and is no measure of it: no minimap, thumbnail, samples, vectorscope or
+    /// histogram. Kept as the Fit render, it isn't the photo's histogram when a
+    /// 100% region of the same edit asks for the whole photo's.
+    #[test]
+    fn a_threshold_view_is_the_engines_and_never_the_photos_measure() {
+        use crate::rendered::ClipSide;
+        let (worker, rx) = cpu_renderer();
+        let image = image();
+        let recipe = Recipe {
+            exposure: -2.5,
+            blacks: -1.,
+            ..Default::default()
+        };
+        let submit = |id: u64, region: Option<[u32; 4]>, overlay: Overlay| {
+            worker.submit(RenderJob {
+                id,
+                pane: Pane::After,
+                image: image.clone(),
+                max_edge: 60,
+                cancel: Arc::new(AtomicBool::new(false)),
+                recipe: recipe.clone(),
+                region,
+                monitor: None,
+                clipping: crate::rendered::ClipOverlay {
+                    shadows: true,
+                    highlights: true,
+                },
+                navigator: region.is_none(),
+                thumbnail: region.is_none(),
+                samples: true,
+                scope: true,
+                overlay,
+                ai: None,
+                hdr: None,
+                measure_crop: None,
+            });
+        };
+        let mut engine = develop::PreviewRenderer::default();
+        let photo = engine
+            .render(&image, &recipe, 60, None, Cancel::NEVER)
+            .unwrap();
+        engine.set_threshold(Some(ClipSide::Shadows));
+        let view = engine
+            .render(&image, &recipe, 60, None, Cancel::NEVER)
+            .unwrap();
+        assert!(
+            view.pixels.iter().any(|p| *p != [1.; 3]),
+            "the shadows crush"
+        );
+        assert!(view.pixels.contains(&[1.; 3]), "but not all of them");
+        submit(1, None, Overlay::Threshold(ClipSide::Shadows));
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+                RenderEvent::Rendered {
+                    id: 1,
+                    preview:
+                        PreviewSurface::CpuRgb8 {
+                            display_rgb,
+                            navigator,
+                            ..
+                        },
+                    histogram,
+                    thumbnail,
+                    samples,
+                    scope,
+                    stage,
+                    ..
+                } if stage != RenderStage::Draft => {
+                    assert_eq!(display_rgb, view.rgb8(), "the view, no warnings over it");
+                    assert_eq!(*histogram, crate::rendered::Histogram::EMPTY);
+                    assert!(navigator.is_none() && thumbnail.is_none());
+                    assert!(samples.is_none() && scope.is_none());
+                    break;
+                }
+                RenderEvent::Failed { error, .. } => panic!("{error}"),
+                _ => {}
+            }
+        }
+        submit(2, Some([10, 10, 80, 60]), Overlay::None);
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+                RenderEvent::Histogram {
+                    id: 2, histogram, ..
+                } => {
+                    assert_eq!(*histogram, photo.histogram(), "the photo's, not the view's");
+                    break;
+                }
                 RenderEvent::Failed { error, .. } => panic!("{error}"),
                 _ => {}
             }
