@@ -391,16 +391,18 @@ impl Editor {
 
     fn install_update(&mut self) {
         if self.exporting() {
-            self.messages.warn("Finish exporting before updating");
+            self.core.messages.warn("Finish exporting before updating");
             return;
         }
         if self.activity.is_syncing() {
-            self.messages
+            self.core
+                .messages
                 .warn("Wait for Sync Settings to finish before updating");
             return;
         }
         if self.activity.is_changing_files() {
-            self.messages
+            self.core
+                .messages
                 .warn("Wait for the file operation to finish before updating");
             return;
         }

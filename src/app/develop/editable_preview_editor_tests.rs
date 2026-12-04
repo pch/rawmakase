@@ -102,8 +102,12 @@ fn opened_offline() -> anyhow::Result<(Fixture, PathBuf)> {
     let away = take_away(&f.path)?;
     f.e.develop_catalog_photo(f.id);
     settle_load(&mut f.e);
-    assert_eq!(f.e.module, Module::Develop, "{}", f.e.messages.line());
-    assert!(f.e.document.full().is_some(), "{}", f.e.messages.line());
+    assert_eq!(f.e.module, Module::Develop, "{}", f.e.core.messages.line());
+    assert!(
+        f.e.document.full().is_some(),
+        "{}",
+        f.e.core.messages.line()
+    );
     Ok((f, away))
 }
 
@@ -174,9 +178,9 @@ fn opening_an_offline_photo_whose_copy_cant_stand_in_is_refused_with_the_reason(
     assert_eq!(f.e.module, Module::Library);
     assert_eq!(f.e.document.catalog_photo, None);
     assert!(
-        f.e.messages.line().contains("out of date"),
+        f.e.core.messages.line().contains("out of date"),
         "{}",
-        f.e.messages.line()
+        f.e.core.messages.line()
     );
     Ok(())
 }
@@ -236,7 +240,7 @@ fn edits_save_as_the_originals_while_it_is_absent() -> anyhow::Result<()> {
     let ctx = f.e.context.clone();
     f.e.document.edit.setup_mut().exposure = 0.7;
     f.e.document.edit.save_state_mut().mark_changed();
-    assert!(f.e.flush(), "{}", f.e.messages.line());
+    assert!(f.e.flush(), "{}", f.e.core.messages.line());
     assert_eq!(saved_exposure(&f.e, f.id, &f.recorded), Some(0.7));
     // In the background too.
     f.e.document.edit.setup_mut().exposure = 0.9;
@@ -259,7 +263,7 @@ fn edits_save_as_the_originals_while_it_is_absent() -> anyhow::Result<()> {
     std::fs::rename(&away, &f.path)?;
     f.e.document.edit.setup_mut().exposure = 1.1;
     f.e.document.edit.save_state_mut().mark_changed();
-    assert!(f.e.flush(), "{}", f.e.messages.line());
+    assert!(f.e.flush(), "{}", f.e.core.messages.line());
     assert_eq!(saved_exposure(&f.e, f.id, &f.recorded), Some(1.1));
     Ok(())
 }

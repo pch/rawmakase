@@ -30,7 +30,7 @@ fn a_fitted_camera_look_is_one_step_and_yields_to_later_choices() {
     let (g, _) = e.document.camera_look.start();
     e.camera_look_ready(g, before.clone(), Err("Stopped unexpectedly: boom".into()));
     assert!(!e.document.camera_look.is_running());
-    assert!(e.messages.has_entry_with("boom"));
+    assert!(e.core.messages.has_entry_with("boom"));
     assert!(e.running_work().is_empty());
     assert_eq!(e.document.edit.history().steps().1, 0);
     // A fit asked for again: the first one's result no longer counts.
@@ -64,7 +64,7 @@ fn a_fitted_camera_look_is_one_step_and_yields_to_later_choices() {
     e.document.edit.setup_mut().profile = chosen.clone();
     e.camera_look_ready(g, before, Ok(Box::new(fit)));
     assert_eq!(e.document.edit.recipe().profile, chosen);
-    assert!(e.messages.has_entry_with("changed"));
+    assert!(e.core.messages.has_entry_with("changed"));
     assert!(!e.document.camera_look.is_running());
 }
 

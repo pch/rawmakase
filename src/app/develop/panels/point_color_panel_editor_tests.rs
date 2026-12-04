@@ -72,7 +72,7 @@ fn point_colors_dropper_adds_a_selected_swatch_as_one_step_and_visualizes_it() {
         .toggle(crate::app::develop::state::Tool::PointColor);
     sample(&mut editor);
     assert_eq!(
-        editor.messages.line(),
+        editor.core.messages.line(),
         SampleRefusal::AlreadySampled.message()
     );
     assert_eq!(editor.document.edit.recipe().point_colors.len(), 1);

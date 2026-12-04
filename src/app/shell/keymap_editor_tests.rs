@@ -82,7 +82,7 @@ fn two_commands_on_one_key_run_neither_and_say_so() {
     let changed = tap(&mut f, Key::F9, NONE);
     assert!(!touches(&changed, "clipping"), "{changed:?}");
     assert!(!touches(&changed, "slider"), "{changed:?}");
-    let line = f.e.messages.line().to_string();
+    let line = f.e.core.messages.line().to_string();
     assert!(
         line.contains("Show shadow and highlight clipping")
             && line.contains("Select the next Basic slider")
@@ -249,7 +249,7 @@ fn a_press_two_higher_commands_share_runs_none_of_the_three() {
     assert!(!touches(&changed, "tool"), "{changed:?}");
     assert!(!touches(&changed, "clipping"), "{changed:?}");
     assert!(!touches(&changed, "photos"), "no pick: {changed:?}");
-    let line = f.e.messages.line().to_string();
+    let line = f.e.core.messages.line().to_string();
     assert!(
         line.contains("Crop & Straighten") && line.contains("Show shadow and highlight clipping"),
         "{line}"

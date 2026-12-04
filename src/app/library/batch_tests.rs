@@ -196,11 +196,12 @@ fn library_auto_settings_key_applies_to_the_whole_selection() -> anyhow::Result<
     assert!(saved(&e, &photos[0]).is_some() && saved(&e, &photos[1]).is_some());
     assert!(saved(&e, &photos[2]).is_none());
     assert!(
-        e.messages
+        e.core
+            .messages
             .line()
             .starts_with("Auto Settings: 2 photos changed"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     // Plain U unflags the selection, as before.
     select(&mut e, &ids[2..]);
@@ -215,7 +216,7 @@ fn library_auto_settings_key_applies_to_the_whole_selection() -> anyhow::Result<
         library.photo(ids[2]).unwrap().flag,
         0,
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     // Behind a dialog, the key does nothing.
     e.modal = Some(Modal::RemoveCopy(ids[2]));
@@ -267,11 +268,12 @@ fn library_rotate_keys_turn_the_whole_selection_in_one_step() -> anyhow::Result<
     let step = history.steps.last().unwrap();
     assert_eq!((step.name.as_str(), step.value.as_str()), ("Crop", ""));
     assert!(
-        e.messages
+        e.core
+            .messages
             .line()
             .starts_with("Rotate Right: 2 photos changed"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     // One Undo turns both back.
     e.undo();
@@ -319,9 +321,9 @@ fn quick_develop_requests_apply_to_the_selection() -> anyhow::Result<()> {
     e.undo();
     assert!(photos.iter().all(|p| saved(&e, p).is_none()));
     assert!(
-        e.messages.line().contains("Apply Preset: Bright"),
+        e.core.messages.line().contains("Apply Preset: Bright"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     e.quick_develop_request(super::QuickRequest::AutoSettings);
     assert_eq!(e.activity.batch().unwrap().name(), "Auto Settings");
@@ -432,7 +434,7 @@ fn batch_preset_matches_the_preset_clicked_in_develop() -> anyhow::Result<()> {
             develop,
             "{}: {}",
             presets[i].name,
-            e.messages.line()
+            e.core.messages.line()
         );
     }
     Ok(())
@@ -462,9 +464,9 @@ fn the_open_photo_is_saved_first_and_opens_again() -> anyhow::Result<()> {
     assert!(e.activity.batch().unwrap().cancel());
     finish_batch(&mut e);
     assert!(
-        e.messages.line().contains("cancelled"),
+        e.core.messages.line().contains("cancelled"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     assert_eq!(saved(&e, &photos[0]).unwrap().exposure, 0.);
     assert!(saved(&e, &photos[1]).is_none());

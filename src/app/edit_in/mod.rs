@@ -333,7 +333,7 @@ impl Editor {
             return;
         };
         if !editor.exists() {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "{} is no longer at {}: add it again in Preferences > External Editing",
                 crate::platform::open_with::program_name(&editor),
                 editor.display()
@@ -378,7 +378,8 @@ impl Editor {
     /// the catalog, or at another file now, are left out.
     pub(in crate::app) fn edit_in_as(&mut self, asking: Asking) {
         if !self.asking_here(&asking) {
-            self.messages
+            self.core
+                .messages
                 .warn("Edit In cancelled: another catalog is open now");
             return;
         }
@@ -497,13 +498,13 @@ impl Editor {
             if open.as_ref() != Some(&location) {
                 let next = self.edit_in.waiting.pop_front().expect("checked above");
                 if next.copy {
-                    self.messages.warn(format!(
+                    self.core.messages.warn(format!(
                         "{} was not copied: another catalog is open now",
                         file_name(&next.path)
                     ));
                     continue;
                 }
-                self.messages.warn(format!(
+                self.core.messages.warn(format!(
                     "{} was not added to {}: another catalog is open now",
                     file_name(&next.path),
                     location.name()
@@ -558,10 +559,11 @@ impl Editor {
             Err(why) => {
                 let name = file_name(&rendered.path);
                 if rendered.copy {
-                    self.messages
+                    self.core
+                        .messages
                         .warn(format!("Edit In: {name} was not copied: {why}"));
                 } else {
-                    self.messages.warn(format!(
+                    self.core.messages.warn(format!(
                         "Edit In: {name} was not added to the catalog: {why}"
                     ));
                     // The TIFF is Edit In's own, written by its export.
@@ -578,7 +580,7 @@ impl Editor {
         {
             match library.reread_after_added() {
                 Ok(()) => library.start_background_reads(),
-                Err(e) => self.messages.fail(format!(
+                Err(e) => self.core.messages.fail(format!(
                     "Edit In: {name} added, but the catalog could not be read again: {e:#}"
                 )),
             }
@@ -602,10 +604,11 @@ impl Editor {
             if let Err(e) =
                 library.stack_merge(photo, vec![original], "Stacked the edit with its original")
             {
-                self.messages
+                self.core
+                    .messages
                     .fail(format!("Edit In: {name} added, but not stacked: {e:#}"));
             }
-            self.messages.absorb(&mut library.messages);
+            self.core.messages.absorb(&mut library.messages);
             if self.module == Module::Develop && self.document.catalog_photo == Some(original) {
                 self.develop_catalog_photo(photo);
             }
@@ -652,7 +655,7 @@ impl Editor {
                     reopen: false,
                 }),
                 Err(e) => {
-                    self.messages.warn(format!(
+                    self.core.messages.warn(format!(
                         "{} was not opened in {program}: {e:#}",
                         file_name(file)
                     ));
@@ -663,7 +666,8 @@ impl Editor {
         #[cfg(test)]
         if let Some(launched) = &mut self.edit_in.launched {
             launched.push((editor.to_path_buf(), file.to_path_buf()));
-            self.messages
+            self.core
+                .messages
                 .done(format!("Opened {} in {program}", file_name(file)));
             return;
         }
@@ -710,7 +714,8 @@ impl Editor {
                     sent.opened = true;
                     sent.launching.retain(|&id| id != launched.launch);
                 }
-                self.messages
+                self.core
+                    .messages
                     .done(format!("Opened {name} in {}", launched.program));
             }
             Err(why) => {
@@ -726,7 +731,7 @@ impl Editor {
                         self.edit_in.sent.remove(index);
                     }
                 }
-                self.messages.warn(format!(
+                self.core.messages.warn(format!(
                     "{name} was saved, but not opened in {}: {why}",
                     launched.program
                 ));
@@ -834,7 +839,7 @@ impl Editor {
     pub(in crate::app) fn sent_unwatched(&mut self, paths: Vec<PathBuf>) {
         for path in &paths {
             if self.edit_in.sent.iter().any(|s| s.path == *path) {
-                self.messages.warn(format!(
+                self.core.messages.warn(format!(
                     "{}: its folder can't be watched, so saves to it are not followed",
                     file_name(path)
                 ));
@@ -904,7 +909,7 @@ impl Editor {
                         }
                         Err(NotFollowed::Never(why)) => {
                             self.edit_in.sent.remove(index);
-                            self.messages.warn(format!(
+                            self.core.messages.warn(format!(
                                 "{} was saved again, and is no longer followed: {why}",
                                 file_name(&path)
                             ));
@@ -932,7 +937,7 @@ impl Editor {
         }
         let sent = &mut self.edit_in.sent[index];
         (sent.pending, sent.reopen, sent.retries) = (false, false, 0);
-        self.messages.note(format!(
+        self.core.messages.note(format!(
             "{} was saved again, and is updated",
             file_name(&path)
         ));
@@ -952,7 +957,7 @@ impl Editor {
             sent.retries = 0;
         }
         if first {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "{} was saved again, but is not updated yet: {why}",
                 file_name(&self.edit_in.sent[index].path)
             ));

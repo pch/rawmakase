@@ -441,9 +441,9 @@ fn discard_deletes_the_files_after_the_catalog_forgets_them() {
     let kept = recorded(&e, ids[1]).unwrap();
     assert_eq!(files(&e), vec![kept.file]);
     assert!(
-        e.messages.line().starts_with("Discarded"),
+        e.core.messages.line().starts_with("Discarded"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
 }
 
@@ -460,7 +460,7 @@ fn remove_all_folders(e: &mut Editor) {
         exported: None,
     };
     e.remove_folders(&removal);
-    assert!(library_photos(e).is_empty(), "{}", e.messages.line());
+    assert!(library_photos(e).is_empty(), "{}", e.core.messages.line());
 }
 
 fn library_photos(e: &Editor) -> Vec<PhotoId> {

@@ -485,8 +485,9 @@ impl Editor {
     /// The thumbnail menu's Build Editable Previews.
     pub(in crate::app) fn build_editable_previews_from_menu(&mut self, ids: &[PhotoId]) {
         match self.build_editable_previews(ids) {
-            Ok(queued) => self.messages.note(queued_message(queued)),
+            Ok(queued) => self.core.messages.note(queued_message(queued)),
             Err(e) => self
+                .core
                 .messages
                 .fail(format!("Editable previews not built: {e}")),
         }
@@ -518,7 +519,8 @@ impl Editor {
         let files = match library.session.discard_editable_previews(ids) {
             Ok(files) => files,
             Err(e) => {
-                self.messages
+                self.core
+                    .messages
                     .fail(format!("Editable previews not discarded: {e:#}"));
                 return;
             }
@@ -533,11 +535,11 @@ impl Editor {
         }
         library.editable_previews_changed();
         match failed.first() {
-            None => self.messages.note(format!(
+            None => self.core.messages.note(format!(
                 "Discarded the editable previews of {}",
                 plural(files.len(), "photo", "photos")
             )),
-            Some(first) => self.messages.fail(format!(
+            Some(first) => self.core.messages.fail(format!(
                 "Discarded the editable previews of {}, but {} could not be deleted ({first}); \
                  the next Build or Discard deletes them",
                 plural(files.len(), "photo", "photos"),
@@ -599,7 +601,9 @@ impl Editor {
                     // The worker is gone: nothing more will finish.
                     builds.builder = None;
                     builds.catalog = None;
-                    self.messages.fail("Editable previews stopped being built");
+                    self.core
+                        .messages
+                        .fail("Editable previews stopped being built");
                     break;
                 }
             }
@@ -671,7 +675,7 @@ impl Editor {
             }
             other => {
                 if let Err(e) = other {
-                    self.messages.fail(format!(
+                    self.core.messages.fail(format!(
                         "The editable preview of {} could not be recorded: {e:#}",
                         item.name
                     ));

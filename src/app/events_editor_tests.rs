@@ -797,7 +797,7 @@ fn ai_denoise_model_events_reach_its_own_installer() {
     assert_eq!(e.ai_denoise_model.failure(), Some("timed out"));
     e.tx.send(Event::ModelRemoved(Ok(()))).unwrap();
     e.events(&ctx);
-    assert_eq!(e.messages.line(), "AI Denoise model removed");
+    assert_eq!(e.core.messages.line(), "AI Denoise model removed");
 }
 
 /// An After render's result, of the whole photo.

@@ -186,7 +186,7 @@ impl Editor {
         let search = match Search::new(ops, tool.selected, tool.pet, center, size) {
             Ok(search) => search,
             Err(full) => {
-                self.messages.warn(full.message());
+                self.core.messages.warn(full.message());
                 return;
             }
         };
@@ -198,7 +198,7 @@ impl Editor {
                 let op = match search.correction(pupil.center, pupil.radius, pupil.correlation) {
                     Ok(op) => op,
                     Err(why) => {
-                        self.messages.fail(why.message());
+                        self.core.messages.fail(why.message());
                         return;
                     }
                 };
@@ -206,7 +206,7 @@ impl Editor {
                 self.show_red_eye();
                 self.select_red_eye(Some(self.document.edit.recipe().red_eye.len() - 1));
             }
-            Err(_) => self.messages.warn(search.not_found()),
+            Err(_) => self.core.messages.warn(search.not_found()),
         }
     }
     /// Selects correction `i`; its type becomes the one new corrections get, as the

@@ -383,7 +383,7 @@ impl Fixture {
                 f.set_up_tool(place);
             }
         }
-        f.e.messages.warn(MESSAGE);
+        f.e.core.messages.warn(MESSAGE);
         f.surround = place.surround();
         if f.surround == Surround::Popup {
             egui::Popup::open_id(&f.e.context, popup_id());
@@ -819,8 +819,8 @@ impl Fixture {
                 e.document.auto.is_running()
             ),
         );
-        put("message", e.messages.line().to_string());
-        put("messages", e.messages.entry_count().to_string());
+        put("message", e.core.messages.line().to_string());
+        put("messages", e.core.messages.entry_count().to_string());
         if self.surround == Surround::Typing {
             put("field", self.field.clone());
         }

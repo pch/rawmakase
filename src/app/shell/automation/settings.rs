@@ -75,7 +75,10 @@ impl Editor {
         if settings != self.controls.settings {
             match settings.save() {
                 Ok(()) => self.controls.apply(settings),
-                Err(e) => self.messages.fail(format!("Local access not saved: {e:#}")),
+                Err(e) => self
+                    .core
+                    .messages
+                    .fail(format!("Local access not saved: {e:#}")),
             }
         }
     }

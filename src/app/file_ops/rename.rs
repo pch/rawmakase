@@ -380,7 +380,7 @@ impl Editor {
             return;
         }
         if self.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
-            self.messages.warn("Finish what is running first");
+            self.core.messages.warn("Finish what is running first");
             return;
         }
         let Some(location) = self
@@ -391,7 +391,8 @@ impl Editor {
             return;
         };
         if !self.flush() {
-            self.messages
+            self.core
+                .messages
                 .fail("The open photo's edit could not be saved; nothing was renamed");
             return;
         }
@@ -463,12 +464,12 @@ impl Editor {
         let order = match ordered {
             Ok(order) if !order.photos().is_empty() => order,
             Ok(_) => {
-                self.messages.warn("Nothing to rename");
+                self.core.messages.warn("Nothing to rename");
                 self.release_files();
                 return;
             }
             Err(e) => {
-                self.messages.fail(format!("Photos not renamed: {e}"));
+                self.core.messages.fail(format!("Photos not renamed: {e}"));
                 self.release_files();
                 return;
             }
@@ -699,7 +700,7 @@ impl Editor {
             return;
         };
         if several && let Err(e) = self.remember_rename(&r.settings) {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "Rename Photos' choices not kept for next time: {e}"
             ));
         }
@@ -1023,7 +1024,7 @@ impl Editor {
     /// asks its new name.
     pub(in crate::app) fn rename_folder(&mut self, root: RootId, logical: String) {
         if self.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
-            self.messages.warn("Finish what is running first");
+            self.core.messages.warn("Finish what is running first");
             return;
         }
         let Some(catalog) = self

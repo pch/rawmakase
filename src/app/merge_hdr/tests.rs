@@ -61,7 +61,7 @@ fn merge(e: &mut Editor, ids: &[PhotoId], stack: bool, open: bool, stub: Stub) {
     dialog.stack = stack;
     dialog.open = open;
     e.start_merge_hdr(dialog);
-    assert!(e.merge_hdr.running.is_some(), "{}", e.messages.line());
+    assert!(e.merge_hdr.running.is_some(), "{}", e.core.messages.line());
 }
 
 /// Delivers events, as frames do, until the merge has ended.
@@ -126,7 +126,7 @@ fn a_merge_is_added_with_its_edit_stacked_on_its_photos_and_selected() -> Result
             Some(stack.id)
         );
     }
-    assert_eq!(e.messages.line(), "Merged to HDR: IMG_2-HDR.dng");
+    assert_eq!(e.core.messages.line(), "Merged to HDR: IMG_2-HDR.dng");
 
     // Undo takes the stack back; the merge stays in the catalog.
     e.sync_undo();
@@ -178,7 +178,7 @@ fn a_failed_merge_adds_nothing_and_says_why() -> Result<()> {
         Arc::new(move |_, _| Err(anyhow::anyhow!(failure.clone()))),
     );
     settle(&mut e);
-    assert_eq!(e.messages.line(), format!("Merge to HDR: {why}"));
+    assert_eq!(e.core.messages.line(), format!("Merge to HDR: {why}"));
     assert_eq!(photos_in_catalog(&e), 3);
     assert_eq!(e.module, Module::Library);
     Ok(())
@@ -196,7 +196,7 @@ fn a_merge_that_panics_ends_and_clears_busy() -> Result<()> {
     );
     settle(&mut e);
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "Merge to HDR: Stopped unexpectedly: decoder broke"
     );
     assert_eq!(photos_in_catalog(&e), 3);
@@ -211,7 +211,7 @@ fn a_cancelled_merge_publishes_and_adds_nothing() -> Result<()> {
     // Nothing waits for it from now on, closing included.
     assert!(!e.merge_hdr.running());
     assert_eq!(e.closing_waits_for(), None);
-    assert_eq!(e.messages.line(), "Merge to HDR cancelled");
+    assert_eq!(e.core.messages.line(), "Merge to HDR cancelled");
     let thread = e.merge_hdr.thread.take().unwrap();
     let waited = task::wait_for(
         vec![task::Stopping::new(Some(thread))],
@@ -252,7 +252,8 @@ fn a_merge_done_as_it_was_cancelled_is_named_not_added() -> Result<()> {
     e.events(&e.context.clone());
     e.add_merged();
     assert!(
-        e.messages
+        e.core
+            .messages
             .line()
             .ends_with("IMG_1-HDR.dng, not added to the catalog")
     );
@@ -288,7 +289,7 @@ fn a_merge_into_a_catalog_closed_meanwhile_is_left_where_it_was_saved() -> Resul
     e.library = other.library;
     release.send(())?;
     settle(&mut e);
-    let line = e.messages.line().to_string();
+    let line = e.core.messages.line().to_string();
     assert!(line.contains("IMG_1-HDR.dng"), "{line}");
     assert!(line.contains("another catalog is open now"), "{line}");
     assert_eq!(photos_in_catalog(&e), 1);
@@ -394,7 +395,7 @@ fn a_merge_the_catalog_refuses_names_where_it_was_saved() -> Result<()> {
     );
     settle(&mut e);
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         format!(
             "Merge to HDR: The merge was saved at {}, but couldn't be added to the catalog: \
              the catalog doesn't read it as a photo",
@@ -466,7 +467,12 @@ fn a_second_merge_waits_for_the_first() -> Result<()> {
     merge(&mut e, &ids, true, true, until_cancelled());
     e.open_merge_hdr(ids.clone());
     assert!(!e.merge_hdr.dialog_open());
-    assert!(e.messages.line().starts_with("A merge is already running"));
+    assert!(
+        e.core
+            .messages
+            .line()
+            .starts_with("A merge is already running")
+    );
     Ok(())
 }
 
@@ -490,7 +496,8 @@ fn a_new_merge_waits_for_a_cancelled_one_to_stop() -> Result<()> {
     e.open_merge_hdr(ids.clone());
     assert!(!e.merge_hdr.dialog_open());
     assert!(
-        e.messages
+        e.core
+            .messages
             .line()
             .starts_with("The merge cancelled is still stopping")
     );
@@ -595,9 +602,12 @@ fn the_window_merges_nothing_once_another_catalog_is_open() -> Result<()> {
     e.start_merge_hdr(dialog);
     assert!(e.merge_hdr.running.is_none());
     assert!(
-        e.messages.line().contains("another catalog is open now"),
+        e.core
+            .messages
+            .line()
+            .contains("another catalog is open now"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     assert!(listed(&e, "A-HDR.dng").is_none());
     Ok(())

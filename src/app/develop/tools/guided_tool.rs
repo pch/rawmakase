@@ -113,7 +113,7 @@ impl Editor {
         }
         let u = &self.document.edit.recipe().upright;
         if u.guides.is_empty() {
-            self.messages.note(guided::Issue::TooFew.message());
+            self.core.messages.note(guided::Issue::TooFew.message());
         }
         if u.corrections.len() < UprightMode::Guided.code() && !self.document.upright.is_running() {
             self.start_upright();
@@ -139,9 +139,9 @@ impl Editor {
         };
         let issue = issue.or((count < 2).then_some(guided::Issue::TooFew));
         match issue {
-            Some(issue) => self.messages.note(issue.message()),
-            None if self.messages.line().starts_with("Guided Upright") => {
-                self.messages.clear_line()
+            Some(issue) => self.core.messages.note(issue.message()),
+            None if self.core.messages.line().starts_with("Guided Upright") => {
+                self.core.messages.clear_line()
             }
             None => {}
         }
@@ -239,7 +239,8 @@ impl Editor {
                     })
                 }
                 _ if guides.len() >= crate::model::transform::MAX_GUIDES => {
-                    self.messages
+                    self.core
+                        .messages
                         .warn("Guided Upright takes four guides; delete one to draw another");
                     None
                 }

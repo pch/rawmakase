@@ -532,7 +532,7 @@ impl Editor {
         };
         match why {
             Some(why) => {
-                self.messages.warn(why);
+                self.core.messages.warn(why);
                 true
             }
             None => false,
@@ -581,7 +581,7 @@ impl Editor {
                 self.selection.end_prompting();
             }
             self.selection.failure = None;
-            self.messages.warn(why);
+            self.core.messages.warn(why);
             return None;
         }
         Some(request.clone())
@@ -638,7 +638,7 @@ impl Editor {
             return;
         }
         if let Err(why) = self.room_for(&request) {
-            self.messages.warn(why);
+            self.core.messages.warn(why);
             return;
         }
         self.selection.failure = None;
@@ -653,7 +653,7 @@ impl Editor {
         let prompting = Prompting::new(request, applied, &self.document.edit);
         self.selection.begin_prompting(prompting);
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
-        self.messages.note(hint);
+        self.core.messages.note(hint);
     }
     /// Aims at a generated component: clicks on the photo add to it and leave things
     /// out of it, each one refining the same mask. Only a generator that takes
@@ -676,7 +676,7 @@ impl Editor {
         let generator = match self.raster_generator(b, c.invert) {
             Ok(generator) => generator,
             Err(why) => {
-                self.messages.warn(why);
+                self.core.messages.warn(why);
                 return;
             }
         };
@@ -702,7 +702,8 @@ impl Editor {
         let prompting = Prompting::new(request, Some((id, component)), &self.document.edit);
         self.selection.begin_prompting(prompting);
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
-        self.messages
+        self.core
+            .messages
             .note("Click the part of the photo to add, Alt-click to leave out");
     }
     /// Aiming belongs to one stay in Masking: once Develop switches to
@@ -823,7 +824,7 @@ impl Editor {
         if !p.guard.still_names(&self.document.edit, request.target) {
             self.selection.end_prompting();
             self.selection.failure = None;
-            self.messages.warn(masks_changed(&request.generator));
+            self.core.messages.warn(masks_changed(&request.generator));
             return;
         }
         let input = p.input.input();
@@ -838,7 +839,7 @@ impl Editor {
     /// here ([`Guard`]).
     fn start_selection(&mut self, request: Request, input: Option<ViewerInput>, aimed: bool) {
         if let Err(why) = self.room_for(&request) {
-            self.messages.warn(why);
+            self.core.messages.warn(why);
             return;
         }
         let Some(image) = self.document.full().cloned() else {
@@ -850,7 +851,8 @@ impl Editor {
             self.extensions.mask_ledger(&offer.extension),
             self.extensions.mask_lifecycle(&offer.extension),
         ) else {
-            self.messages
+            self.core
+                .messages
                 .warn(format!("{} isn't installed", offer.extension));
             return;
         };
@@ -859,7 +861,7 @@ impl Editor {
             None => format!("Finding the {}…", request.generator.name().to_lowercase()),
             Some(_) => "Selecting…".into(),
         };
-        self.messages.note(text);
+        self.core.messages.note(text);
         let (generation, cancel) = self.selection.task.start();
         let recipe = self.document.edit.recipe().clone();
         self.selection.pending = Some(Pending {
@@ -1048,7 +1050,7 @@ impl Editor {
             && let Err(why) = self.extensions.mask_ready(&request.generator)
         {
             self.selection.end_prompting();
-            self.messages.note(why);
+            self.core.messages.note(why);
         }
         self.settle_deferred();
     }
@@ -1068,7 +1070,8 @@ impl Editor {
         }
         let name = offer.extension.clone();
         self.selection.cancel();
-        self.messages
+        self.core
+            .messages
             .note(format!("Selection stopped: {name} was stopped"));
         self.settle_deferred();
         true
@@ -1089,7 +1092,7 @@ impl Editor {
             .extensions
             .setup_mask(&offer.extension, &offer.generator)
         {
-            self.messages.fail(why);
+            self.core.messages.fail(why);
         }
     }
     /// A generator's setup finished: the request that asked for it goes on,
@@ -1118,11 +1121,11 @@ impl Editor {
                 let what = waiting
                     .as_ref()
                     .map_or_else(|| "The model".to_owned(), |(_, what, ..)| what.clone());
-                self.messages.done(format!("{what} installed"));
+                self.core.messages.done(format!("{what} installed"));
                 if let Some((request, _, guard, then)) = waiting {
                     self.selection.prompt = None;
                     if !guard.still_names(&self.document.edit, request.target) {
-                        self.messages.warn(format!(
+                        self.core.messages.warn(format!(
                             "The masks changed while setting up. Start {} again from the mask you want.",
                             request.generator.name()
                         ));
@@ -1140,7 +1143,7 @@ impl Editor {
                             && request.generator.takes_none()
                             && self.selection.pending.is_some()
                         {
-                            self.messages.warn(format!(
+                            self.core.messages.warn(format!(
                                 "{what} installed; choose Select {} again once the running \
                                  selection finishes",
                                 request.generator.name()
@@ -1160,16 +1163,19 @@ impl Editor {
                 }
             }
             Err(e) if e.code == rawmakase_extensions::protocol::ErrorCode::Cancelled => {
-                self.messages.note("Download cancelled");
+                self.core.messages.note("Download cancelled");
             }
-            Err(e) => self.messages.fail(format!("Not set up: {}", e.message)),
+            Err(e) => self
+                .core
+                .messages
+                .fail(format!("Not set up: {}", e.message)),
         }
     }
     pub(in crate::app) fn cancel_selection(&mut self) {
         self.context.request_repaint();
         self.selection.cancel();
         self.settle_deferred();
-        self.messages.note("Selection cancelled");
+        self.core.messages.note("Selection cancelled");
     }
     /// A selection finished: apply it if it is still the one wanted and the edit it
     /// was made for still stands, else drop it.
@@ -1210,7 +1216,7 @@ impl Editor {
                 return;
             }
             Err(failure) => {
-                self.messages.fail(failure.message());
+                self.core.messages.fail(failure.message());
                 self.selection.failure = Some(Failed {
                     request,
                     failure,
@@ -1230,7 +1236,8 @@ impl Editor {
             return;
         }
         if !pending.guard.holds(&self.document.edit, request.target) {
-            self.messages
+            self.core
+                .messages
                 .warn("The masks changed while selecting; nothing was added");
             self.discard_generated(Some(generated));
             return;
@@ -1247,7 +1254,8 @@ impl Editor {
             .collect();
         let bytes = crate::storage::mask_assets::decoded_bytes(ids);
         if bytes > crate::storage::mask_assets::EDIT_BYTES {
-            self.messages
+            self.core
+                .messages
                 .warn("This photo's masks use too much memory for another selection");
             self.discard_generated(Some(generated));
             return;
@@ -1313,7 +1321,7 @@ impl Editor {
             Ok(at) => Some(at),
             Err(why) => {
                 if let Some(why) = why {
-                    self.messages.warn(why);
+                    self.core.messages.warn(why);
                 }
                 None
             }
@@ -1336,7 +1344,7 @@ impl Editor {
             // selected, so it draws no overlay; with neutral sliders nothing else would
             // show the mask until some later change. Render again, now with it.
             self.schedule();
-            self.messages.note(format!("{name} selected"));
+            self.core.messages.note(format!("{name} selected"));
         }
     }
     /// Forgets the raster of a result the edit did not take, so results the user never
@@ -1378,11 +1386,14 @@ impl Editor {
     ) {
         match result {
             Ok(()) => {
-                self.messages.done("AI Denoise model installed");
+                self.core.messages.done("AI Denoise model installed");
                 self.document.ai = Default::default();
                 self.schedule();
             }
-            Err(why) => self.messages.fail(format!("Model not installed: {why}")),
+            Err(why) => self
+                .core
+                .messages
+                .fail(format!("Model not installed: {why}")),
         }
     }
     /// Asks the installer to download AI Denoise's model.

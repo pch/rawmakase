@@ -119,7 +119,8 @@ impl Editor {
             ) {
                 Ok((recipe, skipped)) if use_step == LightroomStep::ToBefore => {
                     if !skipped.is_empty() {
-                        self.messages
+                        self.core
+                            .messages
                             .note(format!("Before · not rendered: {}", skipped.join(", ")));
                     }
                     self.set_before(recipe);
@@ -127,9 +128,10 @@ impl Editor {
                 Ok((recipe, skipped)) => {
                     let name = format!("Lightroom: {}", step.name);
                     if skipped.is_empty() {
-                        self.messages.note(name.clone());
+                        self.core.messages.note(name.clone());
                     } else {
-                        self.messages
+                        self.core
+                            .messages
                             .warn(format!("{name} · not rendered: {}", skipped.join(", ")));
                     }
                     self.document
@@ -137,6 +139,7 @@ impl Editor {
                         .replace_as_step(recipe, Some(crate::app::history::Step::new(name, "")));
                 }
                 Err(e) => self
+                    .core
                     .messages
                     .fail(format!("History step not applied: {e:#}")),
             }

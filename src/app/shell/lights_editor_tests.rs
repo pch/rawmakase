@@ -146,7 +146,7 @@ fn shots_of_lights_out() -> anyhow::Result<()> {
                 e.library = Some(Box::new(library));
                 e.module = Module::Library;
                 e.onboarding.visible = false;
-                e.messages.done("Messages stay over the shade");
+                e.core.messages.done("Messages stay over the shade");
                 e.lights = lights;
             },
             window,

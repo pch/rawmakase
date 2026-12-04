@@ -49,6 +49,7 @@ src/app/shell/keymap/file.rs
 src/app/shell/keymap/key.rs
 src/app/shell/keymap/mod.rs
 src/app/shell/keymap/rules.rs
+src/app/shell/messages_state.rs
 src/app/task/lifecycle.rs
 src/app/view/zoom.rs
 src/app/worker/editable_preview.rs

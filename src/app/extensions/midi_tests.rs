@@ -209,7 +209,7 @@ fn pump(e: &mut Editor, what: &str, done: impl Fn(&Editor) -> bool) {
         assert!(
             Instant::now() < until,
             "timed out waiting for {what}; top bar: {}",
-            e.messages.line()
+            e.core.messages.line()
         );
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -623,7 +623,7 @@ fn the_cores_midi_settings_are_copied_once_and_left() {
     std::fs::create_dir_all(other.join("midi.json")).unwrap();
     let (e, outcomes) = start(&other);
     assert!(
-        format!("{outcomes:?} {}", e.messages.line()).contains("wasn't copied"),
+        format!("{outcomes:?} {}", e.core.messages.line()).contains("wasn't copied"),
         "{outcomes:?}"
     );
     assert!(

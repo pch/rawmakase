@@ -55,7 +55,7 @@ impl Editor {
                 Target::BlackWhite => "The B&W mix adjusts black & white photos".into(),
                 _ => "The Color Mixer adjusts color photos; this one is black & white".into(),
             };
-            self.messages.warn(text);
+            self.core.messages.warn(text);
             return;
         }
         self.view.toggle(Tool::Targeted(target));
@@ -277,14 +277,15 @@ impl Editor {
         let sample = match result {
             Ok(sample) => sample,
             Err(e) => {
-                self.messages.fail(e);
+                self.core.messages.fail(e);
                 self.view.targeted = None;
                 return;
             }
         };
         let weights = TargetWeights::new(drag.target, &sample, sampled);
         if weights.is_empty() {
-            self.messages
+            self.core
+                .messages
                 .warn("Nothing to adjust there: drag over a colored area");
         }
         drag.weights = Some(weights);
@@ -637,9 +638,9 @@ mod tests {
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.drag_targeted(40.));
         assert_eq!(*e.document.edit.recipe(), before);
         assert!(
-            e.messages.line().contains("Nothing to adjust"),
+            e.core.messages.line().contains("Nothing to adjust"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
         // B&W's tool is for black & white photos only; converting puts the Color
         // Mixer's away.

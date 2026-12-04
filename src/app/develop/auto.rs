@@ -223,7 +223,7 @@ impl Editor {
                 if kind == AutoKind::Negative {
                     self.view.negative_holder = None;
                 }
-                self.messages.fail(e);
+                self.core.messages.fail(e);
                 return;
             }
         };

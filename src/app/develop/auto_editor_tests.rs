@@ -302,9 +302,9 @@ fn auto_runs_again_when_it_failed_on_settings_changed_since() {
         false,
     );
     assert!(
-        !editor.messages.line().contains("usable"),
+        !editor.core.messages.line().contains("usable"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
     assert!(
         editor.document.auto.is_running(),

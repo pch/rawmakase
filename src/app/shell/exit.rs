@@ -42,7 +42,7 @@ impl Editor {
         // last saved it.
         match self.flush_by(until) {
             Flushed::Saved => {}
-            Flushed::Failed => eprintln!("{}", self.messages.line()),
+            Flushed::Failed => eprintln!("{}", self.core.messages.line()),
             // Saved, with Auto Sync still writing: a save in flight is the other Late.
             Flushed::Late if self.auto_sync_busy() && !self.core.autosave.busy() => {
                 eprintln!("Auto Sync's last steps were not written to the other photos");

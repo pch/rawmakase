@@ -13,6 +13,7 @@ pub(in crate::app) mod key_match;
 pub(in crate::app) mod keymap;
 pub(in crate::app) mod lights;
 pub(in crate::app) mod messages;
+pub(in crate::app) mod messages_state;
 #[cfg(any(target_os = "macos", test))]
 pub(in crate::app) mod native_menu;
 pub(in crate::app) mod panels;

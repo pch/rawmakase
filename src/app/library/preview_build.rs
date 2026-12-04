@@ -857,7 +857,7 @@ impl Editor {
         {
             return Err(format!(
                 "the open photo's edit could not be saved: {}",
-                self.messages.line()
+                self.core.messages.line()
             ));
         }
         let (items, skipped) = self.build_items(ids, kind, Files::Check)?;
@@ -1004,8 +1004,8 @@ impl Editor {
     /// The thumbnail menu's Build Standard-Sized Previews.
     pub(in crate::app) fn build_previews_from_menu(&mut self, ids: &[PhotoId], kind: PreviewKind) {
         match self.build_previews(ids, kind) {
-            Ok(queued) => self.messages.note(queued_message(queued)),
-            Err(e) => self.messages.fail(format!("Previews not built: {e}")),
+            Ok(queued) => self.core.messages.note(queued_message(queued)),
+            Err(e) => self.core.messages.fail(format!("Previews not built: {e}")),
         }
     }
 
@@ -1032,7 +1032,7 @@ impl Editor {
         } else {
             "previews"
         };
-        self.messages.note(format!(
+        self.core.messages.note(format!(
             "Discarded the {which} of {}",
             plural(ids.len(), "photo", "photos")
         ));
@@ -1119,7 +1119,7 @@ impl Editor {
                     // The worker is gone: nothing more will finish.
                     builds.builder = None;
                     builds.catalog = None;
-                    self.messages.fail("Previews stopped being built");
+                    self.core.messages.fail("Previews stopped being built");
                     break;
                 }
             }

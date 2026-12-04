@@ -92,7 +92,7 @@ impl Editor {
     pub(in crate::app) fn toggle_auto_sync(&mut self) {
         self.session.auto_sync = !self.session.auto_sync;
         let _ = self.save_session();
-        self.messages.note(if self.session.auto_sync {
+        self.core.messages.note(if self.session.auto_sync {
             "Auto Sync on: edits go to the selected photos too"
         } else {
             "Auto Sync off"
@@ -256,7 +256,8 @@ impl Editor {
                 self.start_auto_sync();
             }
         }
-        self.messages
+        self.core
+            .messages
             .note("Auto Sync is still writing the other selected photos: try again in a moment");
         false
     }
@@ -381,7 +382,7 @@ impl Editor {
             }
         }
         for failure in &result.failed {
-            self.messages.note(format!(
+            self.core.messages.note(format!(
                 "Auto Sync: {} not changed: {}",
                 failure.name, failure.reason
             ));

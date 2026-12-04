@@ -36,7 +36,8 @@ impl Editor {
     /// Saves the open edit, asks where to write the catalog and writes it.
     pub(in crate::app) fn export_as_catalog(&mut self, request: CatalogExportRequest) {
         if !self.ready_for_catalog() || !self.activity.begin_dialog() {
-            self.messages
+            self.core
+                .messages
                 .warn("Export as Catalog waits for the work in progress");
             return;
         }
@@ -100,7 +101,7 @@ impl Editor {
         self.activity.finish_dialog();
         match result {
             Ok(Some(exported)) => {
-                self.messages.note(format!(
+                self.core.messages.note(format!(
                     "Exported {} to {}",
                     photos(exported.export.photos),
                     exported.export.path.display()
@@ -108,7 +109,10 @@ impl Editor {
                 self.modal = Some(crate::app::Modal::CatalogExported(Box::new(exported)));
             }
             Ok(None) => {}
-            Err(e) => self.messages.fail(format!("Export as Catalog failed: {e}")),
+            Err(e) => self
+                .core
+                .messages
+                .fail(format!("Export as Catalog failed: {e}")),
         }
     }
 

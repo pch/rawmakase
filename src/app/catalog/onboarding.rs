@@ -768,7 +768,7 @@ impl Editor {
                     .core
                     .catalog_work
                     .clone()
-                    .unwrap_or_else(|| self.messages.line().to_string());
+                    .unwrap_or_else(|| self.core.messages.line().to_string());
                 ui.horizontal(|ui| {
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.), egui::Sense::hover());
                     crate::app::ui::widgets::paint_spinner(

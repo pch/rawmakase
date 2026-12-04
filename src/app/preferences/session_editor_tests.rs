@@ -298,7 +298,7 @@ fn a_clean_shutdown_restores_loupe_and_develop_normally() -> anyhow::Result<()> 
         let mut second = Editor::with_context(&ctx, None, relaunched_session, Some(session_file));
         settle_catalog(&mut second, &ctx);
         assert!(
-            !second.messages.has_entry_with("did not close cleanly"),
+            !second.core.messages.has_entry_with("did not close cleanly"),
             "clean exit must not trigger crash notice"
         );
         if develop {
@@ -369,7 +369,7 @@ fn an_unclean_exit_opens_in_grid_without_selection_and_recovers_after_clean_exit
         assert!(second.session.auto_advance);
         assert_eq!(second.core.libraries.decoded.limit(), 16 << 30);
         assert!(
-            second.messages.has_entry_with("did not close cleanly"),
+            second.core.messages.has_entry_with("did not close cleanly"),
             "expected recovery warning for develop={develop}, view={view}"
         );
         let persisted = saved(&session_file);
@@ -392,7 +392,7 @@ fn an_unclean_exit_opens_in_grid_without_selection_and_recovers_after_clean_exit
         let mut third =
             Editor::with_context(&ctx, None, saved(&session_file), Some(session_file.clone()));
         settle_catalog(&mut third, &ctx);
-        assert!(!third.messages.has_entry_with("did not close cleanly"));
+        assert!(!third.core.messages.has_entry_with("did not close cleanly"));
         let library = third.library.as_ref().unwrap();
         assert!(library.loupe_open());
         assert_eq!(library.selected(), Some(a));
@@ -439,7 +439,7 @@ fn a_second_crash_during_recovery_still_guards_the_next_launch() -> anyhow::Resu
     let mut third =
         Editor::with_context(&ctx, None, saved(&session_file), Some(session_file.clone()));
     settle_catalog(&mut third, &ctx);
-    assert!(third.messages.has_entry_with("did not close cleanly"));
+    assert!(third.core.messages.has_entry_with("did not close cleanly"));
     let library = third.library.as_ref().unwrap();
     assert!(!library.loupe_open());
     assert_eq!(library.selected(), None);
@@ -472,7 +472,7 @@ fn a_concurrent_instance_does_not_trigger_or_clear_crash_recovery() -> anyhow::R
 
     let mut second = Editor::with_context(&ctx, None, loupe_session(), Some(session_file.clone()));
     settle_catalog(&mut second, &ctx);
-    assert!(!second.messages.has_entry_with("did not close cleanly"));
+    assert!(!second.core.messages.has_entry_with("did not close cleanly"));
     assert!(second.library.as_ref().unwrap().loupe_open());
     assert_eq!(second.library.as_ref().unwrap().selected(), Some(b));
     second.exit_within(std::time::Duration::from_secs(5));
@@ -482,7 +482,7 @@ fn a_concurrent_instance_does_not_trigger_or_clear_crash_recovery() -> anyhow::R
     drop(first);
     let mut third = Editor::with_context(&ctx, None, loupe_session(), Some(session_file));
     settle_catalog(&mut third, &ctx);
-    assert!(third.messages.has_entry_with("did not close cleanly"));
+    assert!(third.core.messages.has_entry_with("did not close cleanly"));
     assert!(!third.library.as_ref().unwrap().loupe_open());
     assert_eq!(third.library.as_ref().unwrap().selected(), None);
     third.exit_within(std::time::Duration::from_secs(5));
@@ -517,7 +517,7 @@ fn an_unclean_exit_without_saved_photo_or_view_clears_selection_silently() -> an
     settle_catalog(&mut second, &ctx);
     assert_eq!(second.module, Module::Library);
     assert_eq!(second.library.as_ref().unwrap().selected(), None);
-    assert!(!second.messages.has_entry_with("did not close cleanly"));
+    assert!(!second.core.messages.has_entry_with("did not close cleanly"));
     second.exit_within(std::time::Duration::from_secs(5));
     Ok(())
 }
@@ -550,7 +550,7 @@ fn an_explicit_cli_photo_still_opens_after_an_unclean_exit() -> anyhow::Result<(
     settle_catalog(&mut second, &ctx);
     assert_eq!(second.module, Module::Develop);
     assert_eq!(second.document.catalog_photo, Some(b));
-    assert!(!second.messages.has_entry_with("did not close cleanly"));
+    assert!(!second.core.messages.has_entry_with("did not close cleanly"));
     second.exit_within(std::time::Duration::from_secs(5));
     Ok(())
 }
@@ -583,6 +583,7 @@ fn an_unclean_exit_with_a_standalone_last_photo_clears_it_and_adjusts_notice() -
     assert!(second.library.is_none());
     assert!(
         second
+            .core
             .messages
             .has_entry("RAWmakase did not close cleanly: skipped restoring the last photo")
     );

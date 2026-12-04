@@ -77,7 +77,7 @@ fn red_eye_tool_adds_moves_and_deletes_one_history_step_each() {
         (
             editor.document.edit.recipe().red_eye.clone(),
             names,
-            editor.messages.line().to_string(),
+            editor.core.messages.line().to_string(),
         )
     };
     let button = |pos, pressed| egui::Event::PointerButton {
@@ -231,7 +231,13 @@ fn pet_eye_type_finds_a_glowing_pupil_and_adds_a_catchlight() {
     // Red Eye finds nothing red there.
     in_edit_frame(&ctx, &mut editor, |e| e.add_red_eye([0.5, 0.5], 0.15));
     assert!(editor.document.edit.recipe().red_eye.is_empty());
-    assert!(editor.messages.line().contains("Unable to find red eye"));
+    assert!(
+        editor
+            .core
+            .messages
+            .line()
+            .contains("Unable to find red eye")
+    );
     editor.view.red_eye.pet = crate::model::red_eye::EyeType::Pet;
     in_edit_frame(&ctx, &mut editor, |e| e.add_red_eye([0.5, 0.5], 0.15));
     let eyes = &editor.document.edit.recipe().red_eye;
@@ -337,9 +343,13 @@ fn red_eye_tool_refuses_a_red_area_too_large_to_be_a_pupil() {
     in_edit_frame(&ctx, &mut editor, |e| e.add_red_eye([0.5, 0.5], 0.48));
     assert!(editor.document.edit.recipe().red_eye.is_empty());
     assert!(
-        editor.messages.line().contains("Unable to find red eye"),
+        editor
+            .core
+            .messages
+            .line()
+            .contains("Unable to find red eye"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
     editor.document.edit.recipe().validate().unwrap();
 }

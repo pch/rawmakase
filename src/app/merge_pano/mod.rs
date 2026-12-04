@@ -344,7 +344,8 @@ impl Editor {
     /// and starts solving.
     pub(in crate::app) fn open_merge_pano(&mut self, ids: Vec<PhotoId>) {
         if self.merge_pano.running.is_some() {
-            self.messages
+            self.core
+                .messages
                 .warn("A panorama is already being stitched: wait for it, or cancel it, first.");
             return;
         }
@@ -354,7 +355,8 @@ impl Editor {
             .as_ref()
             .is_some_and(|thread| !thread.is_finished())
         {
-            self.messages
+            self.core
+                .messages
                 .warn("The panorama cancelled is still stopping: try again in a moment.");
             return;
         }
@@ -633,7 +635,8 @@ impl Editor {
     /// be tried again without solving again.
     fn start_merge_pano(&mut self, dialog: Dialog) {
         if !self.flush() {
-            self.messages
+            self.core
+                .messages
                 .warn("Merge to Panorama didn't start: the open edit couldn't be saved first.");
             self.merge_pano.dialog = Some(dialog);
             return;
@@ -642,7 +645,7 @@ impl Editor {
             return;
         };
         if *library.session.catalog().location() != dialog.catalog {
-            self.messages.warn(
+            self.core.messages.warn(
                 "Merge to Panorama didn't start: another catalog is open now. Choose the photos \
                  again.",
             );
@@ -655,7 +658,7 @@ impl Editor {
             .any(|(id, path)| library.photo(*id).is_none_or(|p| p.path != *path));
         let active = dialog.photos.iter().position(|id| *id == dialog.active);
         let (Some(active), false) = (active, gone) else {
-            self.messages.warn(
+            self.core.messages.warn(
                 "Merge to Panorama didn't start: its photos are no longer in the catalog as they \
                  were.",
             );
@@ -664,7 +667,7 @@ impl Editor {
         let record = match library.session.catalog().edit_record(dialog.active) {
             Ok(record) => record,
             Err(e) => {
-                self.messages.fail(format!(
+                self.core.messages.fail(format!(
                     "Merge to Panorama didn't start: the active photo's edit couldn't be read: \
                      {e:#}"
                 ));
@@ -799,11 +802,11 @@ impl Editor {
     pub(in crate::app) fn cancel_merge_pano(&mut self) {
         let running = self.merge_pano.running();
         match self.merge_pano.cancel() {
-            Some(path) => self.messages.warn(format!(
+            Some(path) => self.core.messages.warn(format!(
                 "Merge to Panorama: saved at {}, not added to the catalog",
                 path.display()
             )),
-            None if running => self.messages.note("Merge to Panorama cancelled"),
+            None if running => self.core.messages.note("Merge to Panorama cancelled"),
             None => {}
         }
     }
@@ -955,7 +958,7 @@ impl Editor {
         if !current {
             // Cancelled, but done just before it saw that.
             if let Ok(published) = result {
-                self.messages.warn(format!(
+                self.core.messages.warn(format!(
                     "Merge to Panorama: saved at {}, not added to the catalog",
                     published.path.display()
                 ));
@@ -968,15 +971,17 @@ impl Editor {
             Err(why) => {
                 self.merge_pano.running = None;
                 if cancelled {
-                    self.messages.note("Merge to Panorama cancelled");
+                    self.core.messages.note("Merge to Panorama cancelled");
                 } else {
-                    self.messages.fail(format!("Merge to Panorama: {why}"));
+                    self.core.messages.fail(format!("Merge to Panorama: {why}"));
                 }
                 return;
             }
         };
         for note in &published.notes {
-            self.messages.warn(format!("Merge to Panorama: {note}"));
+            self.core
+                .messages
+                .warn(format!("Merge to Panorama: {note}"));
         }
         if !self.stitching_into_open_catalog() {
             let name = self
@@ -985,7 +990,7 @@ impl Editor {
                 .take()
                 .map(|r| r.catalog.name())
                 .unwrap_or_default();
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "Merge to Panorama: saved at {}, but not added to {name}: another catalog is \
                  open now",
                 published.path.display()
@@ -1011,7 +1016,7 @@ impl Editor {
         if !self.stitching_into_open_catalog() {
             if let Some(Phase::Waiting(published)) = self.merge_pano.running.take().map(|r| r.phase)
             {
-                self.messages.warn(format!(
+                self.core.messages.warn(format!(
                     "Merge to Panorama: saved at {}, but not added: another catalog is open now",
                     published.path.display()
                 ));
@@ -1103,7 +1108,7 @@ impl Editor {
         let added = match result {
             Ok(added) => added,
             Err(why) => {
-                self.messages.fail(format!("Merge to Panorama: {why}"));
+                self.core.messages.fail(format!("Merge to Panorama: {why}"));
                 return;
             }
         };
@@ -1112,7 +1117,7 @@ impl Editor {
             .as_ref()
             .is_some_and(|l| *l.session.catalog().location() == running.catalog);
         if !same {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "Merge to Panorama: {} was added to {}, which is no longer open",
                 path.display(),
                 running.catalog.name()
@@ -1125,13 +1130,13 @@ impl Editor {
         {
             match library.reread_after_added() {
                 Ok(()) => library.start_background_reads(),
-                Err(e) => self.messages.fail(format!(
+                Err(e) => self.core.messages.fail(format!(
                     "Merge to Panorama: added, but the catalog could not be read again: {e:#}"
                 )),
             }
         }
         let Some(photo) = self.catalog_photo_at(&path) else {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "Merge to Panorama: {} added, but not stacked or shown: it shows once the \
                  catalog is read again",
                 file_name(&path)
@@ -1147,24 +1152,25 @@ impl Editor {
                 "Stacked the panorama with its photos",
             ) {
                 Ok(true) => {}
-                Ok(false) => self.messages.warn(format!(
+                Ok(false) => self.core.messages.warn(format!(
                     "Merge to Panorama: {} wasn't stacked: none of its photos is in its folder",
                     file_name(&path)
                 )),
-                Err(e) => self.messages.fail(format!(
+                Err(e) => self.core.messages.fail(format!(
                     "Merge to Panorama: {} added, but not stacked: {e:#}",
                     file_name(&path)
                 )),
             }
-            self.messages.absorb(&mut library.messages);
+            self.core.messages.absorb(&mut library.messages);
         }
         if !added {
-            self.messages.note(format!(
+            self.core.messages.note(format!(
                 "Merge to Panorama: {} was in the catalog already, which keeps its edit there",
                 file_name(&path)
             ));
         } else {
-            self.messages
+            self.core
+                .messages
                 .done(format!("Merged to Panorama: {}", file_name(&path)));
         }
         if running.open {

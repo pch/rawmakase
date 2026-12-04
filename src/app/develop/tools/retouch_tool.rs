@@ -476,7 +476,7 @@ impl Editor {
         let op = match edit_retouch::spot_to_add(ops, op, |op| self.automatic_source(op, &[])) {
             Ok(op) => op,
             Err(full) => {
-                self.messages.warn(full.message());
+                self.core.messages.warn(full.message());
                 return;
             }
         };

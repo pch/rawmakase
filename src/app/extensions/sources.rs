@@ -202,7 +202,8 @@ impl Editor {
             Ok(added) => added,
             Err(err) => {
                 if err.code != ErrorCode::Cancelled {
-                    self.messages
+                    self.core
+                        .messages
                         .fail(format!("{title}: photos not added: {}", err.message));
                 }
                 self.extensions.finish_report(ticket, Err(err));
@@ -223,13 +224,13 @@ impl Editor {
         {
             match library.reread_after_added() {
                 Ok(()) => library.start_background_reads(),
-                Err(e) => self.messages.fail(format!(
+                Err(e) => self.core.messages.fail(format!(
                     "{title}: photos added, but the catalog could not be read again: {e:#}"
                 )),
             }
         }
         if !added.report.unreadable.is_empty() {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "{title}: {} sidecars could not be read",
                 added.report.unreadable.len()
             ));
@@ -265,7 +266,9 @@ impl Editor {
         if !added.added.is_empty() {
             let n = added.added.len();
             let s = if n == 1 { "" } else { "s" };
-            self.messages.note(format!("{title}: added {n} photo{s}"));
+            self.core
+                .messages
+                .note(format!("{title}: added {n} photo{s}"));
         }
         if show && let Some(last) = last_added {
             self.show_reported(last);

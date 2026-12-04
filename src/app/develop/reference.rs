@@ -208,7 +208,7 @@ impl Editor {
             return;
         };
         if let Err(refusal) = source {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "Can't be the reference photo: {}",
                 refusal.detail()
             ));
@@ -316,7 +316,7 @@ impl Editor {
             Err(error) => {
                 self.reference.load.finish(ticket);
                 self.reference.pending = None;
-                self.messages.fail(format!("Reference photo: {error}"));
+                self.core.messages.fail(format!("Reference photo: {error}"));
                 self.reference.error = Some(error);
             }
         }
@@ -1065,7 +1065,7 @@ mod tests {
         editor.set_reference(other);
         assert_eq!(editor.reference.photo, None);
         assert_eq!(editor.view.compare, Compare::Off);
-        assert!(editor.messages.line().contains("reference"));
+        assert!(editor.core.messages.line().contains("reference"));
         Ok(())
     }
 

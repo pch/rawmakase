@@ -166,7 +166,7 @@ impl Editor {
         let mut changed = before_changed && self.view.compare.shows_before();
         if self.follows_defaults() {
             if let Some(note) = &resolved.note {
-                self.messages.note(note.clone());
+                self.core.messages.note(note.clone());
             }
             if *self.document.edit.recipe() != resolved.recipe {
                 // The photo's starting point moved: no change of the user's.
@@ -819,10 +819,13 @@ impl Editor {
         if settings != *self.core.raw_defaults().settings() {
             // Replaces any earlier choice's note.
             match self.set_raw_defaults(settings) {
-                Err(e) => self.messages.fail(format!("Raw defaults not saved: {e:#}")),
+                Err(e) => self
+                    .core
+                    .messages
+                    .fail(format!("Raw defaults not saved: {e:#}")),
                 Ok(()) => match self.photo_defaults().and_then(|d| d.note) {
-                    Some(note) => self.messages.warn(note),
-                    None => self.messages.done("Raw defaults saved"),
+                    Some(note) => self.core.messages.warn(note),
+                    None => self.core.messages.done("Raw defaults saved"),
                 },
             }
         }
@@ -1500,11 +1503,17 @@ mod tests {
             })
             .unwrap();
         editor.events(&ctx);
-        assert!(editor.messages.line().starts_with("Developed in 0.20s · "));
         assert!(
-            editor.messages.line().contains("‘Gone’ is missing"),
+            editor
+                .core
+                .messages
+                .line()
+                .starts_with("Developed in 0.20s · ")
+        );
+        assert!(
+            editor.core.messages.line().contains("‘Gone’ is missing"),
             "{}",
-            editor.messages.line()
+            editor.core.messages.line()
         );
     }
 

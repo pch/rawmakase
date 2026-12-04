@@ -59,7 +59,7 @@ impl Editor {
         // presets (which bring their looks) wait for it, said so rather than
         // dropped silently. Lens profiles don't touch it.
         if !matches!(kind, ImportKind::LensProfiles) && self.managing_profiles() {
-            self.messages.warn(
+            self.core.messages.warn(
                 "Not imported: Manage Profiles is changing the profile library. Import again when it finishes.",
             );
             return;
@@ -67,7 +67,7 @@ impl Editor {
         if !matches!(kind, ImportKind::LensProfiles)
             && let Some(name) = self.profile_download.downloading()
         {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "Not imported: {name} is downloading into the profile library. Import again when it finishes."
             ));
             return;
@@ -77,7 +77,8 @@ impl Editor {
             &self.core.libraries.lenses,
             &self.core.libraries.presets,
         ) else {
-            self.messages
+            self.core
+                .messages
                 .fail("Not imported: there is no data folder to import into.");
             return;
         };
@@ -140,11 +141,11 @@ impl Editor {
             said.push_str(&summary.details(1));
         }
         if summary.failures() > 0 && summary.done() == 0 {
-            self.messages.fail(said);
+            self.core.messages.fail(said);
         } else if summary.failures() > 0 || summary.done() == 0 {
-            self.messages.warn(said);
+            self.core.messages.warn(said);
         } else {
-            self.messages.done(said);
+            self.core.messages.done(said);
         }
         self.onboarding.imported(summary);
     }

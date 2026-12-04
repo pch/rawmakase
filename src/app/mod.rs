@@ -109,8 +109,8 @@ pub(crate) struct Editor {
     /// The open photo's neighbour, decoded ahead once the photo's first
     /// full-size render is done.
     neighbour_prefetch: worker::NeighbourPrefetch,
-    /// What the status line and the top bar say.
-    messages: crate::app::shell::messages::Messages,
+    /// Transient `egui` layout/popover state for `self.core.messages`.
+    messages_ui: crate::app::shell::messages::MessagesUi,
     /// Progress of a running profile or preset import.
     importing: Option<std::sync::Arc<crate::app::presets::bulk_import::ImportProgress>>,
     profile_download: crate::app::develop::profile_download::Downloads,
@@ -234,15 +234,15 @@ impl Editor {
         // entries are a warning.
         if let Some(report) = editor.core.keymap.report() {
             if editor.core.keymap.editable() {
-                editor.messages.warn(report);
+                editor.core.messages.warn(report);
             } else {
-                editor.messages.fail(report);
+                editor.core.messages.fail(report);
             }
         }
         editor.start_extensions(&cc.egui_ctx);
         // 1:1 previews left unused past the chosen time go, as in Lightroom.
         editor.expire_previews();
-        editor.updates.launched(launch, &mut editor.messages);
+        editor.updates.launched(launch, &mut editor.core.messages);
         cc.egui_ctx
             .all_styles_mut(|style| text.apply_to_visuals(&mut style.visuals));
         editor.themes.text = text;
@@ -565,9 +565,7 @@ impl Editor {
             },
             drop_area: None,
             neighbour_prefetch: Default::default(),
-            messages: crate::app::shell::messages::Messages::starting_with(
-                "Pick a photo in the Library to begin",
-            ),
+            messages_ui: Default::default(),
             importing: None,
             profile_download: crate::app::develop::profile_download::Downloads::with_dismissed(
                 session.dismissed_community_profiles.clone(),
@@ -622,7 +620,7 @@ impl Editor {
             || last.is_some()
             || first_catalog;
         if skipped_restore && !opening_cli_photo {
-            app.messages.warn(if opening_catalog {
+            app.core.messages.warn(if opening_catalog {
                 "RAWmakase did not close cleanly: opened in Grid view without restoring the last photo"
             } else {
                 "RAWmakase did not close cleanly: skipped restoring the last photo"

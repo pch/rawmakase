@@ -373,7 +373,8 @@ impl Editor {
                 };
                 let Some(profile) = verified else {
                     self.profile_download.measured = None;
-                    self.messages
+                    self.core
+                        .messages
                         .warn(format!("{} is no longer installed", entry.profile.name));
                     return;
                 };
@@ -405,7 +406,7 @@ impl Editor {
         // The import publishes into the same library; its result decides what this
         // one would be.
         if self.importing.is_some() {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "{} was not downloaded: wait for the import to finish",
                 entry.profile.name
             ));
@@ -413,7 +414,7 @@ impl Editor {
         }
         // Nor while Manage Profiles changes it.
         if self.managing_profiles() {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "{} was not downloaded: wait for Manage Profiles to finish",
                 entry.profile.name
             ));
@@ -429,7 +430,7 @@ impl Editor {
             .destination()
             .map(Path::to_path_buf)
         else {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "{} was not downloaded: there is no profile library to keep it in",
                 entry.profile.name
             ));
@@ -501,7 +502,8 @@ impl Editor {
         let name = &job.entry.profile.name;
         match result {
             Err(why) => {
-                self.messages
+                self.core
+                    .messages
                     .fail(format!("{name} was not installed: {why}"));
                 self.profile_download.failure = Some((&job.entry.profile.id, why));
             }
@@ -515,7 +517,7 @@ impl Editor {
                 if apply {
                     self.apply_downloaded(job.entry, &path);
                 } else {
-                    self.messages.note(format!(
+                    self.core.messages.note(format!(
                         "{name} installed: choose it in the Profile menu of a matching photo"
                     ));
                 }
@@ -559,7 +561,7 @@ impl Editor {
         let profile = match entry.read_installed(path, &m) {
             Ok(profile) => self.listed_profile(profile),
             Err(_) => {
-                self.messages.warn(format!(
+                self.core.messages.warn(format!(
                     "{} was installed, but its file changed before it could be used: it was not applied",
                     entry.profile.name
                 ));
@@ -584,7 +586,7 @@ impl Editor {
     }
 
     fn applied(&mut self, entry: &Entry) {
-        self.messages.done(format!(
+        self.core.messages.done(format!(
             "{} applied, from {}",
             entry.profile.name, entry.source.name
         ));

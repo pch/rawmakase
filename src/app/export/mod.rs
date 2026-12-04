@@ -369,7 +369,8 @@ impl Editor {
             _ if shown && open.is_none() => {
                 let source = self.document.path.clone().unwrap_or_default();
                 if !source.is_file() {
-                    self.messages
+                    self.core
+                        .messages
                         .warn(format!("{} can't be exported: Offline", source.display()));
                     return None;
                 }
@@ -397,20 +398,22 @@ impl Editor {
                 [(name, why)] => format!("{name} can't be exported: {why}"),
                 left_out => format!("None of the {} photos can be exported", left_out.len()),
             };
-            self.messages.warn(text);
+            self.core.messages.warn(text);
             return None;
         }
         if scope.photos.iter().any(|p| p.open)
             && let Some(why) = self.open_photo_unready()
         {
-            self.messages
+            self.core
+                .messages
                 .warn(format!("Export waits for the open photo: {why}"));
             return None;
         }
         // Metadata typed in the Library goes in the names and the files.
         if !self.commit_library_drafts() {
-            self.messages
-                .fail(format!("Export stopped: {}", self.messages.line()));
+            self.core
+                .messages
+                .fail(format!("Export stopped: {}", self.core.messages.line()));
             return None;
         }
         // What the names are made from, as the catalog has it now, in one
@@ -427,7 +430,7 @@ impl Editor {
                     }
                 }
                 Err(e) => {
-                    self.messages.fail(format!(
+                    self.core.messages.fail(format!(
                         "Export stopped: the catalog could not be read: {e:#}"
                     ));
                     return None;
@@ -512,7 +515,7 @@ impl Editor {
         match failed {
             None => self.export(settings),
             Some(why) => {
-                self.messages.warn(format!(
+                self.core.messages.warn(format!(
                     "Photo info could not be read for the file names: {why}"
                 ));
                 // A ticked preset's own settings, not with the folder its
@@ -612,7 +615,7 @@ impl Editor {
             self.exports.scope = Scope::default();
             // A ticked preset's, saved as the last export's only if it runs.
             self.exports.save_as = None;
-            self.messages.note("Export cancelled");
+            self.core.messages.note("Export cancelled");
         }
     }
 
@@ -680,7 +683,7 @@ impl Editor {
         let values = match values {
             Ok(values) => values,
             Err(e) => {
-                self.messages.fail(e);
+                self.core.messages.fail(e);
                 return None;
             }
         };
@@ -709,7 +712,8 @@ impl Editor {
                 .unwrap_or(&settings)
                 .save_to(&settings_file())
         {
-            self.messages
+            self.core
+                .messages
                 .fail(format!("Export settings not saved: {e:#}"));
         }
         let scope = std::mem::take(&mut self.exports.scope);
@@ -719,7 +723,8 @@ impl Editor {
             match self.watermarks().named(&settings.watermark_name) {
                 Some(w) => Some(w),
                 None => {
-                    self.messages
+                    self.core
+                        .messages
                         .fail(format!("Watermark not found: {}", settings.watermark_name));
                     return;
                 }
@@ -735,7 +740,7 @@ impl Editor {
         let batch = match self.batch_photos(&scope, unsaved) {
             Ok(batch) => batch,
             Err(e) => {
-                self.messages.fail(format!(
+                self.core.messages.fail(format!(
                     "Export stopped: the catalog could not be read: {e:#}"
                 ));
                 return;
@@ -826,7 +831,7 @@ impl Editor {
                     .map(str::to_string);
                 match held {
                     Some(name) => {
-                        self.messages.note(format!(
+                        self.core.messages.note(format!(
                             "Files still being sent to {name} are kept: this export gives its files names of their own"
                         ));
                         // This batch only: the settings saved keep their choice.
@@ -836,9 +841,9 @@ impl Editor {
                     _ => self.queue_batch(pending, plan, None),
                 }
             }
-            Err(Unplanned::NoFolder) => self.messages.warn("Choose a folder to export to"),
+            Err(Unplanned::NoFolder) => self.core.messages.warn("Choose a folder to export to"),
             Err(Unplanned::Settings(reason)) => {
-                self.messages.fail(format!("Export stopped: {reason}"))
+                self.core.messages.fail(format!("Export stopped: {reason}"))
             }
             Err(Unplanned::Conflicts(conflicts)) => {
                 pending.conflicts = conflicts;
@@ -909,7 +914,7 @@ impl Editor {
         let batch = match self.batch_photos(&scope, unsaved) {
             Ok(batch) => batch,
             Err(e) => {
-                self.messages.fail(format!(
+                self.core.messages.fail(format!(
                     "Edit In stopped: the catalog could not be read: {e:#}"
                 ));
                 return;
@@ -936,10 +941,12 @@ impl Editor {
                 };
                 self.queue_batch(pending, plan, Some(editing));
             }
-            Err(Unplanned::Settings(reason)) => {
-                self.messages.fail(format!("Edit In stopped: {reason}"))
-            }
+            Err(Unplanned::Settings(reason)) => self
+                .core
+                .messages
+                .fail(format!("Edit In stopped: {reason}")),
             Err(Unplanned::NoFolder | Unplanned::Conflicts(_)) => self
+                .core
                 .messages
                 .fail("Edit In stopped: the files could not be placed beside their photos"),
         }
@@ -981,7 +988,8 @@ impl Editor {
         let folders = folders(exported);
         for path in &shown {
             if let Err(e) = crate::platform::reveal::reveal(path) {
-                self.messages
+                self.core
+                    .messages
                     .warn(format!("Exported files not shown: {e:#}"));
                 return;
             }
@@ -989,10 +997,10 @@ impl Editor {
         if folders > shown.len() {
             let line = format!(
                 "{} · showing {} of the {folders} folders exported to",
-                self.messages.line(),
+                self.core.messages.line(),
                 shown.len()
             );
-            self.messages.note(line);
+            self.core.messages.note(line);
         }
     }
 
@@ -1007,7 +1015,8 @@ impl Editor {
             // Edit In's own messages say how it went; what could not be
             // written stays in the top bar as an export's does.
             if !summary.problems.is_empty() {
-                self.messages
+                self.core
+                    .messages
                     .fail_with_detail(summary.line(), summary.details());
             }
             self.edit_in_rendered(editing, &outcomes);
@@ -1021,22 +1030,25 @@ impl Editor {
             Some(path) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 let line = format!("Exported {name}");
-                self.messages
+                self.core
+                    .messages
                     .done_with_detail(line.clone(), path.display().to_string());
                 line
             }
             None if !summary.problems.is_empty() => {
-                self.messages
+                self.core
+                    .messages
                     .fail_with_detail(summary.line(), summary.details());
                 summary.line()
             }
             None if !summary.notes.is_empty() => {
-                self.messages
+                self.core
+                    .messages
                     .warn_with_detail(summary.line(), summary.details());
                 summary.line()
             }
             None => {
-                self.messages.done(summary.line());
+                self.core.messages.done(summary.line());
                 summary.line()
             }
         };

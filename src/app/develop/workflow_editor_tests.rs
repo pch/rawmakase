@@ -145,7 +145,7 @@ fn opening_a_jpeg_says_it_is_reading_the_photo() -> anyhow::Result<()> {
     let file = dir.path().join("photo.jpg");
     image::RgbImage::new(8, 8).save(&file)?;
     assert!(editor.load_raw(file, None));
-    assert_eq!(editor.messages.line(), "Reading photo…");
+    assert_eq!(editor.core.messages.line(), "Reading photo…");
     Ok(())
 }
 

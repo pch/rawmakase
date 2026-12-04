@@ -2705,9 +2705,9 @@ fn shift_dragging_a_box_on_a_full_color_range_keeps_its_samples() {
     assert_eq!(color_samples(&editor, 0), full);
     assert_eq!(editor.document.edit.history().steps().0.len(), steps);
     assert!(
-        editor.messages.line().contains("five"),
+        editor.core.messages.line().contains("five"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
 }
 

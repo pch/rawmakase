@@ -53,7 +53,8 @@ impl Editor {
                 self.view.set_tool(Tool::None);
             }
             Err(refusal) => {
-                self.messages
+                self.core
+                    .messages
                     .warn(format!("Film base not picked. {}", refusal_text(refusal)));
                 self.view.film_base_refusal = Some(refusal);
             }

@@ -421,7 +421,7 @@ impl Editor {
     /// them, else the folder last imported from, is scanned.
     pub(in crate::app) fn request_import(&mut self) {
         if self.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
-            self.messages.warn("Finish what is running first");
+            self.core.messages.warn("Finish what is running first");
             return;
         }
         let Some(catalog) = self
@@ -429,7 +429,8 @@ impl Editor {
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
         else {
-            self.messages
+            self.core
+                .messages
                 .warn("Open or create a catalog to import photos");
             return;
         };
@@ -673,14 +674,15 @@ impl Editor {
             return;
         }
         if self.activity.is_busy() {
-            self.messages.warn("Finish what is running first");
+            self.core.messages.warn("Finish what is running first");
             self.file_ops.state = State::Importing(d);
             return;
         }
         // Saved first, with nothing processed in between: a failed save
         // stops here, and the dialog stays.
         if !self.flush() {
-            self.messages
+            self.core
+                .messages
                 .fail("The open photo's edit could not be saved; nothing was imported");
             self.file_ops.state = State::Importing(d);
             return;
@@ -694,7 +696,7 @@ impl Editor {
             library.suspend_background_reads();
         }
         if let Err(e) = self.remember_import(&d.settings) {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "Import Photos' choices not kept for next time: {e}"
             ));
         }
@@ -776,7 +778,7 @@ impl Editor {
         let (imported, skipped, stopped) = match done {
             Ok(ImportOutcome::Changed(plan)) => {
                 self.release_files();
-                self.messages.warn(
+                self.core.messages.warn(
                     "The names changed since they were shown (another import, or a file \
                      added there); check them and Import again",
                 );
@@ -800,7 +802,7 @@ impl Editor {
             // it added.
             Ok(ImportOutcome::Unread { error, .. }) => {
                 drop(dialog);
-                self.messages.fail(format!(
+                self.core.messages.fail(format!(
                     "The import stopped, and what it added couldn't be read: {error}. \
                      Check Previous Import; the catalog finishes the rest when it next \
                      changes files."
@@ -839,11 +841,11 @@ impl Editor {
             .collect::<Vec<_>>()
             .join("\n");
         if stopped.is_some() || (imported == 0 && !skipped.is_empty()) {
-            self.messages.fail_with_detail(text, detail);
+            self.core.messages.fail_with_detail(text, detail);
         } else if !skipped.is_empty() {
-            self.messages.warn_with_detail(text, detail);
+            self.core.messages.warn_with_detail(text, detail);
         } else {
-            self.messages.done(text);
+            self.core.messages.done(text);
         }
         // Whatever the run said, the catalog says what it added.
         self.reread_after_files(&[], &[]);

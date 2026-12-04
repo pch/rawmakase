@@ -149,7 +149,7 @@ fn dropping_a_relocated_folders_parent_does_not_select_its_logical_siblings() ->
         library.source_key(),
         library.session.roots(),
         library.session.folders(),
-        editor.messages.line()
+        editor.core.messages.line()
     );
     Ok(())
 }
@@ -299,9 +299,9 @@ fn a_dropped_folder_that_fails_leaves_the_others_added() -> anyhow::Result<()> {
         .collect();
     assert_eq!(names, ["g.ARW"]);
     assert!(
-        editor.messages.line().contains("Not added: locked"),
+        editor.core.messages.line().contains("Not added: locked"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
     Ok(())
 }
@@ -358,9 +358,9 @@ fn removing_a_folder_closes_its_photo_and_leaves_the_files() -> anyhow::Result<(
     editor.remove_folders(&removal(other));
     assert_eq!(editor.library.as_ref().unwrap().session.photos().len(), 2);
     assert!(
-        editor.messages.line().contains("another catalog"),
+        editor.core.messages.line().contains("another catalog"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
 
     editor.remove_folders(&removal(crate::catalog::CatalogLocation::File(path)));
@@ -377,9 +377,9 @@ fn removing_a_folder_closes_its_photo_and_leaves_the_files() -> anyhow::Result<(
     assert_eq!(editor.document.catalog_photo, None);
     assert!(editor.module == Module::Library);
     assert!(
-        editor.messages.line().contains("still on disk"),
+        editor.core.messages.line().contains("still on disk"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
     // The load's late results are no longer its.
     assert!(!editor.document.loading());
@@ -756,9 +756,9 @@ fn a_photo_still_missing_once_its_folder_is_added_is_given_up() -> anyhow::Resul
     assert!(!e.waiting.photo_waits());
     assert!(!e.activity.is_busy());
     assert!(
-        e.messages.line().contains("could not be added"),
+        e.core.messages.line().contains("could not be added"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     Ok(())
 }

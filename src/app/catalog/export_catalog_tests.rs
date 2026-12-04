@@ -59,9 +59,9 @@ fn an_export_ends_its_activity_and_offers_the_folders_removal() -> anyhow::Resul
     };
     assert_eq!(exported.removal.as_ref(), Some(&removal));
     assert!(
-        editor.messages.line().contains("Exported 1 photo"),
+        editor.core.messages.line().contains("Exported 1 photo"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
 
     // A failure, or a panic, ends it too.
@@ -69,9 +69,9 @@ fn an_export_ends_its_activity_and_offers_the_folders_removal() -> anyhow::Resul
     editor.catalog_exported(Err("Stopped unexpectedly: boom".into()));
     assert!(!editor.activity.is_busy());
     assert!(
-        editor.messages.line().contains("boom"),
+        editor.core.messages.line().contains("boom"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
     Ok(())
 }
@@ -98,11 +98,12 @@ fn an_exported_folder_changed_since_is_not_removed() -> anyhow::Result<()> {
     assert_eq!(session.photos().len(), 2);
     assert!(
         editor
+            .core
             .messages
             .line()
             .contains("changed since it was exported"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
 
     let library = editor.library.as_mut().unwrap();

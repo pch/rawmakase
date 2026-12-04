@@ -253,7 +253,9 @@ impl Editor {
             return;
         }
         if let Err(e) = library.session.rename_computer(&view.computer) {
-            self.messages.fail(format!("Computer not renamed: {e:#}"));
+            self.core
+                .messages
+                .fail(format!("Computer not renamed: {e:#}"));
         }
     }
     /// Clears a location, then opens the catalog again as relinking does,

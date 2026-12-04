@@ -70,7 +70,8 @@ impl Editor {
                 treatment,
                 recipe: self.document.edit.recipe().clone(),
             });
-            self.messages
+            self.core
+                .messages
                 .note("Converting to Black & White once the photo is decoded");
             return;
         }

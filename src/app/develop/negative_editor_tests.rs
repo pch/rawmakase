@@ -453,9 +453,9 @@ fn the_film_base_picker_refuses_a_clipped_patch_and_goes_with_the_conversion() {
     assert_eq!(last_step(&editor).2, 1);
     assert!(editor.view.is(crate::app::develop::state::Tool::FilmBase));
     assert!(
-        editor.messages.line().contains("clipped"),
+        editor.core.messages.line().contains("clipped"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
     let shown = controls_frame(&ctx, &mut editor, vec![]);
     let text =
@@ -498,9 +498,9 @@ fn the_film_base_picker_refuses_dense_film() {
     assert_eq!(last_step(&editor).2, steps);
     assert!(editor.view.is(crate::app::develop::state::Tool::FilmBase));
     assert!(
-        editor.messages.line().contains("denser than the film"),
+        editor.core.messages.line().contains("denser than the film"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
     in_edit_frame(&ctx, &mut editor, |e| e.pick_film_base(8. / 64., 0.6));
     let picked = editor.document.edit.recipe().negative.clone().unwrap();
@@ -543,9 +543,9 @@ fn negative_auto_clears_its_busy_state_whatever_its_end() {
     finish_auto(&ctx, &mut editor);
     assert_eq!(*editor.document.edit.recipe(), before);
     assert!(
-        editor.messages.line().contains("too flat"),
+        editor.core.messages.line().contains("too flat"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
 
     // The base changed while it ran: measured again with it, then applied, with an

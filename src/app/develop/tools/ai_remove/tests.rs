@@ -199,7 +199,7 @@ fn pump(e: &mut Editor, what: &str, done: impl Fn(&Editor) -> bool) {
         assert!(
             Instant::now() < until,
             "timed out waiting for {what}: {}",
-            redacted(e.messages.line())
+            redacted(e.core.messages.line())
         );
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -262,7 +262,7 @@ fn ai_remove_asks_once_before_uploading_then_adds_a_generated_spot() {
     pump(e, "the removal", settled);
     assert!(!busy_row(e));
     let ops = generated(e);
-    assert_eq!(ops.len(), 1, "{}", e.messages.line());
+    assert_eq!(ops.len(), 1, "{}", e.core.messages.line());
     let patch = ops[0].patch.clone().unwrap();
     assert_eq!(patch.generator, "dev.rawmakase.remove/fill");
     assert_eq!(patch.model, "example-fill@1");
@@ -340,7 +340,7 @@ fn a_generator_s_panel_feeds_its_requests() {
     e.send_ai_draft();
     pump(e, "the replacement", settled);
     let ops = generated(e);
-    assert_eq!(ops.len(), 1, "{}", e.messages.line());
+    assert_eq!(ops.len(), 1, "{}", e.core.messages.line());
     let patch = ops[0].patch.as_ref().unwrap();
     assert_eq!(patch.summary.as_deref(), Some("a wooden bench"));
     assert_eq!(patch.generator, "dev.rawmakase.remove/ask");
@@ -549,7 +549,7 @@ fn ai_retouch_is_its_own_tool_with_its_own_spots() {
     let local = offer(e, "local");
     e.request_ai_remove_with(local, None, painted());
     pump(e, "the fill", settled);
-    assert_eq!(generated(e).len(), 1, "{}", e.messages.line());
+    assert_eq!(generated(e).len(), 1, "{}", e.core.messages.line());
     assert_eq!(e.view.retouch.selected, Some(1));
     assert!(e.spot_in_tool(1) && !e.spot_in_tool(0));
 
@@ -635,7 +635,7 @@ fn painting_gathers_an_area_that_goes_only_when_sent() {
     assert!(e.ai_remove.draft.is_empty());
     pump(e, "the fill", settled);
     let ops = generated(e);
-    assert_eq!(ops.len(), 1, "{}", e.messages.line());
+    assert_eq!(ops.len(), 1, "{}", e.core.messages.line());
     let RetouchShape::Strokes { strokes, radius } = &ops[0].shape else {
         panic!("one spot of two strokes: {:?}", ops[0].shape);
     };
@@ -667,7 +667,11 @@ fn painting_while_asked_keeps_the_area_asked_about() {
     let offer = offer(e, "fill");
     e.request_ai_remove_with(offer, None, other);
     assert_eq!(e.ai_remove.consent.as_ref().unwrap().op, asked);
-    assert!(e.messages.line().contains("first"), "{}", e.messages.line());
+    assert!(
+        e.core.messages.line().contains("first"),
+        "{}",
+        e.core.messages.line()
+    );
     assert!(e.extensions.retouches_sent().is_empty() && settled(e));
 }
 
@@ -681,7 +685,7 @@ fn a_dark_photo_is_inverted_through_the_exposure_it_was_sent_with() {
     e.answer_ai_remove_consent(true);
     pump(e, "the removal", settled);
     let ops = generated(e);
-    assert_eq!(ops.len(), 1, "{}", e.messages.line());
+    assert_eq!(ops.len(), 1, "{}", e.core.messages.line());
     let patch = ops[0].patch.clone().unwrap();
     let bitmap = crate::storage::mask_assets::resolve_patch(&patch.id).unwrap();
     let pixels = crate::storage::patches::decode(&bitmap).unwrap();
@@ -702,7 +706,7 @@ fn a_result_for_pixels_that_changed_is_dropped_and_other_edits_survive() {
     });
     release(&folder);
     pump(e, "the removal", settled);
-    assert_eq!(generated(e).len(), 1, "{}", e.messages.line());
+    assert_eq!(generated(e).len(), 1, "{}", e.core.messages.line());
     assert_eq!(e.document.edit.recipe().exposure, 0.5);
     // Named after the generator.
     assert_eq!(last_step(e), "Gate");
@@ -725,9 +729,9 @@ fn a_result_for_pixels_that_changed_is_dropped_and_other_edits_survive() {
     assert_eq!(generated(e).len(), 1);
     assert_eq!(e.ai_remove.failure, Some(Failure::Failed(STALE.into())));
     assert!(
-        e.messages.line().contains("paint again"),
+        e.core.messages.line().contains("paint again"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     pump(e, "nothing more", |_| true);
     assert_eq!(e.extensions.retouches_sent().len(), sent);
@@ -789,9 +793,9 @@ fn the_extension_crashing_or_being_disabled_ends_the_request() {
     e.set_extension_enabled(ID, false);
     pump(e, "the request to be void", settled);
     assert!(
-        e.messages.line().contains("stopped"),
+        e.core.messages.line().contains("stopped"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     release(&folder);
     pump(e, "nothing more", |_| true);
@@ -861,9 +865,9 @@ fn failures_say_why_and_a_secret_setting_sets_the_extension_up() {
     assert!(settled(e));
     assert_eq!(e.extensions.retouches_sent().len(), sent);
     assert!(
-        e.messages.line().contains("Set up"),
+        e.core.messages.line().contains("Set up"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     // Set up elsewhere (a permission on the service), the user says so by
     // dismissing it; and the extension starting again lets go of it too.
@@ -931,14 +935,14 @@ fn failures_say_why_and_a_secret_setting_sets_the_extension_up() {
     remove_with(e, "setup");
     pump(e, "the removal", settled);
     assert!(
-        !e.messages.line().contains("SENTINEL"),
+        !e.core.messages.line().contains("SENTINEL"),
         "a message names the key"
     );
     assert_eq!(
         generated(e).len(),
         before + 1,
         "{}",
-        redacted(e.messages.line())
+        redacted(e.core.messages.line())
     );
 }
 
@@ -986,7 +990,7 @@ fn secret_settings_never_reach_extensions_json_or_an_error() {
                 assert!(why.contains("environment"), "not said to be unavailable")
             }
         }
-        assert!(!e.messages.line().contains("SENTINEL"));
+        assert!(!e.core.messages.line().contains("SENTINEL"));
     }
     f.secrets.heal();
     let state = || std::fs::read_to_string(f.data.join("extensions.json")).unwrap_or_default();
@@ -1001,7 +1005,7 @@ fn secret_settings_never_reach_extensions_json_or_an_error() {
             .unwrap();
         pump(e, said, |e| {
             e.extensions.get(ID).unwrap().secret_writes.is_empty()
-                && e.messages.line().contains(said)
+                && e.core.messages.line().contains(said)
         });
         assert!(
             !state().contains("SENTINEL"),
@@ -1122,7 +1126,7 @@ fn a_saved_spot_keeps_its_patch_and_a_missing_one_protects_the_edit() {
     remove_with(e, "local");
     pump(e, "the removal", settled);
     let patch = generated(e)[0].patch.clone().unwrap();
-    assert!(e.flush(), "{}", e.messages.line());
+    assert!(e.flush(), "{}", e.core.messages.line());
     let photo = e.document.catalog_photo.unwrap();
     let catalog = crate::catalog::Catalog::open(&f.catalog).unwrap();
     assert!(
@@ -1202,7 +1206,7 @@ fn a_removal_finishing_mid_drag_is_its_own_history_step() {
     release(&folder);
     pump(e, "the removal", settled);
     let with_spot = e.document.edit.recipe().clone();
-    assert_eq!(generated(e).len(), 1, "{}", e.messages.line());
+    assert_eq!(generated(e).len(), 1, "{}", e.core.messages.line());
     assert_eq!(with_spot.exposure, 0.5);
     e.document.edit.setup_mut().exposure = 0.8;
     let end = e.document.edit.recipe().clone();
@@ -1519,7 +1523,7 @@ fn a_save_finishing_never_stands_for_the_delete_after_it() {
         .unwrap();
     e.extensions.uninstall(ID).unwrap();
     pump(e, "the delete to fail", |e| {
-        e.messages.line().contains("couldn't be removed")
+        e.core.messages.line().contains("couldn't be removed")
     });
     let left = Store::new(&f.data).forgotten_keys().unwrap();
     assert_eq!(left, [(ID.to_string(), "key".to_string())]);
@@ -1552,9 +1556,9 @@ fn a_panel_value_that_can_t_be_delivered_stops_the_send() {
     assert!(e.extensions.retouches_sent().is_empty() && settled(e));
     assert_eq!(e.ai_remove.draft.len(), 1);
     assert!(
-        e.messages.line().contains("not sent"),
+        e.core.messages.line().contains("not sent"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
 }
 

@@ -84,7 +84,7 @@ impl Editor {
         self.extensions = Host::start(&crate::environment::data_dir(), self.core.wake.clone());
         self.sync_extension_commands();
         for error in self.extensions.take_errors() {
-            self.messages.warn(format!("Extensions: {error}"));
+            self.core.messages.warn(format!("Extensions: {error}"));
         }
     }
 
@@ -167,16 +167,16 @@ impl Editor {
         for outcome in outcomes {
             match outcome {
                 Outcome::Message { level, text } => match level {
-                    Level::Info => self.messages.note(text),
-                    Level::Warning => self.messages.warn(text),
-                    Level::Error => self.messages.fail(text),
+                    Level::Info => self.core.messages.note(text),
+                    Level::Warning => self.core.messages.warn(text),
+                    Level::Error => self.core.messages.fail(text),
                 },
                 Outcome::Command { title, result, .. } => match result {
-                    Ok(_) => self.messages.note(format!("{title}: done")),
+                    Ok(_) => self.core.messages.note(format!("{title}: done")),
                     Err(e) if e.code == ErrorCode::Cancelled || e.code == ErrorCode::Disabled => {
-                        self.messages.note(format!("{title}: stopped"));
+                        self.core.messages.note(format!("{title}: stopped"));
                     }
-                    Err(e) => self.messages.fail(format!("{title}: {e}")),
+                    Err(e) => self.core.messages.fail(format!("{title}: {e}")),
                 },
                 Outcome::Mask {
                     extension,
@@ -456,7 +456,8 @@ impl Editor {
             if keys.take(&dynamic.binding).is_some()
                 && let Err(e) = self.run_extension_command(dynamic.command.id, RunBy::Key)
             {
-                self.messages
+                self.core
+                    .messages
                     .fail(format!("{}: {}", dynamic.command.title, e.message));
             }
         }
@@ -534,8 +535,8 @@ impl Editor {
             Done::Installed(result) => {
                 self.extension_page.busy = false;
                 match result {
-                    Ok(name) => self.messages.done(format!("Installed {name}")),
-                    Err(why) => self.messages.fail(format!("Not installed: {why}")),
+                    Ok(name) => self.core.messages.done(format!("Installed {name}")),
+                    Err(why) => self.core.messages.fail(format!("Not installed: {why}")),
                 }
                 self.extension_page.offer = None;
                 self.reload_extensions();
@@ -546,7 +547,7 @@ impl Editor {
                     Ok(offer) => {
                         self.extension_page.offer = Some(super::page::Offered::Github(offer))
                     }
-                    Err(why) => self.messages.fail(format!("Not installed: {why}")),
+                    Err(why) => self.core.messages.fail(format!("Not installed: {why}")),
                 }
             }
             Done::Inspected(path, result) => {
@@ -556,7 +557,7 @@ impl Editor {
                         self.extension_page.offer =
                             Some(super::page::Offered::File { path, manifest });
                     }
-                    Err(why) => self.messages.fail(format!("Not installed: {why}")),
+                    Err(why) => self.core.messages.fail(format!("Not installed: {why}")),
                 }
             }
             Done::Proposed(finished) => self.proposal_finished(*finished),
@@ -567,15 +568,19 @@ impl Editor {
                 match result {
                     Ok(checked) => {
                         for (id, e) in &checked.failed {
-                            self.messages
+                            self.core
+                                .messages
                                 .warn(format!("{id}: updates not checked: {e}"));
                         }
                         if checked.updates.is_empty() {
-                            self.messages.note("Every extension is up to date");
+                            self.core.messages.note("Every extension is up to date");
                         }
                         self.extension_page.updates = checked.updates;
                     }
-                    Err(why) => self.messages.fail(format!("Updates not checked: {why}")),
+                    Err(why) => self
+                        .core
+                        .messages
+                        .fail(format!("Updates not checked: {why}")),
                 }
             }
         }
@@ -604,17 +609,19 @@ impl Editor {
             }
             PathTarget::Folder => match self.extensions.load_folder(&path) {
                 Ok(name) => {
-                    self.messages.done(format!("Loaded {name} from its folder"));
+                    self.core
+                        .messages
+                        .done(format!("Loaded {name} from its folder"));
                     self.sync_extension_commands();
                 }
-                Err(why) => self.messages.fail(format!("Not loaded: {why}")),
+                Err(why) => self.core.messages.fail(format!("Not loaded: {why}")),
             },
             PathTarget::Setting {
                 extension, setting, ..
             } => {
                 let value = Value::String(path.display().to_string());
                 if let Err(why) = self.extensions.set_setting(&extension, &setting, value) {
-                    self.messages.fail(why);
+                    self.core.messages.fail(why);
                 }
             }
             PathTarget::Control {
@@ -628,7 +635,7 @@ impl Editor {
                     .extensions
                     .panel_changed(&extension, &panel, &control, value)
                 {
-                    self.messages.fail(why);
+                    self.core.messages.fail(why);
                 }
             }
         }
@@ -639,7 +646,7 @@ impl Editor {
         self.extensions.reload();
         self.sync_extension_commands();
         for error in self.extensions.take_errors() {
-            self.messages.warn(format!("Extensions: {error}"));
+            self.core.messages.warn(format!("Extensions: {error}"));
         }
     }
 
@@ -647,7 +654,7 @@ impl Editor {
     pub(in crate::app) fn set_extension_enabled(&mut self, id: &str, enabled: bool) {
         match self.extensions.set_enabled(id, enabled) {
             Ok(outcomes) => self.extension_outcomes(outcomes),
-            Err(why) => self.messages.fail(why),
+            Err(why) => self.core.messages.fail(why),
         }
         self.sync_extension_commands();
     }
@@ -657,9 +664,9 @@ impl Editor {
         match self.extensions.uninstall(id) {
             Ok(outcomes) => {
                 self.extension_outcomes(outcomes);
-                self.messages.done("Extension uninstalled");
+                self.core.messages.done("Extension uninstalled");
             }
-            Err(why) => self.messages.fail(why),
+            Err(why) => self.core.messages.fail(why),
         }
         self.sync_extension_commands();
     }

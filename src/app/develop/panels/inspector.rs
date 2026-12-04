@@ -943,7 +943,7 @@ impl Editor {
         }
         // Manage Profiles may be changing the library the profiles are copied into.
         if import_adobe && self.managing_profiles() {
-            self.messages.warn(
+            self.core.messages.warn(
                 "Not imported: Manage Profiles is changing the profile library. Import again when it finishes.",
             );
         } else if import_adobe && let Some(m) = self.document.metadata.clone() {
@@ -973,21 +973,24 @@ impl Editor {
                     reasons.dedup();
                     let reasons = reasons.join("; ");
                     match (done.imported.len(), done.skipped.len()) {
-                        (0, k) => self.messages.warn(format!(
+                        (0, k) => self.core.messages.warn(format!(
                             "No new Adobe profiles for {} {}; skipped {k} ({reasons}).",
                             m.make, m.model
                         )),
-                        (n, 0) => self.messages.done(format!(
+                        (n, 0) => self.core.messages.done(format!(
                             "Imported {n} Adobe profiles for {} {}. Choose one from the Profile menu.",
                             m.make, m.model
                         )),
-                        (n, k) => self.messages.warn(format!(
+                        (n, k) => self.core.messages.warn(format!(
                             "Imported {n} Adobe profiles for {} {}, skipped {k} ({reasons}). Choose one from the Profile menu.",
                             m.make, m.model
                         )),
                     }
                 }
-                Err(e) => self.messages.fail(format!("Profiles not imported: {e:#}")),
+                Err(e) => self
+                    .core
+                    .messages
+                    .fail(format!("Profiles not imported: {e:#}")),
             }
         }
     }

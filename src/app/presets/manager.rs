@@ -266,7 +266,9 @@ impl Editor {
     }
     fn set_preset_layout(&mut self, layout: PresetLayout) {
         if let Err(e) = self.core.libraries.presets.save_layout(&layout) {
-            self.messages.fail(format!("Preset order not saved: {e:#}"));
+            self.core
+                .messages
+                .fail(format!("Preset order not saved: {e:#}"));
         }
         self.presets.layout = layout;
         self.presets.revision += 1;
@@ -326,10 +328,12 @@ impl Editor {
         }
         let what = plural(moved, "preset", "presets");
         if failed.is_empty() {
-            self.messages
+            self.core
+                .messages
                 .done(format!("{what} moved to {}", group.trim()));
         } else {
-            self.messages
+            self.core
+                .messages
                 .fail(format!("{what} moved; not moved: {}", failed.join("; ")));
         }
         self.reload_presets(ctx);
@@ -415,10 +419,11 @@ impl Editor {
             .save_favorites(&self.presets.favorites);
         self.set_preset_layout(layout);
         if failed.is_empty() {
-            self.messages
+            self.core
+                .messages
                 .done(format!("{} deleted", plural(deleted, "preset", "presets")));
         } else {
-            self.messages.fail(format!(
+            self.core.messages.fail(format!(
                 "{} deleted; not deleted: {}",
                 plural(deleted, "preset", "presets"),
                 failed.join("; ")

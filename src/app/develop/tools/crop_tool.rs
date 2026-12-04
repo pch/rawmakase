@@ -233,12 +233,13 @@ impl crate::app::Editor {
         let angle = match result {
             Ok(Some(angle)) => angle,
             Ok(None) => {
-                self.messages
+                self.core
+                    .messages
                     .warn("Auto straighten found no horizon or verticals to level");
                 return;
             }
             Err(e) => {
-                self.messages.fail(e);
+                self.core.messages.fail(e);
                 return;
             }
         };
@@ -287,7 +288,7 @@ impl crate::app::Editor {
         }
         // Only the photo as shown speaks in the top bar.
         if shown && measured.is_none() {
-            self.messages.warn(failure.unwrap_or_else(|| {
+            self.core.messages.warn(failure.unwrap_or_else(|| {
                 "Auto straighten found no horizon or verticals to level".into()
             }));
         }

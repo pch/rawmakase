@@ -434,7 +434,8 @@ impl Editor {
             return;
         }
         if total + points.len() > crate::model::retouch::MAX_POINTS {
-            self.messages
+            self.core
+                .messages
                 .warn("This area has as many strokes as one request takes; send or clear it");
             return;
         }
@@ -524,7 +525,7 @@ impl Editor {
     /// keeps the area.
     pub(in crate::app) fn send_ai_draft(&mut self) {
         if let Some(why) = self.ai_send_blocked() {
-            self.messages.warn(why);
+            self.core.messages.warn(why);
             return;
         }
         let t = &self.view.retouch.brush;
@@ -551,7 +552,8 @@ impl Editor {
         if let Some((offer, _)) = self.ai_remove_offer()
             && let Err(why) = self.commit_generator_panel(&offer)
         {
-            self.messages
+            self.core
+                .messages
                 .fail(format!("{} not sent: {why}", offer.name));
             return;
         }
@@ -661,6 +663,7 @@ impl Editor {
         match self.ai_remove_offer() {
             Some((offer, why)) => self.request_ai_remove_with(offer, why, op),
             None => self
+                .core
                 .messages
                 .warn("Install AI Retouch in Preferences > Extensions to use it"),
         }
@@ -676,33 +679,35 @@ impl Editor {
     ) {
         self.context.request_repaint();
         if self.ai_remove.pending.is_some() {
-            self.messages
+            self.core
+                .messages
                 .note(format!("{} is still working on the last area", offer.name));
             return;
         }
         // The question stays with what was painted first: a new area would
         // replace it out of sight.
         if self.ai_remove.consent.is_some() {
-            self.messages
+            self.core
+                .messages
                 .note("Send or cancel the area painted first, then paint again");
             return;
         }
         if let Some(why) = self.ai_remove_unavailable() {
-            self.messages.warn(why);
+            self.core.messages.warn(why);
             return;
         }
         if let Err(full) =
             crate::model::retouch::room_for_another(&self.document.edit.recipe().retouch)
         {
-            self.messages.warn(full.message());
+            self.core.messages.warn(full.message());
             return;
         }
         if let Some(why) = why {
-            self.messages.warn(why);
+            self.core.messages.warn(why);
             return;
         }
         if self.ai_setup_needed(&offer) {
-            self.messages.warn(setup_first(&offer));
+            self.core.messages.warn(setup_first(&offer));
             return;
         }
         op.mode = RetouchMode::Generate;
@@ -726,12 +731,12 @@ impl Editor {
             return self.restore_ai_draft();
         }
         if let Err(why) = self.extensions.allow_uploads(&offer.extension) {
-            self.messages.fail(why);
+            self.core.messages.fail(why);
             return self.restore_ai_draft();
         }
         // Checked again: the photo or the extension may have changed while asked.
         if let Some(why) = self.ai_remove_unavailable() {
-            self.messages.warn(why);
+            self.core.messages.warn(why);
             return self.restore_ai_draft();
         }
         self.start_ai_remove(offer, op);
@@ -745,14 +750,15 @@ impl Editor {
             return;
         };
         if let Err(why) = self.extensions.retouch_ready(&offer) {
-            self.messages.warn(why);
+            self.core.messages.warn(why);
             return;
         }
         let (Some(ledger), Some(lifecycle)) = (
             self.extensions.mask_ledger(&offer.extension),
             self.extensions.mask_lifecycle(&offer.extension),
         ) else {
-            self.messages
+            self.core
+                .messages
                 .warn(format!("{} isn't installed", offer.extension));
             return;
         };
@@ -762,7 +768,7 @@ impl Editor {
         let ai = guard.ai.clone();
         let ai_denoise = ai.is_some();
         let (generation, cancel) = self.ai_remove.task.start();
-        self.messages.note(format!("{}…", offer.name));
+        self.core.messages.note(format!("{}…", offer.name));
         let job = retouch_generator::Prepare {
             load,
             generation,
@@ -959,7 +965,7 @@ impl Editor {
         {
             self.ai_remove.consent = None;
             self.restore_ai_draft();
-            self.messages.note(why);
+            self.core.messages.note(why);
         }
         self.settle_ai_remove();
     }
@@ -981,7 +987,8 @@ impl Editor {
         );
         self.ai_remove.cancel();
         self.restore_ai_draft();
-        self.messages
+        self.core
+            .messages
             .note(format!("{name} stopped: {extension} was stopped"));
         self.settle_ai_remove();
         true
@@ -997,7 +1004,8 @@ impl Editor {
         self.ai_remove.cancel();
         self.restore_ai_draft();
         self.settle_ai_remove();
-        self.messages
+        self.core
+            .messages
             .note(Failure::Cancelled.message(name.as_deref().unwrap_or("The request")));
     }
 
@@ -1035,7 +1043,8 @@ impl Editor {
             Ok(generated) => generated,
             // Its extension was disabled or stopped it.
             Err(Failure::Cancelled) => {
-                self.messages
+                self.core
+                    .messages
                     .note(format!("{} stopped", pending.offer.name));
                 return;
             }
@@ -1051,7 +1060,9 @@ impl Editor {
                         lifecycle: self.extensions.mask_lifecycle(id),
                     });
                 }
-                self.messages.fail(failure.message(&pending.offer.name));
+                self.core
+                    .messages
+                    .fail(failure.message(&pending.offer.name));
                 self.ai_remove.failure = Some(failure);
                 self.ai_remove.failed = Some((pending.offer, pending.op));
                 return;
@@ -1064,7 +1075,7 @@ impl Editor {
         if self.ai_remove_guard_now().as_ref() != Some(&pending.guard)
             || self.document.edit.save_state().is_protected()
         {
-            self.messages.warn(STALE);
+            self.core.messages.warn(STALE);
             self.ai_remove.failure = Some(Failure::Failed(STALE.into()));
             self.discard_generated_patch(Some(generated));
             return;
@@ -1081,7 +1092,7 @@ impl Editor {
             .collect();
         if crate::storage::mask_assets::decoded_bytes(ids) > crate::storage::mask_assets::EDIT_BYTES
         {
-            self.messages.warn(
+            self.core.messages.warn(
                 "This photo's masks and spots use too much memory for another generated spot",
             );
             self.discard_generated_patch(Some(generated));
@@ -1090,7 +1101,7 @@ impl Editor {
         if let Err(full) =
             crate::model::retouch::room_for_another(&self.document.edit.recipe().retouch)
         {
-            self.messages.warn(full.message());
+            self.core.messages.warn(full.message());
             self.discard_generated_patch(Some(generated));
             return;
         }
@@ -1100,7 +1111,8 @@ impl Editor {
         // Checked as a save will check it, so the edit never holds what it can't save.
         if let Err(why) = op.validate() {
             let id = op.patch.as_ref().map(|p| p.id.clone()).unwrap_or_default();
-            self.messages
+            self.core
+                .messages
                 .fail(Failure::Failed(format!("{why:#}")).message(&pending.offer.name));
             self.ai_remove.failure = Some(Failure::Failed(format!("{why:#}")));
             self.discard_patch(&id);
@@ -1123,7 +1135,7 @@ impl Editor {
         self.view.retouch.end_spot_drag();
         self.view.retouch.selected = Some(added);
         self.ai_remove.sent_draft.clear();
-        self.messages.done(format!("{name} done"));
+        self.core.messages.done(format!("{name} done"));
     }
 
     /// Forgets the patch of a result the edit did not take.

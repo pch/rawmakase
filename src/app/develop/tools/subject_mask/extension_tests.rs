@@ -166,7 +166,7 @@ fn pump(e: &mut Editor, what: &str, done: impl Fn(&Editor) -> bool) {
         assert!(
             Instant::now() < until,
             "timed out waiting for {what}: {}",
-            e.messages.line()
+            e.core.messages.line()
         );
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -253,7 +253,7 @@ fn an_extensions_tiles_make_masks_as_select_subject_does() {
     pump(e, "Blob", settled);
     assert!(!busy_row(e));
     let masks = &e.document.edit.recipe().masks;
-    assert_eq!(masks.len(), 1, "{}", e.messages.line());
+    assert_eq!(masks.len(), 1, "{}", e.core.messages.line());
     assert_eq!(masks[0].name, "Blob");
     assert!(!masks[0].components[0].invert);
     let b = raster(e, 0, 0);
@@ -341,7 +341,10 @@ fn aiming_an_extensions_generator_sends_what_the_gestures_made() {
     let e = &mut f.editor;
     e.begin_aiming(tile(e, "Blob"));
     assert!(e.selection.prompting.is_some());
-    assert_eq!(e.messages.line(), "Click the blob, or drag a box around it");
+    assert_eq!(
+        e.core.messages.line(),
+        "Click the blob, or drag a box around it"
+    );
     // A box, then clicks: one prompt carrying the box and every click.
     e.prompt_box([0.8, 0.9], [0.2, 0.1]);
     // Clicks and boxes while it runs are ignored, not queued.
@@ -548,7 +551,7 @@ fn an_extensions_failures_and_stale_answers_record_nothing() {
     pump(e, "the answer after Undo", settled);
     assert!(e.document.edit.recipe().masks.is_empty());
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "The masks changed while selecting; nothing was added"
     );
 
@@ -895,7 +898,7 @@ fn a_setup_finished_after_its_mask_moved_doesnt_go_on() {
     assert_eq!(e.extensions.masks_sent().len(), sent, "not asked again");
     assert_eq!(e.document.edit.recipe().masks, [flat]);
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "The masks changed while setting up. Start Setup again from the mask you want."
     );
 }
@@ -943,7 +946,7 @@ fn a_setup_finished_after_a_spot_was_added_goes_on() {
         e.extensions.mask_setup(ID, "setup").is_none() && e.selection.prompt.is_none()
     });
     assert_ne!(
-        e.messages.line(),
+        e.core.messages.line(),
         "The masks changed while setting up. Start Setup again from the mask you want."
     );
     pump(e, "the selection", settled);
@@ -1096,7 +1099,7 @@ fn switching_tools_while_a_setup_runs_drops_the_aiming_it_would_resume() {
     assert!(e.selection.prompting.is_none());
     assert_eq!(e.extensions.masks_sent().len(), sent, "nothing sent");
     assert_eq!(mask(e), saved);
-    assert_eq!(e.messages.line(), "the Example model installed");
+    assert_eq!(e.core.messages.line(), "the Example model installed");
     // Set up, it aims at once the next time.
     e.begin_refining(0, 0);
     assert!(e.selection.prompting.is_some());
@@ -1143,7 +1146,7 @@ fn a_setup_finishing_before_the_pass_that_would_drop_its_aiming_leaves_the_tool(
     assert!(e.selection.prompting.is_none());
     assert_eq!(e.extensions.masks_sent().len(), sent, "nothing sent");
     assert!(e.document.edit.recipe().masks.is_empty());
-    assert_eq!(e.messages.line(), "the Example model installed");
+    assert_eq!(e.core.messages.line(), "the Example model installed");
 }
 
 /// A setup asked for by an aimed click doesn't aim again once done when

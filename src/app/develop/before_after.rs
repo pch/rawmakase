@@ -722,7 +722,7 @@ impl Editor {
     /// A render of `side` failed. The side keeps its failed job, so it is not
     /// retried until its view changes.
     pub(in crate::app) fn side_failed(&mut self, side: Side, id: u64, error: &str) {
-        self.messages.warn(format!("{}: {error}", side.name()));
+        self.core.messages.warn(format!("{}: {error}", side.name()));
         self.preview.side_mut(side).task.finish(id);
     }
     /// Draws `side`, Before or the reference photo, at `rect` in `pane`: the

@@ -1345,7 +1345,8 @@ impl Editor {
                 .and_then(capture_stops)
                 .is_none()
         {
-            self.messages
+            self.core
+                .messages
                 .warn("Match Total Exposures needs this photo's aperture, shutter speed and ISO");
             return;
         }
@@ -1483,7 +1484,7 @@ impl Editor {
         if !self.activity.begin_sync(progress.clone()) {
             return;
         }
-        self.messages.note(format!(
+        self.core.messages.note(format!(
             "{} on {}…",
             change.name(),
             crate::app::ui::widgets::plural(targets.len(), "photo", "photos")
@@ -1537,7 +1538,7 @@ impl Editor {
             return;
         }
         if result.cancelled {
-            self.messages.note(format!(
+            self.core.messages.note(format!(
                 "{} cancelled: no photo changed",
                 result.change.name()
             ));
@@ -1578,11 +1579,11 @@ impl Editor {
             status.push_str(&format!(" · {}: {}", note.name, note.note));
         }
         if !result.failed.is_empty() && done == 0 {
-            self.messages.fail(status);
+            self.core.messages.fail(status);
         } else if !result.failed.is_empty() || !result.notes.is_empty() {
-            self.messages.warn(status);
+            self.core.messages.warn(status);
         } else {
-            self.messages.done(status);
+            self.core.messages.done(status);
         }
     }
 }

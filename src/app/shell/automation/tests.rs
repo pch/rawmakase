@@ -559,7 +559,7 @@ mod integration_tests {
         assert_eq!(reply.state.open_failed, Some(photo));
         assert!(!reply.state.loaded);
         // The reason stays the failure's when the status line moves on.
-        e.messages.note("Previews built");
+        e.core.messages.note("Previews built");
         assert_eq!(
             e.command_state().open_error.as_deref(),
             Some("Could not read the AVIF file")
@@ -725,9 +725,9 @@ fn device_operations_run_only_in_their_current_epoch() {
         .unwrap();
     assert_eq!(ran.applied, 1);
     assert!(
-        e.messages.line().starts_with("MIDI: "),
+        e.core.messages.line().starts_with("MIDI: "),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     // A new connection refuses the old one's.
     devices

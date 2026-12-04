@@ -208,7 +208,7 @@ fn merging_moves_what_is_free_into_it_and_leaves_the_clashes() -> anyhow::Result
     // The folder merged in turn is emptied, and goes to the Trash.
     assert!(!d.path().join("photos/2023/2023-04-21/deep").exists());
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "Merged 2023-04-21 into the folder of its name in elsewhere: 3 photos moved · \
          Left in 2023-04-21: 1 duplicate already there, 1 photo whose name is taken there"
     );
@@ -272,7 +272,7 @@ fn duplicates_go_to_the_trash_and_collisions_keep_both_when_chosen() -> anyhow::
         "{trashed:?}"
     );
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "Merged 2023-04-21 into the folder of its name in elsewhere: 4 photos moved, \
          1 duplicate already there moved to the Trash"
     );
@@ -309,7 +309,8 @@ fn a_duplicate_with_work_in_the_catalog_stays_even_when_duplicates_are_trashed()
     );
     assert_eq!(e.library.as_ref().unwrap().photo(a).unwrap().rating, 4);
     assert!(
-        e.messages
+        e.core
+            .messages
             .line()
             .contains("Left in 2023-04-21: 1 duplicate already there")
     );
@@ -350,11 +351,11 @@ fn several_folders_merge_or_stay_as_chosen_and_the_others_move() -> anyhow::Resu
     assert!(
         d.path().join("elsewhere/2023-04-22/g.RAF").is_file(),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     assert!(d.path().join("photos/2023/2023-04-21/c.RAF").is_file());
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "Moved 1 of 2 folders into elsewhere · 2023-04-21 stayed: A folder named 2023-04-21 is already there."
     );
     Ok(())
@@ -377,7 +378,7 @@ fn a_change_on_disk_after_the_question_moves_nothing() -> anyhow::Result<()> {
     assert!(d.path().join("photos/2023/2023-04-21/a.RAF").is_file());
     assert!(d.path().join("photos/2023/2023-04-21/c.RAF").is_file());
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "Folder 2023-04-21 not merged into the folder of its name in elsewhere · stopped: \
          Something in the folders changed since you were asked, so nothing was moved. Try again."
     );
@@ -393,7 +394,7 @@ fn stop_while_files_are_compared_moves_nothing() -> anyhow::Result<()> {
     ask(&mut e, mine, other);
     assert!(!e.file_ops.confirming());
     assert!(!e.activity.is_busy());
-    assert_eq!(e.messages.line(), "Folder not moved: Stopped.");
+    assert_eq!(e.core.messages.line(), "Folder not moved: Stopped.");
     assert!(d.path().join("photos/2023/2023-04-21/c.RAF").is_file());
     Ok(())
 }
@@ -405,7 +406,7 @@ fn a_file_of_the_folder_s_name_there_still_refuses_the_move() -> anyhow::Result<
     e.request_folder_move(mine, "2023/day".into(), other, String::new());
     settle(&mut e);
     assert!(!e.file_ops.confirming());
-    let line = e.messages.line();
+    let line = e.core.messages.line();
     assert!(line.starts_with("Folder not moved: "), "{line}");
     assert!(line.contains("already there"), "{line}");
     Ok(())
@@ -457,7 +458,7 @@ fn shots_of_merging_folders() -> anyhow::Result<()> {
             e.events(ctx);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(e.file_ops.confirming(), "{}", e.messages.line());
+        assert!(e.file_ops.confirming(), "{}", e.core.messages.line());
     };
     let size = eframe::egui::Vec2::new(620., 620.);
     crate::app::ui::shots::shot(
@@ -508,7 +509,7 @@ fn a_folder_left_holding_photos_by_its_merge_stays_chosen() -> anyhow::Result<()
     ask(&mut e, mine, other);
     // As first offered: the duplicate and the name taken stay.
     confirm(&mut e);
-    assert!(e.messages.line().starts_with("Merged 2023-04-21"));
+    assert!(e.core.messages.line().starts_with("Merged 2023-04-21"));
     assert_eq!(e.library.as_ref().unwrap().selected_folder_keys(), [day]);
     Ok(())
 }
@@ -570,7 +571,7 @@ fn a_merge_beside_a_folder_that_stays_says_both() -> anyhow::Result<()> {
     confirm(&mut e);
     assert!(!e.activity.is_busy());
     assert!(d.path().join("elsewhere/2023-04-21/c.RAF").is_file());
-    let line = e.messages.line();
+    let line = e.core.messages.line();
     assert!(
         line.starts_with("Merged 2023-04-21 into the folder of its name in elsewhere: "),
         "{line}"
@@ -647,7 +648,7 @@ fn an_emptied_folder_the_trash_refuses_is_said_to_be_left_not_a_photo() -> anyho
         return Ok(());
     }
     assert!(d.path().join("photos/2023/2023-04-21").is_dir());
-    let line = e.messages.line();
+    let line = e.core.messages.line();
     assert!(!line.contains("photo not moved"), "{line}");
     assert!(!line.contains("photos not moved"), "{line}");
     // The folder inside it the Trash refused stays, so the folder merged

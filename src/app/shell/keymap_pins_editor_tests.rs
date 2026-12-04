@@ -161,7 +161,7 @@ fn shift_escape_dismisses_every_message_before_anything_else_reads_escape() {
     f.tap(Key::Escape, SHIFT);
     let o = tap_in(&mut f, Key::Escape, SHIFT);
     assert!(o.nothing() && !o.taken, "{o:?}");
-    assert_eq!(f.e.messages.entry_count(), 0);
+    assert_eq!(f.e.core.messages.entry_count(), 0);
     // Shift+Escape with Alt is no longer Shift+Escape.
     let o = tap(Place::Grid, Key::Escape, ALT | SHIFT);
     assert!(o.get("messages").is_none() && !o.taken, "{o:?}");

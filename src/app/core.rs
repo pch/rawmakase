@@ -15,6 +15,7 @@ use crate::app::presets::thumbnails::Thumbnails;
 use crate::app::shell::close::CloseGuard;
 use crate::app::shell::host::{DialogRunner, HostState, ScheduleAccumulator, TickSchedule, Wake};
 use crate::app::shell::keymap::file::KeymapFile;
+use crate::app::shell::messages_state::Messages;
 use crate::app::task::lifecycle::Stopping;
 use crate::app::worker::editable_preview::Copies;
 use crate::catalog::PhotoId;
@@ -93,6 +94,8 @@ pub(crate) struct AppCore {
     /// The RAW the Loupe last started loading, so one that fails is not
     /// loaded again every frame.
     pub(in crate::app) loupe_tried: Option<PhotoId>,
+    /// What the status line and the top bar say.
+    pub(in crate::app) messages: Messages,
     /// What a running catalog import or open is doing.
     pub(in crate::app) catalog_work: Option<String>,
 }
@@ -144,6 +147,7 @@ impl AppCore {
             profile_library: init.profile_library,
             adobe_profiles: HashMap::new(),
             loupe_tried: None,
+            messages: Messages::starting_with("Pick a photo in the Library to begin"),
             catalog_work: None,
         }
     }

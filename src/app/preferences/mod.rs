@@ -181,7 +181,7 @@ impl Editor {
         self.preferences.open = true;
         self.preferences.shortcuts.stop_capturing();
         self.preferences.tab = tab;
-        self.preferences.status_at_open = self.messages.line().to_string();
+        self.preferences.status_at_open = self.core.messages.line().to_string();
         // Edits not saved yet are kept, not replaced by the file's.
         if !self.preferences.defaults_dirty {
             self.preferences.defaults =
@@ -247,7 +247,8 @@ impl Editor {
             Ok(()) => self.preferences.defaults_dirty = false,
             Err(e) => {
                 self.preferences.defaults_failed = true;
-                self.messages
+                self.core
+                    .messages
                     .fail(format!("Metadata defaults not saved: {e:#}"));
             }
         }
@@ -370,11 +371,11 @@ impl Editor {
                 let done = primary_button(&mut bar, "Done").clicked();
                 // Only what happened while the window was open, e.g. an import.
                 // The bar is behind this window, so a problem is said here too.
-                if self.messages.line() != self.preferences.status_at_open {
+                if self.core.messages.line() != self.preferences.status_at_open {
                     bar.add_space(space::XL);
                     bar.add(
                         egui::Label::new(
-                            egui::RichText::new(self.messages.line())
+                            egui::RichText::new(self.core.messages.line())
                                 .size(text::LABEL)
                                 .color(palette.tone(Tone::SECONDARY)),
                         )
@@ -728,7 +729,8 @@ impl Editor {
                 && let Some(library) = &mut self.library
                 && let Err(e) = library.set_sidecar_settings(next)
             {
-                self.messages
+                self.core
+                    .messages
                     .fail(format!("Sidecar settings not saved: {e:#}"));
             }
             if retry_now && let Some(library) = &mut self.library {
@@ -831,7 +833,7 @@ impl Editor {
                 PreviewKind::OneToOne => "1:1 previews cleared",
             }
             .into();
-            self.messages.done(text);
+            self.core.messages.done(text);
             self.preferences.usage.preview_kinds = preview_kinds.map(|kinds| match kind {
                 PreviewKind::Standard => crate::catalog::preview_cache::PreviewUsage {
                     standard: 0,
@@ -921,7 +923,9 @@ impl Editor {
                 .changed()
                 && let Err(e) = import.save_in(&crate::environment::data_dir())
             {
-                self.messages.fail(format!("Preferences not saved: {e:#}"));
+                self.core
+                    .messages
+                    .fail(format!("Preferences not saved: {e:#}"));
             }
         });
         form_row(ui, "", |ui| {
@@ -1240,7 +1244,7 @@ impl Editor {
         if purge {
             let removed = self.core.libraries.decoded.purge();
             let denoised = self.ai_denoise_cache().purge();
-            self.messages.done(format!(
+            self.core.messages.done(format!(
                 "Purged {} and {} from the cache",
                 plural(removed, "photo", "photos"),
                 plural(denoised, "AI Denoise result", "AI Denoise results")
@@ -1329,14 +1333,15 @@ impl Editor {
         let removed = match self.core.libraries.decoded.relocate(folder.as_deref()) {
             Ok(removed) => removed,
             Err(e) => {
-                self.messages
+                self.core
+                    .messages
                     .fail(format!("The cache can't be moved there: {e}"));
                 return;
             }
         };
         // AI Denoise's results follow, in a subfolder of their own.
         if let Err(e) = self.ai_denoise_cache().relocate(folder.as_deref()) {
-            self.messages.fail(format!(
+            self.core.messages.fail(format!(
                 "AI Denoise results stay in {}: {e}",
                 self.ai_denoise_cache().dir().display()
             ));
@@ -1355,9 +1360,9 @@ impl Editor {
             Err(e) => format!("Cache folder not saved: {e:#}"),
         };
         if saved.is_ok() {
-            self.messages.done(moved);
+            self.core.messages.done(moved);
         } else {
-            self.messages.fail(moved);
+            self.core.messages.fail(moved);
         }
         self.measure_usage();
     }
@@ -1678,7 +1683,7 @@ mod tests {
         let chosen = dir.path().join("other drive");
         std::fs::create_dir(&chosen).unwrap();
         e.move_decode_cache(Some(chosen.clone()));
-        assert!(!entry.exists(), "{}", e.messages.line());
+        assert!(!entry.exists(), "{}", e.core.messages.line());
         assert_eq!(
             worker.dir(),
             chosen.join(crate::decode_cache::CHOSEN_SUBFOLDER)
@@ -1717,9 +1722,9 @@ mod tests {
         e.move_decode_cache(Some(dir.path().join("missing")));
         assert_eq!(e.core.libraries.decoded.folder(), Some(current));
         assert!(
-            e.messages.line().contains("can't be moved"),
+            e.core.messages.line().contains("can't be moved"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
     }
 

@@ -187,7 +187,8 @@ impl Editor {
         // The profiles are imported to the first data folder, which the
         // environment always names.
         let Some(library) = self.core.libraries.profiles.manager() else {
-            self.messages
+            self.core
+                .messages
                 .note("Camera profiles can't be managed without a data folder.");
             return;
         };
@@ -306,9 +307,9 @@ impl Editor {
             self.list_profiles_after_import();
         }
         match done.said {
-            Ok(said) if !said.is_empty() => self.messages.done(said),
+            Ok(said) if !said.is_empty() => self.core.messages.done(said),
             Ok(_) => {}
-            Err(why) => self.messages.fail(why),
+            Err(why) => self.core.messages.fail(why),
         }
     }
     fn toggle_hidden(&mut self, group: &str) {

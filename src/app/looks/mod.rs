@@ -298,7 +298,9 @@ impl Editor {
         if let Some(view) = view_chosen {
             self.looks.view = view;
             if let Err(e) = self.save_session() {
-                self.messages.fail(format!("Look view not saved: {e:#}"));
+                self.core
+                    .messages
+                    .fail(format!("Look view not saved: {e:#}"));
             }
         }
         if let Some(key) = asked.starred {

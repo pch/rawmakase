@@ -41,7 +41,7 @@ fn undo_brings_back_a_range_rejected_under_the_unflagged_filter() -> anyhow::Res
     assert_eq!(library.selected(), Some(ids[3]));
     assert_eq!(library.selected_photos(), ids[1..4]);
     assert!(library.session.photos().iter().all(|p| p.flag == 0));
-    assert!(e.messages.line().starts_with("Undo 3 photos"));
+    assert!(e.core.messages.line().starts_with("Undo 3 photos"));
     e.redo();
     let library = e.library.as_ref().unwrap();
     assert_eq!(library.shown().len(), 2);
@@ -406,7 +406,7 @@ fn a_copy_removed_when_the_catalog_cannot_be_read_again_still_leaves_undo() -> a
         catalog.photos()?.iter().all(|p| p.id != copy),
         "the copy is removed"
     );
-    let status = editor.messages.line().to_string();
+    let status = editor.core.messages.line().to_string();
     editor
         .library
         .as_mut()

@@ -510,7 +510,7 @@ impl Editor {
                 SyncRestored::Failed => false,
                 SyncRestored::UsedUp => true,
                 SyncRestored::Done => {
-                    self.messages.note(format!(
+                    self.core.messages.note(format!(
                         "{verb} {} ({})",
                         sync.change.name(),
                         crate::app::ui::widgets::plural(sync.edits.len(), "photo", "photos")
@@ -558,7 +558,7 @@ impl Editor {
                     self.clear_hover_preview();
                     self.ensure_analysis();
                     self.schedule();
-                    self.messages.note(match synced {
+                    self.core.messages.note(match synced {
                         Some(sync) if restored == SyncRestored::Done => format!(
                             "{verb} in Develop and on {} synced",
                             crate::app::ui::widgets::plural(sync.edits.len(), "photo", "photos")
@@ -569,7 +569,8 @@ impl Editor {
                 }
                 // The photo was closed since: save the state and open it.
                 let Some(id) = *photo else {
-                    self.messages
+                    self.core
+                        .messages
                         .warn(format!("{verb}: that photo is no longer open"));
                     return true;
                 };
@@ -582,7 +583,8 @@ impl Editor {
                     return false;
                 };
                 let Some(path) = library.photo(id).map(|p| p.path.clone()) else {
-                    self.messages
+                    self.core
+                        .messages
                         .warn(format!("{verb}: that photo is no longer in the catalog"));
                     return true;
                 };
@@ -605,7 +607,7 @@ impl Editor {
                 let (source, export) = match read {
                     Ok(read) => read,
                     Err(e) => {
-                        self.messages.fail(format!("{verb} failed: {e}"));
+                        self.core.messages.fail(format!("{verb} failed: {e}"));
                         return false;
                     }
                 };
@@ -634,7 +636,7 @@ impl Editor {
                             .session
                             .change_edits(&[crate::catalog::EditChange::Save(&save)])
                         {
-                            self.messages.fail(format!("{verb} failed: {e}"));
+                            self.core.messages.fail(format!("{verb} failed: {e}"));
                             return false;
                         }
                     }
@@ -685,12 +687,13 @@ impl Editor {
             Ok(()) => {}
             // Nothing to return to: the command is used up, not retried.
             Err(e @ crate::app::library::sync::SyncRestoreError::PhotoRemoved) => {
-                self.messages
+                self.core
+                    .messages
                     .fail(format!("{verb} {}: {e}", sync.change.name()));
                 return SyncRestored::UsedUp;
             }
             Err(e) => {
-                self.messages.fail(format!("{verb} failed: {e}"));
+                self.core.messages.fail(format!("{verb} failed: {e}"));
                 return SyncRestored::Failed;
             }
         }
@@ -736,7 +739,7 @@ impl Editor {
             return false;
         };
         if let Err(e) = write(library) {
-            self.messages.fail(format!("{verb} failed: {e}"));
+            self.core.messages.fail(format!("{verb} failed: {e}"));
             return false;
         }
         match develop {
@@ -748,7 +751,7 @@ impl Editor {
                 }
             }
         }
-        self.messages.note(format!("{verb} {summary}"));
+        self.core.messages.note(format!("{verb} {summary}"));
         true
     }
     /// Shows `photo` in Develop, keeping its edit when it is already open.

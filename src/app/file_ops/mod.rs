@@ -1937,7 +1937,7 @@ impl Editor {
         // Saved before the photos are chosen: saving the open edit or a
         // metadata draft can change which photos a smart collection shows.
         if !self.flush() {
-            self.messages.fail(format!(
+            self.core.messages.fail(format!(
                 "The open photo's edit could not be saved; {}",
                 Verb::Delete { rejected: true }.nothing()
             ));
@@ -1947,13 +1947,14 @@ impl Editor {
             return;
         };
         if !library.source_settled() {
-            self.messages
+            self.core
+                .messages
                 .warn("This smart collection is still updating; try again in a moment");
             return;
         }
         let rejected = library.rejected_in_source();
         if rejected.is_empty() {
-            self.messages.warn("No rejected photos here");
+            self.core.messages.warn("No rejected photos here");
         } else {
             self.request_photo_delete(rejected, true);
         }
@@ -2004,7 +2005,7 @@ impl Editor {
             self.file_ops.state = State::Idle;
         }
         if self.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
-            self.messages.warn("Finish what is running first");
+            self.core.messages.warn("Finish what is running first");
             return;
         }
         let Some(location) = self
@@ -2017,7 +2018,7 @@ impl Editor {
         // Saved first, with nothing processed in between: a failed save
         // stops here.
         if !self.flush() {
-            self.messages.fail(format!(
+            self.core.messages.fail(format!(
                 "The open photo's edit could not be saved; {}",
                 verb.nothing()
             ));
@@ -2180,7 +2181,7 @@ impl Editor {
                     Some(s) => format!("{}: {}", verb.nothing_to(), s.reason),
                     None => verb.nothing_to().into(),
                 };
-                self.messages.warn(text);
+                self.core.messages.warn(text);
                 self.release_files();
             }
             Ok(Planned {
@@ -2208,7 +2209,7 @@ impl Editor {
                 }
             }
             Err(e) => {
-                self.messages.fail(format!("{}: {e}", verb.failed()));
+                self.core.messages.fail(format!("{}: {e}", verb.failed()));
                 self.release_files();
             }
         }
@@ -2347,7 +2348,7 @@ impl Editor {
         // Still the catalog it was planned for, not read again since.
         let current = self.library.as_ref().map(|l| l.session.generation());
         if !self.showing_catalog(&catalog) || current != Some(generation) {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "The catalog changed; {}. Try again.",
                 verb.nothing()
             ));
@@ -2451,7 +2452,7 @@ impl Editor {
             // the photos may be gone or moved, so all are forgotten as if
             // they were, and the catalog's own lists say where they are.
             (_, Err(e)) => {
-                self.messages.fail(format!(
+                self.core.messages.fail(format!(
                     "The file operation stopped ({e}); the catalog was read again"
                 ));
                 self.forget_removed_photos(&photos);
@@ -2462,9 +2463,9 @@ impl Editor {
         };
         let summary = summary_of(&outcome, &verb);
         match outcome_level(&outcome) {
-            Level::Failure => self.messages.fail(summary),
-            Level::Warning => self.messages.warn(summary),
-            _ => self.messages.done(summary),
+            Level::Failure => self.core.messages.fail(summary),
+            Level::Warning => self.core.messages.warn(summary),
+            _ => self.core.messages.done(summary),
         }
         // The tree's selection and unfolded folders follow a folder renamed
         // or moved (a merged one's folders moving whole don't move it).
@@ -2654,7 +2655,7 @@ impl Editor {
             return;
         };
         if let Err(e) = library.reread_after(removed, moved) {
-            self.messages.fail(format!(
+            self.core.messages.fail(format!(
                 "Done, but the catalog could not be read again: {e:#}"
             ));
             return;
@@ -2800,9 +2801,9 @@ impl Editor {
             && self.document.catalog_photo == Some(id)
         {
             // What the operation did stays on the top bar.
-            let line = self.messages.saved_line();
+            let line = self.core.messages.saved_line();
             self.load_raw(path, Some(id));
-            self.messages.restore_line(line);
+            self.core.messages.restore_line(line);
         }
     }
 }

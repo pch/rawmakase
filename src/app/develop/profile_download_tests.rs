@@ -236,7 +236,7 @@ fn a_download_finishing_after_the_user_moved_on_only_installs() {
         assert_eq!(*e.document.edit.recipe(), recipe, "{what}");
         assert_eq!(steps(&e), before, "{what}");
         assert_eq!(e.document.edit.save_state().needs_save(), saving, "{what}");
-        assert!(e.messages.line().contains("installed"), "{what}");
+        assert!(e.core.messages.line().contains("installed"), "{what}");
     }
 }
 
@@ -268,7 +268,7 @@ fn a_download_asked_for_a_file_no_longer_as_opened_only_installs() {
         assert_eq!(*e.document.edit.recipe(), recipe, "{what}");
         assert_eq!(steps(&e), 0, "{what}");
         assert!(!e.document.edit.save_state().needs_save(), "{what}");
-        assert!(e.messages.line().contains("installed"), "{what}");
+        assert!(e.core.messages.line().contains("installed"), "{what}");
     }
 }
 
@@ -294,7 +294,7 @@ fn a_profile_file_replaced_after_installation_is_not_applied() {
     assert_eq!(*e.document.edit.recipe(), recipe);
     assert_eq!(steps(&e), 0);
     assert!(!e.document.edit.save_state().needs_save());
-    let line = e.messages.line();
+    let line = e.core.messages.line();
     assert!(
         line.contains("changed") && !line.contains("applied, from"),
         "{line}"
@@ -430,7 +430,7 @@ fn failures_cancellation_and_stale_completions_clear_busy_state_and_leave_a_retr
     e.profile_downloaded(current, Err("connection lost".into()));
     assert!(!e.profile_download.task.is_running());
     assert!(!downloading(&e));
-    assert!(e.messages.line().contains("connection lost"));
+    assert!(e.core.messages.line().contains("connection lost"));
     assert_eq!(*e.document.edit.recipe(), recipe);
     e.assume_catalogue_profiles_available();
     let offer = e.profile_offer().expect("the failed download's offer");
@@ -488,7 +488,7 @@ fn a_panicking_profile_worker_reports_failure_and_clears_busy_state() {
     e.tx.send(stale()).unwrap();
     e.events(&ctx);
     assert!(e.profile_download.task.is_running());
-    assert!(!e.messages.line().contains("an earlier job's failure"));
+    assert!(!e.core.messages.line().contains("an earlier job's failure"));
     e.tx.send(stale()).unwrap();
     drop(held);
     // Waits for this job's completion alone; whatever arrives first is passed on
@@ -518,7 +518,7 @@ fn a_panicking_profile_worker_reports_failure_and_clears_busy_state() {
     }
     e.events(&ctx);
     assert!(!e.profile_download.task.is_running());
-    assert!(e.messages.line().contains("lost profile worker"));
+    assert!(e.core.messages.line().contains("lost profile worker"));
 }
 
 #[test]
@@ -676,7 +676,7 @@ fn an_installed_profile_is_checked_again_before_it_applies_without_a_download() 
     assert!(!e.profile_download.task.is_running(), "no download");
     assert_eq!(steps(&e), 0);
     assert_eq!(*e.document.edit.recipe(), recipe);
-    assert!(e.messages.line().contains("no longer installed"));
+    assert!(e.core.messages.line().contains("no longer installed"));
 }
 
 #[test]
@@ -820,13 +820,16 @@ fn manual_imports_during_a_download_wait_or_proceed_and_are_never_dropped_silent
         (ImportKind::CameraProfiles, "picked.dcp"),
         (ImportKind::Presets, "picked.xmp"),
     ] {
-        e.messages.clear_line();
+        e.core.messages.clear_line();
         e.import(kind, vec![dir.path().join(file)], &ctx);
         assert!(e.importing.is_none(), "{file}");
         assert!(
-            e.messages.line().contains("Import again when it finishes"),
+            e.core
+                .messages
+                .line()
+                .contains("Import again when it finishes"),
             "{file}: {}",
-            e.messages.line()
+            e.core.messages.line()
         );
     }
     // A lens profile import doesn't touch the profile library: it starts.
@@ -864,5 +867,10 @@ fn a_download_asked_for_during_an_import_says_why_it_did_not_start() {
     let (reviewed, _) = reviewed();
     e.download_profile_using(reviewed, &ctx, waits);
     assert!(!e.profile_download.task.is_running());
-    assert!(e.messages.line().contains("wait for the import to finish"));
+    assert!(
+        e.core
+            .messages
+            .line()
+            .contains("wait for the import to finish")
+    );
 }

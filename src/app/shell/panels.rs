@@ -103,7 +103,9 @@ impl Editor {
     }
     fn save_panels(&mut self) {
         if let Err(e) = self.save_session() {
-            self.messages.warn(format!("Panel layout not saved: {e:#}"));
+            self.core
+                .messages
+                .warn(format!("Panel layout not saved: {e:#}"));
         }
     }
     /// Tab, Shift+Tab, F6–F8 and Shift+F8 (Develop's tab panel), and L for

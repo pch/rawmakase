@@ -86,14 +86,15 @@ impl crate::app::Editor {
             return;
         }
         if *sampled != *self.document.edit.recipe() {
-            self.messages
+            self.core
+                .messages
                 .warn("The photo changed while sampling; pick the color again");
             return;
         }
         let source = match result {
             Ok(source) => source,
             Err(e) => {
-                self.messages.fail(e);
+                self.core.messages.fail(e);
                 return;
             }
         };
@@ -111,7 +112,7 @@ impl crate::app::Editor {
                 let step = crate::app::history::Step::new("Point Color", "Add Swatch");
                 self.change_edit(Some(step), |r| r.point_colors = swatches);
             }
-            Err(refusal) => self.messages.warn(refusal.message()),
+            Err(refusal) => self.core.messages.warn(refusal.message()),
         }
     }
 }

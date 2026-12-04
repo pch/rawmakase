@@ -82,7 +82,7 @@ impl Editor {
                     shown
                 });
                 if let Some(issue) = issue {
-                    self.messages.warn(issue.message());
+                    self.core.messages.warn(issue.message());
                 }
             }
             return;
@@ -115,7 +115,7 @@ impl Editor {
         let corrections = match result {
             Ok(c) => c,
             Err(e) => {
-                self.messages.fail(e);
+                self.core.messages.fail(e);
                 return;
             }
         };
@@ -145,7 +145,7 @@ impl Editor {
             store(before, false);
         }
         if let Some(issue) = issue {
-            self.messages.warn(issue.message());
+            self.core.messages.warn(issue.message());
         }
         self.schedule();
     }

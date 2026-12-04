@@ -297,7 +297,8 @@ impl Editor {
                 }
                 message => {
                     if let Err(error) = self.control_messages(vec![message], ctx) {
-                        self.messages
+                        self.core
+                            .messages
                             .warn(format!("Control surface: {}", error.message));
                     }
                 }
@@ -442,7 +443,7 @@ impl Editor {
             };
             match DeviceOp::from_protocol(op).and_then(|op| self.device_operate(source, op, &ctx)) {
                 Ok(_) => applied += 1,
-                Err(error) => self.messages.warn(format!("{who}: {}", error.message)),
+                Err(error) => self.core.messages.warn(format!("{who}: {}", error.message)),
             }
         }
         Ok(Operated { applied })

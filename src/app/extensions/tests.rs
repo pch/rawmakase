@@ -1292,7 +1292,7 @@ fn undoing_a_proposal_whose_photo_is_gone_names_the_command() {
             },
         )));
     e.undo();
-    let line = e.messages.line().to_string();
+    let line = e.core.messages.line().to_string();
     assert!(line.starts_with("Undo Brighten:"), "{line}");
 }
 
@@ -2189,7 +2189,7 @@ fn an_extension_that_cant_be_read_is_listed_on_the_page() {
         e.extension_page.problems()
     );
     assert!(
-        e.messages.line().is_empty() || !e.messages.line().contains("retouch-generator"),
+        e.core.messages.line().is_empty() || !e.core.messages.line().contains("retouch-generator"),
         "not cut short in the status line"
     );
 }

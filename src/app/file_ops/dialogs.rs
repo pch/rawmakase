@@ -116,7 +116,7 @@ impl Editor {
     /// way; says so when there is.
     fn idle_catalog(&mut self) -> Option<CatalogLocation> {
         if self.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
-            self.messages.warn("Finish what is running first");
+            self.core.messages.warn("Finish what is running first");
             return None;
         }
         self.library
@@ -362,7 +362,7 @@ impl Editor {
         match unfinished {
             Some(Ok(true)) => {}
             Some(Err(e)) => {
-                self.messages.fail(format!(
+                self.core.messages.fail(format!(
                     "Unfinished file operations could not be checked: {e:#}"
                 ));
                 return;
@@ -372,7 +372,7 @@ impl Editor {
         // Nothing is busy, so a save that fails won't go through next
         // frame either: given up once, not tried every frame.
         if !self.flush() {
-            self.messages.fail("Unfinished file operations weren't checked: the open photo couldn't be saved. Open the catalog again to check them.");
+            self.core.messages.fail("Unfinished file operations weren't checked: the open photo couldn't be saved. Open the catalog again to check them.");
             return;
         }
         if !self.activity.begin_file_change() {
@@ -444,7 +444,7 @@ impl Editor {
                     .filter(|i| !matches!(i.result, ItemResult::Unchanged(_)))
                     .count();
                 if finished > 0 {
-                    self.messages.done(format!(
+                    self.core.messages.done(format!(
                         "Finished {} a crash left",
                         widgets::plural(finished, "file operation", "file operations")
                     ));
@@ -463,7 +463,7 @@ impl Editor {
             }
             Ok(None) => self.release_files(),
             Err(e) => {
-                self.messages.fail(format!(
+                self.core.messages.fail(format!(
                     "Unfinished file operations could not be checked: {e}"
                 ));
                 self.release_files();
@@ -605,7 +605,8 @@ impl Editor {
             Some(Decided::Later) => self.file_ops.state = State::Idle,
             Some(Decided::Reveal(path)) => {
                 if let Err(e) = crate::platform::reveal::reveal(&path) {
-                    self.messages
+                    self.core
+                        .messages
                         .fail(format!("Could not show {}: {e}", path.display()));
                 }
             }
@@ -622,7 +623,7 @@ impl Editor {
             return;
         };
         if self.activity.is_busy() || !self.flush() || !self.activity.begin_file_change() {
-            self.messages.warn("Finish what is running first");
+            self.core.messages.warn("Finish what is running first");
             self.file_ops.state = State::Unfinished { catalog, items };
             return;
         }
@@ -698,17 +699,17 @@ impl Editor {
         match resolved {
             Ok(outcome) => {
                 match &outcome.result {
-                    ItemResult::Unchanged(_) => self.messages.done("Put back where it was"),
-                    ItemResult::Kept => self.messages.done("Kept as it is"),
+                    ItemResult::Unchanged(_) => self.core.messages.done("Put back where it was"),
+                    ItemResult::Kept => self.core.messages.done("Kept as it is"),
                     ItemResult::Created { .. } => {
-                        self.messages.done("Added the folder to the catalog")
+                        self.core.messages.done("Added the folder to the catalog")
                     }
-                    ItemResult::Removed => self.messages.done("Removed from the catalog"),
-                    ItemResult::Deleted => self.messages.done("Deleted permanently"),
+                    ItemResult::Removed => self.core.messages.done("Removed from the catalog"),
+                    ItemResult::Deleted => self.core.messages.done("Deleted permanently"),
                     ItemResult::NeedsRecovery(why) => {
-                        self.messages.fail(format!("Still unfinished: {why}"))
+                        self.core.messages.fail(format!("Still unfinished: {why}"))
                     }
-                    _ => self.messages.done("Decided"),
+                    _ => self.core.messages.done("Decided"),
                 }
                 match &outcome.result {
                     ItemResult::NeedsRecovery(why) => {
@@ -723,7 +724,7 @@ impl Editor {
                     stopped: None,
                 });
             }
-            Err(e) => self.messages.fail(format!("Not decided: {e}")),
+            Err(e) => self.core.messages.fail(format!("Not decided: {e}")),
         }
         self.release_files();
         if !items.is_empty() {

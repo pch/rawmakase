@@ -255,7 +255,7 @@ impl Editor {
         if !self.activity.begin_dialog() {
             return;
         }
-        self.messages.note("Opening catalog…");
+        self.core.messages.note("Opening catalog…");
         let tx = self.tx.clone();
         let (libraries, keyword_sets) =
             (self.core.libraries.clone(), self.core.keyword_sets.clone());
@@ -343,7 +343,7 @@ impl Editor {
             CatalogDialog::ImportCatalog => {
                 if self.library.is_none() {
                     self.activity.finish_dialog();
-                    self.messages.fail("Open a catalog first");
+                    self.core.messages.fail("Open a catalog first");
                     return;
                 }
                 self.request_file_dialog(
@@ -359,7 +359,7 @@ impl Editor {
             CatalogDialog::Folder(action) => {
                 let Some(library) = &self.library else {
                     self.activity.finish_dialog();
-                    self.messages.fail("Open a catalog first");
+                    self.core.messages.fail("Open a catalog first");
                     return;
                 };
                 let current = library.session.catalog().location().clone();
@@ -654,7 +654,7 @@ impl Editor {
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
         else {
-            self.messages.warn("Open a catalog first");
+            self.core.messages.warn("Open a catalog first");
             return;
         };
         if !self.ready_for_catalog() || !self.activity.begin_folder_change() {
@@ -744,14 +744,17 @@ impl Editor {
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
         else {
-            self.messages.warn("Open or create a catalog to add photos");
+            self.core
+                .messages
+                .warn("Open or create a catalog to add photos");
             return;
         };
         // A folder change: closing the window waits for it.
         if folders.is_empty() || !self.ready_for_catalog() || !self.activity.begin_folder_change() {
             return;
         }
-        self.messages
+        self.core
+            .messages
             .note(format!("Adding {} folders to the Library…", folders.len()));
         let tx = self.tx.clone();
         let (libraries, keyword_sets) =
@@ -851,7 +854,8 @@ impl Editor {
                 // The catalog is still opening; add the photo once it is ready.
                 self.waiting.open_once_ready(path);
             } else {
-                self.messages
+                self.core
+                    .messages
                     .warn(format!("Open or create a catalog to edit {name}"));
             }
             return;
@@ -868,10 +872,13 @@ impl Editor {
             return;
         }
         if is_folder {
-            self.messages.note(format!("Adding {name} to the Library…"));
+            self.core
+                .messages
+                .note(format!("Adding {name} to the Library…"));
         } else {
             self.waiting.open_once_added(path);
-            self.messages
+            self.core
+                .messages
                 .note(format!("Adding {name}'s folder to the Library…"));
         }
         let tx = self.tx.clone();
@@ -961,7 +968,7 @@ impl Editor {
                     }
                     _ => format!("{name} could not be added to the Library"),
                 };
-                self.messages.fail(text);
+                self.core.messages.fail(text);
             }
         }
     }
@@ -977,7 +984,7 @@ impl Editor {
         if let Some(Err(refusal)) = from {
             // In the top bar, so the click is seen to have been answered, and the
             // right-click it may ask for can be made at once.
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "{} can't be opened: {}",
                 p.filename,
                 refusal.detail()
@@ -1064,13 +1071,15 @@ impl Editor {
                 return;
             }
             _ if self.activity.is_busy() => {
-                self.messages
+                self.core
+                    .messages
                     .warn("Virtual copy not made: wait for the work in progress to finish.");
                 return;
             }
             // Flushing says why the edit was not saved.
             _ if !self.flush() => {
-                self.messages
+                self.core
+                    .messages
                     .fail("Virtual copy not made: unsaved changes could not be saved first.");
                 return;
             }
@@ -1088,7 +1097,7 @@ impl Editor {
         };
         match result {
             Ok(open) => {
-                self.messages.absorb(&mut library.messages);
+                self.core.messages.absorb(&mut library.messages);
                 // A copy the Library could not list yet is not opened.
                 if let Some(id) = open
                     && self.module == Module::Develop
@@ -1096,7 +1105,10 @@ impl Editor {
                     self.develop_catalog_photo(id);
                 }
             }
-            Err(e) => self.messages.fail(format!("Virtual copy failed: {e:#}")),
+            Err(e) => self
+                .core
+                .messages
+                .fail(format!("Virtual copy failed: {e:#}")),
         }
     }
     /// Create Collection with Make new virtual copies: the open edit is
@@ -1107,13 +1119,15 @@ impl Editor {
         asked: crate::app::library::NewCollection,
     ) {
         if self.activity.is_busy() {
-            self.messages
+            self.core
+                .messages
                 .warn("Collection not made: wait for the work in progress to finish.");
             return;
         }
         // Flushing says why the edit was not saved.
         if !self.flush() {
-            self.messages
+            self.core
+                .messages
                 .fail("Collection not made: unsaved changes could not be saved first.");
             return;
         }
@@ -1131,7 +1145,7 @@ impl Editor {
                 .messages
                 .fail(format!("Collections not changed: {e:#}")),
         }
-        self.messages.absorb(&mut library.messages);
+        self.core.messages.absorb(&mut library.messages);
     }
     /// Asks before removing a virtual copy, as Lightroom does; a copy shown
     /// in Develop gives way to its master.
@@ -1215,7 +1229,7 @@ impl Editor {
         };
         // Confirmed after another catalog opened: its ids are not these.
         if library.session.catalog().location() != &removal.catalog {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "{} was not removed: another catalog is open now",
                 removal.name
             ));
@@ -1223,8 +1237,8 @@ impl Editor {
         }
         if let Some(root) = removal.empty_root {
             match library.remove_empty_root(root, &removal.name) {
-                Ok(()) => self.messages.absorb(&mut library.messages),
-                Err(e) => self.messages.fail(format!("Root not removed: {e:#}")),
+                Ok(()) => self.core.messages.absorb(&mut library.messages),
+                Err(e) => self.core.messages.fail(format!("Root not removed: {e:#}")),
             }
             return;
         }
@@ -1232,7 +1246,7 @@ impl Editor {
             // Removed, even if the catalog could not be read again: their ids
             // may be given to new photos, so nothing may keep them.
             Ok(removed) => {
-                self.messages.absorb(&mut library.messages);
+                self.core.messages.absorb(&mut library.messages);
                 for &id in &removed.value {
                     self.forget_preview_intent(id);
                     self.undo_log.forget_photo(id);
@@ -1254,7 +1268,10 @@ impl Editor {
                     self.close_removed_document();
                 }
             }
-            Err(e) => self.messages.fail(format!("Folder not removed: {e:#}")),
+            Err(e) => self
+                .core
+                .messages
+                .fail(format!("Folder not removed: {e:#}")),
         }
     }
     /// Closes the open photo, removed from the catalog or its unsaved change
@@ -1268,7 +1285,7 @@ impl Editor {
     /// tools and selection go with it. Opening another photo instead goes through
     /// `load_raw`, whose new load supersedes this one's.
     pub(in crate::app) fn close_document(&mut self) {
-        self.messages.document_closed();
+        self.core.messages.document_closed();
         self.selection.clear_document();
         self.ai_remove.clear_document();
         self.document.close();
@@ -1311,7 +1328,7 @@ impl Editor {
             return;
         };
         library.read_metadata_from_files(&ids).ok();
-        self.messages.absorb(&mut library.messages);
+        self.core.messages.absorb(&mut library.messages);
     }
     /// Removes virtual copy `id` once confirmed.
     pub(in crate::app) fn remove_virtual_copy(&mut self, id: PhotoId) {
@@ -1326,7 +1343,7 @@ impl Editor {
             // be given to the next new photo, so nothing may keep it.
             Ok(removed) => {
                 let master = removed.value;
-                self.messages.absorb(&mut library.messages);
+                self.core.messages.absorb(&mut library.messages);
                 self.forget_preview_intent(id);
                 self.undo_log.forget_photo(id);
                 // The reference, when it was this copy, goes with it.
@@ -1345,6 +1362,7 @@ impl Editor {
                 }
             }
             Err(e) => self
+                .core
                 .messages
                 .fail(format!("Virtual copy not removed: {e:#}")),
         }

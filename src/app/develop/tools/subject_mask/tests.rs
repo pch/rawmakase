@@ -317,7 +317,7 @@ fn pump(e: &mut Editor, what: &str, done: impl Fn(&Editor) -> bool) {
         assert!(
             Instant::now() < until,
             "timed out waiting for {what}: {}",
-            e.messages.line()
+            e.core.messages.line()
         );
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -350,7 +350,11 @@ fn answered(e: &mut Editor) {
 }
 fn aim(e: &mut Editor, request: Request) {
     e.begin_aiming(request);
-    assert!(e.selection.prompting.is_some(), "{}", e.messages.line());
+    assert!(
+        e.selection.prompting.is_some(),
+        "{}",
+        e.core.messages.line()
+    );
 }
 /// The raster of component `component` of mask `mask`.
 fn raster(e: &Editor, mask: usize, component: usize) -> BitmapMask {
@@ -515,7 +519,7 @@ fn a_full_mask_refuses_another_component_for_the_component_limit() {
     e.request_selection(request);
     assert!(e.selection.pending.is_none());
     assert_eq!(e.document.edit.recipe().masks, before);
-    assert_eq!(e.messages.line(), "A mask holds up to 32 components");
+    assert_eq!(e.core.messages.line(), "A mask holds up to 32 components");
 }
 
 /// A failed selection's card keeps its request. Tried again once the mask it
@@ -551,15 +555,15 @@ fn a_retry_for_a_mask_that_is_gone_says_the_masks_changed() {
     assert!(e.selection.pending.is_none());
     assert!(e.document.edit.recipe().masks.is_empty());
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "The masks changed. Start Subject again from the mask you want."
     );
     // Refining a component that is gone is refused before it runs too.
-    e.messages.clear_line();
+    e.core.messages.clear_line();
     e.request_selection(refining);
     assert!(e.selection.pending.is_none());
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "The masks changed. Start Subject again from the mask you want."
     );
 }
@@ -655,7 +659,7 @@ fn failures_and_cancellation_record_no_edit() {
         e.selection.failure.as_ref().map(|f| &f.failure),
         Some(&Failure::NoSubject)
     );
-    assert_eq!(e.messages.line(), "No person or animal found");
+    assert_eq!(e.core.messages.line(), "No person or animal found");
     assert!(e.selection.running().is_none());
 
     e.selection.failure = None;
@@ -744,7 +748,7 @@ fn a_new_masks_result_is_applied_over_masks_added_meanwhile() {
     });
     finish(e, g, Ok(generated(50)));
     let masks = &e.document.edit.recipe().masks;
-    assert_eq!(masks.len(), 2, "{}", e.messages.line());
+    assert_eq!(masks.len(), 2, "{}", e.core.messages.line());
     assert!(matches!(
         masks[0].components[0].shape,
         MaskShape::Linear { .. }
@@ -1271,7 +1275,7 @@ fn trying_again_once_the_mask_aimed_at_is_gone_ends_the_aiming() {
     assert!(e.selection.failure.is_none());
     assert!(e.selection.prompting.is_none(), "aiming ended");
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "The masks changed. Start Subject again from the mask you want."
     );
 }
@@ -1344,9 +1348,9 @@ fn a_setup_finishing_during_another_selection_says_to_ask_again() {
     );
     assert_eq!(e.selection.prompt, None);
     assert!(
-        e.messages.line().contains("Select Subject again"),
+        e.core.messages.line().contains("Select Subject again"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     finish(e, g, Err(Failure::Cancelled));
 }
@@ -1451,7 +1455,7 @@ fn sky_is_a_plain_mask_of_its_own_and_background_is_the_inverted_subject() {
     // A photo without sky says so and adds nothing.
     let g = begin(e, sky(e));
     finish(e, g, Err(Failure::NoSky));
-    assert_eq!(e.messages.line(), "No sky found");
+    assert_eq!(e.core.messages.line(), "No sky found");
     assert_eq!(e.document.edit.recipe().masks.len(), 1);
 }
 
@@ -1640,7 +1644,7 @@ fn each_tile_asks_its_generator_and_records_what_made_the_mask() {
             e.document.edit.recipe().masks.len(),
             n + 1,
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
         // The bundled generators' ids are the built-in selections' features,
         // which their rasters' input identities are made from.
@@ -1707,7 +1711,7 @@ fn a_full_photo_is_not_aimed_at() {
     e.request_selection(request);
     assert!(e.selection.prompting.is_none(), "no aiming");
     assert!(e.selection.pending.is_none());
-    assert_eq!(e.messages.line(), "A photo holds up to 16 masks");
+    assert_eq!(e.core.messages.line(), "A photo holds up to 16 masks");
 }
 
 /// A setup that resumes aiming once its download finishes asks the limit
@@ -1744,7 +1748,7 @@ fn a_setup_resumed_on_a_full_photo_starts_no_aiming() {
         Ok(serde_json::Value::Null),
     );
     assert!(e.selection.prompting.is_none(), "no aiming");
-    assert_eq!(e.messages.line(), "A photo holds up to 16 masks");
+    assert_eq!(e.core.messages.line(), "A photo holds up to 16 masks");
 }
 
 /// A failed selection's card offers to aim instead. A mask made since can
@@ -1773,7 +1777,7 @@ fn aiming_from_a_failed_selections_card_on_a_full_photo_starts_no_aiming() {
     // The card's "Click the subject…", then a click on the photo.
     e.begin_aiming(request);
     assert!(e.selection.prompting.is_none(), "no aiming");
-    assert_eq!(e.messages.line(), "A photo holds up to 16 masks");
+    assert_eq!(e.core.messages.line(), "A photo holds up to 16 masks");
     e.prompt_click([0.5, 0.5], true);
     assert!(e.selection.pending.is_none());
     assert_eq!(e.document.edit.recipe().masks, before);
@@ -1809,7 +1813,7 @@ fn an_aimed_selection_never_passes_the_limits() {
         answered(e);
     }
     assert_eq!(e.document.edit.recipe().masks, before);
-    assert_eq!(e.messages.line(), "A photo holds up to 16 masks");
+    assert_eq!(e.core.messages.line(), "A photo holds up to 16 masks");
 
     e.selection.end_prompting();
     let request = tile(
@@ -1831,14 +1835,14 @@ fn an_aimed_selection_never_passes_the_limits() {
     }
     assert_eq!(e.document.edit.recipe().masks, before);
     // The mask aimed at is still the one aimed at, now full.
-    assert_eq!(e.messages.line(), "A mask holds up to 32 components");
+    assert_eq!(e.core.messages.line(), "A mask holds up to 32 components");
     e.selection.end_prompting();
     // Aiming that would begin on a full mask, as a failed selection's card
     // or a finished setup begins it, is refused for the limit before it
     // starts.
     e.begin_aiming(request);
     assert!(e.selection.prompting.is_none(), "no aiming");
-    assert_eq!(e.messages.line(), "A mask holds up to 32 components");
+    assert_eq!(e.core.messages.line(), "A mask holds up to 32 components");
     e.prompt_click([0.5, 0.5], true);
     assert!(e.selection.pending.is_none());
     assert_eq!(e.document.edit.recipe().masks, before);
@@ -1963,7 +1967,7 @@ fn background_aimed_or_refined_by_hand_asks_for_the_subject_and_stays_inverted()
         e.selection.failure.as_ref().map(|f| &f.failure),
         Some(&Failure::NoSubject)
     );
-    assert_eq!(e.messages.line(), "No person or animal found");
+    assert_eq!(e.core.messages.line(), "No person or animal found");
     assert_eq!(asked(e)[0], ("subject".to_string(), None));
     draw_masking_panel(e);
     // A box, which the stand-in fills whatever the photo.
@@ -1973,7 +1977,7 @@ fn background_aimed_or_refined_by_hand_asks_for_the_subject_and_stays_inverted()
     assert_eq!(e.selection.pending.as_ref().unwrap().request, background(e));
     answered(e);
     let c = &e.document.edit.recipe().masks[0].components[0];
-    assert!(c.invert, "{}", e.messages.line());
+    assert!(c.invert, "{}", e.core.messages.line());
     let MaskShape::Bitmap(b) = &c.shape else {
         panic!()
     };
@@ -2018,7 +2022,7 @@ fn three_masks(e: &mut Editor, kinds: [bool; 2]) {
         }
     }
     e.selection.end_prompting();
-    e.messages.clear_line();
+    e.core.messages.clear_line();
 }
 /// Runs what a click started, if anything.
 fn settle(e: &mut Editor) {
@@ -2050,7 +2054,7 @@ fn aiming_at_a_mask_that_moved_joins_it_where_it_is() {
     e.prompt_click([0.5, 0.5], true);
     settle(e);
     let masks = &e.document.edit.recipe().masks;
-    assert_eq!(masks[0].components.len(), 2, "{}", e.messages.line());
+    assert_eq!(masks[0].components.len(), 2, "{}", e.core.messages.line());
     assert_eq!(masks[1], before[1], "C is left as it was");
     assert!(e.selection.prompting.is_some(), "still aiming");
 }
@@ -2081,7 +2085,7 @@ fn refining_a_mask_that_moved_refines_it_where_it_is() {
             b.clone()
         },
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     assert_eq!(masks[1], before[1], "C is left as it was");
     assert!(e.selection.prompting.is_some());
@@ -2113,7 +2117,7 @@ fn trying_a_refine_again_after_the_masks_moved_refines_its_own_mask() {
     });
     let before = e.document.edit.recipe().masks.clone();
     e.retry_failed_selection();
-    assert!(e.selection.pending.is_some(), "{}", e.messages.line());
+    assert!(e.selection.pending.is_some(), "{}", e.core.messages.line());
     settle(e);
     let masks = &e.document.edit.recipe().masks;
     assert_ne!(masks[0], before[0], "B refined");
@@ -2142,11 +2146,11 @@ fn aiming_does_not_take_up_a_result_from_a_masks_menu() {
     e.request_selection(sky);
     answered(e);
     let before = e.document.edit.recipe().masks.clone();
-    assert_eq!(before[2].components.len(), 2, "{}", e.messages.line());
+    assert_eq!(before[2].components.len(), 2, "{}", e.core.messages.line());
     e.prompt_box([0.2, 0.2], [0.7, 0.7]);
     settle(e);
     let masks = &e.document.edit.recipe().masks;
-    assert_ne!(masks[1], before[1], "B refined: {}", e.messages.line());
+    assert_ne!(masks[1], before[1], "B refined: {}", e.core.messages.line());
     assert_eq!(masks[2], before[2], "C and its Sky are left as they were");
     assert!(e.selection.prompting.is_some());
 }
@@ -2179,7 +2183,7 @@ fn edits_to_a_masks_values_refuse_no_aimed_or_retried_selection() {
                 component: 0
             }),
             "{what}: {}",
-            e.messages.line()
+            e.core.messages.line()
         );
         answered(e);
 
@@ -2203,7 +2207,7 @@ fn edits_to_a_masks_values_refuse_no_aimed_or_retried_selection() {
             e.selection.running(),
             Some(&request),
             "{what}: {}",
-            e.messages.line()
+            e.core.messages.line()
         );
         answered(e);
     }
@@ -2235,7 +2239,7 @@ fn a_shape_edit_of_another_mask_refuses_no_kept_request() {
     aim(e, request);
     e.change_edit(None, move_a);
     e.prompt_click([0.5, 0.5], true);
-    assert!(e.selection.pending.is_some(), "{}", e.messages.line());
+    assert!(e.selection.pending.is_some(), "{}", e.core.messages.line());
     answered(e);
     assert_eq!(e.document.edit.recipe().masks[1].components.len(), 2);
 
@@ -2259,7 +2263,7 @@ fn a_shape_edit_of_another_mask_refuses_no_kept_request() {
         e.selection.running(),
         Some(&request),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     answered(e);
     assert_eq!(e.document.edit.recipe().masks[1].components.len(), 2);
@@ -2290,7 +2294,7 @@ fn a_regenerate_of_a_subject_is_never_applied_to_its_background() {
     finish(e, g, Ok(generated(71)));
     assert_eq!(e.document.edit.recipe().masks, before, "the Background");
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "The masks changed while selecting; nothing was added"
     );
     // Kept on a card.
@@ -2304,7 +2308,7 @@ fn a_regenerate_of_a_subject_is_never_applied_to_its_background() {
     assert!(e.selection.pending.is_none());
     assert_eq!(e.document.edit.recipe().masks, before);
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "The masks changed. Start Subject again from the mask you want."
     );
 }
@@ -2328,7 +2332,7 @@ fn a_result_in_flight_is_refused_once_the_masks_are_full() {
     let raster = result.id.clone();
     finish(e, g, Ok(result));
     assert_eq!(e.document.edit.recipe().masks, before);
-    assert_eq!(e.messages.line(), "A photo holds up to 16 masks");
+    assert_eq!(e.core.messages.line(), "A photo holds up to 16 masks");
     assert!(!mask_assets::is_held(&raster), "its raster let go of");
 
     let mut f = fixture(0.38);
@@ -2350,7 +2354,7 @@ fn a_result_in_flight_is_refused_once_the_masks_are_full() {
     let before = e.document.edit.recipe().masks.clone();
     finish(e, g, Ok(generated(81)));
     assert_eq!(e.document.edit.recipe().masks, before);
-    assert_eq!(e.messages.line(), "A mask holds up to 32 components");
+    assert_eq!(e.core.messages.line(), "A mask holds up to 32 components");
 }
 
 /// A result in flight for B, a component to add or a raster to refine,
@@ -2415,7 +2419,7 @@ fn a_refine_of_a_gradient_is_refused() {
     settle(e);
     assert_eq!(e.document.edit.recipe().masks, before);
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "The masks changed. Start Subject again from the mask you want."
     );
 }
@@ -2515,9 +2519,9 @@ fn each_selection_asks_for_its_own_models_once_and_then_runs() {
     });
     assert_eq!(e.selection.prompt, None);
     assert!(
-        e.messages.line().contains("selected"),
+        e.core.messages.line().contains("selected"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     // Sky asks for its own.
     e.request_selection(sky(e));
@@ -2572,7 +2576,7 @@ fn a_selection_runs_through_the_remote_worker_into_one_mask() {
         e.document.edit.recipe().masks.len(),
         1,
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     assert_eq!(e.selection.prompt, None, "nothing to download");
     let b = raster(e, 0, 0);
@@ -2600,7 +2604,7 @@ fn a_selection_runs_through_the_remote_worker_into_one_mask() {
     let before = e.document.edit.recipe().clone();
     e.request_selection(background(e));
     e.cancel_selection();
-    assert_eq!(e.messages.line(), "Selection cancelled");
+    assert_eq!(e.core.messages.line(), "Selection cancelled");
     pump(e, "the cancel to reach the program", |e| {
         e.extensions.mask_ledger(ID).unwrap().in_use() == 0
     });
@@ -2799,14 +2803,18 @@ fn the_real_model_selects_through_the_extension_and_the_mask_changes_the_render(
     while !settled(e) {
         e.events(&ctx);
         e.extensions_frame(&ctx);
-        assert!(Instant::now() < until, "no result: {}", e.messages.line());
+        assert!(
+            Instant::now() < until,
+            "no result: {}",
+            e.core.messages.line()
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(
         e.document.edit.recipe().masks.len(),
         1,
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     // The mask selects part of the photo: lift it and compare the two regions.
     let mut recipe = e.document.edit.recipe().clone();

@@ -26,7 +26,9 @@ impl Editor {
             return;
         };
         if let Err(e) = library.commit_drafts() {
-            self.messages.fail(format!("Metadata not saved: {e:#}"));
+            self.core
+                .messages
+                .fail(format!("Metadata not saved: {e:#}"));
             return;
         }
         library.save_metadata_to_files(&ids);
@@ -103,7 +105,8 @@ impl Editor {
                     | Request::File(_)
             );
             if dialog && self.workspace_modal() {
-                self.messages
+                self.core
+                    .messages
                     .warn("Finish what the open window asks first, then try again.");
                 continue;
             }
@@ -332,7 +335,8 @@ impl Editor {
             // would also deselect in the grid, or pick the next spot source.
             FrameKeys::of(ctx).remove_press(&press);
             if let Err(error) = self.command_metadata(edit, None, advance) {
-                self.messages
+                self.core
+                    .messages
                     .fail(format!("Metadata could not be saved: {}", error.message));
             }
         }
@@ -502,7 +506,8 @@ impl Editor {
             library.external_editors = self.edit_in.names();
         }
         let work = self.running_work();
-        self.messages.set_work(&ctx, work);
+        self.messages_ui
+            .set_work(&ctx, &mut self.core.messages, work);
         // Strictly view-driven: acknowledge update receipt once a frame draws.
         self.acknowledge_update_receipt();
         // Checksums are read only while nothing heavier reads files.
@@ -539,7 +544,7 @@ impl Editor {
         let modal = self.workspace_modal();
         if !modal {
             self.keys(&ctx);
-            self.messages.dismiss_key(&ctx);
+            self.messages_ui.dismiss_key(&ctx, &mut self.core.messages);
         }
         // Slider Keys took its keys in `raw_input_hook`; a step ends first.
         self.slider_keys();
@@ -660,7 +665,7 @@ impl Editor {
         if let Some(library) = &mut self.library
             && library.take_reread_finished()
         {
-            self.messages.absorb(&mut library.messages);
+            self.core.messages.absorb(&mut library.messages);
             // Reading metadata can bring in the reference photo's Lightroom edit.
             self.load_reference();
         }
@@ -704,7 +709,7 @@ impl Editor {
         self.develop_rotate_keys(&ctx);
         // A press that ran neither of two commands on one key says so.
         for report in FrameKeys::of(&ctx).take_reports() {
-            self.messages.warn(report);
+            self.core.messages.warn(report);
         }
         self.pending_work(&ctx);
         #[cfg(target_os = "macos")]
@@ -742,16 +747,16 @@ impl Editor {
             ui,
             self.lights,
             self.drop_area,
-            self.messages.line_rect(),
+            self.messages_ui.line_rect(),
         );
-        self.messages.show(&ctx);
+        self.messages_ui.show(&ctx, &mut self.core.messages);
         let schedule = self.core.end_tick(prev_now, host.now);
         apply_tick_schedule(&ctx, schedule);
     }
     /// What the Library said since last asked is said by the app.
     pub(in crate::app) fn take_library_messages(&mut self) {
         if let Some(library) = &mut self.library {
-            self.messages.absorb(&mut library.messages);
+            self.core.messages.absorb(&mut library.messages);
         }
     }
     /// Saves the session when the window is maximized or restored. A minimized
@@ -1310,8 +1315,12 @@ impl Editor {
                     self.merge_hdr_progress(ui);
                     self.merge_pano_progress(ui);
                     self.sidecar_write_progress(ui);
-                    self.messages.work_ui(ui);
-                    self.messages.line_ui(ui, ui.cursor().left() > start);
+                    self.messages_ui.work_ui(ui, &self.core.messages);
+                    self.messages_ui.line_ui(
+                        ui,
+                        &mut self.core.messages,
+                        ui.cursor().left() > start,
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 0.;
                         ui.add_enabled_ui(!self.activity.is_busy(), |ui| {
@@ -1389,7 +1398,7 @@ impl Editor {
             crate::app::shell::lights::light(ui.ctx(), ui.available_rect_before_wrap());
             ui.centered_and_justified(|ui| {
                 ui.label(
-                    egui::RichText::new(self.messages.line())
+                    egui::RichText::new(self.core.messages.line())
                         .color(theme::palette(ui.ctx()).tone(Tone::SECONDARY)),
                 );
             });
@@ -1829,8 +1838,8 @@ impl Editor {
             ui.horizontal_centered(|ui| {
                 status_text(
                     ui,
-                    self.messages.quiet_line(),
-                    self.messages.quiet_detail(),
+                    self.core.messages.quiet_line(),
+                    self.core.messages.quiet_detail(),
                     None,
                 );
                     if let Some(library) = &mut self.library
@@ -2146,7 +2155,7 @@ impl Editor {
                         crate::app::shell::commands::Action::parse(binding.command)
                     && let Err(error) = self.execute_action(action, None)
                 {
-                    self.messages.warn(error.message);
+                    self.core.messages.warn(error.message);
                 }
             }
             // Select All takes the filmstrip's shown photos, so a following Sync
@@ -2237,11 +2246,11 @@ impl Editor {
                         .edit
                         .save_state()
                         .message()
-                        .filter(|_| !self.messages.says(Topic::Save));
+                        .filter(|_| !self.core.messages.says(Topic::Save));
                     status_text(
                         ui,
-                        save_error.unwrap_or(self.messages.quiet_line()),
-                        self.messages.quiet_detail(),
+                        save_error.unwrap_or(self.core.messages.quiet_line()),
+                        self.core.messages.quiet_detail(),
                         Some(&display),
                     );
                     if !self.preview.status.is_empty() {
@@ -2322,7 +2331,7 @@ impl Editor {
                 Some(buttons),
             );
             if strip.metadata_changed {
-                self.messages.absorb(&mut library.messages);
+                self.core.messages.absorb(&mut library.messages);
             }
             if let Some(click) = strip.transfer {
                 self.transfer_clicked(click);

@@ -818,7 +818,8 @@ impl Editor {
                 let v = (pos.y - rect.top()) / rect.height();
                 self.start_point_color_sample(u, v);
             } else {
-                self.messages
+                self.core
+                    .messages
                     .warn("Wait for the preview to update, then pick again");
             }
         }
@@ -839,11 +840,13 @@ impl Editor {
                 Some(rgb) => match develop::pick_fringe(self.document.edit.recipe_mut(), rgb) {
                     Some(_) => self.view.set_tool(Tool::None),
                     None => {
-                        self.messages
+                        self.core
+                            .messages
                             .warn("Cannot set the fringe color: click a purple or green fringe");
                     }
                 },
                 None => self
+                    .core
                     .messages
                     .warn("Wait for the preview to update, then pick again"),
             }

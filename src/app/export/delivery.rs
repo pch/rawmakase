@@ -90,7 +90,7 @@ impl Editor {
         let (to, begin) = match self.extensions.prepare_delivery(key, begin, chosen) {
             Ok(prepared) => prepared,
             Err(why) => {
-                self.messages.fail(format!("Not sent: {why}"));
+                self.core.messages.fail(format!("Not sent: {why}"));
                 return None;
             }
         };
@@ -172,7 +172,8 @@ impl Editor {
             .collect();
         for id in ids {
             if let Some(d) = self.exports.deliveries.remove(&id) {
-                self.messages
+                self.core
+                    .messages
                     .note(format!("Sending to {} stopped", d.to.name));
             }
         }
@@ -309,7 +310,8 @@ impl Editor {
         // if its program had to be stopped, are said.
         let outcomes = self.extensions.stop_delivery(&d.to, id);
         self.extension_outcomes(outcomes);
-        self.messages
+        self.core
+            .messages
             .note(format!("Sending to {} stopped", d.to.name));
         self.start_delivery(&d.to.extension);
     }
@@ -377,10 +379,12 @@ impl Editor {
             None => what,
         };
         if matches!(why.code, ErrorCode::Cancelled | ErrorCode::Disabled) {
-            self.messages
+            self.core
+                .messages
                 .note(line(format!("Sending to {name} stopped")));
         } else {
-            self.messages
+            self.core
+                .messages
                 .fail(line(format!("Not sent to {name}: {}", why.message)));
         }
     }
@@ -390,10 +394,10 @@ impl Editor {
         let (level, line, detail) = delivered_line(d, ended);
         let Some(line) = line else { return };
         match (level, detail) {
-            (Level::Done, Some(detail)) => self.messages.done_with_detail(line, detail),
-            (Level::Done, None) => self.messages.done(line),
-            (Level::Failure, Some(detail)) => self.messages.fail_with_detail(line, detail),
-            (Level::Failure, None) => self.messages.fail(line),
+            (Level::Done, Some(detail)) => self.core.messages.done_with_detail(line, detail),
+            (Level::Done, None) => self.core.messages.done(line),
+            (Level::Failure, Some(detail)) => self.core.messages.fail_with_detail(line, detail),
+            (Level::Failure, None) => self.core.messages.fail(line),
         }
     }
 

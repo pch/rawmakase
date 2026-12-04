@@ -120,7 +120,7 @@ fn move_folder_offers_the_drive_and_the_folder_becomes_a_root() -> anyhow::Resul
     let new = root_at(&e, &top.join("2022")).expect("a root folder now");
     assert_ne!(new, mine);
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         format!("Moved folder 2022 to {drive}: it is a root folder now")
     );
     // Shown where it went: the new root.
@@ -163,7 +163,7 @@ fn several_folders_dropped_on_the_drive_each_become_a_root_and_one_that_can_t_st
     assert!(root_at(&e, &top.join("2022")).is_some());
     assert!(d.path().join("photos/2023/2024/c.RAF").is_file());
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "Moved 1 of 2 folders to Disk · 2024 stayed: A file or folder named 2024 is already there."
     );
     Ok(())
@@ -238,7 +238,7 @@ fn a_folder_of_its_name_the_catalog_doesn_t_know_is_merged_with_and_becomes_a_ro
     let new = root_at(&e, &top.join("2024")).expect("a root folder now");
     assert_ne!(new, mine);
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "Merged 2024 into the folder of its name in Images: 1 photo moved"
     );
     let library = e.library.as_ref().unwrap();
@@ -265,7 +265,7 @@ fn a_name_taken_after_the_question_moves_nothing() -> anyhow::Result<()> {
     assert!(d.path().join("photos/2023/2022/a.RAF").is_file());
     assert!(root_at(&e, &top.join("2022")).is_none());
     // Said once, of the folder, not as a photo left.
-    let line = e.messages.line();
+    let line = e.core.messages.line();
     let why = line.strip_prefix("Folder 2022 not moved: ").expect(line);
     assert!(!why.is_empty() && !why.contains(" · "), "{line}");
     Ok(())
@@ -285,7 +285,7 @@ fn a_folder_merged_beside_others_counts_only_what_it_merged() -> anyhow::Result<
     confirm(&mut e);
     assert!(d.path().join("elsewhere/d.RAF").is_file());
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "Moved 1 folder to Disk · Merged elsewhere into the folder of its name in Disk: 1 photo moved"
     );
     Ok(())
@@ -326,7 +326,7 @@ fn shots_of_moving_folders_onto_a_drive() -> anyhow::Result<()> {
                 e.events(ctx);
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            assert!(e.file_ops.confirming(), "{}", e.messages.line());
+            assert!(e.file_ops.confirming(), "{}", e.core.messages.line());
         },
         |e, ctx| e.file_op_window(ctx),
     );

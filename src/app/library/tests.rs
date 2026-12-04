@@ -296,7 +296,7 @@ fn develop_says_why_it_cannot_open_a_photo() -> Result<()> {
     editor.module = Module::Library;
     editor.develop_catalog_photo(photo.id);
     assert!(editor.module == Module::Develop);
-    assert!(!editor.messages.has_entry_with("can't be opened"));
+    assert!(!editor.core.messages.has_entry_with("can't be opened"));
     assert_eq!(editor.document.catalog_photo, Some(photo.id));
     // Back in the Library, the file goes offline.
     editor.module = Module::Library;
@@ -305,6 +305,7 @@ fn develop_says_why_it_cannot_open_a_photo() -> Result<()> {
     assert!(editor.module == Module::Library);
     assert!(
         editor
+            .core
             .messages
             .has_entry_with("a.jpg can't be opened: The photo is offline")
     );
@@ -346,6 +347,7 @@ fn an_unsupported_jpeg_says_why_in_develop() -> Result<()> {
     assert!(!editor.document.loading());
     assert!(
         editor
+            .core
             .messages
             .has_entry("print.jpg can't be opened: RAWmakase can't edit CMYK images")
     );
@@ -417,7 +419,7 @@ fn a_heic_opens_in_develop_and_so_does_an_hdr_one() -> Result<()> {
     editor.module = Module::Library;
     editor.develop_catalog_photo(heic.id);
     assert!(editor.module == Module::Develop);
-    assert!(!editor.messages.has_entry_with("can't be opened"));
+    assert!(!editor.core.messages.has_entry_with("can't be opened"));
     assert_eq!(editor.document.catalog_photo, Some(heic.id));
     Ok(())
 }
@@ -469,10 +471,10 @@ fn develop_steps_past_a_photo_it_cannot_edit() -> Result<()> {
     editor.navigate(1);
     assert!(editor.module == Module::Develop);
     assert_eq!(editor.document.catalog_photo, Some(c));
-    assert!(!editor.messages.has_entry_with("can't be opened"));
+    assert!(!editor.core.messages.has_entry_with("can't be opened"));
     editor.navigate(-1);
     assert_eq!(editor.document.catalog_photo, Some(a));
-    assert!(!editor.messages.has_entry_with("can't be opened"));
+    assert!(!editor.core.messages.has_entry_with("can't be opened"));
     Ok(())
 }
 
@@ -488,6 +490,7 @@ fn develop_says_why_when_only_photos_it_cannot_edit_follow() -> Result<()> {
     assert_eq!(editor.document.catalog_photo, Some(a));
     assert!(
         editor
+            .core
             .messages
             .has_entry("b.jpg can't be opened: RAWmakase can't edit CMYK images")
     );

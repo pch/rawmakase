@@ -134,9 +134,9 @@ fn guided_upright_gestures_are_one_history_step_each() {
     // One guide corrects nothing, and says so.
     assert_eq!(e.document.edit.recipe().upright.correction(), None);
     assert!(
-        e.messages.line().contains("two or more guides"),
+        e.core.messages.line().contains("two or more guides"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     e.undo();
     assert_eq!(e.document.edit.recipe().upright.guides.len(), 2);

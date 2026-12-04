@@ -75,7 +75,9 @@ impl Editor {
     fn create_preset_in(&mut self, user: &UserPresets, form: &PresetForm, groups: &GroupSelection) {
         let shown = self.document.full().map(|im| im.metadata.clone());
         let (true, Some(shown)) = (self.settings_ready(), shown) else {
-            self.messages.warn("Preset not created: no photo is open");
+            self.core
+                .messages
+                .warn("Preset not created: no photo is open");
             return;
         };
         let info = PresetInfo::new(&form.name, &form.group);
@@ -92,17 +94,23 @@ impl Editor {
             );
         }
         if groups.is_empty() {
-            self.messages.warn("Preset not created: no settings chosen");
+            self.core
+                .messages
+                .warn("Preset not created: no settings chosen");
             return;
         }
         let groups = &groups;
         match user.create(self.document.edit.recipe(), &shown, &info, groups) {
             Ok(_) => {
-                self.messages
+                self.core
+                    .messages
                     .done(format!("Preset {} created in {}", info.name, info.group));
                 self.reload_presets(&self.context.clone());
             }
-            Err(e) => self.messages.fail(format!("Preset not created: {e:#}")),
+            Err(e) => self
+                .core
+                .messages
+                .fail(format!("Preset not created: {e:#}")),
         }
     }
     /// Carries out a preset menu's choice.
@@ -111,7 +119,9 @@ impl Editor {
         let user = UserPresets::in_data_dir(&crate::environment::data_dir());
         let result = match action {
             PresetAction::Update(_) if !self.settings_ready() => {
-                self.messages.warn("Preset not updated: no photo is open");
+                self.core
+                    .messages
+                    .warn("Preset not updated: no photo is open");
                 return;
             }
             PresetAction::Update(i) => {
@@ -151,7 +161,8 @@ impl Editor {
                     .get(i)
                     .map(|p| crate::platform::reveal::reveal(&p.path))
                 {
-                    self.messages
+                    self.core
+                        .messages
                         .fail(format!("Couldn't show the preset: {e:#}"));
                 }
                 return;
@@ -168,10 +179,13 @@ impl Editor {
         };
         match result {
             Some(Ok(status)) => {
-                self.messages.done(status);
+                self.core.messages.done(status);
                 self.reload_presets(&self.context.clone());
             }
-            Some(Err(e)) => self.messages.fail(format!("Preset not changed: {e:#}")),
+            Some(Err(e)) => self
+                .core
+                .messages
+                .fail(format!("Preset not changed: {e:#}")),
             None => {}
         }
     }
@@ -264,15 +278,20 @@ impl Editor {
                 defaults.rename_preset(&old, &new, name.trim());
                 match self.set_raw_defaults(defaults) {
                     Ok(()) => self
+                        .core
                         .messages
                         .done(format!("Preset renamed to {}", name.trim())),
                     Err(e) => self
+                        .core
                         .messages
                         .fail(format!("Preset renamed; raw defaults not saved: {e:#}")),
                 }
                 self.reload_presets(ctx);
             }
-            Err(e) => self.messages.fail(format!("Preset not renamed: {e:#}")),
+            Err(e) => self
+                .core
+                .messages
+                .fail(format!("Preset not renamed: {e:#}")),
         }
     }
 }
@@ -304,9 +323,9 @@ mod tests {
         };
         e.create_preset_in(&user, &form, &GroupSelection::all());
         assert!(
-            e.messages.line().contains("no photo"),
+            e.core.messages.line().contains("no photo"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
         e.document
             .set_image(std::sync::Arc::new(crate::camera_data::CameraImage {
@@ -328,16 +347,16 @@ mod tests {
         let preset = crate::xmp::parse(&path, &std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(preset.settings["Exposure2012"], "+0.70");
         assert!(
-            e.messages.line().contains("created"),
+            e.core.messages.line().contains("created"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
         // A second one with the same name says why it wasn't made.
         e.create_preset_in(&user, &form, &groups);
         assert!(
-            e.messages.line().starts_with("Preset not created"),
+            e.core.messages.line().starts_with("Preset not created"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         ); // Presets do not carry AI Denoise: chosen alone, nothing is made.
         let mut ai_only = GroupSelection::none();
         ai_only.set(SettingGroup::AiDenoise, GroupInclusion::Included);
@@ -348,9 +367,9 @@ mod tests {
         e.create_preset_in(&user, &form, &ai_only);
         assert!(!user.dir.join("Mine/Denoised.xmp").exists());
         assert!(
-            e.messages.line().contains("no settings chosen"),
+            e.core.messages.line().contains("no settings chosen"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         ); // Nor a negative conversion, which Lightroom has no setting for.
         let mut negative_only = GroupSelection::none();
         negative_only.set(SettingGroup::NegativeConversion, GroupInclusion::Included);
@@ -361,9 +380,9 @@ mod tests {
         e.create_preset_in(&user, &form, &negative_only);
         assert!(!user.dir.join("Mine/Roll.xmp").exists());
         assert!(
-            e.messages.line().contains("no settings chosen"),
+            e.core.messages.line().contains("no settings chosen"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
     }
 

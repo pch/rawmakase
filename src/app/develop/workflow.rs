@@ -54,7 +54,7 @@ impl Editor {
         if path.extension().is_some_and(|e| e == "rawmakase") {
             self.load_catalog(path, &self.context.clone());
         } else if path.extension().is_some_and(|e| e == "lrcat") {
-            self.messages.warn(
+            self.core.messages.warn(
                 "Use Library → Import Lightroom catalog to select a new RAWmakase catalog destination",
             );
             self.module = Module::Library;
@@ -90,7 +90,8 @@ impl Editor {
                     Some(Ok(from)) => from,
                     Some(Err(refusal @ crate::app::library::Refusal::Copy(_))) => {
                         let name = path.file_name().unwrap_or_default().to_string_lossy();
-                        self.messages
+                        self.core
+                            .messages
                             .warn(format!("{name} can't be opened: {}", refusal.detail()));
                         return false;
                     }
@@ -130,8 +131,8 @@ impl Editor {
             self.request_stand_ins(id, photo, neighbour);
         }
         // What failed for the photo left says nothing of this one.
-        self.messages.settle(Topic::Load);
-        self.messages.settle(Topic::Render);
+        self.core.messages.settle(Topic::Load);
+        self.core.messages.settle(Topic::Render);
         let text: String = if from.editable_preview().is_some() {
             "Reading editable preview…"
         } else if crate::storage::is_raw(&path) {
@@ -140,7 +141,7 @@ impl Editor {
             "Reading photo…"
         }
         .into();
-        self.messages.note(text);
+        self.core.messages.note(text);
         self.loader.submit(LoadJob {
             id,
             path,
@@ -186,7 +187,7 @@ impl Editor {
         if let Some(library) = &mut self.library
             && let Err(e) = library.commit_drafts()
         {
-            self.messages.fail(format!("Not saved: {e}"));
+            self.core.messages.fail(format!("Not saved: {e}"));
             return false;
         }
         true
@@ -241,7 +242,8 @@ impl Editor {
         match saved {
             Ok(p) => self.saved_to(&p),
             Err(e) => {
-                self.messages
+                self.core
+                    .messages
                     .fail_on(Topic::Save, format!("Edits not saved: {e}"));
                 return false;
             }
@@ -294,7 +296,8 @@ impl Editor {
                 if !self.document.edit.fail_save(error.into()) {
                     return None;
                 }
-                self.messages
+                self.core
+                    .messages
                     .fail_on(Topic::Save, format!("Edits not saved: {error}"));
                 return Some(Err(()));
             }
@@ -308,7 +311,8 @@ impl Editor {
     }
     /// Finishes save `ticket` as failed, for `error`, and says so.
     fn save_failed(&mut self, ticket: crate::edit_session::save_state::SaveTicket, error: String) {
-        self.messages
+        self.core
+            .messages
             .fail_on(Topic::Save, format!("Edits not saved: {error}"));
         self.document.edit.finish_save(ticket, Err(error));
     }
@@ -412,14 +416,15 @@ impl Editor {
         match saved {
             Ok(p) => self.saved_to(&p),
             Err(e) => self
+                .core
                 .messages
                 .fail_on(Topic::Save, format!("Edits not saved: {e}")),
         }
     }
     fn saved_to(&mut self, location: &CatalogLocation) {
-        self.messages.settle(Topic::Save);
+        self.core.messages.settle(Topic::Save);
         let CatalogLocation::File(path) = location;
-        self.messages.note(format!(
+        self.core.messages.note(format!(
             "Saved {}",
             path.file_name().unwrap_or_default().to_string_lossy()
         ));

@@ -431,7 +431,7 @@ impl Editor {
             .collect();
         State {
             protocol: PROTOCOL,
-            message: self.messages.line().to_string(),
+            message: self.core.messages.line().to_string(),
             mode: if self.module == Module::Library {
                 "library"
             } else {
@@ -720,7 +720,8 @@ impl Editor {
                 let queued = self
                     .build_previews(&ids, kind)
                     .map_err(|e| Error::new("not_queued", e))?;
-                self.messages
+                self.core
+                    .messages
                     .note(crate::app::library::preview_build::queued_message(queued));
                 return Ok(Outcome::Previews {
                     queued: queued.queued,
@@ -1125,12 +1126,18 @@ impl Editor {
             Previous => return self.command_navigate(-1),
             Panels(change) => {
                 if !self.request_panels(change) {
-                    return Err(Error::new("save_failed", self.messages.line().to_string()));
+                    return Err(Error::new(
+                        "save_failed",
+                        self.core.messages.line().to_string(),
+                    ));
                 }
             }
             Chrome => {
                 if !self.toggle_chrome() {
-                    return Err(Error::new("save_failed", self.messages.line().to_string()));
+                    return Err(Error::new(
+                        "save_failed",
+                        self.core.messages.line().to_string(),
+                    ));
                 }
             }
             Loupe => {
@@ -1253,7 +1260,7 @@ impl Editor {
             return Err(Error::new("no_document", "No catalog photo is open"));
         };
         let next = next.map_err(|e| Error::new("save_failed", e.to_string()))?;
-        self.messages.absorb(&mut library.messages);
+        self.core.messages.absorb(&mut library.messages);
         self.sync_undo();
         // The Library shows the photo made active itself; Develop follows it
         // when the edit advanced or the filter hid the photo open.

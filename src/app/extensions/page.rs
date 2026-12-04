@@ -300,7 +300,7 @@ impl Editor {
                         .drafts
                         .remove(&(extension, setting));
                 }
-                Err(why) => self.messages.fail(why),
+                Err(why) => self.core.messages.fail(why),
             }
         }
         let Some(id) = self.extension_page.open.clone() else {
@@ -321,7 +321,7 @@ impl Editor {
                 .unwrap_or_default();
             for (control, value) in unsent {
                 if let Err(why) = self.extensions.panel_changed(&id, &panel, &control, value) {
-                    self.messages.fail(why);
+                    self.core.messages.fail(why);
                 }
             }
         }
@@ -958,7 +958,7 @@ impl Editor {
                                 .drafts
                                 .remove(&(id.to_string(), s.id.clone()));
                         }
-                        Err(why) => self.messages.fail(why),
+                        Err(why) => self.core.messages.fail(why),
                     }
                 }
             }
@@ -1002,7 +1002,7 @@ impl Editor {
                 if let Some(on) = set
                     && let Err(why) = self.extensions.set_source_on(id, &source.id, on)
                 {
-                    self.messages.fail(why);
+                    self.core.messages.fail(why);
                 }
             }
             gap(ui);
@@ -1041,7 +1041,9 @@ impl Editor {
                         // dialog, and seen, as is what the status line says.
                         self.preferences.open = false;
                         if let Err(e) = self.run_extension_command(&full, super::RunBy::Button) {
-                            self.messages.fail(format!("{}: {}", c.title, e.message));
+                            self.core
+                                .messages
+                                .fail(format!("{}: {}", c.title, e.message));
                         }
                     }
                 });
@@ -1347,7 +1349,7 @@ impl Editor {
             Ok(())
         };
         if let Err(why) = result {
-            self.messages.fail(why);
+            self.core.messages.fail(why);
         }
     }
 
@@ -1400,7 +1402,7 @@ impl Editor {
                 }
             };
             if let Err(why) = result {
-                self.messages.fail(why);
+                self.core.messages.fail(why);
             }
         }
     }

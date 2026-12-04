@@ -797,14 +797,16 @@ impl Editor {
         let reply = match outcome {
             _ if open != Some(&catalog) => Err(stale("The catalog was closed")),
             Err(why) => {
-                self.messages
+                self.core
+                    .messages
                     .fail(format!("{name}: no photo changed: {why}"));
                 Err(RemoteError::new(ErrorCode::Other("failed".into()), why))
             }
             Ok(ProposalOutcome {
                 admitted: false, ..
             }) => {
-                self.messages
+                self.core
+                    .messages
                     .note(format!("{name} stopped: no photo changed"));
                 Err(RemoteError::new(
                     ErrorCode::Cancelled,
@@ -835,7 +837,8 @@ impl Editor {
                                 .and_then(|l| l.photo(PhotoId(photo)))
                                 .map(|p| p.filename.clone())
                                 .unwrap_or_default();
-                            self.messages
+                            self.core
+                                .messages
                                 .warn(format!("{name}: {file} not changed: {why}"));
                             proposed.refused.push(Refused {
                                 photo,

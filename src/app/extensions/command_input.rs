@@ -131,7 +131,7 @@ impl Editor {
             tools: self.view.tools_taken(),
             input: Collector::default(),
         };
-        self.messages.note(format!(
+        self.core.messages.note(format!(
             "{}: {}",
             collecting.title,
             collecting.instruction()
@@ -296,7 +296,7 @@ impl Editor {
             c.by,
         );
         if let Err(e) = self.send_extension_command(&extension, &command, Some(input), by) {
-            self.messages.fail(format!("{title}: {}", e.message));
+            self.core.messages.fail(format!("{title}: {}", e.message));
         }
     }
 

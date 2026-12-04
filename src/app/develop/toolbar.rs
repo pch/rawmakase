@@ -371,7 +371,7 @@ impl Editor {
             return;
         };
         if let Some(note) = defaults.note {
-            self.messages.note(note);
+            self.core.messages.note(note);
         }
         self.document
             .edit

@@ -205,7 +205,9 @@ impl Editor {
             }
         };
         if let Err(e) = result {
-            self.messages.fail(format!("Snapshot not saved: {e:#}"));
+            self.core
+                .messages
+                .fail(format!("Snapshot not saved: {e:#}"));
         }
         self.load_snapshots();
     }
@@ -254,13 +256,16 @@ impl Editor {
                 ) {
                     Ok((recipe, skipped)) => {
                         if !skipped.is_empty() {
-                            self.messages
+                            self.core
+                                .messages
                                 .warn(format!("Snapshot · not rendered: {}", skipped.join(", ")));
                         }
                         recipe
                     }
                     Err(e) => {
-                        self.messages.fail(format!("Snapshot not applied: {e:#}"));
+                        self.core
+                            .messages
+                            .fail(format!("Snapshot not applied: {e:#}"));
                         return None;
                     }
                 }

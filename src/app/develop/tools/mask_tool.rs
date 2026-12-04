@@ -449,7 +449,7 @@ impl Editor {
         let copy = match crate::model::masks::duplicate(masks, i) {
             Ok(copy) => copy,
             Err(full) => {
-                self.messages.warn(full.message());
+                self.core.messages.warn(full.message());
                 return;
             }
         };
@@ -493,7 +493,7 @@ impl Editor {
             && let Some(m) = self.selected_mask()
             && let Err(full) = self.document.edit.recipe().masks[m].room_for_another()
         {
-            self.messages.warn(full.message());
+            self.core.messages.warn(full.message());
             return;
         }
         match kind {
@@ -569,7 +569,7 @@ impl Editor {
         };
         match added {
             Ok((m, c)) => self.select_mask(Some(m), Some(c)),
-            Err(why) => self.messages.warn(why),
+            Err(why) => self.core.messages.warn(why),
         }
     }
     /// The Masking tool's keys: `[` `]` brush size (Shift: feather), O overlay, Delete
@@ -992,7 +992,7 @@ impl Editor {
         ) {
             (MaskShape::ColorRange { samples, .. }, Some(lab)) => {
                 if !add_sample(samples, ColorSample::point(lab), shift) {
-                    self.messages.warn(FULL_SAMPLES);
+                    self.core.messages.warn(FULL_SAMPLES);
                 }
             }
             (MaskShape::LuminanceRange { low, high, .. }, Some(lab)) => {
@@ -1358,7 +1358,7 @@ impl Editor {
                         if let Some(sample) = masks::area_sample(&labs)
                             && !add_sample(samples, sample, shift)
                         {
-                            self.messages.warn(FULL_SAMPLES);
+                            self.core.messages.warn(FULL_SAMPLES);
                         }
                     }
                     MaskShape::LuminanceRange { low, high, .. } => {
@@ -2414,7 +2414,7 @@ mod tests {
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.duplicate_mask(0));
         assert_eq!(names(&e), full);
         assert_eq!(e.document.edit.history().steps().0.len(), steps);
-        assert_eq!(e.messages.line(), "A photo holds up to 16 masks");
+        assert_eq!(e.core.messages.line(), "A photo holds up to 16 masks");
     }
     /// Add, Subtract or Intersect on a mask full of components is refused for
     /// the component limit: it makes no new mask, which for Subtract would
@@ -2430,7 +2430,7 @@ mod tests {
         let steps = e.document.edit.history().steps().0.len();
         let ctx = e.context.clone();
         for kind in [Kind::Brush, Kind::Linear] {
-            e.messages.clear_line();
+            e.core.messages.clear_line();
             crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
                 e.create_mask(kind, Some(MaskOp::Subtract))
             });
@@ -2438,17 +2438,17 @@ mod tests {
             assert_eq!(e.document.edit.history().steps().0.len(), steps);
             assert_eq!(e.view.masking.pending, None, "nothing to draw");
             assert_eq!(e.selected_mask(), Some(0));
-            assert_eq!(e.messages.line(), "A mask holds up to 32 components");
+            assert_eq!(e.core.messages.line(), "A mask holds up to 32 components");
         }
         // A shape for a full mask that reaches `add_component` all the same
         // is refused there too.
-        e.messages.clear_line();
+        e.core.messages.clear_line();
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
             let shape = new_shape(Kind::Linear, LongEdge::new(1.), [0.; 2], [1.; 2], false);
             e.add_component(MaskComponent::new(shape), Some(MaskOp::Subtract))
         });
         assert_eq!(e.document.edit.recipe().masks, before);
-        assert_eq!(e.messages.line(), "A mask holds up to 32 components");
+        assert_eq!(e.core.messages.line(), "A mask holds up to 32 components");
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.create_mask(Kind::Brush, None));
         assert_eq!(e.document.edit.recipe().masks.len(), 2);
         assert_eq!(e.selected_mask(), Some(1));

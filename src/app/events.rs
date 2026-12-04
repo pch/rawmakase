@@ -126,7 +126,7 @@ impl Editor {
                     });
                     match loaded {
                         Ok(r) => self.replace_edit(r, None),
-                        Err(e) => self.messages.fail(e.to_string()),
+                        Err(e) => self.core.messages.fail(e.to_string()),
                     }
                 }
                 Event::Auto {
@@ -197,7 +197,7 @@ impl Editor {
                 Event::ModelInstalled(result) => {
                     self.ai_denoise_model.finished(&result);
                     if matches!(result, Err(crate::model_install::InstallError::Cancelled)) {
-                        self.messages.note("Model download cancelled");
+                        self.core.messages.note("Model download cancelled");
                     } else {
                         self.model_installed(result);
                     }
@@ -208,14 +208,14 @@ impl Editor {
                     result,
                 } => {
                     if let Some((level, said)) = self.lensfun.finished(generation, job, result) {
-                        self.messages.say(level, said);
+                        self.core.messages.say(level, said);
                     }
                 }
                 Event::ModelRemoved(result) => {
                     self.ai_denoise_model.removed();
                     match result {
-                        Ok(()) => self.messages.done("AI Denoise model removed"),
-                        Err(e) => self.messages.fail(format!("Model not removed: {e}")),
+                        Ok(()) => self.core.messages.done("AI Denoise model removed"),
+                        Err(e) => self.core.messages.fail(format!("Model not removed: {e}")),
                     }
                 }
                 Event::XmpLibrary { scan, library } => self.presets_scanned(scan, library),
@@ -257,16 +257,16 @@ impl Editor {
                 Event::PresetsExported(result) => {
                     self.activity.finish_dialog();
                     match result {
-                        Ok(done) => self.messages.done(done),
-                        Err(e) => self.messages.fail(e),
+                        Ok(done) => self.core.messages.done(done),
+                        Err(e) => self.core.messages.fail(e),
                     }
                 }
                 Event::PresetSave(p) => {
                     self.activity.finish_dialog();
                     let m = self.document.metadata.clone().unwrap_or_default();
                     match crate::presets::save_preset(&p, self.document.edit.recipe(), &m) {
-                        Ok(()) => self.messages.done("Preset saved"),
-                        Err(e) => self.messages.fail(e.to_string()),
+                        Ok(()) => self.core.messages.done("Preset saved"),
+                        Err(e) => self.core.messages.fail(e.to_string()),
                     }
                 }
                 Event::Header(header) if header.id == self.document.load_id() => {
@@ -330,7 +330,7 @@ impl Editor {
                             Some(note) => format!("{status} · {note}"),
                             None => status,
                         };
-                        self.messages.note(text);
+                        self.core.messages.note(text);
                     }
                     self.schedule();
                 }
@@ -464,7 +464,7 @@ impl Editor {
                         }
                     }
                     self.preview.status = status;
-                    self.messages.settle(Topic::Render);
+                    self.core.messages.settle(Topic::Render);
                 }
                 Event::Histogram {
                     id,
@@ -484,7 +484,7 @@ impl Editor {
                     error,
                 } if id == self.document.load_id() => {
                     self.document.failed = Some(error.clone());
-                    self.messages.fail_on(Topic::Load, error);
+                    self.core.messages.fail_on(Topic::Load, error);
                     self.document.finish_load(id);
                     // No render is coming to take over from the stored preview,
                     // or from the camera's: the photo shows it couldn't be opened.
@@ -501,7 +501,7 @@ impl Editor {
                     task: TaskKind::Render(Pane::After),
                     error,
                 } if id == self.preview.task.id() => {
-                    self.messages.fail_on(Topic::Render, error);
+                    self.core.messages.fail_on(Topic::Render, error);
                     self.preview.failed = true;
                     // The photo's render that was to replace a slider's Alt view
                     // failed: the view's frames go rather than stay as the photo.
@@ -534,7 +534,7 @@ impl Editor {
                     task: TaskKind::Render(Pane::Magnifier),
                     error,
                 } if id == self.preview.magnifier.task.id() => {
-                    self.messages.warn(format!("Magnifier: {error}"));
+                    self.core.messages.warn(format!("Magnifier: {error}"));
                     self.preview.magnifier.task.finish(id);
                 }
                 Event::DialogClosed => {
@@ -598,7 +598,7 @@ impl Editor {
                     self.document.relink(path);
                 }
                 self.onboarding.catalog_error = None;
-                self.messages.absorb(&mut l.messages);
+                self.core.messages.absorb(&mut l.messages);
                 l.set_defaults(self.preview_defaults());
                 let selected = self.document.catalog_photo;
                 if self
@@ -606,7 +606,9 @@ impl Editor {
                     .as_ref()
                     .is_some_and(|old| old.sidecar_manual_running())
                 {
-                    self.messages.warn("Save Metadata to Files was interrupted");
+                    self.core
+                        .messages
+                        .warn("Save Metadata to Files was interrupted");
                 }
                 self.library = Some(l);
                 if let (Some(library), Some(id)) = (&mut self.library, selected) {
@@ -625,12 +627,13 @@ impl Editor {
                 self.selection.clear_catalog();
                 self.ai_remove.clear_document();
                 if !l.messages.line().is_empty() {
-                    self.messages.absorb(&mut l.messages);
+                    self.core.messages.absorb(&mut l.messages);
                 } else if l.session.photos().is_empty() {
-                    self.messages
+                    self.core
+                        .messages
                         .note("Catalog ready. Add a folder of photos to begin.");
                 } else {
-                    self.messages.note("Catalog ready. Offline photos remain in the library; locate their folders to develop them.");
+                    self.core.messages.note("Catalog ready. Offline photos remain in the library; locate their folders to develop them.");
                 }
                 // Commands never cross catalogs; reloading this one (after
                 // adding or relinking a folder) keeps them.
@@ -657,7 +660,9 @@ impl Editor {
                     .as_ref()
                     .is_some_and(|old| old.sidecar_manual_running())
                 {
-                    self.messages.warn("Save Metadata to Files was interrupted");
+                    self.core
+                        .messages
+                        .warn("Save Metadata to Files was interrupted");
                 }
                 self.library = Some(l);
                 self.module = Module::Library;
@@ -693,7 +698,9 @@ impl Editor {
             Err(e) => {
                 self.waiting.failed();
                 self.onboarding.catalog_error = Some(e.clone());
-                self.messages.fail(format!("Catalog operation failed: {e}"));
+                self.core
+                    .messages
+                    .fail(format!("Catalog operation failed: {e}"));
             }
         }
     }
@@ -720,8 +727,8 @@ impl Editor {
         self.document.file = file;
         self.document.from = from;
         self.document.metadata = Some(m);
-        self.messages.settle(Topic::Save);
-        self.messages.note(status);
+        self.core.messages.settle(Topic::Save);
+        self.core.messages.note(status);
         self.document.export = ex;
         use crate::edit_session::{Opening, Stored};
         let opening = if let (Some(l), Some(photo)) = (&self.library, self.document.catalog_photo) {

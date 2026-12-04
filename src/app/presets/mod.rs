@@ -34,7 +34,9 @@ impl Editor {
     pub(in crate::app) fn preset_scan_failed(&mut self, scan: u64, error: String) {
         if self.presets.is_latest(scan) {
             self.presets.scanned = true;
-            self.messages.fail(format!("Presets not read: {error}"));
+            self.core
+                .messages
+                .fail(format!("Presets not read: {error}"));
         }
     }
     /// A finished library scan, unless a later one has started since: scans run in
@@ -49,7 +51,9 @@ impl Editor {
             self.presets.scanned = true;
             // A preset named as a raw default may have been imported or changed.
             if let Err(e) = self.set_raw_defaults(self.core.raw_defaults().settings().clone()) {
-                self.messages.fail(format!("Raw defaults not saved: {e:#}"));
+                self.core
+                    .messages
+                    .fail(format!("Raw defaults not saved: {e:#}"));
             }
             self.refresh_preset_support();
         }
@@ -483,7 +487,7 @@ impl Editor {
                                     .presets
                                     .save_favorites(&self.presets.favorites)
                                 {
-                                    self.messages.fail(e.to_string());
+                                    self.core.messages.fail(e.to_string());
                                 }
                             }
                         });
@@ -495,7 +499,9 @@ impl Editor {
         if let Some(view) = view_chosen {
             self.presets.view = view;
             if let Err(e) = self.save_session() {
-                self.messages.fail(format!("Preset view not saved: {e:#}"));
+                self.core
+                    .messages
+                    .fail(format!("Preset view not saved: {e:#}"));
             }
         }
         if let Some(action) = user_action {
@@ -621,8 +627,11 @@ impl Editor {
     pub(in crate::app) fn apply_preset(&mut self, i: usize) -> anyhow::Result<AppliedPreset> {
         let applied = self.apply_library_preset(i);
         match &applied {
-            Ok(applied) => self.messages.note(applied.to_string()),
-            Err(e) => self.messages.fail(format!("Preset not applied: {e:#}")),
+            Ok(applied) => self.core.messages.note(applied.to_string()),
+            Err(e) => self
+                .core
+                .messages
+                .fail(format!("Preset not applied: {e:#}")),
         }
         applied
     }

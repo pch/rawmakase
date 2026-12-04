@@ -162,9 +162,9 @@ fn a_held_key_does_nothing_until_released_and_tab_then_return_removes() -> anyho
     assert_eq!(ids_left(&e), [ids[1]]);
     assert!(d.path().join("photos/a.RAF").is_file(), "the file stays");
     assert!(
-        e.messages.line().contains("Removed"),
+        e.core.messages.line().contains("Removed"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     Ok(())
 }
@@ -324,9 +324,9 @@ fn the_outcome_is_read_from_the_journal_even_when_the_worker_stopped() -> anyhow
     assert!(!e.activity.is_busy());
     assert_eq!(ids_left(&e), [ids[1]]);
     assert!(
-        e.messages.line().contains("Removed"),
+        e.core.messages.line().contains("Removed"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     Ok(())
 }
@@ -506,9 +506,9 @@ fn an_unreadable_outcome_forgets_every_photo_that_may_be_gone() -> anyhow::Resul
     assert_eq!(e.document.catalog_photo, None, "it may be gone");
     assert_eq!(ids_left(&e), [ids[1]], "the lists are read again");
     assert!(
-        !e.messages.line().contains("not removed"),
+        !e.core.messages.line().contains("not removed"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     Ok(())
 }
