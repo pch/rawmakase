@@ -469,12 +469,28 @@ fn repeated_auto_tone_triggers_hit_cache_until_basis_or_image_changes() {
     let auto_exposure = editor.document.edit.recipe().exposure;
     assert!(auto_exposure > 0.5, "exposure {auto_exposure}");
 
-    // A second Shift-double-click on another tone slider applies immediately from cache.
-    editor.start_auto(worker::AutoKind::Slider(whites));
-    assert!(
-        !editor.document.auto.is_running(),
-        "expected cached Auto slider to apply synchronously"
+    // A second Shift-double-click on another tone slider comes from the cache. The
+    // panels ask for it inside their edit frame, so it is applied as the estimate
+    // arrives, outside that frame, as one History step.
+    let steps = |e: &Editor| e.document.edit.history().steps().0.len();
+    let settle = |editor: &mut Editor| {
+        while editor.document.auto.is_running() {
+            assert!(start.elapsed().as_secs() < 60, "Auto did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            editor.events(&ctx);
+        }
+    };
+    let before = steps(&editor);
+    crate::app::testing::in_edit_frame(&ctx, &mut editor, |e| {
+        e.start_auto(worker::AutoKind::Slider(whites));
+    });
+    assert_eq!(
+        steps(&editor),
+        before,
+        "nothing is applied inside the frame"
     );
+    settle(&mut editor);
+    assert_eq!(steps(&editor), before + 1);
     let expected = crate::develop::auto_tone(
         editor.document.full().unwrap(),
         editor.document.edit.recipe(),
@@ -482,40 +498,49 @@ fn repeated_auto_tone_triggers_hit_cache_until_basis_or_image_changes() {
     )
     .unwrap();
     assert_eq!(editor.document.edit.recipe().whites, expected.whites);
-
-    // Full Auto Settings with the same basis also applies immediately from cache.
-    editor.start_auto(worker::AutoKind::Settings);
-    assert!(
-        !editor.document.auto.is_running(),
-        "expected cached Auto Settings to apply synchronously"
+    assert_eq!(
+        editor
+            .document
+            .auto_tone_cache
+            .as_ref()
+            .map(|(_, tone)| *tone),
+        Some(crate::develop::AutoTone::of(&expected)),
+        "the cache holds what a fresh estimate gives"
     );
+
+    // Full Auto Settings with the same basis also comes from the cache, as one step.
+    let before = steps(&editor);
+    crate::app::testing::in_edit_frame(&ctx, &mut editor, |e| {
+        e.start_auto(worker::AutoKind::Settings);
+    });
+    settle(&mut editor);
+    assert_eq!(steps(&editor), before + 1);
     assert!(editor.auto_in_effect());
 
-    // Changing a basis input (such as crop) misses the cache and starts a fresh estimate.
+    // Changing a basis input (such as crop) misses the cache: the estimate is the
+    // cropped photo's, and the cache now holds that.
     editor.document.edit.setup_mut().crop = [0.25, 0.25, 0.75, 0.75];
     editor.start_auto(worker::AutoKind::Slider(exposure));
-    assert!(
-        editor.document.auto.is_running(),
-        "changing crop should invalidate Auto tone cache"
+    settle(&mut editor);
+    let cropped = crate::develop::auto_tone(
+        editor.document.full().unwrap(),
+        editor.document.edit.recipe(),
+        rawmakase_cancel::Cancel::NEVER,
+    )
+    .unwrap();
+    assert_eq!(
+        editor.document.auto_tone_cache,
+        Some((
+            crate::develop::auto_tone_basis(editor.document.edit.recipe()),
+            crate::develop::AutoTone::of(&cropped)
+        ))
     );
-    while editor.document.auto.is_running() {
-        assert!(start.elapsed().as_secs() < 60, "Auto did not finish");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        editor.events(&ctx);
-    }
 
     // Replacing the decoded image clears the cache and recomputes.
     editor.document.set_image(make_image(0.6));
+    assert!(editor.document.auto_tone_cache.is_none());
     editor.start_auto(worker::AutoKind::Slider(exposure));
-    assert!(
-        editor.document.auto.is_running(),
-        "replacing the image should clear Auto tone cache"
-    );
-    while editor.document.auto.is_running() {
-        assert!(start.elapsed().as_secs() < 60, "Auto did not finish");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        editor.events(&ctx);
-    }
+    settle(&mut editor);
     assert!(
         editor.document.edit.recipe().exposure < auto_exposure,
         "brighter replacement image should produce a lower Auto exposure"

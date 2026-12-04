@@ -78,8 +78,9 @@ pub(in crate::app) struct Document {
     /// The recipe as Auto last left it; while it is unchanged, Auto has nothing to do.
     pub(in crate::app) auto_applied: Option<Recipe>,
     /// The last Auto tone estimate computed for the current image and its basis
-    /// ([`crate::develop::auto_tone_basis`]), so repeated Auto or Shift-double-click
-    /// triggers apply immediately without re-measuring the photo.
+    /// ([`crate::develop::auto_tone_basis`]), so Auto or a Shift-double-click again
+    /// with the same basis skips measuring the photo. The estimate still arrives as
+    /// [`crate::app::worker::Event::Auto`], applied outside the edit frame.
     pub(in crate::app) auto_tone_cache: Option<(Recipe, crate::develop::AutoTone)>,
     /// Incremented whenever [`Self::set_image`] installs a new image, and captured when
     /// an Auto job starts, so an estimate from an earlier decode (such as half-size) is
