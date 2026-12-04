@@ -320,8 +320,9 @@ where the display shows it and red beyond its headroom or at the HDR limit.
 
 **Visualize HDR**, under the Basic panel's HDR switch while HDR is on, colors the
 photo Develop shows (the edit, or Before alone; not the side beside it) by the stop
-above SDR white its master reaches, as Lightroom's does: cyan up to one stop, blue up
-to two, purple up to three, magenta beyond. Light at or below white is left clear,
+above SDR white its master reaches, as Lightroom's does: green up to one stop,
+blue-violet up to two, yellow up to three, light blue beyond (`rendered::HDR_STOP_COLORS`,
+Lightroom Classic 15.6's overlay colors measured on screen and converted to sRGB). Light at or below white is left clear,
 so the photo shows through. A pixel's stop is that of its brightest channel in
 ProPhoto primaries, as Lightroom judges it and as the threshold view colors it
 (`rendered::hdr_highlight`), so a saturated color counts by its channel above white

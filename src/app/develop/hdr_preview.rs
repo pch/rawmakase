@@ -1095,7 +1095,7 @@ mod tests {
     /// does and as the threshold view does, so a color beyond sRGB takes the same
     /// stop in both: an sRGB red far above white in linear sRGB but not in ProPhoto
     /// stays clear, and a ProPhoto red 1.3 stops above white (2.3 in linear sRGB) is
-    /// blue, not purple.
+    /// blue-violet, not yellow.
     #[test]
     fn the_overlay_judges_prophoto_channels_as_the_threshold_view() {
         let from_srgb =

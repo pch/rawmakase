@@ -165,13 +165,14 @@ impl HdrLight {
 }
 
 /// Visualize HDR's colors for light 0–1, 1–2, 2–3 and 3 or more stops above SDR
-/// white: cyan, blue, purple and magenta, the order Lightroom's overlay uses (its
-/// values aren't published), encoded sRGB.
+/// white, encoded sRGB: green, blue-violet, yellow and light blue, Lightroom Classic
+/// 15.6's overlay colors (its values aren't published), measured on screen on
+/// DSCF2959 and converted from the display's profile to sRGB; flat and opaque there.
 pub const HDR_STOP_COLORS: [[u8; 3]; 4] = [
-    [0, 224, 255],
-    [40, 110, 255],
-    [150, 70, 255],
-    [255, 50, 220],
+    [131, 165, 107],
+    [121, 135, 238],
+    [248, 236, 120],
+    [188, 238, 252],
 ];
 /// The [`HDR_STOP_COLORS`] index for light `stops` above SDR white, `None` at or
 /// below it. White itself reaches a few millionths above 1 through a primaries'
@@ -574,6 +575,22 @@ impl HdrImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Visualize HDR's colors are Lightroom Classic 15.6's overlay colors, measured on
+    /// screen and converted to sRGB: green up to one stop above white, blue-violet up to
+    /// two, yellow up to three, light blue beyond.
+    #[test]
+    fn hdr_stop_colors_are_lightrooms() {
+        assert_eq!(
+            HDR_STOP_COLORS,
+            [
+                [131, 165, 107],
+                [121, 135, 238],
+                [248, 236, 120],
+                [188, 238, 252],
+            ]
+        );
+    }
 
     /// Melissa RGB is ProPhoto's primaries with the sRGB curve: ROMM's black, mid
     /// grey and white land on sRGB's, and a channel clips at the warnings' values.

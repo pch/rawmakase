@@ -576,8 +576,8 @@ fn hdr_options(
             ui,
             visualize_hdr,
             "Visualize HDR",
-            "Color what lies above SDR white by its stops: cyan up to 1, blue up \
-             to 2, purple up to 3, magenta beyond. The histogram marks its stops \
+            "Color what lies above SDR white by its stops: green up to 1, blue-violet \
+             up to 2, yellow up to 3, light blue beyond. The histogram marks its stops \
              the same way. Turns the clipping warning off, as J turns this off. \
              Not saved with the edit.",
         );
