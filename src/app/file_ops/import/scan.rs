@@ -91,11 +91,11 @@ pub(super) fn list_volumes(
     dialog: u64,
     attached: fn() -> Vec<crate::platform::volume::Volume>,
     events: Sender<Event>,
-    ctx: egui::Context,
+    wake: crate::app::shell::host::Wake,
 ) {
     crate::app::task::spawn(
         events,
-        ctx,
+        wake,
         move |events| {
             let volumes = attached()
                 .into_iter()
@@ -135,12 +135,12 @@ pub(super) struct Source {
 /// Scans `source` on a worker, which sends [`Event::ImportFound`] as it
 /// reads the photos, starts reading their thumbnails once it has listed
 /// them, and ends with [`Event::ImportScanned`].
-pub(super) fn start(source: Source, events: Sender<Event>, ctx: egui::Context) {
+pub(super) fn start(source: Source, events: Sender<Event>, wake: crate::app::shell::host::Wake) {
     let generation = source.generation;
-    let repaint = ctx.clone();
+    let repaint = wake.clone();
     crate::app::task::spawn(
         events,
-        ctx,
+        wake,
         move |events| {
             let listed = |files: &[PathBuf]| {
                 let photos = files.to_vec();
@@ -150,7 +150,7 @@ pub(super) fn start(source: Source, events: Sender<Event>, ctx: egui::Context) {
             let sent = |found: Vec<Found>| {
                 let found = FoundSome { generation, found };
                 let _ = events.send(Event::ImportFound(Box::new(found)));
-                repaint.request_repaint();
+                repaint();
             };
             let Some(result) = scan(&source, listed, sent) else {
                 // Nobody waits for it any more.
@@ -460,11 +460,11 @@ pub(super) fn thumbnails(
     photos: Vec<PathBuf>,
     cancel: Arc<AtomicBool>,
     events: Sender<Event>,
-    ctx: egui::Context,
+    wake: crate::app::shell::host::Wake,
 ) {
     crate::app::task::spawn(
         events,
-        ctx,
+        wake,
         move |events| {
             for path in photos {
                 if cancel.load(Ordering::Relaxed) {

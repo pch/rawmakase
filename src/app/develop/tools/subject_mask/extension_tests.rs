@@ -737,7 +737,7 @@ fn nothing() -> crate::app::worker::Event {
 /// returned sender is dropped: what is queued after waits.
 fn hold_worker(e: &mut Editor) -> std::sync::mpsc::Sender<()> {
     let (release, held) = std::sync::mpsc::channel::<()>();
-    let (tx, ctx) = (e.tx.clone(), e.context.clone());
+    let (tx, wake) = (e.tx.clone(), e.core.wake.clone());
     e.selection.worker.call(
         move || {
             let _ = held.recv_timeout(Duration::from_secs(20));
@@ -745,7 +745,7 @@ fn hold_worker(e: &mut Editor) -> std::sync::mpsc::Sender<()> {
         },
         nothing,
         tx,
-        ctx,
+        wake,
     );
     release
 }
@@ -754,7 +754,7 @@ fn hold_worker(e: &mut Editor) -> std::sync::mpsc::Sender<()> {
 /// handles what they sent and runs a frame.
 fn drain_worker(e: &mut Editor) {
     let (done, ran) = std::sync::mpsc::channel();
-    let (tx, ctx) = (e.tx.clone(), e.context.clone());
+    let (tx, ctx, wake) = (e.tx.clone(), e.context.clone(), e.core.wake.clone());
     e.selection.worker.call(
         move || {
             let _ = done.send(());
@@ -762,7 +762,7 @@ fn drain_worker(e: &mut Editor) {
         },
         nothing,
         tx,
-        ctx.clone(),
+        wake,
     );
     ran.recv_timeout(Duration::from_secs(20))
         .expect("the selection thread ran its jobs");

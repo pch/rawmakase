@@ -89,7 +89,7 @@ impl Editor {
         self.document.auto_started_image = Some(self.document.image_generation);
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let mut holder_in_crop = false;
                 let result = match kind {

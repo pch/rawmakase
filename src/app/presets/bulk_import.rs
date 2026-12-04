@@ -84,12 +84,12 @@ impl Editor {
         };
         let progress = Arc::new(ImportProgress::new(ctx.clone()));
         self.importing = Some(progress.clone());
-        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        let (tx, wake) = (self.tx.clone(), self.core.wake.clone());
         let first = picks[0].clone();
         let presets = self.core.libraries.presets.clone();
         crate::app::task::spawn(
             tx,
-            ctx,
+            wake,
             move |tx| {
                 let summary =
                     crate::import::import(kind, &picks, &to, &presets, &|text| progress.set(text));

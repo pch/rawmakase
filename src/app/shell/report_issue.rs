@@ -114,7 +114,7 @@ impl Editor {
             let probe = report.probe.clone();
             crate::app::task::spawn(
                 self.tx.clone(),
-                self.context.clone(),
+                self.core.wake.clone(),
                 move |events| {
                     let system = Box::new(probe());
                     let _ = events.send(Event::SystemProbed { generation, system });

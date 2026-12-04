@@ -500,7 +500,7 @@ impl Editor {
     /// run. What its generator needs set up it says when asked.
     pub(in crate::app) fn request_selection(&mut self, request: Request) {
         // The frame that shows what a click did comes after it: ask for one.
-        self.context.request_repaint();
+        self.core.wake_now();
         if self.refused(&request) {
             return;
         }
@@ -602,7 +602,7 @@ impl Editor {
         match input {
             None => self.request_selection(request),
             Some(input) => {
-                self.context.request_repaint();
+                self.core.wake_now();
                 if !self.refused(&request) {
                     let aimed = aimed && self.selection.prompting.is_some();
                     self.start_selection(request, Some(input), aimed);
@@ -628,7 +628,7 @@ impl Editor {
     /// [`Self::request_selection`] sends here only a generator that can't
     /// run by itself, so neither sends a request back to the other.
     pub(in crate::app) fn begin_aiming(&mut self, request: Request) {
-        self.context.request_repaint();
+        self.core.wake_now();
         if self.selection_unavailable().is_some() || !self.can_aim(&request.generator) {
             if request.generator.takes_none() {
                 self.request_selection(request);
@@ -659,7 +659,7 @@ impl Editor {
     /// out of it, each one refining the same mask. Only a generator that takes
     /// clicks refines; one that can't run now says why.
     pub(in crate::app) fn begin_refining(&mut self, mask: usize, component: usize) {
-        self.context.request_repaint();
+        self.core.wake_now();
         let Some(c) = self
             .document
             .edit
@@ -766,7 +766,7 @@ impl Editor {
     /// A click on the photo while aiming: a point on the object (or, with `positive`
     /// false, on something to leave out). Starts or refines the selection.
     pub(in crate::app) fn prompt_click(&mut self, at: [f32; 2], positive: bool) {
-        self.context.request_repaint();
+        self.core.wake_now();
         if self.selection.pending.is_some() {
             return;
         }
@@ -856,7 +856,7 @@ impl Editor {
                 .warn(format!("{} isn't installed", offer.extension));
             return;
         };
-        self.context.request_repaint();
+        self.core.wake_now();
         let text: String = match &input {
             None => format!("Finding the {}…", request.generator.name().to_lowercase()),
             Some(_) => "Selecting…".into(),
@@ -877,7 +877,7 @@ impl Editor {
                 phase: Phase::Preparing,
             },
         });
-        let (tx, ctx) = (self.tx.clone(), self.context.clone());
+        let tx = self.tx.clone();
         let job = mask_generator::Prepare {
             load,
             generation,
@@ -892,7 +892,7 @@ impl Editor {
             move || mask_generator::prepare(job),
             move || mask_generator::done(load, generation, Err(stopped())),
             tx,
-            ctx,
+            self.core.wake.clone(),
         );
     }
     /// A request has its input rendered: it is sent, unless it was given up
@@ -1002,12 +1002,12 @@ impl Editor {
             buffers,
             provenance,
         };
-        let (tx, ctx) = (self.tx.clone(), self.context.clone());
+        let (tx, wake) = (self.tx.clone(), self.core.wake.clone());
         self.selection.worker.call(
             move || mask_generator::finish(job),
             move || mask_generator::done(load, generation, Err(stopped())),
             tx,
-            ctx,
+            wake,
         );
     }
     /// After the host's outcomes: a request whose extension moved on in its
@@ -1087,7 +1087,7 @@ impl Editor {
     }
     /// The setup card's Download: asks the generator's extension to set it up.
     pub(in crate::app) fn setup_generator(&mut self, offer: &Offer) {
-        self.context.request_repaint();
+        self.core.wake_now();
         if let Err(why) = self
             .extensions
             .setup_mask(&offer.extension, &offer.generator)
@@ -1172,7 +1172,7 @@ impl Editor {
         }
     }
     pub(in crate::app) fn cancel_selection(&mut self) {
-        self.context.request_repaint();
+        self.core.wake_now();
         self.selection.cancel();
         self.settle_deferred();
         self.core.messages.note("Selection cancelled");
@@ -1398,7 +1398,7 @@ impl Editor {
     }
     /// Asks the installer to download AI Denoise's model.
     pub(in crate::app) fn install_model(&mut self) {
-        self.context.request_repaint();
+        self.core.wake_now();
         let (tx, ctx) = (self.tx.clone(), self.context.clone());
         self.ai_denoise_model.install(None, tx, ctx);
     }

@@ -14,14 +14,13 @@ pub(in crate::app) use data::{
 };
 
 impl Editor {
-    pub(in crate::app) fn reload_presets(&mut self, ctx: &egui::Context) {
+    pub(in crate::app) fn reload_presets(&mut self, _ctx: &egui::Context) {
         let tx = self.tx.clone();
-        let ctx = ctx.clone();
         let scan = self.core.presets.next_scan();
         let presets = self.core.libraries.presets.clone();
         crate::app::task::spawn(
             tx,
-            ctx,
+            self.core.wake.clone(),
             move |tx| {
                 let library = Arc::new(presets.load());
                 let _ = tx.send(Event::XmpLibrary { scan, library });

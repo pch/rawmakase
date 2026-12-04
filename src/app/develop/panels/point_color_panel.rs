@@ -44,7 +44,7 @@ impl crate::app::Editor {
         let on_panic = sampled.clone();
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = crate::develop::quality::point_color_pick(
                     &im,

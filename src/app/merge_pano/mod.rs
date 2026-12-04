@@ -447,7 +447,7 @@ impl Editor {
         let thumbnail_stub = self.merge_pano.thumbnail_stub.clone();
         let thread = task::spawn_joinable(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let cancel_now = Cancel::new(&cancel);
                 let set = |stage| *progress.lock().unwrap_or_else(|e| e.into_inner()) = Some(stage);
@@ -723,7 +723,7 @@ impl Editor {
         let stub = self.merge_pano.stub.clone();
         let thread = task::spawn_joinable(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let cancel_now = Cancel::new(&cancel);
                 let result = unchanged(&job.solved).and_then(|()| {
@@ -895,7 +895,7 @@ impl Editor {
         let (projection, canvas) = (solution.projection, solution.canvas);
         let thread = task::spawn_joinable(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let picture = solution.picture(&frames, PICTURE_EDGE, Cancel::new(&cancel));
                 let _ = tx.send(Event::MergePano(Box::new(Done::Drawn {
@@ -1044,7 +1044,7 @@ impl Editor {
         running.phase = Phase::Adding(published);
         task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = crate::catalog_environment::catalogs()
                     .open(&location)

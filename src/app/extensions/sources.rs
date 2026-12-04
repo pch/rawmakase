@@ -131,7 +131,7 @@ impl Editor {
         let hook = self.report_hook.clone();
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let withdrawn =
                     || RemoteError::new(ErrorCode::Cancelled, "the report was withdrawn");

@@ -513,7 +513,7 @@ impl Editor {
         self.extension_page.busy = true;
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let _ = tx.send(Event::Extensions(Box::new(work())));
             },

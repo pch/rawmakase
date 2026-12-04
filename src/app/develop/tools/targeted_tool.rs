@@ -182,7 +182,7 @@ impl Editor {
         let on_panic = sampled.clone();
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let [u, v] = at;
                 let result = crate::develop::quality::targeted_sample(

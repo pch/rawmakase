@@ -275,7 +275,7 @@ impl Importing {
     fn rescan(
         &mut self,
         events: &std::sync::mpsc::Sender<crate::app::worker::Event>,
-        ctx: &egui::Context,
+        wake: &crate::app::shell::host::Wake,
     ) {
         self.stop_reads();
         self.rows.clear();
@@ -308,7 +308,7 @@ impl Importing {
                 progress,
             },
             events.clone(),
-            ctx.clone(),
+            wake.clone(),
         );
     }
 
@@ -316,7 +316,7 @@ impl Importing {
     fn read_thumbnails(
         &mut self,
         events: &std::sync::mpsc::Sender<crate::app::worker::Event>,
-        ctx: &egui::Context,
+        wake: &crate::app::shell::host::Wake,
     ) {
         self.thumbnails.store(true, Ordering::Relaxed);
         self.thumbnails = Arc::new(AtomicBool::new(false));
@@ -331,7 +331,7 @@ impl Importing {
                 missing,
                 self.thumbnails.clone(),
                 events.clone(),
-                ctx.clone(),
+                wake.clone(),
             );
         }
     }
@@ -462,14 +462,14 @@ impl Editor {
         // The folder last imported from is scanned at once: listing the
         // drives can wait on a stalled network mount.
         if dialog.settings.source.is_some() {
-            dialog.rescan(&self.tx, &self.context);
+            dialog.rescan(&self.tx, &self.core.wake);
         }
         // Tests choose their sources: this computer's drives are no part of them.
         #[cfg(test)]
         let attached = Vec::new;
         #[cfg(not(test))]
         let attached = crate::platform::volume::attached;
-        scan::list_volumes(dialog.id, attached, self.tx.clone(), self.context.clone());
+        scan::list_volumes(dialog.id, attached, self.tx.clone(), self.core.wake.clone());
         self.file_ops.state = State::Importing(Box::new(dialog));
     }
 
@@ -477,7 +477,7 @@ impl Editor {
     /// source, unless one was chosen meanwhile, in place of the folder last
     /// imported from.
     pub(in crate::app) fn import_drives(&mut self, dialog: u64, drives: Vec<Drive>) {
-        let (events, ctx) = (self.tx.clone(), self.context.clone());
+        let (events, wake) = (self.tx.clone(), self.core.wake.clone());
         let State::Importing(d) = &mut self.file_ops.state else {
             return;
         };
@@ -491,7 +491,7 @@ impl Editor {
             && d.settings.source.as_ref() != Some(&card)
         {
             d.settings.source = Some(card);
-            d.rescan(&events, &ctx);
+            d.rescan(&events, &wake);
         }
     }
 
@@ -595,7 +595,7 @@ impl Editor {
         let reader = d.catalog_reader.take();
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let catalog = match reader {
                     Some(catalog) => Ok(catalog),
@@ -726,7 +726,7 @@ impl Editor {
         let panics = self.file_ops.import_panics;
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 #[cfg(test)]
                 assert!(!panics, "the import's worker panicked");
@@ -788,7 +788,7 @@ impl Editor {
                     plan: Ok(*plan),
                 });
                 dialog.changed = true;
-                dialog.read_thumbnails(&self.tx, &self.context);
+                dialog.read_thumbnails(&self.tx, &self.core.wake);
                 self.file_ops.state = State::Importing(dialog);
                 return;
             }
@@ -891,7 +891,7 @@ impl Editor {
     /// Import Photos: the source and its photos, where and how they go,
     /// what that comes to, and Import.
     pub(super) fn import_window(&mut self, ctx: &egui::Context) {
-        let (events, context) = (self.tx.clone(), self.context.clone());
+        let (events, wake) = (self.tx.clone(), self.core.wake.clone());
         let (State::Importing(d), Some(library)) = (&mut self.file_ops.state, &self.library) else {
             return;
         };
@@ -914,7 +914,7 @@ impl Editor {
             rescan = true;
         }
         if rescan {
-            d.rescan(&events, &context);
+            d.rescan(&events, &wake);
         }
         if shown.edit {
             let template = d.settings.naming.name_template();
@@ -984,7 +984,7 @@ impl Editor {
         pick: Pick,
         folder: Option<PathBuf>,
     ) {
-        let (events, context) = (self.tx.clone(), self.context.clone());
+        let (events, wake) = (self.tx.clone(), self.core.wake.clone());
         let State::Importing(d) = &mut self.file_ops.state else {
             return;
         };
@@ -999,7 +999,7 @@ impl Editor {
             Pick::Source => {
                 d.settings.source = Some(folder);
                 d.remembered_source = false;
-                d.rescan(&events, &context);
+                d.rescan(&events, &wake);
             }
             Pick::Destination => {
                 d.settings.destination = Some(folder);

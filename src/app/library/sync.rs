@@ -13,13 +13,15 @@
 //! until it starts saving (see [`BatchProgress`]).
 use crate::app::{Editor, develop::settings_transfer::Settings, history::History, worker::Event};
 use crate::model::recipe::Recipe;
+#[cfg(test)]
+use crate::model::settings_groups::GroupSelection;
 use crate::{
     catalog::{
         Catalog, CatalogLocation, EditChange, EditToSave, HistoryUpdate, PhotoId, SavedHistory,
     },
     edits::{self, Origin},
     export_settings::ExportOptions,
-    model::settings_groups::{self, GroupSelection, Source, Target},
+    model::settings_groups::{self, Source, Target},
     raw_defaults::DevelopDefaults,
 };
 use anyhow::{Context, Result};

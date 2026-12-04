@@ -146,7 +146,7 @@ impl Installer {
         &mut self,
         unload: impl FnOnce() + Send + 'static,
         tx: Sender<Event>,
-        ctx: egui::Context,
+        wake: crate::app::shell::host::Wake,
     ) {
         if self.busy() || !self.installed() {
             return;
@@ -155,7 +155,7 @@ impl Installer {
         let dir = self.dir.clone();
         crate::app::task::spawn(
             tx,
-            ctx,
+            wake,
             move |tx| {
                 unload();
                 let result = std::fs::remove_dir_all(&dir)
@@ -236,7 +236,11 @@ mod tests {
         let mut installer = Installer::new(dir.path().to_path_buf());
         assert!(installer.installed());
         let (tx, rx) = std::sync::mpsc::channel();
-        installer.remove(|| panic!("unload exploded"), tx, egui::Context::default());
+        installer.remove(
+            || panic!("unload exploded"),
+            tx,
+            crate::app::shell::host::noop_wake(),
+        );
         assert!(installer.busy());
 
         let event = rx

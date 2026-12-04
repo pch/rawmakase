@@ -278,7 +278,7 @@ impl Editor {
     }
     /// Starts an off-UI-thread camera profile listing for `kind` when the
     /// selected camera, open RAW photo or profile library fingerprint has changed.
-    fn ensure_camera_profiles(&mut self, kind: ProfileSlotKind, ctx: &egui::Context) {
+    fn ensure_camera_profiles(&mut self, kind: ProfileSlotKind, _ctx: &egui::Context) {
         let camera = match kind {
             ProfileSlotKind::CameraOverride => self.preferences.raw_defaults.camera.clone(),
             ProfileSlotKind::PictureStyle => self.preferences.raw_defaults.style_camera.clone(),
@@ -363,7 +363,7 @@ impl Editor {
         let fp_fail = fingerprint.clone();
         crate::app::task::spawn(
             self.tx.clone(),
-            ctx.clone(),
+            self.core.wake.clone(),
             move |events| {
                 let candidates = if open_meta.is_none() && !cancel.load(Ordering::Relaxed) {
                     catalog_info

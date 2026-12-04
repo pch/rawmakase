@@ -265,7 +265,7 @@ impl crate::app::Editor {
         self.ai_denoise_model.remove(
             move || service.unload(),
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
         );
         self.document.ai = Default::default();
         self.schedule();

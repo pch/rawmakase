@@ -203,7 +203,7 @@ impl Editor {
     /// Starts `op` in the background, unless another change, an import or a
     /// download is writing to the library; the window says why not. A listing asked
     /// while a change runs is left to that change's, which lists the library too.
-    fn manage_profiles(&mut self, op: Op, ctx: &egui::Context) {
+    fn manage_profiles(&mut self, op: Op, _ctx: &egui::Context) {
         let blocked = if self.importing.is_some() {
             Some("An import is writing to the profile library. Try again when it finishes.".into())
         } else {
@@ -237,7 +237,7 @@ impl Editor {
         let fallback = library.clone();
         crate::app::task::spawn(
             self.tx.clone(),
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let (said, changed) = run(&library, &*trash, op);
                 let renamed_group = renaming.filter(|_| said.is_ok() && changed);

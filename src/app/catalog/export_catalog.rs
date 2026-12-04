@@ -70,7 +70,7 @@ impl Editor {
         let ctx = self.context.clone();
         crate::app::task::spawn(
             self.tx.clone(),
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = (|| -> anyhow::Result<Option<Exported>> {
                     let _ = tx.send(Event::CatalogWorking(format!(

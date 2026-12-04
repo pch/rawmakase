@@ -19,9 +19,9 @@ pub(in crate::app) mod choice;
 pub(in crate::app) mod data;
 pub(in crate::app) mod profile_layout;
 pub(in crate::app) use choice::{chosen, same};
-pub(in crate::app) use data::{
-    MATRIX, Section, SectionCache, SectionId, Tile, favorite_key, sections, tile_key,
-};
+#[cfg(test)]
+pub(in crate::app) use data::{MATRIX, tile_key};
+pub(in crate::app) use data::{Section, SectionCache, SectionId, Tile, favorite_key, sections};
 
 fn group_open_id(id: &SectionId) -> egui::Id {
     egui::Id::new(("look-group", id))
@@ -432,7 +432,7 @@ impl Editor {
         self.set_develop_tab(crate::app::shell::panels::DevelopTab::Looks);
         self.open_develop_tabs();
         // The tab panel was laid out before this click; draw it now.
-        self.context.request_repaint();
+        self.core.wake_now();
         let profile = self.document.edit.recipe().profile.clone();
         let matrix = self
             .document

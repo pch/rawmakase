@@ -908,7 +908,7 @@ impl Editor {
             (self.core.libraries.clone(), self.core.keyword_sets.clone());
         crate::app::task::spawn(
             self.tx.clone(),
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = (|| -> anyhow::Result<Synced> {
                     crate::app::file_ops::wait_for_sidecar_idle(pause_gate.as_deref())

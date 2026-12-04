@@ -40,7 +40,7 @@ impl Editor {
         let fits = self.core.libraries.fits.clone();
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let inputs = crate::camera_look::FitInputs::default();
                 // The file as it was when the fit started: one replaced or changed

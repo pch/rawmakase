@@ -281,7 +281,7 @@ impl Editor {
         paths: &[PathBuf],
         group: &str,
         from: Option<String>,
-        ctx: &egui::Context,
+        _ctx: &egui::Context,
     ) {
         let library = self.core.presets.library.clone();
         let user = UserPresets::in_data_dir(&crate::environment::data_dir());
@@ -336,7 +336,7 @@ impl Editor {
                 .messages
                 .fail(format!("{what} moved; not moved: {}", failed.join("; ")));
         }
-        self.reload_presets(ctx);
+        self.reload_presets(_ctx);
     }
     /// Asks where to save the presets at `paths`, then copies them there: one as its
     /// .xmp, a group as a .zip of them, as Lightroom's Export Group does.
@@ -371,11 +371,11 @@ impl Editor {
         paths: Vec<PathBuf>,
         to: PathBuf,
         zip: bool,
-        ctx: &egui::Context,
+        _ctx: &egui::Context,
     ) {
         crate::app::task::spawn(
             self.tx.clone(),
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let event = Event::PresetsExported(
                     write_export(&paths, &to, zip)

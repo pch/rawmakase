@@ -374,7 +374,7 @@ impl Editor {
     }
     /// Ask the host to wake after `delay` from [`Self::now`].
     pub(in crate::app) fn schedule_after(&mut self, delay: Duration) {
-        self.core.schedule_after(delay);
+        self.core.wake_after(delay);
     }
     /// Two-tier host tick: advances background work, polls and timers and
     /// drains accumulated frame/timer wake requests into a

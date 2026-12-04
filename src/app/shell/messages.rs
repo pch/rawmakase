@@ -889,7 +889,7 @@ mod tests {
         let id = e.document.load_id();
         crate::app::task::spawn(
             e.tx.clone(),
-            ctx.clone(),
+            e.core.wake.clone(),
             |_| panic!("the worker"),
             move |tx, message| {
                 let _ = tx.send(crate::app::worker::Event::Auto {

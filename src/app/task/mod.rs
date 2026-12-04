@@ -1,7 +1,7 @@
 //! Generation and cancellation belong to the operation that owns them; [`spawn`]
 //! runs one-off background work so that a panic still reaches the UI.
+use crate::app::shell::host::Wake;
 use crate::app::worker::{Event, panic_message};
-use eframe::egui;
 use std::{
     panic::{self, AssertUnwindSafe},
     sync::mpsc::Sender,
@@ -12,21 +12,21 @@ pub(in crate::app) use lifecycle::{Stopping, Task, Waited, wait_for};
 
 /// Runs `work` on a thread of its own; it reports through the events it sends.
 /// Should it panic, `failed` sends whatever the UI needs to stop waiting for it,
-/// given the panic's message. Either way the UI repaints afterwards to read them.
+/// given the panic's message. Either way `wake` notifies the host afterwards to read them.
 pub(in crate::app) fn spawn(
     events: Sender<Event>,
-    ctx: egui::Context,
+    wake: Wake,
     work: impl FnOnce(&Sender<Event>) + Send + 'static,
     failed: impl FnOnce(&Sender<Event>, String) + Send + 'static,
 ) {
-    spawn_joinable(events, ctx, work, failed);
+    spawn_joinable(events, wake, work, failed);
 }
 
 /// [`spawn`], keeping the thread's handle for a worker the exit sequence
 /// waits for (`Stopping`).
 pub(in crate::app) fn spawn_joinable(
     events: Sender<Event>,
-    ctx: egui::Context,
+    wake: Wake,
     work: impl FnOnce(&Sender<Event>) + Send + 'static,
     failed: impl FnOnce(&Sender<Event>, String) + Send + 'static,
 ) -> std::thread::JoinHandle<()> {
@@ -35,13 +35,14 @@ pub(in crate::app) fn spawn_joinable(
             let message = format!("Stopped unexpectedly: {}", panic_message(&*panic));
             failed(&events, message);
         }
-        ctx.request_repaint();
+        wake();
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::shell::host::noop_wake;
     use std::time::Duration;
 
     #[test]
@@ -49,7 +50,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         spawn(
             tx,
-            egui::Context::default(),
+            noop_wake(),
             |_| panic!("scan failed"),
             |events, message| {
                 let _ = events.send(Event::CatalogWorking(message));
@@ -68,7 +69,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         spawn(
             tx,
-            egui::Context::default(),
+            noop_wake(),
             |events| {
                 let _ = events.send(Event::DialogClosed);
             },

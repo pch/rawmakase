@@ -137,7 +137,7 @@ impl Editor {
             collecting.instruction()
         ));
         self.command_input = Some(collecting);
-        self.context.request_repaint();
+        self.core.wake_now();
         Ok(())
     }
 
@@ -150,7 +150,7 @@ impl Editor {
     /// Stops collecting, sending nothing more.
     pub(in crate::app) fn end_command_input(&mut self) {
         if self.command_input.take().is_some() {
-            self.context.request_repaint();
+            self.core.wake_now();
         }
     }
 

@@ -33,7 +33,7 @@ impl Editor {
         let analysed = base.clone();
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = Ok(crate::develop::upright::analyse(&im, &base));
                 let _ = tx.send(Event::Upright {

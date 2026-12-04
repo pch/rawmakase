@@ -204,7 +204,7 @@ impl Editor {
         let keyword_sets = self.core.keyword_sets.clone();
         crate::app::task::spawn(
             tx,
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = (|| -> anyhow::Result<CatalogLocation> {
                     let stem = source.file_stem().unwrap_or_default().to_string_lossy();
@@ -262,7 +262,7 @@ impl Editor {
         let ctx = ctx.clone();
         crate::app::task::spawn(
             tx,
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = (|| -> anyhow::Result<_> {
                     if create && !path.exists() {
@@ -379,7 +379,7 @@ impl Editor {
                     let current_ok = current.clone();
                     crate::app::task::spawn(
                         self.tx.clone(),
-                        self.context.clone(),
+                        self.core.wake.clone(),
                         move |tx| {
                             crate::platform::network::prepare_filesystem_bridge();
                             let directory = crate::catalog_environment::catalogs()
@@ -412,7 +412,7 @@ impl Editor {
         let keyword_sets = self.core.keyword_sets.clone();
         crate::app::task::spawn(
             tx,
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = (|| -> anyhow::Result<CatalogLocation> {
                     crate::catalog_environment::catalogs()
@@ -454,7 +454,7 @@ impl Editor {
         let keyword_sets = self.core.keyword_sets.clone();
         crate::app::task::spawn(
             tx,
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let location = CatalogLocation::File(path);
                 let _ = tx.send(Event::CatalogWorking(format!(
@@ -491,7 +491,7 @@ impl Editor {
         let keyword_sets = self.core.keyword_sets.clone();
         crate::app::task::spawn(
             tx,
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let _ = tx.send(Event::CatalogWorking(format!(
                     "Importing {}…",
@@ -548,7 +548,7 @@ impl Editor {
         );
         crate::app::task::spawn(
             tx,
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let mut report = crate::catalog::SidecarReport::default();
                 let mut conflicts = Vec::new();
@@ -672,7 +672,7 @@ impl Editor {
         let keyword_sets = self.core.keyword_sets.clone();
         crate::app::task::spawn(
             tx,
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = (|| -> anyhow::Result<_> {
                     crate::platform::network::prepare_filesystem_bridge();
@@ -762,7 +762,7 @@ impl Editor {
         let ctx = self.context.clone();
         crate::app::task::spawn(
             tx,
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let mut imported = Vec::new();
                 let result = (|| -> anyhow::Result<_> {
@@ -887,7 +887,7 @@ impl Editor {
         let ctx = self.context.clone();
         crate::app::task::spawn(
             tx,
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = (|| -> anyhow::Result<_> {
                     let added = crate::catalog_environment::catalogs()

@@ -524,7 +524,7 @@ impl Editor {
             self.edit_in.adding = Some((generation, next));
             task::spawn(
                 self.tx.clone(),
-                self.context.clone(),
+                self.core.wake.clone(),
                 move |tx| {
                     let result = import(&location, &path, copy).map_err(|e| format!("{e:#}"));
                     let _ = tx.send(Event::EditIn(Box::new(Added { generation, result })));
@@ -676,7 +676,7 @@ impl Editor {
         let failed_program = program.clone();
         task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = crate::platform::open_with::open_with(&editor, &file)
                     .map_err(|e| format!("{e:#}"));
@@ -802,7 +802,7 @@ impl Editor {
             .collect();
         task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let looks = files
                     .into_iter()

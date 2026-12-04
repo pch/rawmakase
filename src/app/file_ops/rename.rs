@@ -190,7 +190,7 @@ impl Renaming {
         &mut self,
         template: &NameTemplate,
         events: &std::sync::mpsc::Sender<crate::app::worker::Event>,
-        ctx: &egui::Context,
+        wake: &crate::app::shell::host::Wake,
     ) -> bool {
         if !self.needs_files(template) {
             return false;
@@ -209,7 +209,7 @@ impl Renaming {
                         lenses: Default::default(),
                     })
                     .collect();
-                self.read.start(photos, events.clone(), ctx.clone());
+                self.read.start(photos, events.clone(), wake.clone());
                 true
             }
             Status::Reading { .. } => true,
@@ -411,7 +411,7 @@ impl Editor {
         let failed = (location.clone(), cancel.clone());
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let ordered = super::wait_for_sidecar_idle(pause_gate.as_deref())
                     .and_then(|()| {
@@ -535,7 +535,7 @@ impl Editor {
         let reader = r.reader.take();
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let catalog = match reader {
                     Some(catalog) => Ok(catalog),
@@ -652,7 +652,7 @@ impl Editor {
     /// first photo named by the template being edited, its files read first
     /// if it needs them; Done makes it the dialog's template.
     fn rename_editor_window(&mut self, ctx: &egui::Context) {
-        let (tx, context) = (self.tx.clone(), self.context.clone());
+        let (tx, wake) = (self.tx.clone(), self.core.wake.clone());
         let State::Renaming(r) = &mut self.file_ops.state else {
             return;
         };
@@ -664,7 +664,7 @@ impl Editor {
                 let mut settings = r.settings.clone();
                 settings.choose_tokens(&template.to_lightroom());
                 let named = settings.name_template();
-                r.names_wait(&named, &tx, &context);
+                r.names_wait(&named, &tx, &wake);
                 r.example(&named)
             }
             Err(_) => Default::default(),
@@ -774,7 +774,8 @@ impl Editor {
         // (here, or once the Filename Template Editor adds it); Rename waits
         // for it, and the dialog says when it could not be read.
         let template = r.settings.name_template();
-        r.names_wait(&template, &self.tx, &self.context);
+        let wake = self.core.wake.clone();
+        r.names_wait(&template, &self.tx, &wake);
         let read = r.read_status(&template);
         let reading = matches!(read, Some(Status::Reading { .. }));
         let example = r.example(&template);

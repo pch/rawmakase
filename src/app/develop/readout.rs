@@ -242,7 +242,7 @@ impl Editor {
             self.view.readout.values = values;
             self.view.readout.at = at;
             // The histogram is drawn before the photo: show the new values now.
-            self.context.request_repaint();
+            self.core.wake_now();
         }
     }
 }

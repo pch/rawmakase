@@ -8,6 +8,7 @@
 //! Quitting hands the thread to the shared shutdown deadline rather than
 //! joining it.
 use super::{Failure, Generated};
+use crate::app::shell::host::Wake;
 use crate::app::task::Stopping;
 use crate::app::worker::Event;
 use crate::camera_data::CameraImage;
@@ -15,7 +16,6 @@ use crate::model::masks::BitmapSource;
 use crate::model::recipe::Recipe;
 use crate::storage::bitmaps::Bitmap;
 use crate::storage::mask_assets;
-use eframe::egui;
 use rawmakase_cancel::Cancel;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -27,7 +27,7 @@ use std::sync::{
 type Call = Box<dyn FnOnce() -> Event + Send>;
 
 /// A call, its fallback, and where to send the event.
-struct Message(Call, Call, Sender<Event>, egui::Context);
+struct Message(Call, Call, Sender<Event>, Wake);
 
 /// A thread that runs a tool's pixel work in order, started at its first
 /// call. Select Subject's is this module's; AI Remove has one of its own.
@@ -58,11 +58,11 @@ impl Worker {
         work: impl FnOnce() -> Event + Send + 'static,
         fallback: impl FnOnce() -> Event + Send + 'static,
         tx: Sender<Event>,
-        ctx: egui::Context,
+        wake: Wake,
     ) {
         let (work, fallback): (Call, Call) = (Box::new(work), Box::new(fallback));
         // Refused, the fallback has been sent.
-        let _ = self.send(Message(work, fallback, tx, ctx));
+        let _ = self.send(Message(work, fallback, tx, wake));
     }
     /// Sends `message` to the thread, starting it first when it isn't running.
     fn send(&mut self, message: Message) -> Result<(), String> {
@@ -99,9 +99,9 @@ impl Worker {
     /// A message the thread never got: a call's fallback is sent, so its
     /// request ends.
     fn refused(message: Message) {
-        let Message(_, fallback, tx, ctx) = message;
+        let Message(_, fallback, tx, wake) = message;
         let _ = tx.send(fallback());
-        ctx.request_repaint();
+        wake();
     }
     /// Closes the mailbox and returns the thread to wait for under the shutdown
     /// deadline.
@@ -112,11 +112,11 @@ impl Worker {
 }
 
 fn run(inbox: mpsc::Receiver<Message>) {
-    for Message(work, fallback, tx, ctx) in inbox {
+    for Message(work, fallback, tx, wake) in inbox {
         let event = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
             .unwrap_or_else(|_| fallback());
         let _ = tx.send(event);
-        ctx.request_repaint();
+        wake();
     }
 }
 

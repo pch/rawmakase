@@ -188,7 +188,7 @@ impl Editor {
         {
             self.set_compare(previous);
             self.schedule();
-            self.context.request_repaint();
+            self.core.wake_now();
         }
     }
     /// Beside the Before button: a drop-down showing the icon of the

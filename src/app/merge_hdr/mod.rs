@@ -419,7 +419,7 @@ impl Editor {
         let stub = self.merge_hdr.stub.clone();
         let thread = task::spawn_joinable(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let cancel_now = Cancel::new(&cancel);
                 #[cfg(test)]
@@ -604,7 +604,7 @@ impl Editor {
         running.phase = Phase::Adding(published);
         task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = crate::catalog_environment::catalogs()
                     .open(&location)

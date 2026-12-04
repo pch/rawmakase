@@ -422,7 +422,7 @@ impl Editor {
         let keyword_sets = self.core.keyword_sets.clone();
         crate::app::task::spawn(
             self.tx.clone(),
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let event = match change_folders(&catalog, job) {
                     Ok((relinked, report, conflicts)) => {

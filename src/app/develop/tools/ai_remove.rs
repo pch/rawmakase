@@ -677,7 +677,7 @@ impl Editor {
         why: Option<String>,
         mut op: RetouchOp,
     ) {
-        self.context.request_repaint();
+        self.core.wake_now();
         if self.ai_remove.pending.is_some() {
             self.core
                 .messages
@@ -723,7 +723,7 @@ impl Editor {
 
     /// The user's answer to the upload question: go on, or drop the request.
     pub(in crate::app) fn answer_ai_remove_consent(&mut self, allow: bool) {
-        self.context.request_repaint();
+        self.core.wake_now();
         let Some(Consent { offer, op }) = self.ai_remove.consent.take() else {
             return;
         };
@@ -793,12 +793,12 @@ impl Editor {
             ai_denoise,
             sent: None,
         });
-        let (tx, ctx) = (self.tx.clone(), self.context.clone());
+        let (tx, wake) = (self.tx.clone(), self.core.wake.clone());
         self.ai_remove.worker.call(
             move || retouch_generator::prepare(job),
             move || retouch_generator::done(load, generation, Err(stopped())),
             tx,
-            ctx,
+            wake,
         );
     }
 
@@ -918,12 +918,12 @@ impl Editor {
             provenance,
             ai_denoise,
         };
-        let (tx, ctx) = (self.tx.clone(), self.context.clone());
+        let (tx, wake) = (self.tx.clone(), self.core.wake.clone());
         self.ai_remove.worker.call(
             move || retouch_generator::finish(job),
             move || retouch_generator::done(load, generation, Err(stopped())),
             tx,
-            ctx,
+            wake,
         );
     }
 
@@ -995,7 +995,7 @@ impl Editor {
     }
 
     pub(in crate::app) fn cancel_ai_remove(&mut self) {
-        self.context.request_repaint();
+        self.core.wake_now();
         let name = self
             .ai_remove
             .pending

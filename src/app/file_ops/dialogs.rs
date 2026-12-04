@@ -390,7 +390,7 @@ impl Editor {
         let trash = self.file_ops.trash.clone();
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let recovered = super::wait_for_sidecar_idle(pause_gate.as_deref())
                     .and_then(|()| {
@@ -640,7 +640,7 @@ impl Editor {
         let trash = self.file_ops.trash.clone();
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let resolved = super::wait_for_sidecar_idle(pause_gate.as_deref())
                     .and_then(|()| {

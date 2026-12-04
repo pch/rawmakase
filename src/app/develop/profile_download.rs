@@ -336,7 +336,7 @@ impl Editor {
     pub(in crate::app) fn profile_offer_action(
         &mut self,
         action: OfferAction,
-        ctx: &egui::Context,
+        _ctx: &egui::Context,
     ) {
         let Some(m) = self.document.metadata.clone() else {
             return;
@@ -358,7 +358,7 @@ impl Editor {
             OfferAction::Cancel => self.profile_download.cancel(),
             OfferAction::Download(id) => {
                 if let Some((entry, _)) = listed(&self.profile_download.measured, id) {
-                    self.download_profile(entry, ctx);
+                    self.download_profile(entry, _ctx);
                 }
             }
             OfferAction::Apply(id) => {
@@ -397,7 +397,7 @@ impl Editor {
     fn download_profile_using(
         &mut self,
         entry: &'static Entry,
-        ctx: &egui::Context,
+        _ctx: &egui::Context,
         transport: fn(&Entry, Cancel<'_>, &AtomicUsize) -> Result<Vec<u8>>,
     ) {
         if self.profile_download.task.is_running() {
@@ -463,7 +463,7 @@ impl Editor {
         });
         task::spawn(
             self.tx.clone(),
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = (|| {
                     let bytes = transport(entry, Cancel::new(&cancel), &progress)?;

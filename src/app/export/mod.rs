@@ -479,7 +479,7 @@ impl Editor {
                     .collect();
                 self.exports
                     .read
-                    .start(photos, self.tx.clone(), self.context.clone());
+                    .start(photos, self.tx.clone(), self.core.wake.clone());
                 true
             }
             Status::Reading { .. } => true,

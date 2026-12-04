@@ -429,7 +429,7 @@ impl Editor {
         let hook = self.read_hook.clone();
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 #[cfg(test)]
                 if let Some(hook) = hook {
@@ -741,7 +741,7 @@ impl Editor {
         let hook = self.proposal_hook.clone();
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 #[cfg(test)]
                 if let Some(hook) = hook {

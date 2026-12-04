@@ -231,6 +231,24 @@ impl AppCore {
         self.schedule.request_after(now, delay);
     }
 
+    /// Ask the host to wake immediately: accumulates a next-frame request while
+    /// inside a tick, and invokes [`Self::wake`] directly when called outside one.
+    pub(in crate::app) fn wake_now(&mut self) {
+        self.schedule.request_frame();
+        if self.tick_now.is_none() {
+            (self.wake)();
+        }
+    }
+
+    /// Ask the host to wake no later than `delay` from [`Self::now`].
+    pub(in crate::app) fn wake_after(&mut self, delay: Duration) {
+        if delay.is_zero() {
+            self.wake_now();
+        } else {
+            self.schedule_after(delay);
+        }
+    }
+
     /// The saved watermarks, the data folder's, and their fonts.
     pub(in crate::app) fn watermarks(&self) -> Watermarks {
         self.watermarks.clone()
