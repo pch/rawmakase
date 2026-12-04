@@ -728,7 +728,10 @@ fn auto_negative_levels_saves_the_open_photo_first() -> anyhow::Result<()> {
     let ctx = e.context.clone();
     let frame = e.begin_edit_frame();
     e.document.edit.recipe_mut().negative = Some(crate::app::testing::synced_conversion());
-    e.finish_edit_frame(frame, &ctx);
+    e.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert!(e.document.edit.save_state().needs_save());
     e.module = Module::Library;
     select(&mut e, &[photos[0].0, photos[1].0]);
