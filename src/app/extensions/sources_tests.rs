@@ -86,7 +86,7 @@ fn fixture() -> Fixture {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.raw_defaults = Arc::new(crate::raw_defaults::DevelopDefaults::with_presets(
+    editor.core.raw_defaults = Arc::new(crate::raw_defaults::DevelopDefaults::with_presets(
         Default::default(),
         |_| None,
     ));

@@ -151,7 +151,8 @@ fn profile_import_keeps_only_the_unchanged_current_thumbnail(import: ProfileImpo
             );
         }
         if new_defaults {
-            editor.raw_defaults = std::sync::Arc::new(crate::raw_defaults::brighter_defaults());
+            editor.core.raw_defaults =
+                std::sync::Arc::new(crate::raw_defaults::brighter_defaults());
         }
         if missing_metadata {
             editor.document.metadata = None;

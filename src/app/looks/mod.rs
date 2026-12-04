@@ -358,15 +358,17 @@ impl Editor {
             .then(|| {
                 look_inputs(
                     &self.document,
-                    &self.libraries.lensfun,
+                    &self.core.libraries.lensfun,
                     self.view.display_profile(),
                 )
             })
             .flatten();
         if grid {
-            self.look_thumbnails
+            self.core
+                .look_thumbnails
                 .begin(now, layout.edge, inputs.as_ref());
-            self.look_thumbnail_textures.prune(&self.look_thumbnails);
+            self.look_thumbnail_textures
+                .prune(&self.core.look_thumbnails);
         }
         // Tiles this far above or below the scrolled view are rendered too, so a
         // short scroll finds them there.
@@ -449,7 +451,8 @@ impl Editor {
                 for (k, tile) in pair.iter().enumerate() {
                     let rect = layout.tile(row, k);
                     if ahead.intersects(rect) {
-                        self.look_thumbnails
+                        self.core
+                            .look_thumbnails
                             .want_profile(tile.profile.as_ref(), &tile.key);
                     }
                     // A favorite is listed twice: the section id tells the two apart.
@@ -462,7 +465,7 @@ impl Editor {
                     if !ui.is_rect_visible(rect) {
                         continue;
                     }
-                    let shown = self.look_thumbnails.tile(&tile.key);
+                    let shown = self.core.look_thumbnails.tile(&tile.key);
                     crate::app::presets::paint_tile(
                         ui,
                         rect,
@@ -502,10 +505,11 @@ impl Editor {
         }
         if grid {
             let idle = !self.preview.task.is_running();
-            if let Some(delay) = self.look_thumbnails.end(now, idle, inputs.as_ref()) {
+            if let Some(delay) = self.core.look_thumbnails.end(now, idle, inputs.as_ref()) {
                 ui.ctx().request_repaint_after(delay);
             }
-            self.look_thumbnail_textures.prune(&self.look_thumbnails);
+            self.look_thumbnail_textures
+                .prune(&self.core.look_thumbnails);
         }
     }
 

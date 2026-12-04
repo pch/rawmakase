@@ -280,7 +280,7 @@ fn a_first_save_after_the_file_was_replaced_is_refused() -> anyhow::Result<()> {
                 std::time::Instant::now() - std::time::Duration::from_secs(1),
             );
             editor.autosave(&ctx);
-            while editor.autosave.busy() {
+            while editor.core.autosave.busy() {
                 std::thread::sleep(std::time::Duration::from_millis(5));
                 editor.autosave(&ctx);
             }
@@ -459,7 +459,7 @@ fn develop_opens_photos_with_the_edit_the_catalog_resolves() -> anyhow::Result<(
     );
     // Not this machine's own raw defaults. Adobe Default needs no preset, so the
     // preset scan the editor starts leaves them as they are.
-    editor.raw_defaults = Arc::new(crate::raw_defaults::DevelopDefaults::with_presets(
+    editor.core.raw_defaults = Arc::new(crate::raw_defaults::DevelopDefaults::with_presets(
         Default::default(),
         |_| None,
     ));
@@ -492,7 +492,7 @@ fn develop_opens_photos_with_the_edit_the_catalog_resolves() -> anyhow::Result<(
             path,
             editor.document.metadata.as_ref().unwrap(),
             &editor.document.profiles,
-            &editor.raw_defaults,
+            &editor.core.raw_defaults,
         )?;
         assert_eq!(resolved.origin, origin);
         assert_eq!(

@@ -111,7 +111,7 @@ fn the_loupe_never_shows_a_sharpening_view() -> anyhow::Result<()> {
     e.library.as_mut().unwrap().select(Some(ids[0]));
     e.library.as_mut().unwrap().open_loupe();
     e.document.catalog_photo = Some(ids[0]);
-    e.loupe_tried = Some(ids[0]);
+    e.core.loupe_tried = Some(ids[0]);
     e.module = Module::Library;
     e.view.sharpening_preview = Some(SharpeningPreview::Masking);
     let ctx = e.context.clone();

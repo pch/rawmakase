@@ -730,7 +730,8 @@ fn a_masks_steps_stop_at_its_ends_one_by_one() {
 
 /// `e` with its key map in `dir`, where `set` changes it as Preferences does.
 fn with_keymap(e: &mut Editor, dir: &tempfile::TempDir) {
-    e.keymap = crate::app::shell::keymap::file::KeymapFile::load(dir.path().join("keymap.toml"));
+    e.core.keymap =
+        crate::app::shell::keymap::file::KeymapFile::load(dir.path().join("keymap.toml"));
 }
 
 fn placed(k: Key, place: Key, pressed: bool) -> egui::Event {
@@ -756,7 +757,8 @@ fn a_slider_rebound_in_the_key_map_moves_by_its_new_key_alone() {
     let dir = tempfile::tempdir().expect("a folder");
     let mut e = develop();
     with_keymap(&mut e, &dir);
-    e.keymap
+    e.core
+        .keymap
         .set(
             "slider_keys:exposure",
             &[Chord::new(KeyCode::K, Mods::NONE)],
@@ -777,7 +779,7 @@ fn a_slider_unbound_in_the_key_map_has_no_key() {
     let dir = tempfile::tempdir().expect("a folder");
     let mut e = develop();
     with_keymap(&mut e, &dir);
-    e.keymap.set("slider_keys:dehaze", &[]).expect("set");
+    e.core.keymap.set("slider_keys:dehaze", &[]).expect("set");
     e.view.slider_keys.on = true;
     hold_up(&mut e, Key::D);
     assert!(close(e.document.edit.recipe().effects.dehaze, 0.));
@@ -830,7 +832,8 @@ fn a_key_bound_with_cmd_steps_with_cmd_held() {
     let dir = tempfile::tempdir().expect("a folder");
     let mut e = develop();
     with_keymap(&mut e, &dir);
-    e.keymap
+    e.core
+        .keymap
         .set(
             "slider_keys:exposure",
             &[Chord::new(KeyCode::F9, Mods::CMD)],
@@ -858,7 +861,8 @@ fn an_arrow_bound_to_a_slider_steps_the_held_one() {
     let dir = tempfile::tempdir().expect("a folder");
     let mut e = develop();
     with_keymap(&mut e, &dir);
-    e.keymap
+    e.core
+        .keymap
         .set(
             "slider_keys:contrast",
             &[Chord::new(KeyCode::ArrowRight, Mods::NONE)],
@@ -880,7 +884,8 @@ fn a_held_keys_repeat_that_is_a_tools_key_is_the_tools() {
     let dir = tempfile::tempdir().expect("a folder");
     let mut e = develop();
     with_keymap(&mut e, &dir);
-    e.keymap
+    e.core
+        .keymap
         .set(
             "crop:swap_orientation",
             &[Chord::new(KeyCode::E, Mods::SHIFT)],
@@ -919,7 +924,8 @@ fn an_arrow_bound_to_a_slider_held_alone_moves_nothing() {
     let dir = tempfile::tempdir().expect("a folder");
     let mut e = develop();
     with_keymap(&mut e, &dir);
-    e.keymap
+    e.core
+        .keymap
         .set(
             "slider_keys:exposure",
             &[Chord::new(KeyCode::ArrowRight, Mods::NONE)],
@@ -946,7 +952,8 @@ fn a_tools_arrow_stays_the_tools_while_a_key_is_held() {
     let dir = tempfile::tempdir().expect("a folder");
     let mut e = develop();
     with_keymap(&mut e, &dir);
-    e.keymap
+    e.core
+        .keymap
         .set(
             "crop:swap_orientation",
             &[Chord::new(KeyCode::ArrowRight, Mods::NONE)],
@@ -994,7 +1001,8 @@ fn two_sliders_on_one_key_move_neither() {
     let dir = tempfile::tempdir().expect("a folder");
     let mut e = develop();
     with_keymap(&mut e, &dir);
-    e.keymap
+    e.core
+        .keymap
         .set(
             "slider_keys:exposure",
             &[Chord::new(KeyCode::C, Mods::NONE)],

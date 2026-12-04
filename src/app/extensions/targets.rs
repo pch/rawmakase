@@ -382,8 +382,8 @@ impl Editor {
             catalog: library.session.catalog().location().clone(),
             key: (catalog, generation),
             photos,
-            defaults: self.raw_defaults.clone(),
-            libraries: self.libraries.clone(),
+            defaults: self.core.raw_defaults.clone(),
+            libraries: self.core.libraries.clone(),
         })
     }
 
@@ -719,11 +719,11 @@ impl Editor {
             .expect("a proposal's catalog is open");
         let started = self.activity.begin_sync(progress.clone());
         debug_assert!(started, "checked idle by the caller");
-        let defaults = self.raw_defaults.clone();
+        let defaults = self.core.raw_defaults.clone();
         let decoding = Decoding {
             demosaic: self.session.demosaic,
-            cache: Some(self.libraries.decoded.clone()),
-            libraries: self.libraries.clone(),
+            cache: Some(self.core.libraries.decoded.clone()),
+            libraries: self.core.libraries.clone(),
         };
         let finished = |outcome| Finished {
             ticket,

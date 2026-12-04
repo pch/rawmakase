@@ -262,8 +262,8 @@ impl Editor {
             // The helper waits for this process to exit, then installs and
             // relaunches. Quitting goes through the usual close, which saves;
             // Restart to Update was the answer, so Ask before quitting doesn't ask.
-            self.close.confirm_for_restart();
-            self.close.request_host_close();
+            self.core.close.confirm_for_restart();
+            self.core.close.request_host_close();
         }
     }
 

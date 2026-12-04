@@ -733,7 +733,7 @@ impl Editor {
         if cleared {
             query.clear();
         }
-        let map = self.keymap.effective();
+        let map = self.core.keymap.effective();
         let [
             library,
             stacks,

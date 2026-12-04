@@ -137,6 +137,7 @@ impl Editor {
                     if self.presets.favorites.remove(&p.id) {
                         self.presets.revision += 1;
                         let _ = self
+                            .core
                             .libraries
                             .presets
                             .save_favorites(&self.presets.favorites);
@@ -245,6 +246,7 @@ impl Editor {
                     self.presets.favorites.insert(new.clone());
                     self.presets.revision += 1;
                     let _ = self
+                        .core
                         .libraries
                         .presets
                         .save_favorites(&self.presets.favorites);
@@ -252,9 +254,13 @@ impl Editor {
                 if self.presets.layout.hidden.remove(&old) {
                     self.presets.layout.hidden.insert(new.clone());
                     self.presets.revision += 1;
-                    let _ = self.libraries.presets.save_layout(&self.presets.layout);
+                    let _ = self
+                        .core
+                        .libraries
+                        .presets
+                        .save_layout(&self.presets.layout);
                 }
-                let mut defaults = self.raw_defaults.settings().clone();
+                let mut defaults = self.core.raw_defaults.settings().clone();
                 defaults.rename_preset(&old, &new, name.trim());
                 match self.set_raw_defaults(defaults) {
                     Ok(()) => self

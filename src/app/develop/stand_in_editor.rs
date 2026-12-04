@@ -22,8 +22,8 @@ impl Editor {
             path,
             identity: crate::app::library::preview_build::identity(
                 &record,
-                &self.raw_defaults,
-                &self.profile_library,
+                &self.core.raw_defaults,
+                &self.core.profile_library,
                 self.session.demosaic,
             ),
             monitor: self.view.display_profile(),
@@ -41,21 +41,22 @@ impl Editor {
         // the catalog closed) is built again once the photo is opened.
         self.refresh_previews(&[photo]);
         let wanted = self.stand_in_for(photo);
-        self.stand_ins
+        self.core
+            .stand_ins
             .set_opened(wanted.as_ref().map(|w| (photo, w.identity.clone())));
         if let Some(wanted) = wanted
-            && let Some(ready) = self.stand_ins.take_or_request(load, wanted)
+            && let Some(ready) = self.core.stand_ins.take_or_request(load, wanted)
         {
             self.show_stand_in(&self.context.clone(), &ready.image);
         }
         if let Some(next) = neighbour.and_then(|n| self.stand_in_for(n)) {
-            self.stand_ins.prepare_ahead(next);
+            self.core.stand_ins.prepare_ahead(next);
         }
     }
     /// Whether the photo open, `photo`, is left with an edit other than the one
     /// it opened with.
     pub(in crate::app) fn left_edited(&self, photo: PhotoId) -> bool {
-        match self.stand_ins.opened() {
+        match self.core.stand_ins.opened() {
             Some((opened, identity)) if *opened == photo => self
                 .stand_in_for(photo)
                 .is_some_and(|now| now.identity != *identity),
@@ -74,7 +75,7 @@ impl Editor {
                     self.show_stand_in(ctx, &stand_in.image);
                 }
             }
-            None => self.stand_ins.keep_ahead(stand_in),
+            None => self.core.stand_ins.keep_ahead(stand_in),
         }
     }
     fn show_stand_in(&mut self, ctx: &egui::Context, image: &RgbBuffer) {

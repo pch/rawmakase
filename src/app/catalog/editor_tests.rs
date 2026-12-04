@@ -698,10 +698,10 @@ fn the_catalog_status_goes_when_its_result_arrives() -> anyhow::Result<()> {
         e.tx.send(Event::CatalogWorking("Opening the catalog…".into()))
             .unwrap();
         e.events(&ctx);
-        assert_eq!(e.catalog_work.as_deref(), Some("Opening the catalog…"));
+        assert_eq!(e.core.catalog_work.as_deref(), Some("Opening the catalog…"));
         e.tx.send(result).unwrap();
         e.events(&ctx);
-        assert!(e.catalog_work.is_none());
+        assert!(e.core.catalog_work.is_none());
     }
     Ok(())
 }

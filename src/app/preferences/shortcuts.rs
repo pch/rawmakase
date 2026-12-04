@@ -293,9 +293,9 @@ impl Editor {
         {
             self.captured(capture, &press);
         }
-        let editable = self.keymap.editable();
+        let editable = self.core.keymap.editable();
         let mut asks = Vec::new();
-        if let State::Unreadable(why) = self.keymap.state() {
+        if let State::Unreadable(why) = self.core.keymap.state() {
             egui::Frame::new()
                 .fill(palette.tone(Tone::CARD))
                 .stroke(Stroke::new(1., palette.warning()))
@@ -355,7 +355,7 @@ impl Editor {
                 asks.push(Ask::ResetAll);
             }
         });
-        if let Some(path) = self.keymap.path() {
+        if let Some(path) = self.core.keymap.path() {
             hint(
                 ui,
                 &format!(
@@ -365,7 +365,7 @@ impl Editor {
             );
         }
         ui.add_space(space::M);
-        let map = self.keymap.effective();
+        let map = self.core.keymap.effective();
         let found = clashes(&map, cfg!(target_os = "macos"));
         let tokens = tokens(&self.preferences.shortcuts.query);
         let conflicts_only = self.preferences.shortcuts.conflicts_only;
@@ -380,8 +380,8 @@ impl Editor {
         let capture = self.preferences.shortcuts.capture;
         let mut capture_at = None;
         let refused = self.preferences.shortcuts.refused.clone();
-        let unknown = self.keymap.unknown().to_vec();
-        let skipped = self.keymap.skipped().to_vec();
+        let unknown = self.core.keymap.unknown().to_vec();
+        let skipped = self.core.keymap.skipped().to_vec();
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
@@ -435,12 +435,12 @@ impl Editor {
                     self.preferences.shortcuts.refused = None;
                 }
                 Ask::Reset(id) => {
-                    let result = self.keymap.reset(id);
+                    let result = self.core.keymap.reset(id);
                     self.keys_saved(id, result);
                 }
                 Ask::ResetAll => {
                     self.preferences.shortcuts.capture = None;
-                    let result = self.keymap.reset_all();
+                    let result = self.core.keymap.reset_all();
                     self.keys_saved("", result);
                 }
             }
@@ -455,7 +455,7 @@ impl Editor {
         if press.key == KeyCode::Escape && alone {
             return;
         }
-        let mut keys = keys_of(&self.keymap.effective(), capture.command);
+        let mut keys = keys_of(&self.core.keymap.effective(), capture.command);
         if matches!(press.key, KeyCode::Delete | KeyCode::Backspace) && alone {
             match capture.replacing {
                 Some(old) => keys.retain(|k| *k != old),
@@ -464,6 +464,7 @@ impl Editor {
         } else {
             // As the command reads keys: the Basic panel's by their place.
             let template = self
+                .core
                 .keymap
                 .effective()
                 .bindings_of(capture.command)
@@ -478,7 +479,7 @@ impl Editor {
                 None => keys.push(chord),
             }
         }
-        let result = self.keymap.set(capture.command, &keys);
+        let result = self.core.keymap.set(capture.command, &keys);
         self.keys_saved(capture.command, result);
     }
 

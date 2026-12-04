@@ -199,7 +199,7 @@ impl Editor {
             && !self.onboarding.visible
             && !self.workspace_modal()
             && !ctx.text_edit_focused()
-            && !self.close.is_active()
+            && !self.core.close.is_active()
             && !ctx.input(|i| i.viewport().close_requested() || !i.raw.dropped_files.is_empty())
     }
 }

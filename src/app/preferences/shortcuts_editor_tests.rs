@@ -31,7 +31,7 @@ impl Page {
             None,
         );
         e.onboarding.visible = false;
-        e.keymap = KeymapFile::load(path);
+        e.core.keymap = KeymapFile::load(path);
         e.open_preferences(super::super::Tab::Shortcuts);
         let mut page = Self {
             ctx,
@@ -107,7 +107,7 @@ impl Page {
         self.frame(Vec::new());
     }
     fn keys(&self, id: &str) -> Vec<String> {
-        super::keys_of(&self.e.keymap.effective(), id)
+        super::keys_of(&self.e.core.keymap.effective(), id)
             .iter()
             .map(Chord::to_string)
             .collect()
@@ -197,7 +197,7 @@ fn a_key_cap_takes_the_next_key_pressed_with_its_modifiers() {
     ]);
     assert_eq!(page.keys("crop"), ["C", "Shift+F10"]);
     // The file holds it.
-    let text = std::fs::read_to_string(page.e.keymap.path().unwrap()).unwrap();
+    let text = std::fs::read_to_string(page.e.core.keymap.path().unwrap()).unwrap();
     assert!(text.contains("crop = [\"C\", \"Shift+F10\"]"), "{text}");
 }
 
@@ -226,7 +226,10 @@ fn escape_keeps_the_keys_and_the_window() {
     assert!(!page.e.capturing_keys());
     assert!(page.e.preferences.open, "Escape went to the capture");
     assert_eq!(page.keys("crop"), ["C", "R"]);
-    assert!(!page.e.keymap.path().unwrap().exists(), "nothing written");
+    assert!(
+        !page.e.core.keymap.path().unwrap().exists(),
+        "nothing written"
+    );
 }
 
 #[test]
@@ -245,7 +248,7 @@ fn delete_takes_the_key_away_and_add_adds_one() {
         page.press(Key::Backspace, Modifiers::NONE);
     }
     assert_eq!(page.keys("crop"), Vec::<String>::new());
-    assert!(page.e.keymap.effective().overrides("crop"));
+    assert!(page.e.core.keymap.effective().overrides("crop"));
 }
 
 #[test]
@@ -294,7 +297,7 @@ fn reset_puts_back_one_commands_keys_and_reset_all_every_ones() {
     assert_eq!(page.keys("clipping"), ["F10"]);
     page.click("Reset All");
     assert_eq!(page.keys("clipping"), ["J"]);
-    let text = std::fs::read_to_string(page.e.keymap.path().unwrap()).unwrap();
+    let text = std::fs::read_to_string(page.e.core.keymap.path().unwrap()).unwrap();
     assert_eq!(text, "version = 1\n# mine\n[bindings]\n");
 }
 
@@ -343,10 +346,10 @@ fn a_file_that_doesnt_read_leaves_only_reset_all() {
     assert!(!page.shows("Add a key to Crop & Straighten"));
     page.click("Crop & Straighten: R");
     assert!(!page.e.capturing_keys());
-    let path = page.e.keymap.path().unwrap().to_path_buf();
+    let path = page.e.core.keymap.path().unwrap().to_path_buf();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
     page.click("Reset All");
-    assert_eq!(*page.e.keymap.state(), State::Read);
+    assert_eq!(*page.e.core.keymap.state(), State::Read);
     let aside = path.with_file_name("keymap.toml.broken");
     assert_eq!(std::fs::read_to_string(aside).unwrap(), broken);
     assert!(page.shows("Add a key to Crop & Straighten"));
@@ -423,5 +426,8 @@ fn leaving_the_window_stops_a_key_cap_waiting() {
     ]);
     assert!(!page.e.preferences.shortcuts.capturing());
     assert_eq!(page.keys("crop"), ["C", "R"]);
-    assert!(!page.e.keymap.path().unwrap().exists(), "nothing written");
+    assert!(
+        !page.e.core.keymap.path().unwrap().exists(),
+        "nothing written"
+    );
 }

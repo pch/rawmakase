@@ -92,6 +92,7 @@ fn importing_a_catalog_holds_the_close_guard_until_done() -> anyhow::Result<()> 
     assert!(editor.closing_waits_for().is_some());
     assert!(
         editor
+            .core
             .catalog_work
             .as_deref()
             .is_some_and(|w| w.contains("Trip"))
@@ -101,7 +102,7 @@ fn importing_a_catalog_holds_the_close_guard_until_done() -> anyhow::Result<()> 
 
     assert!(!editor.activity.is_busy());
     assert_eq!(editor.closing_waits_for(), None);
-    assert_eq!(editor.catalog_work, None);
+    assert_eq!(editor.core.catalog_work, None);
     assert_eq!(editor.library.as_ref().unwrap().session.photos().len(), 2);
     assert_eq!(editor.messages.line(), "Imported 1 photo from Trip.");
     Ok(())

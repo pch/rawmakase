@@ -242,8 +242,8 @@ impl Editor {
     /// Whether the open photo has catalogue profiles: a RAW of a camera the
     /// catalogue covers. Only then does the Profile menu offer them.
     pub(in crate::app) fn has_catalogue_profiles(&mut self) -> bool {
-        let library = self.profile_library.clone();
-        let installed = self.libraries.profiles.clone();
+        let library = self.core.profile_library.clone();
+        let installed = self.core.libraries.profiles.clone();
         match &self.document.metadata {
             Some(m) => !self
                 .profile_download
@@ -262,8 +262,8 @@ impl Editor {
     /// it anyway.
     pub(in crate::app) fn profile_offer(&mut self) -> Option<Offer> {
         let m = self.document.metadata.clone()?;
-        let library = self.profile_library.clone();
-        let installed = self.libraries.profiles.clone();
+        let library = self.core.profile_library.clone();
+        let installed = self.core.libraries.profiles.clone();
         let current = self.document.edit.recipe().profile.clone();
         let camera = camera_key(&m);
         let requested = self.profile_download.requested.contains(&camera);
@@ -422,7 +422,13 @@ impl Editor {
         let Some(metadata) = self.document.metadata.clone().filter(|m| entry.fits(m)) else {
             return;
         };
-        let Some(destination) = self.libraries.profiles.destination().map(Path::to_path_buf) else {
+        let Some(destination) = self
+            .core
+            .libraries
+            .profiles
+            .destination()
+            .map(Path::to_path_buf)
+        else {
             self.messages.warn(format!(
                 "{} was not downloaded: there is no profile library to keep it in",
                 entry.profile.name
@@ -677,7 +683,7 @@ impl Editor {
     ) {
         let m = self.document.metadata.clone().expect("a photo");
         self.profile_download.measured = Some(Measured {
-            key: measure_key(&m, &self.profile_library),
+            key: measure_key(&m, &self.core.profile_library),
             profiles: profiles
                 .into_iter()
                 .map(|(e, status)| Listed::measure(e, status, &m))

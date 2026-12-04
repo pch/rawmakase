@@ -64,6 +64,7 @@ impl Editor {
         };
         if wanted.is_some() && frame.recipe().masks.len() != rendered {
             let kept = self
+                .core
                 .vectorscope
                 .requested()
                 .filter(|k| k.same_photo(&whole));
@@ -322,7 +323,7 @@ mod tests {
         e.set_scope_pin(Some(1));
         let (pinned, image) = e.vectorscope_due().unwrap();
         assert_eq!(pinned.mask(), Some(1));
-        e.vectorscope.shown(Some((pinned.clone(), image)));
+        e.core.vectorscope.shown(Some((pinned.clone(), image)));
         // The first mask goes, and the pin moves up with its own mask.
         e.document.edit.setup_mut().masks.remove(0);
         e.set_scope_pin(Some(0));
@@ -336,7 +337,7 @@ mod tests {
         e.show_rendered(&rendered, after.clone());
         assert_eq!(e.vectorscope_due().unwrap().0.mask(), Some(0));
         let (pinned, image) = e.vectorscope_due().unwrap();
-        e.vectorscope.shown(Some((pinned.clone(), image)));
+        e.core.vectorscope.shown(Some((pinned.clone(), image)));
         // Duplicated, the pin moves past the end of the frame's masks: the
         // scope measured still stays, rather than the whole photo's.
         e.document
@@ -356,7 +357,7 @@ mod tests {
         );
         e.show_rendered(&rendered, e.effective_recipe());
         assert_eq!(e.vectorscope_due().unwrap().0.mask(), None);
-        let _ = e.vectorscope.stop();
+        let _ = e.core.vectorscope.stop();
     }
 
     /// A pinned mask's scope stays due with any tool, and with Selected Mask

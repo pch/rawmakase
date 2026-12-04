@@ -11,11 +11,11 @@ fn editor(names: &[&str]) -> (tempfile::TempDir, Editor, Vec<PhotoId>, PathBuf) 
     let (dir, mut e, ids) = editor_with_catalog(names).unwrap();
     let cache = dir.path().join("previews.sqlite3");
     let tx = e.tx.clone();
-    e.stand_ins = StandIns::new(
+    e.core.stand_ins = StandIns::new(
         move |stand_in| {
             let _ = tx.send(Event::StandIn(Box::new(stand_in)));
         },
-        e.wake.clone(),
+        e.core.wake.clone(),
         crate::catalog::preview_cache::Previews::new(cache.clone()),
     );
     (dir, e, ids, cache)
@@ -178,7 +178,7 @@ fn a_preview_stored_for_another_edit_is_not_shown() {
     // The neighbour's, which exists, arrives; the photo's own never does.
     store(&e, &cache, ids[1], 100);
     open(&mut e, ids[0], Some(ids[1]));
-    until(&mut e, |e| e.stand_ins.prepared_len() > 0);
+    until(&mut e, |e| e.core.stand_ins.prepared_len() > 0);
     assert!(e.preview.stand_in.is_none());
 }
 
@@ -190,12 +190,12 @@ fn the_neighbour_is_prepared_beside_the_photo_and_shown_at_once() {
     // Asking for the neighbour never replaces the photo's own request.
     open(&mut e, ids[0], Some(ids[1]));
     until(&mut e, |e| {
-        e.preview.stand_in.is_some() && e.stand_ins.prepared_len() == 1
+        e.preview.stand_in.is_some() && e.core.stand_ins.prepared_len() == 1
     });
     // Moving on shows the prepared one in the first frame.
     open(&mut e, ids[1], None);
     assert!(e.preview.standing_in());
-    assert_eq!(e.stand_ins.prepared_len(), 0);
+    assert_eq!(e.core.stand_ins.prepared_len(), 0);
 }
 
 #[test]
@@ -300,7 +300,7 @@ fn stepping_onto_a_neighbour_prepared_ahead_does_not_hang() {
     let (dir, mut e, ids, cache) = editor(&["a.ARW", "b.ARW"]);
     store(&e, &cache, ids[1], 200);
     open(&mut e, ids[0], Some(ids[1]));
-    until(&mut e, |e| e.stand_ins.prepared_len() > 0);
+    until(&mut e, |e| e.core.stand_ins.prepared_len() > 0);
     e.module = crate::app::Module::Develop;
     // → in Develop, as a key: showing the prepared preview uploads a texture,
     // which must not happen while the frame's input is locked (issue 455).

@@ -37,7 +37,7 @@ impl Gate {
 /// An editor whose catalog holds `names`, building through `copies`.
 fn editor(names: &[&str], copies: Copies) -> (tempfile::TempDir, Editor, Vec<PhotoId>) {
     let (dir, mut e, ids) = editor_with_catalog(names).unwrap();
-    e.copies = copies;
+    e.core.copies = copies;
     (dir, e, ids)
 }
 
@@ -168,7 +168,7 @@ fn a_copy_that_does_not_open_is_built_again() {
     e.build_editable_previews(&ids).unwrap();
     settle(&mut e);
     assert!(
-        e.copies.open(&path, Cancel::NEVER).is_ok(),
+        e.core.copies.open(&path, Cancel::NEVER).is_ok(),
         "the damaged copy was replaced"
     );
     assert_eq!(recorded(&e, ids[0]).unwrap().file, copy.file);

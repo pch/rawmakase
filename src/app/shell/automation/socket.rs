@@ -704,7 +704,12 @@ mod tests {
             None,
         );
         editor.controls = super::super::Hub::new(super::super::Settings::default(), rx);
-        let handle = start_at(tx, editor.wake.clone(), dir.path().join("control.json")).unwrap();
+        let handle = start_at(
+            tx,
+            editor.core.wake.clone(),
+            dir.path().join("control.json"),
+        )
+        .unwrap();
         let port = handle.port;
         let token = handle.token.clone();
         let client = std::thread::spawn(move || {

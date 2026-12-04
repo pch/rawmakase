@@ -217,7 +217,7 @@ impl Editor {
             keys.arrows.clear();
             return;
         }
-        let frame = FrameKeys::before_frame(ctx, self.keymap.effective());
+        let frame = FrameKeys::before_frame(ctx, self.core.keymap.effective());
         // A key of the open tool is the tool's.
         let tools_key = |press: &Press| {
             tool.is_some_and(|tool| {

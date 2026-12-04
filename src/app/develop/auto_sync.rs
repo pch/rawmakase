@@ -295,11 +295,11 @@ impl Editor {
         let Some(waiting) = self.auto_sync.waiting.pop_front() else {
             return;
         };
-        let defaults = self.raw_defaults.clone();
+        let defaults = self.core.raw_defaults.clone();
         let decoding = Decoding {
             demosaic: self.session.demosaic,
-            cache: Some(self.libraries.decoded.clone()),
-            libraries: self.libraries.clone(),
+            cache: Some(self.core.libraries.decoded.clone()),
+            libraries: self.core.libraries.clone(),
         };
         let change = BatchChange::AutoSync(Box::new(waiting.change));
         let source = SyncSource::Open(Box::new(waiting.source));

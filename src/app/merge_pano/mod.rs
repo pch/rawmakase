@@ -699,8 +699,8 @@ impl Editor {
             },
             record,
             auto_crop: dialog.auto_crop,
-            raw_defaults: self.raw_defaults.clone(),
-            libraries: self.libraries.clone(),
+            raw_defaults: self.core.raw_defaults.clone(),
+            libraries: self.core.libraries.clone(),
             gpu: Some(crate::environment::gpu_options().clone()),
             sources: dialog.sources,
         };

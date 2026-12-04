@@ -789,7 +789,7 @@ fn reopening_the_offer_rechecks_a_resolved_file_conflict() {
     std::fs::write(&conflict, b"a different profile already here").unwrap();
     let first = e.profile_offer().unwrap();
     assert_eq!(first.profiles[0].status, Status::Conflict);
-    let fingerprint = e.profile_library.clone();
+    let fingerprint = e.core.profile_library.clone();
     std::fs::rename(&conflict, library.join("moved-aside.dcp")).unwrap();
     let m = e.document.metadata.clone().unwrap();
     e.profile_download.dismiss(&m);
@@ -797,7 +797,7 @@ fn reopening_the_offer_rechecks_a_resolved_file_conflict() {
     let refreshed = e.profile_offer().unwrap();
     assert_eq!(refreshed.profiles[0].status, Status::Available);
     assert_eq!(
-        e.profile_library, fingerprint,
+        e.core.profile_library, fingerprint,
         "an explicit recheck suffices"
     );
     assert!(e.document.edit.history().steps().0.is_empty());

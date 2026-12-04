@@ -28,7 +28,7 @@ fn editor() -> anyhow::Result<(tempfile::TempDir, Editor, Vec<PhotoId>, egui::Co
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.raw_defaults = Arc::new(crate::raw_defaults::DevelopDefaults::with_presets(
+    e.core.raw_defaults = Arc::new(crate::raw_defaults::DevelopDefaults::with_presets(
         Default::default(),
         |_| None,
     ));
@@ -1944,7 +1944,7 @@ fn shots_of_closing_while_sending() {
         |e, _| {
             e.onboarding.visible = false;
             e.open_delivery_for_tests("Web Gallery");
-            let _ = e.close.finish_close_evaluation(
+            let _ = e.core.close.finish_close_evaluation(
                 crate::app::shell::close::CloseOutcome::WaitingForWork,
                 std::time::Instant::now(),
             );
@@ -2155,11 +2155,11 @@ fn a_destinations_options_are_their_defaults_until_chosen_and_while_they_fit() {
 #[test]
 fn the_export_queue_renders_through_the_editors_backend() -> anyhow::Result<()> {
     let (_dir, mut e, _, _) = editor()?;
-    let before = Arc::strong_count(&e.export_backend);
+    let before = Arc::strong_count(&e.core.export_backend);
     e.export_queue();
     // The queue and its worker each hold a clone; a backend of their own would not
     // count here.
-    assert!(Arc::strong_count(&e.export_backend) > before);
+    assert!(Arc::strong_count(&e.core.export_backend) > before);
     Ok(())
 }
 

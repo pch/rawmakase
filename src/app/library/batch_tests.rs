@@ -54,7 +54,7 @@ fn editor_with_scenes(
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.raw_defaults = Arc::new(crate::raw_defaults::DevelopDefaults::with_presets(
+    e.core.raw_defaults = Arc::new(crate::raw_defaults::DevelopDefaults::with_presets(
         Default::default(),
         |_| None,
     ));

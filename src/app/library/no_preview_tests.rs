@@ -507,7 +507,7 @@ fn a_developed_thumbnail_follows_the_profile_library() -> Result<()> {
     let (sent, renders) = without_its_thumbnail(&mut library)?;
     let mut editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
     editor.library = Some(Box::new(library));
-    editor.profile_library = "before the import".into();
+    editor.core.profile_library = "before the import".into();
     editor.refresh_library_defaults();
     let library = editor.library.as_mut().unwrap();
     library.request_previews(&photo);
@@ -528,7 +528,7 @@ fn a_developed_thumbnail_follows_the_profile_library() -> Result<()> {
     library.sync_textures(&ctx);
     assert!(library.texture(&photo).is_some());
     // Profiles imported: the editor reads the library again and tells the Library.
-    editor.profile_library = "after the import".into();
+    editor.core.profile_library = "after the import".into();
     editor.refresh_library_defaults();
     let library = editor.library.as_mut().unwrap();
     library.request_previews(&photo);

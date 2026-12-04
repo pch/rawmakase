@@ -395,8 +395,8 @@ impl Editor {
                 deghost: dialog.deghost,
                 software: format!("RAWmakase {}", env!("CARGO_PKG_VERSION")),
             },
-            raw_defaults: self.raw_defaults.clone(),
-            libraries: self.libraries.clone(),
+            raw_defaults: self.core.raw_defaults.clone(),
+            libraries: self.core.libraries.clone(),
             sources,
         };
         let (generation, cancel) = self.merge_hdr.task.start();

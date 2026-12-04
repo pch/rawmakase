@@ -421,7 +421,7 @@ mod integration_tests {
             eframe::App::logic(&mut e, ctx, &mut eframe::Frame::_new_kittest());
         });
         assert!(reply.try_recv().unwrap().is_ok());
-        assert_eq!(e.catalog_work.as_deref(), Some("Reading"));
+        assert_eq!(e.core.catalog_work.as_deref(), Some("Reading"));
     }
     #[test]
     fn a_wait_is_answered_when_it_holds_or_when_its_time_is_up() {

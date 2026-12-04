@@ -17,7 +17,7 @@ impl Editor {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let scan = self.presets.next_scan();
-        let presets = self.libraries.presets.clone();
+        let presets = self.core.libraries.presets.clone();
         crate::app::task::spawn(
             tx,
             ctx,
@@ -48,7 +48,7 @@ impl Editor {
             self.presets.library = library;
             self.presets.scanned = true;
             // A preset named as a raw default may have been imported or changed.
-            if let Err(e) = self.set_raw_defaults(self.raw_defaults.settings().clone()) {
+            if let Err(e) = self.set_raw_defaults(self.core.raw_defaults.settings().clone()) {
                 self.messages.fail(format!("Raw defaults not saved: {e:#}"));
             }
             self.refresh_preset_support();
@@ -81,7 +81,7 @@ impl Editor {
                     m,
                     &self.document.profiles,
                     None,
-                    &self.libraries.lensfun,
+                    &self.core.libraries.lensfun,
                 )
                 .err()
                 .map(|e| format!("{e:#}"))
@@ -280,16 +280,19 @@ impl Editor {
                                     thumbnail_inputs(
                                         &self.document,
                                         &self.presets.library,
-                                        &self.libraries.lensfun,
+                                        &self.core.libraries.lensfun,
                                         self.view.display_profile(),
                                     )
                                 })
                                 .flatten();
                             if grid {
-                                self.preset_thumbnails
-                                    .begin(now, layout.edge, inputs.as_ref());
+                                self.core.preset_thumbnails.begin(
+                                    now,
+                                    layout.edge,
+                                    inputs.as_ref(),
+                                );
                                 self.preset_thumbnail_textures
-                                    .prune(&self.preset_thumbnails);
+                                    .prune(&self.core.preset_thumbnails);
                             }
                             // Tiles this far above or below the scrolled view are rendered
                             // too, so a short scroll finds them there.
@@ -414,7 +417,7 @@ impl Editor {
                                         let p = &library.presets[i];
                                         let rect = layout.tile(row, k);
                                         if ahead.intersects(rect) {
-                                            self.preset_thumbnails.want(i, &p.id);
+                                            self.core.preset_thumbnails.want(i, &p.id);
                                         }
                                         let response = ui.interact(
                                             rect,
@@ -428,7 +431,7 @@ impl Editor {
                                         }
                                         let issue =
                                             self.presets.issues.get(i).and_then(Option::as_ref);
-                                        let shown = self.preset_thumbnails.tile(&p.id);
+                                        let shown = self.core.preset_thumbnails.tile(&p.id);
                                         let failed = match shown {
                                             thumbnails::Tile::Failed(why) => Some(why.to_owned()),
                                             _ => None,
@@ -458,12 +461,12 @@ impl Editor {
                             if grid {
                                 let idle = !self.preview.task.is_running();
                                 if let Some(delay) =
-                                    self.preset_thumbnails.end(now, idle, inputs.as_ref())
+                                    self.core.preset_thumbnails.end(now, idle, inputs.as_ref())
                                 {
                                     ui.ctx().request_repaint_after(delay);
                                 }
                                 self.preset_thumbnail_textures
-                                    .prune(&self.preset_thumbnails);
+                                    .prune(&self.core.preset_thumbnails);
                             }
                             if let Some(i) = toggled {
                                 let id = library.presets[i].id.clone();
@@ -472,6 +475,7 @@ impl Editor {
                                 }
                                 self.presets.revision += 1;
                                 if let Err(e) = self
+                                    .core
                                     .libraries
                                     .presets
                                     .save_favorites(&self.presets.favorites)
@@ -520,7 +524,7 @@ impl Editor {
                         .measures()
                         .as_ref()
                         .map(|m| m as &dyn crate::xmp::PhotoMeasures),
-                    &self.libraries.lensfun,
+                    &self.core.libraries.lensfun,
                 )
             {
                 self.presets.preview = Some(applied.recipe);
@@ -642,7 +646,7 @@ impl Editor {
                 .measures()
                 .as_ref()
                 .map(|m| m as &dyn crate::xmp::PhotoMeasures),
-            &self.libraries.lensfun,
+            &self.core.libraries.lensfun,
         )?;
         let before = self.document.edit.recipe().clone();
         self.document.edit.replace_as_step(recipe, None);

@@ -149,7 +149,7 @@ fn a_synced_photo_open_in_develop_opens_again() -> anyhow::Result<()> {
     e.document.edit.setup_mut().exposure = 0.4;
     *e.document.edit.save_state_mut() = settled();
     e.autosave(&ctx);
-    assert!(!e.autosave.busy(), "nothing saves while a Sync writes");
+    assert!(!e.core.autosave.busy(), "nothing saves while a Sync writes");
     e.synced(result(ids[1]));
     assert!(!e.document.loading());
     assert!(e.document.edit.save_state().needs_save());
@@ -161,14 +161,14 @@ fn a_synced_photo_open_in_develop_opens_again() -> anyhow::Result<()> {
     e.document.edit.setup_mut().exposure = 0.9;
     *e.document.edit.save_state_mut() = settled();
     e.autosave(&ctx);
-    assert!(!e.autosave.busy(), "nothing saves while a Sync writes");
+    assert!(!e.core.autosave.busy(), "nothing saves while a Sync writes");
     // Nor a save asked for directly (Restart to Update, closing).
     assert!(!e.flush());
     assert_eq!(
         e.flush_by(std::time::Instant::now() + std::time::Duration::from_secs(1)),
         crate::app::develop::workflow::Flushed::Late
     );
-    assert!(!e.autosave.busy());
+    assert!(!e.core.autosave.busy());
     e.synced(result(ids[0]));
     assert!(e.document.loading(), "the open photo opens again");
     assert!(!e.document.edit.save_state().needs_save());

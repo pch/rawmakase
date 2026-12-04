@@ -1072,10 +1072,10 @@ impl Editor {
         // Each scope asked for once, its trace light made once per measurement:
         // the trace, the clipping gauge, the mask's state and the sample point
         // all come from the one measurement taken.
-        let edit = self.vectorscope.trace(due, |scope| {
+        let edit = self.core.vectorscope.trace(due, |scope| {
             std::sync::Arc::<[f32]>::from(trace_light(scope))
         });
-        let reference = self.reference_scope.trace(reference, |scope| {
+        let reference = self.core.reference_scope.trace(reference, |scope| {
             std::sync::Arc::<[f32]>::from(trace_light(scope))
         });
         let clipped = edit.map(|(m, _)| m.clipped());
@@ -1882,7 +1882,7 @@ mod tests {
         assert!(marked(&mut e, false).is_some());
         e.toggle_sample_points();
         assert!(marked(&mut e, false).is_none() && marked(&mut e, true).is_none());
-        let _ = (e.vectorscope.stop(), e.reference_scope.stop());
+        let _ = (e.core.vectorscope.stop(), e.core.reference_scope.stop());
     }
 
     /// Points of one color put their crosses on one another, all under the
@@ -1938,7 +1938,7 @@ mod tests {
         };
         assert!(open(1), "the focused point's reading");
         assert!(!open(0), "and not the other's");
-        let _ = e.vectorscope.stop();
+        let _ = e.core.vectorscope.stop();
     }
 
     /// Once a sample point is placed, a tick hangs under the histogram at its
@@ -2017,7 +2017,7 @@ mod tests {
         assert!(tick(&mut e).is_some());
         e.toggle_sample_points();
         assert_eq!(tick(&mut e), None, "hidden with the points");
-        let _ = e.vectorscope.stop();
+        let _ = e.core.vectorscope.stop();
     }
 
     /// The dot for the color under the pointer shows under the histogram
@@ -2066,7 +2066,7 @@ mod tests {
         );
         e.view.readout.at = None;
         assert_eq!(dot(&mut e), None, "gone when the pointer leaves");
-        let _ = e.vectorscope.stop();
+        let _ = e.core.vectorscope.stop();
     }
 
     /// The pointer's marks draw over the sample points', on the scope and
@@ -2131,7 +2131,7 @@ mod tests {
             last(dot, true) > last(tick.union(dot), false),
             "the dot over the tick"
         );
-        let _ = e.vectorscope.stop();
+        let _ = e.core.vectorscope.stop();
     }
 
     /// Sample points `on` or not, with the edit's at `edit` and the
@@ -2906,7 +2906,10 @@ mod tests {
                     // on it reads it.
                     let start = std::time::Instant::now();
                     while e.reference_scope_due().is_some()
-                        && e.reference_scope.shown(e.reference_scope_due()).is_none()
+                        && e.core
+                            .reference_scope
+                            .shown(e.reference_scope_due())
+                            .is_none()
                     {
                         assert!(start.elapsed().as_secs() < 20, "no reference scope");
                         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -2931,7 +2934,7 @@ mod tests {
                     }
                     // The worker's first scope, before the shot draws.
                     let start = std::time::Instant::now();
-                    while e.vectorscope.shown(e.vectorscope_due()).is_none() {
+                    while e.core.vectorscope.shown(e.vectorscope_due()).is_none() {
                         assert!(start.elapsed().as_secs() < 20, "no vectorscope");
                         std::thread::sleep(std::time::Duration::from_millis(10));
                     }
@@ -3002,7 +3005,8 @@ mod tests {
         loop {
             let due = e.vectorscope_due();
             let key = due.as_ref().map(|(k, _)| k.clone());
-            if e.vectorscope
+            if e.core
+                .vectorscope
                 .shown(due)
                 .is_some_and(|m| Some(m.key()) == key.as_ref())
             {
@@ -3042,7 +3046,7 @@ mod tests {
         assert!(label.right() < zoom.left());
         e.view.vectorscope.mask_only = false;
         assert!(!labelled(&mut e));
-        let _ = e.vectorscope.stop();
+        let _ = e.core.vectorscope.stop();
     }
 
     /// While the scope kept from before a mask was deleted waits for a frame
@@ -3073,12 +3077,12 @@ mod tests {
         e.set_scope_pin(Some(0));
         card_frame(&ctx, &mut e, vec![]);
         card_frame(&ctx, &mut e, vec![]);
-        assert_eq!(e.vectorscope.current().and_then(|m| m.mask()), Some(1));
+        assert_eq!(e.core.vectorscope.current().and_then(|m| m.mask()), Some(1));
         assert!(
             ctx.read_response(mask_label_id()).is_some(),
             "the pinned mask is still named"
         );
-        let _ = e.vectorscope.stop();
+        let _ = e.core.vectorscope.stop();
     }
 
     /// A click on the mask's name pins the scope to the mask: the name, and
@@ -3114,7 +3118,7 @@ mod tests {
         click(&mut e);
         assert_eq!(e.scope_pin(), None);
         assert!(labelled(&mut e).is_none(), "unpinned: the whole photo");
-        let _ = e.vectorscope.stop();
+        let _ = e.core.vectorscope.stop();
     }
 
     /// The trace without and with the reference's beside it, on a reference
@@ -3212,8 +3216,11 @@ mod tests {
                             e.show_reference(crate::catalog::PhotoId(9), theirs, reference);
                             let start = std::time::Instant::now();
                             while (e.reference_scope_due().is_some()
-                                && e.reference_scope.shown(e.reference_scope_due()).is_none())
-                                || e.vectorscope.shown(e.vectorscope_due()).is_none()
+                                && e.core
+                                    .reference_scope
+                                    .shown(e.reference_scope_due())
+                                    .is_none())
+                                || e.core.vectorscope.shown(e.vectorscope_due()).is_none()
                             {
                                 assert!(start.elapsed().as_secs() < 60, "no scopes");
                                 std::thread::sleep(std::time::Duration::from_millis(10));
@@ -3303,8 +3310,11 @@ mod tests {
                         Some((reference, &[[0.3, 0.55]])),
                     );
                     let start = std::time::Instant::now();
-                    while e.vectorscope.shown(e.vectorscope_due()).is_none()
-                        || e.reference_scope.shown(e.reference_scope_due()).is_none()
+                    while e.core.vectorscope.shown(e.vectorscope_due()).is_none()
+                        || e.core
+                            .reference_scope
+                            .shown(e.reference_scope_due())
+                            .is_none()
                     {
                         assert!(start.elapsed().as_secs() < 30, "no scopes");
                         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -3478,7 +3488,7 @@ mod tests {
                             .into(),
                     );
                     let start = std::time::Instant::now();
-                    while vectorscope && e.vectorscope.shown(e.vectorscope_due()).is_none() {
+                    while vectorscope && e.core.vectorscope.shown(e.vectorscope_due()).is_none() {
                         assert!(start.elapsed().as_secs() < 20, "no vectorscope");
                         std::thread::sleep(std::time::Duration::from_millis(10));
                     }

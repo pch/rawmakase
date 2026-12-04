@@ -1,0 +1,302 @@
+//! UI-free core state and infrastructure owned by [`crate::app::Editor`].
+//!
+//! `AppCore` holds the non-drawing state that is independent of `egui`,
+//! `eframe`, `winit`, `rfd` and window-platform code: host clock and schedule
+//! coordination, close guard, dialog runner, keyboard bindings, environment
+//! services and plain CPU-buffer background workers. As subsequent decoupling
+//! phases free additional subsystems from `egui`, their state and
+//! orchestration move onto `AppCore` inside the `deps-app-core` closure
+//! ratchet.
+use crate::ai_denoise::Service as AiDenoiseService;
+use crate::app::develop::autosave::Autosave;
+use crate::app::develop::stand_in::StandIns;
+use crate::app::develop::vectorscope::Vectorscopes;
+use crate::app::presets::thumbnails::Thumbnails;
+use crate::app::shell::close::CloseGuard;
+use crate::app::shell::host::{DialogRunner, HostState, ScheduleAccumulator, TickSchedule, Wake};
+use crate::app::shell::keymap::file::KeymapFile;
+use crate::app::task_core::Stopping;
+use crate::app::worker::editable_preview::Copies;
+use crate::camera_profiles::LutSpace;
+use crate::catalog::PhotoId;
+use crate::develop::ExportBackend;
+use crate::keyword_sets::KeywordSets;
+use crate::libraries::Libraries;
+use crate::platform::memory::Release;
+use crate::raw_defaults::DevelopDefaults;
+use crate::watermark::Watermarks;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// UI-free desktop application core wrapped by [`crate::app::Editor`].
+pub(crate) struct AppCore {
+    /// Shared host wake callback handed to background workers.
+    pub(in crate::app) wake: Wake,
+    /// Last host snapshot delivered to the tick loop.
+    pub(in crate::app) host: HostState,
+    /// Active deterministic clock reading while inside a tick or frame pass.
+    tick_now: Option<Instant>,
+    /// Frame/timer wake requests accumulated during state mutations and
+    /// drained at the end of a tick into [`TickSchedule`].
+    schedule: ScheduleAccumulator,
+    /// Host adapter presenting uniform file/folder/save dialogs.
+    pub(in crate::app) dialog_runner: DialogRunner,
+    /// The window's close guard: Ask before quitting, pending-work confirmation,
+    /// close-after-work, close-anyway and the shared quit deadline.
+    pub(in crate::app) close: CloseGuard,
+    /// The user's `keymap.toml` and the chords in effect: the defaults in a
+    /// test editor, which never reads the data folder.
+    pub(in crate::app) keymap: KeymapFile,
+    /// What photos are opened, decoded and resolved with: the libraries and
+    /// caches the environment configured, which the workers are given.
+    pub(in crate::app) libraries: Libraries,
+    /// The saved watermarks and the fonts they draw with, made once, so the
+    /// fonts are listed once.
+    pub(in crate::app) watermarks: Watermarks,
+    /// The keyword sets the Library offers each catalog it opens.
+    pub(in crate::app) keyword_sets: KeywordSets,
+    /// AI Denoise's queue, worker and cache, shared with exports.
+    pub(in crate::app) ai_denoise: AiDenoiseService,
+    /// Develop's vectorscope, and its worker.
+    pub(in crate::app) vectorscope: Vectorscopes,
+    /// The Reference View photo's scope, and its worker.
+    pub(in crate::app) reference_scope: Vectorscopes,
+    /// The Presets panel's tiles in Grid view, and their worker.
+    pub(in crate::app) preset_thumbnails: Thumbnails,
+    /// The Looks tab's tiles, kept apart from the presets' so each tab keeps its own.
+    pub(in crate::app) look_thumbnails: Thumbnails,
+    /// Stored Standard previews read for the photo opening and its neighbour.
+    pub(in crate::app) stand_ins: StandIns,
+    /// Background catalog autosave worker.
+    pub(in crate::app) autosave: Autosave,
+    /// Gives back to the system what the app's work freed, once it goes quiet.
+    pub(in crate::app) freed: Release,
+    /// The headless GPU (or CPU reference) renderer that exports and preview
+    /// builds share: one device and one budget of its memory, and a GPU failure
+    /// that turns it off for the session turns it off for both. Creating it does
+    /// no GPU work; the GPU starts with the first render.
+    pub(in crate::app) export_backend: Arc<ExportBackend>,
+    /// Reads and writes editable previews' files: for the loader and the
+    /// builds; tests stand in for it.
+    pub(in crate::app) copies: Copies,
+    /// Preferences > Raw Defaults, ready to apply; shared with the loader and the
+    /// Library's previews.
+    pub(in crate::app) raw_defaults: Arc<DevelopDefaults>,
+    /// The profile library as unedited photos' previews were last built from
+    /// (`ProfileLibrary::fingerprint` of the editor's libraries): read at start and after every
+    /// profile import, rather than scanned for each preview.
+    pub(in crate::app) profile_library: String,
+    /// Per-camera cache of installed Adobe camera profile paths so the Basic
+    /// panel scans Adobe's profile folders at most once per `(make, model)`.
+    pub(in crate::app) adobe_profiles: HashMap<(String, String), Vec<PathBuf>>,
+    /// The Import LUTs window's color space, while it is open.
+    pub(in crate::app) lut_import: Option<LutSpace>,
+    /// The RAW the Loupe last started loading, so one that fails is not
+    /// loaded again every frame.
+    pub(in crate::app) loupe_tried: Option<PhotoId>,
+    /// What a running catalog import or open is doing.
+    pub(in crate::app) catalog_work: Option<String>,
+}
+
+/// Construction parameters for [`AppCore::new`].
+pub(in crate::app) struct AppCoreInit {
+    pub(in crate::app) wake: Wake,
+    pub(in crate::app) now: Instant,
+    pub(in crate::app) dialog_runner: DialogRunner,
+    pub(in crate::app) confirm_quit: bool,
+    pub(in crate::app) libraries: Libraries,
+    pub(in crate::app) watermarks: Watermarks,
+    pub(in crate::app) keyword_sets: KeywordSets,
+    pub(in crate::app) ai_denoise: AiDenoiseService,
+    pub(in crate::app) export_backend: Arc<ExportBackend>,
+    pub(in crate::app) copies: Copies,
+    pub(in crate::app) stand_ins: StandIns,
+    pub(in crate::app) raw_defaults: Arc<DevelopDefaults>,
+    pub(in crate::app) profile_library: String,
+}
+
+impl AppCore {
+    /// Builds an [`AppCore`] from already-resolved UI-free services and host hooks.
+    pub(in crate::app) fn new(init: AppCoreInit) -> Self {
+        use crate::app::presets::thumbnails::Kind;
+        let wake = init.wake;
+        Self {
+            vectorscope: Vectorscopes::new(wake.clone()),
+            reference_scope: Vectorscopes::new(wake.clone()),
+            preset_thumbnails: Thumbnails::new(wake.clone(), Kind::Preset),
+            look_thumbnails: Thumbnails::new(wake.clone(), Kind::Look),
+            wake,
+            host: HostState::occluded(init.now),
+            tick_now: None,
+            schedule: ScheduleAccumulator::default(),
+            dialog_runner: init.dialog_runner,
+            close: CloseGuard::new(init.confirm_quit),
+            keymap: KeymapFile::defaults(),
+            libraries: init.libraries,
+            watermarks: init.watermarks,
+            keyword_sets: init.keyword_sets,
+            ai_denoise: init.ai_denoise,
+            stand_ins: init.stand_ins,
+            autosave: Autosave::default(),
+            freed: Release::default(),
+            export_backend: init.export_backend,
+            copies: init.copies,
+            raw_defaults: init.raw_defaults,
+            profile_library: init.profile_library,
+            adobe_profiles: HashMap::new(),
+            lut_import: None,
+            loupe_tried: None,
+            catalog_work: None,
+        }
+    }
+
+    /// Active monotonic clock reading: `host.now` while inside a tick or frame
+    /// pass, or [`Instant::now`] when called directly outside a tick.
+    pub(in crate::app) fn now(&self) -> Instant {
+        self.tick_now.unwrap_or_else(Instant::now)
+    }
+
+    /// Enters a tick or frame pass with `host`, returning the previous active
+    /// clock reading to restore in [`Self::end_tick`].
+    pub(in crate::app) fn begin_tick(&mut self, host: HostState) -> Option<Instant> {
+        let prev_now = self.tick_now.replace(host.now);
+        self.host = host;
+        prev_now
+    }
+
+    /// Leaves a tick or frame pass, draining accumulated wake requests against
+    /// `now` and restoring `prev_now`.
+    pub(in crate::app) fn end_tick(
+        &mut self,
+        prev_now: Option<Instant>,
+        now: Instant,
+    ) -> TickSchedule {
+        let schedule = self.schedule.drain(now);
+        self.tick_now = prev_now;
+        schedule
+    }
+
+    /// Ask the host to schedule the next display frame (never spin synchronously).
+    pub(in crate::app) fn schedule_frame(&mut self) {
+        self.schedule.request_frame();
+    }
+
+    /// Ask the host to wake no later than `at`.
+    pub(in crate::app) fn schedule_at(&mut self, at: Instant) {
+        self.schedule.request_at(at);
+    }
+
+    /// Ask the host to wake after `delay` from [`Self::now`].
+    pub(in crate::app) fn schedule_after(&mut self, delay: Duration) {
+        let now = self.now();
+        self.schedule.request_after(now, delay);
+    }
+
+    /// The saved watermarks, the data folder's, and their fonts.
+    pub(in crate::app) fn watermarks(&self) -> Watermarks {
+        self.watermarks.clone()
+    }
+
+    /// Sweeps frame-driven CPU-buffer workers whose views were not drawn this
+    /// frame (`vectorscope`, `reference_scope`, `preset_thumbnails`, and
+    /// `look_thumbnails`).
+    pub(in crate::app) fn sweep_frame_workers(&mut self) {
+        self.vectorscope.sweep();
+        self.reference_scope.sweep();
+        self.preset_thumbnails.sweep();
+        self.look_thumbnails.sweep();
+    }
+
+    /// Stops both vectorscope workers during exit.
+    pub(in crate::app) fn stop_vectorscopes(&mut self) -> Vec<Stopping> {
+        vec![self.vectorscope.stop(), self.reference_scope.stop()]
+    }
+
+    /// Stops both preset and look thumbnail workers during exit.
+    pub(in crate::app) fn stop_thumbnails(&mut self) -> Vec<Stopping> {
+        vec![self.preset_thumbnails.stop(), self.look_thumbnails.stop()]
+    }
+
+    /// Stops the stand-in preview reader during exit.
+    pub(in crate::app) fn stop_stand_ins(&mut self) -> [Stopping; 2] {
+        self.stand_ins.stop()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::shell::host::{HostState, noop_wake};
+    use crate::app::worker::editable_preview::decoder;
+    use std::sync::Arc;
+
+    fn test_core(now: Instant) -> AppCore {
+        let libraries = crate::environment::libraries();
+        let ai_denoise = AiDenoiseService::new(
+            libraries.ai_denoise.clone(),
+            crate::environment::onnx_runtime(),
+        );
+        let export_backend = Arc::new(crate::environment::export_backend());
+        let wake = noop_wake();
+        let stand_ins = StandIns::new(
+            |_| {},
+            wake.clone(),
+            crate::catalog_environment::previews().clone(),
+        );
+        let raw_defaults = Arc::new(
+            DevelopDefaults::load(Default::default()).with_lensfun(libraries.lensfun.clone()),
+        );
+        let profile_library = libraries.profiles.fingerprint();
+        let copies = decoder(libraries.clone());
+        AppCore::new(AppCoreInit {
+            wake,
+            now,
+            dialog_runner: Arc::new(|_, _| {}),
+            confirm_quit: false,
+            libraries,
+            watermarks: crate::environment::watermarks(),
+            keyword_sets: crate::environment::keyword_sets(),
+            ai_denoise,
+            export_backend,
+            copies,
+            stand_ins,
+            raw_defaults,
+            profile_library,
+        })
+    }
+
+    #[test]
+    fn app_core_runs_tick_clock_and_schedule_without_egui() {
+        let t0 = Instant::now();
+        let mut core = test_core(t0);
+
+        let t1 = t0 + Duration::from_secs(5);
+        let prev = core.begin_tick(HostState::visible_at(t1));
+        assert_eq!(core.now(), t1);
+
+        core.schedule_after(Duration::from_millis(250));
+        core.schedule_frame();
+        let schedule = core.end_tick(prev, t1);
+
+        assert!(schedule.immediate);
+        assert_eq!(schedule.next_deadline, Some(Duration::from_millis(250)));
+
+        // Draining again with no new requests yields an idle schedule.
+        let t2 = t1 + Duration::from_secs(1);
+        let prev2 = core.begin_tick(HostState::occluded(t2));
+        let idle = core.end_tick(prev2, t2);
+        assert!(!idle.immediate);
+        assert_eq!(idle.next_deadline, None);
+    }
+
+    #[test]
+    fn app_core_sweep_and_stop_workers_cleanly() {
+        let mut core = test_core(Instant::now());
+        core.sweep_frame_workers();
+        assert_eq!(core.stop_vectorscopes().len(), 2);
+        assert_eq!(core.stop_thumbnails().len(), 2);
+        let _ = core.stop_stand_ins();
+    }
+}

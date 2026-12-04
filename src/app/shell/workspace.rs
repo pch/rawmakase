@@ -79,7 +79,7 @@ impl Editor {
             || self.merge_hdr.dialog_open()
             || self.merge_pano.dialog_open()
             || self.edit_in.asking.is_some()
-            || self.close.is_asking_to_quit()
+            || self.core.close.is_asking_to_quit()
     }
     /// Carries out what the Library asked for this frame, in the order it asked
     /// (`library::outbox`). A request that opens a window (Remove Copy, Remove Folder,
@@ -358,20 +358,19 @@ impl Editor {
     /// Active monotonic clock reading: `host.now` while inside [`Self::tick`],
     /// or `Instant::now()` when called directly outside a tick.
     pub(in crate::app) fn now(&self) -> std::time::Instant {
-        self.tick_now.unwrap_or_else(std::time::Instant::now)
+        self.core.now()
     }
     /// Ask the host to schedule the next display frame (never spin synchronously).
     pub(in crate::app) fn schedule_frame(&mut self) {
-        self.schedule.request_frame();
+        self.core.schedule_frame();
     }
     /// Ask the host to wake no later than `at`.
     pub(in crate::app) fn schedule_at(&mut self, at: std::time::Instant) {
-        self.schedule.request_at(at);
+        self.core.schedule_at(at);
     }
     /// Ask the host to wake after `delay` from [`Self::now`].
     pub(in crate::app) fn schedule_after(&mut self, delay: Duration) {
-        let now = self.now();
-        self.schedule.request_after(now, delay);
+        self.core.schedule_after(delay);
     }
     /// Two-tier host tick: advances background work, polls and timers and
     /// drains accumulated frame/timer wake requests into a
@@ -402,16 +401,13 @@ impl Editor {
         host: crate::app::shell::host::HostState,
         ctx: &egui::Context,
     ) -> crate::app::shell::host::TickSchedule {
-        let prev_now = self.tick_now.replace(host.now);
-        self.host = host;
+        let prev_now = self.core.begin_tick(host);
         self.tick_ungated(host, ctx);
         if host.visible {
             self.tick_visible_before_frame();
             self.tick_visible_after_frame();
         }
-        let schedule = self.schedule.drain(host.now);
-        self.tick_now = prev_now;
-        schedule
+        self.core.end_tick(prev_now, host.now)
     }
     /// Ungated tier: runs even when the window is occluded or minimized.
     fn tick_ungated(&mut self, host: crate::app::shell::host::HostState, ctx: &egui::Context) {
@@ -429,7 +425,7 @@ impl Editor {
         // Files an external editor may save, followed in front or behind.
         self.watch_sent_at(host.now, ctx);
         // Once work has gone quiet, what it freed goes back to the system.
-        if let Some(after) = self.freed.poll_at(host.now) {
+        if let Some(after) = self.core.freed.poll_at(host.now) {
             self.schedule_after(after);
         }
         // Work a request started (a command's output) slows the next photo,
@@ -450,7 +446,7 @@ impl Editor {
             && !self.onboarding.visible
             && !self.activity.is_busy()
             && !self.workspace_modal()
-            && !self.close.is_confirming_work();
+            && !self.core.close.is_confirming_work();
         if stack_bursts && let Some(library) = &mut self.library {
             library.make_import_stacks();
         }
@@ -488,7 +484,7 @@ impl Editor {
     pub(in crate::app) fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         // Every shortcut below takes its keys from here.
-        let keys = FrameKeys::begin(&ctx, self.keymap.effective());
+        let keys = FrameKeys::begin(&ctx, self.core.keymap.effective());
         // A key Preferences waits for runs nothing; the page takes it.
         keys.set_capturing(self.capturing_keys());
         // AppKit runs an enabled menu item's key before egui sees it.
@@ -497,8 +493,7 @@ impl Editor {
         // Before any field takes this frame's keys, or gives them up.
         let typing = ctx.text_edit_focused();
         let host = host_state_from_ctx(&ctx, true);
-        let prev_now = self.tick_now.replace(host.now);
-        self.host = host;
+        let prev_now = self.core.begin_tick(host);
         // Already done by `logic` this pass in the app; a pass run without it
         // (a test's) still takes requests and results here.
         self.tick_ungated(host, &ctx);
@@ -748,8 +743,7 @@ impl Editor {
             self.messages.line_rect(),
         );
         self.messages.show(&ctx);
-        let schedule = self.schedule.drain(host.now);
-        self.tick_now = prev_now;
+        let schedule = self.core.end_tick(prev_now, host.now);
         apply_tick_schedule(&ctx, schedule);
     }
     /// What the Library said since last asked is said by the app.
@@ -1371,8 +1365,9 @@ impl Editor {
         let failed = self.document.catalog_photo == Some(id)
             && self.document.full().is_none()
             && !self.document.loading();
-        if (self.document.catalog_photo != Some(id) || failed) && self.loupe_tried != Some(id) {
-            self.loupe_tried = Some(id);
+        if (self.document.catalog_photo != Some(id) || failed) && self.core.loupe_tried != Some(id)
+        {
+            self.core.loupe_tried = Some(id);
             let Some(path) = self
                 .library
                 .as_ref()
@@ -1521,8 +1516,8 @@ impl Editor {
             });
         }
         let develops = self.library.as_ref().and_then(|l| l.loupe_develops());
-        if develops != self.loupe_tried {
-            self.loupe_tried = None;
+        if develops != self.core.loupe_tried {
+            self.core.loupe_tried = None;
         }
         self.loupe_stored_preview();
         if self.panel_shown(WorkspacePanel::Right) {
@@ -2532,7 +2527,7 @@ impl Editor {
         // Ask before quitting sends a Dock quit or a logout through the close
         // guard too, so it asks, and never past a question already open.
         crate::window_platform::quit::set_work_pending(
-            self.quitting_would_cut_off_work() || self.close.confirm_quit(),
+            self.quitting_would_cut_off_work() || self.core.close.confirm_quit(),
         );
         if let Some(due) = self.document.edit.save_state().due_in_at(now) {
             // Just after it is due, so the frame finds it ready.
@@ -2542,7 +2537,7 @@ impl Editor {
     /// Keep editing, in the pending work's window: the close is given up, and
     /// the next one asks again if Ask before quitting is on.
     pub(in crate::app) fn keep_editing(&mut self) {
-        self.close.keep_editing();
+        self.core.close.keep_editing();
     }
 
     /// Evaluates a host window-close event (`CloseRequested`) through the close
@@ -2553,7 +2548,7 @@ impl Editor {
         now: Instant,
     ) -> crate::app::shell::close::QuitDecision {
         use crate::app::shell::close::{CloseDecision, CloseOutcome, PendingModal, QuitDecision};
-        match self.close.on_close_requested() {
+        match self.core.close.on_close_requested() {
             // Ask before quitting, when chosen: before the guard below saves anything.
             CloseDecision::AskQuit => QuitDecision::Defer(PendingModal::ConfirmQuit),
             CloseDecision::Evaluate { anyway } => {
@@ -2574,7 +2569,7 @@ impl Editor {
                         Flushed::Failed => CloseOutcome::SaveFailed,
                     }
                 };
-                self.close.evaluate_decision(outcome, until)
+                self.core.close.evaluate_decision(outcome, until)
             }
         }
     }
@@ -2597,7 +2592,8 @@ impl Editor {
         &mut self,
         quit: bool,
     ) -> Option<crate::app::shell::close::QuitDecision> {
-        self.close
+        self.core
+            .close
             .answer_quit(quit)
             .then_some(crate::app::shell::close::QuitDecision::ExitNow)
     }
@@ -2621,7 +2617,7 @@ impl Editor {
         if waits_for.as_deref() == Some(AUTO_SYNC) {
             self.abandon_auto_sync();
         }
-        self.close.request_close_anyway();
+        self.core.close.request_close_anyway();
         crate::app::shell::close::QuitDecision::ExitNow
     }
 
@@ -2634,7 +2630,7 @@ impl Editor {
         if let Some(library) = &mut self.library {
             library.discard_drafts();
         }
-        self.close.close_without_saving();
+        self.core.close.close_without_saving();
         crate::app::shell::close::QuitDecision::ExitNow
     }
 
@@ -2644,14 +2640,14 @@ impl Editor {
     pub(in crate::app) fn poll_quit_decision(
         &mut self,
     ) -> Option<crate::app::shell::close::QuitDecision> {
-        if self.close.take_host_close_request() {
+        if self.core.close.take_host_close_request() {
             return Some(crate::app::shell::close::QuitDecision::ExitNow);
         }
-        if self.close.is_waiting_for_work()
+        if self.core.close.is_waiting_for_work()
             && self.closing_waits_for().is_none()
-            && !self.autosave.busy()
+            && !self.core.autosave.busy()
         {
-            self.close.finish_waiting_for_work();
+            self.core.close.finish_waiting_for_work();
             return Some(crate::app::shell::close::QuitDecision::ExitNow);
         }
         None
@@ -2674,7 +2670,7 @@ impl Editor {
             let decision = self.on_close_requested(Instant::now());
             apply_quit_decision(ctx, decision);
         }
-        if self.close.pending_modal() == Some(PendingModal::ConfirmQuit)
+        if self.core.close.pending_modal() == Some(PendingModal::ConfirmQuit)
             && let Some(quit) = crate::app::ui::widgets::confirm_modal(
                 ctx,
                 "confirm-quit",
@@ -2689,12 +2685,12 @@ impl Editor {
             apply_quit_decision(ctx, decision);
         }
         self.apply_pending_quit_decision(ctx);
-        if self.close.pending_modal() == Some(PendingModal::PendingWork) {
+        if self.core.close.pending_modal() == Some(PendingModal::PendingWork) {
             let waits_for = self.closing_waits_for();
             egui::Window::new("Work still pending").show(ctx, |ui| {
                 ui.label(if let Some(work) = &waits_for {
                     format!("Wait for {work} to finish before closing.")
-                } else if self.autosave.busy() {
+                } else if self.core.autosave.busy() {
                     "Edits are still being saved: the catalog is not answering. Wait, or \
                      close without saving."
                         .into()

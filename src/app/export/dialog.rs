@@ -604,7 +604,7 @@ impl Editor {
 
         section(ui, "Watermarking");
         let presets = self.exports.watermarks.clone();
-        let marks = self.watermarks.clone();
+        let marks = self.core.watermarks.clone();
         let simple = crate::watermark::SIMPLE_COPYRIGHT;
         let mut edit = None;
         form_row(ui, "", |ui| {

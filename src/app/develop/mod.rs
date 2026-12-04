@@ -3,6 +3,8 @@ pub(crate) mod ai_denoise;
 pub(in crate::app) mod auto;
 pub(in crate::app) mod auto_sync;
 pub(in crate::app) mod autosave;
+#[cfg(test)]
+mod autosave_editor_tests;
 pub(in crate::app) mod before_after;
 pub(in crate::app) mod camera_look;
 pub(in crate::app) mod camera_thumbnail;

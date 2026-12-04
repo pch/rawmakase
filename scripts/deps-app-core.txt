@@ -11,6 +11,8 @@
 #   orphan-rule E0116 when listed files move into a separate crate).
 # - Only add files here as they become clean; never remove a listed file to bypass
 #   the check.
+src/app/core.rs
+src/app/develop/autosave.rs
 src/app/develop/clipping.rs
 src/app/develop/stand_in.rs
 src/app/develop/tools/live_brush.rs

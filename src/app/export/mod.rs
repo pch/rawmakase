@@ -471,7 +471,7 @@ impl Editor {
                         path: p.source.clone(),
                         standalone: p.id.is_none(),
                         descriptive: p.fields.lacks_descriptive(),
-                        lenses: self.libraries.lenses.clone(),
+                        lenses: self.core.libraries.lenses.clone(),
                     })
                     .collect();
                 self.exports
@@ -692,8 +692,8 @@ impl Editor {
             watermark: None,
             watermarks: self.watermarks(),
             demosaic: self.session.demosaic,
-            cache: Some(self.libraries.decoded.clone()),
-            lenses: self.libraries.lenses.clone(),
+            cache: Some(self.core.libraries.decoded.clone()),
+            lenses: self.core.libraries.lenses.clone(),
             ai: self.ai_service(),
             file: self.document.image_file.clone(),
         })
@@ -868,13 +868,13 @@ impl Editor {
             photos: pending.batch,
             plan,
             settings: pending.settings,
-            defaults: self.raw_defaults.clone(),
+            defaults: self.core.raw_defaults.clone(),
             watermark: pending.watermark,
             demosaic: self.session.demosaic,
-            cache: self.libraries.decoded.clone(),
-            lenses: self.libraries.lenses.clone(),
-            profiles: self.libraries.profiles.clone(),
-            fits: self.libraries.fits.clone(),
+            cache: self.core.libraries.decoded.clone(),
+            lenses: self.core.libraries.lenses.clone(),
+            profiles: self.core.libraries.profiles.clone(),
+            fits: self.core.libraries.fits.clone(),
             watermarks: self.watermarks(),
             ai: self.ai_service(),
             in_flight: self.exports.in_flight.clone(),
@@ -950,7 +950,7 @@ impl Editor {
     fn export_queue(&mut self) -> &Queue {
         let (tx, ctx) = (self.tx.clone(), self.context.clone());
         let repaint = self.context.clone();
-        let backend = self.export_backend.clone();
+        let backend = self.core.export_backend.clone();
         self.exports.queue.get_or_insert_with(|| {
             let logical = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
             let (each_tx, each_ctx) = (tx.clone(), ctx.clone());
