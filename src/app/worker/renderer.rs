@@ -2521,7 +2521,6 @@ mod tests {
     /// after it gets the photo's, not an empty one kept from the view's Fit or region.
     #[test]
     fn an_hdr_threshold_view_leaves_the_photos_histogram_to_the_photo() {
-        use crate::app::worker::Overlay;
         use crate::rendered::ClipSide;
         let (worker, rx) = cpu_renderer();
         let mut image = (*image()).clone();
