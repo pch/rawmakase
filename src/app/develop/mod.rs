@@ -14,7 +14,9 @@ pub(in crate::app) mod clipping;
 #[cfg(test)]
 mod clipping_editor_tests;
 pub(in crate::app) mod curve_histogram;
+pub(in crate::app) mod document;
 pub(in crate::app) mod editing;
+pub(in crate::app) mod editing_core;
 pub(in crate::app) mod gestures;
 pub(in crate::app) mod hdr_histogram;
 mod hdr_histogram_editor;

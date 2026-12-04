@@ -145,7 +145,7 @@ fn a_favorite_toggle_renders_nothing_again() {
     frame(&ctx, &mut editor, 0.1, vec![]);
     assert_eq!(editor.core.preset_thumbnails.generation(), generation);
     // An edit does.
-    editor.document.edit.replace(Recipe {
+    editor.core.document.edit.replace(Recipe {
         exposure: 1.,
         ..Default::default()
     });
@@ -159,7 +159,7 @@ fn list_view_asks_for_no_tiles_and_is_remembered() {
     let (ctx, mut editor) = editor();
     let dir = tempfile::tempdir().unwrap();
     let session = dir.path().join("session.json");
-    editor.session.set_file(Some(session.clone()));
+    editor.core.session.set_file(Some(session.clone()));
     frame(&ctx, &mut editor, 0., vec![]);
     click(&ctx, &mut editor, 0.1, "B");
     frame(&ctx, &mut editor, 0.2, vec![]);
@@ -248,16 +248,16 @@ fn rendered(
     let inset = crate::app::ui::design::inset::ADJUSTMENT_CONTENT;
     let side = ((width - 2. * (8. + inset) - 4.) / 2.).floor();
     let edge = (side * 2.) as u32;
-    let Some(image) = e.document.full().cloned() else {
+    let Some(image) = e.core.document.full().cloned() else {
         return;
     };
     let library = e.core.presets.library.clone();
     let mut renderer = Renderer::default();
     let job = JobView {
         image: &image,
-        recipe: e.document.edit.recipe(),
-        metadata: e.document.metadata.as_ref().unwrap(),
-        profiles: &e.document.profiles,
+        recipe: e.core.document.edit.recipe(),
+        metadata: e.core.document.metadata.as_ref().unwrap(),
+        profiles: &e.core.document.profiles,
         lensfun: &NO_LENSFUN,
         monitor: None,
         edge,
@@ -281,7 +281,7 @@ fn rendered(
         .collect();
     let monitor = e.view.display_profile();
     let none = crate::lens::lensfun::installed::Handle::none();
-    let inputs = crate::app::presets::thumbnail_inputs(&e.document, &library, &none, monitor);
+    let inputs = crate::app::presets::thumbnail_inputs(&e.core.document, &library, &none, monitor);
     e.core
         .preset_thumbnails
         .show_for_test(&inputs.unwrap(), edge, tiles);
@@ -295,10 +295,10 @@ fn builtin() -> crate::presets::Library {
 
 fn with_scene(e: &mut Editor) {
     let image = scene();
-    e.module = Module::Develop;
-    e.document.metadata = Some(image.metadata.clone());
-    e.document.set_image(image);
-    e.document.path = Some("scene.dng".into());
+    e.core.module = Module::Develop;
+    e.core.document.metadata = Some(image.metadata.clone());
+    e.core.document.set_image(image);
+    e.core.document.path = Some("scene.dng".into());
     e.core.presets.library = Arc::new(builtin());
     e.refresh_preset_support();
 }
@@ -410,7 +410,7 @@ fn shots_of_preset_thumbnails() {
         "presets-grid-no-photo",
         size,
         |e, ctx| {
-            e.module = Module::Develop;
+            e.core.module = Module::Develop;
             e.core.presets.library = Arc::new(builtin());
             e.refresh_preset_support();
             ctx.data_mut(|d| {

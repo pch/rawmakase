@@ -5,11 +5,11 @@
 //! from the catalog's photo info, read for every photo at once when the
 //! filter or the search first needs them, and again after a reload or once
 //! info read from files is saved.
-use super::Library;
+use super::core::LibraryCore;
 pub(super) use super::facets_data::{Attribute, Cache, Counts, Facets, PhotoFacets};
 use std::collections::HashMap;
 
-impl Library {
+impl LibraryCore {
     /// Reads every photo's facets from the catalog, unless they are read
     /// already. A catalog that can't be read gives none, with a warning: the
     /// filter then counts every photo as unknown until the catalog is read

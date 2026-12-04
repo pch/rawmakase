@@ -325,12 +325,13 @@ impl Editor {
     pub(in crate::app) fn onboarding_ui(&mut self, ui: &mut egui::Ui) {
         // Rescan when opened and whenever a different catalog is loaded.
         let catalog = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone());
         // And once the catalog has read cameras from new photos' files, when
         // the reader is done rather than at each of its saves.
-        let read = self.library.as_ref().is_some_and(|l| {
+        let read = self.core.library.as_ref().is_some_and(|l| {
             !l.reading_photo_info() && l.photo_info_saves() != self.onboarding.info_saves
         }) && !self.onboarding.scanning();
         if !self.onboarding.scanned || self.onboarding.scanned_for != catalog || read {
@@ -515,7 +516,7 @@ impl Editor {
             row.mark = Mark::Working;
             row.status = format!("{work} A large catalog takes a few minutes.");
         } else if imported.is_some()
-            && let Some(library) = &self.library
+            && let Some(library) = &self.core.library
         {
             row.mark = Mark::Done;
             row.status = format!(
@@ -650,7 +651,7 @@ impl Editor {
         let busy = self.core.activity.is_busy();
         let default = self.default_catalog();
         // Folders added that held no photos still show in the Folders panel.
-        let folders = self.library.as_ref().map(|l| l.session.roots().len());
+        let folders = self.core.library.as_ref().map(|l| l.session.roots().len());
         let (title, detail) = match folders {
             Some(0) => (
                 "Add your photos".to_string(),
@@ -762,8 +763,8 @@ impl Editor {
     /// Hides the view; `done` records that setup is complete so it stays hidden.
     fn finish_onboarding(&mut self, done: bool) {
         self.onboarding.visible = false;
-        self.session.onboarding_done = done;
-        self.module = if self.library.is_some() {
+        self.core.session.onboarding_done = done;
+        self.core.module = if self.core.library.is_some() {
             Module::Library
         } else {
             Module::Develop
@@ -774,12 +775,18 @@ impl Editor {
     fn start_onboarding_scan(&mut self, catalog: Option<CatalogLocation>) {
         // The catalog already records each photo's camera; no RAW is opened.
         let models = self
+            .core
             .library
             .as_ref()
             .and_then(|l| l.session.catalog().raw_cameras().ok())
             .unwrap_or_default();
-        self.onboarding.info_saves = self.library.as_ref().map_or(0, |l| l.photo_info_saves());
+        self.onboarding.info_saves = self
+            .core
+            .library
+            .as_ref()
+            .map_or(0, |l| l.photo_info_saves());
         self.onboarding.imported_from = self
+            .core
             .library
             .as_ref()
             .and_then(|l| l.session.catalog().lightroom_sources().ok())
@@ -788,7 +795,7 @@ impl Editor {
         self.onboarding.scanned = true;
         self.onboarding.scanned_for = catalog;
         self.onboarding.found = Found::default();
-        let tx = self.tx.clone();
+        let tx = self.core.tx.clone();
         let ctx = self.context.clone();
         std::thread::spawn(move || {
             let found = scan_found(&models, Cancel::new(&cancel));
@@ -1135,7 +1142,7 @@ mod tests {
             crate::app::preferences::session::Session::default(),
             None,
         );
-        editor.library = Some(Box::new(library));
+        editor.set_library(library);
         editor.open_onboarding();
         let frame = |editor: &mut Editor| {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -1187,7 +1194,7 @@ mod tests {
             crate::app::preferences::session::Session::default(),
             None,
         );
-        editor.library = Some(Box::new(crate::app::library::Library::load(&catalog, ctx)?));
+        editor.set_library(crate::app::library::Library::load(&catalog, ctx)?);
         editor.onboarding.found.catalogs = vec![source.clone()];
         let row = editor.catalog_row();
         assert!(row.mark == Mark::Todo);

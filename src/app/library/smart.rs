@@ -6,8 +6,8 @@
 //! Photos wait, so they never act on photos the rules no longer match. A
 //! smart collection whose rules can't be evaluated lists no photos and says
 //! why.
-use super::Library;
-use super::collections::SmartCount;
+use super::collections_core::SmartCount;
+use super::core::LibraryCore;
 use crate::catalog::{CollectionId, CollectionKind};
 use crate::catalog_session::smart::SmartStatus;
 use crate::collection_rules::Date;
@@ -36,7 +36,7 @@ pub(in crate::app) enum SmartNote {
     Failed(String),
 }
 
-impl Library {
+impl LibraryCore {
     /// Whether the source shown is a smart collection, or a set with one
     /// inside it: its photos follow smart members.
     fn shows_smart(&self) -> bool {
@@ -97,7 +97,7 @@ impl Library {
                 if self.smart.counts.is_empty() {
                     // Nothing known yet: the panel shows them as being worked out.
                     self.smart.counts = smart.iter().map(|id| (*id, SmartCount::Pending)).collect();
-                    self.sidebar_trees = None;
+                    self.ui_signals.sidebar_trees_dirty = true;
                 }
                 return;
             }
@@ -131,7 +131,7 @@ impl Library {
             .flatten()
             .filter_map(|(id, m)| Some((*id, m.as_ref().ok()?.clone())))
             .collect();
-        self.sidebar_trees = None;
+        self.ui_signals.sidebar_trees_dirty = true;
         if self.shows_smart()
             && let Some(id) = self.filters.collection
         {
@@ -182,6 +182,24 @@ impl Library {
         id: CollectionId,
     ) -> std::collections::HashSet<crate::catalog::PhotoId> {
         self.smart.members.get(&id).cloned().unwrap_or_default()
+    }
+    /// The rule changes made since the last call, for the undo log.
+    pub(in crate::app) fn take_smart_done(
+        &mut self,
+    ) -> Vec<super::undo_commands::SmartRulesCommand> {
+        self.changes.take_smart()
+    }
+    /// Undo and Redo of a rule change: `rules` back on smart collection `id`.
+    pub(in crate::app) fn put_back_smart_rules(
+        &mut self,
+        id: CollectionId,
+        rules: Option<&crate::catalog::SmartRules>,
+    ) -> anyhow::Result<()> {
+        match rules {
+            Some(rules) => self.session.set_smart_rules(id, rules),
+            // An older release's import kept none.
+            None => self.session.clear_smart_rules(id),
+        }
     }
     /// After a Lightroom import: says how many smart collections have rules
     /// RAWmakase can't evaluate, which list no photos.

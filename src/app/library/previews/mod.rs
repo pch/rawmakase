@@ -1,7 +1,7 @@
 //! Bounded, asynchronous disk-cache work and its UI progress: the thumbnail workers
 //! (`thumbnails`), the edited-preview scheduler (`edits`), what an edited preview is
 //! rendered from (`source`) and how (`render`), and the progress line (`progress`).
-pub(in crate::app::library) mod edits;
+pub(in crate::app) mod edits;
 pub(in crate::app::library) mod progress;
 pub(in crate::app::library) mod progress_ui;
 pub(in crate::app::library) mod render;

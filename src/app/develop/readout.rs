@@ -203,7 +203,7 @@ impl Editor {
         Rect,
     )> {
         use crate::app::develop::viewport::hdr_drawn_at;
-        let (Ok(due), Some(image)) = (self.hdr_preview_due(), self.document.full()) else {
+        let (Ok(due), Some(image)) = (self.hdr_preview_due(), self.core.document.full()) else {
             return Vec::new();
         };
         let g = crate::develop::Geometry::new(image, &self.effective_recipe(), 0);
@@ -456,7 +456,7 @@ mod tests {
             crate::app::preferences::session::Session::default(),
             None,
         );
-        e.library = Some(Box::new(library));
+        e.set_library(library);
         let none = eframe::egui::Modifiers::NONE;
         // Each frame's I events: pressed, released or both, with the modifiers held
         // for them.
@@ -477,7 +477,7 @@ mod tests {
             };
             let mut output = ctx.run_ui(input, |_| e.develop_shortcuts(&ctx));
             output.textures_delta.clear();
-            e.library.as_ref().unwrap().loupe_info()
+            e.library_host_ref().unwrap().loupe_info()
         };
         assert_eq!(frame(&[true, false], none), "Info1");
         assert_eq!(frame(&[true], none), "Info2");

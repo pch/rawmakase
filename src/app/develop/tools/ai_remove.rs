@@ -448,7 +448,7 @@ impl Editor {
     /// Whether AI Retouch is open in Develop, where Undo and Redo reach the
     /// area painted first.
     fn ai_drafting(&self) -> bool {
-        self.module == crate::app::Module::Develop && self.ai_retouching()
+        self.core.module == crate::app::Module::Develop && self.ai_retouching()
     }
     /// Forgets the area waiting to be sent.
     pub(in crate::app) fn clear_ai_draft(&mut self) {
@@ -566,28 +566,29 @@ impl Editor {
     }
     /// Why AI Remove can't run on the open photo now, for the tool to say.
     pub(in crate::app) fn ai_remove_unavailable(&self) -> Option<String> {
-        if self.library.is_none() || self.document.catalog_photo.is_none() {
+        if self.core.library.is_none() || self.core.document.catalog_photo.is_none() {
             return Some("Add this photo to a catalog to use this tool".into());
         }
         // Not from an editable preview, reduced: its patches would be the
         // original's edit.
-        if self.document.opened_from_copy() {
+        if self.core.document.opened_from_copy() {
             return Some("Connect the original to use AI Remove".into());
         }
         // Not on the half-size draft shown while the full size decodes: its
         // answer would be dropped once the full image replaces it.
-        let Some(image) = self.document.full().filter(|im| !im.fast) else {
+        let Some(image) = self.core.document.full().filter(|im| !im.fast) else {
             return Some("Available once the photo has finished developing".into());
         };
-        if self.document.edit.save_state().is_protected() {
+        if self.core.document.edit.save_state().is_protected() {
             return Some("This edit is protected and cannot be changed here".into());
         }
-        let recipe = self.document.edit.recipe();
+        let recipe = self.core.document.edit.recipe();
         if let Some(why) = crate::develop::retouch::rendition::refusal(image, recipe) {
             return Some(why.into());
         }
         // As rendered: Detail switched off bypasses AI Denoise.
-        if recipe.resolved(&image.metadata).ai_denoise.renders() && !self.document.ai.is_complete()
+        if recipe.resolved(&image.metadata).ai_denoise.renders()
+            && !self.core.document.ai.is_complete()
         {
             return Some("Available once AI Denoise has finished".into());
         }
@@ -600,22 +601,24 @@ impl Editor {
             // As rendered: Detail switched off bypasses its noise reduction.
             denoise: denoise(&recipe.resolved(&image.metadata)),
             ai: self
+                .core
                 .document
                 .ai_source(image, &recipe.resolved(&image.metadata).ai_denoise),
             image: Arc::as_ptr(image) as usize,
-            load: self.document.load_id(),
-            file: self.document.file.clone(),
+            load: self.core.document.load_id(),
+            file: self.core.document.file.clone(),
             photo: self
+                .core
                 .library
                 .as_ref()
-                .zip(self.document.catalog_photo)
+                .zip(self.core.document.catalog_photo)
                 .map(|(l, id)| (format!("{:?}", l.session.catalog().location()), id)),
         }
     }
     /// The guard as it would be read now, if the photo is still decoded.
     fn ai_remove_guard_now(&self) -> Option<Guard> {
-        let image = self.document.full()?.clone();
-        Some(self.ai_remove_guard(&image, self.document.edit.recipe()))
+        let image = self.core.document.full()?.clone();
+        Some(self.ai_remove_guard(&image, self.core.document.edit.recipe()))
     }
 
     /// The painted shape `op` is to be regenerated: asks for consent first
@@ -658,7 +661,7 @@ impl Editor {
             return;
         }
         if let Err(full) =
-            crate::model::retouch::room_for_another(&self.document.edit.recipe().retouch)
+            crate::model::retouch::room_for_another(&self.core.document.edit.recipe().retouch)
         {
             self.core.messages.warn(full.message());
             return;
@@ -707,7 +710,7 @@ impl Editor {
     }
 
     fn start_ai_remove(&mut self, offer: Offer, op: RetouchOp) {
-        let Some(image) = self.document.full().cloned() else {
+        let Some(image) = self.core.document.full().cloned() else {
             return;
         };
         if let Err(why) = self.core.extensions.retouch_ready(&offer) {
@@ -723,8 +726,8 @@ impl Editor {
                 .warn(format!("{} isn't installed", offer.extension));
             return;
         };
-        let load = self.document.load_id();
-        let recipe = self.document.edit.recipe().clone();
+        let load = self.core.document.load_id();
+        let recipe = self.core.document.edit.recipe().clone();
         let guard = self.ai_remove_guard(&image, &recipe);
         let ai = guard.ai.clone();
         let ai_denoise = ai.is_some();
@@ -754,7 +757,7 @@ impl Editor {
             ai_denoise,
             sent: None,
         });
-        let (tx, wake) = (self.tx.clone(), self.core.wake.clone());
+        let (tx, wake) = (self.core.tx.clone(), self.core.wake.clone());
         self.ai_remove.worker.call(
             move || retouch_generator::prepare(job),
             move || retouch_generator::done(load, generation, Err(stopped())),
@@ -773,7 +776,7 @@ impl Editor {
                 && p.sent.is_none()
                 && self.ai_remove.task.id() == generation
         });
-        if !current || load != self.document.load_id() {
+        if !current || load != self.core.document.load_id() {
             return self.settle_ai_remove();
         }
         if self.void_ai_remove_if_moved() {
@@ -880,7 +883,7 @@ impl Editor {
             provenance,
             ai_denoise,
         };
-        let (tx, wake) = (self.tx.clone(), self.core.wake.clone());
+        let (tx, wake) = (self.core.tx.clone(), self.core.wake.clone());
         self.ai_remove.worker.call(
             move || retouch_generator::finish(job),
             move || retouch_generator::done(load, generation, Err(stopped())),
@@ -993,7 +996,7 @@ impl Editor {
             .pending
             .as_ref()
             .is_some_and(|p| p.load == done.load && p.generation == done.generation);
-        if done.load != self.document.load_id()
+        if done.load != self.core.document.load_id()
             || done.generation != self.ai_remove.task.id()
             || !current
         {
@@ -1044,7 +1047,7 @@ impl Editor {
             return;
         }
         if self.ai_remove_guard_now().as_ref() != Some(&pending.guard)
-            || self.document.edit.save_state().is_protected()
+            || self.core.document.edit.save_state().is_protected()
         {
             self.core.messages.warn(STALE);
             self.ai_remove.failure = Some(Failure::Failed(STALE.into()));
@@ -1052,7 +1055,7 @@ impl Editor {
             return;
         }
         // The patch, with every raster and patch the edit and its History hold.
-        let edit = &self.document.edit;
+        let edit = &self.core.document.edit;
         let history = edit.history().saved(edit.recipe());
         let held = history.mask_asset_ids();
         let ids: Vec<&str> = edit
@@ -1070,7 +1073,7 @@ impl Editor {
             return;
         }
         if let Err(full) =
-            crate::model::retouch::room_for_another(&self.document.edit.recipe().retouch)
+            crate::model::retouch::room_for_another(&self.core.document.edit.recipe().retouch)
         {
             self.core.messages.warn(full.message());
             self.discard_generated_patch(Some(generated));
@@ -1091,7 +1094,7 @@ impl Editor {
         }
         // A drag still under way is recorded first, so undoing it keeps the spot,
         // and undoing the spot keeps the drag.
-        if self.document.edit.history().in_gesture() {
+        if self.core.document.edit.history().in_gesture() {
             self.finish_gesture();
         }
         let added = self.change_edit(
@@ -1123,7 +1126,7 @@ impl Editor {
             self.ai_remove.deferred.push(id.to_string());
             return;
         }
-        let edit = &self.document.edit;
+        let edit = &self.core.document.edit;
         let named = edit.recipe().mask_asset_ids().any(|i| i == id)
             || edit
                 .history()
@@ -1131,6 +1134,7 @@ impl Editor {
                 .mask_asset_ids()
                 .contains(id)
             || self
+                .core
                 .document
                 .before
                 .as_ref()

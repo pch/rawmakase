@@ -261,8 +261,8 @@ fn the_window_opens_from_the_profile_menu() {
     // With their groups, as the library lists them: the built-in film looks go in a
     // submenu, not above the menu's actions.
     let listed = crate::camera_profiles::listed_from(&[], &m);
-    editor.document.reset(None);
-    let (generation, _) = editor.document.start_load();
+    editor.core.document.reset(None);
+    let (generation, _) = editor.core.document.start_load();
     for event in [
         Event::Header(Box::new(worker::LoadedHeader {
             from: Default::default(),
@@ -282,7 +282,7 @@ fn the_window_opens_from_the_profile_menu() {
             imported: false,
         },
     ] {
-        editor.tx.send(event).unwrap();
+        editor.core.tx.send(event).unwrap();
     }
     editor.events(&ctx);
     controls_frame(&ctx, &mut editor, vec![]);

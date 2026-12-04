@@ -51,7 +51,7 @@ fn confirm(e: &mut Editor) {
 
 /// The catalog's root at `path`, if it has one.
 fn root_at(e: &Editor, path: &Path) -> Option<RootId> {
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     let want = path.canonicalize().ok()?;
     library
         .session
@@ -85,7 +85,7 @@ fn move_folder_offers_the_drive_and_the_folder_becomes_a_root() -> anyhow::Resul
     // Windows the temporary folder is on a drive letter, offered only once
     // it is found attached.
     super::tests::frame(&mut e, Vec::new());
-    e.library.as_ref().unwrap().wait_for_drives();
+    e.core.library.as_ref().unwrap().wait_for_drives();
     e.choose_parent_for(mine, "2023/2022".into());
     let offered = e.beside_choices();
     let [(drive, dir, label)] = &offered[..] else {
@@ -124,7 +124,7 @@ fn move_folder_offers_the_drive_and_the_folder_becomes_a_root() -> anyhow::Resul
         format!("Moved folder 2022 to {drive}: it is a root folder now")
     );
     // Shown where it went: the new root.
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert!(
         library
             .selected_folder_keys()
@@ -241,7 +241,7 @@ fn a_folder_of_its_name_the_catalog_doesn_t_know_is_merged_with_and_becomes_a_ro
         e.core.messages.line(),
         "Merged 2024 into the folder of its name in Images: 1 photo moved"
     );
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert!(
         library
             .selected_folder_keys()
@@ -302,10 +302,8 @@ fn shots_of_moving_folders_onto_a_drive() -> anyhow::Result<()> {
     drop(e);
     let path = d.path().join("test.rawmakase");
     let load = |e: &mut Editor, ctx: &eframe::egui::Context| {
-        e.library = Some(Box::new(
-            crate::app::library::Library::load(&path, ctx.clone()).unwrap(),
-        ));
-        e.module = crate::app::Module::Library;
+        e.set_library(crate::app::library::Library::load(&path, ctx.clone()).unwrap());
+        e.core.module = crate::app::Module::Library;
         e.onboarding.visible = false;
     };
     let size = eframe::egui::Vec2::new(620., 520.);

@@ -97,7 +97,7 @@ impl Editor {
         let Some(catalog) = self.idle_catalog() else {
             return;
         };
-        if let Some(library) = &mut self.library {
+        if let Some(library) = &mut self.core.library {
             library.new_folder_in(root, &parent);
         }
         self.file_ops.state = State::Naming(Box::new(Naming {
@@ -119,14 +119,16 @@ impl Editor {
             self.core.messages.warn("Finish what is running first");
             return None;
         }
-        self.library
+        self.core
+            .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
     }
 
     /// Move to Folder…'s window: the catalog's folders, filtered by name.
     pub(super) fn choose_folder_window(&mut self, ctx: &egui::Context) {
-        let (State::Choosing(c), Some(library)) = (&mut self.file_ops.state, &self.library) else {
+        let (State::Choosing(c), Some(library)) = (&mut self.file_ops.state, &self.core.library)
+        else {
             self.file_ops.state = State::Idle;
             return;
         };
@@ -216,7 +218,7 @@ impl Editor {
                 return;
             };
             let name = label.rsplit(" / ").next().unwrap_or(&label).to_string();
-            let place = self.library.as_ref().and_then(|l| l.folder_place(to));
+            let place = self.core.library.as_ref().and_then(|l| l.folder_place(to));
             if let Some((root, to)) = place {
                 self.request_photo_move(c.photos, root, to, name);
             }
@@ -356,6 +358,7 @@ impl Editor {
         }
         // Most catalogs have nothing a crash left: then nothing is held.
         let unfinished = self
+            .core
             .library
             .as_ref()
             .map(|l| file_ops::unfinished_here(l.session.catalog()));
@@ -379,8 +382,8 @@ impl Editor {
             self.file_ops.pending_recovery = Some(catalog);
             return;
         }
-        let pause_gate = self.library.as_ref().map(|l| l.sidecar_pause_gate());
-        if let Some(library) = &mut self.library {
+        let pause_gate = self.core.library.as_ref().map(|l| l.sidecar_pause_gate());
+        if let Some(library) = &mut self.core.library {
             library.suspend_background_reads();
         }
         self.file_ops.state = State::Recovering {
@@ -389,7 +392,7 @@ impl Editor {
         let failed = catalog.clone();
         let trash = self.file_ops.trash.clone();
         crate::app::task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let recovered = super::wait_for_sidecar_idle(pause_gate.as_deref())
@@ -482,7 +485,7 @@ impl Editor {
             return;
         }
         let palette = crate::app::ui::theme::palette(ctx);
-        let library = self.library.as_deref();
+        let library = self.core.library.as_deref();
         let name_of = |item: &Unfinished| -> String {
             match item.photos.first() {
                 Some(id) => {
@@ -628,8 +631,8 @@ impl Editor {
             self.file_ops.state = State::Unfinished { catalog, items };
             return;
         }
-        let pause_gate = self.library.as_ref().map(|l| l.sidecar_pause_gate());
-        if let Some(library) = &mut self.library {
+        let pause_gate = self.core.library.as_ref().map(|l| l.sidecar_pause_gate());
+        if let Some(library) = &mut self.core.library {
             library.suspend_background_reads();
         }
         self.file_ops.state = State::Resolving {
@@ -640,7 +643,7 @@ impl Editor {
         let failed = catalog.clone();
         let trash = self.file_ops.trash.clone();
         crate::app::task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let resolved = super::wait_for_sidecar_idle(pause_gate.as_deref())

@@ -66,13 +66,13 @@ impl Editor {
             .spawn(self.exports.remove_unfinished())
             .ok();
         task::wait_for(vec![task::Stopping::new(removing)], CLEANUP);
-        self.session.mark_clean_exit();
+        self.core.session.mark_clean_exit();
         waited
     }
     /// Every job in progress stops at its next check.
     fn cancel_jobs(&mut self) {
         self.core.profile_download.cancel();
-        self.document.invalidate_load();
+        self.core.document.invalidate_load();
         self.preview.task.invalidate();
         self.preview.before.task.invalidate();
         self.preview.reference.task.invalidate();

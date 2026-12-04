@@ -44,7 +44,7 @@ fn a_tone_slider_held_with_alt_shows_its_threshold_view_while_held() {
         );
         assert_eq!(e.overlay(), Overlay::None, "{label}, let go");
     }
-    let r = e.document.edit.recipe();
+    let r = e.core.document.edit.recipe();
     assert!(r.exposure != 0. && r.blacks != 0., "the sliders moved");
 
     // A command between frames (a MIDI dial, a script's save) draws no slider
@@ -80,7 +80,7 @@ fn a_disabled_slider_held_with_alt_shows_no_threshold_view() {
     ctx.enable_accesskit();
     ctx.all_styles_mut(|s| s.animation_time = 0.);
     let (mut e, _) = crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
-    e.module = crate::app::Module::Develop;
+    e.core.module = crate::app::Module::Develop;
     e.onboarding.visible = false;
     let window = |e: &mut crate::app::Editor, modifiers, events: Vec<egui::Event>| {
         let mut output = ctx.run_ui(

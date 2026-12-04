@@ -49,7 +49,7 @@ impl Editor {
     /// The crop [`Self::fit_aspect`] makes, when it changes it.
     fn fitted_crop(&self) -> Option<[f32; 4]> {
         let ratio = self.crop_constraint()?;
-        crop::fit(self.document.edit.recipe().crop, ratio)
+        crop::fit(self.core.document.edit.recipe().crop, ratio)
     }
     /// Opening the Crop tool shows the photo's own aspect, as Lightroom does,
     /// rather than the last photo's: Original at the photo's ratio, a preset it
@@ -69,7 +69,7 @@ impl Editor {
             return false;
         };
         self.view.aspect_read = true;
-        let c = self.document.edit.recipe().crop;
+        let c = self.core.document.edit.recipe().crop;
         // Free is the padlock open: reading a photo names its ratio in the menu but
         // never locks it, as Lightroom's open padlock stays open when Crop opens again
         // on its Custom crop.
@@ -82,7 +82,7 @@ impl Editor {
             {
                 // A drag still held (R pressed mid-drag) is a step of its own first.
                 self.finish_gesture();
-                self.document.edit.change(None, |r| r.crop = crop);
+                self.core.document.edit.change(None, |r| r.crop = crop);
                 return true;
             }
             return false;
@@ -114,8 +114,8 @@ impl Editor {
                 p.size_vec2(),
                 turns(p.orientation),
             )),
-            None => self.library.as_ref().and_then(|l| {
-                let id = self.document.catalog_photo?;
+            None => self.library_host_ref().and_then(|l| {
+                let id = self.core.document.catalog_photo?;
                 let t = l.thumbnail(id)?;
                 // An edited thumbnail shows the edit the photo opened with; the
                 // camera's preview, none.
@@ -131,7 +131,7 @@ impl Editor {
     }
     /// A point of the edit chosen on the minimap: zoomed in there.
     pub(in crate::app) fn inspect(&mut self, at: [f32; 2]) {
-        self.view.glide_to(at, self.document.catalog_photo);
+        self.view.glide_to(at, self.core.document.catalog_photo);
         if self.view.is(Tool::Crop) {
             self.view.set_tool(Tool::None);
         }
@@ -141,13 +141,13 @@ impl Editor {
     /// other render runs and no full-size decode is still to replace a half-size
     /// one. `None` while it is opening.
     pub(in crate::app) fn placeholder_failure(&self) -> Option<&'static str> {
-        if self.document.failed.is_some() {
+        if self.core.document.failed.is_some() {
             Some("Couldn't open this photo")
         } else if self.preview.failed
             && !self.preview.task.is_running()
             // An original's half-size draft has its full-size decode still to come;
             // a photo opened from its editable preview has nothing larger.
-            && (self.document.full().is_none() || self.document.largest().is_some())
+            && (self.core.document.full().is_none() || self.core.document.largest().is_some())
         {
             Some("Couldn't show this photo")
         } else {
@@ -161,12 +161,13 @@ impl Editor {
         let palette = theme::palette(ui.ctx());
         // A photo counts as opening until its first render arrives, even after
         // the decode has finished; only an empty document shows the hint.
-        let opening = self.document.loading()
-            || self.document.catalog_photo.is_some()
-            || self.document.path.is_some();
+        let opening = self.core.document.loading()
+            || self.core.document.catalog_photo.is_some()
+            || self.core.document.path.is_some();
         if !opening {
             crate::app::shell::lights::light(ui.ctx(), area);
             let empty = self
+                .core
                 .library
                 .as_ref()
                 .is_none_or(|l| l.session.photos().is_empty());
@@ -190,17 +191,19 @@ impl Editor {
             .as_ref()
             .map(|p| (p.id(), p.size_vec2()))
             .or_else(|| {
+                let host = self.library_host_ref()?;
                 let t = self
+                    .core
                     .document
                     .catalog_photo
-                    .and_then(|id| self.library.as_ref()?.thumbnail(id))?;
+                    .and_then(|id| host.thumbnail(id))?;
                 Some((t.id(), t.size_vec2()))
             });
         // Zoomed in, the preview is enlarged to the zoom level, as the photo will
         // show; while the photo's size is still unknown, nothing is drawn rather
         // than the preview at Fit. A photo that couldn't be opened, with no size
         // to come, shows it at Fit.
-        let opening = self.document.failed.is_none();
+        let opening = self.core.document.failed.is_none();
         let at = match (self.view.zoom.on, self.zoom_geometry()) {
             (true, Some(g)) => Some(self.photo_rect(area, &g, ui.ctx().pixels_per_point())),
             (true, None) if opening => None,
@@ -276,8 +279,9 @@ impl Editor {
     fn after_zoom_change(&mut self) {
         // A JPEG, TIFF or PNG in the Loupe zooms on its own; the document
         // behind it is not rendered again.
-        let raster_loupe = self.module == Module::Library
+        let raster_loupe = self.core.module == Module::Library
             && self
+                .core
                 .library
                 .as_ref()
                 .is_some_and(|l| l.loupe_open() && l.loupe_develops().is_none());
@@ -303,8 +307,8 @@ impl Editor {
     /// its own pixels.
     pub(in crate::app) fn zoom_geometry(&self) -> Option<Geometry> {
         let recipe = self.effective_recipe();
-        match (self.document.full(), &self.document.metadata) {
-            (Some(im), Some(m)) if im.fast && !self.document.opened_from_copy() => {
+        match (self.core.document.full(), &self.core.document.metadata) {
+            (Some(im), Some(m)) if im.fast && !self.core.document.opened_from_copy() => {
                 Some(Geometry::for_metadata(m, &recipe))
             }
             (Some(im), _) => Some(Geometry::new(im, &recipe, 0)),
@@ -315,13 +319,14 @@ impl Editor {
     /// The level the photo shown fits the view at: Develop's photo, or a JPEG,
     /// TIFF or PNG in the Library's Loupe. None until its size is known.
     pub(in crate::app) fn fit_level(&self) -> Option<f32> {
-        let raster = self.module == Module::Library
+        let raster = self.core.module == Module::Library
             && self
+                .core
                 .library
                 .as_ref()
                 .is_some_and(|l| l.loupe_open() && l.loupe_develops().is_none());
         if raster {
-            return self.library.as_ref()?.loupe_fit();
+            return self.library_host_ref()?.loupe_fit();
         }
         let g = self.zoom_geometry()?;
         Some((self.view.viewport.x / g.width as f32).min(self.view.viewport.y / g.height as f32))
@@ -368,7 +373,7 @@ impl Editor {
         if self.view.is(Tool::None) || !on_photo {
             self.backdrop_menu(&response);
         }
-        if self.module == Module::Develop
+        if self.core.module == Module::Develop
             && self.view.compare == before_after::Compare::CameraThumbnail
         {
             self.camera_thumbnail_ui(ui, whole);
@@ -399,7 +404,7 @@ impl Editor {
             }
         }
         if !self.view.zoom.on
-            && let Some(im) = self.document.full().cloned()
+            && let Some(im) = self.core.document.full().cloned()
         {
             let g = Geometry::new(&im, &self.effective_recipe(), 0);
             let edge = crate::develop::quality::fit_edge(
@@ -435,9 +440,14 @@ impl Editor {
         };
         // The edit as shown this frame, read once: it copies the whole recipe.
         let recipe = self.effective_recipe();
-        let geometry = self.document.full().map(|im| Geometry::new(im, &recipe, 0));
+        let geometry = self
+            .core
+            .document
+            .full()
+            .map(|im| Geometry::new(im, &recipe, 0));
         let zoomed = self.zoom_geometry();
-        self.view.glide_pan(ui.ctx(), self.document.catalog_photo);
+        self.view
+            .glide_pan(ui.ctx(), self.core.document.catalog_photo);
         // `rect` is where the whole (cropped) photo sits on screen. The last whole-photo
         // render always fills it, and a 100% region is drawn over its part of it, so
         // zooming and panning scale images that are already there instead of showing
@@ -525,8 +535,8 @@ impl Editor {
             // Opening or leaving the Crop tool changes the crop before the render for
             // it lands: the old render goes where its crop sits, clipped to the new one.
             let now = zoomed.as_ref().map_or(recipe.crop, |g| g.crop());
-            let metadata = (self.document.metadata.as_ref())
-                .or_else(|| self.document.full().map(|im| &im.metadata));
+            let metadata = (self.core.document.metadata.as_ref())
+                .or_else(|| self.core.document.full().map(|im| &im.metadata));
             let then = match (self.preview.embedded, metadata) {
                 (true, Some(m)) => Some(embedded_frame(m, texture.size_vec2())),
                 _ => self
@@ -755,7 +765,7 @@ impl Editor {
         }
         // The RGB readout follows the pointer over the photo being edited, not over
         // Before (alone or beside it) or the reference, nor in the Library's Loupe.
-        let edit_shown = self.module == Module::Develop && !self.view.compare.before_only();
+        let edit_shown = self.core.module == Module::Develop && !self.view.compare.before_only();
         let hover = response
             .hover_pos()
             .filter(|p| edit_shown && panes.after.clip.contains(*p));
@@ -784,11 +794,11 @@ impl Editor {
             && response.clicked()
             && let Some(pos) = response.interact_pointer_pos()
             && rect.contains(pos)
-            && let Some(im) = self.document.full().cloned()
+            && let Some(im) = self.core.document.full().cloned()
         {
             let u = (pos.x - rect.left()) / rect.width();
             let v = (pos.y - rect.top()) / rect.height();
-            let gains = develop::neutral_pick(&im, self.document.edit.recipe(), u, v);
+            let gains = develop::neutral_pick(&im, self.core.document.edit.recipe(), u, v);
             self.change_edit(None, |recipe| {
                 recipe.pick_white_balance(gains, &im.metadata);
                 recipe.auto_white_balance = None;
@@ -837,7 +847,7 @@ impl Editor {
         {
             // The samples must come from the settings the pick is mapped through.
             let current = self.preview.samples_recipe.as_ref() == Some(&self.effective_recipe())
-                && self.document.full().is_some();
+                && self.core.document.full().is_some();
             match self
                 .shown_color(pos, rect, region_rect, fit)
                 .filter(|_| current)
@@ -859,8 +869,8 @@ impl Editor {
                     .warn("Wait for the preview to update, then pick again"),
             }
         }
-        if self.view.is(Tool::Crop) && !zoomed_in && self.document.full().is_some() {
-            let c = self.document.edit.recipe().crop;
+        if self.view.is(Tool::Crop) && !zoomed_in && self.core.document.full().is_some() {
+            let c = self.core.document.edit.recipe().crop;
             let cr = Rect::from_min_max(
                 Pos2::new(
                     rect.left() + c[0] * rect.width(),
@@ -926,7 +936,7 @@ impl Editor {
                 // enough to start a drag: a quick flick would otherwise miss a handle.
                 match grip_at(on_screen, p) {
                     Grip::Turn => {
-                        let angle = self.document.edit.recipe().straighten;
+                        let angle = self.core.document.edit.recipe().straighten;
                         let turn = CropTurn::new(c, angle, rect.center().into(), p.into());
                         self.view.crop_turn = Some(turn);
                         self.view.crop_drag = None;
@@ -943,7 +953,7 @@ impl Editor {
                     && let Some(p) = pointer
                 {
                     let (angle, crop) = turn.follow(p.into(), rect.size().into());
-                    let cur = self.document.edit.recipe();
+                    let cur = self.core.document.edit.recipe();
                     if angle != cur.straighten || crop != cur.crop {
                         let step = straighten::ruler_step(angle);
                         self.edit_gesture(
@@ -980,7 +990,7 @@ impl Editor {
                 && self.view.crop_turn.is_some()
                 && let Some(p) = pointer
             {
-                let angle = self.document.edit.recipe().straighten;
+                let angle = self.core.document.edit.recipe().straighten;
                 overlay::readout(ui.painter(), p, area, &format!("{angle:+.2}°"));
             }
             if response.drag_stopped() {
@@ -1129,7 +1139,7 @@ impl Editor {
         }
         if response.drag_stopped() || !response.dragged() {
             self.view.ruler = Ruler::Off;
-            let current = self.document.edit.recipe().straighten;
+            let current = self.core.document.edit.recipe().straighten;
             if let Some(angle) = straighten::ruler_angle(from.into(), to.into(), current, MIN_RULER)
                 && angle != current
             {
@@ -1149,13 +1159,13 @@ impl Editor {
     /// The Loupe's Info overlay (I) over the photo being edited, below the Before,
     /// After or Active label when there is one. The Library's Loupe draws its own.
     fn develop_info_overlay(&mut self, ui: &egui::Ui, pane: Rect) {
-        if self.module == Module::Library {
+        if self.core.module == Module::Library {
             return;
         }
         let labelled = self.view.compare != before_after::Compare::Off;
         let top = if labelled { 37. } else { 0. };
         let at = Rect::from_min_max(pane.min + Vec2::new(0., top), pane.max);
-        if let Some(library) = &mut self.library {
+        if let Some(mut library) = self.library_host() {
             library.loupe_overlay(&ui.painter().with_clip_rect(pane), at);
         }
     }
@@ -1502,7 +1512,7 @@ impl crate::app::Editor {
     /// Whether Develop shows an HDR edit as its SDR rendition only because of the
     /// display, which may come to show HDR without anything waking the window.
     pub(in crate::app) fn hdr_awaits_display(&self) -> bool {
-        self.module == Module::Develop
+        self.core.module == Module::Develop
             && !self.view.sdr_preview
             && self.effective_recipe().hdr.is_active()
             && self.view.hdr_display.unavailable().is_some()
@@ -1520,7 +1530,7 @@ impl crate::app::Editor {
             self.view.monitor.device_rgb(),
             "HDR shows only with the system's display profile",
         )?;
-        refuse(self.module != Module::Develop, "HDR shows in Develop")?;
+        refuse(self.core.module != Module::Develop, "HDR shows in Develop")?;
         refuse(
             self.view.compare == before_after::Compare::CameraThumbnail,
             "the camera's thumbnail is shown",
@@ -1590,7 +1600,11 @@ impl crate::app::Editor {
     /// Otherwise why the SDR rendition shows, for the Basic panel's note.
     pub(in crate::app) fn hdr_preview_due(&self) -> Result<HdrDue, &'static str> {
         self.hdr_refused()?;
-        let image = self.document.full().ok_or("the photo is still opening")?;
+        let image = self
+            .core
+            .document
+            .full()
+            .ok_or("the photo is still opening")?;
         if self.preview.last_fit_edge == 0 {
             return Err("the photo is still opening");
         }
@@ -1606,14 +1620,18 @@ impl crate::app::Editor {
     pub(in crate::app) fn hdr_overlay_due(&self) -> Result<HdrDue, &'static str> {
         let refuse = |no: bool, why| if no { Err(why) } else { Ok(()) };
         refuse(!self.view.visualize_hdr, "Visualize HDR is off")?;
-        refuse(self.module != Module::Develop, "HDR shows in Develop")?;
+        refuse(self.core.module != Module::Develop, "HDR shows in Develop")?;
         refuse(
             self.view.compare == before_after::Compare::CameraThumbnail,
             "the camera's thumbnail is shown",
         )?;
         // Its colors would cover the view a slider held with Alt shows.
         refuse(self.view.alt_view.is_some(), "a slider's Alt view is shown")?;
-        let image = self.document.full().ok_or("the photo is still opening")?;
+        let image = self
+            .core
+            .document
+            .full()
+            .ok_or("the photo is still opening")?;
         if self.preview.last_fit_edge == 0 {
             return Err("the photo is still opening");
         }
@@ -1693,8 +1711,8 @@ impl crate::app::Editor {
     /// compare their own ([`Editor::schedule_sides`]). A view change, never an
     /// edit.
     pub(in crate::app) fn follow_hdr_display(&mut self) {
-        if self.module == Module::Develop
-            && self.document.full().is_some()
+        if self.core.module == Module::Develop
+            && self.core.document.full().is_some()
             && self.hdr_preview_due().ok().map(|due| due.key.headroom()) != self.preview.last_hdr
         {
             self.schedule();

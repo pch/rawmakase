@@ -63,8 +63,8 @@ fn editor_of(count: usize) -> anyhow::Result<(tempfile::TempDir, Editor, Vec<Pho
         None,
     );
     let (d, library, photos) = library_of(&ctx, count)?;
-    e.library = Some(Box::new(library));
-    e.module = Module::Develop;
+    e.set_library(library);
+    e.core.module = Module::Develop;
     e.onboarding.visible = false;
     Ok((d, e, photos))
 }
@@ -87,7 +87,7 @@ fn wait(e: &mut Editor, what: &str, done: impl Fn(&Editor) -> bool) {
 fn open(e: &mut Editor, photo: &Photo) {
     e.open_raw(photo.1.clone(), Some(photo.0));
     wait(e, "the photo to open", |e| {
-        !e.document.loading() && e.document.full().is_some_and(|im| !im.fast)
+        !e.core.document.loading() && e.core.document.full().is_some_and(|im| !im.fast)
     });
 }
 
@@ -124,13 +124,13 @@ fn saved(e: &Editor, photo: &Photo) -> Recipe {
 }
 
 fn saved_id(e: &Editor, id: PhotoId, path: &std::path::Path) -> Recipe {
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     let edit = library.session.catalog().load_edit(id, path);
     edit.unwrap().map(|e| e.recipe).unwrap_or_default()
 }
 
 fn select(e: &mut Editor, from: &Photo, to: &Photo) {
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.select(Some(from.0));
     library.select_range_to(to.0);
 }
@@ -153,8 +153,8 @@ fn auto_syncing() -> anyhow::Result<(tempfile::TempDir, Editor, Vec<Photo>)> {
     let mut chosen = GroupSelection::none();
     chosen.set(SettingGroup::Exposure, GroupInclusion::Included);
     chosen.set(SettingGroup::Grain, GroupInclusion::Included);
-    e.session.sync_groups = Some(chosen);
-    e.session.auto_sync = true;
+    e.core.session.sync_groups = Some(chosen);
+    e.core.session.auto_sync = true;
     Ok((d, e, photos))
 }
 
@@ -165,7 +165,7 @@ fn undo_entries(e: &Editor) -> usize {
 #[test]
 fn with_auto_sync_off_an_edit_changes_only_the_open_photo() -> anyhow::Result<()> {
     let (_d, mut e, photos) = three_selected()?;
-    assert!(!e.session.auto_sync);
+    assert!(!e.core.session.auto_sync);
     edit(&mut e, |r| r.exposure = 0.5);
     assert!(!e.auto_sync_busy() && !e.core.activity.is_syncing());
     assert_eq!(saved(&e, &photos[1]).exposure, 0.);
@@ -191,14 +191,14 @@ fn auto_sync_takes_the_changed_groups_synchronize_chose() -> anyhow::Result<()> 
     finish_batch(&mut e);
     assert_eq!(e.sync_groups(), chosen);
     // Its dialog opens with them again, though Copy Settings chose others since.
-    e.session.copy_groups = GroupSelection::all();
+    e.core.session.copy_groups = GroupSelection::all();
     e.open_copy_dialog(Transfer::Sync);
     assert!(matches!(&e.modal, Some(Modal::CopySettings(d)) if d.groups == chosen));
     e.modal = None;
 
     let keys = egui::Modifiers::COMMAND | egui::Modifiers::ALT | egui::Modifiers::SHIFT;
     crate::app::testing::press(&mut e, egui::Key::A, keys);
-    assert!(e.session.auto_sync);
+    assert!(e.core.session.auto_sync);
 
     edit(&mut e, |r| r.exposure = 0.5);
     assert!(e.auto_sync_busy(), "{}", e.core.messages.line());
@@ -216,7 +216,7 @@ fn auto_sync_takes_the_changed_groups_synchronize_chose() -> anyhow::Result<()> 
 
     // Off again, by the key, an edit stays on the open photo.
     crate::app::testing::press(&mut e, egui::Key::A, keys);
-    assert!(!e.session.auto_sync);
+    assert!(!e.core.session.auto_sync);
     edit(&mut e, |r| r.exposure = 1.);
     assert!(!e.auto_sync_busy());
     assert_eq!(saved(&e, &photos[1]).exposure, 0.5);
@@ -234,7 +234,7 @@ fn one_undo_takes_back_the_step_on_every_photo() -> anyhow::Result<()> {
     assert_eq!(undo_entries(&e), before + 1, "one command for the step");
     let exposures = |e: &Editor| {
         (
-            e.document.edit.recipe().exposure,
+            e.core.document.edit.recipe().exposure,
             saved(e, &photos[1]).exposure,
             saved(e, &photos[2]).exposure,
         )
@@ -268,7 +268,7 @@ fn a_batch_runs_without_blocking_the_window() -> anyhow::Result<()> {
     assert!(!e.core.activity.is_busy(), "the window is not disabled");
     assert!(e.modal.is_none());
     edit(&mut e, |r| r.contrast = 0.4);
-    assert_eq!(e.document.edit.recipe().contrast, 0.4);
+    assert_eq!(e.core.document.edit.recipe().contrast, 0.4);
     assert_eq!(
         e.core.messages.entry_count(),
         messages,
@@ -308,10 +308,10 @@ fn quick_steps_are_joined_into_the_next_batch() -> anyhow::Result<()> {
     assert_eq!(saved(&e, &photos[2]).exposure, 1.);
     // The second batch carried steps 2 to 10.
     e.undo();
-    assert_eq!(e.document.edit.recipe().exposure, 0.1);
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.1);
     assert_eq!(saved(&e, &photos[1]).exposure, 0.1);
     e.undo();
-    assert_eq!(e.document.edit.recipe().exposure, 0.);
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.);
     assert_eq!(saved(&e, &photos[2]).exposure, 0.);
     Ok(())
 }
@@ -344,13 +344,13 @@ fn leaving_the_photo_writes_the_waiting_steps_first() -> anyhow::Result<()> {
     release.send(())?;
     e.auto_sync.gate = None;
     open(&mut e, &photos[2]);
-    assert_eq!(e.document.edit.recipe().exposure, 0.7);
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.7);
     assert!(!e.auto_sync_busy());
     // In the Library too: what was waiting goes.
     select(&mut e, &photos[2], &photos[1]);
-    e.library.as_mut().unwrap().make_active(photos[2].0);
+    e.core.library.as_mut().unwrap().make_active(photos[2].0);
     edit(&mut e, |r| r.exposure = -0.4);
-    e.module = Module::Library;
+    e.core.module = Module::Library;
     settle(&mut e);
     assert_eq!(saved(&e, &photos[1]).exposure, -0.4);
     Ok(())
@@ -363,10 +363,10 @@ fn auto_is_measured_on_each_photo() -> anyhow::Result<()> {
     let (_d, mut e, photos) = auto_syncing()?;
     let auto = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
     crate::app::testing::press(&mut e, egui::Key::U, auto);
-    wait(&mut e, "Auto", |e| !e.document.auto.is_running());
+    wait(&mut e, "Auto", |e| !e.core.document.auto.is_running());
     panel_frame(&mut e, Vec::new(), FocusedButton::No);
     settle(&mut e);
-    let own = e.document.edit.recipe().exposure;
+    let own = e.core.document.edit.recipe().exposure;
     let (b, c) = (
         saved(&e, &photos[1]).exposure,
         saved(&e, &photos[2]).exposure,
@@ -378,14 +378,14 @@ fn auto_is_measured_on_each_photo() -> anyhow::Result<()> {
     // not one, so `b` keeps its own.
     assert_eq!(saved(&e, &photos[1]).contrast, 0.3);
     e.undo();
-    assert_eq!(e.document.edit.recipe().exposure, 0.);
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.);
     assert_eq!(saved(&e, &photos[1]).exposure, 0.);
     assert_eq!(saved(&e, &photos[1]).contrast, 0.3);
 
     // Auto White Balance goes nowhere while White Balance is not chosen.
     e.start_auto(crate::app::worker::AutoKind::WhiteBalance);
     wait(&mut e, "Auto White Balance", |e| {
-        !e.document.auto.is_running()
+        !e.core.document.auto.is_running()
     });
     panel_frame(&mut e, Vec::new(), FocusedButton::No);
     assert!(!e.auto_sync_busy());
@@ -393,18 +393,18 @@ fn auto_is_measured_on_each_photo() -> anyhow::Result<()> {
     e.undo();
     let mut chosen = e.sync_groups();
     chosen.set(SettingGroup::WhiteBalance, GroupInclusion::Included);
-    e.session.sync_groups = Some(chosen);
+    e.core.session.sync_groups = Some(chosen);
 
     // Auto White Balance from the White Balance menu's Auto.
     e.start_auto(crate::app::worker::AutoKind::WhiteBalance);
     wait(&mut e, "Auto White Balance", |e| {
-        !e.document.auto.is_running()
+        !e.core.document.auto.is_running()
     });
     panel_frame(&mut e, Vec::new(), FocusedButton::No);
     settle(&mut e);
     assert_eq!(
         saved(&e, &photos[1]).auto_white_balance.is_some(),
-        e.document.edit.recipe().auto_white_balance.is_some()
+        e.core.document.edit.recipe().auto_white_balance.is_some()
     );
     assert_eq!(saved(&e, &photos[1]).exposure, 0., "only the white balance");
     Ok(())
@@ -461,15 +461,17 @@ fn auto_for_one_slider_is_measured_on_each_photo_and_takes_only_it() -> anyhow::
     ] {
         chosen.set(group, GroupInclusion::Included);
     }
-    e.session.sync_groups = Some(chosen);
+    e.core.session.sync_groups = Some(chosen);
     let exposure =
         crate::app::develop::auto::AutoSlider::new(crate::model::params::ParameterId::Exposure)
             .expect("Auto sets Exposure");
     e.start_auto(crate::app::worker::AutoKind::Slider(exposure));
-    wait(&mut e, "Auto Exposure", |e| !e.document.auto.is_running());
+    wait(&mut e, "Auto Exposure", |e| {
+        !e.core.document.auto.is_running()
+    });
     panel_frame(&mut e, Vec::new(), FocusedButton::No);
     settle(&mut e);
-    let own = e.document.edit.recipe().clone();
+    let own = e.core.document.edit.recipe().clone();
     let b = saved(&e, &photos[1]);
     let c = saved(&e, &photos[2]);
     assert!(own.exposure > b.exposure && b.exposure > c.exposure && c.exposure != 0.);
@@ -486,7 +488,7 @@ fn auto_for_one_slider_is_measured_on_each_photo_and_takes_only_it() -> anyhow::
         "Exposure alone"
     );
     e.undo();
-    assert_eq!(e.document.edit.recipe().exposure, 0.);
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.);
     assert_eq!(saved(&e, &photos[1]).exposure, 0.);
     Ok(())
 }
@@ -500,16 +502,16 @@ fn negative_auto_is_measured_on_each_photo() -> anyhow::Result<()> {
     let (_d, mut e, photos) = auto_syncing()?;
     let mut chosen = e.sync_groups();
     chosen.set(SettingGroup::NegativeConversion, GroupInclusion::Included);
-    e.session.sync_groups = Some(chosen);
+    e.core.session.sync_groups = Some(chosen);
     let unlevelled = NegativeConversion::new(FilmType::BlackWhite);
     edit(&mut e, |r| r.negative = Some(unlevelled.clone()));
     settle(&mut e);
     assert_eq!(saved(&e, &photos[1]).negative, Some(unlevelled.clone()));
     e.start_auto(crate::app::worker::AutoKind::Negative);
-    wait(&mut e, "Auto", |e| !e.document.auto.is_running());
+    wait(&mut e, "Auto", |e| !e.core.document.auto.is_running());
     panel_frame(&mut e, Vec::new(), FocusedButton::No);
     settle(&mut e);
-    let own = e.document.edit.recipe().negative.clone().unwrap();
+    let own = e.core.document.edit.recipe().negative.clone().unwrap();
     let (b, c) = (
         saved(&e, &photos[1]).negative.unwrap(),
         saved(&e, &photos[2]).negative.unwrap(),
@@ -529,7 +531,10 @@ fn negative_auto_is_measured_on_each_photo() -> anyhow::Result<()> {
     // Only the conversion: `b` keeps its own Contrast.
     assert_eq!(saved(&e, &photos[1]).contrast, 0.3);
     e.undo();
-    assert_eq!(e.document.edit.recipe().negative, Some(unlevelled.clone()));
+    assert_eq!(
+        e.core.document.edit.recipe().negative,
+        Some(unlevelled.clone())
+    );
     assert_eq!(saved(&e, &photos[1]).negative, Some(unlevelled));
     Ok(())
 }
@@ -554,7 +559,7 @@ fn a_colour_conversion_over_rawmakase_color_syncs_no_white_balance() -> anyhow::
     ] {
         chosen.set(group, GroupInclusion::Included);
     }
-    e.session.sync_groups = Some(chosen);
+    e.core.session.sync_groups = Some(chosen);
     let m = crate::camera_data::Metadata {
         make: "Fujifilm".into(),
         model: "X100F".into(),
@@ -563,9 +568,9 @@ fn a_colour_conversion_over_rawmakase_color_syncs_no_white_balance() -> anyhow::
         matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
         cam_xyz: [[0.9, -0.3, -0.1], [-0.4, 1.2, 0.2], [-0.1, 0.2, 0.6]],
         source: crate::camera_data::Source::Raw,
-        ..e.document.metadata.clone().unwrap()
+        ..e.core.document.metadata.clone().unwrap()
     };
-    e.document.metadata = Some(m.clone());
+    e.core.document.metadata = Some(m.clone());
     let color = Arc::new(open::color(&m).unwrap());
     edit(&mut e, |r| {
         r.choose_profile(Some(color.clone()), Some(&m));
@@ -574,7 +579,7 @@ fn a_colour_conversion_over_rawmakase_color_syncs_no_white_balance() -> anyhow::
         r.update_wb(&m);
     });
     settle(&mut e);
-    let before = e.document.edit.recipe().clone();
+    let before = e.core.document.edit.recipe().clone();
     let other = saved(&e, &photos[1]);
     click_negative_colour(&mut e);
     let queued = e
@@ -599,7 +604,7 @@ fn a_colour_conversion_over_rawmakase_color_syncs_no_white_balance() -> anyhow::
             .groups
             .contains(SettingGroup::TreatmentAndProfile)
     );
-    let after = e.document.edit.recipe().clone();
+    let after = e.core.document.edit.recipe().clone();
     assert!(after.negative.is_some());
     assert_eq!(after.profile.as_ref().unwrap().name, open::STANDARD);
     assert_eq!(
@@ -705,19 +710,20 @@ fn a_colour_conversion_syncs_to_raws_keeping_their_white_balance() -> anyhow::Re
         .map(|p| (p.id, p.path.clone()))
         .collect();
     photos.sort_by(|a, b| a.1.cmp(&b.1));
-    e.library = Some(Box::new(library));
-    e.module = Module::Develop;
+    e.set_library(library);
+    e.core.module = Module::Develop;
     e.onboarding.visible = false;
     // Each with RAWmakase Color; `b` with a white balance and a baseline of its own,
     // and `c` converted before, so on its own Standard, with its own as well.
-    let color = |e: &Editor| Arc::new(open::color(e.document.metadata.as_ref().unwrap()).unwrap());
+    let color =
+        |e: &Editor| Arc::new(open::color(e.core.document.metadata.as_ref().unwrap()).unwrap());
     for (photo, own) in [
         (&photos[1], Some((6500., -8.))),
         (&photos[2], Some((5200., 4.))),
         (&photos[0], None),
     ] {
         open(&mut e, photo);
-        let m = e.document.metadata.clone().unwrap();
+        let m = e.core.document.metadata.clone().unwrap();
         assert!(!m.is_rendered());
         let color = color(&e);
         let converted = photo.0 == photos[2].0;
@@ -748,16 +754,16 @@ fn a_colour_conversion_syncs_to_raws_keeping_their_white_balance() -> anyhow::Re
     ] {
         chosen.set(group, GroupInclusion::Included);
     }
-    e.session.sync_groups = Some(chosen);
-    e.session.auto_sync = true;
+    e.core.session.sync_groups = Some(chosen);
+    e.core.session.auto_sync = true;
     click_negative_colour(&mut e);
     assert_eq!(
-        e.document.edit.recipe().profile.as_ref().unwrap().name,
+        e.core.document.edit.recipe().profile.as_ref().unwrap().name,
         open::STANDARD
     );
     settle(&mut e);
     let synced = saved(&e, &photos[1]);
-    assert_eq!(synced.negative, e.document.edit.recipe().negative);
+    assert_eq!(synced.negative, e.core.document.edit.recipe().negative);
     let own_standard = open::standard_of(other.profile.as_deref().unwrap());
     assert_eq!(synced.profile.as_deref(), own_standard.as_ref());
     assert_eq!(
@@ -816,11 +822,11 @@ fn undo_in_the_frame_of_an_edit_takes_it_back_on_every_photo() -> anyhow::Result
     e.change_edit(None, |r| r.exposure = 0.4);
     e.undo();
     settle(&mut e);
-    assert_eq!(e.document.edit.recipe().exposure, 0.);
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.);
     assert_eq!(saved(&e, &photos[1]).exposure, 0.);
     assert_eq!(saved(&e, &photos[2]).exposure, 0.);
     e.redo();
-    assert_eq!(e.document.edit.recipe().exposure, 0.4);
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.4);
     assert_eq!(saved(&e, &photos[1]).exposure, 0.4);
     Ok(())
 }
@@ -842,12 +848,12 @@ fn a_step_not_synced_keeps_its_own_undo() -> anyhow::Result<()> {
     settle(&mut e);
     assert_eq!(saved(&e, &photos[2]).exposure, 0.3);
     e.undo();
-    assert_eq!(e.document.edit.recipe().exposure, 0.2);
-    assert_eq!(e.document.edit.recipe().contrast, 0.5);
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.2);
+    assert_eq!(e.core.document.edit.recipe().contrast, 0.5);
     assert_eq!(saved(&e, &photos[2]).exposure, 0.2);
     e.undo();
-    assert_eq!(e.document.edit.recipe().contrast, 0.);
-    assert_eq!(e.document.edit.recipe().exposure, 0.2);
+    assert_eq!(e.core.document.edit.recipe().contrast, 0.);
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.2);
     assert_eq!(saved(&e, &photos[2]).exposure, 0.2);
     Ok(())
 }
@@ -899,7 +905,7 @@ fn closing_and_leaving_wait_for_auto_sync() -> anyhow::Result<()> {
 #[test]
 fn with_one_photo_selected_auto_sync_does_nothing() -> anyhow::Result<()> {
     let (_d, mut e, photos) = auto_syncing()?;
-    e.library.as_mut().unwrap().select(Some(photos[0].0));
+    e.core.library.as_mut().unwrap().select(Some(photos[0].0));
     edit(&mut e, |r| r.exposure = 0.5);
     assert!(!e.auto_sync_busy());
     assert_eq!(saved(&e, &photos[1]).exposure, 0.);
@@ -914,10 +920,13 @@ fn a_history_click_is_not_synced() -> anyhow::Result<()> {
     settle(&mut e);
     let ctx = e.context.clone();
     crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
-        e.document.edit.jump(e.document.edit.history().start());
+        e.core
+            .document
+            .edit
+            .jump(e.core.document.edit.history().start());
     });
     panel_frame(&mut e, Vec::new(), FocusedButton::No);
-    assert_eq!(e.document.edit.recipe().exposure, 0.);
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.);
     assert!(!e.auto_sync_busy());
     assert_eq!(saved(&e, &photos[1]).exposure, 0.5);
     Ok(())
@@ -929,12 +938,13 @@ fn a_history_click_is_not_synced() -> anyhow::Result<()> {
 fn copies_are_targets_and_a_missing_file_is_skipped() -> anyhow::Result<()> {
     let (_d, mut e, photos) = auto_syncing()?;
     let copy = e
+        .core
         .library
         .as_mut()
         .unwrap()
         .create_virtual_copy(photos[1].0)?
         .value;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.select(Some(photos[0].0));
     library.select_range_to(photos[2].0);
     // Listed after its master, the copy is in the range.
@@ -962,8 +972,8 @@ fn a_step_with_many_photos_selected_does_not_hold_the_frame() -> anyhow::Result<
     let (_d, mut e, photos) = editor_of(200)?;
     open(&mut e, &photos[0]);
     select(&mut e, &photos[0], &photos[199]);
-    e.library.as_mut().unwrap().make_active(photos[0].0);
-    e.session.auto_sync = true;
+    e.core.library.as_mut().unwrap().make_active(photos[0].0);
+    e.core.session.auto_sync = true;
     let frame = Instant::now();
     edit(&mut e, |r| r.exposure = 0.5);
     let frame = frame.elapsed();
@@ -1011,7 +1021,7 @@ fn the_filmstrip_bar_copies_pastes_syncs_and_turns_auto_sync() -> anyhow::Result
     e.context.enable_accesskit();
     e.context.all_styles_mut(|s| s.animation_time = 0.);
     open(&mut e, &photos[0]);
-    e.library.as_mut().unwrap().select(Some(photos[0].0));
+    e.core.library.as_mut().unwrap().select(Some(photos[0].0));
     let tree = window(&mut e, Vec::new());
     let disabled = |tree: &egui::accesskit::TreeUpdate, label: &str| {
         labelled(tree, label)
@@ -1031,7 +1041,7 @@ fn the_filmstrip_bar_copies_pastes_syncs_and_turns_auto_sync() -> anyhow::Result
     let tree = window(&mut e, Vec::new());
     assert!(!disabled(&tree, "Paste"));
 
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.select_range_to(photos[1].0);
     let tree = window(&mut e, Vec::new());
     assert!(!disabled(&tree, "Sync…"));
@@ -1041,7 +1051,7 @@ fn the_filmstrip_bar_copies_pastes_syncs_and_turns_auto_sync() -> anyhow::Result
 
     // The switch turns Auto Sync on, and Sync… reads Auto Sync.
     click(&mut e, "Auto Sync");
-    assert!(e.session.auto_sync);
+    assert!(e.core.session.auto_sync);
     let tree = window(&mut e, Vec::new());
     assert!(labelled(&tree, "Sync…").is_none());
     let button = labelled(&tree, "Auto Sync, sync now").expect("the Sync button");
@@ -1050,7 +1060,7 @@ fn the_filmstrip_bar_copies_pastes_syncs_and_turns_auto_sync() -> anyhow::Result
     assert!(e.core.activity.is_syncing() && e.modal.is_none());
     finish_batch(&mut e);
     click(&mut e, "Auto Sync");
-    assert!(!e.session.auto_sync);
+    assert!(!e.core.session.auto_sync);
     Ok(())
 }
 
@@ -1149,9 +1159,9 @@ fn shots_of_the_filmstrip_bar_buttons() {
                 std::mem::forget(d);
                 library.select(Some(photos[0].0));
                 library.select_range_to(photos[2].0);
-                e.library = Some(Box::new(library));
-                e.document.catalog_photo = Some(photos[0].0);
-                e.module = Module::Develop;
+                e.set_library(library);
+                e.core.document.catalog_photo = Some(photos[0].0);
+                e.core.module = Module::Develop;
             },
             move |e, ctx| {
                 let buttons = TransferButtons {
@@ -1161,8 +1171,8 @@ fn shots_of_the_filmstrip_bar_buttons() {
                     auto_sync,
                     syncing,
                 };
-                let current = e.document.catalog_photo;
-                let library = e.library.as_mut().unwrap();
+                let current = e.core.document.catalog_photo;
+                let mut library = e.library_host().unwrap();
                 crate::app::ui::shots::panel(ctx, width - 20., |ui| {
                     ui.set_height(130.);
                     library.filmstrip_panel(

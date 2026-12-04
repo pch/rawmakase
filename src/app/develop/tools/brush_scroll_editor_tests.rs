@@ -79,7 +79,7 @@ fn scrolling_over_the_photo_resizes_the_brush_spot_and_red_eye_circle() {
     let brush = editor.view.masking.brushes[0];
     editor.scroll_tool_size(size(1.));
     assert_eq!(editor.view.masking.brushes[0], brush);
-    editor.document.edit.setup_mut().masks = vec![MaskGroup {
+    editor.core.document.edit.setup_mut().masks = vec![MaskGroup {
         components: vec![MaskComponent::new(MaskShape::Brush {
             strokes: Vec::new(),
         })],
@@ -193,6 +193,7 @@ fn a_wheel_scroll_resizing_a_spot_is_one_history_step() {
         .view
         .set_tool(crate::app::develop::state::Tool::Remove);
     editor
+        .core
         .document
         .edit
         .setup_mut()
@@ -209,7 +210,7 @@ fn a_wheel_scroll_resizing_a_spot_is_one_history_step() {
             patch: None,
         });
     editor.view.retouch.selected = Some(0);
-    let radius = editor.document.edit.recipe().retouch[0].radius();
+    let radius = editor.core.document.edit.recipe().retouch[0].radius();
     let notch = crate::app::develop::tools::brush_scroll::Scroll {
         lines: 1.,
         adjust: crate::app::develop::tools::brush_scroll::Adjust::Size,
@@ -218,8 +219,8 @@ fn a_wheel_scroll_resizing_a_spot_is_one_history_step() {
     for _ in 0..5 {
         editor.scroll_tool_size(notch);
     }
-    assert!(editor.document.edit.recipe().retouch[0].radius() > radius);
-    assert!(editor.document.edit.history().in_gesture());
+    assert!(editor.core.document.edit.recipe().retouch[0].radius() > radius);
+    assert!(editor.core.document.edit.history().in_gesture());
     // Once the scroll pauses, the five notches are one step.
     editor.tick_gestures(crate::app::shell::host::HostState {
         now: editor.now() + std::time::Duration::from_millis(450),
@@ -229,7 +230,7 @@ fn a_wheel_scroll_resizing_a_spot_is_one_history_step() {
         closing: false,
         text_focused: false,
     });
-    let (steps, applied) = editor.document.edit.history().steps();
+    let (steps, applied) = editor.core.document.edit.history().steps();
     assert_eq!(
         applied,
         1,
@@ -251,6 +252,7 @@ fn an_edit_right_after_a_wheel_scroll_is_its_own_history_step() {
         .view
         .set_tool(crate::app::develop::state::Tool::Remove);
     editor
+        .core
         .document
         .edit
         .setup_mut()
@@ -277,7 +279,7 @@ fn an_edit_right_after_a_wheel_scroll_is_its_own_history_step() {
         Some(crate::app::history::Step::new("Exposure", "+0.50")),
         |r| r.exposure = 0.5,
     );
-    let (steps, applied) = editor.document.edit.history().steps();
+    let (steps, applied) = editor.core.document.edit.history().steps();
     assert_eq!(applied, 2);
     assert_ne!(steps[0].name, "Exposure");
     assert_eq!(steps[1].name, "Exposure");
@@ -296,6 +298,7 @@ fn a_wheel_scroll_is_its_own_step_however_late_the_next_frame_comes() {
         .view
         .set_tool(crate::app::develop::state::Tool::Remove);
     editor
+        .core
         .document
         .edit
         .setup_mut()
@@ -323,7 +326,7 @@ fn a_wheel_scroll_is_its_own_step_however_late_the_next_frame_comes() {
         Some(crate::app::history::Step::new("Exposure", "+0.50")),
         |r| r.exposure = 0.5,
     );
-    let (steps, applied) = editor.document.edit.history().steps();
+    let (steps, applied) = editor.core.document.edit.history().steps();
     assert_eq!(applied, 2);
     assert_eq!(steps[1].name, "Exposure");
     // A rating or flag right after a scroll is logged after it, so Undo takes it first.
@@ -332,7 +335,7 @@ fn a_wheel_scroll_is_its_own_step_however_late_the_next_frame_comes() {
     let logged = editor.core.undo_log.len().0;
     editor.finish_wheel_gesture();
     assert_eq!(editor.core.undo_log.len().0, logged + 1);
-    assert!(!editor.document.edit.history().in_gesture());
+    assert!(!editor.core.document.edit.history().in_gesture());
 }
 
 #[test]
@@ -348,6 +351,7 @@ fn a_wheel_scroll_closes_once_paused_even_while_a_button_goes_down() {
         .view
         .set_tool(crate::app::develop::state::Tool::Remove);
     editor
+        .core
         .document
         .edit
         .setup_mut()
@@ -378,8 +382,8 @@ fn a_wheel_scroll_closes_once_paused_even_while_a_button_goes_down() {
         closing: false,
         text_focused: false,
     });
-    assert!(!editor.document.edit.history().in_gesture());
-    assert_eq!(editor.document.edit.history().steps().1, 1);
+    assert!(!editor.core.document.edit.history().in_gesture());
+    assert_eq!(editor.core.document.edit.history().steps().1, 1);
 }
 
 #[test]
@@ -395,6 +399,7 @@ fn a_click_after_a_wheel_scroll_closes_it_at_once() {
         .view
         .set_tool(crate::app::develop::state::Tool::Remove);
     editor
+        .core
         .document
         .edit
         .setup_mut()
@@ -418,6 +423,6 @@ fn a_click_after_a_wheel_scroll_closes_it_at_once() {
     });
     // A click before the pause (on another spot, say) closes the scroll.
     editor.on_pointer_button();
-    assert!(!editor.document.edit.history().in_gesture());
-    assert_eq!(editor.document.edit.history().steps().1, 1);
+    assert!(!editor.core.document.edit.history().in_gesture());
+    assert_eq!(editor.core.document.edit.history().steps().1, 1);
 }

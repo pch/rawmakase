@@ -109,7 +109,8 @@ fn settle(e: &mut Editor) {
 }
 
 fn listed(e: &Editor, name: &str) -> Option<PhotoId> {
-    e.library
+    e.core
+        .library
         .as_ref()?
         .session
         .photos()
@@ -137,7 +138,8 @@ fn the_window_orders_the_photos_and_merges_once_solved() -> Result<()> {
         .unwrap()
         .iter()
         .map(|id| {
-            e.library
+            e.core
+                .library
                 .as_ref()
                 .unwrap()
                 .photo(*id)
@@ -162,7 +164,7 @@ fn a_panorama_is_added_stacked_on_its_photos_and_selected() -> Result<()> {
     assert_eq!(e.closing_waits_for().as_deref(), Some(MERGE_PANO));
     settle(&mut e);
     let photo = listed(&e, "IMG_1-Pano.dng").expect("the panorama is in the Library");
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert_eq!(library.selected(), Some(photo));
     let stack = library.photo(photo).unwrap().stack.expect("stacked");
     assert!(stack.is_top());
@@ -589,7 +591,7 @@ fn the_window_merges_nothing_once_another_catalog_is_open() -> Result<()> {
     open(&mut e, &ids, solving(|_, _| Ok(())));
     let (_other_dir, other, _) = editor_with_catalog(&["X.CR3", "Y.CR3"])?;
     let mut other = other;
-    e.library = other.library.take();
+    e.core.library = other.core.library.take();
     e.merge_pano.stub = Some(publishing(|_| Ok(())));
     let dialog = e.merge_pano.dialog.take().unwrap();
     e.start_merge_pano(dialog);
@@ -857,9 +859,10 @@ fn real_photos_solve_stitch_and_stack() -> Result<()> {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.library = Some(Box::new(crate::app::library::Library::load(&catalog, ctx)?));
-    e.module = Module::Library;
+    e.set_library(crate::app::library::Library::load(&catalog, ctx)?);
+    e.core.module = Module::Library;
     let ids: Vec<PhotoId> = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -930,6 +933,7 @@ fn real_photos_solve_stitch_and_stack() -> Result<()> {
         e.core.messages.line()
     );
     let first = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -939,7 +943,7 @@ fn real_photos_solve_stitch_and_stack() -> Result<()> {
         .find(|p| p.filename.ends_with("-Pano.dng"))
         .map(|p| p.id)
         .expect("the panorama is in the Library");
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     let stack = library.photo(first).unwrap().stack.expect("stacked");
     assert_eq!(stack.count, ids.len() + 1);
     let path = &library.photo(first).unwrap().path;

@@ -187,7 +187,7 @@ impl Editor {
                 .warn("The merge cancelled is still stopping: try again in a moment.");
             return;
         }
-        let Some(library) = &self.library else {
+        let Some(library) = &self.core.library else {
             return;
         };
         let ids: Vec<PhotoId> = ids
@@ -348,7 +348,7 @@ impl Editor {
                 .warn("Merge to HDR didn't start: the open edit couldn't be saved first.");
             return;
         }
-        let Some(library) = &self.library else {
+        let Some(library) = &self.core.library else {
             return;
         };
         if *library.session.catalog().location() != dialog.catalog {
@@ -382,7 +382,7 @@ impl Editor {
             active,
             record,
             options: MergeOptions {
-                demosaic: self.session.demosaic,
+                demosaic: self.core.session.demosaic,
                 align: dialog.align,
                 deghost: dialog.deghost,
                 software: format!("RAWmakase {}", env!("CARGO_PKG_VERSION")),
@@ -406,7 +406,7 @@ impl Editor {
         #[cfg(test)]
         let stub = self.merge_hdr.stub.clone();
         let thread = task::spawn_joinable(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let cancel_now = Cancel::new(&cancel);
@@ -591,7 +591,7 @@ impl Editor {
         };
         running.phase = Phase::Adding(published);
         task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let result = crate::catalog_environment::catalogs()
@@ -627,6 +627,7 @@ impl Editor {
     /// Whether the catalog the running merge started in is still open.
     fn merging_into_open_catalog(&self) -> bool {
         let open = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location());
@@ -661,6 +662,7 @@ impl Editor {
             }
         };
         let same = self
+            .core
             .library
             .as_ref()
             .is_some_and(|l| *l.session.catalog().location() == running.catalog);
@@ -677,7 +679,7 @@ impl Editor {
         // the next read.
         if added
             && self.commit_library_drafts()
-            && let Some(library) = &mut self.library
+            && let Some(mut library) = self.library_host()
         {
             match library.reread_after_added() {
                 Ok(()) => library.start_background_reads(),
@@ -695,7 +697,7 @@ impl Editor {
             return;
         };
         if running.stack
-            && let Some(library) = &mut self.library
+            && let Some(library) = &mut self.core.library
         {
             match library.stack_merge(photo, running.photos, "Stacked the merge with its photos") {
                 Ok(true) => {}
@@ -722,8 +724,8 @@ impl Editor {
         }
         if running.open {
             self.develop_catalog_photo(photo);
-        } else if let Some(library) = &mut self.library {
-            if self.module == Module::Library {
+        } else if let Some(library) = &mut self.core.library {
+            if self.core.module == Module::Library {
                 library.reveal(photo);
             } else {
                 library.show(photo);

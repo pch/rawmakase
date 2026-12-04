@@ -74,7 +74,7 @@ impl Editor {
     }
     /// Whether the panel `target` adjusts is the one this photo shows.
     pub(in crate::app) fn targeted_available(&self, target: Target) -> bool {
-        let r = self.document.edit.recipe();
+        let r = self.core.document.edit.recipe();
         let black_white = r.treatment() == Treatment::BlackWhite;
         match target {
             Target::ToneCurve => true,
@@ -103,10 +103,10 @@ impl Editor {
         // Before shown: a drag still waiting for its sample is dropped.
         if self.view.compare.shows_before() && self.view.targeted.is_some() {
             self.view.targeted = None;
-            self.document.targeted_pick.invalidate();
+            self.core.document.targeted_pick.invalidate();
         }
         if let Tool::Targeted(target) = self.view.tool()
-            && (self.module == Module::Library
+            && (self.core.module == Module::Library
                 || !self.targeted_available(target)
                 || !self.targeted_shown(target))
         {
@@ -123,7 +123,7 @@ impl Editor {
             .is_some_and(|d| Some(d.target) != current)
         {
             self.view.targeted = None;
-            self.document.targeted_pick.invalidate();
+            self.core.document.targeted_pick.invalidate();
         }
     }
     /// The tool over the photo in `rect`: a press starts a drag and samples the color
@@ -166,22 +166,22 @@ impl Editor {
         self.view.targeted = Some(TargetDrag {
             target,
             at,
-            start: self.document.edit.recipe().clone(),
-            last: self.document.edit.recipe().clone(),
+            start: self.core.document.edit.recipe().clone(),
+            last: self.core.document.edit.recipe().clone(),
             travel: 0.,
             weights: None,
             pointer: Pointer::Down,
         });
-        let Some(im) = self.document.full().cloned() else {
+        let Some(im) = self.core.document.full().cloned() else {
             self.view.targeted = None;
             return;
         };
-        let (generation, cancel) = self.document.targeted_pick.start();
-        let id = self.document.load_id();
-        let sampled = self.document.edit.recipe().clone();
+        let (generation, cancel) = self.core.document.targeted_pick.start();
+        let id = self.core.document.load_id();
+        let sampled = self.core.document.edit.recipe().clone();
         let on_panic = sampled.clone();
         crate::app::task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let [u, v] = at;
@@ -218,7 +218,7 @@ impl Editor {
             return;
         };
         // Changed by something else (Auto finishing, say): the sample no longer holds.
-        if *self.document.edit.recipe() != drag.last {
+        if *self.core.document.edit.recipe() != drag.last {
             self.view.targeted = None;
             return;
         }
@@ -226,9 +226,9 @@ impl Editor {
         if let Some(weights) = drag.weights.filter(|w| !w.is_empty()) {
             let start = drag.start.clone();
             let amount = drag.travel * DRAG_RATE;
-            let mut draft = self.document.edit.recipe().clone();
+            let mut draft = self.core.document.edit.recipe().clone();
             weights.apply(&start, amount, &mut draft);
-            if draft != *self.document.edit.recipe() {
+            if draft != *self.core.document.edit.recipe() {
                 let (name, value) = weights.step(&draft);
                 self.edit_gesture(
                     crate::app::develop::gestures::id::TARGETED_DRAG,
@@ -238,7 +238,7 @@ impl Editor {
                 );
             }
             if let Some(drag) = &mut self.view.targeted {
-                drag.last = self.document.edit.recipe().clone();
+                drag.last = self.core.document.edit.recipe().clone();
             }
         }
     }
@@ -265,9 +265,9 @@ impl Editor {
         sampled: &Recipe,
         result: Result<TargetSample, String>,
     ) {
-        self.document.targeted_pick.invalidate();
+        self.core.document.targeted_pick.invalidate();
         // Only where the edit is shown and can be adjusted.
-        if self.module == Module::Library || self.view.compare.shows_before() {
+        if self.core.module == Module::Library || self.view.compare.shows_before() {
             self.view.targeted = None;
             return;
         }
@@ -276,7 +276,7 @@ impl Editor {
         };
         // Taken from the edit the drag started on, and nothing (Auto finishing, say)
         // has changed it since.
-        if *sampled != drag.start || *self.document.edit.recipe() != drag.start {
+        if *sampled != drag.start || *self.core.document.edit.recipe() != drag.start {
             self.view.targeted = None;
             return;
         }
@@ -299,7 +299,7 @@ impl Editor {
             let drag = self.view.targeted.take().expect("checked above");
             if drag.travel != 0.
                 && !weights.is_empty()
-                && *self.document.edit.recipe() == drag.start
+                && *self.core.document.edit.recipe() == drag.start
             {
                 let mut adjusted = drag.start.clone();
                 weights.apply(&drag.start, drag.travel * DRAG_RATE, &mut adjusted);
@@ -417,7 +417,7 @@ mod tests {
             scale_clipped: 0,
             hdr: Default::default(),
         });
-        editor.document.set_image(image);
+        editor.core.document.set_image(image);
         editor.preview.texture = Some(
             ctx.load_texture(
                 "photo",
@@ -458,7 +458,7 @@ mod tests {
     /// Waits for the drag's sample, drawing frames with no input meanwhile.
     fn wait_for_sample(ctx: &egui::Context, editor: &mut Editor) {
         let start = std::time::Instant::now();
-        while editor.document.targeted_pick.is_running() {
+        while editor.core.document.targeted_pick.is_running() {
             assert!(start.elapsed().as_secs() < 60, "no sample");
             std::thread::sleep(std::time::Duration::from_millis(5));
             editor.events(ctx);
@@ -469,7 +469,8 @@ mod tests {
     fn a_drag_on_orange_raises_its_saturation_as_one_step() {
         let ctx = egui::Context::default();
         let mut e = editor(&ctx);
-        e.document
+        e.core
+            .document
             .edit
             .setup_mut()
             .panels
@@ -512,7 +513,7 @@ mod tests {
         let end = Pos2::new(50., y);
         frame(&ctx, &mut e, vec![button(end, false)]);
         frame(&ctx, &mut e, vec![]);
-        let r = e.document.edit.recipe();
+        let r = e.core.document.edit.recipe();
         // Dragged up 50 points from the press: orange saturation up by 50/250.
         let travelled = (100. - y) * DRAG_RATE;
         assert!(
@@ -522,7 +523,7 @@ mod tests {
         );
         assert!(r.hsl.iter().all(|b| b[0] == 0. && b[2] == 0.));
         assert_eq!(r.panels.state(Panel::ColorMixer), PanelState::On);
-        let (steps, applied) = e.document.edit.history().steps();
+        let (steps, applied) = e.core.document.edit.history().steps();
         assert_eq!(applied, 1);
         assert_eq!(steps[0].name, "Orange Saturation");
         assert!(e.view.targeted.is_none());
@@ -537,13 +538,14 @@ mod tests {
     fn a_panicking_sample_still_reports_and_stops_running() {
         let ctx = egui::Context::default();
         let mut e = editor(&ctx);
-        e.document
+        e.core
+            .document
             .set_image(crate::app::develop::one_shot_worker_tests::broken_photo());
         e.toggle_targeted(Target::ToneCurve);
         e.start_targeted_drag(Target::ToneCurve, [0.5, 0.5]);
-        assert!(e.document.targeted_pick.is_running());
+        assert!(e.core.document.targeted_pick.is_running());
         let (sampled, result) = loop {
-            match e.rx.recv_timeout(std::time::Duration::from_secs(30)) {
+            match e.core.rx.recv_timeout(std::time::Duration::from_secs(30)) {
                 Ok(crate::app::worker::Event::TargetedSample {
                     sampled, result, ..
                 }) => break (sampled, result),
@@ -551,13 +553,13 @@ mod tests {
                 Err(err) => panic!("no sample: {err}"),
             }
         };
-        assert_eq!(*sampled, *e.document.edit.recipe());
+        assert_eq!(*sampled, *e.core.document.edit.recipe());
         assert_eq!(
             result.as_ref().map(|_| ()),
             Err(&"Cannot sample the photo: sampling failed unexpectedly".to_string())
         );
         e.targeted_sample_ready(&sampled, result);
-        assert!(!e.document.targeted_pick.is_running());
+        assert!(!e.core.document.targeted_pick.is_running());
     }
 
     #[test]
@@ -566,21 +568,21 @@ mod tests {
         let mut e = editor(&ctx);
         e.toggle_targeted(Target::ToneCurve);
         assert!(e.view.parametric_curve);
-        let before = e.document.edit.recipe().clone();
+        let before = e.core.document.edit.recipe().clone();
         e.start_targeted_drag(Target::ToneCurve, [0.75, 0.5]);
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.drag_targeted(25.));
         e.release_targeted();
-        assert_eq!(*e.document.edit.recipe(), before);
+        assert_eq!(*e.core.document.edit.recipe(), before);
         wait_for_sample(&ctx, &mut e);
-        let r = e.document.edit.recipe();
+        let r = e.core.document.edit.recipe();
         let moved: Vec<usize> = (0..4).filter(|i| r.effects.parametric[*i] != 0.).collect();
         assert_eq!(moved.len(), 1, "{:?}", r.effects.parametric);
         assert!((r.effects.parametric[moved[0]] - 0.1).abs() < 1e-6);
-        let (steps, applied) = e.document.edit.history().steps();
+        let (steps, applied) = e.core.document.edit.history().steps();
         assert_eq!(applied, 1);
         assert!(steps[0].name.starts_with("Region "), "{}", steps[0].name);
         e.undo();
-        assert_eq!(*e.document.edit.recipe(), before);
+        assert_eq!(*e.core.document.edit.recipe(), before);
     }
 
     #[test]
@@ -596,7 +598,8 @@ mod tests {
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.drag_targeted(0.));
         e.release_targeted();
         assert!(
-            (e.document
+            (e.core
+                .document
                 .edit
                 .recipe()
                 .effects
@@ -615,30 +618,30 @@ mod tests {
         let mut e = editor(&ctx);
         e.toggle_targeted(Target::ToneCurve);
         e.start_targeted_drag(Target::ToneCurve, [0.75, 0.5]);
-        e.document.edit.setup_mut().exposure = 0.7;
+        e.core.document.edit.setup_mut().exposure = 0.7;
         wait_for_sample(&ctx, &mut e);
         assert!(e.view.targeted.is_none());
         // Or after it arrived, while the drag goes on.
         e.start_targeted_drag(Target::ToneCurve, [0.75, 0.5]);
         wait_for_sample(&ctx, &mut e);
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.drag_targeted(10.));
-        e.document.edit.setup_mut().exposure = 0.2;
-        let changed = e.document.edit.recipe().clone();
+        e.core.document.edit.setup_mut().exposure = 0.2;
+        let changed = e.core.document.edit.recipe().clone();
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.drag_targeted(10.));
         assert!(e.view.targeted.is_none());
-        assert_eq!(*e.document.edit.recipe(), changed);
+        assert_eq!(*e.core.document.edit.recipe(), changed);
     }
 
     #[test]
     fn neutral_colors_move_nothing_and_the_tool_follows_the_treatment() {
         let ctx = egui::Context::default();
         let mut e = editor(&ctx);
-        let before = e.document.edit.recipe().clone();
+        let before = e.core.document.edit.recipe().clone();
         e.toggle_targeted(Target::Hsl(HslChannel::Hue));
         e.start_targeted_drag(Target::Hsl(HslChannel::Hue), [0.75, 0.5]);
         wait_for_sample(&ctx, &mut e);
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.drag_targeted(40.));
-        assert_eq!(*e.document.edit.recipe(), before);
+        assert_eq!(*e.core.document.edit.recipe(), before);
         assert!(
             e.core.messages.line().contains("Nothing to adjust"),
             "{}",
@@ -648,7 +651,7 @@ mod tests {
         // Mixer's away.
         e.toggle_targeted(Target::BlackWhite);
         assert!(matches!(e.view.tool(), Tool::Targeted(Target::Hsl(_))));
-        e.document.edit.setup_mut().effects.monochrome = true;
+        e.core.document.edit.setup_mut().effects.monochrome = true;
         e.keep_targeted_tool();
         assert_eq!(e.view.tool(), Tool::None);
         assert!(e.view.targeted.is_none());
@@ -656,7 +659,7 @@ mod tests {
         assert_eq!(e.view.tool(), Tool::Targeted(Target::BlackWhite));
         // Hiding the sliders a tool moves puts it away, and another target drops a
         // drag still waiting for its sample.
-        e.document.edit.setup_mut().effects.monochrome = false;
+        e.core.document.edit.setup_mut().effects.monochrome = false;
         e.toggle_targeted(Target::ToneCurve);
         e.view.parametric_curve = false;
         e.keep_targeted_tool();
@@ -693,7 +696,7 @@ mod tests {
         };
         // The keymap pins cover the other tools' shortcuts and a color photo.
         let all = egui::Modifiers::COMMAND | egui::Modifiers::ALT | egui::Modifiers::SHIFT;
-        e.document.edit.setup_mut().effects.monochrome = true;
+        e.core.document.edit.setup_mut().effects.monochrome = true;
         press(&mut e, egui::Key::G, all);
         assert_eq!(e.view.tool(), Tool::Targeted(Target::BlackWhite));
         press(&mut e, egui::Key::Escape, egui::Modifiers::NONE);

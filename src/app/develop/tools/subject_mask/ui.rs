@@ -475,7 +475,7 @@ impl Editor {
                 None => response,
             };
             if response.clicked()
-                && let Some(mask) = self.document.edit.mask_id(mask)
+                && let Some(mask) = self.core.document.edit.mask_id(mask)
             {
                 self.request_selection(Request {
                     generator,
@@ -522,7 +522,7 @@ impl Editor {
                 };
                 if regenerate.clicked()
                     && let Ok(generator) = &generator
-                    && let Some(mask) = self.document.edit.mask_id(mask)
+                    && let Some(mask) = self.core.document.edit.mask_id(mask)
                 {
                     self.request_selection(Request {
                         generator: generator.clone(),

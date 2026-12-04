@@ -331,7 +331,7 @@ impl Editor {
                 .warn("The panorama cancelled is still stopping: try again in a moment.");
             return;
         }
-        let Some(library) = &self.library else {
+        let Some(library) = &self.core.library else {
             return;
         };
         let mut photos: Vec<_> = ids.iter().filter_map(|id| library.photo(*id)).collect();
@@ -399,7 +399,7 @@ impl Editor {
         // The picture of the solve this one replaces is no longer wanted.
         self.merge_pano.drawing.invalidate();
         let progress = Arc::new(Mutex::new(None));
-        let demosaic = self.session.demosaic;
+        let demosaic = self.core.session.demosaic;
         dialog.solve = Solve::Solving {
             generation,
             hdr: dialog.hdr,
@@ -417,7 +417,7 @@ impl Editor {
         #[cfg(test)]
         let thumbnail_stub = self.merge_pano.thumbnail_stub.clone();
         let thread = task::spawn_joinable(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let cancel_now = Cancel::new(&cancel);
@@ -612,7 +612,7 @@ impl Editor {
             self.merge_pano.dialog = Some(dialog);
             return;
         }
-        let Some(library) = &self.library else {
+        let Some(library) = &self.core.library else {
             return;
         };
         if *library.session.catalog().location() != dialog.catalog {
@@ -693,7 +693,7 @@ impl Editor {
         #[cfg(test)]
         let stub = self.merge_pano.stub.clone();
         let thread = task::spawn_joinable(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let cancel_now = Cancel::new(&cancel);
@@ -865,7 +865,7 @@ impl Editor {
         let solution = shown.solution.clone();
         let (projection, canvas) = (solution.projection, solution.canvas);
         let thread = task::spawn_joinable(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let picture = solution.picture(&frames, PICTURE_EDGE, Cancel::new(&cancel));
@@ -1014,7 +1014,7 @@ impl Editor {
         };
         running.phase = Phase::Adding(published);
         task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let result = crate::catalog_environment::catalogs()
@@ -1050,6 +1050,7 @@ impl Editor {
     /// Whether the catalog the running stitch started in is still open.
     fn stitching_into_open_catalog(&self) -> bool {
         let open = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location());
@@ -1084,6 +1085,7 @@ impl Editor {
             }
         };
         let same = self
+            .core
             .library
             .as_ref()
             .is_some_and(|l| *l.session.catalog().location() == running.catalog);
@@ -1097,7 +1099,7 @@ impl Editor {
         }
         if added
             && self.commit_library_drafts()
-            && let Some(library) = &mut self.library
+            && let Some(mut library) = self.library_host()
         {
             match library.reread_after_added() {
                 Ok(()) => library.start_background_reads(),
@@ -1115,7 +1117,7 @@ impl Editor {
             return;
         };
         if running.stack
-            && let Some(library) = &mut self.library
+            && let Some(library) = &mut self.core.library
         {
             match library.stack_merge(
                 photo,
@@ -1146,8 +1148,8 @@ impl Editor {
         }
         if running.open {
             self.develop_catalog_photo(photo);
-        } else if let Some(library) = &mut self.library {
-            if self.module == Module::Library {
+        } else if let Some(library) = &mut self.core.library {
+            if self.core.module == Module::Library {
                 library.reveal(photo);
             } else {
                 library.show(photo);

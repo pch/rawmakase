@@ -14,7 +14,11 @@ impl Editor {
         if self.view.sdr_preview {
             return Err(crate::app::develop::viewport::SDR_PREVIEW);
         }
-        let image = self.document.full().ok_or("the photo is still opening")?;
+        let image = self
+            .core
+            .document
+            .full()
+            .ok_or("the photo is still opening")?;
         let recipe = self.effective_recipe();
         crate::app::develop::viewport::hdr_master_refused(&recipe, image)?;
         let ai = self.shown_ai_source(image, &recipe.ai_denoise);
@@ -63,7 +67,7 @@ mod tests {
             crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
         assert_eq!(e.hdr_histogram_due().err(), Some("HDR is off"));
         assert!(matches!(e.histogram_source(), Source::Sdr(None)));
-        e.document.edit.setup_mut().hdr.enabled = true;
+        e.core.document.edit.setup_mut().hdr.enabled = true;
         // The default display shows no HDR.
         let (key, _) = e
             .hdr_histogram_due()
@@ -106,7 +110,7 @@ mod tests {
             e.view.readout.values
         );
         // Refused in HDR: the SDR histogram, with why, and the master is dropped.
-        e.document.edit.setup_mut().highlights = 20.;
+        e.core.document.edit.setup_mut().highlights = 20.;
         assert!(matches!(
             e.histogram_source(),
             Source::Sdr(Some(why)) if why == "this edit doesn't render in HDR yet"

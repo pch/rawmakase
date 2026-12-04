@@ -170,7 +170,7 @@ impl Editor {
         Target {
             id,
             hold,
-            photo: self.document.catalog_photo,
+            photo: self.core.document.catalog_photo,
             mask: self.selected_mask().filter(|_| self.view.is(Tool::Mask)),
         }
     }
@@ -187,10 +187,10 @@ impl Editor {
         raw: &mut egui::RawInput,
     ) {
         let ready = self.view.slider_keys.on
-            && self.module == crate::app::Module::Develop
+            && self.core.module == crate::app::Module::Develop
             && self.basic_keys_ready(ctx);
         let tool = self.key_tool();
-        let photo = self.document.catalog_photo;
+        let photo = self.core.document.catalog_photo;
         let mask = self.slider_target(ParameterId::Exposure, 0).mask;
         let keys = &mut self.view.slider_keys;
         if !ready {
@@ -395,12 +395,12 @@ impl Editor {
     /// `target`'s name and value as the label shows them.
     fn slider_shown(&self, target: Target) -> Option<(String, String)> {
         let id = target.id;
-        let photo = self.document.metadata.as_ref();
+        let photo = self.core.document.metadata.as_ref();
         // A mask's Temp and Tint stay on for a monochrome photo, as in its panel.
         if target.mask.is_none() && !basic_keys::enabled(id, photo) {
             return None;
         }
-        let recipe = self.document.edit.recipe();
+        let recipe = self.core.document.edit.recipe();
         if let Some(index) = target.mask {
             let mask = recipe.masks.get(index)?;
             let mut adjust = mask.adjust;
@@ -471,11 +471,11 @@ impl Editor {
             self.core.wake_now();
         }
         let id = target.id;
-        let photo = self.document.metadata.clone();
+        let photo = self.core.document.metadata.clone();
         if target.mask.is_none() && !basic_keys::enabled(id, photo.as_ref()) {
             return;
         }
-        let mut draft = self.document.edit.recipe().clone();
+        let mut draft = self.core.document.edit.recipe().clone();
         let Some(outcome) =
             ops::apply_key_steps(&mut draft, id, target.mask, &steps, photo.as_ref())
         else {

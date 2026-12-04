@@ -1,13 +1,12 @@
 //! Rating, flag and label changes made through the Library: one photo from
 //! Develop and the filmstrip, every selected photo from the grid. Each is one
 //! transaction and is handed to the shared undo log once saved.
-use super::Library;
-pub(crate) use super::undo_commands::{Metadata, MetadataCommand};
-use crate::app::library::photo_metadata::Edit;
+use super::core::LibraryCore;
+pub(crate) use super::undo_commands::{Edit, Metadata, MetadataCommand};
 use crate::catalog::{Photo, PhotoId};
 use anyhow::Result;
 
-impl Library {
+impl LibraryCore {
     /// Sets the rating, flag or label of one photo, as Develop and the
     /// filmstrip do; see `edit_photos`.
     pub(crate) fn edit_metadata(
@@ -123,7 +122,7 @@ impl Library {
             return Ok(if advance { next } else { moved });
         }
         self.changes.metadata.push(MetadataCommand {
-            sequence: crate::app::shell::undo::sequence(),
+            sequence: crate::app::shell::undo_log::sequence(),
             before,
             after: changes,
             place_before,

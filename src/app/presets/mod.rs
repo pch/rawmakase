@@ -16,7 +16,7 @@ pub(in crate::app) use data::{
 
 impl Editor {
     pub(in crate::app) fn reload_presets(&mut self, _ctx: &egui::Context) {
-        let tx = self.tx.clone();
+        let tx = self.core.tx.clone();
         let scan = self.core.presets.next_scan();
         let presets = self.core.libraries.presets.clone();
         crate::app::task::spawn(
@@ -68,11 +68,11 @@ impl Editor {
         if had_preview {
             self.schedule();
         }
-        let Some(m) = &self.document.metadata else {
+        let Some(m) = &self.core.document.metadata else {
             self.core.presets.clear_support();
             return;
         };
-        let base = Recipe::with_profiles(m, &self.document.profiles);
+        let base = Recipe::with_profiles(m, &self.core.document.profiles);
         let issues = self
             .core
             .presets
@@ -83,7 +83,7 @@ impl Editor {
                 p.apply(
                     &base,
                     m,
-                    &self.document.profiles,
+                    &self.core.document.profiles,
                     None,
                     &self.core.libraries.lensfun,
                 )
@@ -97,7 +97,7 @@ impl Editor {
             .library
             .presets
             .iter()
-            .map(|p| p.profile_substitute(m, &self.document.profiles))
+            .map(|p| p.profile_substitute(m, &self.core.document.profiles))
             .collect();
         self.core.presets.set_support(issues, substitutes);
     }
@@ -236,7 +236,7 @@ impl Editor {
                                 format!("All {total}"),
                                 format!("Favorites {favorites}"),
                                 // Nothing to fit without a photo.
-                                if self.document.metadata.is_some() {
+                                if self.core.document.metadata.is_some() {
                                     format!("Compatible {fit}")
                                 } else {
                                     "Compatible".into()
@@ -288,7 +288,7 @@ impl Editor {
                             let inputs = grid
                                 .then(|| {
                                     thumbnail_inputs(
-                                        &self.document,
+                                        &self.core.document,
                                         &self.core.presets.library,
                                         &self.core.libraries.lensfun,
                                         self.view.display_profile(),
@@ -341,7 +341,7 @@ impl Editor {
                                 }
                                 // Incompatible presets are grayed out but still apply
                                 // everything they can, as in Lightroom.
-                                let enabled = self.document.full().is_some();
+                                let enabled = self.core.document.full().is_some();
                                 let item = |ui: &mut egui::Ui,
                                             response: egui::Response,
                                             star: egui::Rect,
@@ -525,13 +525,14 @@ impl Editor {
                     .hover
                     .as_ref()
                     .is_some_and(|(_, t)| t.elapsed() > HOVER_PREVIEW)
-                && let Some(m) = &self.document.metadata
+                && let Some(m) = &self.core.document.metadata
                 && let Ok(applied) = crate::presets::apply_to_photo(
                     &library.presets[i],
-                    self.document.edit.recipe(),
+                    self.core.document.edit.recipe(),
                     m,
-                    &self.document.profiles,
-                    self.document
+                    &self.core.document.profiles,
+                    self.core
+                        .document
                         .measures()
                         .as_ref()
                         .map(|m| m as &dyn crate::xmp::PhotoMeasures),
@@ -585,6 +586,7 @@ impl Editor {
         let library = self.core.presets.library.clone();
         let preset = &library.presets[i];
         let m = self
+            .core
             .document
             .metadata
             .as_ref()
@@ -595,16 +597,17 @@ impl Editor {
             substitute,
         } = crate::presets::apply_to_photo(
             preset,
-            self.document.edit.recipe(),
+            self.core.document.edit.recipe(),
             m,
-            &self.document.profiles,
-            self.document
+            &self.core.document.profiles,
+            self.core
+                .document
                 .measures()
                 .as_ref()
                 .map(|m| m as &dyn crate::xmp::PhotoMeasures),
             &self.core.libraries.lensfun,
         )?;
-        let before = self.document.edit.recipe().clone();
+        let before = self.core.document.edit.recipe().clone();
         let display_name = crate::presets::display_name(&preset.name);
         self.replace_edit(
             recipe,
@@ -615,7 +618,7 @@ impl Editor {
         );
         // The settings before it are kept once, and every Amount is computed
         // from them again, so dragging never drifts.
-        let full = self.document.edit.recipe().clone();
+        let full = self.core.document.edit.recipe().clone();
         self.core.presets.amount = Some(AmountSession {
             name: display_name.clone(),
             amount: 1.,
@@ -644,7 +647,8 @@ impl Editor {
                 return AmountChange::Same;
             }
         }
-        let (Some(session), Some(m)) = (&mut self.core.presets.amount, &self.document.metadata)
+        let (Some(session), Some(m)) =
+            (&mut self.core.presets.amount, &self.core.document.metadata)
         else {
             return AmountChange::Same;
         };
@@ -658,7 +662,7 @@ impl Editor {
             .shown
             .upright
             .corrections
-            .clone_from(&self.document.edit.recipe().upright.corrections);
+            .clone_from(&self.core.document.edit.recipe().upright.corrections);
         let shown = session.shown.clone();
         let step = crate::app::history::Step::new("Preset Amount", format!("{:.0}", amount * 100.));
         let changed = if held {
@@ -668,7 +672,7 @@ impl Editor {
                 shown,
                 Some(step),
             )
-        } else if self.document.edit.current_gesture()
+        } else if self.core.document.edit.current_gesture()
             == Some(crate::app::develop::gestures::id::PRESET_AMOUNT)
         {
             let changed = self.replace_gesture(
@@ -680,9 +684,9 @@ impl Editor {
             self.release_gesture(crate::app::develop::gestures::id::PRESET_AMOUNT);
             changed
         } else {
-            let before = self.document.edit.recipe().clone();
+            let before = self.core.document.edit.recipe().clone();
             self.replace_edit(shown, Some(step));
-            *self.document.edit.recipe() != before
+            *self.core.document.edit.recipe() != before
         };
         if !changed {
             return AmountChange::Same;
@@ -696,7 +700,7 @@ impl Editor {
             .presets
             .amount
             .as_ref()
-            .is_some_and(|s| !s.still_shown(self.document.edit.recipe()))
+            .is_some_and(|s| !s.still_shown(self.core.document.edit.recipe()))
         {
             self.core.presets.amount = None;
         }
@@ -742,16 +746,17 @@ impl Editor {
         let primary_down = ui.input(|i| i.pointer.primary_down());
         let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
         if peeked {
-            if let (Some(session), Some(m)) = (&self.core.presets.amount, &self.document.metadata)
+            if let (Some(session), Some(m)) =
+                (&self.core.presets.amount, &self.core.document.metadata)
                 && let Some(scale) = &session.scale
             {
                 let mut peeked_recipe = scale.at(amount, m);
                 peeked_recipe
                     .upright
                     .corrections
-                    .clone_from(&self.document.edit.recipe().upright.corrections);
+                    .clone_from(&self.core.document.edit.recipe().upright.corrections);
                 self.report_peek(
-                    (peeked_recipe != *self.document.edit.recipe()).then_some(peeked_recipe),
+                    (peeked_recipe != *self.core.document.edit.recipe()).then_some(peeked_recipe),
                 );
             }
         } else if drag_cancelled {

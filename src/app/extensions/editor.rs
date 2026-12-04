@@ -160,7 +160,7 @@ impl Editor {
     /// photo open in Develop, the catalog closing or being read again, and
     /// sources' scopes following the catalog open.
     fn tell_extensions(&mut self) {
-        let catalog = self.library.as_ref().map(|l| {
+        let catalog = self.core.library.as_ref().map(|l| {
             let crate::catalog::CatalogLocation::File(path) = l.session.catalog().location();
             (path.clone(), l.session.generation())
         });
@@ -175,11 +175,13 @@ impl Editor {
         // After `catalog-closed`, so a program hears the catalog close before
         // its sources' scopes of it stop.
         let open = self
+            .core
             .library
             .as_ref()
             .map(|l| super::sources::OpenCatalog::of(l.session.catalog().location()));
         self.core.extensions.set_catalog(open);
         let selection = self
+            .core
             .library
             .as_ref()
             .map(|l| l.selected_photos())
@@ -190,7 +192,7 @@ impl Editor {
                 .extensions
                 .broadcast(&AppEvent::SelectionChanged(Empty {}));
         }
-        let photo = self.document.catalog_photo;
+        let photo = self.core.document.catalog_photo;
         if photo != self.core.extensions_told.photo {
             self.core.extensions_told.photo = photo;
             self.core
@@ -256,7 +258,7 @@ impl Editor {
         match request {
             ProgramRequest::ReadSelection(_) => Some(self.selection_ids()),
             ProgramRequest::ReadOpenPhoto(_) => {
-                Some(self.document.catalog_photo.into_iter().collect())
+                Some(self.core.document.catalog_photo.into_iter().collect())
             }
             ProgramRequest::ReadPhotos(read) => {
                 Some(read.ids.iter().copied().map(PhotoId).collect())
@@ -343,10 +345,10 @@ impl Editor {
         Ok(match applies {
             AppliesTo::None => None,
             AppliesTo::Photo => {
-                if self.document.catalog_photo.is_none() {
+                if self.core.document.catalog_photo.is_none() {
                     return Err(Error::new("no_document", "Open a photo in Develop first"));
                 }
-                Some(self.document.catalog_photo.into_iter().collect())
+                Some(self.core.document.catalog_photo.into_iter().collect())
             }
             AppliesTo::Selection => {
                 let ids = self.selection_ids();
@@ -469,7 +471,7 @@ impl Editor {
     ) {
         self.extension_page.busy = true;
         crate::app::task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let _ = tx.send(Event::Extensions(Box::new(work())));

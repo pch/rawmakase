@@ -3,8 +3,10 @@
 //! else to the active one. Each is one transaction where it can be, and one
 //! command for the shared undo log, which puts back each photo's rows as they
 //! were, absent ones included.
-use super::{Library, Place};
-use crate::app::ui::widgets::plural;
+use super::core::LibraryCore;
+use super::place::Place;
+use super::undo_commands::Metadata;
+use crate::app::formatting::plural;
 use crate::catalog::{MetadataSnapshot, PhotoId};
 use crate::metadata::TextField;
 use anyhow::{Result, ensure};
@@ -68,7 +70,7 @@ pub(crate) fn parse_keyword(entry: &str) -> Result<Vec<String>> {
     Ok(path)
 }
 
-impl Library {
+impl LibraryCore {
     /// Makes `edit` to the photos given and hands it to the undo log.
     pub(in crate::app) fn edit_descriptive(
         &mut self,
@@ -141,7 +143,7 @@ impl Library {
             place.unwrap_or_else(|| self.place()),
             summary,
         ));
-        self.fields.reload();
+        self.ui_signals.fields_reload = true;
         // Recorded first: a change saved is one undo can reverse, even if
         // what is shown can't be read again.
         listed
@@ -154,7 +156,7 @@ impl Library {
         &mut self,
         values: &[MetadataSnapshot],
         other: &[MetadataSnapshot],
-        ratings: &[super::Metadata],
+        ratings: &[Metadata],
     ) -> Result<()> {
         // A photo removed since (a virtual copy) is left out.
         let values: Vec<MetadataSnapshot> = values
@@ -163,7 +165,7 @@ impl Library {
             .cloned()
             .collect();
         // A photo removed since (a virtual copy) is left out of the ratings too.
-        let ratings: Vec<super::Metadata> = ratings
+        let ratings: Vec<Metadata> = ratings
             .iter()
             .filter(|(id, ..)| self.photo(*id).is_some())
             .cloned()
@@ -171,7 +173,7 @@ impl Library {
         self.session.restore_descriptive(&values, other, &ratings)?;
         self.resort_by_capture_time();
         self.filter();
-        self.fields.reload();
+        self.ui_signals.fields_reload = true;
         Ok(())
     }
     /// Lightroom's Read Metadata from Files, for the masters among `ids`:
@@ -336,7 +338,7 @@ impl Library {
             self.messages
                 .done_with_detail(summary.clone(), report.details());
         }
-        self.fields.reload();
+        self.ui_signals.fields_reload = true;
         if before != after || ratings_before != ratings_after {
             self.changes.descriptive.push(
                 DescriptiveCommand::new(
@@ -353,7 +355,7 @@ impl Library {
         Ok(())
     }
     /// Rating, flag and label of the photos in `wanted`, by id.
-    fn ratings_by_id(&self, wanted: &std::collections::HashSet<PhotoId>) -> Vec<super::Metadata> {
+    fn ratings_by_id(&self, wanted: &std::collections::HashSet<PhotoId>) -> Vec<Metadata> {
         let mut found = super::metadata::ratings_of(
             self.session
                 .photos()

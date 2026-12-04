@@ -19,7 +19,7 @@ fn editor(ctx: &egui::Context) -> Editor {
 
 /// The names of the steps History holds, oldest first.
 fn steps(editor: &Editor) -> Vec<String> {
-    let (steps, applied) = editor.document.edit.history().steps();
+    let (steps, applied) = editor.core.document.edit.history().steps();
     steps[..applied].iter().map(|s| s.name.clone()).collect()
 }
 
@@ -69,7 +69,7 @@ fn a_gesture_that_ends_where_it_began_leaves_no_step_or_lingering_name() {
         Some(Step::new("Exposure", "+0.50")),
         |r| r.exposure = 0.5,
     );
-    assert!(e.document.edit.history().in_gesture());
+    assert!(e.core.document.edit.history().in_gesture());
     e.edit_gesture(
         crate::app::develop::gestures::id::INSPECTOR,
         HoldKind::Pointer,
@@ -77,7 +77,7 @@ fn a_gesture_that_ends_where_it_began_leaves_no_step_or_lingering_name() {
         |r| r.exposure = 0.,
     );
     e.release_gesture(crate::app::develop::gestures::id::INSPECTOR);
-    assert!(!e.document.edit.history().in_gesture());
+    assert!(!e.core.document.edit.history().in_gesture());
     assert!(steps(&e).is_empty());
     e.change_edit(None, |r| r.contrast = 0.5);
     assert_eq!(steps(&e), ["Edit"]);
@@ -100,7 +100,7 @@ fn a_drag_is_one_step_named_by_the_last_name_given_while_it_was_held() {
         |r| r.exposure = 0.5,
     );
     e.release_gesture(crate::app::develop::gestures::id::INSPECTOR);
-    let (all, applied) = e.document.edit.history().steps();
+    let (all, applied) = e.core.document.edit.history().steps();
     assert_eq!(applied, 1);
     assert_eq!(
         (all[0].name.as_str(), all[0].value.as_str()),
@@ -123,7 +123,7 @@ fn undo_never_reuses_the_previous_step_name_for_the_next_unnamed_edit() {
 /// as XMP gives them.
 fn preset_editor(ctx: &egui::Context, presets: &[(&str, &str)]) -> Editor {
     let mut e = editor(ctx);
-    e.document.metadata = Some(crate::camera_data::Metadata {
+    e.core.document.metadata = Some(crate::camera_data::Metadata {
         wb: [2., 1., 1.8],
         daylight_wb: [2., 1., 1.8],
         matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],

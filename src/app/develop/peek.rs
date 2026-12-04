@@ -36,7 +36,7 @@ impl Editor {
             .recipe
             .as_ref()
             .or(self.core.presets.preview.as_ref())
-            .unwrap_or(self.document.edit.recipe())
+            .unwrap_or(self.core.document.edit.recipe())
     }
     /// Reports a clone-based peek recipe produced by a slider panel whose label
     /// is held, without mutating [`EditSession`](crate::edit_session::EditSession).

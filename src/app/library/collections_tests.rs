@@ -2,8 +2,8 @@
 //! deleting collections and sets, with Undo and Redo; a set showing every
 //! photo in it; photos dragged onto a collection, added with Add to
 //! Collection and taken out with Delete.
+use super::DraggedPhotos;
 use super::collections::{CollectionNode, RowAction, collection_row};
-use super::{DraggedPhotos, Library};
 use crate::app::Editor;
 use crate::app::testing::editor_with_catalog;
 use crate::catalog::{CollectionId, PhotoId};
@@ -11,8 +11,8 @@ use anyhow::Result;
 use eframe::egui::{self, Vec2};
 use std::collections::HashSet;
 
-fn library(e: &mut Editor) -> &mut Library {
-    e.library.as_mut().unwrap()
+fn library(e: &mut Editor) -> super::LibraryView<'_> {
+    e.library_host().unwrap()
 }
 
 fn sorted(mut ids: Vec<PhotoId>) -> Vec<PhotoId> {
@@ -128,7 +128,7 @@ fn make_new_virtual_copies_puts_only_the_copies_in() -> Result<()> {
 fn a_set_shows_every_photo_in_it_once() -> Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF", "d.RAF"])?;
     let ids = sorted(ids);
-    let l = library(&mut e);
+    let mut l = library(&mut e);
     let outer = l.create_collection(true, "Outer", None, &[], false)?;
     let inner = l.create_collection(true, "Inner", Some(outer), &[], false)?;
     l.create_collection(false, "One", Some(outer), &ids[..2], false)?;
@@ -338,7 +338,7 @@ fn collection_windows_open_in_develop_and_in_an_empty_catalog() -> Result<()> {
         (&[][..], super::Module::Library),
     ] {
         let (_d, mut e, _) = editor_with_catalog(names)?;
-        e.module = module;
+        e.core.module = module;
         library(&mut e).ask_create_collection(false, None);
         assert!(e.collection_dialog_open());
         // Drawn once, as the window is before anyone presses a key.
@@ -380,11 +380,11 @@ fn copies_made_before_a_failure_show_and_are_named() -> Result<()> {
 fn a_collection_of_new_copies_saves_the_open_edit_first() -> Result<()> {
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
     let path = d.path().join("photos/a.RAF");
-    e.module = super::Module::Develop;
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.opened_at(path.clone());
-    let before = e.document.edit.recipe().clone();
-    e.document.edit.setup_mut().exposure = 0.7;
+    e.core.module = super::Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.opened_at(path.clone());
+    let before = e.core.document.edit.recipe().clone();
+    e.core.document.edit.setup_mut().exposure = 0.7;
     e.commit_edit(before, None);
     let asked = super::NewCollection {
         name: "Copies".into(),
@@ -436,7 +436,7 @@ fn a_collection_of_new_copies_saves_the_open_edit_first() -> Result<()> {
 fn creating_a_smart_collection_is_undone_and_redone() -> Result<()> {
     let (_d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
     library(&mut e).new_smart_collection();
-    let mut dialog = library(&mut e).smart_editor.take().unwrap();
+    let mut dialog = library(&mut e).ui.smart_editor.take().unwrap();
     dialog.name = "Good".into();
     library(&mut e).save_smart_editor(&dialog)?;
     e.sync_undo();
@@ -530,7 +530,7 @@ fn save_quick_collection_makes_a_collection_and_clears_it_in_one_step() -> Resul
 fn go_to_collection_lists_the_photos_collections_and_shows_one() -> Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
     let ids = sorted(ids);
-    let l = library(&mut e);
+    let mut l = library(&mut e);
     let picks = l.create_collection(false, "Picks", None, &ids[..1], false)?;
     l.create_collection(false, "Others", None, &ids[1..], false)?;
     l.toggle_quick(&ids[..1])?;
@@ -560,7 +560,7 @@ fn remove_from_collection_takes_the_selection_out_of_the_collection_shown() -> R
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
     let ids = sorted(ids);
     let copy = library(&mut e).create_virtual_copy(ids[0])?.value;
-    let l = library(&mut e);
+    let mut l = library(&mut e);
     let mut inside = ids.clone();
     inside.push(copy);
     let inside = sorted(inside);
@@ -571,7 +571,7 @@ fn remove_from_collection_takes_the_selection_out_of_the_collection_shown() -> R
     l.select_collection(trips);
     assert_eq!(l.collection_removal(), None, "a collection set");
     l.new_smart_collection();
-    let mut dialog = l.smart_editor.take().unwrap();
+    let mut dialog = l.ui.smart_editor.take().unwrap();
     dialog.name = "Smart".into();
     l.save_smart_editor(&dialog)?;
     let smart = l
@@ -591,7 +591,7 @@ fn remove_from_collection_takes_the_selection_out_of_the_collection_shown() -> R
     e.sync_undo();
 
     // The copy and the second photo, chosen from the copy's menu.
-    let l = library(&mut e);
+    let mut l = library(&mut e);
     l.select(Some(copy));
     l.selection.selected.insert(ids[1]);
     let photo = l.photo(copy).unwrap().clone();
@@ -617,7 +617,7 @@ fn remove_from_collection_takes_the_selection_out_of_the_collection_shown() -> R
 #[test]
 fn a_saved_print_offers_no_remove_from_collection() -> Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    let l = library(&mut e);
+    let mut l = library(&mut e);
     let print = CollectionId(l.session.catalog().db_for_tests().query_row(
         "INSERT INTO collections(name, parent, kind) VALUES ('Print', NULL, 'com.adobe.ag.print') RETURNING id",
         [],
@@ -648,7 +648,7 @@ fn command_n_and_command_option_b_open_their_windows() -> Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
     press(&mut e, egui::Key::N, egui::Modifiers::COMMAND);
     assert!(e.collection_dialog_open());
-    library(&mut e).collection_dialog = None;
+    library(&mut e).ui.collection_dialog = None;
     // An empty Quick Collection has nothing to save.
     let save = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
     press(&mut e, egui::Key::B, save);
@@ -698,11 +698,11 @@ fn a_failed_redo_of_save_quick_collection_can_be_tried_again() -> Result<()> {
 fn go_to_collection_from_the_filmstrip_stops_drawing_the_old_list() -> Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
     let ctx = e.context.clone();
-    let l = library(&mut e);
+    let mut l = library(&mut e);
     let first = l.session.photos()[l.visible[0]].id;
     l.create_collection(false, "Only", None, &[first], false)?;
     assert_eq!(l.shown().len(), ids.len());
-    let frame = |l: &mut Library, events: Vec<egui::Event>| {
+    let frame = |l: &mut super::LibraryView<'_>, events: Vec<egui::Event>| {
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -741,33 +741,33 @@ fn go_to_collection_from_the_filmstrip_stops_drawing_the_old_list() -> Result<()
             .find(|(t, _)| t == text)
             .map(|(_, r)| r.center())
     };
-    let l = library(&mut e);
-    frame(l, vec![]);
+    let mut l = library(&mut e);
+    frame(&mut l, vec![]);
     // The first cell, at the strip's left, below its header at the
     // screen's foot.
     let cell = egui::pos2(40., 760.);
     let secondary = egui::PointerButton::Secondary;
     frame(
-        l,
+        &mut l,
         vec![
             egui::Event::PointerMoved(cell),
             button(cell, secondary, true),
             button(cell, secondary, false),
         ],
     );
-    let mut texts = frame(l, vec![]);
+    let mut texts = frame(&mut l, vec![]);
     let submenu = find(&texts, "Go to Collection").expect("Go to Collection");
     for _ in 0..4 {
-        texts = frame(l, vec![egui::Event::PointerMoved(submenu)]);
+        texts = frame(&mut l, vec![egui::Event::PointerMoved(submenu)]);
     }
     let item = find(&texts, "Only").expect("the collection in the submenu");
     let primary = egui::PointerButton::Primary;
-    frame(l, vec![egui::Event::PointerMoved(item)]);
+    frame(&mut l, vec![egui::Event::PointerMoved(item)]);
     frame(
-        l,
+        &mut l,
         vec![button(item, primary, true), button(item, primary, false)],
     );
-    frame(l, vec![]);
+    frame(&mut l, vec![]);
     assert_eq!(l.shown(), [first]);
     Ok(())
 }
@@ -781,7 +781,7 @@ fn a_collection_keeps_its_own_sort_apart_from_the_folders() -> Result<()> {
     use super::sort::Sort;
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
     let ids = sorted(ids);
-    let l = library(&mut e);
+    let mut l = library(&mut e);
     l.filters.sort = Sort::FileName;
     l.filter();
     let picks = l.create_collection(false, "Picks", None, &[ids[2], ids[0], ids[1]], false)?;
@@ -830,7 +830,7 @@ fn dragging_in_custom_order_moves_photos_with_undo_either_way_up() -> Result<()>
     e.redo();
     assert_eq!(library(&mut e).shown(), moved);
     // Shown the other way up, a photo dropped first goes last in the order.
-    let l = library(&mut e);
+    let mut l = library(&mut e);
     l.filters.reverse = true;
     l.filter();
     assert_eq!(l.shown(), [ids[1], ids[3], ids[2], ids[0]]);
@@ -891,7 +891,7 @@ fn undo_into_a_collection_keeps_the_folders_sort_apart() -> Result<()> {
     use super::sort::Sort;
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
     let ids = sorted(ids);
-    let l = library(&mut e);
+    let mut l = library(&mut e);
     l.filters.sort = Sort::FileName;
     l.filter();
     let picks = l.create_collection(false, "Picks", None, &ids, false)?;
@@ -902,12 +902,12 @@ fn undo_into_a_collection_keeps_the_folders_sort_apart() -> Result<()> {
     l.reorder_shown(vec![ids[1]], 0)?;
     e.sync_undo();
     // To All Photographs, then Undo goes back to the collection.
-    let l = library(&mut e);
+    let mut l = library(&mut e);
     l.filters.collection = None;
     l.filter();
     assert_eq!(l.filters.sort, Sort::FileName);
     e.undo();
-    let l = library(&mut e);
+    let mut l = library(&mut e);
     assert_eq!(l.filters.collection, Some(picks));
     assert_eq!(l.filters.sort, Sort::Custom);
     assert_eq!(l.layout().sort, "file_name");
@@ -923,7 +923,7 @@ fn undo_into_a_collection_keeps_the_folders_sort_apart() -> Result<()> {
 fn hidden_photos_keep_their_places_when_shown_ones_move() -> Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
     let ids = sorted(ids);
-    let l = library(&mut e);
+    let mut l = library(&mut e);
     let picks = l.create_collection(false, "Picks", None, &ids, false)?;
     l.select_collection(picks);
     l.filters.sort = super::sort::Sort::Custom;

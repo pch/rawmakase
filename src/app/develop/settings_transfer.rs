@@ -16,16 +16,17 @@ impl Editor {
     /// The open photo's settings, once its camera is known.
     pub(in crate::app) fn current_settings(&self) -> Option<Settings> {
         Some(Settings {
-            recipe: self.document.edit.recipe().clone(),
+            recipe: self.core.document.edit.recipe().clone(),
             metadata: self.document_metadata()?,
         })
     }
     /// The header's metadata, or the decoded image's while the header is pending.
     pub(in crate::app) fn document_metadata(&self) -> Option<Metadata> {
-        self.document
+        self.core
+            .document
             .metadata
             .clone()
-            .or_else(|| self.document.full().map(|im| im.metadata.clone()))
+            .or_else(|| self.core.document.full().map(|im| im.metadata.clone()))
     }
     /// Copies the open photo's settings for Paste, which applies only `groups`.
     pub(in crate::app) fn copy_settings(&mut self, groups: GroupSelection) {
@@ -40,7 +41,7 @@ impl Editor {
     pub(in crate::app) fn open_copy_dialog(&mut self, purpose: Transfer) {
         let groups = match purpose {
             Transfer::Sync => self.sync_groups(),
-            Transfer::Copy | Transfer::NewPreset => self.session.copy_groups.clone(),
+            Transfer::Copy | Transfer::NewPreset => self.core.session.copy_groups.clone(),
         };
         self.modal = Some(crate::app::Modal::CopySettings(CopyDialog {
             purpose,
@@ -143,9 +144,9 @@ impl Editor {
             return;
         }
         if dialog.purpose != Transfer::NewPreset {
-            self.session.copy_groups = dialog.groups.clone();
+            self.core.session.copy_groups = dialog.groups.clone();
             if dialog.purpose == Transfer::Sync {
-                self.session.sync_groups = Some(dialog.groups.clone());
+                self.core.session.sync_groups = Some(dialog.groups.clone());
             }
             let _ = self.save_session();
         }
@@ -162,7 +163,7 @@ impl Editor {
         match click {
             TransferClick::Copy => self.open_copy_dialog(Transfer::Copy),
             TransferClick::Paste => self.paste_settings(),
-            TransferClick::Sync if self.session.auto_sync => self.start_sync(
+            TransferClick::Sync if self.core.session.auto_sync => self.start_sync(
                 crate::app::library::sync::BatchChange::Settings(self.sync_groups()),
             ),
             TransferClick::Sync => self.open_copy_dialog(Transfer::Sync),
@@ -193,11 +194,11 @@ impl Editor {
                 recipe: &from.recipe,
                 metadata: &from.metadata,
             },
-            self.document.edit.recipe(),
+            self.core.document.edit.recipe(),
             groups,
             Target {
                 metadata: &metadata,
-                profiles: &self.document.profiles,
+                profiles: &self.core.document.profiles,
             },
             &self.core.libraries.lensfun,
         );

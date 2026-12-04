@@ -177,7 +177,7 @@ fn escape_brings_the_hidden_chrome_back_before_it_closes_anything() {
     assert!(o.taken && o.get("chrome").is_some(), "{o:?}");
     assert!(f.e.core.chrome.shown(Module::Library));
     assert!(
-        f.e.library.as_ref().unwrap().loupe_open(),
+        f.e.core.library.as_ref().unwrap().loupe_open(),
         "the Loupe stays"
     );
     assert!(tap_in(&mut f, Key::Escape, NONE).is("view", "grid"));
@@ -204,7 +204,7 @@ fn escape_brings_the_hidden_chrome_back_before_it_closes_anything() {
     let o = tap_in(&mut f, Key::Escape, NONE);
     assert!(o.is("popup", "false"), "{o:?}");
     assert_eq!(f.e.core.chrome.hidden(Module::Library), hidden);
-    assert!(f.e.library.as_ref().unwrap().loupe_open());
+    assert!(f.e.core.library.as_ref().unwrap().loupe_open());
 }
 
 #[test]
@@ -837,7 +837,8 @@ fn cmd_f_types_into_the_librarys_search() {
     // once the bar is back.
     let mut f = Fixture::new(Place::Grid);
     f.tap(Key::F, NONE);
-    f.library().find();
+    let pass = f.e.context.cumulative_pass_nr();
+    f.library().find(pass);
     f.frame(Vec::new());
     f.tap(Key::Escape, NONE);
     assert!(f.e.core.chrome.shown(Module::Library));
@@ -1152,25 +1153,25 @@ fn library_export_sync_and_auto_settings_keys() {
 #[test]
 fn cmd_brackets_rotate_the_open_photo_or_the_selection() {
     let mut f = Fixture::new(Place::Develop);
-    let start = f.e.document.edit.recipe().clone();
-    let (_, applied) = f.e.document.edit.history().steps();
+    let start = f.e.core.document.edit.recipe().clone();
+    let (_, applied) = f.e.core.document.edit.history().steps();
     let o = tap_in(&mut f, Key::OpenBracket, cmd());
     assert!(o.get("photos").is_none(), "{o:?}");
     let mut left = start.clone();
     crate::model::orientation::turn(&mut left, crate::model::orientation::QuarterTurn::Left);
-    assert_eq!(*f.e.document.edit.recipe(), left);
-    let (steps, now) = f.e.document.edit.history().steps();
+    assert_eq!(*f.e.core.document.edit.recipe(), left);
+    let (steps, now) = f.e.core.document.edit.history().steps();
     assert_eq!(now, applied + 1);
     assert_eq!(
         (steps[now - 1].name.as_str(), steps[now - 1].value.as_str()),
         ("Crop", "")
     );
     f.e.undo();
-    assert_eq!(*f.e.document.edit.recipe(), start);
+    assert_eq!(*f.e.core.document.edit.recipe(), start);
     tap_in(&mut f, Key::CloseBracket, cmd());
     let mut right = start;
     crate::model::orientation::turn(&mut right, crate::model::orientation::QuarterTurn::Right);
-    assert_eq!(*f.e.document.edit.recipe(), right);
+    assert_eq!(*f.e.core.document.edit.recipe(), right);
     // Held, it turns once.
     let o = repeat(Place::Develop, Key::OpenBracket, cmd());
     assert!(o.get("recipe").is_none(), "{o:?}");
@@ -1199,14 +1200,14 @@ fn cmd_brackets_rotate_the_open_photo_or_the_selection() {
 fn rotate_keys_take_every_press_of_a_frame_in_order() {
     use crate::model::orientation::{QuarterTurn, turn};
     let mut f = Fixture::new(Place::Develop);
-    let start = f.e.document.edit.recipe().clone();
+    let start = f.e.core.document.edit.recipe().clone();
     f.taps(&[(Key::OpenBracket, cmd()), (Key::OpenBracket, cmd())]);
     let mut twice = start.clone();
     turn(&mut twice, QuarterTurn::Left);
     turn(&mut twice, QuarterTurn::Left);
-    assert_eq!(*f.e.document.edit.recipe(), twice);
+    assert_eq!(*f.e.core.document.edit.recipe(), twice);
     f.taps(&[(Key::CloseBracket, cmd()), (Key::CloseBracket, cmd())]);
-    assert_eq!(*f.e.document.edit.recipe(), start);
+    assert_eq!(*f.e.core.document.edit.recipe(), start);
     let o = taps(
         Place::Grid,
         &[(Key::CloseBracket, cmd()), (Key::OpenBracket, cmd())],
@@ -1231,10 +1232,10 @@ fn rotate_keys_wait_for_the_pointer() {
         modifiers: NONE,
     };
     f.frame(vec![eframe::egui::Event::PointerMoved(at), button(true)]);
-    let held = f.e.document.edit.recipe().clone();
+    let held = f.e.core.document.edit.recipe().clone();
     let o = tap_in(&mut f, Key::OpenBracket, cmd());
     assert!(o.get("recipe").is_none(), "{o:?}");
-    assert_eq!(*f.e.document.edit.recipe(), held);
+    assert_eq!(*f.e.core.document.edit.recipe(), held);
     f.frame(vec![button(false)]);
     let o = tap_in(&mut f, Key::OpenBracket, cmd());
     assert!(o.get("recipe").is_some(), "{o:?}");
@@ -1254,36 +1255,36 @@ fn cmd_alt_r_resets_the_crop() {
         r.flip_x = true;
         r.exposure = 0.5;
     });
-    let cropped = f.e.document.edit.recipe().clone();
-    let (_, applied) = f.e.document.edit.history().steps();
+    let cropped = f.e.core.document.edit.recipe().clone();
+    let (_, applied) = f.e.core.document.edit.history().steps();
     let o = tap_in(&mut f, Key::R, cmd_alt());
     assert!(o.get("recipe").is_some(), "{o:?}");
     let mut reset = cropped.clone();
     reset_crop(&mut reset);
-    assert_eq!(*f.e.document.edit.recipe(), reset);
+    assert_eq!(*f.e.core.document.edit.recipe(), reset);
     assert_eq!(reset.crop, [0., 0., 1., 1.]);
     assert_eq!(
         (reset.rotation, reset.flip_x, reset.exposure),
         (0, false, 0.5)
     );
-    let (steps, now) = f.e.document.edit.history().steps();
+    let (steps, now) = f.e.core.document.edit.history().steps();
     assert_eq!(now, applied + 1);
     assert_eq!(steps[now - 1].name, "Crop");
     // Nothing left to reset: no step.
     tap_in(&mut f, Key::R, cmd_alt());
-    assert_eq!(f.e.document.edit.history().steps().1, now);
+    assert_eq!(f.e.core.document.edit.history().steps().1, now);
     f.e.undo();
-    assert_eq!(*f.e.document.edit.recipe(), cropped);
+    assert_eq!(*f.e.core.document.edit.recipe(), cropped);
     // A turn then Reset in one frame ends reset; Reset then a turn ends turned.
     f.taps(&[(Key::OpenBracket, cmd()), (Key::R, cmd_alt())]);
-    assert_eq!(*f.e.document.edit.recipe(), reset);
+    assert_eq!(*f.e.core.document.edit.recipe(), reset);
     f.e.undo();
     f.e.undo();
-    assert_eq!(*f.e.document.edit.recipe(), cropped);
+    assert_eq!(*f.e.core.document.edit.recipe(), cropped);
     f.taps(&[(Key::R, cmd_alt()), (Key::OpenBracket, cmd())]);
     let mut turned = reset.clone();
     turn(&mut turned, QuarterTurn::Left);
-    assert_eq!(*f.e.document.edit.recipe(), turned);
+    assert_eq!(*f.e.core.document.edit.recipe(), turned);
     // In the Library it does nothing.
     for place in [Place::Grid, Place::Loupe] {
         let o = tap(place, Key::R, cmd_alt());
@@ -1301,16 +1302,16 @@ fn cmd_alt_r_resets_the_crop() {
 fn a_turn_in_the_frame_of_an_undo_is_its_own_step() {
     use crate::model::orientation::{QuarterTurn, turn};
     let mut f = Fixture::new(Place::Develop);
-    let undone = f.e.document.edit.recipe().clone();
+    let undone = f.e.core.document.edit.recipe().clone();
     f.e.change_edit(None, |r| r.exposure += 0.3);
     f.taps(&[(Key::Z, cmd()), (Key::CloseBracket, cmd())]);
     let mut turned = undone.clone();
     turn(&mut turned, QuarterTurn::Right);
-    assert_eq!(*f.e.document.edit.recipe(), turned);
-    let (steps, applied) = f.e.document.edit.history().steps();
+    assert_eq!(*f.e.core.document.edit.recipe(), turned);
+    let (steps, applied) = f.e.core.document.edit.history().steps();
     assert_eq!(steps[applied - 1].name, "Crop");
     f.e.undo();
-    assert_eq!(*f.e.document.edit.recipe(), undone);
+    assert_eq!(*f.e.core.document.edit.recipe(), undone);
 }
 
 /// A turn in the frame that releases a crop drag is a step of its own: Undo takes
@@ -1327,7 +1328,7 @@ fn a_turn_in_the_frame_that_ends_a_crop_drag_is_its_own_step() {
     );
     f.e.preview.texture = Some(texture.into());
     f.frame(Vec::new());
-    let start = f.e.document.edit.recipe().clone();
+    let start = f.e.core.document.edit.recipe().clone();
     let photo = f.e.view.shown_rect.expect("the photo is drawn");
     let at = photo.min + Vec2::new(0.3, 0.4) * photo.size();
     let button = |pos: Pos2, pressed| Event::PointerButton {
@@ -1341,18 +1342,18 @@ fn a_turn_in_the_frame_that_ends_a_crop_drag_is_its_own_step() {
     for step in 1..=3 {
         f.frame(vec![Event::PointerMoved(at + (to - at) * step as f32 / 3.)]);
     }
-    let dragged = f.e.document.edit.recipe().crop;
+    let dragged = f.e.core.document.edit.recipe().crop;
     assert_ne!(dragged, start.crop, "the drag moved the crop");
     let mut events = vec![button(to, false)];
     events.extend(tap_events(Key::CloseBracket, Key::CloseBracket, cmd()));
     f.frame(events);
     assert_eq!(
-        f.e.document.edit.recipe().rotation,
+        f.e.core.document.edit.recipe().rotation,
         (start.rotation + 1) % 4
     );
     f.e.undo();
-    assert_eq!(f.e.document.edit.recipe().rotation, start.rotation);
-    assert_eq!(f.e.document.edit.recipe().crop, dragged);
+    assert_eq!(f.e.core.document.edit.recipe().rotation, start.rotation);
+    assert_eq!(f.e.core.document.edit.recipe().crop, dragged);
 }
 
 /// A turn in the frame that moves on to the next photo turns the next photo, as a
@@ -1361,10 +1362,10 @@ fn a_turn_in_the_frame_that_ends_a_crop_drag_is_its_own_step() {
 #[test]
 fn a_turn_in_the_frame_that_moves_on_edits_no_photo_left_behind() {
     let mut f = Fixture::new(Place::Develop);
-    let left = f.e.document.catalog_photo;
-    let before = f.e.document.edit.recipe().clone();
+    let left = f.e.core.document.catalog_photo;
+    let before = f.e.core.document.edit.recipe().clone();
     f.taps(&[(Key::ArrowRight, NONE), (Key::CloseBracket, cmd())]);
-    assert_ne!(f.e.document.catalog_photo, left, "moved on");
+    assert_ne!(f.e.core.document.catalog_photo, left, "moved on");
     let photo = f.photo(3);
     let saved = f
         .library()
@@ -1374,8 +1375,8 @@ fn a_turn_in_the_frame_that_moves_on_edits_no_photo_left_behind() {
         .unwrap()
         .map(|e| e.recipe);
     assert!(saved.is_none_or(|r| r.rotation == before.rotation));
-    let (steps, applied) = f.e.document.edit.history().steps();
-    let turned = f.e.document.edit.recipe().rotation != 0;
+    let (steps, applied) = f.e.core.document.edit.history().steps();
+    let turned = f.e.core.document.edit.recipe().rotation != 0;
     let stepped = applied > 0 && steps[applied - 1].name == "Crop";
     assert_eq!(turned, stepped, "{steps:?}");
 }
@@ -1841,10 +1842,10 @@ fn one_press_acts_once_across_a_module_change() {
     let mut f = Fixture::new(Place::Develop);
     f.tap(Key::V, NONE);
     f.tap(Key::G, NONE);
-    assert_eq!(f.e.module, Module::Library);
+    assert_eq!(f.e.core.module, Module::Library);
     let o = tap_in(&mut f, Key::Z, cmd());
     assert!(o.taken, "{o:?}");
-    let (_, applied) = f.e.document.edit.history().steps();
+    let (_, applied) = f.e.core.document.edit.history().steps();
     assert_eq!(applied, 0, "one step undone: {o:?}");
     // Each press runs one command, in the step that takes it first; a module
     // changed by another press in the frame doesn't give it a second one.
@@ -1891,7 +1892,7 @@ fn enter_confirms_copy_settings_unless_a_menu_is_open() {
 #[test]
 fn auto_advance_moves_on_after_every_metadata_key() {
     let mut f = Fixture::new(Place::Loupe);
-    f.e.session.auto_advance = true;
+    f.e.core.session.auto_advance = true;
     let o = tap_in(&mut f, Key::Num3, NONE);
     assert!(
         o.is("photos", &edited(&[3], "r3f0_")) && o.is("active", "4"),
@@ -2455,8 +2456,8 @@ fn every_default_shortcut_changes_something_from_its_places_start() {
 fn a_slider_key_step_in_the_frame_that_moves_on_edits_no_photo() {
     let mut f = Fixture::new(Place::Develop);
     f.e.view.slider_keys.on = true;
-    let left = f.e.document.catalog_photo;
-    let before = f.e.document.edit.recipe().exposure;
+    let left = f.e.core.document.catalog_photo;
+    let before = f.e.core.document.edit.recipe().exposure;
     f.frame(vec![key_event(Key::E, Key::E, true, NONE)]);
     f.frame(vec![
         key_event(Key::ArrowUp, Key::ArrowUp, true, NONE),
@@ -2464,7 +2465,7 @@ fn a_slider_key_step_in_the_frame_that_moves_on_edits_no_photo() {
         key_event(Key::ArrowRight, Key::ArrowRight, true, NONE),
         key_event(Key::ArrowRight, Key::ArrowRight, false, NONE),
     ]);
-    assert_ne!(f.e.document.catalog_photo, left, "moved on");
+    assert_ne!(f.e.core.document.catalog_photo, left, "moved on");
     let photo = f.photo(3);
     let saved = f
         .library()
@@ -2474,7 +2475,7 @@ fn a_slider_key_step_in_the_frame_that_moves_on_edits_no_photo() {
         .unwrap()
         .map(|e| e.recipe);
     assert!(saved.is_none_or(|r| r.exposure == before));
-    let (steps, applied) = f.e.document.edit.history().steps();
+    let (steps, applied) = f.e.core.document.edit.history().steps();
     assert!(
         steps[..applied].iter().all(|s| s.name != "Exposure"),
         "{steps:?}"
@@ -2487,8 +2488,8 @@ fn a_slider_key_step_in_the_frame_that_moves_on_edits_no_photo() {
 fn every_arrow_repeat_of_a_frame_is_a_slider_keys_step() {
     let mut f = Fixture::new(Place::Develop);
     f.e.view.slider_keys.on = true;
-    let photo = f.e.document.catalog_photo;
-    let before = f.e.document.edit.recipe().exposure;
+    let photo = f.e.core.document.catalog_photo;
+    let before = f.e.core.document.edit.recipe().exposure;
     let repeat = egui::Event::Key {
         key: Key::ArrowRight,
         physical_key: Some(Key::ArrowRight),
@@ -2501,9 +2502,9 @@ fn every_arrow_repeat_of_a_frame_is_a_slider_keys_step() {
     f.hold(Key::ArrowRight, NONE);
     f.frame(vec![repeat.clone(), repeat]);
     f.frame(vec![key_event(Key::E, Key::E, false, NONE)]);
-    assert_eq!(f.e.document.catalog_photo, photo, "stayed");
+    assert_eq!(f.e.core.document.catalog_photo, photo, "stayed");
     // Each is a step: the press and both repeats.
-    assert!((f.e.document.edit.recipe().exposure - before - 0.3).abs() < 1e-4);
+    assert!((f.e.core.document.edit.recipe().exposure - before - 0.3).abs() < 1e-4);
 }
 
 /// Slider Keys: E let go a moment before a held Right leaves Right's repeats to
@@ -2512,8 +2513,8 @@ fn every_arrow_repeat_of_a_frame_is_a_slider_keys_step() {
 fn an_arrows_repeats_after_its_letter_is_let_go_stay_on_the_photo() {
     let mut f = Fixture::new(Place::Develop);
     f.e.view.slider_keys.on = true;
-    let photo = f.e.document.catalog_photo;
-    let before = f.e.document.edit.recipe().exposure;
+    let photo = f.e.core.document.catalog_photo;
+    let before = f.e.core.document.edit.recipe().exposure;
     let repeat = egui::Event::Key {
         key: Key::ArrowRight,
         physical_key: Some(Key::ArrowRight),
@@ -2527,14 +2528,14 @@ fn an_arrows_repeats_after_its_letter_is_let_go_stay_on_the_photo() {
     f.frame(vec![key_event(Key::E, Key::E, false, NONE)]);
     f.frame(vec![repeat.clone()]);
     f.frame(vec![repeat.clone(), repeat.clone()]);
-    assert_eq!(f.e.document.catalog_photo, photo, "stayed");
+    assert_eq!(f.e.core.document.catalog_photo, photo, "stayed");
     // The press and the repeat while E was held; none after.
-    assert!((f.e.document.edit.recipe().exposure - before - 0.2).abs() < 1e-4);
+    assert!((f.e.core.document.edit.recipe().exposure - before - 0.2).abs() < 1e-4);
     // Another letter taken up while Right is still held: Right steps it.
     f.frame(vec![key_event(Key::C, Key::C, true, NONE)]);
     f.frame(vec![repeat]);
     f.frame(vec![key_event(Key::C, Key::C, false, NONE)]);
-    assert!((f.e.document.edit.recipe().contrast - 0.05).abs() < 1e-4);
+    assert!((f.e.core.document.edit.recipe().contrast - 0.05).abs() < 1e-4);
     // Once Right is let go, its next press is Next photo again.
     f.frame(vec![key_event(
         Key::ArrowRight,
@@ -2546,7 +2547,7 @@ fn an_arrows_repeats_after_its_letter_is_let_go_stay_on_the_photo() {
         key_event(Key::ArrowRight, Key::ArrowRight, true, NONE),
         key_event(Key::ArrowRight, Key::ArrowRight, false, NONE),
     ]);
-    assert_ne!(f.e.document.catalog_photo, photo, "moved on");
+    assert_ne!(f.e.core.document.catalog_photo, photo, "moved on");
 }
 
 /// Lightroom's New Snapshot: Cmd+N in Develop saves the edit as the Snapshots
@@ -2569,7 +2570,8 @@ fn cmd_n_makes_a_snapshot_and_shows_it_to_be_named() {
     });
     tap_in(&mut f, Key::N, cmd());
     let names: Vec<_> =
-        f.e.document
+        f.e.core
+            .document
             .snapshots
             .list
             .iter()
@@ -2598,7 +2600,7 @@ fn cmd_n_shows_the_hidden_panels_and_waits_for_a_menu() {
     f.tap(Key::F8, NONE);
     assert!(!f.e.panel_shown(WorkspacePanel::Right));
     tap_in(&mut f, Key::N, cmd());
-    assert_eq!(f.e.document.snapshots.list.len(), 1);
+    assert_eq!(f.e.core.document.snapshots.list.len(), 1);
     assert!(f.e.panel_shown(WorkspacePanel::Right));
     assert!(f.e.panel_shown(WorkspacePanel::Presets));
     // Return names it, and the keys reach the window again.
@@ -2606,7 +2608,7 @@ fn cmd_n_shows_the_hidden_panels_and_waits_for_a_menu() {
     f.tap(Key::F, NONE);
     assert!(f.e.core.chrome.hidden(Module::Develop));
     tap_in(&mut f, Key::N, cmd());
-    assert_eq!(f.e.document.snapshots.list.len(), 2);
+    assert_eq!(f.e.core.document.snapshots.list.len(), 2);
     assert!(f.e.core.chrome.shown(Module::Develop));
     assert!(f.e.panel_shown(WorkspacePanel::Presets));
     // Lights Out comes off.
@@ -2615,9 +2617,9 @@ fn cmd_n_shows_the_hidden_panels_and_waits_for_a_menu() {
     f.tap(Key::L, NONE);
     assert_ne!(f.e.core.lights, crate::app::shell::lights::Lights::On);
     tap_in(&mut f, Key::N, cmd());
-    assert_eq!(f.e.document.snapshots.list.len(), 3);
+    assert_eq!(f.e.core.document.snapshots.list.len(), 3);
     assert_eq!(f.e.core.lights, crate::app::shell::lights::Lights::On);
     let mut f = Fixture::new(Place::DevelopPopup);
     tap_in(&mut f, Key::N, cmd());
-    assert!(f.e.document.snapshots.list.is_empty());
+    assert!(f.e.core.document.snapshots.list.is_empty());
 }

@@ -109,11 +109,11 @@ fn a_sharpening_slider_held_with_alt_shows_its_view_while_held() {
 #[test]
 fn the_loupe_never_shows_a_sharpening_view() -> anyhow::Result<()> {
     let (_d, mut e, ids) = crate::app::testing::editor_with_catalog(&["a.RAF"])?;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
-    e.library.as_mut().unwrap().open_loupe();
-    e.document.catalog_photo = Some(ids[0]);
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
+    e.library_host().unwrap().open_loupe();
+    e.core.document.catalog_photo = Some(ids[0]);
     e.core.set_loupe_tried(Some(ids[0]));
-    e.module = Module::Library;
+    e.core.module = Module::Library;
     e.view.alt_view = Some(crate::app::develop::state::AltView::Sharpening(
         SharpeningPreview::Masking,
     ));
@@ -229,26 +229,28 @@ fn a_sharpening_view_render_keeps_histogram_scope_and_samples() {
     let id = e.preview.task.id();
     // Simulate the sharpening view's Fit render landing with empty/none
     // edit-derived measurements.
-    e.tx.send(crate::app::worker::Event::Rendered {
-        id,
-        pane: crate::app::worker::Pane::After,
-        preview: crate::app::worker::PreviewSurface::CpuRgb8 {
-            image: crate::rendered::Rendered {
-                width: 4,
-                height: 4,
-                pixels: vec![[0.5, 0.5, 0.5]; 16],
+    e.core
+        .tx
+        .send(crate::app::worker::Event::Rendered {
+            id,
+            pane: crate::app::worker::Pane::After,
+            preview: crate::app::worker::PreviewSurface::CpuRgb8 {
+                image: crate::rendered::Rendered {
+                    width: 4,
+                    height: 4,
+                    pixels: vec![[0.5, 0.5, 0.5]; 16],
+                },
+                display_rgb: vec![255; 4 * 4 * 3],
+                navigator: None,
             },
-            display_rgb: vec![255; 4 * 4 * 3],
-            navigator: None,
-        },
-        histogram: Box::new(crate::rendered::Histogram::EMPTY),
-        thumbnail: None,
-        samples: None,
-        scope: None,
-        stage: crate::app::worker::RenderStage::Fit,
-        status: String::new(),
-    })
-    .unwrap();
+            histogram: Box::new(crate::rendered::Histogram::EMPTY),
+            thumbnail: None,
+            samples: None,
+            scope: None,
+            stage: crate::app::worker::RenderStage::Fit,
+            status: String::new(),
+        })
+        .unwrap();
     e.events(&ctx);
     assert_eq!(e.preview.histogram, before_histogram);
     assert!(

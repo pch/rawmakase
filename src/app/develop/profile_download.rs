@@ -32,7 +32,7 @@ impl Editor {
     pub(in crate::app) fn has_catalogue_profiles(&mut self) -> bool {
         let library = self.core.profile_library().to_owned();
         let installed = self.core.libraries.profiles.clone();
-        match &self.document.metadata {
+        match &self.core.document.metadata {
             Some(m) => !self
                 .core
                 .profile_download
@@ -50,14 +50,15 @@ impl Editor {
     /// imported, which take precedence. Asking for it from the Profile menu shows
     /// it anyway.
     pub(in crate::app) fn profile_offer(&mut self) -> Option<Offer> {
-        let m = self.document.metadata.clone()?;
+        let m = self.core.document.metadata.clone()?;
         let library = self.core.profile_library().to_owned();
         let installed = self.core.libraries.profiles.clone();
-        let current = self.document.edit.recipe().profile.clone();
+        let current = self.core.document.edit.recipe().profile.clone();
         let camera = camera_key(&m);
         let requested = self.core.profile_download.requested.contains(&camera);
         let dismissed = self.core.profile_download.dismissed.contains(&camera);
         let adobe = self
+            .core
             .document
             .profiles
             .iter()
@@ -107,13 +108,13 @@ impl Editor {
     /// Whether the open photo's profile is the one its raw defaults give it: the
     /// user hasn't chosen another.
     fn has_default_profile(&self) -> bool {
-        let current = &self.document.edit.recipe().profile;
+        let current = &self.core.document.edit.recipe().profile;
         let same = |default: &Option<Arc<CameraProfile>>| match (current, default) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
             (None, None) => true,
             _ => false,
         };
-        match &self.document.defaults {
+        match &self.core.document.defaults {
             Some(defaults) => same(&defaults.recipe.profile),
             None => self
                 .photo_defaults()
@@ -128,7 +129,7 @@ impl Editor {
         action: OfferAction,
         _ctx: &egui::Context,
     ) {
-        let Some(m) = self.document.metadata.clone() else {
+        let Some(m) = self.core.document.metadata.clone() else {
             return;
         };
         // What the offer listed for this photo.
@@ -169,7 +170,7 @@ impl Editor {
                     return;
                 };
                 let profile = self.listed_profile(profile);
-                let mut draft = self.document.edit.recipe().clone();
+                let mut draft = self.core.document.edit.recipe().clone();
                 let old = draft.choose_profile(Some(profile), Some(&m));
                 self.apply_profile_treatment(&mut draft, old.as_deref());
                 self.change_edit(None, |r| *r = draft);
@@ -208,7 +209,13 @@ impl Editor {
             ));
             return;
         }
-        let Some(metadata) = self.document.metadata.clone().filter(|m| entry.fits(m)) else {
+        let Some(metadata) = self
+            .core
+            .document
+            .metadata
+            .clone()
+            .filter(|m| entry.fits(m))
+        else {
             return;
         };
         let Some(destination) = self
@@ -232,8 +239,9 @@ impl Editor {
         self.core.profile_download.failure = None;
         // The file as opened, if it still is: read once now, and again only if the
         // download finishes for this photo.
-        let file = self.document.file.clone().filter(|opened| {
-            self.document
+        let file = self.core.document.file.clone().filter(|opened| {
+            self.core
+                .document
                 .path
                 .as_deref()
                 .and_then(|p| Identity::read(p).ok())
@@ -243,14 +251,14 @@ impl Editor {
         self.core.profile_download.job = Some(Job {
             entry,
             origin: Origin {
-                load: self.document.load_id(),
+                load: self.core.document.load_id(),
                 file,
-                profile: self.document.edit.recipe().profile.clone(),
-                fits: self.document.camera_look.id(),
+                profile: self.core.document.edit.recipe().profile.clone(),
+                fits: self.core.document.camera_look.id(),
             },
         });
         task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let result = (|| {
@@ -321,17 +329,19 @@ impl Editor {
     /// camera-look fit asked for since.
     fn still_asked_for(&self, job: &Job) -> bool {
         let origin = &job.origin;
-        origin.load == self.document.load_id()
-            && self.document.edit.recipe().profile == origin.profile
-            && self.document.camera_look.id() == origin.fits
+        origin.load == self.core.document.load_id()
+            && self.core.document.edit.recipe().profile == origin.profile
+            && self.core.document.camera_look.id() == origin.fits
             && self
+                .core
                 .document
                 .metadata
                 .as_ref()
                 .is_some_and(|m| job.entry.fits(m))
             && origin.file.as_ref().is_some_and(|file| {
-                self.document.file.as_ref() == Some(file)
+                self.core.document.file.as_ref() == Some(file)
                     && self
+                        .core
                         .document
                         .path
                         .as_deref()
@@ -345,7 +355,7 @@ impl Editor {
     /// frame, as one History step. Its file is read once and verified as the
     /// catalogue's, so a file put in its place since is never applied or credited.
     fn apply_downloaded(&mut self, entry: &Entry, path: &Path) {
-        let Some(m) = self.document.metadata.clone() else {
+        let Some(m) = self.core.document.metadata.clone() else {
             return;
         };
         let profile = match entry.read_installed(path, &m) {
@@ -367,7 +377,8 @@ impl Editor {
 
     /// The listed profile `profile` is, so the menu shows it chosen.
     fn listed_profile(&self, profile: CameraProfile) -> Arc<CameraProfile> {
-        self.document
+        self.core
+            .document
             .profiles
             .iter()
             .find(|p| ***p == profile)
@@ -448,7 +459,7 @@ impl Editor {
     /// Starts downloading the open photo's first catalogue profile with a transport
     /// that delivers nothing and waits until cancelled: for tests of the offer.
     pub(in crate::app) fn download_waiting_for_cancel(&mut self) {
-        let m = self.document.metadata.clone().expect("a photo");
+        let m = self.core.document.metadata.clone().expect("a photo");
         let entry = catalogue().matching(&m)[0];
         let ctx = self.context.clone();
         self.download_profile_using(entry, &ctx, tests::waits);
@@ -457,7 +468,7 @@ impl Editor {
     /// Measures the open photo's catalogue profiles as installed nowhere, so a test
     /// doesn't depend on this machine's profile library.
     pub(in crate::app) fn assume_catalogue_profiles_available(&mut self) {
-        let m = self.document.metadata.clone().expect("a photo");
+        let m = self.core.document.metadata.clone().expect("a photo");
         let profiles = catalogue()
             .matching(&m)
             .into_iter()
@@ -473,7 +484,7 @@ impl Editor {
         &mut self,
         profiles: Vec<(&'static Entry, Status)>,
     ) {
-        let m = self.document.metadata.clone().expect("a photo");
+        let m = self.core.document.metadata.clone().expect("a photo");
         self.core.profile_download.measured = Some(Measured {
             key: measure_key(&m, self.core.profile_library()),
             profiles: profiles

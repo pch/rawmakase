@@ -122,36 +122,46 @@ impl Form {
 impl Editor {
     /// The open photo's raw defaults: as last resolved, else resolved now.
     pub(in crate::app) fn photo_defaults(&self) -> Option<Resolved> {
-        if let Some(defaults) = &self.document.defaults {
+        if let Some(defaults) = &self.core.document.defaults {
             return Some(defaults.clone());
         }
-        let m = self.document.metadata.as_ref()?;
-        Some(self.core.raw_defaults().resolve(m, &self.document.profiles))
+        let m = self.core.document.metadata.as_ref()?;
+        Some(
+            self.core
+                .raw_defaults()
+                .resolve(m, &self.core.document.profiles),
+        )
     }
     /// Resolves the open photo's raw defaults again (its profiles arrived, or
     /// the defaults changed). A photo without an edit follows them; an edit,
     /// saved, converted from Lightroom or begun since it opened, is kept.
     pub(in crate::app) fn refresh_photo_defaults(&mut self) {
-        let Some(m) = &self.document.metadata else {
-            self.document.defaults = None;
+        let Some(m) = &self.core.document.metadata else {
+            self.core.document.defaults = None;
             return;
         };
-        let resolved = self.core.raw_defaults().resolve(m, &self.document.profiles);
+        let resolved = self
+            .core
+            .raw_defaults()
+            .resolve(m, &self.core.document.profiles);
         let before_changed =
-            self.document.defaults.as_ref().map(|d| &d.recipe) != Some(&resolved.recipe);
+            self.core.document.defaults.as_ref().map(|d| &d.recipe) != Some(&resolved.recipe);
         let mut changed = before_changed && self.view.compare.shows_before();
         if self.follows_defaults() {
             if let Some(note) = &resolved.note {
                 self.core.messages.note(note.clone());
             }
-            if *self.document.edit.recipe() != resolved.recipe {
+            if *self.core.document.edit.recipe() != resolved.recipe {
                 // The photo's starting point moved: no change of the user's.
-                self.document.edit.settle_start(resolved.recipe.clone());
+                self.core
+                    .document
+                    .edit
+                    .settle_start(resolved.recipe.clone());
                 changed = true;
             }
         }
         // Stored first, so Before renders the new defaults.
-        self.document.defaults = Some(resolved);
+        self.core.document.defaults = Some(resolved);
         if changed {
             self.schedule();
         }
@@ -160,7 +170,7 @@ impl Editor {
     /// when it opened, none begun since, and none saved (export options alone
     /// make a saved edit too).
     fn follows_defaults(&self) -> bool {
-        let saved = match (&self.library, self.document.catalog_photo) {
+        let saved = match (&self.core.library, self.core.document.catalog_photo) {
             (Some(l), Some(id)) => l
                 .session
                 .catalog()
@@ -168,16 +178,16 @@ impl Editor {
                 .map_or(true, |record| record.recipe.is_some()),
             _ => false,
         };
-        self.document.origin == EditOrigin::Defaults
-            && self.document.edit.history().steps().0.is_empty()
-            && !self.document.edit.save_state().needs_save()
-            && !self.document.edit.save_state().is_protected()
+        self.core.document.origin == EditOrigin::Defaults
+            && self.core.document.edit.history().steps().0.is_empty()
+            && !self.core.document.edit.save_state().needs_save()
+            && !self.core.document.edit.save_state().is_protected()
             && !saved
     }
     /// Why the open photo shows Adobe Default instead of the raw default chosen
     /// for it, while it has no edit.
     pub(in crate::app) fn defaults_note(&self) -> Option<String> {
-        let note = self.document.defaults.as_ref()?.note.clone()?;
+        let note = self.core.document.defaults.as_ref()?.note.clone()?;
         self.follows_defaults().then_some(note)
     }
     /// Makes `settings` the raw defaults, saved with the session, and shows
@@ -214,7 +224,7 @@ impl Editor {
         current: Option<crate::catalog::PhotoId>,
     ) {
         let defaults = self.preview_defaults();
-        if let Some(library) = &mut self.library {
+        if let Some(library) = &mut self.core.library {
             library.set_defaults_preserving(defaults, current);
         }
         // An unedited reference photo follows them too, profiles imported included.
@@ -227,14 +237,14 @@ impl Editor {
         &self,
         before: &crate::model::recipe::Recipe,
     ) -> Option<crate::catalog::PhotoId> {
-        if self.document.metadata.is_none() || self.document.edit.recipe() != before {
+        if self.core.document.metadata.is_none() || self.core.document.edit.recipe() != before {
             return None;
         }
-        self.document.catalog_photo.filter(|id| {
-            self.library.as_ref().is_some_and(|library| {
+        self.core.document.catalog_photo.filter(|id| {
+            self.core.library.as_ref().is_some_and(|library| {
                 library
                     .photo(*id)
-                    .is_some_and(|photo| Some(&photo.path) == self.document.path.as_ref())
+                    .is_some_and(|photo| Some(&photo.path) == self.core.document.path.as_ref())
             })
         })
     }
@@ -272,11 +282,17 @@ impl Editor {
         // RAW matching this camera; keep embedded_dcp intact so converted DNGs
         // list their embedded profiles and Adobe looks accurately.
         let open_raw: Option<(PathBuf, Metadata)> = self
+            .core
             .document
             .metadata
             .as_ref()
             .filter(|m| !m.is_rendered() && same_camera(&camera, m))
-            .map(|m| (self.document.path.clone().unwrap_or_default(), m.clone()));
+            .map(|m| {
+                (
+                    self.core.document.path.clone().unwrap_or_default(),
+                    m.clone(),
+                )
+            });
         let open_path = open_raw.as_ref().map(|(p, _)| p.clone());
 
         {
@@ -317,7 +333,7 @@ impl Editor {
         }
 
         let catalog_info = if open_raw.is_none() {
-            self.library.as_ref().map(|l| {
+            self.core.library.as_ref().map(|l| {
                 let catalog = l.session.catalog();
                 (catalog.location().clone(), catalog.opener().clone())
             })
@@ -338,7 +354,7 @@ impl Editor {
         let cam_fail = camera.clone();
         let fp_fail = fingerprint.clone();
         crate::app::task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |events| {
                 let candidates = if open_meta.is_none() && !cancel.load(Ordering::Relaxed) {
@@ -386,11 +402,12 @@ impl Editor {
     /// Lists the cameras to choose from, when Preferences opens.
     pub(in crate::app) fn measure_raw_defaults(&mut self) {
         let mut cameras = self
+            .core
             .library
             .as_ref()
             .and_then(|l| l.session.catalog().cameras().ok())
             .unwrap_or_default();
-        if let Some(m) = &self.document.metadata
+        if let Some(m) = &self.core.document.metadata
             && !m.model.trim().is_empty()
             && !cameras.iter().any(|c| same_camera(c, m))
         {
@@ -416,6 +433,7 @@ impl Editor {
         let before_style_camera = form.style_camera.clone();
         // The open photo's camera first, as Lightroom does.
         let open = self
+            .core
             .document
             .metadata
             .as_ref()
@@ -434,6 +452,7 @@ impl Editor {
         if let Some(cam) = open {
             form.style_camera = cam.clone();
             if let Some(look) = self
+                .core
                 .document
                 .metadata
                 .as_ref()
@@ -468,7 +487,7 @@ impl Editor {
         }
         self.ensure_camera_profiles(ProfileSlotKind::PictureStyle, &ctx);
 
-        let open_meta = self.document.metadata.clone();
+        let open_meta = self.core.document.metadata.clone();
         let form = &mut self.preferences.raw_defaults;
         let palette = theme::palette(ui.ctx());
 
@@ -1209,16 +1228,16 @@ mod tests {
         let ctx = egui::Context::default();
         let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
         let m = x100f();
-        editor.document.profiles = profiles(&m);
-        editor.document.metadata = Some(m.clone());
+        editor.core.document.profiles = profiles(&m);
+        editor.core.document.metadata = Some(m.clone());
         editor
             .core
             .set_raw_defaults(Arc::new(crate::raw_defaults::brighter_defaults()));
-        editor.document.edit.setup_mut().exposure = -1.;
+        editor.core.document.edit.setup_mut().exposure = -1.;
         editor.reset_settings();
-        assert_eq!(editor.document.edit.recipe().exposure, 0.7);
+        assert_eq!(editor.core.document.edit.recipe().exposure, 0.7);
         assert_eq!(
-            *editor.document.edit.recipe(),
+            *editor.core.document.edit.recipe(),
             editor.core.raw_defaults().resolve(&m, &profiles(&m)).recipe
         );
     }
@@ -1238,8 +1257,8 @@ mod tests {
         let m = x100f();
         let adobe = Recipe::with_profiles(&m, &profiles(&m));
         let open = |editor: &mut Editor| {
-            editor.document.reset(Some(id));
-            let (generation, _) = editor.document.start_load();
+            editor.core.document.reset(Some(id));
+            let (generation, _) = editor.core.document.start_load();
             for event in [
                 Event::Header(Box::new(LoadedHeader {
                     from: Default::default(),
@@ -1259,39 +1278,36 @@ mod tests {
                     imported: false,
                 },
             ] {
-                editor.tx.send(event).unwrap();
+                editor.core.tx.send(event).unwrap();
             }
             editor.events(&ctx);
         };
         let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
-        editor.library = Some(Box::new(crate::app::library::Library::load(
-            &path,
-            ctx.clone(),
-        )?));
+        editor.set_library(crate::app::library::Library::load(&path, ctx.clone())?);
         open(&mut editor);
-        assert_eq!(*editor.document.edit.recipe(), adobe);
+        assert_eq!(*editor.core.document.edit.recipe(), adobe);
         // Changing the defaults changes the photo without an edit, and saves nothing.
         editor.set_raw_defaults(lighten()).unwrap();
         let lightened = editor.core.raw_defaults().resolve(&m, &profiles(&m)).recipe;
         assert_ne!(lightened, adobe);
-        assert_eq!(*editor.document.edit.recipe(), lightened);
-        assert!(!editor.document.edit.save_state().needs_save());
+        assert_eq!(*editor.core.document.edit.recipe(), lightened);
+        assert!(!editor.core.document.edit.save_state().needs_save());
         // Opened again, it starts from them.
         open(&mut editor);
-        assert_eq!(*editor.document.edit.recipe(), lightened);
+        assert_eq!(*editor.core.document.edit.recipe(), lightened);
         // Once edited and saved, the edit stays as it is.
-        let before = editor.document.edit.recipe().clone();
-        editor.document.edit.setup_mut().exposure = 0.5;
+        let before = editor.core.document.edit.recipe().clone();
+        editor.core.document.edit.setup_mut().exposure = 0.5;
         editor.commit_edit(before, None);
         assert!(editor.flush());
-        let edited = editor.document.edit.recipe().clone();
+        let edited = editor.core.document.edit.recipe().clone();
         editor.set_raw_defaults(RawDefaults::default()).unwrap();
-        assert_eq!(*editor.document.edit.recipe(), edited);
+        assert_eq!(*editor.core.document.edit.recipe(), edited);
         open(&mut editor);
-        assert_eq!(*editor.document.edit.recipe(), edited);
+        assert_eq!(*editor.core.document.edit.recipe(), edited);
         editor.set_raw_defaults(lighten()).unwrap();
-        assert_eq!(*editor.document.edit.recipe(), edited);
-        let library = editor.library.as_ref().unwrap();
+        assert_eq!(*editor.core.document.edit.recipe(), edited);
+        let library = editor.core.library.as_ref().unwrap();
         assert_eq!(
             library
                 .session
@@ -1318,13 +1334,11 @@ mod tests {
         let m = x100f();
         let adobe = Recipe::with_profiles(&m, &profiles(&m));
         let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
-        editor.library = Some(Box::new(crate::app::library::Library::load(
-            &path,
-            ctx.clone(),
-        )?));
-        editor.document.reset(Some(id));
-        let (generation, _) = editor.document.start_load();
+        editor.set_library(crate::app::library::Library::load(&path, ctx.clone())?);
+        editor.core.document.reset(Some(id));
+        let (generation, _) = editor.core.document.start_load();
         editor
+            .core
             .tx
             .send(Event::Header(Box::new(LoadedHeader {
                 from: Default::default(),
@@ -1338,10 +1352,10 @@ mod tests {
             })))
             .unwrap();
         editor.events(&ctx);
-        editor.document.edit.save_state_mut().mark_changed();
+        editor.core.document.edit.save_state_mut().mark_changed();
         assert!(editor.flush());
         editor.set_raw_defaults(lighten()).unwrap();
-        assert_eq!(*editor.document.edit.recipe(), adobe);
+        assert_eq!(*editor.core.document.edit.recipe(), adobe);
         Ok(())
     }
 
@@ -1362,15 +1376,12 @@ mod tests {
         let ctx = egui::Context::default();
         let m = x100f();
         let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
-        editor.library = Some(Box::new(crate::app::library::Library::load(
-            &path,
-            ctx.clone(),
-        )?));
+        editor.set_library(crate::app::library::Library::load(&path, ctx.clone())?);
         editor
             .core
             .set_raw_defaults(Arc::new(crate::raw_defaults::brighter_defaults()));
-        editor.document.reset(Some(id));
-        let (generation, _) = editor.document.start_load();
+        editor.core.document.reset(Some(id));
+        let (generation, _) = editor.core.document.start_load();
         for event in [
             Event::Header(Box::new(LoadedHeader {
                 from: Default::default(),
@@ -1391,12 +1402,18 @@ mod tests {
                 imported: false,
             },
         ] {
-            editor.tx.send(event).unwrap();
+            editor.core.tx.send(event).unwrap();
         }
         editor.events(&ctx);
-        assert!(editor.document.lightroom_notice.contains("not applied"));
+        assert!(
+            editor
+                .core
+                .document
+                .lightroom_notice
+                .contains("not applied")
+        );
         assert_eq!(
-            *editor.document.edit.recipe(),
+            *editor.core.document.edit.recipe(),
             Recipe::with_profiles(&m, &profiles(&m))
         );
         Ok(())
@@ -1424,9 +1441,9 @@ mod tests {
         let ctx = egui::Context::default();
         let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
         let m = x100f();
-        editor.document.profiles = profiles(&m);
-        editor.document.metadata = Some(m.clone());
-        editor.document.origin = EditOrigin::Saved;
+        editor.core.document.profiles = profiles(&m);
+        editor.core.document.metadata = Some(m.clone());
+        editor.core.document.origin = EditOrigin::Saved;
         editor.refresh_photo_defaults();
         editor.view.compare = crate::app::develop::before_after::Compare::BeforeOnly;
         editor.set_raw_defaults(lighten()).unwrap();
@@ -1439,8 +1456,8 @@ mod tests {
         let ctx = egui::Context::default();
         let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
         let m = x100f();
-        editor.document.profiles = profiles(&m);
-        editor.document.metadata = Some(m);
+        editor.core.document.profiles = profiles(&m);
+        editor.core.document.metadata = Some(m);
         editor
             .core
             .set_raw_defaults(Arc::new(DevelopDefaults::with_presets(
@@ -1454,8 +1471,9 @@ mod tests {
                 |_| None,
             )));
         editor.refresh_photo_defaults();
-        let (generation, _) = editor.document.start_load();
+        let (generation, _) = editor.core.document.start_load();
         editor
+            .core
             .tx
             .send(Event::Ready {
                 id: generation,
@@ -1557,12 +1575,9 @@ mod tests {
         let adobe = Recipe::with_profiles(&m, &ps);
 
         let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
-        editor.library = Some(Box::new(crate::app::library::Library::load(
-            &path,
-            ctx.clone(),
-        )?));
-        editor.document.reset(Some(id));
-        let (generation, _) = editor.document.start_load();
+        editor.set_library(crate::app::library::Library::load(&path, ctx.clone())?);
+        editor.core.document.reset(Some(id));
+        let (generation, _) = editor.core.document.start_load();
         for event in [
             Event::Header(Box::new(LoadedHeader {
                 from: Default::default(),
@@ -1582,10 +1597,10 @@ mod tests {
                 imported: false,
             },
         ] {
-            editor.tx.send(event).unwrap();
+            editor.core.tx.send(event).unwrap();
         }
         editor.events(&ctx);
-        assert_eq!(*editor.document.edit.recipe(), adobe);
+        assert_eq!(*editor.core.document.edit.recipe(), adobe);
 
         // Library preview defaults fingerprint changes when a style rule is added.
         let before_preview = format!("{:?}", editor.preview_defaults().develop);
@@ -1602,6 +1617,7 @@ mod tests {
         // Unedited photo updates live to the style rule's profile, even with camera_overrides off.
         assert_eq!(
             editor
+                .core
                 .document
                 .edit
                 .recipe()
@@ -1610,24 +1626,24 @@ mod tests {
                 .map(|p| p.name.as_str()),
             Some(open::STANDARD)
         );
-        assert!(!editor.document.edit.save_state().needs_save());
+        assert!(!editor.core.document.edit.save_state().needs_save());
 
         // User edits and saves: changing raw defaults leaves the saved edit untouched.
-        let before = editor.document.edit.recipe().clone();
-        editor.document.edit.setup_mut().exposure = 0.4;
+        let before = editor.core.document.edit.recipe().clone();
+        editor.core.document.edit.setup_mut().exposure = 0.4;
         editor.commit_edit(before, None);
         assert!(editor.flush());
-        let saved_recipe = editor.document.edit.recipe().clone();
+        let saved_recipe = editor.core.document.edit.recipe().clone();
 
         let mut other = RawDefaults::default();
         other.set_style("Fujifilm X100F", "Classic Chrome", DefaultChoice::Rawmakase);
         editor.set_raw_defaults(other).unwrap();
-        assert_eq!(*editor.document.edit.recipe(), saved_recipe);
+        assert_eq!(*editor.core.document.edit.recipe(), saved_recipe);
 
         // Reset returns to the current picture style default.
         editor.reset_settings();
         assert_eq!(
-            *editor.document.edit.recipe(),
+            *editor.core.document.edit.recipe(),
             editor.core.raw_defaults().resolve(&m, &ps).recipe
         );
         Ok(())
@@ -1957,8 +1973,8 @@ mod tests {
         let mut m = x100f();
         m.camera_look = Some("Classic Chrome".into());
         let ps = profiles(&m);
-        editor.document.metadata = Some(m);
-        editor.document.profiles = ps.clone();
+        editor.core.document.metadata = Some(m);
+        editor.core.document.profiles = ps.clone();
         editor
             .core
             .set_raw_defaults(Arc::new(DevelopDefaults::with_presets(
@@ -2087,11 +2103,12 @@ mod tests {
         let seed_profiles = |e: &mut Editor, camera: &str, result: Option<CameraProfiles>| {
             let fp = e.core.profile_library().to_owned();
             let open_path = e
+                .core
                 .document
                 .metadata
                 .as_ref()
                 .filter(|m| !m.is_rendered() && same_camera(camera, m))
-                .map(|_| e.document.path.clone().unwrap_or_default());
+                .map(|_| e.core.document.path.clone().unwrap_or_default());
             for kind in [
                 ProfileSlotKind::CameraOverride,
                 ProfileSlotKind::PictureStyle,
@@ -2125,8 +2142,8 @@ mod tests {
                 let mut m = x100f();
                 m.camera_look = Some("Classic Chrome".into());
                 let ps = profiles(&m);
-                e.document.metadata = Some(m);
-                e.document.profiles = ps.clone();
+                e.core.document.metadata = Some(m);
+                e.core.document.profiles = ps.clone();
                 e.core
                     .set_raw_defaults(Arc::new(DevelopDefaults::with_presets(
                         RawDefaults {
@@ -2219,8 +2236,8 @@ mod tests {
             move |e, _| {
                 let m = x100f();
                 let ps = profiles(&m);
-                e.document.metadata = Some(m);
-                e.document.profiles = ps.clone();
+                e.core.document.metadata = Some(m);
+                e.core.document.profiles = ps.clone();
                 e.core
                     .set_raw_defaults(Arc::new(DevelopDefaults::with_presets(
                         RawDefaults {
@@ -2267,8 +2284,8 @@ mod tests {
                 let mut m = x100f();
                 m.camera_look = Some("Classic Chrome".into());
                 let ps = profiles(&m);
-                e.document.metadata = Some(m);
-                e.document.profiles = ps.clone();
+                e.core.document.metadata = Some(m);
+                e.core.document.profiles = ps.clone();
                 e.core
                     .set_raw_defaults(Arc::new(DevelopDefaults::with_presets(
                         RawDefaults {

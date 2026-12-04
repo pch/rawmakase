@@ -93,7 +93,7 @@ fn the_crop_drawer_keeps_its_layout_whatever_its_buttons_show() {
     };
     let plain = size(&mut e, 320.);
     e.view.ruler = crate::app::develop::tools::crop_tool::Ruler::Armed;
-    let _ = e.document.straighten.start();
+    let _ = e.core.document.straighten.start();
     e.view.aspect = 0.8;
     e.view
         .crop_guides
@@ -120,8 +120,8 @@ fn the_basic_panel_offers_relative_white_balance_for_a_jpeg() {
         ..Default::default()
     };
     let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&m);
-    editor.document.reset(None);
-    let (generation, _) = editor.document.start_load();
+    editor.core.document.reset(None);
+    let (generation, _) = editor.core.document.start_load();
     for event in [
         Event::Header(Box::new(worker::LoadedHeader {
             from: Default::default(),
@@ -141,7 +141,7 @@ fn the_basic_panel_offers_relative_white_balance_for_a_jpeg() {
             imported: false,
         },
     ] {
-        editor.tx.send(event).unwrap();
+        editor.core.tx.send(event).unwrap();
     }
     editor.events(&ctx);
     controls_frame(&ctx, &mut editor, vec![]);
@@ -245,7 +245,8 @@ fn the_crop_aspect_names_the_crops_ratio_beside_its_padlock() {
             },
             None,
         );
-        e.document
+        e.core
+            .document
             .set_image(std::sync::Arc::new(crate::camera_data::CameraImage {
                 recovered: Default::default(),
                 width: 300,
@@ -261,7 +262,7 @@ fn the_crop_aspect_names_the_crops_ratio_beside_its_padlock() {
                 scale_clipped: 0,
                 hdr: Default::default(),
             }));
-        e.document.edit.setup_mut().crop = crop;
+        e.core.document.edit.setup_mut().crop = crop;
         e.view.toggle(crate::app::develop::state::Tool::Crop);
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -310,7 +311,8 @@ fn clicking_the_crop_padlock_locks_and_unlocks_the_aspect() {
         },
         None,
     );
-    e.document
+    e.core
+        .document
         .set_image(std::sync::Arc::new(crate::camera_data::CameraImage {
             recovered: Default::default(),
             width: 300,
@@ -326,7 +328,7 @@ fn clicking_the_crop_padlock_locks_and_unlocks_the_aspect() {
             scale_clipped: 0,
             hdr: Default::default(),
         }));
-    e.document.edit.setup_mut().crop = [0., 0., 0.75, 1.];
+    e.core.document.edit.setup_mut().crop = [0., 0., 0.75, 1.];
     e.view.toggle(crate::app::develop::state::Tool::Crop);
     let frame = |e: &mut Editor, events: Vec<egui::Event>| {
         let mut output = ctx.run_ui(
@@ -820,7 +822,7 @@ fn pasting_the_same_curve_leaves_no_history_step_and_does_not_name_the_next_edit
         None,
     );
     e.view.parametric_curve = false;
-    e.document.edit.setup_mut().curve.points = vec![[0., 0.], [0.5, 0.7], [1., 1.]];
+    e.core.document.edit.setup_mut().curve.points = vec![[0., 0.], [0.5, 0.7], [1., 1.]];
     let frame = |e: &mut Editor, events: Vec<egui::Event>| {
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -891,10 +893,10 @@ fn pasting_the_same_curve_leaves_no_history_step_and_does_not_name_the_next_edit
     choose(&mut e, "Copy RGB Curve");
     // Pasting RGB back onto RGB changes nothing: no History step, no leaked name.
     choose(&mut e, "Paste RGB Curve");
-    assert_eq!(e.document.edit.history().steps().1, 0);
+    assert_eq!(e.core.document.edit.history().steps().1, 0);
     // The next unnamed edit keeps its own name rather than "Point Curve".
     e.change_edit(None, |r| r.exposure = 0.5);
-    let (steps, applied) = e.document.edit.history().steps();
+    let (steps, applied) = e.core.document.edit.history().steps();
     assert_eq!(applied, 1);
     assert_ne!(
         steps[0].name, "Point Curve",
@@ -1172,7 +1174,7 @@ fn right_clicking_the_histogram_offers_the_vectorscope() {
         frame(&mut e, events);
     }
     assert!(e.view.vectorscope.shown);
-    assert_eq!(e.document.edit.history().steps().1, 0, "no tone drag");
+    assert_eq!(e.core.document.edit.history().steps().1, 0, "no tone drag");
 }
 
 /// Show Histogram in the histogram's menu hides it. With the vectorscope hidden

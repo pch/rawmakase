@@ -29,10 +29,10 @@ fn f2_renames_one_photo_and_its_sidecar_and_the_open_photo_follows() -> anyhow::
     let (d, mut e, _) = editor_with_folders(&["a.RAF", "a.xmp", "b.RAF"])?;
     let a = photo(&e, &d, "a.RAF");
     select(&mut e, &[a]);
-    e.module = Module::Library;
-    e.document.catalog_photo = Some(a);
-    e.document.opened_at(d.path().join("photos/a.RAF"));
-    e.document.set_image(decoded(false));
+    e.core.module = Module::Library;
+    e.core.document.catalog_photo = Some(a);
+    e.core.document.opened_at(d.path().join("photos/a.RAF"));
+    e.core.document.set_image(decoded(false));
     tap(&mut e, Key::F2, Modifiers::NONE);
     settle(&mut e);
     settle(&mut e);
@@ -52,7 +52,7 @@ fn f2_renames_one_photo_and_its_sidecar_and_the_open_photo_follows() -> anyhow::
     assert!(!d.path().join("photos/a.RAF").exists());
     assert_eq!(at(&e, &d, a), "Keeper.RAF");
     assert_eq!(e.core.messages.line(), "Renamed a.RAF to Keeper.RAF");
-    let open = e.document.path.clone().unwrap();
+    let open = e.core.document.path.clone().unwrap();
     assert!(open.ends_with("photos/Keeper.RAF"), "{}", open.display());
     Ok(())
 }
@@ -218,6 +218,7 @@ fn reading_the_photos_order_can_be_cancelled_and_its_answer_is_then_dropped() ->
     let (d, mut e, _) = editor_with_folders(&["a.RAF", "b.RAF"])?;
     let ids = vec![photo(&e, &d, "a.RAF"), photo(&e, &d, "b.RAF")];
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -225,7 +226,7 @@ fn reading_the_photos_order_can_be_cancelled_and_its_answer_is_then_dropped() ->
         .catalog()
         .location()
         .clone();
-    let order = file_ops::rename_order(e.library.as_ref().unwrap().session.catalog(), &ids)?;
+    let order = file_ops::rename_order(e.core.library.as_ref().unwrap().session.catalog(), &ids)?;
     e.request_rename(ids);
     assert!(
         e.core.activity.is_busy(),
@@ -698,8 +699,8 @@ fn shots_of_rename_photos() -> anyhow::Result<()> {
             let ids: Vec<_> = library.session.photos().iter().map(|p| p.id).collect();
             let order = file_ops::rename_order(library.session.catalog(), &ids).unwrap();
             let location = library.session.catalog().location().clone();
-            e.library = Some(Box::new(library));
-            e.module = Module::Library;
+            e.set_library(library);
+            e.core.module = Module::Library;
             e.request_rename(ids);
             let cancel = e.file_ops.ordering_cancel().expect("reading");
             e.rename_ordered(location, cancel, Ok(order));

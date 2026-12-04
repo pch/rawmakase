@@ -17,9 +17,10 @@ fn develop_history_survives_reopening_the_photo() -> anyhow::Result<()> {
     drop(catalog);
     let ctx = egui::Context::default();
     let open = |editor: &mut Editor| {
-        editor.document.reset(Some(id));
-        let (generation, _) = editor.document.start_load();
+        editor.core.document.reset(Some(id));
+        let (generation, _) = editor.core.document.start_load();
         editor
+            .core
             .tx
             .send(Event::Header(Box::new(LoadedHeader {
                 from: Default::default(),
@@ -40,11 +41,11 @@ fn develop_history_survives_reopening_the_photo() -> anyhow::Result<()> {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(library::Library::load(&path, ctx.clone())?));
+    editor.set_library(library::Library::load(&path, ctx.clone())?);
     open(&mut editor);
     for exposure in [0.5, 1.] {
-        let before = editor.document.edit.recipe().clone();
-        editor.document.edit.setup_mut().exposure = exposure;
+        let before = editor.core.document.edit.recipe().clone();
+        editor.core.document.edit.setup_mut().exposure = exposure;
         editor.commit_edit(before, None);
     }
     assert!(editor.flush());
@@ -55,12 +56,12 @@ fn develop_history_survives_reopening_the_photo() -> anyhow::Result<()> {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(library::Library::load(&path, ctx.clone())?));
+    editor.set_library(library::Library::load(&path, ctx.clone())?);
     open(&mut editor);
-    assert_eq!(editor.document.edit.recipe().exposure, 1.);
-    assert_eq!(editor.document.edit.history().steps().0.len(), 2);
-    let mut recipe = editor.document.edit.recipe().clone();
-    assert!(editor.document.edit.history_mut().undo(&mut recipe));
+    assert_eq!(editor.core.document.edit.recipe().exposure, 1.);
+    assert_eq!(editor.core.document.edit.history().steps().0.len(), 2);
+    let mut recipe = editor.core.document.edit.recipe().clone();
+    assert!(editor.core.document.edit.history_mut().undo(&mut recipe));
     assert_eq!(recipe.exposure, 0.5);
     Ok(())
 }
@@ -110,11 +111,12 @@ fn an_edited_jpeg_whose_file_changed_reopens_from_the_file() -> anyhow::Result<(
             crate::app::preferences::session::Session::default(),
             None,
         );
-        editor.library = Some(Box::new(library::Library::load(&path, ctx.clone())?));
+        editor.set_library(library::Library::load(&path, ctx.clone())?);
         let open = |editor: &mut Editor| {
-            editor.document.reset(Some(id));
-            let (generation, _) = editor.document.start_load();
+            editor.core.document.reset(Some(id));
+            let (generation, _) = editor.core.document.start_load();
             editor
+                .core
                 .tx
                 .send(Event::Header(Box::new(LoadedHeader {
                     from: Default::default(),
@@ -133,17 +135,27 @@ fn an_edited_jpeg_whose_file_changed_reopens_from_the_file() -> anyhow::Result<(
             editor.events(&ctx);
         };
         open(&mut editor);
-        assert_eq!(editor.document.edit.recipe().exposure, 1., "{name}");
-        assert!(!editor.document.edit.save_state().is_protected(), "{name}");
+        assert_eq!(editor.core.document.edit.recipe().exposure, 1., "{name}");
+        assert!(
+            !editor.core.document.edit.save_state().is_protected(),
+            "{name}"
+        );
 
         write(32)?;
         open(&mut editor);
-        assert_eq!(editor.document.edit.recipe().exposure, 0., "{name}");
-        assert!(editor.document.edit.save_state().is_protected(), "{name}");
+        assert_eq!(editor.core.document.edit.recipe().exposure, 0., "{name}");
         assert!(
-            editor.document.lightroom_notice.contains("Photo changed"),
+            editor.core.document.edit.save_state().is_protected(),
+            "{name}"
+        );
+        assert!(
+            editor
+                .core
+                .document
+                .lightroom_notice
+                .contains("Photo changed"),
             "{name}: {}",
-            editor.document.lightroom_notice
+            editor.core.document.lightroom_notice
         );
     }
     Ok(())
@@ -196,10 +208,11 @@ fn an_unreadable_history_protects_the_edit() -> anyhow::Result<()> {
             crate::app::preferences::session::Session::default(),
             None,
         );
-        editor.library = Some(Box::new(library::Library::load(&path, ctx.clone())?));
-        editor.document.reset(Some(id));
-        let (generation, _) = editor.document.start_load();
+        editor.set_library(library::Library::load(&path, ctx.clone())?);
+        editor.core.document.reset(Some(id));
+        let (generation, _) = editor.core.document.start_load();
         editor
+            .core
             .tx
             .send(Event::Header(Box::new(LoadedHeader {
                 from: Default::default(),
@@ -213,9 +226,9 @@ fn an_unreadable_history_protects_the_edit() -> anyhow::Result<()> {
             })))
             .unwrap();
         editor.events(&ctx);
-        assert_eq!(editor.document.edit.recipe().exposure, 1.);
-        assert!(editor.document.edit.save_state().is_protected());
-        let notice = &editor.document.lightroom_notice;
+        assert_eq!(editor.core.document.edit.recipe().exposure, 1.);
+        assert!(editor.core.document.edit.save_state().is_protected());
+        let notice = &editor.core.document.lightroom_notice;
         assert!(
             notice.contains("History") && notice.contains(why),
             "{notice}"
@@ -253,10 +266,11 @@ fn a_first_save_after_the_file_was_replaced_is_refused() -> anyhow::Result<()> {
             crate::app::preferences::session::Session::default(),
             None,
         );
-        editor.library = Some(Box::new(library::Library::load(&path, ctx.clone())?));
-        editor.document.reset(Some(id));
-        let (generation, _) = editor.document.start_load();
+        editor.set_library(library::Library::load(&path, ctx.clone())?);
+        editor.core.document.reset(Some(id));
+        let (generation, _) = editor.core.document.start_load();
         editor
+            .core
             .tx
             .send(Event::Header(Box::new(LoadedHeader {
                 from: Default::default(),
@@ -272,11 +286,11 @@ fn a_first_save_after_the_file_was_replaced_is_refused() -> anyhow::Result<()> {
         editor.events(&ctx);
 
         std::fs::write(&raw, b"another photo, same name")?;
-        let before = editor.document.edit.recipe().clone();
-        editor.document.edit.setup_mut().exposure = 1.;
+        let before = editor.core.document.edit.recipe().clone();
+        editor.core.document.edit.setup_mut().exposure = 1.;
         editor.commit_edit(before, None);
         if autosave {
-            *editor.document.edit.save_state_mut() = save_state::SaveState::Pending(
+            *editor.core.document.edit.save_state_mut() = save_state::SaveState::Pending(
                 std::time::Instant::now() - std::time::Duration::from_secs(1),
             );
             editor.autosave(&ctx);
@@ -287,13 +301,13 @@ fn a_first_save_after_the_file_was_replaced_is_refused() -> anyhow::Result<()> {
         } else {
             assert!(!editor.flush(), "autosave {autosave}");
         }
-        let catalog = editor.library.as_ref().unwrap().session.catalog();
+        let catalog = editor.core.library.as_ref().unwrap().session.catalog();
         assert!(
             catalog.edit_record(id)?.saved(&raw)?.is_none(),
             "autosave {autosave}: the replaced file got the edit"
         );
         assert!(
-            editor.document.edit.save_state().needs_save(),
+            editor.core.document.edit.save_state().needs_save(),
             "autosave {autosave}"
         );
     }
@@ -315,7 +329,7 @@ fn navigation_during_a_gesture_cannot_dirty_the_next_document() {
         None,
         |r| r.exposure = 1.25,
     );
-    editor.core.presets.preview = Some(editor.document.edit.recipe().clone());
+    editor.core.presets.preview = Some(editor.core.document.edit.recipe().clone());
     editor.view.crop_drag = Some(crate::app::develop::tools::crop_drag::CropDrag::new(
         [0., 0., 1., 1.],
         None,
@@ -329,11 +343,11 @@ fn navigation_during_a_gesture_cannot_dirty_the_next_document() {
     );
     editor.release_gesture(crate::app::develop::gestures::id::INSPECTOR);
     editor.reconcile_view();
-    assert!(!editor.document.edit.save_state().needs_save());
-    assert!(!editor.document.edit.history().can_undo());
-    assert!(!editor.document.edit.history().in_gesture());
+    assert!(!editor.core.document.edit.save_state().needs_save());
+    assert!(!editor.core.document.edit.history().can_undo());
+    assert!(!editor.core.document.edit.history().in_gesture());
     assert!(editor.core.gestures.is_empty());
-    assert!(editor.document.full().is_none());
+    assert!(editor.core.document.full().is_none());
     assert!(editor.core.presets.preview.is_none());
     assert!(editor.view.crop_drag.is_none());
 }
@@ -370,19 +384,25 @@ fn changing_a_setting_in_a_panel_that_is_off_turns_it_back_on() {
     });
     // An edit made in a panel that was off turns that panel back on.
     editor.change_edit(None, |r| r.effects.gray_mix[0] = 0.3);
-    let r = editor.document.edit.recipe();
+    let r = editor.core.document.edit.recipe();
     assert_eq!(r.panels.state(Panel::BlackWhiteMix), PanelState::On);
     // Other panels stay off, and render, so export, at their defaults.
     assert_eq!(r.panels.state(Panel::Detail), PanelState::Off);
     editor.change_edit(None, |r| r.exposure = 0.5);
     assert_eq!(
-        editor.document.edit.recipe().panels.state(Panel::Detail),
+        editor
+            .core
+            .document
+            .edit
+            .recipe()
+            .panels
+            .state(Panel::Detail),
         PanelState::Off
     );
     // The edit and its switch are one step, undone together.
     editor.undo();
     editor.undo();
-    let r = editor.document.edit.recipe();
+    let r = editor.core.document.edit.recipe();
     assert_eq!(r.effects.gray_mix[0], 0.);
     assert_eq!(r.panels.state(Panel::BlackWhiteMix), PanelState::Off);
 }
@@ -451,7 +471,7 @@ fn develop_opens_photos_with_the_edit_the_catalog_resolves() -> anyhow::Result<(
     editor.core.set_raw_defaults(Arc::new(
         crate::raw_defaults::DevelopDefaults::with_presets(Default::default(), |_| None),
     ));
-    editor.library = Some(Box::new(library));
+    editor.set_library(library);
     for ((id, path), origin) in ids
         .iter()
         .zip([Origin::Saved, Origin::Lightroom, Origin::Defaults])
@@ -459,7 +479,7 @@ fn develop_opens_photos_with_the_edit_the_catalog_resolves() -> anyhow::Result<(
         editor.open_raw(path.clone(), Some(*id));
         // Opened once the decode is in: the header and profiles come before it.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while editor.document.full().is_none() {
+        while editor.core.document.full().is_none() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "{} not opened",
@@ -469,6 +489,7 @@ fn develop_opens_photos_with_the_edit_the_catalog_resolves() -> anyhow::Result<(
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let record = editor
+            .core
             .library
             .as_ref()
             .unwrap()
@@ -478,13 +499,13 @@ fn develop_opens_photos_with_the_edit_the_catalog_resolves() -> anyhow::Result<(
         let resolved = edits::resolve(
             &record,
             path,
-            editor.document.metadata.as_ref().unwrap(),
-            &editor.document.profiles,
+            editor.core.document.metadata.as_ref().unwrap(),
+            &editor.core.document.profiles,
             editor.core.raw_defaults(),
         )?;
         assert_eq!(resolved.origin, origin);
         assert_eq!(
-            *editor.document.edit.recipe(),
+            *editor.core.document.edit.recipe(),
             resolved.recipe,
             "{origin:?}"
         );
@@ -501,7 +522,7 @@ fn reconcile_view_is_pure_frame_free_and_idempotent() {
 
     let ctx = egui::Context::default();
     let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
-    editor.document.set_image(Arc::new(CameraImage {
+    editor.core.document.set_image(Arc::new(CameraImage {
         recovered: Default::default(),
         width: 16,
         height: 16,
@@ -518,15 +539,18 @@ fn reconcile_view_is_pure_frame_free_and_idempotent() {
     }));
     // Stale tool state: FilmBase open while recipe has no negative conversion.
     editor.view.set_tool(Tool::FilmBase);
-    let recipe_before = editor.document.edit.recipe().clone();
-    let steps_before = editor.document.edit.history().steps().0.len();
+    let recipe_before = editor.core.document.edit.recipe().clone();
+    let steps_before = editor.core.document.edit.history().steps().0.len();
 
     // Opening Crop changes `render_modes().crop`, so `reconcile_view` schedules once.
     editor.reconcile_view();
     assert!(editor.view.is(Tool::None));
-    assert_eq!(*editor.document.edit.recipe(), recipe_before);
-    assert_eq!(editor.document.edit.history().steps().0.len(), steps_before);
-    assert!(!editor.document.edit.save_state().needs_save());
+    assert_eq!(*editor.core.document.edit.recipe(), recipe_before);
+    assert_eq!(
+        editor.core.document.edit.history().steps().0.len(),
+        steps_before
+    );
+    assert!(!editor.core.document.edit.save_state().needs_save());
 
     editor.view.set_tool(Tool::Crop);
     let gen_before = editor.preview.task.id();
@@ -570,7 +594,7 @@ fn editor_tick_enforces_gesture_lease_focus_loss_and_occluded_dial_deadlines() {
         Some(Duration::from_millis(300)),
         "tick must schedule wake for remaining dial deadline"
     );
-    assert_eq!(editor.document.edit.history().steps().1, 0);
+    assert_eq!(editor.core.document.edit.history().steps().1, 0);
 
     editor.edit_gesture(
         dial,
@@ -581,13 +605,13 @@ fn editor_tick_enforces_gesture_lease_focus_loss_and_occluded_dial_deadlines() {
         |r| r.exposure = 1.0,
     );
     editor.tick(HostState::occluded(t0 + Duration::from_millis(500)));
-    assert_eq!(editor.document.edit.history().steps().1, 1);
-    assert_eq!(editor.document.edit.current_gesture(), None);
+    assert_eq!(editor.core.document.edit.history().steps().1, 1);
+    assert_eq!(editor.core.document.edit.current_gesture(), None);
 
     // 2. Pointer hold clears cleanly on focus loss without stranding a gesture.
     let drag = GestureId::next();
     editor.edit_gesture(drag, HoldKind::Pointer, None, |r| r.contrast = 25.0);
-    assert_eq!(editor.document.edit.current_gesture(), Some(drag));
+    assert_eq!(editor.core.document.edit.current_gesture(), Some(drag));
     editor.tick(HostState {
         now: t0 + Duration::from_millis(600),
         visible: true,
@@ -596,8 +620,8 @@ fn editor_tick_enforces_gesture_lease_focus_loss_and_occluded_dial_deadlines() {
         closing: false,
         text_focused: false,
     });
-    assert_eq!(editor.document.edit.current_gesture(), None);
-    assert_eq!(editor.document.edit.history().steps().1, 2);
+    assert_eq!(editor.core.document.edit.current_gesture(), None);
+    assert_eq!(editor.core.document.edit.history().steps().1, 2);
 }
 
 #[test]
@@ -608,7 +632,7 @@ fn reset_paste_snapshot_and_history_jump_schedule_renders() {
 
     let ctx = egui::Context::default();
     let (mut editor, _) = editor_with_blue_photo(&ctx, Default::default(), true);
-    let start_mark = editor.document.edit.history().start();
+    let start_mark = editor.core.document.edit.history().start();
 
     // 1. Establish a baseline edit and capture its settings for Paste.
     editor.change_edit(None, |r| r.exposure = 1.25);
@@ -629,7 +653,7 @@ fn reset_paste_snapshot_and_history_jump_schedule_renders() {
 
     // 3. Paste Settings must schedule a render and bump automation.revision.
     editor.paste_settings();
-    assert_eq!(editor.document.edit.recipe().exposure, 1.25);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 1.25);
     assert_ne!(
         editor.preview.task.id(),
         task_after_reset,
@@ -640,15 +664,15 @@ fn reset_paste_snapshot_and_history_jump_schedule_renders() {
     let rev_after_paste = editor.core.automation.revision;
 
     // 4. Applying a Snapshot must schedule a render and bump automation.revision.
-    let mut snap_recipe = editor.document.edit.recipe().clone();
+    let mut snap_recipe = editor.core.document.edit.recipe().clone();
     snap_recipe.exposure = -0.75;
-    editor.document.snapshots.list.push(Snapshot {
+    editor.core.document.snapshots.list.push(Snapshot {
         id: 1,
         name: "Darker".into(),
         settings: SnapshotSettings::Recipe(Box::new(snap_recipe)),
     });
     editor.apply_snapshot(1);
-    assert_eq!(editor.document.edit.recipe().exposure, -0.75);
+    assert_eq!(editor.core.document.edit.recipe().exposure, -0.75);
     assert_ne!(
         editor.preview.task.id(),
         task_after_paste,
@@ -660,7 +684,7 @@ fn reset_paste_snapshot_and_history_jump_schedule_renders() {
 
     // 5. Clicking a History row (`jump_history`) must schedule a render and bump automation.revision.
     assert!(editor.jump_history(start_mark));
-    assert_eq!(editor.document.edit.recipe().exposure, 0.0);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 0.0);
     assert_ne!(
         editor.preview.task.id(),
         task_after_snap,
@@ -700,8 +724,8 @@ fn tone_curve_histogram_releases_when_decoded_photo_becomes_none() {
 
     // Frame 2: next photo opens (not yet decoded, `document.full() == None`) while
     // the Tone Curve panel stays expanded -> previous photo's request/cache must release.
-    editor.document.close();
-    assert!(editor.document.full().is_none());
+    editor.core.document.close();
+    assert!(editor.core.document.full().is_none());
     draw_frame(&mut editor);
     assert!(
         editor.core.curve_histogram.is_released(),
@@ -726,7 +750,7 @@ fn shortcut_opening_crop_in_same_frame_as_panel_edit_keeps_remembered_crop() {
         .unwrap();
     editor.view.aspect_carried = false;
     editor.view.aspect_read = false;
-    assert_eq!(editor.document.edit.recipe().crop, [0., 0., 1., 1.]);
+    assert_eq!(editor.core.document.edit.recipe().crop, [0., 0., 1., 1.]);
 
     // Press `R` in a full draw pass: `develop_shortcuts` opens Crop, and
     // `ensure_aspect_read` runs before panel drafts are cloned.
@@ -758,7 +782,7 @@ fn shortcut_opening_crop_in_same_frame_as_panel_edit_keeps_remembered_crop() {
     );
     output.textures_delta.clear();
     assert!(editor.view.is(Tool::Crop));
-    let expected_crop = editor.document.edit.recipe().crop;
+    let expected_crop = editor.core.document.edit.recipe().crop;
     assert_ne!(
         expected_crop,
         [0., 0., 1., 1.],
@@ -775,15 +799,15 @@ fn shortcut_opening_crop_in_same_frame_as_panel_edit_keeps_remembered_crop() {
         None,
         draft,
     );
-    assert_eq!(editor.document.edit.recipe().crop, expected_crop);
-    assert_eq!(editor.document.edit.recipe().exposure, 0.5);
+    assert_eq!(editor.core.document.edit.recipe().crop, expected_crop);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 0.5);
 }
 
 #[test]
 fn stale_draft_cannot_overwrite_newer_edit_or_document() {
     let ctx = egui::Context::default();
     let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
-    editor.document.open(None);
+    editor.core.document.open(None);
 
     // 1. A draft forked before another edit is rejected rather than overwriting it.
     let mut stale = editor.begin_draft();
@@ -796,12 +820,12 @@ fn stale_draft_cannot_overwrite_newer_edit_or_document() {
         None,
         stale,
     ));
-    assert_eq!(editor.document.edit.recipe().contrast, 0.4);
-    assert_eq!(editor.document.edit.recipe().exposure, 0.0);
+    assert_eq!(editor.core.document.edit.recipe().contrast, 0.4);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 0.0);
 
     // 2. A draft forked before switching documents is rejected on the next document.
     let mut from_prev = editor.begin_draft();
-    editor.document.open(None);
+    editor.core.document.open(None);
     from_prev.exposure = 1.0;
     assert!(!editor.commit_pointer_draft(
         crate::app::develop::gestures::id::INSPECTOR,
@@ -810,5 +834,5 @@ fn stale_draft_cannot_overwrite_newer_edit_or_document() {
         None,
         from_prev,
     ));
-    assert_eq!(editor.document.edit.recipe().exposure, 0.0);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 0.0);
 }

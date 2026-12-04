@@ -8,16 +8,16 @@ fn quitting_saves_an_edit_still_waiting_for_autosave() -> anyhow::Result<()> {
     // exit hook sees it; the close guard's flush never runs.
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
     let path = d.path().join("photos/a.RAF");
-    e.module = Module::Develop;
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.opened_at(path.clone());
-    let before = e.document.edit.recipe().clone();
-    e.document.edit.setup_mut().exposure = 0.7;
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.opened_at(path.clone());
+    let before = e.core.document.edit.recipe().clone();
+    e.core.document.edit.setup_mut().exposure = 0.7;
     e.commit_edit(before, None);
-    assert!(e.document.edit.save_state().needs_save());
+    assert!(e.core.document.edit.save_state().needs_save());
     eframe::App::on_exit(&mut e, None);
-    assert!(!e.document.edit.save_state().needs_save());
-    let library = e.library.as_ref().unwrap();
+    assert!(!e.core.document.edit.save_state().needs_save());
+    let library = e.core.library.as_ref().unwrap();
     let saved = library.session.catalog().load_edit(ids[0], &path)?.unwrap();
     assert_eq!(saved.recipe.exposure, 0.7);
     Ok(())
@@ -27,12 +27,12 @@ fn quitting_saves_an_edit_still_waiting_for_autosave() -> anyhow::Result<()> {
 /// saves stall, as on a network share that stopped answering.
 fn editor_with_a_stalled_catalog() -> anyhow::Result<(tempfile::TempDir, Editor)> {
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    e.module = Module::Develop;
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.opened_at(d.path().join("photos/a.RAF"));
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.opened_at(d.path().join("photos/a.RAF"));
     e.core.autosave = crate::app::develop::autosave::Autosave::stalled();
-    let before = e.document.edit.recipe().clone();
-    e.document.edit.setup_mut().exposure = 0.7;
+    let before = e.core.document.edit.recipe().clone();
+    e.core.document.edit.setup_mut().exposure = 0.7;
     e.commit_edit(before, None);
     Ok((d, e))
 }
@@ -74,7 +74,7 @@ fn quitting_gives_up_on_a_save_the_catalog_does_not_answer() -> anyhow::Result<(
     let started = std::time::Instant::now();
     e.exit_within(std::time::Duration::from_millis(100));
     assert!(started.elapsed() < std::time::Duration::from_secs(30));
-    assert!(e.document.edit.save_state().needs_save());
+    assert!(e.core.document.edit.save_state().needs_save());
     Ok(())
 }
 
@@ -94,7 +94,7 @@ fn closing_while_the_catalog_does_not_answer_keeps_the_window_open() -> anyhow::
     // Closes once the save is done, without asking again.
     assert!(e.core.close.is_waiting_for_work());
     assert!(e.core.close.deadline().is_none());
-    assert!(e.document.edit.save_state().needs_save());
+    assert!(e.core.document.edit.save_state().needs_save());
     Ok(())
 }
 
@@ -306,28 +306,28 @@ fn a_quit_with_an_edit_whose_next_save_fails_keeps_the_window_open() -> anyhow::
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(l));
-    editor.document.catalog_photo = Some(id);
-    editor.document.opened_at(photo.clone());
-    editor.document.edit.save_state_mut().mark_changed();
+    editor.set_library(l);
+    editor.core.document.catalog_photo = Some(id);
+    editor.core.document.opened_at(photo.clone());
+    editor.core.document.edit.save_state_mut().mark_changed();
     assert!(editor.flush());
     assert!(!editor.quitting_would_cut_off_work());
     // A copy shown keeps its saved name as the draft: nothing to save. A name
     // being typed is saved by the guard too.
-    let library = editor.library.as_mut().unwrap();
+    let mut library = editor.library_host().unwrap();
     let copy = library.create_virtual_copy(id)?.value;
     let saved_name = library.photo(copy).unwrap().copy_name.clone();
     library.set_copy_name_draft(copy, &saved_name);
     assert!(!editor.quitting_would_cut_off_work());
     editor
-        .library
-        .as_mut()
+        .library_host()
         .unwrap()
         .set_copy_name_draft(copy, "B&W");
     assert!(editor.quitting_would_cut_off_work());
-    editor.library.as_mut().unwrap().discard_drafts();
+    editor.library_host().unwrap().discard_drafts();
     // The catalog stops taking edits; the next change is not saved yet.
     editor
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -338,7 +338,7 @@ fn a_quit_with_an_edit_whose_next_save_fails_keeps_the_window_open() -> anyhow::
             "CREATE TRIGGER no_edits BEFORE UPDATE OF recipe ON photos
              BEGIN SELECT RAISE(ABORT, 'read-only'); END;",
         )?;
-    editor.document.edit.change(None, |r| r.exposure = 1.);
+    editor.core.document.edit.change(None, |r| r.exposure = 1.);
     assert!(editor.quitting_would_cut_off_work());
     // The close the Dock's quit turns into: the guard tries to save, fails, and asks.
     let mut output = ctx.run_ui(close_request(), |ui| editor.pending_work(ui.ctx()));
@@ -349,8 +349,9 @@ fn a_quit_with_an_edit_whose_next_save_fails_keeps_the_window_open() -> anyhow::
             .contains(&egui::ViewportCommand::CancelClose)
     );
     assert!(editor.core.close.is_confirming_work());
-    assert!(editor.document.edit.save_state().needs_save());
+    assert!(editor.core.document.edit.save_state().needs_save());
     let saved = editor
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -605,7 +606,7 @@ fn stalled_autosave_close_without_saving_preserves_quit_answer() -> anyhow::Resu
     assert!(!e.core.close.is_confirming_work());
     assert!(!e.core.close.is_waiting_for_work());
     assert!(e.core.close.quit_answered());
-    assert!(!e.document.edit.save_state().needs_save());
+    assert!(!e.core.document.edit.save_state().needs_save());
 
     // The re-requested close skips both Ask before quitting and the stalled save.
     let commands = run_pending_work(e, close_request());
@@ -623,11 +624,12 @@ fn save_failed_never_auto_closes_and_close_without_saving_proceeds() -> anyhow::
     use egui_kittest::kittest::Queryable;
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
     let photo = d.path().join("photos/a.RAF");
-    e.module = Module::Develop;
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.opened_at(photo);
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.opened_at(photo);
     e.core.close.set_confirm_quit(true);
-    e.library
+    e.core
+        .library
         .as_ref()
         .unwrap()
         .session
@@ -637,7 +639,7 @@ fn save_failed_never_auto_closes_and_close_without_saving_proceeds() -> anyhow::
             "CREATE TRIGGER fail_edits BEFORE UPDATE OF recipe ON photos
              BEGIN SELECT RAISE(ABORT, 'read-only'); END;",
         )?;
-    e.document.edit.change(None, |r| r.exposure = 1.);
+    e.core.document.edit.change(None, |r| r.exposure = 1.);
 
     // Ask before quitting, then answer Quit.
     assert!(
@@ -724,9 +726,9 @@ fn close_anyway_button_arms_one_shot_override_and_closes() {
 fn macos_terminate_routing_and_exit_deadline_contract() -> anyhow::Result<()> {
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
     let photo = d.path().join("photos/a.RAF");
-    e.module = Module::Develop;
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.opened_at(photo);
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.opened_at(photo);
 
     // Table of conditions that force macOS `terminate:` through the close guard.
     assert!(!e.quitting_would_cut_off_work() && !e.core.close.confirm_quit());

@@ -172,8 +172,8 @@ fn fixture_with(names: &[&str], deadline: Duration) -> Fixture {
             (p.id, p.path.clone())
         })
         .collect();
-    editor.library = Some(Box::new(library));
-    editor.module = Module::Library;
+    editor.set_library(library);
+    editor.core.module = Module::Library;
     editor.onboarding.visible = false;
     let folder = dir.path().join("example");
     std::fs::create_dir(&folder).unwrap();
@@ -204,7 +204,7 @@ fn fixture(names: &[&str]) -> Fixture {
 }
 
 fn select(e: &mut Editor, ids: &[PhotoId]) {
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.select(ids.first().copied());
     if let Some(last) = ids.last().filter(|_| ids.len() > 1) {
         library.select_range_to(*last);
@@ -271,7 +271,8 @@ fn waiting(e: &Editor, _: &[Outcome]) -> bool {
 }
 
 fn exposure(e: &Editor, photo: &(PhotoId, PathBuf)) -> Option<f32> {
-    e.library
+    e.core
+        .library
         .as_ref()
         .unwrap()
         .session
@@ -447,7 +448,7 @@ fn a_proposal_applies_to_the_photos_still_as_read_and_refuses_the_rest() {
     e.run_extension_command(&format!("{ID}/brighten"), RunBy::Key)
         .unwrap();
     read_target(e);
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library
         .edit_metadata(
             ids[2],
@@ -473,6 +474,7 @@ fn a_proposal_applies_to_the_photos_still_as_read_and_refuses_the_rest() {
     assert_eq!(exposure(e, &f.photos[2]), None);
     // One History step, named after the command.
     let history = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -507,7 +509,13 @@ fn a_photo_not_open_reads_as_develop_would_open_it() {
         f.photos[1].clone(),
         f.photos[2].clone(),
     );
-    let catalog = e.library.as_mut().unwrap().session.catalog_mut_for_tests();
+    let catalog = e
+        .core
+        .library
+        .as_mut()
+        .unwrap()
+        .session
+        .catalog_mut_for_tests();
     // b has only its Lightroom edit; c one that can't be read.
     for (photo, text) in [
         (&b, "s = { Exposure2012 = 0.25 }"),
@@ -654,14 +662,12 @@ fn a_token_is_refused_whole_once_its_catalog_is_closed_switched_or_read_again() 
         .unwrap()
         .add_folder(f.photos[0].1.parent().unwrap())
         .unwrap();
-    let first = e.library.take();
-    e.library = Some(Box::new(
-        crate::app::library::Library::load(&other, e.context.clone()).unwrap(),
-    ));
+    let first = e.core.library.take();
+    e.set_library(crate::app::library::Library::load(&other, e.context.clone()).unwrap());
     let switched = propose_refused(e, proposal(&token, a, 1.0));
     assert_eq!(switched.code, ErrorCode::StaleTarget);
     // Closed.
-    e.library = None;
+    e.core.library = None;
     assert_eq!(
         propose_refused(e, proposal(&token, a, 1.0)).code,
         ErrorCode::StaleTarget
@@ -669,9 +675,9 @@ fn a_token_is_refused_whole_once_its_catalog_is_closed_switched_or_read_again() 
     // The photos removed and added again (under new ids, though an older
     // release may give the same ones back): the catalog is read again, and the
     // token's generation is gone.
-    e.library = first;
+    e.core.library = first;
     let token = e.read_photos(&[a]).unwrap().token;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     let folder = library.session.folders()[0].id;
     let catalog = library.session.catalog_mut_for_tests();
     catalog.remove_folders(&[folder]).unwrap();
@@ -682,6 +688,7 @@ fn a_token_is_refused_whole_once_its_catalog_is_closed_switched_or_read_again() 
         ErrorCode::StaleTarget
     );
     let again = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -710,12 +717,12 @@ fn a_photo_open_in_develop_is_checked_against_its_live_state() {
     open(e, &photo);
     let proposed = propose_now(e, proposal(&first, photo.0, 0.7), "Brighten");
     assert_eq!(proposed.applied, vec![photo.0.0]);
-    assert!((e.document.edit.recipe().exposure - 0.7).abs() < 1e-6);
-    let steps = e.document.edit.history().steps().0;
+    assert!((e.core.document.edit.recipe().exposure - 0.7).abs() < 1e-6);
+    let steps = e.core.document.edit.history().steps().0;
     assert_eq!(steps.last().unwrap().name, "Brighten");
     // That change isn't saved yet: the second read no longer describes the
     // photo, and is refused.
-    assert!(e.document.edit.save_state().needs_save());
+    assert!(e.core.document.edit.save_state().needs_save());
     let proposed = propose_now(e, proposal(&second, photo.0, 1.0), "Brighten");
     assert_eq!(
         refused(&proposed),
@@ -731,21 +738,21 @@ fn a_photo_open_in_develop_is_checked_against_its_live_state() {
         refused(&proposed),
         vec![(photo.0.0, ErrorCode::StaleTarget)]
     );
-    assert!((e.document.edit.recipe().exposure - 0.7).abs() < 1e-6);
+    assert!((e.core.document.edit.recipe().exposure - 0.7).abs() < 1e-6);
     // Read from Develop and still as read: applied.
     let live = e.read_open_photo().unwrap().token;
     let proposed = propose_now(e, proposal(&live, photo.0, 0.9), "Brighten");
     assert_eq!(proposed.applied, vec![photo.0.0]);
-    assert!((e.document.edit.recipe().exposure - 0.9).abs() < 1e-6);
+    assert!((e.core.document.edit.recipe().exposure - 0.9).abs() < 1e-6);
 }
 
 /// Opens `photo` in Develop and waits until it has loaded.
 fn open(e: &mut Editor, photo: &(PhotoId, PathBuf)) {
     let ctx = e.context.clone();
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     e.open_raw(photo.1.clone(), Some(photo.0));
     let until = Instant::now() + Duration::from_secs(30);
-    while e.document.loading() || e.document.full().is_none() {
+    while e.core.document.loading() || e.core.document.full().is_none() {
         assert!(Instant::now() < until, "the photo never opened");
         e.events(&ctx);
         std::thread::sleep(Duration::from_millis(5));
@@ -759,7 +766,8 @@ fn saved_edit(e: &mut Editor, photo: &(PhotoId, PathBuf), exposure: f32) {
         exposure,
         ..Default::default()
     };
-    e.library
+    e.core
+        .library
         .as_mut()
         .unwrap()
         .session
@@ -795,7 +803,8 @@ fn a_develop_read_of_a_protected_photo_is_refused_once_the_photo_is_left() {
     saved_edit(e, &a, 0.3);
     open(e, &a);
     let token = read_then_leave(e, &b, |e| {
-        e.document
+        e.core
+            .document
             .edit
             .save_state_mut()
             .protect("its masks can't be read".into());
@@ -815,8 +824,8 @@ fn a_develop_read_of_settings_not_saved_is_refused_once_the_photo_is_left() {
     // Settings changed with no History step and nothing to save, as a gesture
     // that left none: the read sees settings the catalog doesn't hold.
     let token = read_then_leave(e, &b, |e| {
-        e.document.edit.setup_mut().contrast = 40.;
-        assert!(!e.document.edit.save_state().needs_save());
+        e.core.document.edit.setup_mut().contrast = 40.;
+        assert!(!e.core.document.edit.save_state().needs_save());
     });
     let proposed = propose_now(e, proposal(&token, a.0, 1.0), "Brighten");
     assert_eq!(refused(&proposed), vec![(a.0.0, ErrorCode::StaleTarget)]);
@@ -882,15 +891,15 @@ fn reading_an_open_photo_that_failed_to_load_gives_its_error_and_reads_no_file()
     let a = f.photos[0].clone();
     std::fs::write(&a.1, b"not a photo at all, only some text").unwrap();
     let ctx = e.context.clone();
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     e.open_raw(a.1.clone(), Some(a.0));
     let until = Instant::now() + Duration::from_secs(30);
-    while e.document.loading() {
+    while e.core.document.loading() {
         assert!(Instant::now() < until, "the load never ended");
         e.events(&ctx);
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(e.document.metadata.is_none(), "the load failed");
+    assert!(e.core.document.metadata.is_none(), "the load failed");
     // The file is a photo now: a read that opened it would see one.
     picture(&a.1, 120);
     let read = e.read_open_photo().unwrap();
@@ -927,7 +936,8 @@ fn a_rendered_photos_temp_and_tint_read_and_apply_as_its_sliders_show_them() {
     };
     for photo in [&a, &b] {
         let identity = crate::storage::Identity::read(&photo.1).unwrap();
-        e.library
+        e.core
+            .library
             .as_mut()
             .unwrap()
             .session
@@ -957,7 +967,7 @@ fn a_rendered_photos_temp_and_tint_read_and_apply_as_its_sliders_show_them() {
     );
     assert_eq!(proposed.applied, vec![a.0.0], "{proposed:?}");
     let saved = |e: &Editor, photo: &(PhotoId, PathBuf)| {
-        let library = e.library.as_ref().unwrap();
+        let library = e.core.library.as_ref().unwrap();
         let catalog = library.session.catalog();
         let r = catalog
             .load_edit(photo.0, &photo.1)
@@ -977,7 +987,7 @@ fn a_rendered_photos_temp_and_tint_read_and_apply_as_its_sliders_show_them() {
         "Tint",
     );
     assert_eq!(proposed.applied, vec![b.0.0], "{proposed:?}");
-    let r = e.document.edit.recipe();
+    let r = e.core.document.edit.recipe();
     assert_eq!((r.incremental_temperature, r.incremental_tint), (25., -5.));
     let read = e.read_open_photo().unwrap();
     assert_eq!(wb(&read), (json!(25.0), json!(-5.0)));
@@ -998,7 +1008,7 @@ fn a_proposal_for_the_open_photo_and_others_is_one_undo() {
     let proposed = propose_now(e, both, "Brighten");
     assert_eq!(proposed.applied, vec![a.0.0, b.0.0], "{proposed:?}");
     settle(e);
-    assert!((e.document.edit.recipe().exposure - 0.6).abs() < 1e-6);
+    assert!((e.core.document.edit.recipe().exposure - 0.6).abs() < 1e-6);
     assert_eq!(exposure(e, &b), Some(0.6));
     assert_eq!(
         e.core.undo_log.len().0,
@@ -1008,8 +1018,8 @@ fn a_proposal_for_the_open_photo_and_others_is_one_undo() {
     // One Undo takes back both photos.
     e.undo();
     settle(e);
-    assert_eq!(e.document.catalog_photo, Some(a.0));
-    assert_eq!(e.document.edit.recipe().exposure, 0.);
+    assert_eq!(e.core.document.catalog_photo, Some(a.0));
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.);
     assert_eq!(exposure(e, &b), None);
     let _ = ctx;
 }
@@ -1029,7 +1039,7 @@ fn develop_takes_no_edit_while_a_proposal_with_the_open_photo_runs() {
     open(e, &a);
     // The key edits Develop when nothing runs: the test reaches Exposure.
     step_exposure(e);
-    let stepped = e.document.edit.recipe().exposure;
+    let stepped = e.core.document.edit.recipe().exposure;
     assert!(stepped > 0., "the key reached Exposure");
     assert!(e.flush());
     // Brighten on both, the open photo among them: its worker holds, before
@@ -1039,7 +1049,7 @@ fn develop_takes_no_edit_while_a_proposal_with_the_open_photo_runs() {
     // Neither a key nor a control request edits the photo the worker is
     // about to write.
     step_exposure(e);
-    assert_eq!(e.document.edit.recipe().exposure, stepped);
+    assert_eq!(e.core.document.edit.recipe().exposure, stepped);
     let ctx = e.context.clone();
     let set =
         crate::app::shell::commands::Command::new(crate::app::shell::commands::Operation::Set(
@@ -1047,15 +1057,15 @@ fn develop_takes_no_edit_while_a_proposal_with_the_open_photo_runs() {
             3.0,
         ));
     assert_eq!(e.execute_command(set, &ctx).unwrap_err().code, "busy");
-    assert_eq!(e.document.edit.recipe().exposure, stepped);
-    assert!(!e.document.edit.save_state().needs_save());
+    assert_eq!(e.core.document.edit.recipe().exposure, stepped);
+    assert!(!e.core.document.edit.save_state().needs_save());
     barrier.wait();
     let outcomes = pump(e, "Brighten", |_, o| result(o, "Brighten").is_some());
     assert!(result(&outcomes, "Brighten").unwrap().is_ok());
     settle(e);
     // What Develop shows is what was written.
     let written = stepped + 0.5;
-    assert!((e.document.edit.recipe().exposure - written).abs() < 1e-4);
+    assert!((e.core.document.edit.recipe().exposure - written).abs() < 1e-4);
     assert!((exposure(e, &a).unwrap() - written).abs() < 1e-4);
 }
 
@@ -1066,8 +1076,8 @@ fn settle(e: &mut Editor) {
     let until = Instant::now() + Duration::from_secs(30);
     loop {
         e.events(&ctx);
-        let loaded = e.document.catalog_photo.is_none()
-            || (!e.document.loading() && e.document.full().is_some());
+        let loaded = e.core.document.catalog_photo.is_none()
+            || (!e.core.document.loading() && e.core.document.full().is_some());
         if !e.core.activity.is_busy() && loaded {
             return;
         }
@@ -1112,7 +1122,7 @@ fn a_proposal_for_photos_not_open_runs_on_a_worker_and_is_answered_when_it_is_do
     assert!(result(&outcomes, "Brighten").is_none());
     assert!(e.core.extensions.working(ID));
     assert_eq!(exposure(e, &f.photos[0]), None);
-    let revision = |e: &Editor| e.library.as_ref().unwrap().session.query_revision();
+    let revision = |e: &Editor| e.core.library.as_ref().unwrap().session.query_revision();
     let before = revision(e);
     barrier.wait();
     let outcomes = pump(e, "Brighten", |_, o| result(o, "Brighten").is_some());
@@ -1791,7 +1801,7 @@ fn the_run_button_applies_a_proposal_for_the_open_photo() {
     let proposed: Proposed =
         serde_json::from_value(result(&outcomes, "Brighten").unwrap().clone().unwrap()).unwrap();
     assert_eq!(proposed.applied, vec![a.0.0], "{proposed:?}");
-    assert!((e.document.edit.recipe().exposure - 0.5).abs() < 1e-6);
+    assert!((e.core.document.edit.recipe().exposure - 0.5).abs() < 1e-6);
     assert!(!e.preferences.open, "Run shows the photo it changes");
 }
 

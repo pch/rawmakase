@@ -94,10 +94,10 @@ fn the_status_line_lists_the_running_analyses_and_catalog_work_in_order() {
     let mut e = editor();
     assert!(e.running_work().is_empty());
     e.core.set_catalog_work(Some("Opening the catalog…".into()));
-    e.document.straighten.start();
-    e.document.upright.start();
-    e.document.camera_look.start();
-    e.document.auto.start();
+    e.core.document.straighten.start();
+    e.core.document.upright.start();
+    e.core.document.camera_look.start();
+    e.core.document.auto.start();
     assert_eq!(
         keys(&e),
         ["auto", "camera look", "upright", "straighten", "catalog"]
@@ -114,8 +114,8 @@ fn the_status_line_lists_the_running_analyses_and_catalog_work_in_order() {
         ]
     );
     // Gone once each ends.
-    e.document.auto.invalidate();
-    e.document.upright.invalidate();
+    e.core.document.auto.invalidate();
+    e.core.document.upright.invalidate();
     e.core.set_catalog_work(None);
     assert_eq!(keys(&e), ["camera look", "straighten"]);
 }
@@ -124,29 +124,29 @@ fn the_status_line_lists_the_running_analyses_and_catalog_work_in_order() {
 fn work_with_a_place_of_its_own_is_not_in_the_status_line_and_does_not_block_closing() {
     let mut e = editor();
     // Develop's load shows on the photo; it neither blocks closing nor shows here.
-    e.document.start_load();
+    e.core.document.start_load();
     assert!(e.running_work().is_empty());
     assert_eq!(e.closing_waits_for(), None);
     // An analysis blocks no close either.
-    e.document.auto.start();
+    e.core.document.auto.start();
     assert_eq!(e.closing_waits_for(), None);
 }
 
 #[test]
 fn edited_previews_slow_down_for_develops_load_and_a_commands_output_only() {
     let mut e = editor();
-    e.module = Module::Library;
+    e.core.module = Module::Library;
     assert_eq!(e.preview_pace(), Pace::Full);
-    e.document.start_load();
+    e.core.document.start_load();
     assert_eq!(e.preview_pace(), Pace::Background);
-    e.document.invalidate_load();
+    e.core.document.invalidate_load();
     assert_eq!(e.preview_pace(), Pace::Full);
     e.core.automation.hold_running_output();
     assert_eq!(e.preview_pace(), Pace::Background);
     e.core.automation.cancel_outputs();
     assert_eq!(e.preview_pace(), Pace::Full);
     // Work that renders nothing leaves them at full pace.
-    e.document.auto.start();
+    e.core.document.auto.start();
     e.core.set_catalog_work(Some("Opening the catalog…".into()));
     assert!(
         e.core
@@ -155,7 +155,7 @@ fn edited_previews_slow_down_for_develops_load_and_a_commands_output_only() {
     );
     assert_eq!(e.preview_pace(), Pace::Full);
     // Develop in front: always in the background.
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     assert_eq!(e.preview_pace(), Pace::Background);
 }
 

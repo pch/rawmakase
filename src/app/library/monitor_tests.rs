@@ -53,15 +53,14 @@ fn red_library(names: &[&str]) -> Result<(tempfile::TempDir, Library)> {
     Ok((directory, library))
 }
 
-fn wait_for_thumbnail(library: &mut Library, path: &Path) {
-    let ctx = library.ctx.clone();
+fn wait_for_thumbnail(library: &mut Library, ctx: &egui::Context, path: &Path) {
     let started = std::time::Instant::now();
     while !library.cache.thumbs().contains_key(path) {
         assert!(started.elapsed() < std::time::Duration::from_secs(20));
         std::thread::sleep(std::time::Duration::from_millis(5));
         library.cache.poll();
     }
-    library.sync_textures(&ctx);
+    library.sync_textures(ctx);
 }
 
 /// Issue 550 and a chosen profile on macOS: Develop converted its pixels to
@@ -69,7 +68,7 @@ fn wait_for_thumbnail(library: &mut Library, path: &Path) {
 #[test]
 fn grid_thumbnails_are_converted_to_the_monitor_profile() -> Result<()> {
     let (_directory, mut library) = red_library(&["a.png"])?;
-    let ctx = library.ctx.clone();
+    let ctx = egui::Context::default();
     let photo = library.session.photos()[0].clone();
     let expected = on_monitor(&display_p3());
     assert!(!close(expected, RED), "the profile moves the color");
@@ -78,7 +77,7 @@ fn grid_thumbnails_are_converted_to_the_monitor_profile() -> Result<()> {
     library
         .cache
         .request_thumbnail_in(PreviewSlot::Grid, &photo.path);
-    wait_for_thumbnail(&mut library, &photo.path);
+    wait_for_thumbnail(&mut library, &ctx, &photo.path);
     let texture = library.texture(&photo).unwrap().clone();
     let got = uploaded(&ctx, &texture);
     assert!(close(got, expected), "{got:?} is not {expected:?}");
@@ -89,7 +88,7 @@ fn grid_thumbnails_are_converted_to_the_monitor_profile() -> Result<()> {
     library
         .cache
         .request_thumbnail_in(PreviewSlot::Grid, &photo.path);
-    wait_for_thumbnail(&mut library, &photo.path);
+    wait_for_thumbnail(&mut library, &ctx, &photo.path);
     let texture = library.texture(&photo).unwrap().clone();
     // Within the preview cache's JPEG rounding.
     let got = uploaded(&ctx, &texture);
@@ -228,7 +227,7 @@ fn develops_thumbnail_is_converted_on_the_worker() -> Result<()> {
 #[test]
 fn the_loupe_and_its_zoomed_region_are_converted() -> Result<()> {
     let (_directory, mut library) = red_library(&["a.png"])?;
-    let ctx = library.ctx.clone();
+    let ctx = egui::Context::default();
     library.wait_for_availability();
     let photo = library.session.photos()[0].clone();
     library.select(Some(photo.id));
@@ -253,8 +252,9 @@ fn the_loupe_and_its_zoomed_region_are_converted() -> Result<()> {
         .clear();
     };
     frame(&mut library);
-    library.loupe.wait(&ctx);
+    library.ui.loupe.wait(&ctx);
     let texture = library
+        .ui
         .loupe
         .texture()
         .cloned()
@@ -264,20 +264,26 @@ fn the_loupe_and_its_zoomed_region_are_converted() -> Result<()> {
     assert!(close(got, expected), "{got:?} is not {expected:?}");
 
     library
+        .ui
         .loupe
         .regions
         .request(photo.id, &photo.path, None, [0.5, 0.5], [32, 32], 1.);
-    library.loupe.regions.wait();
-    let (region, _) = library.loupe.regions.region.clone().expect("a region");
+    library.ui.loupe.regions.wait();
+    let (region, _) = library.ui.loupe.regions.region.clone().expect("a region");
     let got = [region.pixels()[0], region.pixels()[1], region.pixels()[2]];
     assert!(close(got, expected), "{got:?} is not {expected:?}");
 
     library.set_display(None);
-    assert!(library.loupe.texture().is_none());
-    assert!(library.loupe.regions.region.is_none());
+    assert!(library.ui.loupe.texture().is_none());
+    assert!(library.ui.loupe.regions.region.is_none());
     frame(&mut library);
-    library.loupe.wait(&ctx);
-    let texture = library.loupe.texture().cloned().expect("asked for again");
+    library.ui.loupe.wait(&ctx);
+    let texture = library
+        .ui
+        .loupe
+        .texture()
+        .cloned()
+        .expect("asked for again");
     let got = uploaded(&ctx, &texture);
     assert!(close(got, RED), "{got:?} is not {RED:?}");
     Ok(())
@@ -288,17 +294,26 @@ fn the_loupe_and_its_zoomed_region_are_converted() -> Result<()> {
 #[test]
 fn the_library_converts_to_the_profile_develop_uses() -> Result<()> {
     let (_directory, library) = red_library(&["a.png"])?;
-    let ctx = library.ctx.clone();
+    let ctx = egui::Context::default();
     let mut editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
-    editor.library = Some(Box::new(library));
+    editor.set_library(library);
     editor.view.monitor = crate::app::preferences::monitor::MonitorProfile::Custom(display_p3());
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| editor.draw(ui));
     output.textures_delta.clear();
-    assert_eq!(editor.library.as_ref().unwrap().cache.display, p3());
+    assert_eq!(editor.core.library.as_ref().unwrap().cache.display, p3());
     editor.view.monitor = crate::app::preferences::monitor::MonitorProfile::Srgb;
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| editor.draw(ui));
     output.textures_delta.clear();
-    assert!(!editor.library.as_ref().unwrap().cache.display.converts());
+    assert!(
+        !editor
+            .core
+            .library
+            .as_ref()
+            .unwrap()
+            .cache
+            .display
+            .converts()
+    );
     Ok(())
 }
 

@@ -8,7 +8,7 @@ use crate::app::Editor;
 use crate::app::Module;
 use crate::app::history::Step;
 use crate::app::library::undo_commands::CollectionTreeCommand;
-use crate::app::library::{Library, Place};
+use crate::app::library::{LibraryCore, Place};
 use crate::catalog::PhotoId;
 use anyhow::Result;
 
@@ -31,88 +31,15 @@ impl Editor {
     /// Moves the changes Library and Develop made into the log, in the order
     /// they were made.
     pub(in crate::app) fn sync_undo(&mut self) {
-        let photo = self.document.catalog_photo;
-        let history = self.document.edit.history().id();
-        let recorded = self.document.edit.take_recorded();
+        let recorded = self.core.sync_undo_core();
         for change in &recorded {
             self.note_for_auto_sync(change);
-        }
-        let mut commands: Vec<(u64, Command)> = recorded
-            .into_iter()
-            .map(|change| {
-                (
-                    change.sequence,
-                    Command::Develop {
-                        photo,
-                        history,
-                        source: self.document.file.clone(),
-                        change: Box::new(change),
-                        synced: None,
-                    },
-                )
-            })
-            .collect();
-        if let Some(library) = &mut self.library {
-            let develop = if self.module == Module::Library {
-                None
-            } else {
-                photo
-            };
-            commands.extend(library.take_done().into_iter().map(|change| {
-                (
-                    change.sequence,
-                    Command::Metadata {
-                        change: Box::new(change),
-                        develop,
-                    },
-                )
-            }));
-            commands.extend(
-                library
-                    .take_collection_done()
-                    .into_iter()
-                    .map(|change| (change.sequence, Command::Collection(Box::new(change)))),
-            );
-            commands.extend(
-                library
-                    .take_tree_done()
-                    .into_iter()
-                    .map(|change| (change.sequence, Command::CollectionTree(Box::new(change)))),
-            );
-            commands.extend(
-                library
-                    .take_stack_done()
-                    .into_iter()
-                    .map(|change| (change.sequence, Command::Stack(Box::new(change)))),
-            );
-            commands.extend(
-                library
-                    .take_keyword_done()
-                    .into_iter()
-                    .map(|change| (change.sequence, Command::Keywords(Box::new(change)))),
-            );
-            commands.extend(
-                library
-                    .take_smart_done()
-                    .into_iter()
-                    .map(|change| (change.sequence, Command::SmartRules(Box::new(change)))),
-            );
-            commands.extend(
-                library
-                    .take_descriptive_done()
-                    .into_iter()
-                    .map(|change| (change.sequence, Command::Descriptive(Box::new(change)))),
-            );
-        }
-        commands.sort_by_key(|(sequence, _)| *sequence);
-        for (_, command) in commands {
-            self.core.undo_log.push(command);
         }
     }
     /// Records a drag still in progress as a step, in the log, so it is undone in
     /// its place; the rest of the drag becomes a step of its own.
     pub(in crate::app) fn finish_gesture(&mut self) {
-        self.document.edit.finish_gesture();
+        self.core.document.edit.finish_gesture();
         self.sync_turn_state();
         self.sync_undo();
     }
@@ -135,11 +62,11 @@ impl Editor {
     /// painted and not sent, or step History back. The toolbar and the menu
     /// offer it by this.
     pub(in crate::app) fn can_undo(&self) -> bool {
-        self.can_undo_ai_stroke() || self.core.undo_log.can_undo()
+        self.can_undo_ai_stroke() || self.core.can_undo_core()
     }
     /// Whether Redo would do something now, as [`Editor::can_undo`].
     pub(in crate::app) fn can_redo(&self) -> bool {
-        self.can_redo_ai_stroke() || self.core.undo_log.can_redo()
+        self.can_redo_ai_stroke() || self.core.can_redo_core()
     }
     pub(in crate::app) fn redo(&mut self) {
         if self.redo_ai_stroke() {
@@ -311,12 +238,12 @@ impl Editor {
                 };
                 // The History that recorded it goes back to the exact state;
                 // the same photo opened again since gets the recipe as a step.
-                let same_history = self.document.edit.history().id() == *history;
+                let same_history = self.core.document.edit.history().id() == *history;
                 // A file replaced since the change was made gets none of it.
                 let reopened = photo.is_some()
-                    && self.document.catalog_photo == *photo
-                    && self.document.path.is_some()
-                    && self.document.file == *source;
+                    && self.core.document.catalog_photo == *photo
+                    && self.core.document.path.is_some()
+                    && self.core.document.file == *source;
                 if same_history || reopened {
                     // The other photos first: a failure there leaves all as it was.
                     let restored = match synced {
@@ -326,15 +253,15 @@ impl Editor {
                     if restored == SyncRestored::Failed {
                         return false;
                     }
-                    self.module = Module::Develop;
+                    self.core.module = Module::Develop;
                     let step = Step::new(verb, "");
                     if same_history {
-                        self.document.edit.restore(at, target, step);
+                        self.core.document.edit.restore(at, target, step);
                     } else {
-                        self.document.edit.set(target, step);
+                        self.core.document.edit.set(target, step);
                     }
                     // Not a change of its own for the log.
-                    self.document.edit.take_recorded();
+                    self.core.document.edit.take_recorded();
                     self.clear_hover_preview();
                     self.ensure_analysis();
                     self.schedule();
@@ -359,7 +286,7 @@ impl Editor {
                 if !self.flush() {
                     return false;
                 }
-                let Some(library) = &mut self.library else {
+                let Some(library) = &mut self.core.library else {
                     return false;
                 };
                 let Some(path) = library.photo(id).map(|p| p.path.clone()) else {
@@ -409,7 +336,7 @@ impl Editor {
                     SyncRestored::Done => {}
                     SyncRestored::Failed => return false,
                     SyncRestored::UsedUp => {
-                        let Some(library) = &mut self.library else {
+                        let Some(library) = &mut self.core.library else {
                             return false;
                         };
                         if let Err(e) = library
@@ -443,7 +370,7 @@ impl Editor {
         if !self.flush() {
             return SyncRestored::Failed;
         }
-        let Some(library) = &mut self.library else {
+        let Some(library) = &mut self.core.library else {
             return SyncRestored::Failed;
         };
         let side = match direction {
@@ -477,7 +404,7 @@ impl Editor {
                 return SyncRestored::Failed;
             }
         }
-        if let Some(library) = &mut self.library {
+        if let Some(library) = &mut self.core.library {
             library.edits_changed(sync.edits.iter().map(|e| e.id));
         }
         let changed: Vec<_> = sync.edits.iter().map(|e| e.id).collect();
@@ -508,14 +435,14 @@ impl Editor {
         summary: &str,
         place: &Place,
         develop: Option<PhotoId>,
-        write: impl FnOnce(&mut Library) -> Result<()>,
+        write: impl FnOnce(&mut LibraryCore) -> Result<()>,
     ) -> bool {
         // Leaving the open photo saves it first; if that fails, the command
         // stays and the save error stays on the top bar.
         if !self.flush() {
             return false;
         }
-        let Some(library) = &mut self.library else {
+        let Some(library) = &mut self.core.library else {
             return false;
         };
         if let Err(e) = write(library) {
@@ -525,8 +452,8 @@ impl Editor {
         match develop {
             Some(photo) => self.show_in_develop(photo),
             None => {
-                self.module = Module::Library;
-                if let Some(library) = &mut self.library {
+                self.core.module = Module::Library;
+                if let Some(library) = &mut self.core.library {
                     library.go_to_place(place);
                 }
             }
@@ -536,9 +463,9 @@ impl Editor {
     }
     /// Shows `photo` in Develop, keeping its edit when it is already open.
     fn show_in_develop(&mut self, photo: PhotoId) {
-        if self.document.catalog_photo == Some(photo) && self.document.path.is_some() {
-            self.module = Module::Develop;
-            if let Some(library) = &mut self.library {
+        if self.core.document.catalog_photo == Some(photo) && self.core.document.path.is_some() {
+            self.core.module = Module::Develop;
+            if let Some(library) = &mut self.core.library {
                 library.make_active(photo);
             }
         } else {

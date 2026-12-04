@@ -1,0 +1,293 @@
+//! Headless two-tier [`AppCore::tick`] orchestration (`HostState -> TickSchedule`)
+//! usable by any desktop frontend (`egui`, native macOS AppKit/SwiftUI, or tests)
+//! with zero GUI crate dependencies.
+use crate::app::core::AppCore;
+use crate::app::shell::host::{HostState, TickSchedule};
+use crate::app::worker::Event;
+use crate::session::Module;
+
+#[cfg_attr(not(test), expect(dead_code, reason = "headless AppCore API"))]
+impl AppCore {
+    /// Drives one headless desktop tick against `host`, returning when the host
+    /// next needs to wake [`AppCore`] even if no worker event arrives.
+    ///
+    /// Two-tier scheduling:
+    /// - **Ungated tier** runs on every tick (even when the window is occluded
+    ///   or minimized): core worker events, gesture lease deadlines, undo sync,
+    ///   autosave due check, freed-memory release, editable-build pacing, and
+    ///   library sidecar writer polling.
+    /// - **Visible tier** runs only when `host.visible` is `true`: preview
+    ///   polling, smart-collection and background-reader polling, import burst
+    ///   stacking, and update reply polling.
+    pub(in crate::app) fn tick(&mut self, host: HostState) -> TickSchedule {
+        let prev_now = self.begin_tick(host);
+        let _unhandled = self.tick_ungated_core(host);
+        if host.visible {
+            self.tick_visible_core();
+        }
+        self.end_tick(prev_now, host.now)
+    }
+
+    /// Ungated core tick tier. Returns any frontend-bound worker [`Event`]s
+    /// drained from `self.rx` that were not consumed by [`AppCore`].
+    pub(in crate::app) fn tick_ungated_core(&mut self, host: HostState) -> Vec<Event> {
+        let remaining = self.drain_core_events();
+        let _ = self.tick_gestures_core(host);
+        self.sync_undo_core();
+        self.autosave_core_at(host.now);
+        if let Some(after) = self.poll_freed(host.now) {
+            self.schedule_after(after);
+        }
+        let pace = self.core_preview_pace(false);
+        self.editable_builds.set_pace(pace);
+        if let Some(library) = self.library.as_mut() {
+            library.poll_sidecar_writer();
+            self.messages.absorb(&mut library.messages);
+        }
+        remaining
+    }
+
+    /// Visible core tick tier: polls Library previews, smart collections,
+    /// background metadata/capture/checksum readers, and import burst stacking.
+    pub(in crate::app) fn tick_visible_core(&mut self) {
+        let busy = self.session.checksums_paused || self.core_work_pauses_checksums();
+        let pace = self.core_preview_pace(false);
+        let stack_bursts = self.module == Module::Library
+            && !self.activity.is_busy()
+            && !self.close.is_confirming_work();
+        if let Some(library) = self.library.as_mut() {
+            library.session.pause_checksums(busy);
+            library.set_preview_pace(pace);
+            library.poll_previews();
+            if stack_bursts {
+                library.make_import_stacks();
+            }
+            self.messages.absorb(&mut library.messages);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::core::AppCoreInit;
+    use crate::app::develop::gestures::HoldKind;
+    use crate::app::develop::model_installer::Installer as ModelInstaller;
+    use crate::app::develop::profile_download_state::Downloads as ProfileDownloads;
+    use crate::app::library::undo_commands::Edit;
+    use crate::app::preferences::session::{CatalogPlace, Session, SessionState};
+    use crate::app::shell::commands::types::{Command, Operation, Target};
+    use crate::app::shell::commands_core::CoreCommandOutcome;
+    use crate::app::shell::host::{DialogRunner, HostDialogResult, HostState, Wake};
+    use crate::app::shell::undo_core::UndoStepOutcome;
+    use crate::app::worker::{Loader, RenderBackend, reference_loader, renderer_with_backend};
+    use crate::catalog::Catalog;
+    use crate::catalog_session::CatalogSession;
+    use crate::edit_session::GestureId;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    };
+    use std::time::{Duration, Instant};
+
+    fn headless_core(now: Instant) -> (AppCore, Arc<AtomicUsize>) {
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let w = Arc::clone(&wakes);
+        let wake: Wake = Arc::new(move || {
+            w.fetch_add(1, Ordering::Relaxed);
+        });
+        let (tx, rx) = mpsc::channel();
+        let libraries = crate::libraries::Libraries::default();
+        let decode_cache = libraries.decoded.clone();
+        let loader = Loader::new(
+            tx.clone(),
+            wake.clone(),
+            decode_cache.clone(),
+            libraries.clone(),
+        );
+        let renderer = renderer_with_backend(tx.clone(), wake.clone(), RenderBackend::Cpu);
+        let reference = reference_loader(tx.clone(), wake.clone(), decode_cache, libraries.clone());
+        let ai_loupe = crate::app::worker::Latest::new(
+            |_: crate::app::develop::ai_denoise_state::CachedLoad| {},
+        );
+        let export_backend = Arc::new(crate::develop::ExportBackend::cpu_only());
+        let session = Session::default();
+        let updates = crate::app::shell::updates_state::Updates::new(&session, None);
+        let preview_builds = crate::app::library::preview_build_worker::PreviewBuilds::new(
+            session.standard_preview_size(),
+            session.discard_one_to_one_after(),
+            Arc::clone(&export_backend),
+        );
+        let dialog_runner: DialogRunner = Arc::new(|_, done| done(HostDialogResult::Cancelled));
+        let stand_in_tx = tx.clone();
+        let stand_ins = crate::app::develop::stand_in::StandIns::new(
+            move |stand_in| {
+                let _ = stand_in_tx.send(Event::StandIn(Box::new(stand_in)));
+            },
+            wake.clone(),
+            crate::catalog_environment::previews().clone(),
+        );
+        let session_state = SessionState::new(
+            &session,
+            None,
+            None,
+            CatalogPlace::of(&session),
+            true,
+            Default::default(),
+            false,
+        );
+        let core = AppCore::new(AppCoreInit {
+            wake: wake.clone(),
+            now,
+            dialog_runner,
+            confirm_quit: false,
+            libraries: libraries.clone(),
+            watermarks: Default::default(),
+            keyword_sets: Default::default(),
+            ai_denoise: crate::ai_denoise::Service::new(
+                libraries.ai_denoise.clone(),
+                Default::default(),
+            ),
+            ai_denoise_model: ModelInstaller::new(
+                std::env::temp_dir().join("rawmakase-headless-models"),
+            ),
+            ai_loupe,
+            lensfun: crate::app::develop::lensfun::Lensfun::suggesting(
+                false,
+                libraries.lensfun.clone(),
+            ),
+            loader,
+            renderer,
+            reference_loader: reference,
+            updates,
+            preview_builds,
+            export_backend,
+            copies: crate::app::worker::editable_preview::decoder(libraries),
+            stand_ins,
+            raw_defaults: Arc::new(Default::default()),
+            profile_library: String::new(),
+            preset_list: false,
+            look_list: false,
+            profile_menu: Default::default(),
+            profile_download: ProfileDownloads::default(),
+            panels: Default::default(),
+            session: session_state,
+            tx,
+            rx,
+        });
+        (core, wakes)
+    }
+
+    #[test]
+    fn headless_app_core_edits_gestures_undo_commands_tick_and_exit() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos)?;
+        std::fs::write(photos.join("a.ARW"), b"synthetic raw a")?;
+        std::fs::write(photos.join("b.ARW"), b"synthetic raw b")?;
+        let catalog_path = dir.path().join("headless.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+
+        let start = Instant::now();
+        let (mut core, _wakes) = headless_core(start);
+
+        // 1. Open catalog headlessly via CatalogReady event through tick()
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+        core.tx
+            .send(Event::CatalogReady(Ok(Box::new(ready))))
+            .map_err(|_| anyhow::anyhow!("send failed"))?;
+        let _schedule = core.tick(HostState::occluded(start));
+        let library = core.library.as_ref().expect("catalog installed headlessly");
+        assert_eq!(library.session.photos().len(), 2);
+        let first = library.session.photos()[0].id;
+        assert_eq!(library.selected(), Some(first));
+
+        // 2. Headless Library metadata edit + command + undo/redo
+        let res = core.execute_core_operation(Command {
+            operation: Operation::Metadata {
+                edit: Edit::Rating(4),
+                advance: false,
+            },
+            target: Target::default(),
+        });
+        assert!(matches!(res, CoreCommandOutcome::Handled(Ok(_))));
+        assert_eq!(
+            core.library.as_ref().unwrap().photo(first).unwrap().rating,
+            4
+        );
+        assert!(core.can_undo_core());
+        assert_eq!(core.step_undo_core(false), UndoStepOutcome::Applied);
+        assert_eq!(
+            core.library.as_ref().unwrap().photo(first).unwrap().rating,
+            0
+        );
+        assert_eq!(core.step_undo_core(true), UndoStepOutcome::Applied);
+        assert_eq!(
+            core.library.as_ref().unwrap().photo(first).unwrap().rating,
+            4
+        );
+
+        // 3. Headless command state inspection & LibraryCore view/target helpers
+        let state = core.command_state_core(Default::default());
+        assert_eq!(state.mode, "library");
+        assert!(core.core_closing_waits_for().is_none());
+        assert!(core.core_running_work().is_empty());
+        assert_eq!(core.library.as_ref().unwrap().shown_count(), 2);
+        core.library.as_mut().unwrap().open_loupe_view();
+        assert!(core.library.as_ref().unwrap().loupe_open());
+        assert_eq!(
+            core.resolve_photo_target(crate::app::shell::commands::types::PhotoTarget::Id(first))
+                .unwrap(),
+            first
+        );
+        let fwd = core.execute_core_operation(Command::new(Operation::Action(
+            crate::app::shell::commands::types::Action::Reset,
+        )));
+        assert!(
+            matches!(fwd, CoreCommandOutcome::Frontend(cmd) if matches!(cmd.operation, Operation::Action(_)))
+        );
+
+        // 4. Headless Develop edit, timed gesture deadline in TickSchedule, stale EditDraft rejection
+        let draft = core.begin_draft_core();
+        let (changed, _) = core.change_edit_core(None, |r| r.exposure = 1.25);
+        assert!(changed);
+        assert_eq!(core.document.edit.recipe().exposure, 1.25);
+        // Stale draft from before the change must be rejected!
+        let (applied, _) =
+            core.commit_pointer_draft_core(GestureId::reserved(1), false, false, None, draft);
+        assert!(!applied, "stale EditDraft must not overwrite newer edit");
+        assert_eq!(core.document.edit.recipe().exposure, 1.25);
+
+        // Timed gesture schedules exact deadline via two-tier tick(HostState)
+        let deadline = start + Duration::from_millis(250);
+        let (g_changed, _) = core.edit_gesture_core(
+            GestureId::reserved(2),
+            HoldKind::Timed { deadline },
+            None,
+            |r| r.contrast = 20.0,
+        );
+        assert!(g_changed);
+        let sched = core.tick(HostState::visible_at(start + Duration::from_millis(50)));
+        assert!(
+            sched
+                .next_deadline
+                .is_some_and(|d| d <= Duration::from_millis(200)),
+            "expected timed gesture wake <= 200ms, got {sched:?}"
+        );
+        // Advance past deadline -> gesture finishes and joins undo log
+        let _ = core.tick(HostState::visible_at(deadline + Duration::from_millis(10)));
+        assert_eq!(core.document.edit.current_gesture(), None);
+        assert_eq!(core.step_undo_core(false), UndoStepOutcome::Applied);
+        assert_eq!(core.document.edit.recipe().contrast, 0.0);
+
+        // 5. Clean headless shutdown
+        let waited = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
+        assert_eq!(
+            waited.detached, 0,
+            "all core workers stopped cleanly: {waited:?}"
+        );
+        Ok(())
+    }
+}

@@ -70,8 +70,8 @@ fn editor_with_scenes(
             (p.id, p.path.clone())
         })
         .collect();
-    e.library = Some(Box::new(library));
-    e.module = Module::Library;
+    e.set_library(library);
+    e.core.module = Module::Library;
     e.onboarding.visible = false;
     Ok((d, e, ids))
 }
@@ -95,8 +95,8 @@ fn open(e: &mut Editor, photo: &Photo) {
 
 /// The open photo decoded in full, with nothing still to land on its edit.
 fn settled(e: &Editor) -> bool {
-    let d = &e.document;
-    !e.document.loading()
+    let d = &e.core.document;
+    !e.core.document.loading()
         && d.full().is_some_and(|im| !im.fast)
         && d.pending_lightroom.is_none()
         && !d.auto.is_running()
@@ -108,7 +108,7 @@ fn settled(e: &Editor) -> bool {
 
 /// Selects the photos from the first of `ids` to the last, the last one active.
 fn select(e: &mut Editor, ids: &[PhotoId]) {
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.select(ids.first().copied());
     if let Some(last) = ids.last().filter(|_| ids.len() > 1) {
         library.select_range_to(*last);
@@ -122,7 +122,7 @@ fn finish_batch(e: &mut Editor) {
 }
 
 fn saved(e: &Editor, photo: &Photo) -> Option<crate::model::recipe::Recipe> {
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     let edit = library
         .session
         .catalog()
@@ -176,7 +176,7 @@ fn library_auto_settings_key_applies_to_the_whole_selection() -> anyhow::Result<
     let ids: Vec<_> = photos.iter().map(|p| p.0).collect();
     let auto = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
     // Nothing selected: nothing to apply to.
-    e.library.as_mut().unwrap().select(None);
+    e.core.library.as_mut().unwrap().select(None);
     assert_eq!(e.batch_target_count(), 0);
     press(&mut e, egui::Key::U, auto);
     assert!(!e.core.activity.is_busy());
@@ -205,13 +205,14 @@ fn library_auto_settings_key_applies_to_the_whole_selection() -> anyhow::Result<
     );
     // Plain U unflags the selection, as before.
     select(&mut e, &ids[2..]);
-    e.library
+    e.core
+        .library
         .as_mut()
         .unwrap()
         .edit_selection(crate::app::library::photo_metadata::Edit::Flag(1), false)?;
     press(&mut e, egui::Key::U, egui::Modifiers::NONE);
     assert!(!e.core.activity.is_busy());
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert_eq!(
         library.photo(ids[2]).unwrap().flag,
         0,
@@ -256,6 +257,7 @@ fn library_rotate_keys_turn_the_whole_selection_in_one_step() -> anyhow::Result<
     }
     assert!(saved(&e, &photos[2]).is_none());
     let history = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -307,7 +309,7 @@ fn quick_develop_requests_apply_to_the_selection() -> anyhow::Result<()> {
     for photo in &photos {
         assert_eq!(saved(&e, photo).unwrap().exposure, 0.5);
     }
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     let history = library
         .session
         .catalog()
@@ -342,10 +344,10 @@ fn batch_auto_settings_matches_develops_auto() -> anyhow::Result<()> {
         editor_with_scenes(&[("a.png", 0.45), ("b.png", 0.45), ("c.png", 0.9)])?;
     open(&mut e, &photos[0]);
     e.start_auto(crate::app::worker::AutoKind::Settings);
-    wait(&mut e, "Auto", |e| !e.document.auto.is_running());
-    let develop = e.document.edit.recipe().clone();
+    wait(&mut e, "Auto", |e| !e.core.document.auto.is_running());
+    let develop = e.core.document.edit.recipe().clone();
     assert_ne!(develop.exposure, 0.);
-    e.module = Module::Library;
+    e.core.module = Module::Library;
     select(&mut e, &[photos[1].0, photos[2].0]);
     e.start_batch(BatchChange::AutoSettings);
     finish_batch(&mut e);
@@ -401,7 +403,7 @@ fn batch_preset_matches_the_preset_clicked_in_develop() -> anyhow::Result<()> {
         crate::model::panels::PanelState::Off,
     );
     {
-        let library = e.library.as_mut().unwrap();
+        let library = e.core.library.as_mut().unwrap();
         for (id, path) in &photos {
             library.session.save_edit(
                 *id,
@@ -419,10 +421,10 @@ fn batch_preset_matches_the_preset_clicked_in_develop() -> anyhow::Result<()> {
         open(&mut e, develop_photo);
         e.apply_preset(i)?;
         wait(&mut e, "the preset's analysis", settled);
-        let develop = e.document.edit.recipe().clone();
+        let develop = e.core.document.edit.recipe().clone();
         assert_ne!(develop, start, "{}", presets[i].name);
         // The same preset on the other photo, from the Library.
-        e.module = Module::Library;
+        e.core.module = Module::Library;
         select(&mut e, &[batch_photo.0]);
         e.quick_develop_request(super::QuickRequest::Preset(i));
         finish_batch(&mut e);
@@ -447,12 +449,12 @@ fn the_open_photo_is_saved_first_and_opens_again() -> anyhow::Result<()> {
     e.change_edit(None, |r| {
         r.effects.clarity = 0.4;
     });
-    assert!(e.document.edit.save_state().needs_save());
-    e.module = Module::Library;
+    assert!(e.core.document.edit.save_state().needs_save());
+    e.core.module = Module::Library;
     select(&mut e, &ids);
     // Cancelled: nothing changes, and the open photo keeps its edit, now saved.
     e.start_batch(BatchChange::AutoSettings);
-    assert!(!e.document.edit.save_state().needs_save());
+    assert!(!e.core.document.edit.save_state().needs_save());
     assert_eq!(saved(&e, &photos[0]).unwrap().effects.clarity, 0.4);
     assert!(e.core.activity.batch().unwrap().cancel());
     finish_batch(&mut e);
@@ -463,17 +465,17 @@ fn the_open_photo_is_saved_first_and_opens_again() -> anyhow::Result<()> {
     );
     assert_eq!(saved(&e, &photos[0]).unwrap().exposure, 0.);
     assert!(saved(&e, &photos[1]).is_none());
-    assert!(!e.document.loading());
-    assert_eq!(e.document.edit.recipe().effects.clarity, 0.4);
+    assert!(!e.core.document.loading());
+    assert_eq!(e.core.document.edit.recipe().effects.clarity, 0.4);
     // Applied: the open photo opens again with Auto, its clarity kept.
     e.start_batch(BatchChange::AutoSettings);
     finish_batch(&mut e);
-    assert!(e.document.loading(), "the open photo opens again");
+    assert!(e.core.document.loading(), "the open photo opens again");
     wait(&mut e, "the photo to open again", settled);
     let written = saved(&e, &photos[0]).unwrap();
     assert_ne!(written.exposure, 0.);
     assert_eq!(written.effects.clarity, 0.4);
-    assert_eq!(*e.document.edit.recipe(), written);
+    assert_eq!(*e.core.document.edit.recipe(), written);
     Ok(())
 }
 
@@ -483,10 +485,10 @@ fn an_open_edit_that_cannot_be_saved_holds_the_batch() -> anyhow::Result<()> {
     let (_d, mut e, photos) = editor_with_scenes(&[("a.png", 0.3), ("b.png", 0.8)])?;
     select(&mut e, &[photos[0].0, photos[1].0]);
     // An edit of a photo no longer in the catalog: saving it fails.
-    e.document.catalog_photo = Some(PhotoId(9999));
-    e.document.opened_at(photos[0].1.clone());
-    e.document.edit.setup_mut().exposure = 0.3;
-    e.document.edit.save_state_mut().mark_changed();
+    e.core.document.catalog_photo = Some(PhotoId(9999));
+    e.core.document.opened_at(photos[0].1.clone());
+    e.core.document.edit.setup_mut().exposure = 0.3;
+    e.core.document.edit.save_state_mut().mark_changed();
     e.start_batch(BatchChange::AutoSettings);
     assert!(!e.core.activity.is_busy());
     assert!(photos.iter().all(|p| saved(&e, p).is_none()));
@@ -517,19 +519,19 @@ fn cancel_waits_for_the_worker() {
 fn a_batch_waits_for_auto_or_straighten_on_the_open_photo() -> anyhow::Result<()> {
     let (_d, mut e, photos) = editor_with_scenes(&[("a.png", 0.3), ("b.png", 0.8)])?;
     select(&mut e, &[photos[0].0, photos[1].0]);
-    e.document.catalog_photo = Some(photos[0].0);
+    e.core.document.catalog_photo = Some(photos[0].0);
     assert_eq!(e.batch_target_count(), 2);
-    let _straighten = e.document.straighten.start();
+    let _straighten = e.core.document.straighten.start();
     assert_eq!(e.batch_target_count(), 0);
     e.start_batch(BatchChange::AutoSettings);
     assert!(!e.core.activity.is_busy());
-    e.document.straighten = Default::default();
-    let _auto = e.document.auto.start();
+    e.core.document.straighten = Default::default();
+    let _auto = e.core.document.auto.start();
     assert_eq!(e.batch_target_count(), 0);
-    e.document.auto = Default::default();
+    e.core.document.auto = Default::default();
     // Not selected, the open photo holds nothing back.
     select(&mut e, &[photos[1].0]);
-    let _straighten = e.document.straighten.start();
+    let _straighten = e.core.document.straighten.start();
     assert_eq!(e.batch_target_count(), 1);
     Ok(())
 }
@@ -581,8 +583,8 @@ fn editor_with_negatives(
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.library = Some(Box::new(crate::app::library::Library::load(&path, ctx)?));
-    e.module = Module::Library;
+    e.set_library(crate::app::library::Library::load(&path, ctx)?);
+    e.core.module = Module::Library;
     e.onboarding.visible = false;
     Ok((d, e, ids))
 }
@@ -626,7 +628,7 @@ fn negative_levels_button(e: &mut Editor, click: bool) -> bool {
 }
 
 fn history_steps(e: &Editor, photo: &Photo) -> Vec<(String, String)> {
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     let history = library.session.catalog().load_history(photo.0).readable();
     history
         .unwrap()
@@ -649,7 +651,7 @@ fn quick_develops_auto_negative_levels_levels_each_converted_frame() -> anyhow::
         ("plain.png", 0.3, 1.4, false),
     ])?;
     let ids: Vec<_> = photos.iter().map(|p| p.0).collect();
-    e.library.as_mut().unwrap().select(None);
+    e.core.library.as_mut().unwrap().select(None);
     assert!(!negative_levels_button(&mut e, true));
     assert!(!e.core.activity.is_busy());
     select(&mut e, &ids);
@@ -722,8 +724,8 @@ fn auto_negative_levels_saves_the_open_photo_first() -> anyhow::Result<()> {
     e.change_edit(None, |r| {
         r.negative = Some(crate::app::testing::synced_conversion());
     });
-    assert!(e.document.edit.save_state().needs_save());
-    e.module = Module::Library;
+    assert!(e.core.document.edit.save_state().needs_save());
+    e.core.module = Module::Library;
     select(&mut e, &[photos[0].0, photos[1].0]);
     e.quick_develop_request(super::QuickRequest::NegativeLevels);
     assert_eq!(e.core.activity.batch().expect("a batch runs").counts().1, 2);
@@ -743,7 +745,7 @@ fn auto_negative_levels_saves_the_open_photo_first() -> anyhow::Result<()> {
         written.negative.as_ref().map(|n| (n.dmin, n.dmax)),
         Some((shared.dmin, shared.dmax))
     );
-    assert_eq!(*e.document.edit.recipe(), written);
+    assert_eq!(*e.core.document.edit.recipe(), written);
     Ok(())
 }
 
@@ -790,11 +792,11 @@ fn shots_of_quick_develops_auto_negative_levels() -> anyhow::Result<()> {
             |e, ctx| {
                 let library =
                     crate::app::library::Library::load(&catalog, ctx.clone()).expect("the catalog");
-                e.library = Some(Box::new(library));
-                e.module = Module::Library;
+                e.set_library(library);
+                e.core.module = Module::Library;
                 e.onboarding.visible = false;
                 if ids.is_empty() {
-                    e.library.as_mut().unwrap().select(None);
+                    e.core.library.as_mut().unwrap().select(None);
                 } else {
                     select(e, &ids);
                 }

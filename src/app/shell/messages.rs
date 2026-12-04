@@ -876,19 +876,19 @@ mod tests {
         let shows = |e: &crate::app::Editor| e.running_work().iter().any(|w| w.key == "auto");
         assert!(!shows(&e));
         // Finished, as success and failure both report.
-        let (generation, _) = e.document.auto.start();
+        let (generation, _) = e.core.document.auto.start();
         assert!(shows(&e));
-        e.document.auto.finish(generation);
+        e.core.document.auto.finish(generation);
         assert!(!shows(&e));
         // Cancelled.
-        e.document.auto.start();
-        e.document.auto.invalidate();
+        e.core.document.auto.start();
+        e.core.document.auto.invalidate();
         assert!(!shows(&e));
         // A panic in the worker: `failed` reports it, and the event ends the task.
-        e.document.auto.start();
-        let id = e.document.load_id();
+        e.core.document.auto.start();
+        let id = e.core.document.load_id();
         crate::app::task::spawn(
-            e.tx.clone(),
+            e.core.tx.clone(),
             e.core.wake.clone(),
             |_| panic!("the worker"),
             move |tx, message| {
@@ -912,8 +912,8 @@ mod tests {
             e.core.messages.line()
         );
         // The photo going takes it along.
-        e.document.auto.start();
-        e.document.reset(None);
+        e.core.document.auto.start();
+        e.core.document.reset(None);
         assert!(!shows(&e));
     }
 }

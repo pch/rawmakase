@@ -15,50 +15,9 @@ use crate::app::{Editor, task};
 use std::borrow::Cow;
 use std::time::Instant;
 
-/// A kind of work, for the table's order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum Kind {
-    Loader,
-    Renderer,
-    ReferenceLoader,
-    HdrPreview,
-    HdrHistogram,
-    CurveHistogram,
-    Vectorscope,
-    PresetThumbnails,
-    Export,
-    Sending,
-    Batch,
-    AutoSync,
-    FolderChange,
-    FileChange,
-    MergeHdr,
-    MergePano,
-    PreviewBuilds,
-    EditableBuilds,
-    StandIns,
-    Selection,
-    AiRemove,
-    AiDenoise,
-    AiLoupe,
-    Auto,
-    CameraLook,
-    Upright,
-    Straighten,
-    Lensfun,
-    MetadataReread,
-    CatalogWork,
-    Import,
-    ProfileDownload,
-    Outputs,
-    Controls,
-    Extensions,
-    FolderSync,
-    EditInWatch,
-    LibraryPreviews,
-    SidecarWrite,
-    MapTiles,
-}
+pub(in crate::app) use crate::app::work_core::{
+    AUTO_SYNC, FILE_CHANGE, FOLDER_CHANGE, Kind, OUTPUT, SENDING, SIDECAR_SAVE,
+};
 
 /// What the close guard calls work that closing waits for.
 #[derive(Clone, Copy)]
@@ -69,22 +28,6 @@ enum Label {
     /// Only waits while an explicit manual Save Metadata to Files batch runs.
     ManualSidecarSave,
 }
-
-/// What the close guard calls a manual Save Metadata to Files batch.
-pub(in crate::app) const SIDECAR_SAVE: &str = "saving metadata to files";
-
-/// What the close guard calls an export or preview a control command started.
-/// `pending_work` matches on these names to offer what can be done instead.
-pub(in crate::app) const OUTPUT: &str = "the output the control socket asked for";
-/// What the close guard calls a folder change.
-pub(in crate::app) const FOLDER_CHANGE: &str = "the folder change";
-/// What the close guard calls a file operation.
-pub(in crate::app) const FILE_CHANGE: &str = "the file operation";
-/// What the close guard calls Send To's deliveries still sending files to an
-/// export destination.
-pub(in crate::app) const SENDING: &str = "the files being sent";
-/// What the close guard calls Auto Sync writing the other selected photos.
-pub(in crate::app) const AUTO_SYNC: &str = "Auto Sync";
 
 /// One kind of work and its policy.
 struct Row {
@@ -121,7 +64,7 @@ const WORK: &[Row] = &[
     // Shows on the photo (its badge) and the Develop toolbar's spinner.
     Row {
         kind: Kind::Loader,
-        running: Some(|e| e.document.loading()),
+        running: Some(|e| e.core.document.loading()),
         closing: None,
         status: None,
         slows_previews: true,
@@ -388,7 +331,8 @@ const WORK: &[Row] = &[
         running: None,
         closing: None,
         status: Some(|e| {
-            e.document
+            e.core
+                .document
                 .auto
                 .is_running()
                 .then(|| work("auto", "Working out Auto settings…"))
@@ -402,7 +346,7 @@ const WORK: &[Row] = &[
         running: None,
         closing: None,
         status: Some(|e| {
-            e.document.camera_look.is_running().then(|| {
+            e.core.document.camera_look.is_running().then(|| {
                 work(
                     "camera look",
                     "Fitting the camera's look to its JPEG preview…",
@@ -418,7 +362,8 @@ const WORK: &[Row] = &[
         running: None,
         closing: None,
         status: Some(|e| {
-            e.document
+            e.core
+                .document
                 .upright
                 .is_running()
                 .then(|| work("upright", "Analysing for Upright…"))
@@ -432,7 +377,8 @@ const WORK: &[Row] = &[
         running: None,
         closing: None,
         status: Some(|e| {
-            e.document
+            e.core
+                .document
                 .straighten
                 .is_running()
                 .then(|| work("straighten", "Looking for a horizon…"))
@@ -460,7 +406,8 @@ const WORK: &[Row] = &[
         running: None,
         closing: None,
         status: Some(|e| {
-            e.library
+            e.core
+                .library
                 .as_ref()
                 .is_some_and(|l| l.rereading())
                 .then(|| work("metadata", "Reading metadata from files…"))
@@ -576,7 +523,8 @@ const WORK: &[Row] = &[
         slows_previews: false,
         pauses_checksums: false,
         stop: Some(|e, _| {
-            e.library
+            e.core
+                .library
                 .as_mut()
                 .map(|library| library.close_previews())
                 .unwrap_or_default()
@@ -587,10 +535,15 @@ const WORK: &[Row] = &[
     // stay persisted in `sidecar_pending` and resume on next open if cut off.
     Row {
         kind: Kind::SidecarWrite,
-        running: Some(|e| e.library.as_ref().is_some_and(|l| l.sidecar_writer_busy())),
+        running: Some(|e| {
+            e.core
+                .library
+                .as_ref()
+                .is_some_and(|l| l.sidecar_writer_busy())
+        }),
         closing: Some(Label::ManualSidecarSave),
         status: Some(|e| {
-            let (manual, done, total) = e.library.as_ref()?.sidecar_progress()?;
+            let (manual, done, total) = e.core.library.as_ref()?.sidecar_progress()?;
             // Manual batches draw their own top-bar progress with Stop.
             if manual || total == 0 {
                 return None;
@@ -603,7 +556,8 @@ const WORK: &[Row] = &[
         slows_previews: false,
         pauses_checksums: false,
         stop: Some(|e, _| {
-            e.library
+            e.core
+                .library
                 .as_mut()
                 .map(|library| vec![library.close_sidecar_writer()])
                 .unwrap_or_default()
@@ -618,9 +572,8 @@ const WORK: &[Row] = &[
         slows_previews: false,
         pauses_checksums: false,
         stop: Some(|e, _| {
-            e.library
-                .as_mut()
-                .map(|library| library.close_map())
+            e.library_host()
+                .map(|mut library| library.close_map())
                 .unwrap_or_default()
         }),
     },
@@ -644,6 +597,7 @@ impl Editor {
                     .batch()
                     .map(|b| b.name().to_string().into()),
                 Label::ManualSidecarSave => self
+                    .core
                     .library
                     .as_ref()
                     .is_some_and(|l| l.sidecar_manual_running())

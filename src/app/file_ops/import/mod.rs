@@ -402,6 +402,7 @@ impl Editor {
             return;
         }
         let Some(catalog) = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
@@ -439,14 +440,19 @@ impl Editor {
         // The folder last imported from is scanned at once: listing the
         // drives can wait on a stalled network mount.
         if dialog.settings.source.is_some() {
-            dialog.rescan(&self.tx, &self.core.wake);
+            dialog.rescan(&self.core.tx, &self.core.wake);
         }
         // Tests choose their sources: this computer's drives are no part of them.
         #[cfg(test)]
         let attached = Vec::new;
         #[cfg(not(test))]
         let attached = crate::platform::volume::attached;
-        scan::list_volumes(dialog.id, attached, self.tx.clone(), self.core.wake.clone());
+        scan::list_volumes(
+            dialog.id,
+            attached,
+            self.core.tx.clone(),
+            self.core.wake.clone(),
+        );
         self.file_ops.state = State::Importing(Box::new(dialog));
     }
 
@@ -454,7 +460,7 @@ impl Editor {
     /// source, unless one was chosen meanwhile, in place of the folder last
     /// imported from.
     pub(in crate::app) fn import_drives(&mut self, dialog: u64, drives: Vec<Drive>) {
-        let (events, wake) = (self.tx.clone(), self.core.wake.clone());
+        let (events, wake) = (self.core.tx.clone(), self.core.wake.clone());
         let State::Importing(d) = &mut self.file_ops.state else {
             return;
         };
@@ -574,7 +580,7 @@ impl Editor {
         let import = d.request(&inputs);
         let reader = d.catalog_reader.take();
         crate::app::task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let catalog = match reader {
@@ -671,8 +677,8 @@ impl Editor {
             self.file_ops.state = State::Importing(d);
             return;
         }
-        let pause_gate = self.library.as_ref().map(|l| l.sidecar_pause_gate());
-        if let Some(library) = &mut self.library {
+        let pause_gate = self.core.library.as_ref().map(|l| l.sidecar_pause_gate());
+        if let Some(library) = &mut self.core.library {
             library.suspend_background_reads();
         }
         if let Err(e) = self.remember_import(&d.settings) {
@@ -705,7 +711,7 @@ impl Editor {
         #[cfg(test)]
         let panics = self.file_ops.import_panics;
         crate::app::task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 #[cfg(test)]
@@ -768,7 +774,7 @@ impl Editor {
                     plan: Ok(*plan),
                 });
                 dialog.changed = true;
-                dialog.read_thumbnails(&self.tx, &self.core.wake);
+                dialog.read_thumbnails(&self.core.tx, &self.core.wake);
                 self.file_ops.state = State::Importing(dialog);
                 return;
             }
@@ -788,7 +794,7 @@ impl Editor {
                      changes files."
                 ));
                 self.reread_after_files(&[], &[]);
-                if let Some(library) = &mut self.library {
+                if let Some(library) = &mut self.core.library {
                     library.show_previous_import();
                 }
                 self.release_files();
@@ -830,7 +836,7 @@ impl Editor {
         // Whatever the run said, the catalog says what it added.
         self.reread_after_files(&[], &[]);
         if imported > 0
-            && let Some(library) = &mut self.library
+            && let Some(library) = &mut self.core.library
         {
             library.show_previous_import();
         }
@@ -871,8 +877,9 @@ impl Editor {
     /// Import Photos: the source and its photos, where and how they go,
     /// what that comes to, and Import.
     pub(super) fn import_window(&mut self, ctx: &egui::Context) {
-        let (events, wake) = (self.tx.clone(), self.core.wake.clone());
-        let (State::Importing(d), Some(library)) = (&mut self.file_ops.state, &self.library) else {
+        let (events, wake) = (self.core.tx.clone(), self.core.wake.clone());
+        let (State::Importing(d), Some(library)) = (&mut self.file_ops.state, &self.core.library)
+        else {
             return;
         };
         if library.session.catalog().location() != &d.catalog {
@@ -964,7 +971,7 @@ impl Editor {
         pick: Pick,
         folder: Option<PathBuf>,
     ) {
-        let (events, wake) = (self.tx.clone(), self.core.wake.clone());
+        let (events, wake) = (self.core.tx.clone(), self.core.wake.clone());
         let State::Importing(d) = &mut self.file_ops.state else {
             return;
         };
@@ -2154,7 +2161,7 @@ mod shots_tests {
             .add_folder(&photos)
             .unwrap();
         let library = crate::app::library::Library::load(&catalog, ctx.clone()).unwrap();
-        e.library = Some(Box::new(library));
+        e.set_library(library);
         e.onboarding.visible = false;
         e.file_ops.import_settings.source = Some(dir.join("DCIM"));
         e.request_import();

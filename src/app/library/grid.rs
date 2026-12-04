@@ -1,12 +1,16 @@
 //! The grid, with the filter bar above it and its toolbar below.
+use super::Action;
 use super::cell::{self, photo_cell};
-use super::{Action, Library};
 use crate::app::ui::design::{self, Tone, inset, space, text};
 use crate::app::ui::theme;
 use crate::catalog::{Photo, PhotoId};
 use eframe::egui::{self, Vec2};
 
-impl Library {
+impl<
+    C: std::ops::DerefMut<Target = super::LibraryCore>,
+    U: std::ops::DerefMut<Target = super::LibraryUi>,
+> super::LibraryHost<C, U>
+{
     pub(super) fn grid_toolbar(&mut self, ui: &mut egui::Ui) {
         let palette = theme::palette(ui.ctx());
         egui::Frame::new()
@@ -34,7 +38,7 @@ impl Library {
                         ui.spacing_mut().slider_width = 110.;
                         crate::app::ui::widgets::named(
                             ui.add(
-                                egui::Slider::new(&mut self.thumb_size, 110. ..=360.)
+                                egui::Slider::new(&mut self.ui.thumb_size, 110. ..=360.)
                                     .show_value(false),
                             ),
                             "Thumbnails",
@@ -53,14 +57,14 @@ impl Library {
         // Back from Develop, sorted by edit time: edits made there move
         // their photos.
         let pass = ctx.cumulative_pass_nr();
-        let returned = std::mem::replace(&mut self.drawn_pass, pass) + 1 < pass;
+        let returned = std::mem::replace(&mut self.ui.drawn_pass, pass) + 1 < pass;
         if returned && self.filters.sort == super::sort::Sort::EditTime {
             self.sort_keys = None;
             self.filter();
             self.scroll_to_active = true;
         }
         // Compare settles its pair, so the strip highlights the photo it shows.
-        if self.compare.open {
+        if self.compare_open() {
             if self.keep_compared_shown().is_some() {
                 self.sync_compare_selection();
             } else {
@@ -78,17 +82,18 @@ impl Library {
         magnifier: Option<&mut crate::app::view::magnifier::Magnifier>,
         backdrop: crate::app::view::backdrop::Backdrop,
     ) -> Action {
+        self.sync_ui();
         self.auto_stack_window(ui.ctx());
         self.capture_time_window(ui.ctx());
         self.keyword_set_window(ui.ctx());
         self.keyword_list_window(ui.ctx());
-        if self.compare.open {
+        if self.compare_open() {
             return self.compare(ui, chrome);
         }
-        if self.survey.open {
+        if self.survey_open() {
             return self.survey(ui, chrome);
         }
-        if self.loupe.open {
+        if self.loupe_open() {
             return self.loupe(ui, zoom, magnifier, backdrop);
         }
         let mut action = Action::None;
@@ -108,11 +113,12 @@ impl Library {
         // Inset on the photo's backdrop, as the Loupe's photo is.
         let margin = crate::app::shell::workspace::PHOTO_MARGIN;
         let inner = ui.available_width() - 2. * margin;
-        let columns = ((inner / self.thumb_size).floor() as usize).max(1);
+        let columns = ((inner / self.ui.thumb_size).floor() as usize).max(1);
         let width = (inner / columns as f32).floor().max(80.);
-        let height = self.cell_style.height(width);
+        let height = self.ui.cell_style.height(width);
         // A new cell style keeps the same row at the top of the view.
-        let drawn = std::mem::replace(&mut self.drawn_style, self.cell_style);
+        let cell_style = self.ui.cell_style;
+        let drawn = std::mem::replace(&mut self.ui.drawn_style, cell_style);
         self.grid_columns = columns;
         let mut metadata_edit = None;
         let spacing = ui.spacing().item_spacing;
@@ -121,9 +127,9 @@ impl Library {
             .id_salt("library-grid")
             .auto_shrink(false);
         // A re-sort moved the selected photo: scroll by the rows it moved.
-        if drawn != self.cell_style {
-            self.grid_kinetic.stop();
-            let row = self.grid_offset / drawn.height(width);
+        if drawn != self.ui.cell_style {
+            self.ui.grid_kinetic.stop();
+            let row = self.ui.grid_offset / drawn.height(width);
             scroll = scroll.vertical_scroll_offset(row * height);
         }
         if let Some((id, before)) = self.keep_in_place.take()
@@ -133,8 +139,8 @@ impl Library {
                 .position(|i| self.session.photos()[*i].id == id)
         {
             let rows = (after / columns) as f32 - (before / columns) as f32;
-            self.grid_kinetic.stop();
-            scroll = scroll.vertical_scroll_offset((self.grid_offset + rows * height).max(0.));
+            self.ui.grid_kinetic.stop();
+            scroll = scroll.vertical_scroll_offset((self.ui.grid_offset + rows * height).max(0.));
         }
         // For each cell's Add to Collection.
         let collection_tree = self.collection_tree();
@@ -155,16 +161,16 @@ impl Library {
                             .position(|i| self.session.photos()[*i].id == id)
                     })
                 {
-                    self.grid_kinetic.stop();
+                    self.ui.grid_kinetic.stop();
                     let top = (at / columns) as f32 * height;
                     let view = ui.available_height();
-                    if top < self.grid_offset {
+                    if top < self.ui.grid_offset {
                         scroll = scroll.vertical_scroll_offset(top);
-                    } else if top + height > self.grid_offset + view {
+                    } else if top + height > self.ui.grid_offset + view {
                         scroll = scroll.vertical_scroll_offset(top + height - view);
                     }
                 }
-                let glide = self.grid_kinetic.begin(ui);
+                let glide = self.ui.grid_kinetic.begin(ui);
                 self.begin_preview_slot(super::PreviewSlot::Grid);
                 let output = scroll.show_rows(
                     ui,
@@ -187,8 +193,8 @@ impl Library {
                                         available: exists,
                                         copy: self.editable_preview(p.id).map(cell::CopyState::of),
                                         quick: self.in_quick(p.id),
-                                        style: self.cell_style,
-                                        details: if self.cell_style == cell::Style::Expanded {
+                                        style: self.ui.cell_style,
+                                        details: if self.ui.cell_style == cell::Style::Expanded {
                                             self.cell_details(&p)
                                         } else {
                                             String::new()
@@ -235,8 +241,8 @@ impl Library {
                     },
                 );
                 self.commit_preview_slot(super::PreviewSlot::Grid, 0);
-                self.grid_kinetic.end(ui, glide);
-                self.grid_offset = output.state.offset.y;
+                self.ui.grid_kinetic.end(ui, glide);
+                self.ui.grid_offset = output.state.offset.y;
                 // Page Up and Page Down move by the rows wholly in view, with
                 // half a point's grace for rounding.
                 let top = ((output.state.offset.y - 0.5) / height).ceil();
@@ -310,23 +316,27 @@ impl Library {
             // The selection when the photo is in it, in the grid and the
             // filmstrip alike, as Export.
             PhotoAction::BuildPreviews(kind) => {
+                let scope = self.menu_scope(photo.id);
                 self.ask(super::outbox::Request::Previews(
-                    super::PreviewsRequest::Build(self.menu_scope(photo.id), kind),
+                    super::PreviewsRequest::Build(scope, kind),
                 ));
             }
             PhotoAction::DiscardPreviews(kinds) => {
+                let scope = self.menu_scope(photo.id);
                 self.ask(super::outbox::Request::Previews(
-                    super::PreviewsRequest::Discard(self.menu_scope(photo.id), kinds),
+                    super::PreviewsRequest::Discard(scope, kinds),
                 ));
             }
             PhotoAction::BuildEditablePreviews => {
+                let scope = self.menu_scope(photo.id);
                 self.ask(super::outbox::Request::Previews(
-                    super::PreviewsRequest::BuildEditable(self.menu_scope(photo.id)),
+                    super::PreviewsRequest::BuildEditable(scope),
                 ));
             }
             PhotoAction::DiscardEditablePreviews => {
+                let scope = self.menu_scope(photo.id);
                 self.ask(super::outbox::Request::Previews(
-                    super::PreviewsRequest::DiscardEditable(self.menu_scope(photo.id)),
+                    super::PreviewsRequest::DiscardEditable(scope),
                 ));
             }
             PhotoAction::Remove => {
@@ -494,7 +504,11 @@ impl Library {
         );
     }
 }
-impl Library {
+impl<
+    C: std::ops::DerefMut<Target = super::LibraryCore>,
+    U: std::ops::DerefMut<Target = super::LibraryUi>,
+> super::LibraryHost<C, U>
+{
     /// What a photo's menu acts on: the selection when it is one of several
     /// selected and the menu takes the selection (`whole_selection`), else
     /// the photo alone.
@@ -562,16 +576,16 @@ impl Library {
     fn cell_style_menu(&mut self, ui: &mut egui::Ui) {
         let keys = crate::app::shell::shortcuts::keys_text("J");
         ui.menu_button(
-            egui::RichText::new(self.cell_style.name())
+            egui::RichText::new(self.ui.cell_style.name())
                 .size(text::SMALL)
                 .color(theme::palette(ui.ctx()).tone(Tone::SECONDARY)),
             |ui| {
                 for style in cell::Style::ALL {
                     if ui
-                        .selectable_label(self.cell_style == style, style.name())
+                        .selectable_label(self.ui.cell_style == style, style.name())
                         .clicked()
                     {
-                        self.cell_style = style;
+                        self.ui.cell_style = style;
                         ui.close();
                     }
                 }

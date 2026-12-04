@@ -20,8 +20,8 @@ impl crate::app::Editor {
     /// color photo with the current process, and the Color Mixer on its Point Color
     /// tab.
     pub(in crate::app) fn point_color_tab_shown(&self) -> bool {
-        let r = self.document.edit.recipe();
-        self.module == Module::Develop
+        let r = self.core.document.edit.recipe();
+        self.core.module == Module::Develop
             && !self.view.compare.before_only()
             && self.view.mixer_tab == crate::app::develop::state::MixerTab::PointColor
             && r.treatment() == crate::model::recipe::Treatment::Color
@@ -32,18 +32,18 @@ impl crate::app::Editor {
     ///
     /// [`Event::PointColorSample`]: crate::app::worker::Event::PointColorSample
     pub(in crate::app) fn start_point_color_sample(&mut self, u: f32, v: f32) {
-        let Some(im) = self.document.full().cloned() else {
+        let Some(im) = self.core.document.full().cloned() else {
             return;
         };
-        if self.document.point_color_pick.is_running() {
+        if self.core.document.point_color_pick.is_running() {
             return;
         }
-        let (generation, cancel) = self.document.point_color_pick.start();
-        let id = self.document.load_id();
-        let sampled = self.document.edit.recipe().clone();
+        let (generation, cancel) = self.core.document.point_color_pick.start();
+        let id = self.core.document.load_id();
+        let sampled = self.core.document.edit.recipe().clone();
         let on_panic = sampled.clone();
         crate::app::task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let result = crate::develop::quality::point_color_pick(
@@ -80,12 +80,12 @@ impl crate::app::Editor {
         sampled: &Recipe,
         result: Result<[f32; 3], String>,
     ) {
-        self.document.point_color_pick.invalidate();
+        self.core.document.point_color_pick.invalidate();
         // The dropper was put away meanwhile (another tab or module, or clicked off).
         if !self.view.is(Tool::PointColor) || !self.point_color_tab_shown() {
             return;
         }
-        if *sampled != *self.document.edit.recipe() {
+        if *sampled != *self.core.document.edit.recipe() {
             self.core
                 .messages
                 .warn("The photo changed while sampling; pick the color again");
@@ -99,10 +99,10 @@ impl crate::app::Editor {
             }
         };
         // A drag still under way is recorded first, so undoing it keeps the swatch.
-        if self.document.edit.history().in_gesture() {
+        if self.core.document.edit.history().in_gesture() {
             self.finish_gesture();
         }
-        let mut swatches = self.document.edit.recipe().point_colors.clone();
+        let mut swatches = self.core.document.edit.recipe().point_colors.clone();
         match add_sample(&mut swatches, source) {
             Ok(i) => {
                 // Selected, with the dropper put away, before the render is

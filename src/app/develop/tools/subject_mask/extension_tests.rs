@@ -21,7 +21,7 @@ const PROGRAM: &str = "RAWMAKASE_EXAMPLE_MASKS";
 const ID: &str = "dev.rawmakase.masks";
 /// The identity of mask `n`, which the edit session has given it.
 fn id(e: &Editor, n: usize) -> crate::model::masks::MaskId {
-    e.document.edit.recipe().masks[n]
+    e.core.document.edit.recipe().masks[n]
         .id
         .expect("an identified mask")
 }
@@ -89,10 +89,10 @@ fn fixture(level: f32) -> Fixture {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(library));
-    editor.document.catalog_photo = Some(id);
-    editor.document.opened_at(photo);
-    editor.document.set_image(image(level));
+    editor.set_library(library);
+    editor.core.document.catalog_photo = Some(id);
+    editor.core.document.opened_at(photo);
+    editor.core.document.set_image(image(level));
     let folder = dir.path().join("masks");
     std::fs::create_dir(&folder).unwrap();
     std::fs::write(
@@ -213,7 +213,7 @@ fn hold(folder: &Path) {
 }
 
 fn raster(e: &Editor, mask: usize, component: usize) -> BitmapMask {
-    match &e.document.edit.recipe().masks[mask].components[component].shape {
+    match &e.core.document.edit.recipe().masks[mask].components[component].shape {
         MaskShape::Bitmap(b) => b.clone(),
         other => panic!("not a raster: {other:?}"),
     }
@@ -254,7 +254,7 @@ fn an_extensions_tiles_make_masks_as_select_subject_does() {
     );
     pump(e, "Blob", settled);
     assert!(!busy_row(e));
-    let masks = &e.document.edit.recipe().masks;
+    let masks = &e.core.document.edit.recipe().masks;
     assert_eq!(masks.len(), 1, "{}", e.core.messages.line());
     assert_eq!(masks[0].name, "Blob");
     assert!(!masks[0].components[0].invert);
@@ -277,8 +277,11 @@ fn an_extensions_tiles_make_masks_as_select_subject_does() {
     for (i, v) in pixels.data.iter().enumerate() {
         assert_eq!(*v, if i % w < w.div_ceil(2) { ink } else { 0 }, "pixel {i}");
     }
-    assert_eq!(e.document.edit.history().steps().1, 1);
-    assert_eq!(e.document.edit.history().steps().0[0].name, "Select Blob");
+    assert_eq!(e.core.document.edit.history().steps().1, 1);
+    assert_eq!(
+        e.core.document.edit.history().steps().0[0].name,
+        "Select Blob"
+    );
     // Its label and its generator come from its provenance.
     assert_eq!(e.raster_source_text(&b), "Made by Example Masks (blob)");
     assert_eq!(e.raster_generator(&b, false), Ok(blob.generator));
@@ -288,7 +291,7 @@ fn an_extensions_tiles_make_masks_as_select_subject_does() {
     // A Background-style tile: an inverted component of the same generator.
     e.request_selection(tile(e, "Not Blob"));
     pump(e, "Not Blob", settled);
-    let masks = &e.document.edit.recipe().masks;
+    let masks = &e.core.document.edit.recipe().masks;
     assert_eq!((masks.len(), masks[1].name.as_str()), (2, "Not Blob"));
     assert!(masks[1].components[0].invert && !masks[1].invert);
     let not_blob = raster(e, 1, 0);
@@ -308,7 +311,7 @@ fn an_extensions_tiles_make_masks_as_select_subject_does() {
     };
     e.request_selection(flat);
     pump(e, "Flat", settled);
-    let c = &e.document.edit.recipe().masks[0].components;
+    let c = &e.core.document.edit.recipe().masks[0].components;
     assert_eq!((c.len(), c[1].op), (2, MaskOp::Subtract));
     // Flat takes no clicks: nothing to refine it with.
     e.begin_refining(0, 1);
@@ -329,11 +332,11 @@ fn an_extensions_tiles_make_masks_as_select_subject_does() {
         },
     });
     pump(e, "the regeneration", settled);
-    assert!(e.document.edit.recipe().masks[1].components[0].invert);
+    assert!(e.core.document.edit.recipe().masks[1].components[0].invert);
     assert_eq!(raster(e, 1, 0), not_blob);
-    let (steps, count) = e.document.edit.history().steps();
+    let (steps, count) = e.core.document.edit.history().steps();
     assert_eq!(steps[count - 1].name, "Refine Not Blob");
-    assert_eq!(e.document.edit.recipe().masks.len(), 2);
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 2);
     pump(e, "the buffers", |e| leased(e) == 0);
 }
 
@@ -356,7 +359,7 @@ fn aiming_an_extensions_generator_sends_what_the_gestures_made() {
     assert_eq!(sent(e, 0), prompt(&[], bounds));
     pump(e, "the box", settled);
     assert_eq!(sent_count(e), 1);
-    assert_eq!(e.document.edit.recipe().masks.len(), 1);
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
     e.prompt_click([0.5, 0.5], true);
     assert_eq!(sent(e, 1), prompt(&[at(0.5, 0.5, true)], bounds));
     // Every result after the first refines the mask the first one made.
@@ -372,10 +375,10 @@ fn aiming_an_extensions_generator_sends_what_the_gestures_made() {
         prompt(&[at(0.5, 0.5, true), at(0.3, 0.4, false)], bounds)
     );
     pump(e, "the second click", settled);
-    let (steps, count) = e.document.edit.history().steps();
+    let (steps, count) = e.core.document.edit.history().steps();
     assert_eq!(count, 3);
     assert_eq!(steps[2].name, "Refine Blob");
-    assert_eq!(e.document.edit.recipe().masks.len(), 1);
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
     // The cap: asked again without the extra click.
     e.selection.prompting.as_mut().unwrap().input.clicks = vec![at(0.5, 0.5, true); MAX_CLICKS];
     e.prompt_click([0.1, 0.1], true);
@@ -426,7 +429,7 @@ fn aiming_an_extensions_generator_sends_what_the_gestures_made() {
     e.begin_aiming(tile(e, "Not Blob"));
     e.prompt_click([0.5, 0.5], true);
     pump(e, "Not Blob", settled);
-    let masks = &e.document.edit.recipe().masks;
+    let masks = &e.core.document.edit.recipe().masks;
     assert_eq!((masks.len(), masks[1].name.as_str()), (2, "Not Blob"));
     assert!(masks[1].components[0].invert);
     // Done ends aiming.
@@ -459,7 +462,7 @@ fn an_input_a_mask_generator_doesnt_take_is_refused_before_it_is_sent() {
         e.selection.failure
     );
     assert!(e.core.extensions.masks_sent().is_empty());
-    assert!(e.document.edit.recipe().masks.is_empty() && !busy_row(e));
+    assert!(e.core.document.edit.recipe().masks.is_empty() && !busy_row(e));
     pump(e, "the buffers", |e| leased(e) == 0);
 }
 
@@ -480,7 +483,7 @@ fn a_generator_taking_neither_input_starts_nothing() {
     e.begin_aiming(request);
     assert!(e.selection.prompting.is_none() && settled(e));
     assert!(e.core.extensions.masks_sent().is_empty());
-    assert!(e.document.edit.recipe().masks.is_empty());
+    assert!(e.core.document.edit.recipe().masks.is_empty());
 }
 
 #[test]
@@ -502,7 +505,7 @@ fn an_extensions_failures_and_stale_answers_record_nothing() {
             e.selection.failure.as_ref().map(|f| &f.failure),
             Some(&failure)
         );
-        assert!(e.document.edit.recipe().masks.is_empty() && !busy_row(e));
+        assert!(e.core.document.edit.recipe().masks.is_empty() && !busy_row(e));
     }
     e.request_selection(tile(e, "Unnamed"));
     pump(e, "Unnamed", settled);
@@ -511,7 +514,7 @@ fn an_extensions_failures_and_stale_answers_record_nothing() {
         "{:?}",
         e.selection.failure
     );
-    assert_eq!(e.document.edit.history().steps().1, 0);
+    assert_eq!(e.core.document.edit.history().steps().1, 0);
     pump(e, "the buffers", |e| leased(e) == 0);
 
     // A reply that comes after the request was cancelled is dropped, and
@@ -525,7 +528,7 @@ fn an_extensions_failures_and_stale_answers_record_nothing() {
     pump(e, "the cancel to be sent", |_| true);
     release(&folder);
     pump(e, "the late reply", |e| leased(e) == 0);
-    assert!(e.document.edit.recipe().masks.is_empty());
+    assert!(e.core.document.edit.recipe().masks.is_empty());
 
     // A new photo while it runs: the answer is dropped.
     hold(&folder);
@@ -535,7 +538,7 @@ fn an_extensions_failures_and_stale_answers_record_nothing() {
     assert!(settled(e));
     release(&folder);
     pump(e, "the dropped answer", |e| leased(e) == 0);
-    assert!(e.document.edit.recipe().masks.is_empty());
+    assert!(e.core.document.edit.recipe().masks.is_empty());
 
     // Undo while it runs: the mask it was for is gone, so nothing is added.
     e.request_selection(tile(e, "Blob"));
@@ -548,10 +551,10 @@ fn an_extensions_failures_and_stale_answers_record_nothing() {
     };
     e.request_selection(gate);
     started(e, &folder);
-    assert!(e.document.edit.undo());
+    assert!(e.core.document.edit.undo());
     release(&folder);
     pump(e, "the answer after Undo", settled);
-    assert!(e.document.edit.recipe().masks.is_empty());
+    assert!(e.core.document.edit.recipe().masks.is_empty());
     assert_eq!(
         e.core.messages.line(),
         "The masks changed while selecting; nothing was added"
@@ -576,12 +579,12 @@ fn an_extensions_failures_and_stale_answers_record_nothing() {
     });
     release(&folder);
     pump(e, "the answer after a spot", settled);
-    assert!(e.document.edit.recipe().masks.is_empty());
+    assert!(e.core.document.edit.recipe().masks.is_empty());
     pump(e, "the buffers", |e| leased(e) == 0);
 
     // A crash mid-request: busy clears and nothing is recorded; the next
     // request starts the program again.
-    let steps = e.document.edit.history().steps().1;
+    let steps = e.core.document.edit.history().steps().1;
     e.request_selection(tile(e, "Crash"));
     pump(e, "the crash", settled);
     assert!(!busy_row(e));
@@ -592,11 +595,11 @@ fn an_extensions_failures_and_stale_answers_record_nothing() {
             ..
         })
     ));
-    assert_eq!(e.document.edit.history().steps().1, steps);
+    assert_eq!(e.core.document.edit.history().steps().1, steps);
     pump(e, "the crash's buffers", |e| leased(e) == 0);
     e.request_selection(tile(e, "Blob"));
     pump(e, "Blob after the crash", settled);
-    assert_eq!(e.document.edit.recipe().masks.len(), 1);
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
 }
 
 #[test]
@@ -607,7 +610,7 @@ fn a_generator_set_up_then_disabled_keeps_its_saved_masks() {
     // `needs_setup` shows the card with what it needs.
     let setup = tile(e, "Setup");
     let offer = setup.generator.clone();
-    let guard = Guard::of(&e.document.edit, setup.target);
+    let guard = Guard::of(&e.core.document.edit, setup.target);
     e.request_selection(setup.clone());
     pump(e, "Setup", settled);
     assert_eq!(
@@ -622,7 +625,7 @@ fn a_generator_set_up_then_disabled_keeps_its_saved_masks() {
             then: Resume::Select,
         })
     );
-    assert!(e.document.edit.recipe().masks.is_empty());
+    assert!(e.core.document.edit.recipe().masks.is_empty());
     draw_masking_panel(e);
     // Download sends `mask.setup`; its progress shows, and Cancel stops it.
     e.setup_generator(&offer);
@@ -646,7 +649,7 @@ fn a_generator_set_up_then_disabled_keeps_its_saved_masks() {
     });
     std::fs::write(folder.join("finish-setup"), b"").unwrap();
     pump(e, "the mask after setup", |e| {
-        e.document.edit.recipe().masks.len() == 1 && settled(e)
+        e.core.document.edit.recipe().masks.len() == 1 && settled(e)
     });
     assert_eq!(e.selection.prompt, None);
     let b = raster(e, 0, 0);
@@ -668,7 +671,7 @@ fn a_generator_set_up_then_disabled_keeps_its_saved_masks() {
             .all(|(o, _)| o.extension != ID)
     );
     release(&folder);
-    assert_eq!(e.document.edit.recipe().masks.len(), 1);
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
     draw_masking_panel(e);
     // Its saved mask keeps its label and still renders; what would refine it
     // says why it can't.
@@ -679,9 +682,9 @@ fn a_generator_set_up_then_disabled_keeps_its_saved_masks() {
     );
     e.begin_refining(0, 0);
     assert!(e.selection.prompting.is_none());
-    let mut recipe = e.document.edit.recipe().clone();
+    let mut recipe = e.core.document.edit.recipe().clone();
     recipe.masks[0].adjust.exposure = 2.;
-    let image = e.document.full().cloned().unwrap();
+    let image = e.core.document.full().cloned().unwrap();
     let render = |recipe: &Recipe| {
         crate::develop::render(&image, &recipe.checked().unwrap(), 400, Cancel::NEVER).unwrap()
     };
@@ -736,7 +739,7 @@ fn nothing() -> crate::app::worker::Event {
 /// returned sender is dropped: what is queued after waits.
 fn hold_worker(e: &mut Editor) -> std::sync::mpsc::Sender<()> {
     let (release, held) = std::sync::mpsc::channel::<()>();
-    let (tx, wake) = (e.tx.clone(), e.core.wake.clone());
+    let (tx, wake) = (e.core.tx.clone(), e.core.wake.clone());
     e.selection.worker.call(
         move || {
             let _ = held.recv_timeout(Duration::from_secs(20));
@@ -753,7 +756,7 @@ fn hold_worker(e: &mut Editor) -> std::sync::mpsc::Sender<()> {
 /// handles what they sent and runs a frame.
 fn drain_worker(e: &mut Editor) {
     let (done, ran) = std::sync::mpsc::channel();
-    let (tx, ctx, wake) = (e.tx.clone(), e.context.clone(), e.core.wake.clone());
+    let (tx, ctx, wake) = (e.core.tx.clone(), e.context.clone(), e.core.wake.clone());
     e.selection.worker.call(
         move || {
             let _ = done.send(());
@@ -801,7 +804,7 @@ fn an_extension_stopped_in_any_phase_of_a_request_voids_it() {
     drop(release);
     drain_worker(e);
     assert!(e.core.extensions.masks_sent().is_empty());
-    assert!(e.document.edit.recipe().masks.is_empty() && settled(e));
+    assert!(e.core.document.edit.recipe().masks.is_empty() && settled(e));
     assert_eq!(ledger.in_use(), 0);
 
     // Disabled, uninstalled or loaded again after a successful reply, while
@@ -830,8 +833,8 @@ fn an_extension_stopped_in_any_phase_of_a_request_voids_it() {
         assert!(settled(e) && !busy_row(e), "{change}");
         drop(release);
         drain_worker(e);
-        assert!(e.document.edit.recipe().masks.is_empty(), "{change}");
-        assert_eq!(e.document.edit.history().steps().1, 0, "{change}");
+        assert!(e.core.document.edit.recipe().masks.is_empty(), "{change}");
+        assert_eq!(e.core.document.edit.history().steps().1, 0, "{change}");
         pump(e, "the buffers", |_| ledger.in_use() == 0);
         match change {
             "disable" => e.set_extension_enabled(ID, true),
@@ -849,7 +852,7 @@ fn an_extension_stopped_in_any_phase_of_a_request_voids_it() {
     // Loaded again, it still works.
     e.request_selection(tile(e, "Blob"));
     pump(e, "Blob", settled);
-    assert_eq!(e.document.edit.recipe().masks.len(), 1);
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
 }
 
 fn offer(e: &Editor, name: &str) -> Offer {
@@ -887,7 +890,7 @@ fn a_setup_finished_after_its_mask_moved_doesnt_go_on() {
             r.masks.remove(0);
         },
     );
-    let flat = e.document.edit.recipe().masks[0].clone();
+    let flat = e.core.document.edit.recipe().masks[0].clone();
     let sent = e.core.extensions.masks_sent().len();
     std::fs::write(folder.join("finish-setup"), b"").unwrap();
     pump(e, "the setup to finish", |e| {
@@ -899,7 +902,7 @@ fn a_setup_finished_after_its_mask_moved_doesnt_go_on() {
         sent,
         "not asked again"
     );
-    assert_eq!(e.document.edit.recipe().masks, [flat]);
+    assert_eq!(e.core.document.edit.recipe().masks, [flat]);
     assert_eq!(
         e.core.messages.line(),
         "The masks changed while setting up. Start Setup again from the mask you want."
@@ -953,7 +956,7 @@ fn a_setup_finished_after_a_spot_was_added_goes_on() {
         "The masks changed while setting up. Start Setup again from the mask you want."
     );
     pump(e, "the selection", settled);
-    assert_eq!(e.document.edit.recipe().masks[0].components.len(), 2);
+    assert_eq!(e.core.document.edit.recipe().masks[0].components.len(), 2);
 }
 
 #[test]
@@ -973,7 +976,7 @@ fn rasters_set_aside_are_let_go_of_when_a_selection_ends_without_a_result() {
         })
         .unwrap();
         let done = Done {
-            load: e.document.load_id(),
+            load: e.core.document.load_id(),
             generation: e.selection.task.id() - 1,
             result: Ok(Generated {
                 id: id.clone(),
@@ -1029,7 +1032,7 @@ fn switching_tools_while_a_setup_runs_drops_the_aiming_it_would_resume() {
     let e = &mut f.editor;
     let mask = |e: &mut Editor| {
         pump(e, "the queue", settled);
-        e.document.edit.recipe().masks.clone()
+        e.core.document.edit.recipe().masks.clone()
     };
     // A saved mask of a generator whose model isn't set up here.
     let id = mask_assets::register(crate::storage::bitmaps::Bitmap {
@@ -1148,7 +1151,7 @@ fn a_setup_finishing_before_the_pass_that_would_drop_its_aiming_leaves_the_tool(
     assert_eq!(e.view.tool(), tool);
     assert!(e.selection.prompting.is_none());
     assert_eq!(e.core.extensions.masks_sent().len(), sent, "nothing sent");
-    assert!(e.document.edit.recipe().masks.is_empty());
+    assert!(e.core.document.edit.recipe().masks.is_empty());
     assert_eq!(e.core.messages.line(), "the Example model installed");
 }
 
@@ -1222,7 +1225,7 @@ fn cancelling_selections_a_slow_program_finishes_late_never_fails_it() {
     e.request_selection(tile(e, "Blob"));
     pump(e, "Blob", settled);
     assert!(e.selection.failure.is_none(), "{:?}", e.selection.failure);
-    assert_eq!(e.document.edit.recipe().masks.len(), 1);
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
 }
 
 /// The buffers of programs ended, once their units have.

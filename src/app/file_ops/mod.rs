@@ -1920,7 +1920,7 @@ impl Editor {
     /// rejected photos of the source shown, whatever is selected or
     /// filtered.
     pub(in crate::app) fn request_rejected_delete(&mut self) {
-        if self.library.is_none() {
+        if self.core.library.is_none() {
             return;
         }
         // Saved before the photos are chosen: saving the open edit or a
@@ -1932,7 +1932,7 @@ impl Editor {
             ));
             return;
         }
-        let Some(library) = &self.library else {
+        let Some(library) = &self.core.library else {
             return;
         };
         if !library.source_settled() {
@@ -1998,6 +1998,7 @@ impl Editor {
             return;
         }
         let Some(location) = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
@@ -2016,8 +2017,8 @@ impl Editor {
         if !self.core.activity.begin_file_change() {
             return;
         }
-        let pause_gate = self.library.as_ref().map(|l| l.sidecar_pause_gate());
-        if let Some(library) = &mut self.library {
+        let pause_gate = self.core.library.as_ref().map(|l| l.sidecar_pause_gate());
+        if let Some(library) = &mut self.core.library {
             library.suspend_background_reads();
         }
         #[cfg(test)]
@@ -2033,7 +2034,7 @@ impl Editor {
         };
         let system_trash = self.file_ops.trash.clone();
         crate::app::task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let planned = wait_for_sidecar_idle(pause_gate.as_deref())
@@ -2107,9 +2108,11 @@ impl Editor {
                     DeleteKey::Trash,
                 ][i]
             });
-        let (Some(command), Some(open), Some(library)) =
-            (pressed, self.document.catalog_photo, self.library.as_mut())
-        else {
+        let (Some(command), Some(open), Some(library)) = (
+            pressed,
+            self.core.document.catalog_photo,
+            self.core.library.as_mut(),
+        ) else {
             return;
         };
         let selected = library.selected_photos();
@@ -2177,7 +2180,11 @@ impl Editor {
                 trash,
                 permanent,
             }) => {
-                let generation = self.library.as_ref().map_or(0, |l| l.session.generation());
+                let generation = self
+                    .core
+                    .library
+                    .as_ref()
+                    .map_or(0, |l| l.session.generation());
                 // Asked already: by Create, or by Rename Folder…'s Rename.
                 let asked = matches!(
                     verb,
@@ -2334,7 +2341,7 @@ impl Editor {
             _ => {}
         }
         // Still the catalog it was planned for, not read again since.
-        let current = self.library.as_ref().map(|l| l.session.generation());
+        let current = self.core.library.as_ref().map(|l| l.session.generation());
         if !self.showing_catalog(&catalog) || current != Some(generation) {
             self.core.messages.warn(format!(
                 "The catalog changed; {}. Try again.",
@@ -2363,9 +2370,9 @@ impl Editor {
         let confirmed = plan.confirm();
         let failed_batch = batch.clone();
         let system_trash = self.file_ops.trash.clone();
-        let pause_gate = self.library.as_ref().map(|l| l.sidecar_pause_gate());
+        let pause_gate = self.core.library.as_ref().map(|l| l.sidecar_pause_gate());
         crate::app::task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let done = wait_for_sidecar_idle(pause_gate.as_deref())
@@ -2424,6 +2431,7 @@ impl Editor {
             return;
         }
         let read = self
+            .core
             .library
             .as_ref()
             .map(|l| file_ops::outcome(l.session.catalog(), &batch));
@@ -2476,7 +2484,7 @@ impl Editor {
                     ItemResult::FolderRenamed | ItemResult::FolderMoved
                 )
             })
-            && let Some(library) = &mut self.library
+            && let Some(library) = &mut self.core.library
         {
             library.folder_renamed(root, from, to_root, to);
         }
@@ -2489,7 +2497,7 @@ impl Editor {
                 ..
             },
             Some(library),
-        ) = (&verb, &mut self.library)
+        ) = (&verb, &mut self.core.library)
         {
             for item in &outcome.items {
                 if let (ItemResult::FolderMoved, Some((root, from))) = (&item.result, &item.folder)
@@ -2503,7 +2511,7 @@ impl Editor {
         // A folder that became a root is shown as that root: the one the
         // catalog has its folders in now (read from the catalog alone: a
         // root offline mustn't hold up the window).
-        if let (Verb::MoveBeside { folders, .. }, Some(library)) = (&verb, &mut self.library) {
+        if let (Verb::MoveBeside { folders, .. }, Some(library)) = (&verb, &mut self.core.library) {
             let now = library.session.catalog().folders().unwrap_or_default();
             for item in &outcome.items {
                 let (ItemResult::FolderMoved, Some((root, from))) = (&item.result, &item.folder)
@@ -2536,7 +2544,7 @@ impl Editor {
             }
             _ => None,
         };
-        if let (Some(counts), Some(library)) = (merged, &mut self.library) {
+        if let (Some(counts), Some(library)) = (merged, &mut self.core.library) {
             let catalog = library.session.catalog();
             let followed = merged_away(&counts, catalog.folders(), catalog.roots());
             for (root, from, to_root, to) in followed {
@@ -2555,7 +2563,7 @@ impl Editor {
             }
             _ => None,
         };
-        if let (Some((root, logical)), Some(library)) = (&trashed_folder, &mut self.library) {
+        if let (Some((root, logical)), Some(library)) = (&trashed_folder, &mut self.core.library) {
             library.folder_trashed(*root, logical);
         }
         // After the summary: a catalog that can't be read again says so.
@@ -2607,7 +2615,7 @@ impl Editor {
             .iter()
             .any(|i| matches!(i.result, ItemResult::Created { .. }));
         self.forget_removed_photos(&removed);
-        if created && let Some(library) = &mut self.library {
+        if created && let Some(library) = &mut self.core.library {
             library.unfold_new_folder();
         }
         if !removed.is_empty() || !moved.is_empty() || created || folder_changed {
@@ -2627,6 +2635,7 @@ impl Editor {
             self.clear_reference();
         }
         if self
+            .core
             .document
             .catalog_photo
             .is_some_and(|id| removed.contains(&id))
@@ -2639,7 +2648,7 @@ impl Editor {
     /// (their cached thumbnails are dropped), moves preview requests with
     /// moved photos, and has the open photo follow its file.
     fn reread_after_files(&mut self, removed: &[PhotoId], moved: &[PhotoId]) {
-        let Some(library) = &mut self.library else {
+        let Some(library) = &mut self.core.library else {
             return;
         };
         if let Err(e) = library.reread_after(removed, moved) {
@@ -2660,11 +2669,12 @@ impl Editor {
         // The open photo's file is where the catalog says now: its edit
         // saves there.
         let open = self
+            .core
             .document
             .catalog_photo
             .and_then(|id| library.photo(id))
             .map(|p| p.path.clone())
-            .filter(|path| self.document.path.as_ref() != Some(path));
+            .filter(|path| self.core.document.path.as_ref() != Some(path));
         self.move_preview_intents(&catalog, &files);
         if let Some(path) = open {
             // A load that may still read the old path (under way, or the
@@ -2672,13 +2682,13 @@ impl Editor {
             // there, leaving no full-size image, is dropped, and the photo
             // opened again where it is now. Its edit was saved before the
             // move, so nothing is lost.
-            let unfinished =
-                self.document.loading() || self.document.full().is_none_or(|image| image.fast);
-            if unfinished && let Some(id) = self.document.catalog_photo {
-                self.document.invalidate_load();
+            let unfinished = self.core.document.loading()
+                || self.core.document.full().is_none_or(|image| image.fast);
+            if unfinished && let Some(id) = self.core.document.catalog_photo {
+                self.core.document.invalidate_load();
                 self.file_ops.reopen = Some((id, path.clone()));
             }
-            self.document.relink(path);
+            self.core.document.relink(path);
         }
     }
 
@@ -2733,7 +2743,7 @@ impl Editor {
                     let due = progress
                         .read
                         .is_none_or(|at| at.elapsed() >= Duration::from_millis(250));
-                    if due && let Some(library) = &self.library {
+                    if due && let Some(library) = &self.core.library {
                         progress.read = Some(Instant::now());
                         if let Ok(outcome) = file_ops::outcome(library.session.catalog(), batch) {
                             progress.done = outcome
@@ -2773,7 +2783,8 @@ impl Editor {
 
     /// Whether the Library still shows catalog `location`.
     fn showing_catalog(&self, location: &CatalogLocation) -> bool {
-        self.library
+        self.core
+            .library
             .as_ref()
             .is_some_and(|l| l.session.catalog().location() == location)
     }
@@ -2782,11 +2793,11 @@ impl Editor {
     /// background reads go on.
     fn release_files(&mut self) {
         self.core.activity.finish_file_change();
-        if let Some(library) = &mut self.library {
+        if let Some(library) = &mut self.core.library {
             library.resume_background_reads();
         }
         if let Some((id, path)) = self.file_ops.reopen.take()
-            && self.document.catalog_photo == Some(id)
+            && self.core.document.catalog_photo == Some(id)
         {
             // What the operation did stays on the top bar.
             let line = self.core.messages.saved_line();

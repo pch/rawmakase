@@ -33,7 +33,7 @@ impl Editor {
                 .warn("Export as Catalog waits for the work in progress");
             return;
         }
-        let Some(library) = &self.library else {
+        let Some(library) = &self.core.library else {
             self.core.activity.finish_dialog();
             return;
         };
@@ -61,7 +61,7 @@ impl Editor {
     ) {
         let ctx = self.context.clone();
         crate::app::task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let result = (|| -> anyhow::Result<Option<Exported>> {

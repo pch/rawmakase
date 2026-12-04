@@ -22,8 +22,8 @@ fn exported_trip() -> anyhow::Result<(tempfile::TempDir, Editor, FolderRemoval)>
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(library::Library::load(&path, ctx)?));
-    let session = &editor.library.as_ref().unwrap().session;
+    editor.set_library(library::Library::load(&path, ctx)?);
+    let session = &editor.core.library.as_ref().unwrap().session;
     let trip: std::collections::HashSet<_> = session
         .folders()
         .iter()
@@ -81,7 +81,7 @@ fn an_exported_folder_changed_since_is_not_removed() -> anyhow::Result<()> {
     let (_dir, mut editor, removal) = exported_trip()?;
     editor.modal = None;
     let away = {
-        let session = &editor.library.as_ref().unwrap().session;
+        let session = &editor.core.library.as_ref().unwrap().session;
         session
             .photos()
             .iter()
@@ -89,12 +89,12 @@ fn an_exported_folder_changed_since_is_not_removed() -> anyhow::Result<()> {
             .unwrap()
             .id
     };
-    let library = editor.library.as_mut().unwrap();
+    let library = editor.core.library.as_mut().unwrap();
     library
         .session
         .set_ratings(&[(away, 5, 0, String::new())])?;
     editor.remove_folders(&removal);
-    let session = &editor.library.as_ref().unwrap().session;
+    let session = &editor.core.library.as_ref().unwrap().session;
     assert_eq!(session.photos().len(), 2);
     assert!(
         editor
@@ -106,12 +106,13 @@ fn an_exported_folder_changed_since_is_not_removed() -> anyhow::Result<()> {
         editor.core.messages.line()
     );
 
-    let library = editor.library.as_mut().unwrap();
+    let library = editor.core.library.as_mut().unwrap();
     library
         .session
         .set_ratings(&[(away, 0, 0, String::new())])?;
     editor.remove_folders(&removal);
     let names: Vec<_> = editor
+        .core
         .library
         .as_ref()
         .unwrap()

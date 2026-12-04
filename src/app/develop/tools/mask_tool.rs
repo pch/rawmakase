@@ -417,7 +417,7 @@ impl Editor {
     /// Selects mask `mask` of the masks as they are now, and its
     /// `component`, or none.
     pub(in crate::app) fn select_mask(&mut self, mask: Option<usize>, component: Option<usize>) {
-        let id = mask.and_then(|m| self.document.edit.mask_id(m));
+        let id = mask.and_then(|m| self.core.document.edit.mask_id(m));
         self.view.masking.select(id, component, &self.context);
     }
     /// Selects none once the selected mask is gone (an Undo took it away,
@@ -428,21 +428,22 @@ impl Editor {
     /// none meanwhile.
     pub(in crate::app) fn settle_mask_selection(&mut self) {
         if let Some(id) = self.view.masking.selected
-            && self.document.edit.mask_index(id).is_none()
+            && self.core.document.edit.mask_index(id).is_none()
         {
             self.view.masking.select(None, None, &self.context);
         }
     }
     /// The mask the vectorscope is pinned to, while the pin still names it.
     pub(in crate::app) fn scope_pin(&self) -> Option<usize> {
-        self.document
+        self.core
+            .document
             .edit
             .mask_index(self.view.masking.scope_pin?.mask)
     }
     /// Pins the vectorscope to `mask`, or with `None` lets it follow the
     /// selected mask again.
     pub(in crate::app) fn set_scope_pin(&mut self, mask: Option<usize>) {
-        let id = mask.and_then(|m| self.document.edit.mask_id(m));
+        let id = mask.and_then(|m| self.core.document.edit.mask_id(m));
         self.view.masking.scope_pin = id.map(|mask| ScopePin { mask });
     }
     /// Deletes mask `m` and selects none.
@@ -457,7 +458,7 @@ impl Editor {
     /// Puts a copy of mask `i` after it and selects the copy; says why when
     /// the photo holds as many masks as it can.
     fn duplicate_mask(&mut self, i: usize) {
-        let mut draft = self.document.edit.recipe().clone();
+        let mut draft = self.core.document.edit.recipe().clone();
         let copy = match crate::model::masks::duplicate(&mut draft.masks, i) {
             Ok(copy) => copy,
             Err(full) => {
@@ -471,7 +472,10 @@ impl Editor {
     /// Where the selected mask is in the masks as they are now, or `None`
     /// when none is selected or it is gone.
     pub(in crate::app) fn selected_mask(&self) -> Option<usize> {
-        self.document.edit.mask_index(self.view.masking.selected?)
+        self.core
+            .document
+            .edit
+            .mask_index(self.view.masking.selected?)
     }
     /// Whether the brush is in use: a brush component is selected and no new shape is
     /// waiting to be drawn. Only then does the cursor show it, and the wheel size it.
@@ -479,7 +483,7 @@ impl Editor {
         self.waiting_shape().is_none()
             && self.selected_component().is_some_and(|(m, c)| {
                 matches!(
-                    self.document.edit.recipe().masks[m].components[c].shape,
+                    self.core.document.edit.recipe().masks[m].components[c].shape,
                     MaskShape::Brush { .. }
                 )
             })
@@ -491,7 +495,7 @@ impl Editor {
             .view
             .masking
             .component
-            .filter(|c| *c < self.document.edit.recipe().masks[m].components.len())?;
+            .filter(|c| *c < self.core.document.edit.recipe().masks[m].components.len())?;
         Some((m, c))
     }
     /// Starts a new mask of `kind` (the Create buttons and K, M, Shift+M, Shift+J), or
@@ -504,7 +508,7 @@ impl Editor {
         // Refused before a gradient or range is drawn for it.
         if op.is_some()
             && let Some(m) = self.selected_mask()
-            && let Err(full) = self.document.edit.recipe().masks[m].room_for_another()
+            && let Err(full) = self.core.document.edit.recipe().masks[m].room_for_another()
         {
             self.core.messages.warn(full.message());
             return;
@@ -542,7 +546,7 @@ impl Editor {
         self.view.masking.pending.filter(|p| {
             p.op.is_none()
                 || p.mask
-                    .is_some_and(|m| self.document.edit.mask_index(m).is_some())
+                    .is_some_and(|m| self.core.document.edit.mask_index(m).is_some())
         })
     }
     /// Drops a shape that no longer waits ([`Editor::waiting_shape`]), and
@@ -558,7 +562,7 @@ impl Editor {
     /// made in its place; nor is one for an operation whose mask is gone.
     fn add_component(&mut self, mut component: MaskComponent, op: Option<MaskOp>) {
         let selected = self.selected_mask();
-        let mut draft = self.document.edit.recipe().clone();
+        let mut draft = self.core.document.edit.recipe().clone();
         let added = match (op, selected) {
             // Choosing another mask or none, deleting it, and History
             // bringing other masks each drop the waiting shape first.
@@ -652,7 +656,7 @@ impl Editor {
         area: Rect,
         spent: bool,
     ) -> bool {
-        let Some(im) = self.document.full().cloned() else {
+        let Some(im) = self.core.document.full().cloned() else {
             return false;
         };
         let recipe = self.effective_recipe();
@@ -680,7 +684,7 @@ impl Editor {
         };
         let selected = self.selected_component();
         let shape = selected.map(|(m, c)| {
-            self.document.edit.recipe().masks[m].components[c]
+            self.core.document.edit.recipe().masks[m].components[c]
                 .shape
                 .clone()
         });
@@ -691,6 +695,7 @@ impl Editor {
             _ => Vec::new(),
         };
         let pins: Vec<(usize, Pos2)> = self
+            .core
             .document
             .edit
             .recipe()
@@ -754,7 +759,7 @@ impl Editor {
                 Drag::Handle(h, at, s.clone())
             } else if let Some(i) = near_pin(origin).filter(|_| pending.is_none()) {
                 // Dragging a pin moves its mask, as in Lightroom.
-                let m = &self.document.edit.recipe().masks[i];
+                let m = &self.core.document.edit.recipe().masks[i];
                 let shapes: Vec<MaskShape> = m.components.iter().map(|c| c.shape.clone()).collect();
                 Drag::Move {
                     mask: i,
@@ -1025,7 +1030,7 @@ impl Editor {
         };
         let erase = alt || self.view.masking.brush == 2;
         match (
-            &self.document.edit.recipe().masks[m].components[c].shape,
+            &self.core.document.edit.recipe().masks[m].components[c].shape,
             lab,
         ) {
             (MaskShape::ColorRange { .. }, Some(lab)) => {
@@ -1084,7 +1089,7 @@ impl Editor {
         space: LongEdge,
     ) -> Vec<(egui::TextureId, Rect, Color32)> {
         let overlay = self.overlay();
-        let recipe = self.document.edit.recipe();
+        let recipe = self.core.document.edit.recipe();
         let t = &mut self.view.masking;
         let painting = match &t.drag {
             Drag::Stroke { points, stroke } => Some((points.clone(), *stroke)),
@@ -1192,7 +1197,7 @@ impl Editor {
     /// samples for what it started on; any other drag is kept. Equal shapes alone
     /// could be another mask a Delete moved into its place.
     fn drag_kept(&self) -> bool {
-        let masks = &self.document.edit.recipe().masks;
+        let masks = &self.core.document.edit.recipe().masks;
         let t = &self.view.masking;
         let selected = self.selected_mask();
         match &t.drag {
@@ -1229,6 +1234,7 @@ impl Editor {
                         && t.selected == Some(*mask)
                         && t.component == Some(*component)
                         && self
+                            .core
                             .document
                             .edit
                             .mask_index(*mask)
@@ -1314,7 +1320,7 @@ impl Editor {
     /// Oklab of the photo's developed color, without masks, at screen position `pos`
     /// over the photo drawn in `rect`: a 3×3 average of a small full-resolution render.
     fn developed_lab(&self, pos: Pos2, rect: Rect) -> Option<[f32; 3]> {
-        let im = self.document.full()?;
+        let im = self.core.document.full()?;
         let r = self.range_source_recipe();
         let g = crate::develop::Geometry::new(im, &r, 0);
         let (w, h) = (3.min(g.width), 3.min(g.height));
@@ -1347,7 +1353,7 @@ impl Editor {
     /// (fractions of the photo's width and height), from a reduced rendering:
     /// at least the one pixel under the box, however small it is.
     fn developed_labs(&mut self, from: [f32; 2], to: [f32; 2]) -> Vec<[f32; 3]> {
-        let Some(im) = self.document.full().cloned() else {
+        let Some(im) = self.core.document.full().cloned() else {
             return Vec::new();
         };
         let recipe = self.range_source_recipe();
@@ -1444,7 +1450,7 @@ impl Editor {
                     return;
                 }
                 let Some((m, c)) = self.selected_component().filter(|&(m, c)| {
-                    self.document.edit.mask_index(mask) == Some(m) && c == component
+                    self.core.document.edit.mask_index(mask) == Some(m) && c == component
                 }) else {
                     return;
                 };
@@ -1601,7 +1607,7 @@ impl Editor {
         let mut rename = None;
         let mut select_component = None;
         let mut hovered_row = None;
-        let masks = self.document.edit.recipe().masks.clone();
+        let masks = self.core.document.edit.recipe().masks.clone();
         let pass = ui.ctx().cumulative_pass_nr();
         self.view.masking.expire_rename(pass);
         for (i, mask) in masks.iter().enumerate() {
@@ -1655,7 +1661,7 @@ impl Editor {
                     if edit.lost_focus() {
                         // Enter or a click elsewhere keeps the name; Escape the old one.
                         if !ui.input(|i| i.key_pressed(egui::Key::Escape))
-                            && let Some(m) = self.document.edit.mask_index(renaming.mask)
+                            && let Some(m) = self.core.document.edit.mask_index(renaming.mask)
                         {
                             let name =
                                 crate::model::masks::fit_name(renaming.name.trim()).to_owned();
@@ -1708,7 +1714,7 @@ impl Editor {
                     // Its first click deselected a selected row; the mask being
                     // renamed stays selected.
                     select = Some(Some(i));
-                    rename = self.document.edit.mask_id(i).map(|id| Renaming {
+                    rename = self.core.document.edit.mask_id(i).map(|id| Renaming {
                         mask: id,
                         name: mask.name.clone(),
                         focused: false,
@@ -1808,7 +1814,7 @@ impl Editor {
         });
         indented(ui, |ui| {
             ui.add_space(space::XL);
-            let mut invert = self.document.edit.recipe().masks[i].invert;
+            let mut invert = self.core.document.edit.recipe().masks[i].invert;
             if ui
                 .checkbox(&mut invert, "Invert")
                 .on_hover_text("Apply the adjustment outside the mask")
@@ -1820,7 +1826,8 @@ impl Editor {
                     }
                 });
             }
-            let room = crate::model::masks::room_for_another(&self.document.edit.recipe().masks);
+            let room =
+                crate::model::masks::room_for_another(&self.core.document.edit.recipe().masks);
             let duplicate = ui.add_enabled(room.is_ok(), egui::Button::new("Duplicate"));
             let duplicate = match room {
                 Ok(()) => duplicate,
@@ -1848,10 +1855,13 @@ impl Editor {
         let Some((_, c)) = self.selected_component() else {
             return;
         };
-        let context = format!("{}:", self.document.edit.recipe().masks[m].display_name(m));
+        let context = format!(
+            "{}:",
+            self.core.document.edit.recipe().masks[m].display_name(m)
+        );
         set_edit_context(ui, &context);
         let is_brush = matches!(
-            self.document.edit.recipe().masks[m].components[c].shape,
+            self.core.document.edit.recipe().masks[m].components[c].shape,
             MaskShape::Brush { .. }
         );
         if is_brush {
@@ -1914,7 +1924,7 @@ impl Editor {
                 "Drag to paint · Option/Alt erases · [ ] size · / switches A and B",
             );
         }
-        let generated = match &self.document.edit.recipe().masks[m].components[c] {
+        let generated = match &self.core.document.edit.recipe().masks[m].components[c] {
             MaskComponent {
                 shape: MaskShape::Bitmap(b),
                 invert,
@@ -2033,7 +2043,9 @@ impl Editor {
         });
         let peeked = crate::app::ui::widgets::take_peeked(ui);
         if peeked {
-            self.report_peek((*draft != *self.document.edit.recipe()).then(|| draft.into_recipe()));
+            self.report_peek(
+                (*draft != *self.core.document.edit.recipe()).then(|| draft.into_recipe()),
+            );
         } else {
             let primary_down = ui.input(|i| i.pointer.primary_down());
             let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
@@ -2073,7 +2085,7 @@ impl Editor {
             .slider_keys
             .moved()
             .and_then(crate::app::develop::panels::slider_keys::local);
-        if m >= self.document.edit.recipe().masks.len() {
+        if m >= self.core.document.edit.recipe().masks.len() {
             return;
         }
         let mut draft = self.begin_draft();
@@ -2112,7 +2124,9 @@ impl Editor {
         let changed_adjust = (mask.amount, mask.adjust) != before;
         let peeked = crate::app::ui::widgets::take_peeked(ui);
         if peeked {
-            self.report_peek((*draft != *self.document.edit.recipe()).then(|| draft.into_recipe()));
+            self.report_peek(
+                (*draft != *self.core.document.edit.recipe()).then(|| draft.into_recipe()),
+            );
         } else {
             let primary_down = ui.input(|i| i.pointer.primary_down());
             let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
@@ -2320,7 +2334,10 @@ mod tests {
         );
         e.view.set_tool(Tool::Mask);
         e.view.masking.overlay = false;
-        e.document.edit.change(None, |r| r.masks.push(mask("Sky")));
+        e.core
+            .document
+            .edit
+            .change(None, |r| r.masks.push(mask("Sky")));
         frame(&mut e, vec![]);
         assert_eq!(e.overlay(), crate::app::worker::Overlay::None);
         // Down the panel until the pointer is over the mask's row.
@@ -2404,7 +2421,7 @@ mod tests {
         let to = at + Vec2::new(40., 0.);
         tree(&mut e, vec![egui::Event::PointerMoved(to)]);
         assert!(
-            e.document.edit.recipe().masks[0].adjust.exposure > 0.,
+            e.core.document.edit.recipe().masks[0].adjust.exposure > 0.,
             "the slider moved"
         );
         assert_eq!(
@@ -2448,7 +2465,7 @@ mod tests {
         assert!(!e.view.masking.overlay);
     }
     fn names(e: &Editor) -> Vec<&str> {
-        let masks = &e.document.edit.recipe().masks;
+        let masks = &e.core.document.edit.recipe().masks;
         masks.iter().map(|m| m.name.as_str()).collect()
     }
     /// An editor in Masking with `masks`.
@@ -2460,7 +2477,7 @@ mod tests {
             crate::app::preferences::session::Session::default(),
             None,
         );
-        e.document.edit.setup_mut().masks = masks.iter().map(|n| mask(n)).collect();
+        e.core.document.edit.setup_mut().masks = masks.iter().map(|n| mask(n)).collect();
         e.view.set_tool(Tool::Mask);
         frame(&mut e, vec![]);
         e
@@ -2469,7 +2486,7 @@ mod tests {
     /// types "Sky".
     fn rename_first(e: &mut Editor) {
         e.view.masking.renaming = Some(Renaming {
-            mask: e.document.edit.mask_id(0).expect("a mask"),
+            mask: e.core.document.edit.mask_id(0).expect("a mask"),
             name: String::new(),
             focused: false,
             shown: e.context.cumulative_pass_nr(),
@@ -2511,24 +2528,24 @@ mod tests {
         edit(&mut e, Editor::delete_mask, 2);
         assert_eq!(pinned_name(&e).as_deref(), Some("C"), "a mask after it");
         // Its own sliders and the whole photo's, the reason to pin it.
-        e.document.edit.change(None, |r| {
+        e.core.document.edit.change(None, |r| {
             r.exposure = 0.5;
             r.masks[1].adjust.exposure = 0.3;
         });
         assert_eq!(pinned_name(&e).as_deref(), Some("C"));
         edit(&mut e, Editor::delete_mask, 1);
         assert_eq!(e.scope_pin(), None, "deleted with its mask");
-        assert!(e.document.edit.undo());
+        assert!(e.core.document.edit.undo());
         assert_eq!(pinned_name(&e).as_deref(), Some("C"), "back with Undo");
 
         // Undo that brings back a mask before it, even one alike, moves it.
         let mut e = editor(&["", ""]);
-        e.document.edit.change(None, |r| {
+        e.core.document.edit.change(None, |r| {
             r.masks.remove(0);
         });
         e.set_scope_pin(Some(0));
         e.undo();
-        assert_eq!(e.document.edit.recipe().masks.len(), 2);
+        assert_eq!(e.core.document.edit.recipe().masks.len(), 2);
         assert_eq!(e.scope_pin(), Some(1), "after Undo");
 
         let mut e = editor(&["A"]);
@@ -2541,7 +2558,7 @@ mod tests {
     #[test]
     fn a_duplicates_step_names_the_mask_it_copied() {
         let mut e = editor(&["A", "B"]);
-        e.document.edit.setup_mut().masks[1].components =
+        e.core.document.edit.setup_mut().masks[1].components =
             vec![MaskComponent::new(MaskShape::Linear {
                 from: [0.5, 0.],
                 to: [0.5, 0.5],
@@ -2549,7 +2566,7 @@ mod tests {
         let ctx = e.context.clone();
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.duplicate_mask(0));
         assert_eq!(names(&e), ["A", "A copy", "B"]);
-        let (steps, applied) = e.document.edit.history().steps();
+        let (steps, applied) = e.core.document.edit.history().steps();
         assert_eq!(steps[applied - 1].name, "Brush Mask");
     }
     /// Duplicate refuses a mask past the limit, however it is asked for.
@@ -2557,11 +2574,11 @@ mod tests {
     fn duplicate_stops_at_the_mask_limit() {
         let full = vec!["A"; MAX_GROUPS];
         let mut e = editor(&full);
-        let steps = e.document.edit.history().steps().0.len();
+        let steps = e.core.document.edit.history().steps().0.len();
         let ctx = e.context.clone();
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.duplicate_mask(0));
         assert_eq!(names(&e), full);
-        assert_eq!(e.document.edit.history().steps().0.len(), steps);
+        assert_eq!(e.core.document.edit.history().steps().0.len(), steps);
         assert_eq!(e.core.messages.line(), "A photo holds up to 16 masks");
     }
     /// Add, Subtract or Intersect on a mask full of components is refused for
@@ -2571,19 +2588,19 @@ mod tests {
     #[test]
     fn an_operation_on_a_full_mask_is_refused_not_made_a_new_mask() {
         let mut e = editor(&["A"]);
-        e.document.edit.setup_mut().masks[0].components =
+        e.core.document.edit.setup_mut().masks[0].components =
             vec![mask("").components[0].clone(); crate::model::masks::MAX_COMPONENTS];
         e.select_mask(Some(0), Some(0));
-        let before = e.document.edit.recipe().masks.clone();
-        let steps = e.document.edit.history().steps().0.len();
+        let before = e.core.document.edit.recipe().masks.clone();
+        let steps = e.core.document.edit.history().steps().0.len();
         let ctx = e.context.clone();
         for kind in [Kind::Brush, Kind::Linear] {
             e.core.messages.clear_line();
             crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
                 e.create_mask(kind, Some(MaskOp::Subtract))
             });
-            assert_eq!(e.document.edit.recipe().masks, before, "{kind:?}");
-            assert_eq!(e.document.edit.history().steps().0.len(), steps);
+            assert_eq!(e.core.document.edit.recipe().masks, before, "{kind:?}");
+            assert_eq!(e.core.document.edit.history().steps().0.len(), steps);
             assert_eq!(e.view.masking.pending, None, "nothing to draw");
             assert_eq!(e.selected_mask(), Some(0));
             assert_eq!(e.core.messages.line(), "A mask holds up to 32 components");
@@ -2595,10 +2612,10 @@ mod tests {
             let shape = new_shape(Kind::Linear, LongEdge::new(1.), [0.; 2], [1.; 2], false);
             e.add_component(MaskComponent::new(shape), Some(MaskOp::Subtract))
         });
-        assert_eq!(e.document.edit.recipe().masks, before);
+        assert_eq!(e.core.document.edit.recipe().masks, before);
         assert_eq!(e.core.messages.line(), "A mask holds up to 32 components");
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.create_mask(Kind::Brush, None));
-        assert_eq!(e.document.edit.recipe().masks.len(), 2);
+        assert_eq!(e.core.document.edit.recipe().masks.len(), 2);
         assert_eq!(e.selected_mask(), Some(1));
     }
     /// A shape made for an operation whose mask is gone, none selected or
@@ -2606,7 +2623,7 @@ mod tests {
     #[test]
     fn an_operation_without_its_mask_makes_no_new_mask() {
         let mut e = editor(&["A"]);
-        let before = e.document.edit.recipe().masks.clone();
+        let before = e.core.document.edit.recipe().masks.clone();
         let ctx = e.context.clone();
         for selected in [None, Some(1)] {
             e.select_mask(selected, None);
@@ -2614,7 +2631,7 @@ mod tests {
                 let shape = new_shape(Kind::Linear, LongEdge::new(1.), [0.; 2], [1.; 2], false);
                 e.add_component(MaskComponent::new(shape), Some(MaskOp::Subtract))
             });
-            assert_eq!(e.document.edit.recipe().masks, before, "{selected:?}");
+            assert_eq!(e.core.document.edit.recipe().masks, before, "{selected:?}");
         }
     }
     #[test]
@@ -2623,7 +2640,7 @@ mod tests {
         frame(&mut e, vec![key(egui::Key::Enter)]);
         assert!(!e.view.masking.is_renaming());
         assert_eq!(names(&e), ["Sky"]);
-        assert!(e.document.edit.history().can_undo());
+        assert!(e.core.document.edit.history().can_undo());
     }
     /// A typed name is kept up to the longest a mask holds, cut at a
     /// character's start, rather than at 64 characters.
@@ -2643,7 +2660,7 @@ mod tests {
         ] {
             let mut e = editor(&["Old"]);
             e.view.masking.renaming = Some(Renaming {
-                mask: e.document.edit.mask_id(0).expect("a mask"),
+                mask: e.core.document.edit.mask_id(0).expect("a mask"),
                 name: String::new(),
                 focused: false,
                 shown: e.context.cumulative_pass_nr(),
@@ -2671,7 +2688,7 @@ mod tests {
     #[test]
     fn a_name_typed_before_undo_goes_to_its_own_mask() {
         let mut e = editor(&["", ""]);
-        e.document.edit.change(None, |r| {
+        e.core.document.edit.change(None, |r| {
             r.masks.remove(0);
         });
         frame(&mut e, vec![]);
@@ -2679,18 +2696,19 @@ mod tests {
         // in its place.
         rename_first(&mut e);
         e.undo();
-        assert_eq!(e.document.edit.recipe().masks.len(), 2);
+        assert_eq!(e.core.document.edit.recipe().masks.len(), 2);
         frame(&mut e, vec![key(egui::Key::Enter)]);
         assert!(!e.view.masking.is_renaming());
         assert_eq!(names(&e), ["", "Sky"]);
 
         let mut e = editor(&["A"]);
-        e.document
+        e.core
+            .document
             .edit
             .change(None, |r| r.masks.push(r.masks[0].clone()));
         frame(&mut e, vec![]);
         e.view.masking.renaming = None;
-        e.document.edit.change(None, |r| r.masks.swap(0, 1));
+        e.core.document.edit.change(None, |r| r.masks.swap(0, 1));
         rename_first(&mut e);
         e.undo();
         e.undo();
@@ -2702,19 +2720,19 @@ mod tests {
     fn edits_that_keep_the_masks_keep_the_rename() {
         let mut e = renaming(&["Old"]);
         // As an Auto result arriving while the name is typed.
-        e.document.edit.change(None, |r| r.exposure = 0.5);
+        e.core.document.edit.change(None, |r| r.exposure = 0.5);
         // And this mask's own settings changed, as a brush stroke dragged on the
         // photo does without taking the keyboard from the field.
-        e.document.edit.change(None, |r| {
+        e.core.document.edit.change(None, |r| {
             r.masks[0].adjust.exposure = 0.3;
             let mask = &mut r.masks[0];
             mask.components.push(mask.components[0].clone());
         });
         // And a preset's Amount dragged, which sets the settings as a whole but
         // keeps their masks.
-        let mut amount = e.document.edit.recipe().clone();
+        let mut amount = e.core.document.edit.recipe().clone();
         amount.contrast = 20.;
-        e.document.edit.replace(amount);
+        e.core.document.edit.replace(amount);
         frame(&mut e, vec![key(egui::Key::Enter)]);
         assert_eq!(names(&e), ["Sky"]);
     }
@@ -2722,7 +2740,7 @@ mod tests {
     fn escape_closes_masking_once_the_name_field_is_gone() {
         // Its mask undone away.
         let mut e = renaming(&["Old"]);
-        e.document.edit.change(None, |r| r.masks.clear());
+        e.core.document.edit.change(None, |r| r.masks.clear());
         frame(&mut e, vec![]);
         frame(&mut e, vec![key(egui::Key::Escape)]);
         assert!(!e.view.is(Tool::Mask));

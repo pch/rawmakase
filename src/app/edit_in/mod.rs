@@ -301,7 +301,7 @@ impl Editor {
             ));
             return;
         }
-        let Some(library) = &self.library else {
+        let Some(library) = &self.core.library else {
             self.render_for_editing(ids, editor);
             return;
         };
@@ -330,7 +330,8 @@ impl Editor {
     }
     /// Whether `asking` is still about the catalog open.
     pub(in crate::app) fn asking_here(&self, asking: &Asking) -> bool {
-        self.library
+        self.core
+            .library
             .as_ref()
             .is_some_and(|l| *l.session.catalog().location() == asking.catalog)
     }
@@ -352,7 +353,7 @@ impl Editor {
             how,
             ..
         } = asking;
-        let library = self.library.as_ref().expect("checked above");
+        let library = self.core.library.as_ref().expect("checked above");
         let plain: Vec<(PhotoId, PathBuf)> = plain
             .into_iter()
             .filter(|(id, path)| library.photo(*id).is_some_and(|p| p.path == *path))
@@ -397,6 +398,7 @@ impl Editor {
     /// Renders `ids` as TIFFs with their edits, for `editor`.
     fn render_for_editing(&mut self, ids: Vec<PhotoId>, editor: PathBuf) {
         let catalog = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone());
@@ -447,6 +449,7 @@ impl Editor {
                 return;
             };
             let open = self
+                .core
                 .library
                 .as_ref()
                 .map(|l| l.session.catalog().location().clone());
@@ -484,7 +487,7 @@ impl Editor {
             let (path, copy) = (next.path.clone(), next.copy);
             self.edit_in.adding = Some((generation, next));
             task::spawn(
-                self.tx.clone(),
+                self.core.tx.clone(),
                 self.core.wake.clone(),
                 move |tx| {
                     let result = import(&location, &path, copy).map_err(|e| format!("{e:#}"));
@@ -537,7 +540,7 @@ impl Editor {
         let name = file_name(&path);
         if added
             && self.commit_library_drafts()
-            && let Some(library) = &mut self.library
+            && let Some(mut library) = self.library_host()
         {
             match library.reread_after_added() {
                 Ok(()) => library.start_background_reads(),
@@ -549,13 +552,14 @@ impl Editor {
         let photo = self.catalog_photo_at(&path);
         // Stacked only with the photo chosen, still at the file it had.
         let original = rendered.original.filter(|(id, file)| {
-            self.library
+            self.core
+                .library
                 .as_ref()
                 .and_then(|l| l.photo(*id))
                 .is_some_and(|p| p.path == *file)
         });
         if let (Some(photo), Some((original, _)), Some(library)) =
-            (photo, original, &mut self.library)
+            (photo, original, &mut self.core.library)
         {
             // As in Lightroom, the copy takes its original's place: selected
             // in its stead (before the stack hides the original, which would
@@ -570,7 +574,9 @@ impl Editor {
                     .fail(format!("Edit In: {name} added, but not stacked: {e:#}"));
             }
             self.core.messages.absorb(&mut library.messages);
-            if self.module == Module::Develop && self.document.catalog_photo == Some(original) {
+            if self.core.module == Module::Develop
+                && self.core.document.catalog_photo == Some(original)
+            {
                 self.develop_catalog_photo(photo);
             }
         }
@@ -636,7 +642,7 @@ impl Editor {
         let failed_file = file.clone();
         let failed_program = program.clone();
         task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let result = crate::platform::open_with::open_with(&editor, &file)
@@ -717,7 +723,7 @@ impl Editor {
         now: std::time::Instant,
         _ctx: &eframe::egui::Context,
     ) {
-        let library = self.library.as_deref();
+        let library = self.core.library.as_deref();
         let open = library.map(|l| l.session.catalog().location());
         self.edit_in.sent.retain(|s| match (&s.catalog, s.photo) {
             (None, _) => true,
@@ -739,7 +745,7 @@ impl Editor {
         if followed != self.edit_in.watched {
             self.edit_in
                 .watch
-                .follow(&followed, &self.tx, &self.core.wake);
+                .follow(&followed, &self.core.tx, &self.core.wake);
             self.edit_in.watched = followed;
         }
         if !self.edit_in.sent.iter().any(|s| s.pending) {
@@ -764,7 +770,7 @@ impl Editor {
             .map(|s| (s.path.clone(), s.announced, s.identity.stamp(), s.seen))
             .collect();
         task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let looks = files
@@ -892,8 +898,8 @@ impl Editor {
     fn reopen_sent(&mut self, index: usize) {
         let path = self.edit_in.sent[index].path.clone();
         let reopened = !self.edit_in.sent[index].reopen
-            || self.document.path.as_deref() != Some(path.as_path())
-            || self.load_raw(path.clone(), self.document.catalog_photo);
+            || self.core.document.path.as_deref() != Some(path.as_path())
+            || self.load_raw(path.clone(), self.core.document.catalog_photo);
         if !reopened {
             self.not_followed_yet(index, "the photo open could not be opened again");
             return;
@@ -941,7 +947,7 @@ impl Editor {
         let path = &sent.path;
         let mut ids = Vec::new();
         if let (Some(catalog), Some(photo)) = (&sent.catalog, sent.photo) {
-            let Some(library) = &mut self.library else {
+            let Some(library) = &mut self.core.library else {
                 return Err(NotFollowed::Never("its catalog is closed".into()));
             };
             if library.session.catalog().location() != catalog {
@@ -966,8 +972,8 @@ impl Editor {
             library.file_rewritten(path);
             self.refresh_previews(&ids);
         }
-        let shown = self.document.path.as_deref() == Some(path.as_path())
-            && match self.document.catalog_photo {
+        let shown = self.core.document.path.as_deref() == Some(path.as_path())
+            && match self.core.document.catalog_photo {
                 Some(id) => ids.contains(&id),
                 None => sent.photo.is_none(),
             };
@@ -975,12 +981,13 @@ impl Editor {
         // one's, as the catalog's is.
         if shown
             && self
+                .core
                 .document
                 .file
                 .as_ref()
                 .is_some_and(|f| f.same_photo(was))
         {
-            self.document.file = Some(now.clone());
+            self.core.document.file = Some(now.clone());
         }
         Ok(shown)
     }

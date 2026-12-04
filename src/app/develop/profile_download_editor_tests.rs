@@ -113,7 +113,7 @@ fn the_community_offer_sits_under_the_profile_menu_dismisses_and_returns_from_th
         )
         .is_some()
     );
-    assert!(editor.document.edit.history().steps().0.is_empty());
+    assert!(editor.core.document.edit.history().steps().0.is_empty());
 }
 
 #[test]

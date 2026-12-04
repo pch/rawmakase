@@ -196,7 +196,7 @@ impl Editor {
         }
     }
     fn measure_usage(&mut self) {
-        let catalog = self.library.as_ref().map(|l| l.session.catalog());
+        let catalog = self.core.library.as_ref().map(|l| l.session.catalog());
         let [profiles, lenses, _] = import_folders(&self.core.libraries);
         let count = |dir: Option<PathBuf>, kinds| dir.map_or(0, |dir| files(&dir, kinds).0);
         self.preferences.usage = Usage {
@@ -617,8 +617,8 @@ impl Editor {
     fn catalog_page(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let usage = &self.preferences.usage;
-        let (mut paused, mut pause_changed) = (self.session.checksums_paused, false);
-        if let Some(library) = &self.library {
+        let (mut paused, mut pause_changed) = (self.core.session.checksums_paused, false);
+        if let Some(library) = &self.core.library {
             let location = library.session.catalog().location().clone();
             group(ui, "Current catalog");
             form_row(ui, "Name", |ui| value(ui, &location.name()));
@@ -656,10 +656,10 @@ impl Editor {
             });
         }
         if pause_changed {
-            self.session.checksums_paused = paused;
+            self.core.session.checksums_paused = paused;
             let _ = self.save_session();
         }
-        if let Some(library) = &self.library {
+        if let Some(library) = &self.core.library {
             let current = library.session.sidecar_settings();
             let mut next = current;
             let deferred = library.sidecar_deferred_count();
@@ -726,14 +726,14 @@ impl Editor {
                 );
             });
             if next != current
-                && let Some(library) = &mut self.library
+                && let Some(library) = &mut self.core.library
                 && let Err(e) = library.set_sidecar_settings(next)
             {
                 self.core
                     .messages
                     .fail(format!("Sidecar settings not saved: {e:#}"));
             }
-            if retry_now && let Some(library) = &mut self.library {
+            if retry_now && let Some(library) = &mut self.core.library {
                 library.retry_pending_sidecars();
             }
         }
@@ -958,7 +958,7 @@ impl Editor {
         gap(ui);
         group(ui, "Black & white");
         form_row(ui, "", |ui| {
-            let mut auto = self.session.first_conversion
+            let mut auto = self.core.session.first_conversion
                 == crate::app::develop::treatment::FirstConversion::AutoMix;
             if ui
                 .checkbox(
@@ -967,7 +967,7 @@ impl Editor {
                 )
                 .changed()
             {
-                self.session.first_conversion = if auto {
+                self.core.session.first_conversion = if auto {
                     crate::app::develop::treatment::FirstConversion::AutoMix
                 } else {
                     crate::app::develop::treatment::FirstConversion::KeepMix
@@ -1180,7 +1180,7 @@ impl Editor {
         if let Some(job) = start {
             self.core
                 .lensfun
-                .start(job, self.tx.clone(), self.core.wake.clone());
+                .start(job, self.core.tx.clone(), self.core.wake.clone());
         }
     }
 
@@ -1645,7 +1645,7 @@ mod tests {
             ..Default::default()
         };
         let mut e = Editor::with_context(&egui::Context::default(), None, session, None);
-        e.session.set_file(Some(path.clone()));
+        e.core.session.set_file(Some(path.clone()));
         assert_eq!(e.core.libraries.decoded.limit(), 32 << 30);
         e.core.libraries.decoded.set_limit(1 << 50);
         e.save_session().unwrap();
@@ -1668,7 +1668,7 @@ mod tests {
             crate::app::preferences::session::Session::default(),
             None,
         );
-        e.session.set_file(Some(path.clone()));
+        e.core.session.set_file(Some(path.clone()));
         // Set, not relocated: relocating would purge the user's real cache.
         let old = dir.path().join("old");
         e.core.libraries.decoded.set_folder(Some(&old));
@@ -1741,7 +1741,7 @@ mod tests {
             crate::app::preferences::session::Session::default(),
             None,
         );
-        e.session.set_file(Some(path.clone()));
+        e.core.session.set_file(Some(path.clone()));
         e.onboarding.visible = false;
         e.preferences.open = true;
         e.preferences.tab = Tab::Catalog;
@@ -1904,7 +1904,7 @@ mod tests {
             .unwrap();
             lib.sidecar_writer_mut_for_tests()
                 .set_deferred_count_for_tests(3);
-            e.library = Some(Box::new(lib));
+            e.set_library(lib);
         });
         assert_eq!(shown, Vec::<String>::new(), "Catalog with sidecars");
     }
@@ -1932,7 +1932,7 @@ mod tests {
         .unwrap();
         lib.sidecar_writer_mut_for_tests()
             .set_deferred_count_for_tests(3);
-        e.library = Some(Box::new(lib));
+        e.set_library(lib);
         e.onboarding.visible = false;
         e.preferences.open = true;
         e.preferences.tab = Tab::Catalog;
@@ -2111,7 +2111,7 @@ mod tests {
                     .unwrap();
                     lib.sidecar_writer_mut_for_tests()
                         .set_deferred_count_for_tests(deferred);
-                    e.library = Some(Box::new(lib));
+                    e.set_library(lib);
                     e.onboarding.visible = false;
                     e.preferences.open = true;
                     e.preferences.tab = Tab::Catalog;

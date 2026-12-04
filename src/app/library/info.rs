@@ -1,6 +1,6 @@
 //! The Library's right panel: Quick Develop and the selected photo's metadata.
+use super::Action;
 use super::rows::{ROW, caption_at, paint_truncated, value_at};
-use super::{Action, Library};
 use crate::app::ui::design::{Tone, space};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{HeaderButton, section, section_with};
@@ -8,7 +8,11 @@ use crate::catalog::{Photo, PhotoId};
 use crate::metadata::PhotoInfo;
 use eframe::egui::{self, Vec2};
 
-impl Library {
+impl<
+    C: std::ops::DerefMut<Target = super::LibraryCore>,
+    U: std::ops::DerefMut<Target = super::LibraryUi>,
+> super::LibraryHost<C, U>
+{
     /// Right panel: the selected photo's rating, flag, label and file details,
     /// with `quick` (the batch edits of the selection) in Quick Develop. The layout is identical with
     /// or without a selection, so nothing moves.
@@ -102,7 +106,7 @@ impl Library {
                     let text = |f: fn(&PhotoInfo) -> Option<String>| f(&info).unwrap_or_default();
                     metadata_row(ui, "File Name", &field(|p| &p.filename));
                     match photo.as_ref().filter(|p| p.master.is_some()) {
-                        Some(p) => match self.copy_names.row(ui, p, &mut self.session) {
+                        Some(p) => match self.ui.copy_names.row(ui, p, &mut self.core.session) {
                             Ok(true) => self.filter(),
                             Ok(false) => {}
                             Err(e) => self

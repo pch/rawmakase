@@ -1,9 +1,9 @@
 //! File checksums of the photos, read in the background (see
 //! `catalog_session::checksums`) for finding photos moved or renamed outside
 //! RAWmakase.
-use super::Library;
+use super::core::LibraryCore;
 
-impl Library {
+impl LibraryCore {
     pub(super) fn start_checksums(&mut self) {
         if self.reads_suspended {
             return;

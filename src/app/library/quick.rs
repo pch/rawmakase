@@ -4,13 +4,13 @@
 //! clears it and Cmd+Option+B saves it as a collection. The Quick
 //! Collection is a collection like any other, the one imported from
 //! Lightroom or made on first use, and each change is one undoable command.
-use super::Library;
+use super::core::LibraryCore;
 pub(crate) use super::undo_commands::CollectionCommand;
-use crate::app::ui::widgets::plural;
+use crate::app::formatting::plural;
 use crate::catalog::{Member, MembershipChange, PhotoId};
 use anyhow::Result;
 
-impl Library {
+impl LibraryCore {
     /// The Quick Collection, once there is one.
     pub(super) fn quick(&self) -> Option<crate::catalog::CollectionId> {
         self.session.quick_collection()
@@ -77,7 +77,7 @@ impl Library {
     pub(in crate::app) fn set_target(&mut self, id: Option<crate::catalog::CollectionId>) {
         match self.session.set_target_collection(id) {
             Ok(()) => {
-                self.sidebar_trees = None;
+                self.ui_signals.sidebar_trees_dirty = true;
                 let name = id
                     .and_then(|id| self.session.collections().iter().find(|c| c.id == id))
                     .map_or_else(
@@ -158,7 +158,9 @@ impl Library {
             QuickKey::Show => self.show_quick(),
             QuickKey::Clear => self.clear_quick(),
             QuickKey::Save => {
-                self.ask_save_quick();
+                if self.quick_count() > 0 {
+                    self.ui_signals.open_save_quick = true;
+                }
                 Ok(())
             }
         };
@@ -179,7 +181,7 @@ impl Library {
         let change = self.change_collection(collection, &add, &remove)?;
         self.messages.note(summary.clone());
         self.changes.collection.push(CollectionCommand {
-            sequence: crate::app::shell::undo::sequence(),
+            sequence: crate::app::shell::undo_log::sequence(),
             collection,
             added: change.added,
             removed: change.removed,

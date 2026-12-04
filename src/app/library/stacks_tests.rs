@@ -28,11 +28,12 @@ fn press(e: &mut Editor, key: Key, modifiers: Modifiers) {
 }
 
 fn shown(e: &Editor) -> Vec<PhotoId> {
-    e.library.as_ref().unwrap().shown()
+    e.core.library.as_ref().unwrap().shown()
 }
 
 fn stack_of(e: &Editor, id: PhotoId) -> Vec<PhotoId> {
-    e.library
+    e.core
+        .library
         .as_ref()
         .unwrap()
         .session
@@ -45,7 +46,7 @@ fn stack_of(e: &Editor, id: PhotoId) -> Vec<PhotoId> {
 fn stack_keys_group_expand_reorder_and_unstack_and_undo_takes_each_back() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF", "d.RAF"])?;
     let [a, b, c, d] = ids[..] else { panic!() };
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.select(Some(a));
     library.select_range_to(c);
     press(&mut e, Key::G, Modifiers::COMMAND);
@@ -54,7 +55,7 @@ fn stack_keys_group_expand_reorder_and_unstack_and_undo_takes_each_back() -> any
     assert_eq!(shown(&e), [c, d]);
     press(&mut e, Key::S, Modifiers::NONE);
     assert_eq!(shown(&e), [c, a, b, d]);
-    e.library.as_mut().unwrap().select(Some(b));
+    e.core.library.as_mut().unwrap().select(Some(b));
     press(&mut e, Key::S, Modifiers::SHIFT);
     assert_eq!(stack_of(&e, a), [b, c, a]);
     assert_eq!(shown(&e), [b, c, a, d]);
@@ -67,7 +68,7 @@ fn stack_keys_group_expand_reorder_and_unstack_and_undo_takes_each_back() -> any
     e.redo();
     assert_eq!(stack_of(&e, a), [c, a, b]);
 
-    e.library.as_mut().unwrap().select(Some(c));
+    e.core.library.as_mut().unwrap().select(Some(c));
     press(&mut e, Key::G, Modifiers::COMMAND | Modifiers::SHIFT);
     assert!(stack_of(&e, a).is_empty());
     assert_eq!(shown(&e), [a, b, c, d]);
@@ -80,20 +81,20 @@ fn stack_keys_group_expand_reorder_and_unstack_and_undo_takes_each_back() -> any
 fn the_loupe_expands_a_stack_and_moves_its_photo_to_the_top() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF", "d.RAF"])?;
     let [a, b, c, d] = ids[..] else { panic!() };
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.select(Some(a));
     library.select_range_to(c);
     press(&mut e, Key::G, Modifiers::COMMAND);
     assert_eq!(shown(&e), [c, d]);
     press(&mut e, Key::E, Modifiers::NONE);
-    assert!(e.library.as_ref().unwrap().loupe_open());
+    assert!(e.core.library.as_ref().unwrap().loupe_open());
     press(&mut e, Key::S, Modifiers::NONE);
     assert_eq!(shown(&e), [c, a, b, d]);
     // The next photo in the open stack, then to its top.
     press(&mut e, Key::ArrowRight, Modifiers::NONE);
     press(&mut e, Key::S, Modifiers::SHIFT);
     assert_eq!(stack_of(&e, a), [a, c, b]);
-    assert!(e.library.as_ref().unwrap().loupe_open());
+    assert!(e.core.library.as_ref().unwrap().loupe_open());
     e.undo();
     assert_eq!(stack_of(&e, a), [c, a, b]);
     Ok(())
@@ -103,7 +104,7 @@ fn the_loupe_expands_a_stack_and_moves_its_photo_to_the_top() -> anyhow::Result<
 fn a_collection_shows_no_stacks_and_takes_no_stack_keys() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
     let [a, b] = ids[..] else { panic!() };
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.select(Some(a));
     library.select_range_to(b);
     press(&mut e, Key::G, Modifiers::COMMAND);
@@ -123,7 +124,7 @@ fn a_collection_shows_no_stacks_and_takes_no_stack_keys() -> anyhow::Result<()> 
 fn keys_do_nothing_behind_the_auto_stack_window() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
     let [a, b] = ids[..] else { panic!() };
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.select(Some(a));
     library.select_range_to(b);
     library.stack_action(crate::app::library::StackAction::AutoStack, vec![a, b]);
@@ -131,7 +132,7 @@ fn keys_do_nothing_behind_the_auto_stack_window() -> anyhow::Result<()> {
     press(&mut e, Key::Num3, Modifiers::NONE);
     press(&mut e, Key::G, Modifiers::COMMAND);
     press(&mut e, Key::E, Modifiers::NONE);
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert!(library.photo(a).unwrap().rating == 0 && library.photo(b).unwrap().rating == 0);
     assert!(stack_of(&e, a).is_empty());
     assert!(!library.loupe_open());

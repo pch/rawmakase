@@ -321,7 +321,7 @@ impl Editor {
             format!(
                 "{}   {}",
                 region.label(),
-                region.display(region.value(self.document.edit.recipe()))
+                region.display(region.value(self.core.document.edit.recipe()))
             )
         });
         // So does the RGB readout while the pointer is over the photo.
@@ -366,7 +366,8 @@ impl Editor {
             return axis;
         }
         let exif = region_text.unwrap_or_else(|| {
-            self.document
+            self.core
+                .document
                 .metadata
                 .as_ref()
                 .map_or_else(String::new, |m| {
@@ -451,7 +452,7 @@ impl Editor {
             self.crop_frame()
                 .map_or(crate::edit_session::crop::FREE, |photo| {
                     crate::edit_session::crop::aspect_shown(
-                        self.document.edit.recipe().crop,
+                        self.core.document.edit.recipe().crop,
                         photo.into(),
                     )
                 })
@@ -459,7 +460,7 @@ impl Editor {
         let mut action = None;
         let mut chosen = None;
         let mut guides = self.view.crop_guides;
-        let analysing = self.document.straighten.is_running();
+        let analysing = self.core.document.straighten.is_running();
         let mut draft = self.begin_draft();
         let mut step = crate::app::develop::step_name::StepName::default();
         crate::app::ui::widgets::take_peeked(ui);
@@ -650,7 +651,9 @@ impl Editor {
         });
         let peeked = crate::app::ui::widgets::take_peeked(ui);
         if peeked {
-            self.report_peek((*draft != *self.document.edit.recipe()).then(|| draft.into_recipe()));
+            self.report_peek(
+                (*draft != *self.core.document.edit.recipe()).then(|| draft.into_recipe()),
+            );
         } else {
             let primary_down = ui.input(|i| i.pointer.primary_down());
             let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
@@ -696,20 +699,18 @@ impl Editor {
             progress: self.core.ai_denoise_model.progress(),
             install_failure: self.core.ai_denoise_model.failure().map(str::to_string),
             megabytes: crate::ai_denoise::pack::megabytes(),
-            status: self.document.ai.status().cloned(),
+            status: self.core.document.ai.status().cloned(),
             unavailable: self
+                .core
                 .document
                 .opened_from_copy()
                 .then_some(crate::app::develop::ai_denoise::CONNECT_FOR_AI_DENOISE),
         };
         // Cached per camera: this scans Adobe's profile folders.
+        let metadata = self.core.document.metadata.clone();
         let profiles = self.core.libraries.profiles.clone();
-        let adobe_key = self
-            .document
-            .metadata
-            .as_ref()
-            .map(|m| (m.make.clone(), m.model.clone()));
-        let adobe: Vec<std::path::PathBuf> = match (&adobe_key, &self.document.metadata) {
+        let adobe_key = metadata.as_ref().map(|m| (m.make.clone(), m.model.clone()));
+        let adobe: Vec<std::path::PathBuf> = match (&adobe_key, &metadata) {
             // A JPEG, TIFF or PNG has its Embedded profile only.
             (Some(key), Some(m)) if !m.is_rendered() => self
                 .core
@@ -722,33 +723,34 @@ impl Editor {
         // Community profiles from the catalogue: matched here, measured once per camera.
         let community_profiles = self.has_catalogue_profiles();
         let community_offer = self.profile_offer();
-        let metadata = self.document.metadata.clone();
-        let profiles = self.document.profiles.clone();
-        let profile_errors = self.document.profile_errors.clone();
-        let profile_groups = self.document.profile_groups.clone();
+        let profiles = self.core.document.profiles.clone();
+        let profile_errors = self.core.document.profile_errors.clone();
+        let profile_groups = self.core.document.profile_groups.clone();
         let menu_choices = self.core.profile_menu.clone();
         // The Tone Curve's histogram is of what the curves take in, rendered only
         // while its section is open; until it is, Develop's own.
         let output_histogram = self.preview.histogram.bins;
         let curve_histogram_due = self.curve_histogram_due();
         // Auto needs the decoded photo, and runs one estimate at a time.
-        let auto_ready = self.document.full().is_some() && !self.document.auto.is_running();
+        let auto_ready =
+            self.core.document.full().is_some() && !self.core.document.auto.is_running();
         let auto_in_effect = self.auto_in_effect();
         // Upright analyses the photo's full-size image once (`start_upright`: not the
         // half-size draft it opens with) and keeps a correction for every mode.
         let upright_ready =
-            self.document.largest().is_some() && !self.document.upright.is_running();
+            self.core.document.largest().is_some() && !self.core.document.upright.is_running();
         let can_fit_camera_look = self.can_fit_camera_look();
         let fit_camera_look_unavailable = self.camera_look_unavailable();
         let hdr = self.hdr_presentation();
         let hdr_second = self.hdr_side_presentations();
         // A conversion to black & white waiting for the photo to decode.
         let pending_treatment = self
+            .core
             .document
             .pending_treatment
             .as_ref()
             .map(|p| p.treatment);
-        let grading_document = self.document.edit.history().id();
+        let grading_document = self.core.document.edit.history().id();
         let saved_curves = self.saved_curves();
         // The Targeted Adjustment Tool: the sliders a drag is moving, and a target
         // button's click.
@@ -771,13 +773,14 @@ impl Editor {
             hdr_second: &hdr_second,
         };
         let negative_view = panels::negative::View {
-            decoded: self.document.full().is_some(),
-            auto_running: self.document.auto.is_running(),
-            holder_in_crop: self
-                .view
-                .negative_holder
-                .as_ref()
-                .is_some_and(|h| h.holds(self.document.load_id(), self.document.edit.recipe())),
+            decoded: self.core.document.full().is_some(),
+            auto_running: self.core.document.auto.is_running(),
+            holder_in_crop: self.view.negative_holder.as_ref().is_some_and(|h| {
+                h.holds(
+                    self.core.document.load_id(),
+                    self.core.document.edit.recipe(),
+                )
+            }),
         };
         let mut requests = panels::Requests::default();
         let mut draft = self.begin_draft();
@@ -788,7 +791,7 @@ impl Editor {
             let view = &mut self.view;
             view.alt_view = None;
             let curve_histograms = &mut self.core.curve_histogram;
-            let photo = self.document.colors();
+            let photo = self.core.document.colors();
             let r = &mut draft;
             let step = &mut step;
             let metadata = metadata.as_ref();
@@ -857,7 +860,9 @@ impl Editor {
         let peeked = crate::app::ui::widgets::take_peeked(ui);
         let mut profile_changed = false;
         if peeked {
-            self.report_peek((*draft != *self.document.edit.recipe()).then(|| draft.into_recipe()));
+            self.report_peek(
+                (*draft != *self.core.document.edit.recipe()).then(|| draft.into_recipe()),
+            );
         } else {
             if let Some(old) = requests.profile_changed_from.take() {
                 profile_changed = true;
@@ -886,7 +891,7 @@ impl Editor {
         crate::app::develop::curve_histogram::Key,
         std::sync::Arc<crate::camera_data::CameraImage>,
     )> {
-        let image = self.document.full()?;
+        let image = self.core.document.full()?;
         let recipe = self.effective_recipe();
         let ai = self.shown_ai_source(image, &recipe.ai_denoise);
         Some((
@@ -966,7 +971,7 @@ impl Editor {
         if import_profiles {
             self.dialog(FileDialog::CameraProfile, &ui.ctx().clone());
         }
-        if show_community_profiles && let Some(m) = self.document.metadata.clone() {
+        if show_community_profiles && let Some(m) = self.core.document.metadata.clone() {
             self.core.profile_download.request(&m);
         }
         if let Some(action) = offer_action {
@@ -989,7 +994,7 @@ impl Editor {
             Some(lensfun::Action::Download) => {
                 self.core.lensfun.start(
                     crate::app::develop::lensfun::Job::Install,
-                    self.tx.clone(),
+                    self.core.tx.clone(),
                     self.core.wake.clone(),
                 );
             }
@@ -1026,7 +1031,7 @@ impl Editor {
             self.core.messages.warn(
                 "Not imported: Manage Profiles is changing the profile library. Import again when it finishes.",
             );
-        } else if import_adobe && let Some(m) = self.document.metadata.clone() {
+        } else if import_adobe && let Some(m) = self.core.document.metadata.clone() {
             let result = match self.core.libraries.profiles.destination() {
                 Some(library) => crate::camera_profiles::import_readable(adobe, library),
                 None => Err(anyhow::anyhow!(
@@ -1087,12 +1092,12 @@ impl Editor {
             groups,
         } = self.core.libraries.profiles.listed(m);
         let profiles = crate::app::develop::camera_look::keep_fitted_default(
-            &self.document.profiles,
+            &self.core.document.profiles,
             m,
             profiles,
         );
-        let _ = self.tx.send(crate::app::worker::Event::Profiles {
-            id: self.document.load_id(),
+        let _ = self.core.tx.send(crate::app::worker::Event::Profiles {
+            id: self.core.document.load_id(),
             profiles,
             errors,
             groups,

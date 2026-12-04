@@ -36,7 +36,7 @@ fn remove_tool_adds_spots_paints_brushes_and_edits_the_selection() {
         scale_clipped: 0,
         hdr: Default::default(),
     });
-    editor.document.set_image(image);
+    editor.core.document.set_image(image);
     editor.preview.texture = Some(
         ctx.load_texture(
             "photo",
@@ -65,7 +65,7 @@ fn remove_tool_adds_spots_paints_brushes_and_edits_the_selection() {
         );
         output.textures_delta.clear();
         (
-            editor.document.edit.recipe().retouch.clone(),
+            editor.core.document.edit.recipe().retouch.clone(),
             editor.view.zoom.on,
             editor.view.retouch.selected,
         )
@@ -245,7 +245,7 @@ fn painting_takes_the_keyboard_from_a_text_field() {
         scale_clipped: 0,
         hdr: Default::default(),
     });
-    editor.document.set_image(image);
+    editor.core.document.set_image(image);
     editor.preview.texture = Some(
         ctx.load_texture(
             "photo",
@@ -285,7 +285,7 @@ fn painting_takes_the_keyboard_from_a_text_field() {
         );
         output.textures_delta.clear();
         (
-            editor.document.edit.recipe().retouch.clone(),
+            editor.core.document.edit.recipe().retouch.clone(),
             editor.view.zoom.on,
             editor.view.retouch.selected,
         )
@@ -376,16 +376,19 @@ fn cmd_drag_spot_placement_is_one_history_step() {
     frame(vec![egui::Event::PointerMoved(Pos2::new(110., 100.))]);
     frame(vec![egui::Event::PointerMoved(end)]);
     frame(vec![button(end, false, cmd)]);
-    assert_eq!(editor.document.edit.recipe().retouch.len(), 1);
-    assert_ne!(editor.document.edit.recipe().retouch[0].offset, [0., 0.]);
+    assert_eq!(editor.core.document.edit.recipe().retouch.len(), 1);
+    assert_ne!(
+        editor.core.document.edit.recipe().retouch[0].offset,
+        [0., 0.]
+    );
     assert_eq!(
-        editor.document.edit.history().steps().1,
+        editor.core.document.edit.history().steps().1,
         1,
         "Cmd-drag spot placement + source drag must be one History step"
     );
-    assert!(!editor.document.edit.history().in_gesture());
-    assert!(editor.document.edit.undo());
-    assert!(editor.document.edit.recipe().retouch.is_empty());
+    assert!(!editor.core.document.edit.history().in_gesture());
+    assert!(editor.core.document.edit.undo());
+    assert!(editor.core.document.edit.recipe().retouch.is_empty());
 }
 
 #[test]
@@ -407,6 +410,7 @@ fn cmd_drag_at_spot_limit_does_not_drag_previous_spot() {
     let limit = crate::model::retouch::MAX_OPS;
     for _ in 0..limit {
         editor
+            .core
             .document
             .edit
             .setup_mut()
@@ -423,7 +427,7 @@ fn cmd_drag_at_spot_limit_does_not_drag_previous_spot() {
             });
     }
     let last_idx = limit - 1;
-    let last_before = editor.document.edit.recipe().retouch[last_idx].clone();
+    let last_before = editor.core.document.edit.recipe().retouch[last_idx].clone();
     editor.view.retouch.selected = Some(last_idx);
 
     let cmd = egui::Modifiers {
@@ -482,6 +486,9 @@ fn cmd_drag_at_spot_limit_does_not_drag_previous_spot() {
         &mut editor,
         vec![egui::Event::ModifiersChanged(cmd), button(end, false, cmd)],
     );
-    assert_eq!(editor.document.edit.recipe().retouch.len(), limit);
-    assert_eq!(editor.document.edit.recipe().retouch[last_idx], last_before);
+    assert_eq!(editor.core.document.edit.recipe().retouch.len(), limit);
+    assert_eq!(
+        editor.core.document.edit.recipe().retouch[last_idx],
+        last_before
+    );
 }

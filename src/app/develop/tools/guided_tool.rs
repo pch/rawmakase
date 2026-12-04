@@ -105,24 +105,26 @@ impl Editor {
     /// Chooses Guided Upright, analysing the photo first if it hasn't been, so the
     /// guides drawn have their correction at once.
     pub(in crate::app) fn choose_guided(&mut self) {
-        if self.document.edit.recipe().upright.mode != UprightMode::Guided {
+        if self.core.document.edit.recipe().upright.mode != UprightMode::Guided {
             self.change_edit(
                 Some(crate::app::history::Step::new("Upright", "Guided")),
                 |r| r.upright.mode = UprightMode::Guided,
             );
         }
-        let u = &self.document.edit.recipe().upright;
+        let u = &self.core.document.edit.recipe().upright;
         if u.guides.is_empty() {
             self.core.messages.note(guided::Issue::TooFew.message());
         }
-        if u.corrections.len() < UprightMode::Guided.code() && !self.document.upright.is_running() {
+        if u.corrections.len() < UprightMode::Guided.code()
+            && !self.core.document.upright.is_running()
+        {
             self.start_upright();
         }
     }
     /// Sets the guides as one History step and solves them; says in the status line
     /// when they correct less than they might.
     pub(in crate::app) fn set_guides(&mut self, guides: Vec<UprightGuide>, step: &str) {
-        let im = self.document.full().cloned();
+        let im = self.core.document.full().cloned();
         let count = guides.len();
         let value = match count {
             1 => "1 guide".to_string(),
@@ -157,7 +159,7 @@ impl Editor {
         let Some(i) = self.view.guided.selected.take() else {
             return;
         };
-        let mut guides = self.document.edit.recipe().upright.guides.clone();
+        let mut guides = self.core.document.edit.recipe().upright.guides.clone();
         if i < guides.len() {
             guides.remove(i);
             self.set_guides(guides, "Delete Guide");
@@ -181,7 +183,7 @@ impl Editor {
         rect: Rect,
         area: Rect,
     ) {
-        let Some(im) = self.document.full().cloned() else {
+        let Some(im) = self.core.document.full().cloned() else {
             return;
         };
         let g = Geometry::new(&im, &self.effective_recipe(), 0);
@@ -193,7 +195,7 @@ impl Editor {
             let q = (p - rect.min) / rect.size();
             g.upright_frame(q.x, q.y)
         };
-        let guides = self.document.edit.recipe().upright.guides.clone();
+        let guides = self.core.document.edit.recipe().upright.guides.clone();
         let ends: Vec<[Pos2; 2]> = guides
             .iter()
             .map(|g| [to_screen(g.a), to_screen(g.b)])

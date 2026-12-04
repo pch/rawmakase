@@ -17,7 +17,7 @@ fn the_left_panel_and_filmstrip_follow_into_the_other_module() -> anyhow::Result
     assert!(!e.panel_shown(WorkspacePanel::Left));
     assert!(!e.panel_shown(WorkspacePanel::Filmstrip));
     assert!(!e.panel_shown(WorkspacePanel::Right));
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     assert!(!e.panel_shown(WorkspacePanel::Left));
     assert!(!e.panel_shown(WorkspacePanel::Filmstrip));
     // The right side is each module's own.
@@ -28,7 +28,7 @@ fn the_left_panel_and_filmstrip_follow_into_the_other_module() -> anyhow::Result
         key_down(egui::Key::F6, egui::Modifiers::NONE),
         FocusedButton::No,
     );
-    e.module = Module::Library;
+    e.core.module = Module::Library;
     assert!(e.panel_shown(WorkspacePanel::Filmstrip));
     assert!(!e.panel_shown(WorkspacePanel::Left));
     panel_frame(&mut e, vec![], FocusedButton::No);
@@ -45,7 +45,7 @@ fn shift_f8_folds_develops_tab_panel_alone() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     e.onboarding.visible = false;
     let drawn = |ctx: &egui::Context| {
         ctx.read_response(egui::Id::new("presets").with("__resize"))
@@ -79,7 +79,7 @@ fn hiding_develops_right_panel_takes_its_tab_panel_and_rail() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     e.onboarding.visible = false;
     for _ in 0..2 {
         panel_frame(&mut e, vec![], FocusedButton::No);
@@ -110,7 +110,7 @@ fn hiding_the_presets_ends_a_preset_preview() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     e.core.presets.preview = Some(Recipe {
         exposure: 1.,
         ..Default::default()
@@ -125,19 +125,19 @@ fn hiding_the_presets_ends_a_preset_preview() {
 fn the_library_info_panel_stays_while_a_field_in_it_cannot_be_saved() -> anyhow::Result<()> {
     use crate::app::shell::panels::{PanelChange, WorkspacePanel};
     let (_d, mut e, ids) = editor_with_catalog(&["a.ARW"])?;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     let copy = library.create_virtual_copy(ids[0])?.value;
     library
         .session
         .catalog_mut_for_tests()
         .remove_virtual_copy(copy)?;
-    library.set_copy_name_draft(copy, "B&W");
+    e.library_host().unwrap().set_copy_name_draft(copy, "B&W");
     assert!(!e.change_panels(PanelChange::Toggle(WorkspacePanel::Right)));
     assert!(e.panel_shown(WorkspacePanel::Right));
     assert!(e.core.messages.line().starts_with("Not saved"));
     // The left panel holds no field; it hides.
     assert!(e.change_panels(PanelChange::Toggle(WorkspacePanel::Left)));
-    e.library.as_mut().unwrap().discard_drafts();
+    e.library_host().unwrap().discard_drafts();
     assert!(e.change_panels(PanelChange::Sides));
     assert!(!e.panel_shown(WorkspacePanel::Right));
     Ok(())
@@ -153,7 +153,7 @@ fn the_bars_panel_buttons_hide_and_show_their_panels() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     e.onboarding.visible = false;
     let click = |e: &mut Editor, panel: WorkspacePanel| {
         let at = ctx
@@ -209,7 +209,7 @@ fn edit_on_the_rail_folds_the_adjustments_and_brings_them_back() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     e.onboarding.visible = false;
     let drawn = |ctx: &egui::Context| {
         ctx.read_response(egui::Id::new("adjustments").with("__resize"))

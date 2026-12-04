@@ -11,6 +11,7 @@
 #   orphan-rule E0116 when listed files move into a separate crate).
 # - Only add files here as they become clean; never remove a listed file to bypass
 #   the check.
+
 src/app/activity.rs
 src/app/catalog/types.rs
 src/app/core.rs
@@ -19,6 +20,8 @@ src/app/develop/auto_kind.rs
 src/app/develop/autosave.rs
 src/app/develop/clipping.rs
 src/app/develop/curve_histogram.rs
+src/app/develop/document.rs
+src/app/develop/editing_core.rs
 src/app/develop/gestures.rs
 src/app/develop/hdr_histogram.rs
 src/app/develop/hdr_preview.rs
@@ -38,6 +41,7 @@ src/app/develop/tools/subject_mask/worker.rs
 src/app/develop/vectorscope.rs
 src/app/edit_in/types.rs
 src/app/edit_in/watch.rs
+src/app/events_core.rs
 src/app/export/naming/read.rs
 src/app/extensions/destinations.rs
 src/app/extensions/devices.rs
@@ -53,14 +57,25 @@ src/app/formatting.rs
 src/app/image_buffer.rs
 src/app/library/availability.rs
 src/app/library/batch_progress.rs
+src/app/library/capture.rs
+src/app/library/checksums.rs
+src/app/library/collection_core.rs
+src/app/library/collections_core.rs
+src/app/library/core.rs
+src/app/library/descriptive.rs
 src/app/library/editable_previews_worker.rs
+src/app/library/facets.rs
 src/app/library/facets_data.rs
 src/app/library/filter.rs
 src/app/library/folder_selection.rs
+src/app/library/import_stacks.rs
+src/app/library/keyword_core.rs
 src/app/library/keyword_entry.rs
 src/app/library/map/fetch.rs
 src/app/library/map/tiles.rs
+src/app/library/metadata.rs
 src/app/library/outbox.rs
+src/app/library/photo_info_core.rs
 src/app/library/place.rs
 src/app/library/preview_build_worker.rs
 src/app/library/previews/edits.rs
@@ -68,15 +83,23 @@ src/app/library/previews/progress.rs
 src/app/library/previews/render.rs
 src/app/library/previews/source.rs
 src/app/library/previews/thumbnails.rs
+src/app/library/quick.rs
 src/app/library/refusal.rs
 src/app/library/requests.rs
 src/app/library/screen.rs
+src/app/library/selection_core.rs
 src/app/library/selection_state.rs
+src/app/library/sidebar_core.rs
 src/app/library/sidecar_writer.rs
+src/app/library/smart.rs
 src/app/library/sort.rs
+src/app/library/stacks_core.rs
+src/app/library/sync.rs
 src/app/library/textures.rs
 src/app/library/thumbnails.rs
+src/app/library/tree_core.rs
 src/app/library/undo_commands.rs
+src/app/library/volumes_core.rs
 src/app/library/zoom.rs
 src/app/looks/choice.rs
 src/app/looks/data.rs
@@ -103,6 +126,7 @@ src/app/shell/commands/preset.rs
 src/app/shell/commands/registry.rs
 src/app/shell/commands/reply.rs
 src/app/shell/commands/types.rs
+src/app/shell/commands_core.rs
 src/app/shell/crash_log.rs
 src/app/shell/host.rs
 src/app/shell/key_match.rs
@@ -115,12 +139,15 @@ src/app/shell/keymap/mod.rs
 src/app/shell/keymap/rules.rs
 src/app/shell/lights_state.rs
 src/app/shell/messages_state.rs
+src/app/shell/undo_core.rs
 src/app/shell/undo_log.rs
 src/app/shell/updates_state.rs
 src/app/task/lifecycle.rs
 src/app/task/mod.rs
+src/app/tick.rs
 src/app/view/backdrop_choice.rs
 src/app/view/zoom.rs
+src/app/work_core.rs
 src/app/worker/editable_preview.rs
 src/app/worker/latest.rs
 src/app/worker/loader.rs

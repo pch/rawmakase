@@ -47,7 +47,7 @@ impl Editor {
         };
         let progress = Arc::new(ImportProgress::new(self.core.wake.clone()));
         self.core.importing = Some(progress.clone());
-        let (tx, wake) = (self.tx.clone(), self.core.wake.clone());
+        let (tx, wake) = (self.core.tx.clone(), self.core.wake.clone());
         let first = picks[0].clone();
         let presets = self.core.libraries.presets.clone();
         crate::app::task::spawn(
@@ -88,8 +88,8 @@ impl Editor {
                 ImportKind::CameraProfiles | ImportKind::Luts(_) => {}
                 ImportKind::LensProfiles => {
                     // Lens profiles are matched when a photo opens: reopen it.
-                    if let Some(path) = self.document.path.clone() {
-                        let photo = self.document.catalog_photo;
+                    if let Some(path) = self.core.document.path.clone() {
+                        let photo = self.core.document.catalog_photo;
                         self.open_raw(path, photo);
                     }
                     // And the reference photo, whose lens may now have a profile.
@@ -115,16 +115,16 @@ impl Editor {
     /// Lists the open photo's profiles again once an import has added some.
     pub(in crate::app) fn list_profiles_after_import(&mut self) {
         self.core.refresh_profile_library();
-        let before = self.document.edit.recipe().clone();
-        if let Some(m) = &self.document.metadata {
+        let before = self.core.document.edit.recipe().clone();
+        if let Some(m) = &self.core.document.metadata {
             let listed = self.core.libraries.profiles.listed(m);
-            self.document.profiles = crate::app::develop::camera_look::keep_fitted_default(
-                &self.document.profiles,
+            self.core.document.profiles = crate::app::develop::camera_look::keep_fitted_default(
+                &self.core.document.profiles,
                 m,
                 listed.profiles,
             );
-            self.document.profile_errors = listed.errors;
-            self.document.profile_groups = listed.groups;
+            self.core.document.profile_errors = listed.errors;
+            self.core.document.profile_groups = listed.groups;
             // Importing never changes an edit: the user picks a profile. A photo
             // without one follows the raw defaults, which may now resolve to an
             // imported profile.

@@ -41,7 +41,7 @@ fn red_eye_tool_adds_moves_and_deletes_one_history_step_each() {
         scale_clipped: 0,
         hdr: Default::default(),
     });
-    editor.document.set_image(image);
+    editor.core.document.set_image(image);
     editor.preview.texture = Some(
         ctx.load_texture(
             "photo",
@@ -68,10 +68,10 @@ fn red_eye_tool_adds_moves_and_deletes_one_history_step_each() {
         );
         editor.reconcile_view();
         output.textures_delta.clear();
-        let (steps, applied) = editor.document.edit.history().steps();
+        let (steps, applied) = editor.core.document.edit.history().steps();
         let names: Vec<String> = steps[..applied].iter().map(|s| s.name.clone()).collect();
         (
-            editor.document.edit.recipe().red_eye.clone(),
+            editor.core.document.edit.recipe().red_eye.clone(),
             names,
             editor.core.messages.line().to_string(),
         )
@@ -134,8 +134,8 @@ fn red_eye_tool_adds_moves_and_deletes_one_history_step_each() {
     assert_eq!(ops.len(), 1);
     assert_eq!(names.last().unwrap(), "Delete Red Eye Correction");
     // Undo brings it back where it was.
-    let mut recipe = editor.document.edit.recipe().clone();
-    assert!(editor.document.edit.history_mut().undo(&mut recipe));
+    let mut recipe = editor.core.document.edit.recipe().clone();
+    assert!(editor.core.document.edit.history_mut().undo(&mut recipe));
     assert_eq!(recipe.red_eye.len(), 2);
     assert!((recipe.red_eye[0].center[0] - 0.35).abs() < 0.005);
 }
@@ -175,13 +175,19 @@ fn a_new_red_eye_correction_turns_the_red_eye_switch_on() {
         scale_clipped: 0,
         hdr: Default::default(),
     });
-    editor.document.set_image(image);
-    let panels = &mut editor.document.edit.setup_mut().panels;
+    editor.core.document.set_image(image);
+    let panels = &mut editor.core.document.edit.setup_mut().panels;
     panels.set(Panel::RedEye, PanelState::Off);
     in_edit_frame(&ctx, &mut editor, |e| e.add_red_eye([0.5, 0.5], 0.1));
-    assert_eq!(editor.document.edit.recipe().red_eye.len(), 1);
+    assert_eq!(editor.core.document.edit.recipe().red_eye.len(), 1);
     assert_eq!(
-        editor.document.edit.recipe().panels.state(Panel::RedEye),
+        editor
+            .core
+            .document
+            .edit
+            .recipe()
+            .panels
+            .state(Panel::RedEye),
         PanelState::On
     );
 }
@@ -223,10 +229,10 @@ fn pet_eye_type_finds_a_glowing_pupil_and_adds_a_catchlight() {
         scale_clipped: 0,
         hdr: Default::default(),
     });
-    editor.document.set_image(image);
+    editor.core.document.set_image(image);
     // Red Eye finds nothing red there.
     in_edit_frame(&ctx, &mut editor, |e| e.add_red_eye([0.5, 0.5], 0.15));
-    assert!(editor.document.edit.recipe().red_eye.is_empty());
+    assert!(editor.core.document.edit.recipe().red_eye.is_empty());
     assert!(
         editor
             .core
@@ -236,7 +242,7 @@ fn pet_eye_type_finds_a_glowing_pupil_and_adds_a_catchlight() {
     );
     editor.view.red_eye.pet = crate::model::red_eye::EyeType::Pet;
     in_edit_frame(&ctx, &mut editor, |e| e.add_red_eye([0.5, 0.5], 0.15));
-    let eyes = &editor.document.edit.recipe().red_eye;
+    let eyes = &editor.core.document.edit.recipe().red_eye;
     assert_eq!(eyes.len(), 1);
     assert_eq!(
         eyes[0].kind,
@@ -253,12 +259,12 @@ fn pet_eye_type_finds_a_glowing_pupil_and_adds_a_catchlight() {
     // takes the selected one's type, as the Type menu shows.
     editor.view.red_eye.pet = crate::model::red_eye::EyeType::Red;
     in_edit_frame(&ctx, &mut editor, |e| e.add_red_eye([0.5, 0.5], 0.15));
-    assert_eq!(editor.document.edit.recipe().red_eye.len(), 2);
-    editor.document.edit.setup_mut().red_eye.pop();
+    assert_eq!(editor.core.document.edit.recipe().red_eye.len(), 2);
+    editor.core.document.edit.setup_mut().red_eye.pop();
     editor.select_red_eye(Some(0));
     // A click on the catchlight's handle, even at the pupil's edge outside the
     // ellipse, is not a new search.
-    editor.document.edit.setup_mut().red_eye[0].kind = EyeKind::Pet {
+    editor.core.document.edit.setup_mut().red_eye[0].kind = EyeKind::Pet {
         catchlight: Some([1., 0.]),
     };
     editor.preview.texture = Some(
@@ -272,7 +278,7 @@ fn pet_eye_type_finds_a_glowing_pupil_and_adds_a_catchlight() {
     editor
         .view
         .set_tool(crate::app::develop::state::Tool::RedEye);
-    let handle = editor.document.edit.recipe().red_eye[0]
+    let handle = editor.core.document.edit.recipe().red_eye[0]
         .catchlight_at(crate::model::image_frame::LongEdge::new(1.))
         .unwrap();
     let mut frame = |events: Vec<egui::Event>| {
@@ -287,7 +293,7 @@ fn pet_eye_type_finds_a_glowing_pupil_and_adds_a_catchlight() {
             },
         );
         output.textures_delta.clear();
-        editor.document.edit.recipe().red_eye.len()
+        editor.core.document.edit.recipe().red_eye.len()
     };
     frame(vec![]);
     let p = Pos2::new(handle[0] * 200., handle[1] * 200.);
@@ -335,9 +341,9 @@ fn red_eye_tool_refuses_a_red_area_too_large_to_be_a_pupil() {
         scale_clipped: 0,
         hdr: Default::default(),
     });
-    editor.document.set_image(image);
+    editor.core.document.set_image(image);
     in_edit_frame(&ctx, &mut editor, |e| e.add_red_eye([0.5, 0.5], 0.48));
-    assert!(editor.document.edit.recipe().red_eye.is_empty());
+    assert!(editor.core.document.edit.recipe().red_eye.is_empty());
     assert!(
         editor
             .core
@@ -347,7 +353,7 @@ fn red_eye_tool_refuses_a_red_area_too_large_to_be_a_pupil() {
         "{}",
         editor.core.messages.line()
     );
-    editor.document.edit.recipe().validate().unwrap();
+    editor.core.document.edit.recipe().validate().unwrap();
 }
 
 #[test]
@@ -380,7 +386,7 @@ fn the_drawer_leaves_a_fitted_catchlight_and_history_alone() {
             scale_clipped: 0,
             hdr: Default::default(),
         });
-        editor.document.set_image(image);
+        editor.core.document.set_image(image);
         editor
             .view
             .set_tool(crate::app::develop::state::Tool::RedEye);
@@ -408,9 +414,9 @@ fn the_drawer_leaves_a_fitted_catchlight_and_history_alone() {
             );
             editor.reconcile_view();
             output.textures_delta.clear();
-            let (steps, applied) = editor.document.edit.history().steps();
+            let (steps, applied) = editor.core.document.edit.history().steps();
             (
-                editor.document.edit.recipe().red_eye[0].clone(),
+                editor.core.document.edit.recipe().red_eye[0].clone(),
                 applied,
                 steps.len(),
             )
@@ -418,7 +424,7 @@ fn the_drawer_leaves_a_fitted_catchlight_and_history_alone() {
         // Undo a change, as the menu does between frames, back to the catchlight as
         // first fitted: the next frame keeps it and Redo still has the change.
         editor.change_edit(None, |r| r.red_eye[0].pupil_size = 0.7);
-        assert_eq!(editor.document.edit.history().steps().0.len(), 2);
+        assert_eq!(editor.core.document.edit.history().steps().0.len(), 2);
         editor.undo();
         assert_eq!(drawer(&mut editor), (op.clone(), 1, 2), "at {correlation}");
         assert!(editor.can_redo());

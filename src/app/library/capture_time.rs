@@ -4,7 +4,6 @@
 //! differ are brought together by selecting one camera's photos (Library
 //! Filter > Metadata > Camera) and typing, for the active one, the time the
 //! other camera shows for the same moment.
-use super::Library;
 use crate::app::ui::design::{self, Tone, button, inset, size, space, text};
 use crate::app::ui::widgets::{self, plural};
 use crate::catalog::PhotoId;
@@ -54,7 +53,11 @@ fn signed(seconds: i64) -> String {
     format!("{sign}{}:{:02}:{:02}", s / 3600, s % 3600 / 60, s % 60)
 }
 
-impl Library {
+impl<
+    C: std::ops::DerefMut<Target = super::LibraryCore>,
+    U: std::ops::DerefMut<Target = super::LibraryUi>,
+> super::LibraryHost<C, U>
+{
     /// Opens Edit Capture Time for `ids`, the active photo's time to correct
     /// when it is one of them, else the first's.
     pub(in crate::app) fn edit_capture_time(&mut self, ids: Vec<PhotoId>) {
@@ -67,7 +70,7 @@ impl Library {
             .filter(|a| ids.contains(a))
             .unwrap_or(first);
         let original = self.capture_seconds(lead);
-        self.capture_time = Some(CaptureTimeEdit {
+        self.ui.capture_time = Some(CaptureTimeEdit {
             ids,
             lead,
             by_hours: original.is_none(),
@@ -80,10 +83,6 @@ impl Library {
     fn capture_seconds(&self, id: PhotoId) -> Option<i64> {
         self.photo(id).and_then(|p| local_seconds(&p.captured))
     }
-    /// Whether Edit Capture Time's window is open.
-    pub(in crate::app) fn capture_time_open(&self) -> bool {
-        self.capture_time.is_some()
-    }
     /// Edit Capture Time's Change: moves the photos as one command.
     pub(super) fn change_capture_time(&mut self, dialog: &CaptureTimeEdit) -> anyhow::Result<()> {
         match dialog.seconds(self.capture_seconds(dialog.lead)) {
@@ -94,7 +93,7 @@ impl Library {
         }
     }
     pub(in crate::app) fn capture_time_window(&mut self, ctx: &egui::Context) {
-        let Some(mut dialog) = self.capture_time.take() else {
+        let Some(mut dialog) = self.ui.capture_time.take() else {
             return;
         };
         let palette = crate::app::ui::theme::palette(ctx);
@@ -230,12 +229,21 @@ impl Library {
             return;
         }
         if !change {
-            self.capture_time = Some(dialog);
+            self.ui.capture_time = Some(dialog);
             return;
         }
         if let Err(e) = self.change_capture_time(&dialog) {
             self.messages
                 .fail(format!("Capture time not changed: {e:#}"));
         }
+    }
+}
+
+impl<C: std::ops::Deref<Target = super::LibraryCore>, U: std::ops::Deref<Target = super::LibraryUi>>
+    super::LibraryHost<C, U>
+{
+    /// Whether Edit Capture Time's window is open.
+    pub(in crate::app) fn capture_time_open(&self) -> bool {
+        self.ui.capture_time.is_some()
     }
 }

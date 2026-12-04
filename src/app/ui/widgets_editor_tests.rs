@@ -1320,7 +1320,7 @@ fn escape_during_a_temp_drag(released_with_escape: bool) {
     let b = temp.bounds().unwrap();
     // The rail runs under the label line the number sits on, to its right end.
     let rail = Pos2::new(b.x1 as f32 - 60., (b.y0 + b.y1) as f32 / 2. + 21.);
-    let start = e.document.edit.recipe().clone();
+    let start = e.core.document.edit.recipe().clone();
     let button = |at: Pos2, pressed| {
         vec![
             egui::Event::PointerMoved(at),
@@ -1341,7 +1341,7 @@ fn escape_during_a_temp_drag(released_with_escape: bool) {
         &mut e,
         vec![egui::Event::PointerMoved(rail - Vec2::new(80., 0.))],
     );
-    assert_ne!(*e.document.edit.recipe(), start, "the drag moved Temp");
+    assert_ne!(*e.core.document.edit.recipe(), start, "the drag moved Temp");
     let escape = || {
         vec![
             egui::Event::Key {
@@ -1379,7 +1379,7 @@ fn escape_during_a_temp_drag(released_with_escape: bool) {
         "Temp's number should already show {} on the Escape frame, got {shown_temp}",
         start.temperature
     );
-    assert_eq!(*e.document.edit.recipe(), start);
+    assert_eq!(*e.core.document.edit.recipe(), start);
     assert!(e.view.is(Tool::WhiteBalance), "the slider took the Escape");
     if !released_with_escape {
         frame(
@@ -1389,9 +1389,9 @@ fn escape_during_a_temp_drag(released_with_escape: bool) {
         frame(&mut e, button(rail - Vec2::new(120., 0.), false));
     }
     frame(&mut e, vec![]);
-    assert_eq!(*e.document.edit.recipe(), start);
-    assert!(!e.document.edit.history().can_undo());
-    assert!(!e.document.edit.history().in_gesture());
+    assert_eq!(*e.core.document.edit.recipe(), start);
+    assert!(!e.core.document.edit.history().can_undo());
+    assert!(!e.core.document.edit.history().in_gesture());
     frame(&mut e, escape());
     assert!(!e.view.is(Tool::WhiteBalance));
 }

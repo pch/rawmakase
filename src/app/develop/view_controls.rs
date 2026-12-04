@@ -275,7 +275,7 @@ impl Editor {
         } else {
             "Ctrl+Alt+Shift+"
         };
-        let photo = self.document.full().is_some();
+        let photo = self.core.document.full().is_some();
         for (transfer, name, key) in [
             (Transfer::BeforeToAfter, "Copy Before to After", "→"),
             (Transfer::AfterToBefore, "Copy After to Before", "←"),
@@ -296,7 +296,7 @@ impl Editor {
         let name = self
             .reference
             .photo
-            .and_then(|id| self.library.as_ref()?.photo(id))
+            .and_then(|id| self.core.library.as_ref()?.photo(id))
             .and_then(|photo| Some(photo.path.file_name()?.to_string_lossy().into_owned()));
         let builder = egui::UiBuilder::new()
             .max_rect(row)

@@ -6,14 +6,14 @@
 //! window open over it and Auto-Stack's closed, from what the session has
 //! then; the catalog checks again, in the same transaction, what may still be
 //! stacked.
-use super::Library;
-use super::stacks::StackCommand;
-use crate::app::ui::widgets::plural;
+use super::core::LibraryCore;
+use super::undo_commands::StackCommand;
+use crate::app::formatting::plural;
 use crate::catalog::{BurstCandidate, Photo, PhotoId, SavedSequence, StacksChanged};
 use crate::catalog_session::{BurstRead, BurstsRead};
 use std::collections::HashMap;
 
-impl Library {
+impl LibraryCore {
     /// Reads the files of the batches whose bursts are still to be stacked,
     /// unless background reads are suspended or reading already.
     pub(super) fn start_import_stacks(&mut self) {
@@ -48,7 +48,7 @@ impl Library {
     /// background reads are suspended; read under another structural
     /// generation, reads again.
     pub(in crate::app) fn make_import_stacks(&mut self) {
-        if self.import_bursts.is_none() || self.reads_suspended || self.auto_stack.is_some() {
+        if self.import_bursts.is_none() || self.reads_suspended || self.auto_stack_modal_open {
             return;
         }
         let Some(read) = self.import_bursts.take() else {
@@ -104,7 +104,7 @@ impl Library {
             self.messages.note(summary.clone());
         }
         self.changes.stack.push(StackCommand {
-            sequence: crate::app::shell::undo::sequence(),
+            sequence: crate::app::shell::undo_log::sequence(),
             before,
             after,
             place_before,

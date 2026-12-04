@@ -167,7 +167,7 @@ fn fixture() -> Fixture {
         .map(|p| (p.id, p.path.clone()))
         .collect();
     photos.sort_by(|a, b| a.1.cmp(&b.1));
-    editor.library = Some(Box::new(library));
+    editor.set_library(library);
     let data = dir.path().join("data");
     // Nothing is started: the MCP extension's program is launched by its
     // client, and the bundled manifest is all the host needs.
@@ -191,10 +191,10 @@ fn fixture() -> Fixture {
         .unwrap(),
     );
     // The first photo, open in Develop and loaded.
-    editor.module = Module::Develop;
+    editor.core.module = Module::Develop;
     editor.open_raw(photos[0].1.clone(), Some(photos[0].0));
     let until = Instant::now() + Duration::from_secs(30);
-    while editor.document.loading() || editor.document.full().is_none() {
+    while editor.core.document.loading() || editor.core.document.full().is_none() {
         assert!(Instant::now() < until, "the photo never opened");
         editor.events(&ctx);
         std::thread::sleep(Duration::from_millis(5));
@@ -238,7 +238,7 @@ fn an_mcp_client_edits_through_the_bundled_extension_until_it_is_disabled() {
     let state = pump(e, &client, &mut early, read);
     assert_eq!(code(&state), None, "{state}");
     let state = &state["result"]["structuredContent"]["state"];
-    let steps = e.document.edit.history().steps().0.len();
+    let steps = e.core.document.edit.history().steps().0.len();
     let target = json!({
         "photo_id": state["photo_id"],
         "generation": state["generation"],
@@ -250,8 +250,8 @@ fn an_mcp_client_edits_through_the_bundled_extension_until_it_is_disabled() {
     );
     let reply = pump(e, &client, &mut early, set);
     assert_eq!(code(&reply), None, "{reply}");
-    assert!((e.document.edit.recipe().exposure - 0.75).abs() < 1e-6);
-    assert_eq!(e.document.edit.history().steps().0.len(), steps + 1);
+    assert!((e.core.document.edit.recipe().exposure - 0.75).abs() < 1e-6);
+    assert_eq!(e.core.document.edit.history().steps().0.len(), steps + 1);
 
     // A wait parked: opening the second photo waits for it to load, which
     // it can't while only control requests run.

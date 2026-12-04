@@ -40,8 +40,8 @@ pub(in crate::app) fn editor_with_catalog(
     );
     let library = crate::app::library::Library::load(&path, ctx)?;
     let ids = library.session.photos().iter().map(|p| p.id).collect();
-    e.library = Some(Box::new(library));
-    e.module = Module::Library;
+    e.set_library(library);
+    e.core.module = Module::Library;
     Ok((d, e, ids))
 }
 
@@ -76,11 +76,11 @@ pub(in crate::app) fn editor_with_blue_photo(
     decoded: bool,
 ) -> (Editor, Arc<CameraImage>) {
     let mut editor = Editor::with_context(ctx, None, session, None);
-    editor.module = Module::Develop;
+    editor.core.module = Module::Develop;
     let image = blue_image();
-    editor.document.metadata = Some(image.metadata.clone());
+    editor.core.document.metadata = Some(image.metadata.clone());
     if decoded {
-        editor.document.set_image(image.clone());
+        editor.core.document.set_image(image.clone());
     }
     (editor, image)
 }
@@ -160,13 +160,20 @@ pub(in crate::app) fn two_photo_editor()
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(l));
-    editor.module = Module::Library;
+    editor.set_library(l);
+    editor.core.module = Module::Library;
     Ok((dir, ctx, editor, [a, b]))
 }
 
 pub(in crate::app) fn rating(editor: &Editor, id: PhotoId) -> i32 {
-    editor.library.as_ref().unwrap().photo(id).unwrap().rating
+    editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(id)
+        .unwrap()
+        .rating
 }
 
 /// A frame of the whole window, with a button holding the keyboard focus when
@@ -256,7 +263,7 @@ pub(in crate::app) fn community_editor(ctx: &egui::Context, model: &str, rendere
     ctx.enable_accesskit();
     ctx.all_styles_mut(|s| s.animation_time = 0.);
     let mut editor = Editor::with_context(ctx, None, Default::default(), None);
-    editor.document.metadata = Some(Metadata {
+    editor.core.document.metadata = Some(Metadata {
         make: "Fujifilm".into(),
         model: model.into(),
         source: if rendered {
@@ -313,50 +320,6 @@ pub(in crate::app) fn built_program(name: &str) -> Option<std::path::PathBuf> {
 /// A scan of a black & white negative as a 16-bit PNG: the negative of a ramp from
 /// `thin` to `dense` density above a clear film base, or one value throughout (a
 /// flat frame, which the Negative panel's Auto can't level) when the two are equal.
-pub(in crate::app) fn negative_scan_png(
-    path: &std::path::Path,
-    thin: f32,
-    dense: f32,
-) -> anyhow::Result<()> {
-    image::ImageBuffer::<image::Rgb<u16>, _>::from_fn(96, 64, |x, y| {
-        let t = 0.8 * x as f32 / 95. + 0.2 * y as f32 / 63.;
-        let v = 0.85 * 10f32.powf(-(thin + (dense - thin) * t));
-        image::Rgb([(65535. * v.powf(1. / 2.2)) as u16; 3])
-    })
-    .save(path)?;
-    Ok(())
-}
-
-/// The conversion a roll's frames share once it is synced from one of them: black &
-/// white film, levelled on that frame and its base picked.
-pub(in crate::app) fn synced_conversion() -> crate::model::negative::NegativeConversion {
-    use crate::model::negative::{FilmType, MID_GREY, NegativeConversion};
-    NegativeConversion::from_levels(FilmType::BlackWhite, [0.3; 3], [1.1; 3])
-        .with_base([0.8; 3], MID_GREY)
-}
-
-/// Saves `negative` as the edit of catalog photo `id`, a rendered file at `path`,
-/// over the settings it opens with.
-pub(in crate::app) fn save_conversion(
-    catalog: &mut crate::catalog::Catalog,
-    id: PhotoId,
-    path: &std::path::Path,
-    negative: crate::model::negative::NegativeConversion,
-) -> anyhow::Result<()> {
-    let opened = crate::photo::open_source(
-        path,
-        &crate::photo::LensProfiles::none(),
-        rawmakase_cancel::Cancel::NEVER,
-    )?;
-    let mut recipe = crate::model::recipe::Recipe::with_profiles(opened.metadata(), &[]);
-    recipe.negative = Some(negative);
-    catalog.save_edit(
-        id,
-        path,
-        &crate::storage::Identity::read(path)?,
-        &recipe,
-        &Default::default(),
-        crate::catalog::HistoryUpdate::Keep,
-    )?;
-    Ok(())
-}
+pub(in crate::app) use crate::app::library::sync::{
+    negative_scan_png, save_conversion, synced_conversion,
+};

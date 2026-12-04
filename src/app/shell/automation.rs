@@ -154,9 +154,13 @@ impl Editor {
     fn holds(&self, until: commands::Until) -> bool {
         match until {
             commands::Until::Loaded(id) => {
-                let develop = self.module == Module::Develop && self.document.metadata.is_some();
-                let photo = develop.then_some(self.document.catalog_photo).flatten();
-                let loaded = develop && self.document.full().is_some() && !self.document.loading();
+                let develop =
+                    self.core.module == Module::Develop && self.core.document.metadata.is_some();
+                let photo = develop
+                    .then_some(self.core.document.catalog_photo)
+                    .flatten();
+                let loaded =
+                    develop && self.core.document.full().is_some() && !self.core.document.loading();
                 // So does its opening failing: it won't load, and the state
                 // says it isn't loaded.
                 let failed = self.open_failed() == Some(id);
@@ -196,7 +200,8 @@ impl Editor {
     }
     /// Whether the photo dial does nothing now: in the Library's grid.
     fn photo_dial_ignored(&self) -> bool {
-        self.module == Module::Library && !self.library.as_ref().is_some_and(|l| l.loupe_open())
+        self.core.module == Module::Library
+            && !self.core.library.as_ref().is_some_and(|l| l.loupe_open())
     }
     /// Runs a device's operations from an extension's control adapter, in
     /// order, as its gestures: `session` is the program start the host
@@ -265,7 +270,7 @@ impl Editor {
                 }
             }
             DeviceOp::Action { spec, advance } => {
-                action_operation(&spec, advance || self.session.auto_advance)?
+                action_operation(&spec, advance || self.core.session.auto_advance)?
             }
         });
         // Device adjustments follow the active mask; scripts use explicit
@@ -278,7 +283,7 @@ impl Editor {
                 .ok_or_else(|| commands::Error::new("no_mask", "Select a mask first"))?;
             command.target = commands::Target {
                 mask: Some(index),
-                generation: Some(self.document.load_id()),
+                generation: Some(self.core.document.load_id()),
                 revision: Some(self.core.automation.revision),
                 ..Default::default()
             };

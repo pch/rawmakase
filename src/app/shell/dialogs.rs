@@ -198,7 +198,7 @@ impl Editor {
         purpose: DialogPurpose,
     ) -> DialogId {
         let id = self.pending_dialogs.insert(purpose);
-        let tx = self.tx.clone();
+        let tx = self.core.tx.clone();
         let wake = self.core.wake.clone();
         self.core.run_dialog(
             request,
@@ -282,7 +282,7 @@ impl Editor {
                         FileDialog::SavePreset => Event::PresetSave(paths.remove(0)),
                     }
                 };
-                let _ = self.tx.send(event);
+                let _ = self.core.tx.send(event);
             }
             DialogPurpose::CatalogCreate => match paths.into_iter().next() {
                 Some(path) => self.run_catalog_create(path, ctx),

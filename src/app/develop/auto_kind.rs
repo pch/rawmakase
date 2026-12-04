@@ -72,3 +72,23 @@ pub(crate) enum AutoKind {
     /// Shift-double-click on a Basic slider. Measured as Auto Settings is.
     Slider(AutoSlider),
 }
+
+/// Applies Auto White Balance's settings from `auto` to `to`.
+pub(in crate::app) fn apply_white_balance(auto: &Recipe, to: &mut Recipe) {
+    to.wb = auto.wb;
+    to.temperature = auto.temperature;
+    to.tint = auto.tint;
+    // A JPEG, PNG or TIFF's white balance is relative Temp and Tint.
+    to.incremental_temperature = auto.incremental_temperature;
+    to.incremental_tint = auto.incremental_tint;
+    to.auto_white_balance = auto.auto_white_balance;
+}
+
+/// The Negative panel's Auto estimate `auto` set on `to`: only the conversion's
+/// levels, so its film and base stay as they are.
+pub(in crate::app) fn apply_negative_levels(auto: &Recipe, to: &mut Recipe) {
+    if let (Some(n), Some(a)) = (to.negative.as_mut(), auto.negative.as_ref()) {
+        n.dmin = a.dmin;
+        n.dmax = a.dmax;
+    }
+}

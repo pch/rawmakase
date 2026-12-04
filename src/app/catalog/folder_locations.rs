@@ -93,7 +93,7 @@ impl Editor {
     pub(in crate::app) fn folder_locations_block(&mut self, ui: &mut egui::Ui) {
         let palette = theme::palette(ui.ctx());
         let ctx = ui.ctx().clone();
-        let Some(library) = &self.library else {
+        let Some(library) = &self.core.library else {
             return;
         };
         let view = self
@@ -228,7 +228,7 @@ impl Editor {
     /// Saves this computer's name still being typed, once its field or
     /// page is left.
     pub(in crate::app) fn save_computer_name(&mut self) {
-        let (Some(view), Some(library)) = (&mut self.preferences.locations, &mut self.library)
+        let (Some(view), Some(library)) = (&mut self.preferences.locations, &mut self.core.library)
         else {
             return;
         };
@@ -248,6 +248,7 @@ impl Editor {
             return;
         }
         let Some(catalog) = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
@@ -402,7 +403,7 @@ impl Editor {
         // for it.
         let wake = self.core.wake.clone();
         crate::app::task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let event = match change_folders(&catalog, job) {

@@ -519,13 +519,7 @@ pub(in crate::app) fn stack_badge(
     badge
 }
 /// " / Copy 1" for a virtual copy, as Lightroom names it after the file.
-pub(in crate::app) fn copy_suffix(photo: &Photo) -> String {
-    match photo.master {
-        Some(_) if photo.copy_name.is_empty() => " / Copy".into(),
-        Some(_) => format!(" / {}", photo.copy_name),
-        None => String::new(),
-    }
-}
+pub(in crate::app) use crate::app::formatting::copy_suffix;
 /// What a thumbnail's context menu asked for.
 pub(in crate::app) enum PhotoAction {
     Develop,

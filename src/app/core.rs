@@ -12,6 +12,7 @@ use crate::app::activity::Activity;
 use crate::app::develop::ai_denoise_state::CachedLoad;
 use crate::app::develop::autosave::Autosave;
 use crate::app::develop::curve_histogram::CurveHistograms;
+use crate::app::develop::document::Document;
 use crate::app::develop::gestures::GestureLeases;
 use crate::app::develop::hdr_histogram::HdrHistograms;
 use crate::app::develop::hdr_preview::{self, HdrPreview};
@@ -26,6 +27,7 @@ use crate::app::extensions::types::Told as ExtensionsTold;
 use crate::app::library::editable_previews_worker::EditableBuilds;
 use crate::app::library::preview_build_worker::PreviewBuilds;
 use crate::app::looks::data::LookBrowser;
+use crate::app::preferences::session::SessionState;
 use crate::app::presets::bulk_import_state::ImportProgress;
 use crate::app::presets::data::{Jobs as ProfileJobs, PresetBrowser, PresetView};
 use crate::app::presets::menu_choices::MenuChoices;
@@ -42,7 +44,7 @@ use crate::app::shell::undo_log::UndoLog;
 use crate::app::shell::updates_state::Updates;
 use crate::app::task::lifecycle::Stopping;
 use crate::app::worker::editable_preview::Copies;
-use crate::app::worker::{Latest, Loader, NeighbourPrefetch, ReferenceJob, Renderer};
+use crate::app::worker::{Event, Latest, Loader, NeighbourPrefetch, ReferenceJob, Renderer};
 use crate::camera_profiles::LutSpace;
 use crate::catalog::PhotoId;
 use crate::develop::ExportBackend;
@@ -54,7 +56,10 @@ use crate::session::{Module, Tabbed, WorkspacePanels};
 use crate::watermark::Watermarks;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    mpsc::{Receiver, Sender},
+};
 use std::time::{Duration, Instant};
 
 /// UI-free desktop application core wrapped by `Editor`.
@@ -191,6 +196,18 @@ pub(crate) struct AppCore {
     pub(in crate::app) panels: WorkspacePanels,
     /// What the last Tab or Shift+Tab hid, and in which module.
     pub(in crate::app) tabbed: Option<(Module, Tabbed)>,
+    /// The open Develop document, its EditSession, History, snapshots, and tasks.
+    pub(in crate::app) document: Document,
+    /// The active workspace module: Library or Develop.
+    pub(in crate::app) module: Module,
+    /// Headless catalog browsing state and workers (present while a catalog is open).
+    pub(in crate::app) library: Option<Box<crate::app::library::core::LibraryCore>>,
+    /// Persisted session state, preferences, place, and crash-recovery lock.
+    pub(in crate::app) session: SessionState,
+    /// Worker event channel sender shared across background tasks.
+    pub(in crate::app) tx: Sender<Event>,
+    /// Worker event channel receiver drained by the event loop.
+    pub(in crate::app) rx: Receiver<Event>,
 }
 
 /// Construction parameters for [`AppCore::new`].
@@ -221,6 +238,9 @@ pub(in crate::app) struct AppCoreInit {
     pub(in crate::app) profile_menu: MenuChoices,
     pub(in crate::app) profile_download: ProfileDownloads,
     pub(in crate::app) panels: WorkspacePanels,
+    pub(in crate::app) session: SessionState,
+    pub(in crate::app) tx: Sender<Event>,
+    pub(in crate::app) rx: Receiver<Event>,
 }
 
 impl AppCore {
@@ -305,6 +325,12 @@ impl AppCore {
             importing: None,
             panels: init.panels,
             tabbed: None,
+            document: Document::with_undo_log(),
+            module: Module::Develop,
+            library: None,
+            session: init.session,
+            tx: init.tx,
+            rx: init.rx,
         }
     }
 
@@ -569,7 +595,7 @@ mod tests {
         );
         let export_backend = Arc::new(crate::environment::export_backend());
         let wake = noop_wake();
-        let (tx, _rx) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::channel();
         let stand_ins = StandIns::new(
             |_| {},
             wake.clone(),
@@ -597,12 +623,22 @@ mod tests {
             libraries.decoded.clone(),
             libraries.clone(),
         );
-        let ai_loupe = crate::app::develop::ai_denoise_state::cached_loader(tx, wake.clone());
+        let ai_loupe =
+            crate::app::develop::ai_denoise_state::cached_loader(tx.clone(), wake.clone());
         let lensfun = Lensfun::suggesting(true, libraries.lensfun.clone());
         let preview_builds = PreviewBuilds::new(
             crate::session::DEFAULT_STANDARD_SIZE,
             crate::session::DEFAULT_DISCARD_DAYS,
             export_backend.clone(),
+        );
+        let session = SessionState::new(
+            &crate::app::preferences::session::Session::default(),
+            None,
+            None,
+            Default::default(),
+            true,
+            Default::default(),
+            false,
         );
         AppCore::new(AppCoreInit {
             wake,
@@ -631,6 +667,9 @@ mod tests {
             profile_menu: MenuChoices::default(),
             profile_download: ProfileDownloads::default(),
             panels: WorkspacePanels::default(),
+            session,
+            tx,
+            rx,
         })
     }
 

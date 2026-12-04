@@ -2,11 +2,11 @@
 //! file names, so the dates are read from the files afterwards, in the
 //! background, a batch at a time. Photos imported from Lightroom already have
 //! theirs.
-use super::Library;
+use super::core::LibraryCore;
 use crate::catalog::FolderId;
 use std::collections::HashMap;
 
-impl Library {
+impl LibraryCore {
     /// Once it is known which photos are online, filters again and reads the
     /// capture times still missing, including ones that were offline before.
     pub(super) fn availability_known(&mut self) {
@@ -41,7 +41,7 @@ impl Library {
             self.messages.warn(format!(
                 "{} found on this computer. Locate them in Preferences › Catalog › \
                  Folder locations, or right-click a folder.",
-                crate::app::ui::widgets::plural(missing, "folder isn't", "folders aren't")
+                crate::app::formatting::plural(missing, "folder isn't", "folders aren't")
             ));
         }
     }
@@ -68,7 +68,7 @@ impl Library {
             self.resort_by_capture_time();
         }
         if !polled.saved.located.is_empty() {
-            self.fields.reload();
+            self.ui_signals.fields_reload = true;
         }
         if polled.start_again {
             // Photos added while it ran.

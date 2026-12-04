@@ -60,10 +60,10 @@ fn the_browser_opens_on_the_place_with_a_marker_or_on_the_view_of_several() {
 /// Metadata panel, with the map's tiles kept in `tiles`.
 fn library_at_the_gate(tiles: &std::path::Path) -> (tempfile::TempDir, Library) {
     let (d, mut e, ids) = crate::app::testing::editor_with_catalog(&["a.ARW"]).unwrap();
-    let mut library = *e.library.take().unwrap();
+    let mut library = e.take_library().unwrap();
     locate(&mut library, ids[0], 52.516_275, 13.377_704);
     library.select(Some(ids[0]));
-    library.map = Map::for_tests(tiles.to_path_buf());
+    library.ui.map = Map::for_tests(tiles.to_path_buf());
     (d, library)
 }
 fn locate(library: &mut Library, id: crate::catalog::PhotoId, lat: f64, lon: f64) {
@@ -78,7 +78,7 @@ fn locate(library: &mut Library, id: crate::catalog::PhotoId, lat: f64, lon: f64
         ..catalog.descriptive(id).unwrap()
     };
     catalog.restore_metadata(&[snapshot], &[]).unwrap();
-    library.fields.reload();
+    library.ui.fields.reload();
 }
 fn frame(library: &mut Library, ctx: &egui::Context) {
     let mut output = ctx.run_ui(Default::default(), |ui| {
@@ -165,7 +165,7 @@ fn nothing_is_asked_for_while_the_map_is_off_and_the_place_s_tile_first_once_on(
         frame(&mut library, &ctx);
     }
     assert!(
-        library.map.fetcher.is_none(),
+        library.ui.map.fetcher.is_none(),
         "no worker, no request, while off"
     );
     library.set_map(Some(source(port)));
@@ -177,14 +177,16 @@ fn nothing_is_asked_for_while_the_map_is_off_and_the_place_s_tile_first_once_on(
         x: 17601,
         y: 10746,
     };
-    settle(&mut library, &ctx, |l| l.map.textures.contains_key(&gate));
+    settle(&mut library, &ctx, |l| {
+        l.ui.map.textures.contains_key(&gate)
+    });
     // The two workers take the first two asked for; the place's own tile is one.
     let first: Vec<String> = asked.lock().unwrap().iter().take(2).cloned().collect();
     assert!(
         first.iter().any(|p| p == "/15/17601/10746.png"),
         "{first:?}"
     );
-    assert!(library.map.textures.contains_key(&gate));
+    assert!(library.ui.map.textures.contains_key(&gate));
     // A photo without a place shows no map, and asks for nothing more.
     library.set_map(None);
     frame(&mut library, &ctx);
@@ -212,10 +214,10 @@ fn tiles_of_a_server_no_longer_chosen_are_dropped_when_they_arrive() {
     library.set_map(Some(source(new)));
     frame(&mut library, &ctx);
     assert!(
-        library.map.textures.is_empty(),
+        library.ui.map.textures.is_empty(),
         "the old server's tiles are not drawn"
     );
-    settle(&mut library, &ctx, |l| !l.map.textures.is_empty());
+    settle(&mut library, &ctx, |l| !l.ui.map.textures.is_empty());
     assert!(!asked_new.lock().unwrap().is_empty());
 }
 
@@ -223,16 +225,16 @@ fn tiles_of_a_server_no_longer_chosen_are_dropped_when_they_arrive() {
 fn several_photos_far_apart_are_shown_together() {
     let tiles = tempfile::tempdir().unwrap();
     let (_d, mut e, ids) = crate::app::testing::editor_with_catalog(&["a.ARW", "b.ARW"]).unwrap();
-    let mut library = *e.library.take().unwrap();
+    let mut library = e.take_library().unwrap();
     locate(&mut library, ids[0], 52.52, 13.40);
     locate(&mut library, ids[1], 52.23, 21.01);
     library.select_all();
-    library.map = Map::for_tests(tiles.path().to_path_buf());
-    library.map.set_source(Some(source(1)));
+    library.ui.map = Map::for_tests(tiles.path().to_path_buf());
+    library.ui.map.set_source(Some(source(1)));
     let ctx = egui::Context::default();
     frame(&mut library, &ctx);
-    assert_eq!(library.fields.places.len(), 2);
-    let view = library.map.view.as_ref().unwrap();
+    assert_eq!(library.ui.fields.places.len(), 2);
+    let view = library.ui.map.view.as_ref().unwrap();
     assert!(view.zoom <= 6, "both fit: {}", view.zoom);
 }
 
@@ -279,7 +281,7 @@ fn fill_tiles(library: &mut Library, ctx: &egui::Context, centre: World, zoom: u
             made_up_tile(tile),
             egui::TextureOptions::LINEAR,
         );
-        library.map.textures.insert(tile, texture);
+        library.ui.map.textures.insert(tile, texture);
     }
 }
 
@@ -303,7 +305,7 @@ fn shots_of_the_metadata_map() {
                     crate::app::testing::editor_with_catalog(&["L1051597.DNG", "L1051598.DNG"])
                         .unwrap();
                 std::mem::forget(d);
-                let mut library = *editor.library.take().unwrap();
+                let mut library = editor.take_library().unwrap();
                 locate(&mut library, ids[0], 52.516_275, 13.377_704);
                 if places == 2 {
                     locate(&mut library, ids[1], 52.520_8, 13.409_4);
@@ -311,9 +313,9 @@ fn shots_of_the_metadata_map() {
                 } else {
                     library.select(Some(ids[0]));
                 }
-                library.map = Map::for_tests(tiles);
+                library.ui.map = Map::for_tests(tiles);
                 if name != "metadata-map-off" {
-                    library.map.set_source(Some(Source {
+                    library.ui.map.set_source(Some(Source {
                         template: Arc::new(
                             Template::parse("https://tiles.invalid/{z}/{x}/{y}.png").unwrap(),
                         ),
@@ -322,6 +324,7 @@ fn shots_of_the_metadata_map() {
                 }
                 library.sync_fields();
                 let world: Vec<World> = library
+                    .ui
                     .fields
                     .places
                     .iter()
@@ -332,6 +335,7 @@ fn shots_of_the_metadata_map() {
                 if failing {
                     for tile in near(centre, zoom) {
                         library
+                            .ui
                             .map
                             .failed
                             .insert(tile, (Instant::now(), "the map server answered 503".into()));
@@ -339,12 +343,12 @@ fn shots_of_the_metadata_map() {
                 } else {
                     fill_tiles(&mut library, ctx, centre, zoom);
                 }
-                e.library = Some(Box::new(library));
+                e.set_library(library);
             },
             |e, ctx| {
                 crate::app::ui::shots::panel(ctx, 270., |ui| {
                     ui.spacing_mut().item_spacing.y = 0.;
-                    e.library.as_mut().unwrap().metadata_fields(ui);
+                    e.library_host().unwrap().metadata_fields(ui);
                 });
             },
         );
@@ -390,19 +394,19 @@ fn a_session_without_the_map_reads_as_off_and_a_chosen_server_survives_a_save() 
 fn a_tile_the_map_shows_twice_is_asked_for_once() {
     let tiles = tempfile::tempdir().unwrap();
     let (_d, mut e, ids) = crate::app::testing::editor_with_catalog(&["a.ARW", "b.ARW"]).unwrap();
-    let mut library = *e.library.take().unwrap();
+    let mut library = e.take_library().unwrap();
     // Far apart: the map fits them at zoom 0, where its 270 points show the
     // world's one tile more than once.
     locate(&mut library, ids[0], 60., -170.);
     locate(&mut library, ids[1], -40., 170.);
     library.select_all();
-    library.map = Map::for_tests(tiles.path().to_path_buf());
+    library.ui.map = Map::for_tests(tiles.path().to_path_buf());
     let (port, asked) = tile_server(0);
-    library.map.set_source(Some(source(port)));
+    library.ui.map.set_source(Some(source(port)));
     let ctx = egui::Context::default();
     frame(&mut library, &ctx);
-    assert_eq!(library.map.view.as_ref().unwrap().zoom, 0);
-    settle(&mut library, &ctx, |l| !l.map.textures.is_empty());
+    assert_eq!(library.ui.map.view.as_ref().unwrap().zoom, 0);
+    settle(&mut library, &ctx, |l| !l.ui.map.textures.is_empty());
     std::thread::sleep(Duration::from_millis(200));
     let asked = asked.lock().unwrap().clone();
     assert_eq!(asked, ["/0/0/0.png"]);

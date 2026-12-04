@@ -28,14 +28,14 @@ fn crop_tool_reads_each_photos_own_aspect() {
         scale_clipped: 0,
         hdr: Default::default(),
     });
-    editor.document.set_image(image);
+    editor.core.document.set_image(image);
     let open = |editor: &mut Editor, crop: [f32; 4]| {
         editor.view.set_tool(crate::app::develop::state::Tool::None);
-        editor.document.edit.setup_mut().crop = crop;
+        editor.core.document.edit.setup_mut().crop = crop;
         editor.view.toggle(crate::app::develop::state::Tool::Crop);
         editor.ensure_aspect_read();
         assert_eq!(
-            editor.document.edit.recipe().crop,
+            editor.core.document.edit.recipe().crop,
             crop,
             "reading changes no crop"
         );
@@ -67,7 +67,7 @@ fn crop_tool_stays_open_from_photo_to_photo() {
         },
         None,
     );
-    editor.module = Module::Develop;
+    editor.core.module = Module::Develop;
     let image = Arc::new(CameraImage {
         recovered: Default::default(),
         width: 300,
@@ -88,21 +88,21 @@ fn crop_tool_stays_open_from_photo_to_photo() {
     let next = |editor: &mut Editor, crop: [f32; 4]| {
         editor.open_raw("missing-crop-fixture.ARW".into(), None);
         assert!(editor.view.is(crate::app::develop::state::Tool::Crop));
-        editor.document.set_image(image.clone());
-        editor.document.edit.setup_mut().crop = crop;
+        editor.core.document.set_image(image.clone());
+        editor.core.document.edit.setup_mut().crop = crop;
         editor.ensure_aspect_read();
         editor.view.aspect
     };
-    let crop = |editor: &Editor| editor.document.edit.recipe().crop;
-    let steps = |editor: &Editor| editor.document.edit.history().steps().0.len();
-    editor.document.set_image(image.clone());
+    let crop = |editor: &Editor| editor.core.document.edit.recipe().crop;
+    let steps = |editor: &Editor| editor.core.document.edit.history().steps().0.len();
+    editor.core.document.set_image(image.clone());
     editor.view.toggle(crate::app::develop::state::Tool::Crop);
     // A cropped photo keeps its crop and shows its own aspect: 300 × 111 is
     // 65 x 24 to within rounding.
     let xpan = [0., 0.223, 1., 0.777];
     assert_eq!(next(&mut editor, xpan), 65. / 24.);
     assert_eq!(crop(&editor), xpan);
-    assert!(!editor.document.edit.save_state().needs_save());
+    assert!(!editor.core.document.edit.save_state().needs_save());
     // An uncropped photo shows its own aspect and stays uncropped, though 1 x 1 is
     // remembered for opening the tool: moving through photos edits none of them.
     let full = [0., 0., 1., 1.];
@@ -110,20 +110,20 @@ fn crop_tool_stays_open_from_photo_to_photo() {
     assert_eq!(next(&mut editor, full), -1.);
     assert_eq!(crop(&editor), full);
     assert_eq!(steps(&editor), before);
-    assert!(!editor.document.edit.save_state().needs_save());
+    assert!(!editor.core.document.edit.save_state().needs_save());
     // The same photo loaded again (after a Sync's Undo, say) reads the edit it
     // loads: its own crop's aspect, and an uncropped one stays uncropped.
     let path = std::path::PathBuf::from("missing-crop-fixture.ARW");
     let reload = |editor: &mut Editor, crop: [f32; 4]| {
-        editor.document.opened_at(path.clone());
+        editor.core.document.opened_at(path.clone());
         editor.open_raw(path.clone(), None);
         assert!(editor.view.is(crate::app::develop::state::Tool::Crop));
-        editor.document.set_image(image.clone());
-        editor.document.edit.setup_mut().crop = crop;
+        editor.core.document.set_image(image.clone());
+        editor.core.document.edit.setup_mut().crop = crop;
         editor.ensure_aspect_read();
-        assert_eq!(editor.document.edit.recipe().crop, crop);
-        assert_eq!(editor.document.edit.history().steps().0.len(), 0);
-        assert!(!editor.document.edit.save_state().needs_save());
+        assert_eq!(editor.core.document.edit.recipe().crop, crop);
+        assert_eq!(editor.core.document.edit.history().steps().0.len(), 0);
+        assert!(!editor.core.document.edit.save_state().needs_save());
         editor.view.aspect
     };
     assert_eq!(reload(&mut editor, xpan), 65. / 24.);
@@ -147,8 +147,8 @@ fn by_default_an_uncropped_photo_opens_at_its_own_aspect() -> anyhow::Result<()>
         },
         None,
     );
-    editor.session.set_file(Some(session.clone()));
-    editor.document.set_image(Arc::new(CameraImage {
+    editor.core.session.set_file(Some(session.clone()));
+    editor.core.document.set_image(Arc::new(CameraImage {
         recovered: Default::default(),
         width: 300,
         height: 200,
@@ -166,7 +166,7 @@ fn by_default_an_uncropped_photo_opens_at_its_own_aspect() -> anyhow::Result<()>
     let full = [0., 0., 1., 1.];
     let open = |editor: &mut Editor| {
         editor.view.set_tool(crate::app::develop::state::Tool::None);
-        editor.document.edit.setup_mut().crop = full;
+        editor.core.document.edit.setup_mut().crop = full;
         editor.view.toggle(crate::app::develop::state::Tool::Crop);
         editor.ensure_aspect_read();
         editor.view.aspect
@@ -174,12 +174,12 @@ fn by_default_an_uncropped_photo_opens_at_its_own_aspect() -> anyhow::Result<()>
     // 4 x 5 was chosen before, but Crop opens on an uncropped photo at Original, as
     // Lightroom's does, locked and uncropped, with nothing recorded.
     assert_eq!(open(&mut editor), -1.);
-    assert_eq!(editor.document.edit.recipe().crop, full);
-    assert_eq!(editor.document.edit.history().steps().0.len(), 0);
-    assert!(!editor.document.edit.save_state().needs_save());
+    assert_eq!(editor.core.document.edit.recipe().crop, full);
+    assert_eq!(editor.core.document.edit.history().steps().0.len(), 0);
+    assert!(!editor.core.document.edit.save_state().needs_save());
     // Choosing 4 x 5 from the menu still crops the photo at once.
     editor.choose_aspect(1.25);
-    let c = editor.document.edit.recipe().crop;
+    let c = editor.core.document.edit.recipe().crop;
     assert!(((c[2] - c[0]) * 300. / ((c[3] - c[1]) * 200.) - 1.25).abs() < 1e-3);
     // The preference is off unless turned on, and saved only when on.
     editor.save_session()?;
@@ -200,7 +200,7 @@ fn choosing_the_photos_own_aspect_leaves_an_uncropped_photo_alone() {
         None,
     );
     // 100 × 99: the photo's ratio over itself is not exactly 1 in f32.
-    editor.document.set_image(Arc::new(CameraImage {
+    editor.core.document.set_image(Arc::new(CameraImage {
         recovered: Default::default(),
         width: 100,
         height: 99,
@@ -217,10 +217,10 @@ fn choosing_the_photos_own_aspect_leaves_an_uncropped_photo_alone() {
     }));
     editor.view.toggle(crate::app::develop::state::Tool::Crop);
     editor.ensure_aspect_read();
-    let steps = editor.document.edit.history().steps().0.len();
+    let steps = editor.core.document.edit.history().steps().0.len();
     editor.choose_aspect(-1.);
-    assert_eq!(editor.document.edit.recipe().crop, [0., 0., 1., 1.]);
-    assert_eq!(editor.document.edit.history().steps().0.len(), steps);
+    assert_eq!(editor.core.document.edit.recipe().crop, [0., 0., 1., 1.]);
+    assert_eq!(editor.core.document.edit.history().steps().0.len(), steps);
 }
 
 #[test]
@@ -232,7 +232,7 @@ fn fitting_a_crop_dragged_to_its_smallest_keeps_it_valid() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.document.set_image(Arc::new(CameraImage {
+    editor.core.document.set_image(Arc::new(CameraImage {
         recovered: Default::default(),
         width: 300,
         height: 200,
@@ -253,7 +253,7 @@ fn fitting_a_crop_dragged_to_its_smallest_keeps_it_valid() {
     // though the crop is already at the photo's aspect.
     editor.change_edit(None, |r| r.crop = [0.1, 0.1, 0.1 + 0.01, 0.1 + 0.01]);
     editor.fit_aspect();
-    editor.document.edit.recipe().validate().unwrap();
+    editor.core.document.edit.recipe().validate().unwrap();
 }
 
 #[test]
@@ -269,7 +269,7 @@ fn the_chosen_aspect_is_its_own_edit_before_the_next_operation() {
         },
         None,
     );
-    editor.document.set_image(Arc::new(CameraImage {
+    editor.core.document.set_image(Arc::new(CameraImage {
         recovered: Default::default(),
         width: 300,
         height: 200,
@@ -284,28 +284,35 @@ fn the_chosen_aspect_is_its_own_edit_before_the_next_operation() {
         scale_clipped: 0,
         hdr: Default::default(),
     }));
-    editor.document.edit.change(None, |r| r.exposure = 1.25);
+    editor
+        .core
+        .document
+        .edit
+        .change(None, |r| r.exposure = 1.25);
     editor.sync_command_revision();
     let revision = editor.core.automation.revision;
-    let steps = editor.document.edit.history().steps().0.len();
+    let steps = editor.core.document.edit.history().steps().0.len();
     // A queued command opens Crop; the next command's frame (a Navigate, say, which
     // drops its frame with the photo) finds the photo uncropped.
     editor.view.toggle(crate::app::develop::state::Tool::Crop);
     editor.ensure_aspect_read();
     // The crop is already recorded and to be saved, and an Undo takes back the crop
     // rather than the edit before it.
-    let c = editor.document.edit.recipe().crop;
+    let c = editor.core.document.edit.recipe().crop;
     assert!(((c[2] - c[0]) * 300. / ((c[3] - c[1]) * 200.) - 1.).abs() < 1e-3);
-    assert_eq!(editor.document.edit.history().steps().0.len(), steps + 1);
-    assert!(editor.document.edit.save_state().needs_save());
+    assert_eq!(
+        editor.core.document.edit.history().steps().0.len(),
+        steps + 1
+    );
+    assert!(editor.core.document.edit.save_state().needs_save());
     // Commands see the cropped settings as a revision of their own, before the
     // frame's command reads them.
     assert_eq!(editor.core.automation.revision, revision + 1);
     editor.sync_command_revision();
     assert_eq!(editor.core.automation.revision, revision + 1);
-    assert!(editor.document.edit.undo());
-    assert_eq!(editor.document.edit.recipe().crop, [0., 0., 1., 1.]);
-    assert_eq!(editor.document.edit.recipe().exposure, 1.25);
+    assert!(editor.core.document.edit.undo());
+    assert_eq!(editor.core.document.edit.recipe().crop, [0., 0., 1., 1.]);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 1.25);
 }
 
 #[test]
@@ -321,7 +328,7 @@ fn the_chosen_aspect_ends_a_held_slider_drag_first() {
         },
         None,
     );
-    editor.document.set_image(Arc::new(CameraImage {
+    editor.core.document.set_image(Arc::new(CameraImage {
         recovered: Default::default(),
         width: 300,
         height: 200,
@@ -348,11 +355,11 @@ fn the_chosen_aspect_ends_a_held_slider_drag_first() {
     editor.release_gesture(crate::app::develop::gestures::id::INSPECTOR);
     // The drag and the crop are a step each: Undo takes back the crop alone, then
     // the exposure.
-    assert!(editor.document.edit.undo());
-    assert_eq!(editor.document.edit.recipe().crop, [0., 0., 1., 1.]);
-    assert_eq!(editor.document.edit.recipe().exposure, 1.25);
-    assert!(editor.document.edit.undo());
-    assert_eq!(editor.document.edit.recipe().exposure, 0.);
+    assert!(editor.core.document.edit.undo());
+    assert_eq!(editor.core.document.edit.recipe().crop, [0., 0., 1., 1.]);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 1.25);
+    assert!(editor.core.document.edit.undo());
+    assert_eq!(editor.core.document.edit.recipe().exposure, 0.);
 }
 
 #[test]
@@ -377,24 +384,24 @@ fn a_remembered_aspect_crops_uncropped_photos_as_the_tool_opens() -> anyhow::Res
     });
     let new_editor = |s: crate::app::preferences::session::Session| {
         let mut editor = Editor::with_context(&ctx, None, s, None);
-        editor.session.set_file(Some(session.clone()));
-        editor.document.set_image(image.clone());
+        editor.core.session.set_file(Some(session.clone()));
+        editor.core.document.set_image(image.clone());
         editor
     };
     let open = |editor: &mut Editor, crop: [f32; 4]| {
         editor.view.set_tool(crate::app::develop::state::Tool::None);
-        editor.document.edit.setup_mut().crop = crop;
+        editor.core.document.edit.setup_mut().crop = crop;
         editor.view.toggle(crate::app::develop::state::Tool::Crop);
         editor.ensure_aspect_read();
         editor.view.aspect
     };
-    let crop = |editor: &Editor| editor.document.edit.recipe().crop;
+    let crop = |editor: &Editor| editor.core.document.edit.recipe().crop;
     // The crop's width over its height on the 300 × 200 photo.
     let ratio = |editor: &Editor| {
         let c = crop(editor);
         (c[2] - c[0]) * 300. / ((c[3] - c[1]) * 200.)
     };
-    let steps = |editor: &Editor| editor.document.edit.history().steps().0.len();
+    let steps = |editor: &Editor| editor.core.document.edit.history().steps().0.len();
     let mut editor = new_editor(crate::app::preferences::session::Session {
         crop_remember_aspect: true,
         ..Default::default()
@@ -413,7 +420,7 @@ fn a_remembered_aspect_crops_uncropped_photos_as_the_tool_opens() -> anyhow::Res
     assert_eq!(open(&mut editor, full), 1.25);
     assert!((ratio(&editor) - 1.25).abs() < 1e-3);
     assert_eq!(steps(&editor), before + 1);
-    assert!(editor.document.edit.undo());
+    assert!(editor.core.document.edit.undo());
     assert_eq!(crop(&editor), full);
     // Choosing it again from the menu crops that photo again.
     editor.choose_aspect(1.25);
@@ -454,10 +461,10 @@ fn a_remembered_aspect_crops_uncropped_photos_as_the_tool_opens() -> anyhow::Res
 fn crop_keys_swap_and_cycle_the_overlay_but_not_while_typing() -> anyhow::Result<()> {
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
     let session = d.path().join("session.json");
-    e.session.set_file(Some(session.clone()));
-    e.module = Module::Develop;
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.set_image(Arc::new(CameraImage {
+    e.core.session.set_file(Some(session.clone()));
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.set_image(Arc::new(CameraImage {
         recovered: Default::default(),
         width: 300,
         height: 200,
@@ -473,7 +480,7 @@ fn crop_keys_swap_and_cycle_the_overlay_but_not_while_typing() -> anyhow::Result
         hdr: Default::default(),
     }));
     let crop = [0.1, 0.2, 0.5, 0.6];
-    e.document.edit.setup_mut().crop = crop;
+    e.core.document.edit.setup_mut().crop = crop;
     e.view.toggle(crate::app::develop::state::Tool::Crop);
     let ctx = e.context.clone();
     let press = |e: &mut Editor, key: egui::Key, shift: bool, typing: bool| {
@@ -511,17 +518,20 @@ fn crop_keys_swap_and_cycle_the_overlay_but_not_while_typing() -> anyhow::Result
     // Typing an X or an O in a field changes nothing.
     press(&mut e, egui::Key::X, false, true);
     press(&mut e, egui::Key::O, false, true);
-    assert_eq!(e.document.edit.recipe().crop, crop);
+    assert_eq!(e.core.document.edit.recipe().crop, crop);
     assert_eq!(e.view.crop_guides, Default::default());
     // X swaps the 120 × 80 crop to 80 × 120 about its centre, and rejects nothing.
     press(&mut e, egui::Key::X, false, false);
-    let c = e.document.edit.recipe().crop;
+    let c = e.core.document.edit.recipe().crop;
     assert!(
         ((c[2] - c[0]) * 300. - 80.).abs() < 1e-3 && ((c[3] - c[1]) * 200. - 120.).abs() < 1e-3,
         "{c:?}"
     );
     assert!(((c[0] + c[2]) / 2. - 0.3).abs() < 1e-6 && ((c[1] + c[3]) / 2. - 0.4).abs() < 1e-6);
-    assert_eq!(e.library.as_ref().unwrap().photo(ids[0]).unwrap().flag, 0);
+    assert_eq!(
+        e.core.library.as_ref().unwrap().photo(ids[0]).unwrap().flag,
+        0
+    );
     // O cycles the overlay and Shift+O turns it; both are kept in the session.
     use crate::app::develop::tools::crop_tool::Guide;
     press(&mut e, egui::Key::O, false, false);
@@ -567,7 +577,10 @@ fn crop_keys_swap_and_cycle_the_overlay_but_not_while_typing() -> anyhow::Result
     // Outside the Crop tool X rejects as before.
     e.view.set_tool(crate::app::develop::state::Tool::None);
     press(&mut e, egui::Key::X, false, false);
-    assert_eq!(e.library.as_ref().unwrap().photo(ids[0]).unwrap().flag, -1);
+    assert_eq!(
+        e.core.library.as_ref().unwrap().photo(ids[0]).unwrap().flag,
+        -1
+    );
     Ok(())
 }
 
@@ -582,7 +595,7 @@ fn editor_for_crop_drags(ctx: &egui::Context, crop_aspect: &str) -> Editor {
         },
         None,
     );
-    editor.document.set_image(Arc::new(CameraImage {
+    editor.core.document.set_image(Arc::new(CameraImage {
         recovered: Default::default(),
         width: 300,
         height: 200,
@@ -678,7 +691,7 @@ fn the_pointer_shows_the_crops_handle_it_would_take() {
     );
     viewport_frame_with(&ctx, &mut editor, vec![button(at(0.45, 0.45), false)], none);
     // Held in the middle of the crop, now smaller, a closed hand.
-    let (cx, cy) = crop_centre(editor.document.edit.recipe().crop);
+    let (cx, cy) = crop_centre(editor.core.document.edit.recipe().crop);
     let middle = at(cx, cy);
     viewport_frame_with(
         &ctx,
@@ -755,7 +768,7 @@ fn drag_crop(
     // A frame first, so the photo's place on screen is known.
     viewport_frame(ctx, editor, vec![]);
     let rect = editor.view.shown_rect.expect("the photo is drawn");
-    let c = editor.document.edit.recipe().crop;
+    let c = editor.core.document.edit.recipe().crop;
     let side = |s: i8, min: f32, max: f32| match s {
         -1 => min,
         1 => max,
@@ -809,18 +822,18 @@ fn free_stays_unlocked_when_crop_reopens() {
     editor.view.toggle(crate::app::develop::state::Tool::Crop);
     // The right side dragged in: the crop is 225 × 200, a Custom ratio.
     drag_crop_handle(&ctx, &mut editor, 5, egui::vec2(-0.25, 0.));
-    assert_near(editor.document.edit.recipe().crop[2], 0.75, "right");
+    assert_near(editor.core.document.edit.recipe().crop[2], 0.75, "right");
     // Lightroom keeps its padlock open through R pressed twice (measured), so the
     // reopened tool still lets the next drag change the ratio.
     reopen_crop(&ctx, &mut editor);
     assert_eq!(editor.crop_constraint(), None);
     assert_near(
-        editor.document.edit.recipe().crop[2],
+        editor.core.document.edit.recipe().crop[2],
         0.75,
         "right on reopening",
     );
     drag_crop_handle(&ctx, &mut editor, 7, egui::vec2(0., -0.2));
-    let c = editor.document.edit.recipe().crop;
+    let c = editor.core.document.edit.recipe().crop;
     assert_near(c[2] - c[0], 0.75, "width after the bottom is dragged");
     assert_near(c[3] - c[1], 0.8, "height after the bottom is dragged");
 }
@@ -829,7 +842,7 @@ fn free_stays_unlocked_when_crop_reopens() {
 fn a_chosen_ratio_still_locks_a_reopened_custom_crop() {
     let ctx = egui::Context::default();
     let mut editor = editor_for_crop_drags(&ctx, "4x5");
-    editor.document.edit.setup_mut().crop = [0., 0., 0.75, 1.];
+    editor.core.document.edit.setup_mut().crop = [0., 0., 0.75, 1.];
     editor.view.toggle(crate::app::develop::state::Tool::Crop);
     viewport_frame(&ctx, &mut editor, vec![]);
     // Locked, the photo's own Custom ratio is kept: 0.75 of the width over the
@@ -837,7 +850,7 @@ fn a_chosen_ratio_still_locks_a_reopened_custom_crop() {
     let ratio = editor.crop_constraint().expect("locked");
     assert_near(ratio, 0.75, "the crop's ratio");
     drag_crop_handle(&ctx, &mut editor, 7, egui::vec2(0., -0.2));
-    let c = editor.document.edit.recipe().crop;
+    let c = editor.core.document.edit.recipe().crop;
     assert_near((c[2] - c[0]) / (c[3] - c[1]), 0.75, "ratio after the drag");
 }
 
@@ -849,7 +862,7 @@ fn free_drags_stay_free_while_crop_stays_open() {
     drag_crop_handle(&ctx, &mut editor, 5, egui::vec2(-0.25, 0.));
     drag_crop_handle(&ctx, &mut editor, 7, egui::vec2(0., -0.2));
     drag_crop_handle(&ctx, &mut editor, 5, egui::vec2(-0.25, 0.));
-    let c = editor.document.edit.recipe().crop;
+    let c = editor.core.document.edit.recipe().crop;
     assert_near(c[2] - c[0], 0.5, "width");
     assert_near(c[3] - c[1], 0.8, "height");
     assert_eq!(editor.crop_constraint(), None);
@@ -859,8 +872,8 @@ fn free_drags_stay_free_while_crop_stays_open() {
 fn free_stays_unlocked_from_photo_to_photo_and_on_reload() {
     let ctx = egui::Context::default();
     let mut editor = editor_for_crop_drags(&ctx, "free");
-    editor.module = Module::Develop;
-    let image = editor.document.full().cloned().unwrap();
+    editor.core.module = Module::Develop;
+    let image = editor.core.document.full().cloned().unwrap();
     let custom = [0., 0., 0.75, 1.];
     let full = [0., 0., 1., 1.];
     let path = std::path::PathBuf::from("missing-crop-fixture.ARW");
@@ -869,21 +882,21 @@ fn free_stays_unlocked_from_photo_to_photo_and_on_reload() {
     // uncropped: each reads unlocked, and reading makes no edit.
     for (again, crop) in [(false, custom), (true, custom), (true, full)] {
         if again {
-            editor.document.opened_at(path.clone());
+            editor.core.document.opened_at(path.clone());
         }
         editor.open_raw(path.clone(), None);
         assert!(editor.view.is(crate::app::develop::state::Tool::Crop));
-        editor.document.set_image(image.clone());
-        editor.document.edit.setup_mut().crop = crop;
+        editor.core.document.set_image(image.clone());
+        editor.core.document.edit.setup_mut().crop = crop;
         editor.ensure_aspect_read();
         assert_eq!(
             editor.crop_constraint(),
             None,
             "reloaded: {again}, {crop:?}"
         );
-        assert_eq!(editor.document.edit.recipe().crop, crop);
-        assert_eq!(editor.document.edit.history().steps().0.len(), 0);
-        assert!(!editor.document.edit.save_state().needs_save());
+        assert_eq!(editor.core.document.edit.recipe().crop, crop);
+        assert_eq!(editor.core.document.edit.history().steps().0.len(), 0);
+        assert!(!editor.core.document.edit.save_state().needs_save());
     }
 }
 
@@ -893,20 +906,23 @@ fn free_stays_unlocked_after_a_relaunch() -> anyhow::Result<()> {
     let session = dir.path().join("session.json");
     let ctx = egui::Context::default();
     let mut editor = editor_for_crop_drags(&ctx, "1x1");
-    editor.session.set_file(Some(session.clone()));
+    editor.core.session.set_file(Some(session.clone()));
     editor.view.toggle(crate::app::develop::state::Tool::Crop);
     viewport_frame(&ctx, &mut editor, vec![]);
     editor.choose_aspect(0.);
     let saved: crate::app::preferences::session::Session =
         serde_json::from_slice(&std::fs::read(&session)?)?;
     let mut relaunched = editor_for_crop_drags(&ctx, &saved.crop_aspect);
-    relaunched.document.edit.setup_mut().crop = [0., 0., 0.75, 1.];
+    relaunched.core.document.edit.setup_mut().crop = [0., 0., 0.75, 1.];
     relaunched
         .view
         .toggle(crate::app::develop::state::Tool::Crop);
     viewport_frame(&ctx, &mut relaunched, vec![]);
     assert_eq!(relaunched.crop_constraint(), None);
-    assert_eq!(relaunched.document.edit.recipe().crop, [0., 0., 0.75, 1.]);
+    assert_eq!(
+        relaunched.core.document.edit.recipe().crop,
+        [0., 0., 0.75, 1.]
+    );
     Ok(())
 }
 
@@ -914,10 +930,10 @@ fn free_stays_unlocked_after_a_relaunch() -> anyhow::Result<()> {
 fn a_and_the_padlock_lock_the_crop_at_its_ratio_and_unlock_it() {
     let ctx = egui::Context::default();
     let mut editor = editor_for_crop_drags(&ctx, "free");
-    editor.document.edit.setup_mut().crop = [0., 0., 0.75, 1.];
+    editor.core.document.edit.setup_mut().crop = [0., 0., 0.75, 1.];
     editor.view.toggle(crate::app::develop::state::Tool::Crop);
     viewport_frame(&ctx, &mut editor, vec![]);
-    let steps = editor.document.edit.history().steps().0.len();
+    let steps = editor.core.document.edit.history().steps().0.len();
     let press_a = |editor: &mut Editor| {
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -947,10 +963,10 @@ fn a_and_the_padlock_lock_the_crop_at_its_ratio_and_unlock_it() {
         "locked ratio",
     );
     assert_eq!(editor.view.chosen_aspect, -1.);
-    assert_eq!(editor.document.edit.recipe().crop, [0., 0., 0.75, 1.]);
-    assert_eq!(editor.document.edit.history().steps().0.len(), steps);
+    assert_eq!(editor.core.document.edit.recipe().crop, [0., 0., 0.75, 1.]);
+    assert_eq!(editor.core.document.edit.history().steps().0.len(), steps);
     drag_crop_handle(&ctx, &mut editor, 7, egui::vec2(0., -0.2));
-    let c = editor.document.edit.recipe().crop;
+    let c = editor.core.document.edit.recipe().crop;
     assert_near((c[2] - c[0]) / (c[3] - c[1]), 0.75, "ratio after the drag");
     // A again unlocks, as Free does.
     press_a(&mut editor);
@@ -959,6 +975,7 @@ fn a_and_the_padlock_lock_the_crop_at_its_ratio_and_unlock_it() {
     // A crop at a preset, either way round, locks to that preset as the menu would.
     // 150 × 200 is 3 x 4 turned (the photo is landscape).
     editor
+        .core
         .document
         .edit
         .change(None, |r| r.crop = [0., 0., 0.5, 1.]);
@@ -973,7 +990,7 @@ const PLAIN: egui::Modifiers = egui::Modifiers::NONE;
 /// A 300 × 200 photo cropped to `crop`, with the Crop tool open at `crop_aspect`.
 fn editor_with_crop(ctx: &egui::Context, crop_aspect: &str, crop: [f32; 4]) -> Editor {
     let mut editor = editor_for_crop_drags(ctx, crop_aspect);
-    editor.document.edit.setup_mut().crop = crop;
+    editor.core.document.edit.setup_mut().crop = crop;
     editor.view.toggle(crate::app::develop::state::Tool::Crop);
     viewport_frame(ctx, &mut editor, vec![]);
     editor
@@ -999,7 +1016,7 @@ fn alt_drags_resize_a_free_crop_about_its_centre_from_every_handle() {
         let mut editor = editor_with_crop(&ctx, "free", [0.3, 0.3, 0.7, 0.7]);
         let out = egui::vec2(f32::from(x), f32::from(y)) * 0.1;
         drag_crop(&ctx, &mut editor, (x, y), &[(out, ALT)]);
-        let c = editor.document.edit.recipe().crop;
+        let c = editor.core.document.edit.recipe().crop;
         let what = format!("handle {x}, {y}: {c:?}");
         let (cx, cy) = crop_centre(c);
         assert_near(cx, 0.5, &what);
@@ -1023,7 +1040,7 @@ fn alt_drags_keep_a_locked_crops_ratio_and_centre() {
             (x, y),
             &[(egui::vec2(0.1, 0.1) * f32::from(x + y).signum(), ALT)],
         );
-        let c = editor.document.edit.recipe().crop;
+        let c = editor.core.document.edit.recipe().crop;
         let what = format!("handle {x}, {y}: {c:?}");
         let (cx, cy) = crop_centre(c);
         assert_near(cx, 0.5, &what);
@@ -1037,7 +1054,7 @@ fn alt_drags_keep_a_locked_crops_ratio_and_centre() {
 fn alt_pressed_and_released_mid_drag_changes_how_the_rest_resizes() {
     let ctx = egui::Context::default();
     let mut editor = editor_with_crop(&ctx, "free", [0.2, 0.3, 0.6, 0.7]);
-    let steps = editor.document.edit.history().steps().0.len();
+    let steps = editor.core.document.edit.history().steps().0.len();
     // The right side out by 0.1 alone; Alt pressed with the pointer still, which moves
     // nothing; out 0.05 more with Alt, which moves the left side too; Alt released and
     // out 0.05 more, the right side alone again.
@@ -1053,14 +1070,20 @@ fn alt_pressed_and_released_mid_drag_changes_how_the_rest_resizes() {
             (egui::vec2(0.2, 0.), PLAIN),
         ],
     );
-    let c = editor.document.edit.recipe().crop;
+    let c = editor.core.document.edit.recipe().crop;
     assert_near(c[0], 0.15, "left");
     assert_near(c[2], 0.8, "right");
     assert_eq!([c[1], c[3]], [0.3, 0.7], "top and bottom untouched");
     // One gesture, one History step, whatever the modifiers did meanwhile.
-    assert_eq!(editor.document.edit.history().steps().0.len(), steps + 1);
+    assert_eq!(
+        editor.core.document.edit.history().steps().0.len(),
+        steps + 1
+    );
     editor.undo();
-    assert_eq!(editor.document.edit.recipe().crop, [0.2, 0.3, 0.6, 0.7]);
+    assert_eq!(
+        editor.core.document.edit.recipe().crop,
+        [0.2, 0.3, 0.6, 0.7]
+    );
 }
 
 #[test]
@@ -1075,18 +1098,18 @@ fn an_alt_drag_stops_at_the_photos_edge_and_at_the_smallest_crop() {
         (1, 0),
         &[(egui::vec2(0.5, 0.), ALT), (egui::vec2(0.05, 0.), ALT)],
     );
-    let c = editor.document.edit.recipe().crop;
+    let c = editor.core.document.edit.recipe().crop;
     assert_near(c[0], 0.05, "left");
     assert_near(c[2], 0.55, "right");
     drag_crop(&ctx, &mut editor, (1, 0), &[(egui::vec2(0.5, 0.), ALT)]);
-    let c = editor.document.edit.recipe().crop;
+    let c = editor.core.document.edit.recipe().crop;
     assert_near(c[0], 0., "left at the edge");
     assert_near(c[2], 0.6, "right");
     // In across the centre: the smallest crop, still about it.
     drag_crop(&ctx, &mut editor, (-1, 0), &[(egui::vec2(0.8, 0.), ALT)]);
-    let c = editor.document.edit.recipe().crop;
+    let c = editor.core.document.edit.recipe().crop;
     assert_near(crop_centre(c).0, 0.3, "centre");
-    editor.document.edit.recipe().validate().unwrap();
+    editor.core.document.edit.recipe().validate().unwrap();
 }
 
 #[test]
@@ -1111,7 +1134,7 @@ fn a_quick_drag_takes_the_handle_it_was_pressed_on() {
     );
     viewport_frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(to)]);
     viewport_frame(&ctx, &mut editor, vec![button(to, false)]);
-    let c = editor.document.edit.recipe().crop;
+    let c = editor.core.document.edit.recipe().crop;
     assert_near(c[0], 0.2, "left stays");
     assert!(c[2] < 0.75, "the right side moved in: {c:?}");
 }
@@ -1132,7 +1155,7 @@ fn a_locked_corner_drag_keeps_the_opposite_corner() {
         // Inwards, mostly across: the crop shrinks towards the opposite corner.
         let by = egui::vec2(-f32::from(x) * 0.2, -f32::from(y) * 0.05);
         drag_crop(&ctx, &mut editor, (x, y), &[(by, PLAIN)]);
-        let c = editor.document.edit.recipe().crop;
+        let c = editor.core.document.edit.recipe().crop;
         let what = format!("corner {x}, {y}: {c:?}");
         let opposite = (
             if x < 0 { c[2] } else { c[0] },
@@ -1153,19 +1176,19 @@ fn a_locked_side_dragged_out_grows_the_crop() {
     let ctx = egui::Context::default();
     let mut editor = editor_with_crop(&ctx, "original", [0.3, 0.3, 0.7, 0.7]);
     drag_crop(&ctx, &mut editor, (1, 0), &[(egui::vec2(0.1, 0.), PLAIN)]);
-    let c = editor.document.edit.recipe().crop;
+    let c = editor.core.document.edit.recipe().crop;
     assert_near(c[0], 0.3, "left stays");
     assert_near(c[2], 0.8, "right follows the pointer");
     assert_near(c[1], 0.25, "top");
     assert_near(c[3], 0.75, "bottom");
     // Far past the photo: the height stops it at the top and bottom edges.
     drag_crop(&ctx, &mut editor, (1, 0), &[(egui::vec2(0.9, 0.), PLAIN)]);
-    let c = editor.document.edit.recipe().crop;
+    let c = editor.core.document.edit.recipe().crop;
     assert_near(c[0], 0.3, "left still stays");
     assert_near(c[2] - c[0], c[3] - c[1], "ratio");
     assert!(c.iter().all(|v| (0. ..=1.).contains(v)), "{c:?}");
     assert_near(c[2], 1., "right at the edge");
-    editor.document.edit.recipe().validate().unwrap();
+    editor.core.document.edit.recipe().validate().unwrap();
 }
 
 /// Presses at `from` and moves the pointer through `path`, a frame each, then releases it
@@ -1248,7 +1271,7 @@ fn a_drag_outside_the_crop_turns_the_photo_as_one_step() {
     let ctx = egui::Context::default();
     let start = [0.3, 0.3, 0.6, 0.6];
     let mut editor = editor_with_crop(&ctx, "free", start);
-    let before = editor.document.edit.history().steps().1;
+    let before = editor.core.document.edit.history().steps().1;
     let rect = editor.view.shown_rect.expect("the photo is drawn");
     let centre = rect.center();
     // From level with the centre on the right, clockwise round by 10°, in steps.
@@ -1256,11 +1279,11 @@ fn a_drag_outside_the_crop_turns_the_photo_as_one_step() {
     let point = |deg: f32| centre + egui::Vec2::angled(deg.to_radians()) * r;
     let path: Vec<egui::Pos2> = (1..=5).map(|i| point(2. * i as f32)).collect();
     drag_pointer(&ctx, &mut editor, point(0.), &path, egui::Modifiers::NONE);
-    let recipe = editor.document.edit.recipe();
+    let recipe = editor.core.document.edit.recipe();
     assert_near(recipe.straighten, 10., "turned clockwise");
     let c = recipe.crop;
     assert!(c != start, "the crop followed the photo");
-    let (steps, applied) = editor.document.edit.history().steps();
+    let (steps, applied) = editor.core.document.edit.history().steps();
     assert_eq!(applied, before + 1, "one step");
     assert_eq!(
         (
@@ -1271,8 +1294,8 @@ fn a_drag_outside_the_crop_turns_the_photo_as_one_step() {
     );
     assert!(editor.view.crop_turn.is_none(), "let go");
     editor.undo();
-    assert_eq!(editor.document.edit.recipe().straighten, 0.);
-    assert_eq!(editor.document.edit.recipe().crop, start);
+    assert_eq!(editor.core.document.edit.recipe().straighten, 0.);
+    assert_eq!(editor.core.document.edit.recipe().crop, start);
 }
 
 /// Shift held on a free crop's corner keeps the ratio the crop had, as Lightroom does,
@@ -1289,7 +1312,7 @@ fn a_shift_drag_keeps_a_free_crops_ratio() {
         (1, 1),
         &[(egui::vec2(0.2, 0.), egui::Modifiers::SHIFT)],
     );
-    let c = editor.document.edit.recipe().crop;
+    let c = editor.core.document.edit.recipe().crop;
     assert_near((c[2] - c[0]) / (c[3] - c[1]), 2., &format!("{c:?}"));
     assert_eq!([c[0], c[1]], [0.2, 0.2]);
     assert!(c[2] > 0.65, "{c:?}: grew");
@@ -1301,7 +1324,7 @@ fn a_shift_drag_keeps_a_free_crops_ratio() {
         (1, 1),
         &[(egui::vec2(0.2, 0.), egui::Modifiers::NONE)],
     );
-    let c = editor.document.edit.recipe().crop;
+    let c = editor.core.document.edit.recipe().crop;
     assert_near(c[3] - c[1], 0.2, &format!("{c:?}"));
 }
 
@@ -1330,7 +1353,7 @@ fn shots_of_the_crop_tool() {
                         crate::app::install_fonts(ui.ctx(), &fastframe_text::detect());
                         crate::app::ui::icons::install(ui.ctx());
                         let mut e = editor_for_crop_drags(ui.ctx(), "free");
-                        e.module = crate::app::Module::Develop;
+                        e.core.module = crate::app::Module::Develop;
                         // A bright sky over darker ground, where a white frame alone is
                         // lost.
                         let (w, h) = (300, 200);
@@ -1353,7 +1376,8 @@ fn shots_of_the_crop_tool() {
                                 )
                                 .into(),
                         );
-                        e.document
+                        e.core
+                            .document
                             .edit
                             .change(None, |r| r.crop = [0.2, 0.15, 0.75, 0.8]);
                         e.view.set_tool(crate::app::develop::state::Tool::Crop);
@@ -1477,7 +1501,7 @@ fn a_double_click_inside_the_crop_applies_it() {
     let ctx = egui::Context::default();
     let crop = [0.2, 0.2, 0.8, 0.8];
     let mut editor = editor_with_crop(&ctx, "free", crop);
-    let steps = editor.document.edit.history().steps().0.len();
+    let steps = editor.core.document.edit.history().steps().0.len();
     let rect = editor.view.shown_rect.expect("the photo is drawn");
     double_click(&ctx, &mut editor, rect.center(), PLAIN);
     assert_eq!(
@@ -1485,8 +1509,8 @@ fn a_double_click_inside_the_crop_applies_it() {
         crate::app::develop::state::Tool::None,
         "the double-click applied the crop"
     );
-    assert_eq!(editor.document.edit.recipe().crop, crop);
-    assert_eq!(editor.document.edit.history().steps().0.len(), steps);
+    assert_eq!(editor.core.document.edit.recipe().crop, crop);
+    assert_eq!(editor.core.document.edit.history().steps().0.len(), steps);
     // Both clicks in one frame, as a busy frame brings them: egui says the photo was
     // clicked, not by which release, so nothing is applied; double-click again.
     let ctx = egui::Context::default();
@@ -1728,7 +1752,7 @@ fn shift_mid_drag_leaves_a_locked_crop_alone() {
                 (egui::vec2(0.15, 0.), second),
             ],
         );
-        crops.push(editor.document.edit.recipe().crop);
+        crops.push(editor.core.document.edit.recipe().crop);
     }
     assert_eq!(crops[0], crops[1]);
 }
@@ -1779,7 +1803,11 @@ fn a_render_at_another_angle_is_drawn_turned_until_the_next_lands() {
     let rect = editor.view.shown_rect.expect("the photo is drawn");
     editor.preview.crop = Some([0., 0., 1., 1.]);
     editor.preview.straighten = Some(0.);
-    editor.document.edit.change(None, |r| r.straighten = 10.);
+    editor
+        .core
+        .document
+        .edit
+        .change(None, |r| r.straighten = 10.);
     // Rendered as the photo is turned and flipped now, as renders record.
     editor
         .preview
@@ -1787,7 +1815,7 @@ fn a_render_at_another_angle_is_drawn_turned_until_the_next_lands() {
         .as_mut()
         .expect("a render")
         .orientation = Some(crate::app::develop::state::Orientation::of(
-        editor.document.edit.recipe(),
+        editor.core.document.edit.recipe(),
     ));
     let meshes = texture_corners(&ctx, &mut editor, texture);
     assert_eq!(meshes.len(), 1, "{meshes:?}");
@@ -1831,14 +1859,18 @@ fn only_a_render_of_the_photo_as_shown_is_drawn_turned_and_alone() {
     let rect = editor.view.shown_rect.expect("the photo is drawn");
     editor.preview.crop = Some([0., 0., 1., 1.]);
     editor.preview.straighten = Some(30.);
-    editor.document.edit.change(None, |r| r.straighten = -30.);
+    editor
+        .core
+        .document
+        .edit
+        .change(None, |r| r.straighten = -30.);
     let flipped = |flip_x| Orientation {
         turns: 0,
         flip_x,
         flip_y: false,
     };
     // Rendered unflipped; the photo is now flipped.
-    editor.document.edit.change(None, |r| r.flip_x = true);
+    editor.core.document.edit.change(None, |r| r.flip_x = true);
     editor
         .preview
         .texture
@@ -1883,7 +1915,11 @@ fn only_a_render_of_the_photo_as_shown_is_drawn_turned_and_alone() {
     assert_eq!(texture_corners(&ctx, &mut editor, region_id).len(), 1);
     // Turning back to the whole render's own angle still hides the stale region rendered
     // at -30° until a region at +30° lands.
-    editor.document.edit.change(None, |r| r.straighten = 30.);
+    editor
+        .core
+        .document
+        .edit
+        .change(None, |r| r.straighten = 30.);
     assert!(
         texture_corners(&ctx, &mut editor, region_id).is_empty(),
         "stale region at -30° must not cover the whole render already at +30°"
@@ -1948,7 +1984,7 @@ fn cmd_mid_turn_and_armed_ruler_on_backdrop_stay_consistent() {
     );
     // With the Straighten ruler armed from the panel, the backdrop around the photo does
     // not show the turn cursor or start turning the photo.
-    let angle_before = editor.document.edit.recipe().straighten;
+    let angle_before = editor.core.document.edit.recipe().straighten;
     editor.view.ruler = Ruler::Armed;
     let backdrop = rect.center_top() - egui::vec2(0., 15.);
     let cursor = viewport_frame_with(
@@ -1965,7 +2001,7 @@ fn cmd_mid_turn_and_armed_ruler_on_backdrop_stay_consistent() {
         &[backdrop + egui::vec2(30., 0.)],
         egui::Modifiers::NONE,
     );
-    assert_eq!(editor.document.edit.recipe().straighten, angle_before);
+    assert_eq!(editor.core.document.edit.recipe().straighten, angle_before);
 }
 
 /// The drawn turn cursor stays visible when a turn drag leaves the viewport, and passes
@@ -2085,7 +2121,7 @@ fn remembered_aspect_before_change_edit_records_crop_first_without_frame_or_tick
         },
         None,
     );
-    editor.document.set_image(Arc::new(CameraImage {
+    editor.core.document.set_image(Arc::new(CameraImage {
         recovered: Default::default(),
         width: 300,
         height: 200,
@@ -2107,18 +2143,18 @@ fn remembered_aspect_before_change_edit_records_crop_first_without_frame_or_tick
         |r| r.exposure = 0.75,
     );
 
-    let (steps, applied) = editor.document.edit.history().steps();
+    let (steps, applied) = editor.core.document.edit.history().steps();
     assert_eq!(applied, 2, "expected crop step first, then exposure step");
     assert_eq!(steps[0].name, "Crop");
     assert_eq!(steps[1].name, "Exposure");
-    let c = editor.document.edit.recipe().crop;
+    let c = editor.core.document.edit.recipe().crop;
     assert!(((c[2] - c[0]) * 300. / ((c[3] - c[1]) * 200.) - 1.).abs() < 1e-3);
     // Undoing once reverts exposure while keeping the crop step; undoing again reverts crop.
-    assert!(editor.document.edit.undo());
-    assert_eq!(editor.document.edit.recipe().exposure, 0.);
-    assert_eq!(editor.document.edit.recipe().crop, c);
-    assert!(editor.document.edit.undo());
-    assert_eq!(editor.document.edit.recipe().crop, [0., 0., 1., 1.]);
+    assert!(editor.core.document.edit.undo());
+    assert_eq!(editor.core.document.edit.recipe().exposure, 0.);
+    assert_eq!(editor.core.document.edit.recipe().crop, c);
+    assert!(editor.core.document.edit.undo());
+    assert_eq!(editor.core.document.edit.recipe().crop, [0., 0., 1., 1.]);
 }
 
 #[test]
@@ -2137,7 +2173,7 @@ fn remembered_aspect_ignored_by_state_request_and_refused_command() {
         },
         None,
     );
-    editor.document.set_image(Arc::new(CameraImage {
+    editor.core.document.set_image(Arc::new(CameraImage {
         recovered: Default::default(),
         width: 300,
         height: 200,
@@ -2158,20 +2194,20 @@ fn remembered_aspect_ignored_by_state_request_and_refused_command() {
     editor
         .execute_command(Command::new(Operation::State), &ctx)
         .unwrap();
-    assert_eq!(editor.document.edit.recipe().crop, [0., 0., 1., 1.]);
-    assert_eq!(editor.document.edit.history().steps().0.len(), 0);
-    assert!(!editor.document.edit.save_state().needs_save());
+    assert_eq!(editor.core.document.edit.recipe().crop, [0., 0., 1., 1.]);
+    assert_eq!(editor.core.document.edit.history().steps().0.len(), 0);
+    assert!(!editor.core.document.edit.save_state().needs_save());
 
     // Refused command (stale target generation) records nothing.
     let mut refused = Command::new(Operation::Set(Param::Setting(ParameterId::Exposure), 0.5));
     refused.target = Target {
-        generation: Some(editor.document.load_id() + 99),
+        generation: Some(editor.core.document.load_id() + 99),
         ..Default::default()
     };
     assert!(editor.execute_command(refused, &ctx).is_err());
-    assert_eq!(editor.document.edit.recipe().crop, [0., 0., 1., 1.]);
-    assert_eq!(editor.document.edit.history().steps().0.len(), 0);
-    assert!(!editor.document.edit.save_state().needs_save());
+    assert_eq!(editor.core.document.edit.recipe().crop, [0., 0., 1., 1.]);
+    assert_eq!(editor.core.document.edit.history().steps().0.len(), 0);
+    assert!(!editor.core.document.edit.save_state().needs_save());
 }
 
 #[test]
@@ -2209,24 +2245,24 @@ fn browsing_with_crop_open_through_tick_never_crops_uncropped_photos() {
     let now = Instant::now();
 
     // Opening Crop fresh on an uncropped photo and running a visible tick applies 1x1.
-    editor.document.set_image(Arc::clone(&image));
+    editor.core.document.set_image(Arc::clone(&image));
     editor.view.toggle(crate::app::develop::state::Tool::Crop);
     editor.tick(HostState::visible_at(now));
-    let c = editor.document.edit.recipe().crop;
+    let c = editor.core.document.edit.recipe().crop;
     assert!(((c[2] - c[0]) * 300. / ((c[3] - c[1]) * 200.) - 1.).abs() < 1e-3);
-    assert_eq!(editor.document.edit.history().steps().0.len(), 1);
+    assert_eq!(editor.core.document.edit.history().steps().0.len(), 1);
 
     // Moving to another uncropped photo while Crop stays open carries the tool and
     // must NOT crop or record any step during `tick`.
     editor.open_raw("missing-crop-fixture.ARW".into(), None);
     assert!(editor.view.is(crate::app::develop::state::Tool::Crop));
-    editor.document.set_image(image);
-    editor.document.edit.setup_mut().crop = full;
+    editor.core.document.set_image(image);
+    editor.core.document.edit.setup_mut().crop = full;
     editor.tick(HostState::visible_at(now));
     assert_eq!(editor.view.aspect, -1.);
-    assert_eq!(editor.document.edit.recipe().crop, full);
-    assert_eq!(editor.document.edit.history().steps().0.len(), 0);
-    assert!(!editor.document.edit.save_state().needs_save());
+    assert_eq!(editor.core.document.edit.recipe().crop, full);
+    assert_eq!(editor.core.document.edit.history().steps().0.len(), 0);
+    assert!(!editor.core.document.edit.save_state().needs_save());
 }
 
 #[test]
@@ -2242,7 +2278,7 @@ fn remembered_aspect_survives_auto_whole_recipe_change_edit() {
         },
         None,
     );
-    editor.document.set_image(Arc::new(CameraImage {
+    editor.core.document.set_image(Arc::new(CameraImage {
         recovered: Default::default(),
         width: 300,
         height: 200,
@@ -2260,7 +2296,7 @@ fn remembered_aspect_survives_auto_whole_recipe_change_edit() {
     // Open Crop, then deliver an Auto Settings whole-recipe result before any
     // frame or visible tick runs.
     editor.view.toggle(crate::app::develop::state::Tool::Crop);
-    let mut auto = editor.document.edit.recipe().clone();
+    let mut auto = editor.core.document.edit.recipe().clone();
     auto.exposure = 0.8;
     editor.auto_ready(
         crate::app::worker::AutoKind::Settings,
@@ -2268,16 +2304,16 @@ fn remembered_aspect_survives_auto_whole_recipe_change_edit() {
         false,
     );
 
-    let (steps, applied) = editor.document.edit.history().steps();
+    let (steps, applied) = editor.core.document.edit.history().steps();
     assert_eq!(applied, 2, "expected Crop first, then Auto Settings");
     assert_eq!(steps[0].name, "Crop");
     assert_eq!(steps[1].name, "Auto Settings");
-    let c = editor.document.edit.recipe().crop;
+    let c = editor.core.document.edit.recipe().crop;
     assert!(
         ((c[2] - c[0]) * 300. / ((c[3] - c[1]) * 200.) - 1.).abs() < 1e-3,
         "remembered 1x1 crop must survive Auto's whole-recipe write: {c:?}"
     );
-    assert_eq!(editor.document.edit.recipe().exposure, 0.8);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 0.8);
 }
 
 /// A frame of a strip that takes drags, 60 points wide, beside Develop's viewport.
@@ -2310,7 +2346,7 @@ fn strip_and_viewport_frame(ctx: &egui::Context, editor: &mut Editor, events: Ve
 fn a_double_click_begun_as_another_widgets_drag_ends_applies_the_crop() {
     let ctx = egui::Context::default();
     let mut editor = editor_for_crop_drags(&ctx, "free");
-    editor.document.edit.setup_mut().crop = [0.2, 0.2, 0.8, 0.8];
+    editor.core.document.edit.setup_mut().crop = [0.2, 0.2, 0.8, 0.8];
     editor.view.toggle(crate::app::develop::state::Tool::Crop);
     strip_and_viewport_frame(&ctx, &mut editor, vec![]);
     let rect = editor.view.shown_rect.expect("the photo is drawn");
@@ -2426,9 +2462,9 @@ fn another_widgets_release_batched_with_a_click_does_not_apply_the_crop() {
 fn a_double_click_inside_the_crop_applies_it_in_the_window() {
     let ctx = egui::Context::default();
     let mut editor = editor_for_crop_drags(&ctx, "free");
-    editor.module = Module::Develop;
+    editor.core.module = Module::Develop;
     editor.onboarding.visible = false;
-    editor.document.edit.setup_mut().crop = [0.2, 0.2, 0.8, 0.8];
+    editor.core.document.edit.setup_mut().crop = [0.2, 0.2, 0.8, 0.8];
     editor.view.toggle(crate::app::develop::state::Tool::Crop);
     let frame = |editor: &mut Editor, events: Vec<egui::Event>, time: f64| {
         let mut output = ctx.run_ui(

@@ -115,14 +115,14 @@ fn write(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
 /// Opens a photo of `m` as the loader does: a new load of a real file in `dir`,
 /// identified as it was opened, its profiles listed and its defaults resolved.
 fn open(e: &mut Editor, m: Metadata, dir: &Path) {
-    let path = dir.join(format!("photo-{}.RAF", e.document.load_id() + 1));
+    let path = dir.join(format!("photo-{}.RAF", e.core.document.load_id() + 1));
     std::fs::write(&path, format!("a RAW from {path:?}")).unwrap();
-    e.document.reset(None);
-    e.document.start_load();
-    e.document.file = crate::storage::Identity::read(&path).ok();
-    e.document.opened_at(path);
-    e.document.profiles = crate::camera_profiles::listed_from(&[], &m).profiles;
-    e.document.metadata = Some(m);
+    e.core.document.reset(None);
+    e.core.document.start_load();
+    e.core.document.file = crate::storage::Identity::read(&path).ok();
+    e.core.document.opened_at(path);
+    e.core.document.profiles = crate::camera_profiles::listed_from(&[], &m).profiles;
+    e.core.document.metadata = Some(m);
     e.refresh_photo_defaults();
 }
 
@@ -146,7 +146,7 @@ fn ask(e: &mut Editor, entry: &'static Entry) -> u64 {
 }
 
 fn steps(e: &Editor) -> usize {
-    e.document.edit.history().steps().0.len()
+    e.core.document.edit.history().steps().0.len()
 }
 
 #[test]
@@ -164,16 +164,24 @@ fn a_finished_download_applies_to_the_photo_it_was_asked_for_as_one_history_step
         let path = write(dir.path(), "installed.dcp", &bytes);
         e.profile_downloaded(job, Ok(path.clone()));
         assert!(!e.core.profile_download.task.is_running());
-        let r = e.document.edit.recipe();
+        let r = e.core.document.edit.recipe();
         assert_eq!(r.profile.as_ref().unwrap().name, reviewed.profile.name);
         assert_eq!(r.profile_amount, 1.);
         assert_eq!(r.exposure, if edited { 1.25 } else { 0. });
         assert_eq!(steps(&e), before + 1);
         assert_eq!(
-            e.document.edit.history().steps().0.last().unwrap().name,
+            e.core
+                .document
+                .edit
+                .history()
+                .steps()
+                .0
+                .last()
+                .unwrap()
+                .name,
             "Profile"
         );
-        assert!(e.document.edit.save_state().needs_save());
+        assert!(e.core.document.edit.save_state().needs_save());
         // The duplicate or late completion of the same job changes nothing more.
         e.profile_downloaded(job, Ok(path.clone()));
         assert_eq!(steps(&e), before + 1);
@@ -192,7 +200,7 @@ fn a_download_finishing_after_the_user_moved_on_only_installs() {
             e.change_edit(None, |r| r.profile = None);
         }),
         ("asked for a camera-look fit", |e, _| {
-            e.document.camera_look.start();
+            e.core.document.camera_look.start();
         }),
         ("replaced the photo with another camera's", |e, dir| {
             open(
@@ -206,17 +214,17 @@ fn a_download_finishing_after_the_user_moved_on_only_installs() {
             )
         }),
         ("closed the photo", |e, _| {
-            e.document.reset(None);
-            e.document.start_load();
+            e.core.document.reset(None);
+            e.core.document.start_load();
         }),
         // Outside RAWmakase, with no new load: another photo of the same camera
         // where the one asked for was.
         ("replaced the photo's file", |e, _| {
-            let path = e.document.path.clone().unwrap();
+            let path = e.core.document.path.clone().unwrap();
             std::fs::write(&path, "another X-T20 RAW, written over the first").unwrap();
         }),
         ("deleted the photo's file", |e, _| {
-            std::fs::remove_file(e.document.path.as_ref().unwrap()).unwrap();
+            std::fs::remove_file(e.core.document.path.as_ref().unwrap()).unwrap();
         }),
     ];
     for (what, moves_on) in cases {
@@ -227,15 +235,19 @@ fn a_download_finishing_after_the_user_moved_on_only_installs() {
         e.change_edit(None, |r| r.exposure = 0.5);
         let job = ask(&mut e, reviewed);
         moves_on(&mut e, dir.path());
-        let recipe = e.document.edit.recipe().clone();
+        let recipe = e.core.document.edit.recipe().clone();
         let before = steps(&e);
-        let saving = e.document.edit.save_state().needs_save();
+        let saving = e.core.document.edit.save_state().needs_save();
         let path = write(dir.path(), "installed.dcp", &bytes);
         e.profile_downloaded(job, Ok(path));
         assert!(!e.core.profile_download.task.is_running(), "{what}");
-        assert_eq!(*e.document.edit.recipe(), recipe, "{what}");
+        assert_eq!(*e.core.document.edit.recipe(), recipe, "{what}");
         assert_eq!(steps(&e), before, "{what}");
-        assert_eq!(e.document.edit.save_state().needs_save(), saving, "{what}");
+        assert_eq!(
+            e.core.document.edit.save_state().needs_save(),
+            saving,
+            "{what}"
+        );
         assert!(e.core.messages.line().contains("installed"), "{what}");
     }
 }
@@ -247,11 +259,11 @@ fn a_download_asked_for_a_file_no_longer_as_opened_only_installs() {
     type Before = fn(&mut Editor);
     let cases: [(&str, Before); 2] = [
         ("replaced before it was asked for", |e| {
-            let path = e.document.path.clone().unwrap();
+            let path = e.core.document.path.clone().unwrap();
             std::fs::write(&path, "another X-T20 RAW, written over the first").unwrap();
         }),
         ("not identified when it was opened", |e| {
-            e.document.file = None
+            e.core.document.file = None
         }),
     ];
     for (what, before) in cases {
@@ -261,13 +273,13 @@ fn a_download_asked_for_a_file_no_longer_as_opened_only_installs() {
         open(&mut e, x_t20(), dir.path());
         before(&mut e);
         let job = ask(&mut e, reviewed);
-        let recipe = e.document.edit.recipe().clone();
+        let recipe = e.core.document.edit.recipe().clone();
         let path = write(dir.path(), "installed.dcp", &bytes);
         e.profile_downloaded(job, Ok(path));
         assert!(!e.core.profile_download.task.is_running(), "{what}");
-        assert_eq!(*e.document.edit.recipe(), recipe, "{what}");
+        assert_eq!(*e.core.document.edit.recipe(), recipe, "{what}");
         assert_eq!(steps(&e), 0, "{what}");
-        assert!(!e.document.edit.save_state().needs_save(), "{what}");
+        assert!(!e.core.document.edit.save_state().needs_save(), "{what}");
         assert!(e.core.messages.line().contains("installed"), "{what}");
     }
 }
@@ -282,7 +294,7 @@ fn a_profile_file_replaced_after_installation_is_not_applied() {
     let mut e = editor();
     open(&mut e, x_t20(), dir.path());
     let job = ask(&mut e, reviewed);
-    let recipe = e.document.edit.recipe().clone();
+    let recipe = e.core.document.edit.recipe().clone();
     let swapped = write(dir.path(), "installed.dcp", &dcp(&reviewed.profile.name, 2));
     assert!(
         crate::camera_profiles::ProfileLibrary::none()
@@ -291,9 +303,9 @@ fn a_profile_file_replaced_after_installation_is_not_applied() {
     );
     e.profile_downloaded(job, Ok(swapped));
     assert!(!e.core.profile_download.task.is_running());
-    assert_eq!(*e.document.edit.recipe(), recipe);
+    assert_eq!(*e.core.document.edit.recipe(), recipe);
     assert_eq!(steps(&e), 0);
-    assert!(!e.document.edit.save_state().needs_save());
+    assert!(!e.core.document.edit.save_state().needs_save());
     let line = e.core.messages.line();
     assert!(
         line.contains("changed") && !line.contains("applied, from"),
@@ -316,23 +328,23 @@ fn applying_an_installed_profile_from_the_offer_is_one_undoable_history_step() {
     e.assume_catalogue_profiles(vec![(reviewed, Status::Installed(path))]);
     let tree = controls_frame(&ctx, &mut e, vec![]);
     let apply = labelled(&tree, "Apply").expect("Apply").clone();
-    let before = e.document.edit.recipe().clone();
+    let before = e.core.document.edit.recipe().clone();
     click(&ctx, &mut e, &apply);
     controls_frame(&ctx, &mut e, vec![]);
-    let r = e.document.edit.recipe().clone();
+    let r = e.core.document.edit.recipe().clone();
     assert_eq!(r.profile.as_ref().unwrap().name, reviewed.profile.name);
     assert_eq!(r.profile_amount, 1.);
-    let (history, applied) = e.document.edit.history().steps();
+    let (history, applied) = e.core.document.edit.history().steps();
     let names: Vec<_> = history.iter().map(|s| s.name.as_str()).collect();
     assert_eq!((names, applied), (vec!["Profile"], 1));
-    assert!(e.document.edit.save_state().needs_save());
+    assert!(e.core.document.edit.save_state().needs_save());
     e.sync_undo();
     e.undo();
-    assert_eq!(*e.document.edit.recipe(), before);
-    assert_eq!(e.document.edit.history().steps().1, 0);
+    assert_eq!(*e.core.document.edit.recipe(), before);
+    assert_eq!(e.core.document.edit.history().steps().1, 0);
     e.redo();
-    assert_eq!(*e.document.edit.recipe(), r);
-    assert!(e.document.edit.save_state().needs_save());
+    assert_eq!(*e.core.document.edit.recipe(), r);
+    assert!(e.core.document.edit.save_state().needs_save());
 }
 
 /// RawTherapee and ART have profiles with one name for one camera, and different
@@ -357,9 +369,9 @@ fn a_profile_sharing_another_sources_name_and_camera_is_not_taken_for_it() {
     for installed in [false, true] {
         let ctx = egui::Context::default();
         let mut e = community_editor(&ctx, "X-T20", false);
-        let m = e.document.metadata.clone().unwrap();
+        let m = e.core.document.metadata.clone().unwrap();
         let used = Arc::new(crate::camera_profiles::from_bytes(&a).unwrap());
-        e.document.edit.setup_mut().profile = Some(used);
+        e.core.document.edit.setup_mut().profile = Some(used);
         let second_status = if installed {
             Status::Installed(write(dir.path(), "b.dcp", &b))
         } else {
@@ -395,7 +407,7 @@ fn a_profile_sharing_another_sources_name_and_camera_is_not_taken_for_it() {
             .expect("the other source's Apply")
             .clone();
         click(&ctx, &mut e, &apply);
-        let used = e.document.edit.recipe().profile.clone().unwrap();
+        let used = e.core.document.edit.recipe().profile.clone().unwrap();
         assert_eq!(*used, crate::camera_profiles::from_bytes(&b).unwrap());
         assert_eq!(steps(&e), 1);
         let tree = controls_frame(&ctx, &mut e, vec![]);
@@ -421,17 +433,17 @@ fn failures_cancellation_and_stale_completions_clear_busy_state_and_leave_a_retr
     let downloading = |e: &Editor| e.running_work().iter().any(|w| w.key == "profile download");
     // Shown as running work wherever the user goes, not only in its offer.
     assert!(downloading(&e));
-    let recipe = e.document.edit.recipe().clone();
+    let recipe = e.core.document.edit.recipe().clone();
     let (_, bytes) = reviewed();
     e.profile_downloaded(old, Ok(write(dir.path(), "installed.dcp", &bytes)));
     e.profile_downloaded(old, Err("stale failure".into()));
     assert!(e.core.profile_download.task.is_running());
-    assert_eq!(*e.document.edit.recipe(), recipe);
+    assert_eq!(*e.core.document.edit.recipe(), recipe);
     e.profile_downloaded(current, Err("connection lost".into()));
     assert!(!e.core.profile_download.task.is_running());
     assert!(!downloading(&e));
     assert!(e.core.messages.line().contains("connection lost"));
-    assert_eq!(*e.document.edit.recipe(), recipe);
+    assert_eq!(*e.core.document.edit.recipe(), recipe);
     e.assume_catalogue_profiles_available();
     let offer = e.profile_offer().expect("the failed download's offer");
     let offered = offer
@@ -494,20 +506,22 @@ fn a_panicking_profile_worker_reports_failure_and_clears_busy_state() {
         id: id - 1,
         result: Err("an earlier job's failure".into()),
     };
-    e.tx.send(stale()).unwrap();
+    e.core.tx.send(stale()).unwrap();
     e.events(&ctx);
     assert!(e.core.profile_download.task.is_running());
     assert!(!e.core.messages.line().contains("an earlier job's failure"));
-    e.tx.send(stale()).unwrap();
+    e.core.tx.send(stale()).unwrap();
     drop(held);
     // Waits for this job's completion alone; whatever arrives first is passed on
     // to the editor with it, in order.
     let until = Instant::now() + Duration::from_secs(10);
     let mut received = Vec::new();
     loop {
-        let event =
-            e.rx.recv_timeout(until.saturating_duration_since(Instant::now()))
-                .expect("the panicking worker reports its job");
+        let event = e
+            .core
+            .rx
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+            .expect("the panicking worker reports its job");
         let done = match &event {
             Event::ProfileDownloaded { id: done, result } if *done == id => {
                 let why = result.as_ref().expect_err("the worker panicked");
@@ -523,7 +537,7 @@ fn a_panicking_profile_worker_reports_failure_and_clears_busy_state() {
     }
     assert!(received.len() > 1, "the stale failure came first");
     for event in received {
-        e.tx.send(event).unwrap();
+        e.core.tx.send(event).unwrap();
     }
     e.events(&ctx);
     assert!(!e.core.profile_download.task.is_running());
@@ -542,7 +556,7 @@ fn rendered_unmatched_or_unidentified_photos_never_start_a_download_or_show_an_o
     };
     for m in [None, Some(rendered), Some(unmatched)] {
         let mut e = editor();
-        e.document.metadata = m;
+        e.core.document.metadata = m;
         let ctx = e.context.clone();
         e.download_profile_using(entry(), &ctx, waits);
         assert!(!e.core.profile_download.task.is_running());
@@ -590,7 +604,7 @@ fn a_dismissed_offer_stays_away_for_its_camera_only_until_asked_for() {
     // Back to the X-T20: Profile › Show community profiles brings it back.
     open(&mut e, x_t20(), dir.path());
     assert!(e.has_catalogue_profiles());
-    let m = e.document.metadata.clone().unwrap();
+    let m = e.core.document.metadata.clone().unwrap();
     e.core.profile_download.request(&m);
     assert!(e.profile_offer().is_some());
 }
@@ -604,11 +618,11 @@ fn imported_adobe_profiles_take_precedence_unless_the_offer_is_asked_for() {
     // Adobe's profiles that could be imported but aren't don't quiet it.
     assert!(e.profile_offer().is_some());
     // Imported, Adobe Standard is listed: Adobe's take precedence.
-    let mut standard = (*e.document.profiles[0]).clone();
+    let mut standard = (*e.core.document.profiles[0]).clone();
     standard.name = "Adobe Standard".into();
-    e.document.profiles.push(Arc::new(standard));
+    e.core.document.profiles.push(Arc::new(standard));
     assert!(e.profile_offer().is_none());
-    let m = e.document.metadata.clone().unwrap();
+    let m = e.core.document.metadata.clone().unwrap();
     e.core.profile_download.request(&m);
     assert!(e.profile_offer().is_some());
 }
@@ -622,16 +636,17 @@ fn the_offer_shows_by_default_only_while_the_photo_keeps_its_default_profile() {
     assert!(e.profile_offer().is_some(), "the default profile");
     // A profile chosen by hand: the user picked, the offer stays quiet…
     let other = e
+        .core
         .document
         .profiles
         .iter()
-        .find(|p| Some(*p) != e.document.edit.recipe().profile.as_ref())
+        .find(|p| Some(*p) != e.core.document.edit.recipe().profile.as_ref())
         .expect("another listed profile")
         .clone();
     e.change_edit(None, |r| r.profile = Some(other));
     assert!(e.profile_offer().is_none());
     // …unless asked for from the Profile menu.
-    let m = e.document.metadata.clone().unwrap();
+    let m = e.core.document.metadata.clone().unwrap();
     e.core.profile_download.request(&m);
     assert!(e.profile_offer().is_some());
 }
@@ -679,13 +694,13 @@ fn an_installed_profile_is_checked_again_before_it_applies_without_a_download() 
     let offer = e.profile_offer().unwrap();
     assert_eq!(offer.profiles.len(), 1);
     write(dir.path(), "installed.dcp", &dcp(&reviewed.profile.name, 2));
-    let recipe = e.document.edit.recipe().clone();
+    let recipe = e.core.document.edit.recipe().clone();
     crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
         e.profile_offer_action(OfferAction::Apply(&reviewed.profile.id), &ctx);
     });
     assert!(!e.core.profile_download.task.is_running(), "no download");
     assert_eq!(steps(&e), 0);
-    assert_eq!(*e.document.edit.recipe(), recipe);
+    assert_eq!(*e.core.document.edit.recipe(), recipe);
     assert!(e.core.messages.line().contains("no longer installed"));
 }
 
@@ -801,7 +816,7 @@ fn reopening_the_offer_rechecks_a_resolved_file_conflict() {
     assert_eq!(first.profiles[0].status, Status::Conflict);
     let fingerprint = e.core.profile_library().to_owned();
     std::fs::rename(&conflict, library.join("moved-aside.dcp")).unwrap();
-    let m = e.document.metadata.clone().unwrap();
+    let m = e.core.document.metadata.clone().unwrap();
     e.core.profile_download.dismiss(&m);
     e.core.profile_download.request(&m);
     let refreshed = e.profile_offer().unwrap();
@@ -811,8 +826,8 @@ fn reopening_the_offer_rechecks_a_resolved_file_conflict() {
         fingerprint,
         "an explicit recheck suffices"
     );
-    assert!(e.document.edit.history().steps().0.is_empty());
-    assert!(!e.document.edit.save_state().needs_save());
+    assert!(e.core.document.edit.history().steps().0.is_empty());
+    assert!(!e.core.document.edit.save_state().needs_save());
 }
 
 #[test]
@@ -856,7 +871,7 @@ fn manual_imports_during_a_download_wait_or_proceed_and_are_never_dropped_silent
         "the running import keeps its progress"
     );
     assert_eq!(
-        e.document.edit.recipe().profile.as_ref().unwrap().name,
+        e.core.document.edit.recipe().profile.as_ref().unwrap().name,
         reviewed.profile.name
     );
 }

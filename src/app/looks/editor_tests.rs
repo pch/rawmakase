@@ -14,8 +14,8 @@ fn editor() -> (egui::Context, Editor) {
         crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
     let _ = editor.core.look_thumbnails.stop();
     let listed = crate::camera_profiles::listed_from(&[], &image.metadata);
-    editor.document.profiles = listed.profiles;
-    editor.document.profile_groups = listed.groups;
+    editor.core.document.profiles = listed.profiles;
+    editor.core.document.profile_groups = listed.groups;
     editor.core.panels.develop_tab = crate::app::shell::panels::DevelopTab::Looks;
     (ctx, editor)
 }
@@ -69,8 +69,8 @@ fn click(ctx: &egui::Context, editor: &mut Editor, time: f64, label: &str) {
 /// The Fuji-ish group's looks as the tab titles them, in order.
 fn fuji(editor: &Editor) -> Vec<(String, Arc<CameraProfile>)> {
     let layout = crate::app::develop::panels::inspector::profile_menu::layout(
-        &editor.document.profiles,
-        &editor.document.profile_groups,
+        &editor.core.document.profiles,
+        &editor.core.document.profile_groups,
         &editor.core.profile_menu,
     );
     let (_, sections) = layout
@@ -91,7 +91,7 @@ fn fuji(editor: &Editor) -> Vec<(String, Arc<CameraProfile>)> {
 fn clicking_a_look_applies_it_as_one_step() {
     let (ctx, mut editor) = editor();
     let (title, look) = fuji(&editor).remove(1);
-    editor.document.edit.setup_mut().profile_amount = 0.5;
+    editor.core.document.edit.setup_mut().profile_amount = 0.5;
     click(
         &ctx,
         &mut editor,
@@ -99,10 +99,10 @@ fn clicking_a_look_applies_it_as_one_step() {
         crate::camera_profiles::film_looks::GROUP,
     );
     click(&ctx, &mut editor, 0.1, &title);
-    let r = editor.document.edit.recipe();
+    let r = editor.core.document.edit.recipe();
     assert_eq!(r.profile.as_ref(), Some(&look));
     assert_eq!(r.profile_amount, 1.);
-    let (steps, applied) = editor.document.edit.history().steps();
+    let (steps, applied) = editor.core.document.edit.history().steps();
     assert_eq!(applied, 1);
     assert_eq!(steps[0].name, "Profile");
 }
@@ -124,7 +124,10 @@ fn hovering_a_look_previews_it_and_leaving_ends_it() {
     std::thread::sleep(crate::app::presets::HOVER_PREVIEW);
     frame(&ctx, &mut editor, 0.6, vec![]);
     assert_eq!(editor.settings_on_screen().profile.as_ref(), Some(&look));
-    assert_ne!(editor.document.edit.recipe().profile.as_ref(), Some(&look));
+    assert_ne!(
+        editor.core.document.edit.recipe().profile.as_ref(),
+        Some(&look)
+    );
     // Onto the tab's caption, away from every tile.
     let away = egui::pos2(40., 8.);
     frame(
@@ -135,7 +138,7 @@ fn hovering_a_look_previews_it_and_leaving_ends_it() {
     );
     assert_eq!(
         editor.settings_on_screen().profile,
-        editor.document.edit.recipe().profile
+        editor.core.document.edit.recipe().profile
     );
 }
 
@@ -177,7 +180,7 @@ fn starring_a_look_saves_it_as_a_favorite() {
         [&key]
     );
     assert!(
-        editor.document.edit.history().steps().0.is_empty(),
+        editor.core.document.edit.history().steps().0.is_empty(),
         "a star is no edit"
     );
 }
@@ -189,7 +192,7 @@ fn a_rendered_photo_has_no_camera_matrix_tile() {
     let (ctx, mut editor) = editor();
     let tree = frame(&ctx, &mut editor, 0., vec![]);
     assert!(crate::app::testing::labelled(&tree, super::MATRIX).is_some());
-    editor.document.metadata.as_mut().unwrap().source = crate::camera_data::Source::Rendered;
+    editor.core.document.metadata.as_mut().unwrap().source = crate::camera_data::Source::Rendered;
     let tree = frame(&ctx, &mut editor, 0.1, vec![]);
     assert!(crate::app::testing::labelled(&tree, super::MATRIX).is_none());
 }
@@ -212,7 +215,7 @@ fn a_search_shows_only_the_matching_looks() {
 fn leaving_the_tab_ends_a_look_preview() {
     let (ctx, mut editor) = editor();
     editor.core.looks.hover = Some(("look".into(), std::time::Instant::now()));
-    editor.core.presets.preview = Some(editor.document.edit.recipe().clone());
+    editor.core.presets.preview = Some(editor.core.document.edit.recipe().clone());
     ctx.run_ui(Default::default(), |ui| editor.develop_tab_panel(ui, false))
         .textures_delta
         .clear();
@@ -257,7 +260,7 @@ fn browse_looks_opens_the_tab_on_the_current_group() {
     let (ctx, mut editor) = editor();
     editor.core.panels.develop_tab = DevelopTab::Presets;
     let (title, look) = fuji(&editor).remove(3);
-    editor.document.edit.setup_mut().profile = Some(look);
+    editor.core.document.edit.setup_mut().profile = Some(look);
     ctx.data_mut(|d| {
         d.insert_temp(
             super::group_open_id(&super::SectionId::Group(
@@ -316,11 +319,11 @@ fn hovering_a_profile_in_the_menu_previews_it() {
     use crate::app::testing::{centre, controls_frame, labelled, press_and_release};
     let (ctx, mut editor) = editor();
     let layout = crate::app::develop::panels::inspector::profile_menu::layout(
-        &editor.document.profiles,
-        &editor.document.profile_groups,
+        &editor.core.document.profiles,
+        &editor.core.document.profile_groups,
         &editor.core.profile_menu,
     );
-    let current = editor.document.edit.recipe().profile.clone();
+    let current = editor.core.document.edit.recipe().profile.clone();
     let (title, other) = layout
         .top
         .iter()
@@ -344,8 +347,8 @@ fn hovering_a_profile_in_the_menu_previews_it() {
     std::thread::sleep(crate::app::presets::HOVER_PREVIEW);
     controls_frame(&ctx, &mut editor, vec![]);
     assert_eq!(editor.settings_on_screen().profile.as_ref(), Some(&other));
-    assert_eq!(editor.document.edit.recipe().profile, current);
-    assert!(editor.document.edit.history().steps().0.is_empty());
+    assert_eq!(editor.core.document.edit.recipe().profile, current);
+    assert!(editor.core.document.edit.history().steps().0.is_empty());
     // Off the menu, onto the empty foot of the panel.
     let away = egui::pos2(160., 1590.);
     controls_frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(away)]);
@@ -361,11 +364,11 @@ fn clicking_a_previewed_menu_profile_renders_once() {
     use crate::app::testing::{centre, controls_frame, labelled, press_and_release};
     let (ctx, mut editor) = editor();
     let layout = crate::app::develop::panels::inspector::profile_menu::layout(
-        &editor.document.profiles,
-        &editor.document.profile_groups,
+        &editor.core.document.profiles,
+        &editor.core.document.profile_groups,
         &editor.core.profile_menu,
     );
-    let current = editor.document.edit.recipe().profile.clone();
+    let current = editor.core.document.edit.recipe().profile.clone();
     let (title, other) = layout
         .top
         .iter()
@@ -389,7 +392,10 @@ fn clicking_a_previewed_menu_profile_renders_once() {
     let [down, up] = press_and_release(at);
     controls_frame(&ctx, &mut editor, down);
     controls_frame(&ctx, &mut editor, up);
-    assert_eq!(editor.document.edit.recipe().profile.as_ref(), Some(&other));
+    assert_eq!(
+        editor.core.document.edit.recipe().profile.as_ref(),
+        Some(&other)
+    );
     assert!(editor.core.presets.preview.is_none());
     assert!(editor.core.looks.menu_hover.is_none());
     assert_eq!(
@@ -405,8 +411,8 @@ fn clicking_a_previewed_menu_profile_renders_once() {
 fn the_tabs_leave_the_profile_menus_preview_alone() {
     let (ctx, mut editor) = editor();
     let (_, look) = fuji(&editor).remove(0);
-    let m = editor.document.metadata.clone().unwrap();
-    let preview = super::chosen(editor.document.edit.recipe(), Some(&look), &m);
+    let m = editor.core.document.metadata.clone().unwrap();
+    let preview = super::chosen(editor.core.document.edit.recipe(), Some(&look), &m);
     editor.core.looks.menu_hover = Some((Some(look), std::time::Instant::now()));
     editor.core.presets.preview = Some(preview.clone());
     for tab in [
@@ -435,7 +441,7 @@ fn the_menus_preview_ends_when_its_panel_is_not_drawn() {
     use crate::app::develop::state::Tool;
     for away in ["drawer", "library"] {
         let (ctx, mut editor) = editor();
-        editor.module = Module::Develop;
+        editor.core.module = Module::Develop;
         editor.onboarding.visible = false;
         let window = |e: &mut Editor| {
             ctx.run_ui(
@@ -453,16 +459,16 @@ fn the_menus_preview_ends_when_its_panel_is_not_drawn() {
         };
         window(&mut editor);
         let (_, look) = fuji(&editor).remove(0);
-        let m = editor.document.metadata.clone().unwrap();
+        let m = editor.core.document.metadata.clone().unwrap();
         editor.core.presets.preview = Some(super::chosen(
-            editor.document.edit.recipe(),
+            editor.core.document.edit.recipe(),
             Some(&look),
             &m,
         ));
         editor.core.looks.menu_hover = Some((Some(look), std::time::Instant::now()));
         match away {
             "drawer" => editor.view.set_tool(Tool::Crop),
-            _ => editor.module = Module::Library,
+            _ => editor.core.module = Module::Library,
         }
         window(&mut editor);
         assert!(editor.core.presets.preview.is_none(), "{away}");
@@ -478,6 +484,7 @@ fn amount_shows_only_for_a_profile_that_has_one() {
     use crate::app::testing::controls_frame;
     let (ctx, mut editor) = editor();
     let none = editor
+        .core
         .document
         .profiles
         .iter()
@@ -500,10 +507,10 @@ fn amount_shows_only_for_a_profile_that_has_one() {
                     .is_some_and(|b| b.y0 >= menu.y1 && b.y0 < menu.y1 + 60.)
         })
     };
-    editor.document.edit.setup_mut().profile = Some(none);
+    editor.core.document.edit.setup_mut().profile = Some(none);
     let tree = controls_frame(&ctx, &mut editor, vec![]);
     assert!(!profile_amount(&tree));
-    editor.document.edit.setup_mut().profile = Some(look);
+    editor.core.document.edit.setup_mut().profile = Some(look);
     let tree = controls_frame(&ctx, &mut editor, vec![]);
     assert!(profile_amount(&tree));
 }
@@ -512,14 +519,14 @@ fn amount_shows_only_for_a_profile_that_has_one() {
 /// column: the photo decoded unless `photo` is false.
 fn with_scene(e: &mut Editor, photo: bool) {
     let image = crate::app::presets::thumbnails_editor_tests::scene();
-    e.module = Module::Develop;
-    e.document.metadata = Some(image.metadata.clone());
+    e.core.module = Module::Develop;
+    e.core.document.metadata = Some(image.metadata.clone());
     let listed = crate::camera_profiles::listed_from(&[], &image.metadata);
-    e.document.profiles = listed.profiles;
-    e.document.profile_groups = listed.groups;
+    e.core.document.profiles = listed.profiles;
+    e.core.document.profile_groups = listed.groups;
     if photo {
-        e.document.set_image(image);
-        e.document.path = Some("scene.dng".into());
+        e.core.document.set_image(image);
+        e.core.document.path = Some("scene.dng".into());
     }
     e.core.panels.develop_tab = crate::app::shell::panels::DevelopTab::Looks;
 }
@@ -533,16 +540,16 @@ fn rendered(e: &mut Editor, ctx: &egui::Context, width: f32, failed: &[&str], mi
     let inset = crate::app::ui::design::inset::ADJUSTMENT_CONTENT;
     let side = ((width - 2. * (8. + inset) - 4.) / 2.).floor();
     let edge = (side * 2.) as u32;
-    let Some(image) = e.document.full().cloned() else {
+    let Some(image) = e.core.document.full().cloned() else {
         return;
     };
     let none = crate::lens::lensfun::installed::Handle::none();
-    let m = e.document.metadata.clone().unwrap();
+    let m = e.core.document.metadata.clone().unwrap();
     let rendered = m.is_rendered();
-    let current = e.document.edit.recipe().profile.clone();
+    let current = e.core.document.edit.recipe().profile.clone();
     let sections = super::sections(
-        &e.document.profiles,
-        &e.document.profile_groups,
+        &e.core.document.profiles,
+        &e.core.document.profile_groups,
         &e.core.profile_menu,
         !rendered,
         current.as_ref(),
@@ -551,9 +558,9 @@ fn rendered(e: &mut Editor, ctx: &egui::Context, width: f32, failed: &[&str], mi
     let mut renderer = Renderer::default();
     let job = JobView {
         image: &image,
-        recipe: e.document.edit.recipe(),
+        recipe: e.core.document.edit.recipe(),
         metadata: &m,
-        profiles: &e.document.profiles,
+        profiles: &e.core.document.profiles,
         lensfun: &none,
         monitor: None,
         edge,
@@ -583,7 +590,7 @@ fn rendered(e: &mut Editor, ctx: &egui::Context, width: f32, failed: &[&str], mi
             (t.key.clone(), result)
         })
         .collect();
-    let inputs = super::look_inputs(&e.document, &none, e.view.display_profile());
+    let inputs = super::look_inputs(&e.core.document, &none, e.view.display_profile());
     e.core
         .look_thumbnails
         .show_for_test(&inputs.unwrap(), edge, tiles);
@@ -601,7 +608,8 @@ fn tab(e: &mut Editor, ctx: &egui::Context, width: f32, height: f32) {
 }
 
 fn look_named(e: &Editor, name: &str) -> Arc<CameraProfile> {
-    e.document
+    e.core
+        .document
         .profiles
         .iter()
         .find(|p| p.name == name)
@@ -615,7 +623,7 @@ fn shots_of_the_looks_tab() {
     let size = egui::vec2(261., 900.);
     let typical = |e: &mut Editor| {
         with_scene(e, true);
-        e.document.edit.setup_mut().profile = Some(look_named(e, "Classic Chrome-ish"));
+        e.core.document.edit.setup_mut().profile = Some(look_named(e, "Classic Chrome-ish"));
         let velvia = look_named(e, "Velvia-ish");
         e.core
             .profile_menu
@@ -704,12 +712,13 @@ fn shots_of_the_looks_tab() {
         |e, _| {
             typical(e);
             let plain = e
+                .core
                 .document
                 .profiles
                 .iter()
                 .find(|p| !p.supports_amount())
                 .cloned();
-            e.document.edit.setup_mut().profile = plain;
+            e.core.document.edit.setup_mut().profile = plain;
         },
         basic,
     );
@@ -725,14 +734,18 @@ fn clicking_a_black_and_white_look_converts_the_photo_in_one_step() {
     let mut mono = (*fuji(&editor).remove(0).1).clone();
     mono.name = "Test Monochrome".into();
     mono.enhanced.as_mut().unwrap().monochrome = true;
-    editor.document.profiles.push(Arc::new(mono));
-    assert_eq!(editor.document.edit.recipe().treatment(), Treatment::Color);
+    editor.core.document.profiles.push(Arc::new(mono));
+    assert_eq!(
+        editor.core.document.edit.recipe().treatment(),
+        Treatment::Color
+    );
     // Searched for, so its tile is on screen; unlike the title, so the search
     // field isn't found for it.
     editor.core.looks.filter = "monochrom".into();
     click(&ctx, &mut editor, 0.1, "Test Monochrome");
     assert_eq!(
         editor
+            .core
             .document
             .edit
             .recipe()
@@ -742,12 +755,12 @@ fn clicking_a_black_and_white_look_converts_the_photo_in_one_step() {
         Some("Test Monochrome")
     );
     // The photo's own Black & White setting is on, not only the profile's.
-    assert!(editor.document.edit.recipe().effects.monochrome);
+    assert!(editor.core.document.edit.recipe().effects.monochrome);
     assert_eq!(
-        editor.document.edit.recipe().treatment(),
+        editor.core.document.edit.recipe().treatment(),
         Treatment::BlackWhite
     );
-    assert_eq!(editor.document.edit.history().steps().1, 1);
+    assert_eq!(editor.core.document.edit.history().steps().1, 1);
 }
 
 /// Clicking the look the photo already has changes nothing, as choosing it again
@@ -756,15 +769,15 @@ fn clicking_a_black_and_white_look_converts_the_photo_in_one_step() {
 fn clicking_the_photos_own_look_keeps_its_amount() {
     let (ctx, mut editor) = editor();
     let (title, look) = fuji(&editor).remove(4);
-    let r = editor.document.edit.setup_mut();
+    let r = editor.core.document.edit.setup_mut();
     r.profile = Some(look);
     r.profile_amount = 0.4;
     // Searched for, so its tile is on screen; unlike the title, so the search
     // field isn't found for it.
     editor.core.looks.filter = title.to_lowercase().replace("-ish", "");
     click(&ctx, &mut editor, 0.1, &title);
-    assert_eq!(editor.document.edit.recipe().profile_amount, 0.4);
-    assert!(editor.document.edit.history().steps().0.is_empty());
+    assert_eq!(editor.core.document.edit.recipe().profile_amount, 0.4);
+    assert!(editor.core.document.edit.history().steps().0.is_empty());
 }
 
 /// A tile or a hover of the photo's own look shows the edit as it is, its Amount
@@ -773,11 +786,11 @@ fn clicking_the_photos_own_look_keeps_its_amount() {
 fn the_photos_own_look_previews_as_it_is() {
     let (_ctx, mut editor) = editor();
     let (_, look) = fuji(&editor).remove(4);
-    let r = editor.document.edit.setup_mut();
+    let r = editor.core.document.edit.setup_mut();
     r.profile = Some(look.clone());
     r.profile_amount = 0.4;
-    let m = editor.document.metadata.clone().unwrap();
-    let recipe = editor.document.edit.recipe();
+    let m = editor.core.document.metadata.clone().unwrap();
+    let recipe = editor.core.document.edit.recipe();
     assert_eq!(super::chosen(recipe, Some(&look), &m).profile_amount, 0.4);
     assert_eq!(super::chosen(recipe, None, &m).profile_amount, 1.);
 }
@@ -790,7 +803,7 @@ fn browse_looks_finds_a_favorite_in_its_group_or_in_favorites() {
     let (_ctx, mut editor) = editor();
     let (_, look) = fuji(&editor).remove(3);
     let key = super::favorite_key(&look);
-    editor.document.edit.setup_mut().profile = Some(look);
+    editor.core.document.edit.setup_mut().profile = Some(look);
     editor.core.profile_menu.favorites.insert(key);
     let section = |e: &Editor| e.core.looks.reveal.as_ref().map(|(s, _)| s.clone());
     editor.browse_looks();
@@ -831,7 +844,10 @@ fn hovering_the_photos_own_look_sets_no_preview() {
 
     // Click the target look and leave the pointer resting on it past HOVER_PREVIEW.
     click(&ctx, &mut editor, 0.7, &title);
-    assert_eq!(editor.document.edit.recipe().profile.as_ref(), Some(&look));
+    assert_eq!(
+        editor.core.document.edit.recipe().profile.as_ref(),
+        Some(&look)
+    );
     assert!(editor.core.presets.preview.is_none());
     let tree = frame(&ctx, &mut editor, 0.8, vec![]);
     let at = crate::app::testing::centre(&node(&tree, &title));
@@ -864,7 +880,7 @@ fn a_group_named_favorites_stays_separate_from_the_favorites_section() {
         }
     }
     std::fs::write(&cube, text).unwrap();
-    let m = editor.document.metadata.clone().unwrap();
+    let m = editor.core.document.metadata.clone().unwrap();
     crate::camera_profiles::import_into_dir(&[cube], &library, Default::default()).unwrap();
     let listed = crate::camera_profiles::listed_from(&[library], &m);
     let warm = listed
@@ -873,14 +889,14 @@ fn a_group_named_favorites_stays_separate_from_the_favorites_section() {
         .find(|p| p.name == "Warm")
         .expect("imported Warm look")
         .clone();
-    editor.document.profiles = listed.profiles;
-    editor.document.profile_groups = listed.groups;
+    editor.core.document.profiles = listed.profiles;
+    editor.core.document.profile_groups = listed.groups;
     editor
         .core
         .profile_menu
         .favorites
         .insert(super::favorite_key(&warm));
-    editor.document.edit.setup_mut().profile = Some(warm);
+    editor.core.document.edit.setup_mut().profile = Some(warm);
 
     assert_ne!(
         super::group_open_id(&super::SectionId::Favorites),
@@ -936,7 +952,7 @@ fn a_group_named_favorites_stays_separate_from_the_favorites_section() {
 #[test]
 fn no_photo_open_lists_no_camera_matrix_tile() {
     let (ctx, mut editor) = editor();
-    editor.document.close();
+    editor.core.document.close();
     editor.core.looks.clear_document();
     let tree = frame(&ctx, &mut editor, 0., vec![]);
     assert!(crate::app::testing::labelled(&tree, super::MATRIX).is_none());
@@ -978,7 +994,7 @@ fn section_cache_reuses_sections_and_invalidates_on_changes() {
     // Simulate a saved edit whose profile is a separate Arc with identical content.
     let deserialized = Arc::new((*look).clone());
     assert!(!Arc::ptr_eq(&look, &deserialized));
-    editor.document.edit.setup_mut().profile = Some(deserialized);
+    editor.core.document.edit.setup_mut().profile = Some(deserialized);
 
     frame(&ctx, &mut editor, 0., vec![]);
     let first_ptr = Arc::as_ptr(&editor.core.looks.cache.as_ref().unwrap().sections);

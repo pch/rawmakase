@@ -1,14 +1,16 @@
 //! The Library's left panel: Catalog, Folders and Collections, and
 //! the source they choose.
-use super::folder_selection::{Click, FolderSelection};
+use super::folder_selection::Click;
+pub(in crate::app) use super::sidebar_core::added_folder_keys_of;
 use super::tree::{FolderFilter, FolderNode, TreeAction, TreeView, folder_tree_row_in};
-use super::{Action, Library, collections, volumes};
+use super::{Action, LibraryCore, LibraryHost, LibraryUi, collections, volumes};
 use crate::app::ui::design::{Tone, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::section;
-use crate::catalog::{CollectionKind, FolderId, PhotoId, RootId};
+use crate::catalog::RootId;
 use eframe::egui::{self, Vec2};
 use std::collections::{HashMap, HashSet};
+use std::ops::DerefMut;
 
 /// The sidebar's trees, as the catalog's lists were when they were built.
 pub(super) struct Trees {
@@ -73,7 +75,7 @@ impl Trees {
         self.volumes.iter().map(|d| d.photos).collect()
     }
 }
-impl Library {
+impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> LibraryHost<C, U> {
     fn lists_key(&self) -> ListsKey {
         let members = self
             .session
@@ -88,48 +90,6 @@ impl Library {
             self.session.collections().len(),
             members,
         )
-    }
-    /// Where the Folders panel's trees start on this computer: each root
-    /// (logical path ""), then each folder located apart from its root.
-    pub(super) fn anchors(&self) -> Vec<(RootId, String, std::path::PathBuf)> {
-        let roots = self.session.roots().iter().map(|(id, original, mapped)| {
-            let path = mapped.as_deref().unwrap_or(original);
-            (*id, String::new(), path.into())
-        });
-        let folders = self.session.roots().iter().flat_map(|(id, ..)| {
-            let overrides = self.session.overrides().get(id).into_iter().flatten();
-            overrides.map(|o| (*id, o.relative.clone(), o.path.clone()))
-        });
-        roots.chain(folders).collect()
-    }
-    /// The attached drives folders can be moved onto, each by name with the
-    /// folder beside its root folders where they go ([`volumes::beside_roots`]),
-    /// as the Folders panel shows the drives.
-    pub(in crate::app) fn drives_beside(&self) -> Vec<(String, std::path::PathBuf)> {
-        let roots: Vec<std::path::PathBuf> = self
-            .anchors()
-            .into_iter()
-            .filter(|(_, logical, _)| logical.is_empty())
-            .map(|(.., path)| path)
-            .collect();
-        let drives = self.volumes.drives(roots.iter().map(|p| p.as_path()));
-        let online = self.volumes.snapshot().online;
-        let mut by_drive: Vec<(crate::platform::volume::Volume, Vec<std::path::PathBuf>)> =
-            Vec::new();
-        for (drive, root) in drives.into_iter().zip(roots) {
-            match by_drive.iter_mut().find(|(d, _)| *d == drive) {
-                Some((_, roots)) => roots.push(root),
-                None => by_drive.push((drive, vec![root])),
-            }
-        }
-        by_drive
-            .into_iter()
-            .filter(|(drive, _)| drive.mount.is_none() || online.get(drive).is_some_and(|s| s.0))
-            .filter_map(|(drive, roots)| {
-                let dir = volumes::beside_roots(&drive, &roots)?;
-                Some((drive.name, dir))
-            })
-            .collect()
     }
     /// Where the folders of root `root` located apart from it are, by
     /// logical path.
@@ -148,6 +108,7 @@ impl Library {
             .volumes
             .drives(anchors.iter().map(|(.., path)| path.as_path()));
         if let Some(trees) = self
+            .ui
             .sidebar_trees
             .as_ref()
             .filter(|t| t.key == key && t.drives == drives)
@@ -226,7 +187,7 @@ impl Library {
                 self.target(),
             )),
         });
-        self.sidebar_trees = Some(trees.clone());
+        self.ui.sidebar_trees = Some(trees.clone());
         trees
     }
     /// The Collections panel's tree, for Add to Collection.
@@ -348,7 +309,12 @@ impl Library {
                             // Lightroom-style volume headers with an attached light.
                             let anchors =
                                 self.anchors().into_iter().map(|(.., path)| path).collect();
-                            self.volumes.check(ui.ctx(), anchors);
+                            if let Some(after) = {
+                                let core = &mut *self.core;
+                                core.volumes.check(&core.wake, anchors)
+                            } {
+                                ui.ctx().request_repaint_after(after);
+                            }
                             let online = self.volumes.snapshot().online;
                             self.volumes_checked(&online);
                             let entered =
@@ -438,15 +404,19 @@ impl Library {
                                     if filter.as_ref().is_some_and(|f| !f.shows(&tree.key)) {
                                         continue;
                                     }
-                                    match folder_tree_row_in(
-                                        ui,
-                                        tree,
-                                        0,
-                                        &mut self.expanded,
-                                        &self.selected_folders,
-                                        self.subfolders_shown,
-                                        &view,
-                                    ) {
+                                    let tree_action = {
+                                        let core = &mut *self.core;
+                                        folder_tree_row_in(
+                                            ui,
+                                            tree,
+                                            0,
+                                            &mut core.expanded,
+                                            &core.selected_folders,
+                                            core.subfolders_shown,
+                                            &view,
+                                        )
+                                    };
+                                    match tree_action {
                                         Some(TreeAction::Select(key, click)) => {
                                             clicked = Some((key, click));
                                         }
@@ -498,13 +468,10 @@ impl Library {
                                                 super::FileRequest::TrashFolder { root, logical },
                                             )),
                                         Some(TreeAction::RemoveRoot(root, name)) => {
+                                            let catalog = self.session.catalog().location().clone();
                                             self.ask(super::outbox::Request::Removal(
                                                 super::FolderRemoval {
-                                                    catalog: self
-                                                        .session
-                                                        .catalog()
-                                                        .location()
-                                                        .clone(),
+                                                    catalog,
                                                     name,
                                                     folders: HashSet::new(),
                                                     photos: 0,
@@ -540,24 +507,23 @@ impl Library {
                                             name,
                                             photos,
                                         }) => self.request_move(photos, root, to, name),
-                                        Some(TreeAction::Remove(name, folders, photos)) => self
-                                            .ask(super::outbox::Request::Removal(
+                                        Some(TreeAction::Remove(name, folders, photos)) => {
+                                            let catalog = self.session.catalog().location().clone();
+                                            self.ask(super::outbox::Request::Removal(
                                                 super::FolderRemoval {
-                                                    catalog: self
-                                                        .session
-                                                        .catalog()
-                                                        .location()
-                                                        .clone(),
+                                                    catalog,
                                                     name,
                                                     folders,
                                                     photos,
                                                     empty_root: None,
                                                     exported: None,
                                                 },
-                                            )),
+                                            ))
+                                        }
                                         Some(TreeAction::ExportCatalog(name, folders, photos)) => {
                                             let mut ids: Vec<_> = folders.iter().copied().collect();
                                             ids.sort();
+                                            let catalog = self.session.catalog().location().clone();
                                             self.ask(super::outbox::Request::Export(
                                                 super::CatalogExportRequest {
                                                     name: name.clone(),
@@ -565,11 +531,7 @@ impl Library {
                                                         ids,
                                                     ),
                                                     removal: Some(super::FolderRemoval {
-                                                        catalog: self
-                                                            .session
-                                                            .catalog()
-                                                            .location()
-                                                            .clone(),
+                                                        catalog,
                                                         name,
                                                         folders,
                                                         photos,
@@ -618,12 +580,13 @@ impl Library {
                             let tree = &trees.collections;
                             let mut asked = None;
                             for node in tree.iter() {
+                                let collection = self.filters.collection;
                                 if let Some(row) = collections::collection_row(
                                     ui,
                                     node,
                                     0,
                                     &mut self.expanded,
-                                    self.filters.collection,
+                                    collection,
                                 ) {
                                     asked = Some(row);
                                 }
@@ -673,49 +636,6 @@ impl Library {
             });
         action
     }
-    /// The folder rows the Folders panel shows, in the order it draws them,
-    /// filtered by `filter` while Filter Folders holds text: a Shift-click's
-    /// range is taken from these.
-    pub(super) fn folder_rows<'a>(
-        &self,
-        trees: &'a Trees,
-        filter: Option<&FolderFilter>,
-    ) -> Vec<&'a str> {
-        let mut rows = Vec::new();
-        for drive in &trees.volumes {
-            if filter.is_some() || !self.expanded.contains(&collapsed_key(&drive.volume)) {
-                for tree in &drive.trees {
-                    if filter.is_none_or(|f| f.shows(&tree.key)) {
-                        tree.shown_rows(&self.expanded, filter, &mut rows);
-                    }
-                }
-            }
-        }
-        rows
-    }
-    /// What Filter Folders shows of `trees`, or `None` while it holds no
-    /// text. A folder matches when its name holds the text typed, whatever
-    /// the case; unlike Lightroom, the text is one phrase, not words any of
-    /// which may match.
-    pub(super) fn folder_filter<'a>(&self, trees: &'a Trees) -> Option<FolderFilter<'a>> {
-        let needle = self.folder_filter.trim().to_lowercase();
-        if needle.is_empty() {
-            return None;
-        }
-        let selected: HashSet<&str> = self
-            .selected_folders
-            .keys()
-            .iter()
-            .map(String::as_str)
-            .collect();
-        let mut filter = FolderFilter::default();
-        for drive in &trees.volumes {
-            for tree in &drive.trees {
-                tree.filter_into(&needle, &selected, &mut filter);
-            }
-        }
-        Some(filter)
-    }
     /// Filter Folders' field. Returns whether Enter was pressed in it, which
     /// keeps it focused to refine the text.
     fn folder_filter_field(&mut self, ui: &mut egui::Ui) -> bool {
@@ -751,236 +671,6 @@ impl Library {
                     return;
                 }
             }
-        }
-    }
-    /// Shows Previous Import: the photos the last import added.
-    pub(in crate::app) fn show_previous_import(&mut self) {
-        self.filters.previous_import = true;
-        self.filters.members = self.session.previous_import().clone();
-        self.filters.collection = None;
-        self.filters.folder_scope = None;
-        self.filters.only_missing = false;
-        self.selected_folders.clear();
-        self.offer_previous_import = false;
-        self.filter();
-    }
-    /// Shows collection `id`'s photos, or for a set the photos of every
-    /// collection in it; the filter bar still applies.
-    pub(in crate::app) fn select_collection(&mut self, id: crate::catalog::CollectionId) {
-        self.collection_sort(id);
-        self.filters.previous_import = false;
-        self.filters.collection = Some(id);
-        self.filters.members = self.source_members(id);
-        self.filters.folder_scope = None;
-        self.filters.only_missing = false;
-        self.selected_folders.clear();
-        self.filter();
-    }
-    /// A plain click on the folder with tree key `key`, as the Folders
-    /// panel gives it.
-    #[cfg(test)]
-    pub(in crate::app) fn click_folder_for_tests(&mut self, key: &str) {
-        self.click_folder(key, Click::Replace, &[key]);
-    }
-    /// Shows the folders chosen by clicking `key` in the Folders panel;
-    /// `rows` are the folder rows shown, in order.
-    pub(super) fn click_folder(&mut self, key: &str, click: Click, rows: &[&str]) {
-        self.selected_folders.click(key, click, rows);
-        self.filters.folder_scope = self.folders_scope(&self.selected_folders);
-        self.filters.collection = None;
-        self.filters.previous_import = false;
-        self.filter();
-    }
-
-    /// Focus the import's resolved source after restoring the Library layout.
-    pub(in crate::app) fn show_added_folders(&mut self, keys: &[String]) {
-        if keys.is_empty() {
-            return;
-        }
-        self.selected_folders.clear();
-        for key in keys {
-            self.selected_folders.click(key, Click::Toggle, &[]);
-            let mut parent = key.as_str();
-            while let Some((above, _)) = parent.rsplit_once('/') {
-                self.expanded.insert(above.to_owned());
-                parent = above;
-            }
-        }
-        self.filters.clear_bar();
-        self.filters.only_missing = false;
-        self.filters.collection = None;
-        self.filters.previous_import = false;
-        self.filters.folder_scope = self.folders_scope(&self.selected_folders);
-        self.filter();
-        self.show_grid();
-    }
-
-    /// The source shown: a folder tree key ("" is All Photographs) or
-    /// `collection:<id>`. Of several folders, the one the others were chosen
-    /// from: the session keeps one.
-    pub(in crate::app) fn source_key(&self) -> String {
-        match self.filters.collection {
-            Some(id) => format!("collection:{id}"),
-            None => self.selected_folders.anchor().to_string(),
-        }
-    }
-    /// Whether a folder shows the photos in its subfolders too (Show Photos
-    /// in Subfolders), as it does unless turned off.
-    #[cfg(test)]
-    pub(in crate::app) fn subfolders_shown(&self) -> bool {
-        self.subfolders_shown
-    }
-    /// Turns Show Photos in Subfolders on or off; the folders shown follow.
-    pub(in crate::app) fn show_subfolders(&mut self, shown: bool) {
-        if shown == self.subfolders_shown {
-            return;
-        }
-        self.subfolders_shown = shown;
-        if !self.selected_folders.is_empty() {
-            self.filters.folder_scope = self.folders_scope(&self.selected_folders);
-            self.filter();
-        }
-    }
-    /// The folders a folder key covers now: the folder, and its subfolders
-    /// while they're shown. None for a key that names no folder in the
-    /// catalog, Some of none for a folder of folders shown alone.
-    pub(super) fn folder_scope(&self, key: &str) -> Option<HashSet<FolderId>> {
-        self.folder_ids(key, self.subfolders_shown)
-    }
-    /// [`Self::folder_scope`], with `subfolders` or without.
-    pub(super) fn folder_ids(&self, key: &str, subfolders: bool) -> Option<HashSet<FolderId>> {
-        let rest = key.strip_prefix("root:")?;
-        let (root, relative) = rest.split_once('/').unwrap_or((rest, ""));
-        let root = root.parse::<i64>().ok().map(RootId)?;
-        let below = format!("{relative}/");
-        let within: Vec<(FolderId, bool)> = self
-            .session
-            .folders()
-            .iter()
-            .filter(|f| f.root == root)
-            .filter_map(|f| {
-                let path = f.relative.trim_end_matches('/');
-                let own = path == relative;
-                (own || relative.is_empty() || path.starts_with(&below)).then_some((f.id, own))
-            })
-            .collect();
-        (!within.is_empty()).then(|| {
-            within
-                .into_iter()
-                .filter(|(_, own)| subfolders || *own)
-                .map(|(id, _)| id)
-                .collect()
-        })
-    }
-    /// The folders several folder keys cover now; none for none chosen (All
-    /// Photographs). A chosen folder no longer in the catalog adds none.
-    pub(super) fn folders_scope(&self, folders: &FolderSelection) -> Option<HashSet<FolderId>> {
-        (!folders.is_empty()).then(|| {
-            folders
-                .keys()
-                .iter()
-                .filter_map(|key| self.folder_scope(key))
-                .flatten()
-                .collect()
-        })
-    }
-    /// The folders `folders` cover now, if any of them is still in the
-    /// catalog; what was shown stays shown while none is.
-    pub(super) fn current_scope(&self, folders: &FolderSelection) -> Option<HashSet<FolderId>> {
-        let mut named = false;
-        let mut ids = HashSet::new();
-        for key in folders.keys() {
-            if let Some(scope) = self.folder_scope(key) {
-                named = true;
-                ids.extend(scope);
-            }
-        }
-        named.then_some(ids)
-    }
-    /// Shows the folder or collection saved with [`Self::source_key`] again,
-    /// as they are shown when chosen, and selects `photo` if it is in it.
-    pub(in crate::app) fn restore_source(&mut self, key: &str, photo: Option<PhotoId>) {
-        if let Some(id) = key
-            .strip_prefix("collection:")
-            .and_then(|id| id.parse::<i64>().ok())
-            .map(crate::catalog::CollectionId)
-            && self.session.collections().iter().any(|c| {
-                c.id == id
-                    && (matches!(
-                        c.kind,
-                        CollectionKind::Collection | CollectionKind::Smart | CollectionKind::Set
-                    ) || self.quick() == Some(id))
-            })
-        {
-            self.select_collection(id);
-        }
-        if let Some(rest) = key.strip_prefix("root:") {
-            let (root, relative) = rest.split_once('/').unwrap_or((rest, ""));
-            if let Some(root) = root.parse::<i64>().ok().map(RootId)
-                && let Some(ids) = self.folder_scope(key)
-            {
-                self.selected_folders = FolderSelection::one(key);
-                self.filters.folder_scope = Some(ids);
-                self.filters.collection = None;
-                // Unfold the path down to the folder.
-                let mut open = format!("root:{root}");
-                self.expanded.insert(open.clone());
-                for part in relative.split('/').filter(|p| !p.is_empty()) {
-                    open = format!("{open}/{part}");
-                    self.expanded.insert(open.clone());
-                }
-            }
-        }
-        self.filter();
-        if let Some(id) = photo
-            && self
-                .visible
-                .iter()
-                .any(|i| self.session.photos()[*i].id == id)
-        {
-            self.select(Some(id));
-        }
-    }
-    /// The selected source's name, as Lightroom shows it above the filmstrip.
-    pub(in crate::app) fn source_name(&self) -> String {
-        if self.filters.previous_import {
-            return "Previous Import".into();
-        }
-        if let Some(id) = self.filters.collection {
-            return self
-                .session
-                .collections()
-                .iter()
-                .find(|c| c.id == id)
-                .map_or_else(
-                    || "Collection".into(),
-                    |c| {
-                        if c.name == crate::catalog::QUICK_COLLECTION {
-                            "Quick Collection".into()
-                        } else {
-                            c.name.clone()
-                        }
-                    },
-                );
-        }
-        let selected = match self.selected_folders.keys() {
-            [] => return "All Photographs".into(),
-            [key] => key,
-            keys => return format!("{} folders", keys.len()),
-        };
-        match selected.rsplit_once('/') {
-            Some((_, name)) => name.into(),
-            None => self
-                .session
-                .roots()
-                .iter()
-                .find(|(id, _, _)| format!("root:{id}") == *selected)
-                .and_then(|(_, original, _)| {
-                    std::path::Path::new(original)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                })
-                .unwrap_or_default(),
         }
     }
 }
@@ -1074,7 +764,7 @@ fn source_row(ui: &mut egui::Ui, name: &str, count: usize, active: bool) -> egui
     );
     response
 }
-impl Library {
+impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> LibraryHost<C, U> {
     /// Does what a Collections panel row asked for.
     pub(super) fn collection_row_action(&mut self, row: collections::RowAction) {
         use collections::RowAction;
@@ -1104,7 +794,7 @@ impl Library {
             }
             RowAction::CreateSmart(parent) => {
                 self.new_smart_collection();
-                if let Some(editor) = &mut self.smart_editor {
+                if let Some(editor) = &mut self.ui.smart_editor {
                     editor.parent = parent;
                     editor.inside = parent.is_some();
                 }
@@ -1122,53 +812,58 @@ impl Library {
     }
 }
 
-/// Resolve imported source rows on the import worker, where filesystem
-/// access (including mapped symlinks and network volumes) may block.
-pub(in crate::app) fn added_folder_keys_of(
-    session: &crate::catalog_session::CatalogSession,
-    paths: &[std::path::PathBuf],
-) -> Vec<String> {
-    fn collect(node: &FolderNode, paths: &[std::path::PathBuf], keys: &mut Vec<String>) {
-        let location = node
-            .path
-            .canonicalize()
-            .unwrap_or_else(|_| node.path.clone());
-        if paths.iter().any(|path| location.starts_with(path)) {
-            keys.push(node.key.clone());
-            // The chosen tree row already includes all its logical descendants.
-            return;
-        }
-        for child in node.children.values() {
-            collect(child, paths, keys);
-        }
-    }
-    let mut keys = Vec::new();
-    for (root, original, mapped) in session.roots() {
-        let path = std::path::PathBuf::from(mapped.as_deref().unwrap_or(original));
-        let mut node = FolderNode::root(*root, String::new(), path);
-        let located: HashMap<&str, &std::path::Path> = session
-            .overrides()
-            .get(root)
-            .into_iter()
-            .flatten()
-            .map(|o| (o.relative.as_str(), o.path.as_path()))
-            .collect();
-        for folder in session.folders().iter().filter(|f| f.root == *root) {
-            node.insert(folder, &located);
-        }
-        // Actual tree locations respect folder overrides; physical path depth
-        // cannot tell us the logical parent of a relocated folder.
-        collect(&node, paths, &mut keys);
-    }
-    keys.sort();
-    keys.dedup();
-    keys
-}
-
 /// The Quick Collection row's menu.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum QuickMenu {
     Target,
     Save,
     Clear,
+}
+
+impl<C: std::ops::Deref<Target = super::LibraryCore>, U: std::ops::Deref<Target = super::LibraryUi>>
+    super::LibraryHost<C, U>
+{
+    /// The folder rows the Folders panel shows, in the order it draws them,
+    /// filtered by `filter` while Filter Folders holds text: a Shift-click's
+    /// range is taken from these.
+    pub(super) fn folder_rows<'a>(
+        &self,
+        trees: &'a Trees,
+        filter: Option<&FolderFilter>,
+    ) -> Vec<&'a str> {
+        let mut rows = Vec::new();
+        for drive in &trees.volumes {
+            if filter.is_some() || !self.expanded.contains(&collapsed_key(&drive.volume)) {
+                for tree in &drive.trees {
+                    if filter.is_none_or(|f| f.shows(&tree.key)) {
+                        tree.shown_rows(&self.expanded, filter, &mut rows);
+                    }
+                }
+            }
+        }
+        rows
+    }
+    /// What Filter Folders shows of `trees`, or `None` while it holds no
+    /// text. A folder matches when its name holds the text typed, whatever
+    /// the case; unlike Lightroom, the text is one phrase, not words any of
+    /// which may match.
+    pub(super) fn folder_filter<'a>(&self, trees: &'a Trees) -> Option<FolderFilter<'a>> {
+        let needle = self.folder_filter.trim().to_lowercase();
+        if needle.is_empty() {
+            return None;
+        }
+        let selected: HashSet<&str> = self
+            .selected_folders
+            .keys()
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let mut filter = FolderFilter::default();
+        for drive in &trees.volumes {
+            for tree in &drive.trees {
+                tree.filter_into(&needle, &selected, &mut filter);
+            }
+        }
+        Some(filter)
+    }
 }

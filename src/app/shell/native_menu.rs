@@ -126,8 +126,13 @@ impl Editor {
             && !self.workspace_modal()
             && !self.core.close.is_confirming_work();
         let text = ctx.text_edit_focused();
-        let library = self.library.is_some();
-        let selected = self.library.as_ref().and_then(|l| l.selected()).is_some();
+        let library = self.core.library.is_some();
+        let selected = self
+            .core
+            .library
+            .as_ref()
+            .and_then(|l| l.selected())
+            .is_some();
         let workspace = free && library && !self.onboarding.visible;
         let enabled = match action {
             Action::Close | Action::Fullscreen => true,
@@ -150,6 +155,7 @@ impl Editor {
             Action::MergeHdr | Action::MergePano => {
                 workspace
                     && self
+                        .core
                         .library
                         .as_ref()
                         .is_some_and(|l| l.selected_ids().len() > 1)
@@ -157,8 +163,8 @@ impl Editor {
             // As the thumbnail menu's: in the Library, where stacks show.
             Action::AutoStack => {
                 workspace
-                    && self.module == Module::Library
-                    && self.library.as_ref().is_some_and(|l| l.shows_stacks())
+                    && self.core.module == Module::Library
+                    && self.core.library.as_ref().is_some_and(|l| l.shows_stacks())
             }
             Action::Library
             | Action::Sidebar
@@ -167,7 +173,7 @@ impl Editor {
             | Action::LightsOut => workspace,
             // Develop's scopes, there alone.
             Action::Histogram | Action::Vectorscope => {
-                free && self.module == Module::Develop && !self.onboarding.visible
+                free && self.core.module == Module::Develop && !self.onboarding.visible
             }
         };
         // An item with a key runs its command where AppKit sees the key,
@@ -192,8 +198,8 @@ impl Editor {
                     .any(|b| live.runs(b))
             });
         let checked = match action {
-            Action::Library => self.module == Module::Library && !self.onboarding.visible,
-            Action::Develop => self.module == Module::Develop && !self.onboarding.visible,
+            Action::Library => self.core.module == Module::Library && !self.onboarding.visible,
+            Action::Develop => self.core.module == Module::Develop && !self.onboarding.visible,
             Action::Sidebar => self.panel_shown(WorkspacePanel::Left),
             Action::Inspector => self.panel_shown(WorkspacePanel::Right),
             Action::Filmstrip => self.panel_shown(WorkspacePanel::Filmstrip),
@@ -251,9 +257,11 @@ impl Editor {
             Action::Copy => ctx.send_viewport_cmd(egui::ViewportCommand::RequestCopy),
             Action::Paste => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
             Action::SelectAll => {
-                if let Some(library) = &mut self.library {
-                    if self.module == Module::Develop {
-                        library.develop_select_all(self.document.catalog_photo);
+                let is_develop = self.core.module == Module::Develop;
+                let photo = self.core.document.catalog_photo;
+                if let Some(mut library) = self.library_host() {
+                    if is_develop {
+                        library.develop_select_all(photo);
                     } else {
                         library.select_all();
                     }
@@ -261,29 +269,29 @@ impl Editor {
             }
             Action::Library => {
                 if self.flush() {
-                    self.module = Module::Library;
-                    if let Some(library) = &mut self.library {
+                    self.core.module = Module::Library;
+                    if let Some(mut library) = self.library_host() {
                         library.show_grid();
                     }
                 }
             }
             Action::MergeHdr => {
-                if let Some(ids) = self.library.as_ref().map(|l| l.selected_ids()) {
+                if let Some(ids) = self.core.library.as_ref().map(|l| l.selected_ids()) {
                     self.open_merge_hdr(ids);
                 }
             }
             Action::MergePano => {
-                if let Some(ids) = self.library.as_ref().map(|l| l.selected_ids()) {
+                if let Some(ids) = self.core.library.as_ref().map(|l| l.selected_ids()) {
                     self.open_merge_pano(ids);
                 }
             }
             Action::AutoStack => {
-                if let Some(library) = &mut self.library {
+                if let Some(library) = &mut self.core.library {
                     library.stack_action(crate::app::library::StackAction::AutoStack, Vec::new());
                 }
             }
             Action::Develop => {
-                if let Some(id) = self.library.as_ref().and_then(|l| l.selected()) {
+                if let Some(id) = self.core.library.as_ref().and_then(|l| l.selected()) {
                     self.develop_catalog_photo(id);
                 }
             }
@@ -471,12 +479,12 @@ mod tests {
         let (_dir, mut editor, _) = editor_with_catalog(&["one.ARW"])?;
         let ctx = editor.context.clone();
         editor.onboarding.visible = false;
-        editor.module = Module::Library;
+        editor.core.module = Module::Library;
         assert!(
             !editor.menu_state(Action::Histogram, &ctx).0,
             "not in the Library"
         );
-        editor.module = Module::Develop;
+        editor.core.module = Module::Develop;
         assert_eq!(editor.menu_state(Action::Histogram, &ctx), (true, true));
         assert_eq!(editor.menu_state(Action::Vectorscope, &ctx), (true, false));
         editor.menu_action(Action::Histogram, &ctx);
@@ -596,7 +604,7 @@ mod tests {
         let (_dir, mut editor, ids) = editor_with_catalog(&["one.ARW"])?;
         let ctx = editor.context.clone();
         editor.onboarding.visible = false;
-        editor.library.as_mut().unwrap().select(Some(ids[0]));
+        editor.core.library.as_mut().unwrap().select(Some(ids[0]));
         let mut text = String::new();
         let mut typing = || {
             for _ in 0..2 {
@@ -837,7 +845,7 @@ mod tests {
         let (_dir, mut editor, ids) = editor_with_catalog(&["one.ARW"])?;
         let ctx = editor.context.clone();
         editor.onboarding.visible = false;
-        editor.library.as_mut().unwrap().select(Some(ids[0]));
+        editor.core.library.as_mut().unwrap().select(Some(ids[0]));
         editor
             .command_metadata(
                 crate::app::library::photo_metadata::Edit::Rating(4),
@@ -848,6 +856,7 @@ mod tests {
         editor.menu_action(Action::Undo, &ctx);
         assert_eq!(
             editor
+                .core
                 .library
                 .as_ref()
                 .unwrap()
@@ -859,6 +868,7 @@ mod tests {
         editor.menu_action(Action::Redo, &ctx);
         assert_eq!(
             editor
+                .core
                 .library
                 .as_ref()
                 .unwrap()
@@ -874,19 +884,22 @@ mod tests {
     fn menu_library_cannot_leave_a_draft_that_failed_to_save() -> anyhow::Result<()> {
         let (_dir, mut editor, ids) = editor_with_catalog(&["one.ARW"])?;
         editor.onboarding.visible = false;
-        let library = editor.library.as_mut().unwrap();
+        let library = editor.core.library.as_mut().unwrap();
         let copy = library.create_virtual_copy(ids[0])?.value;
         library
             .session
             .catalog_mut_for_tests()
             .remove_virtual_copy(copy)?;
-        library.set_copy_name_draft(copy, "Unsaved name");
-        editor.module = Module::Develop;
+        editor
+            .library_host()
+            .unwrap()
+            .set_copy_name_draft(copy, "Unsaved name");
+        editor.core.module = Module::Develop;
         let ctx = editor.context.clone();
         editor.menu_action(Action::Library, &ctx);
-        assert!(editor.module == Module::Develop);
+        assert!(editor.core.module == Module::Develop);
         assert!(!editor.flush());
-        editor.library.as_mut().unwrap().discard_drafts();
+        editor.library_host().unwrap().discard_drafts();
         Ok(())
     }
 
@@ -895,11 +908,11 @@ mod tests {
         let (_dir, mut editor, _) = editor_with_catalog(&["one.ARW", "two.ARW"])?;
         let ctx = editor.context.clone();
         editor.onboarding.visible = false;
-        editor.module = Module::Develop;
+        editor.core.module = Module::Develop;
         assert!(!editor.menu_state(Action::AutoStack, &ctx).0);
         editor.menu_action(Action::AutoStack, &ctx);
         assert!(!editor.auto_stack_open());
-        editor.module = Module::Library;
+        editor.core.module = Module::Library;
         assert!(editor.menu_state(Action::AutoStack, &ctx).0);
         editor.menu_action(Action::AutoStack, &ctx);
         assert!(editor.auto_stack_open());
@@ -912,12 +925,12 @@ mod tests {
     fn menu_select_all_in_develop_preserves_the_open_photo() -> anyhow::Result<()> {
         let (_dir, mut editor, ids) = editor_with_catalog(&["one.ARW", "two.ARW"])?;
         editor.onboarding.visible = false;
-        editor.module = Module::Develop;
-        editor.document.catalog_photo = Some(ids[1]);
-        editor.library.as_mut().unwrap().select(Some(ids[1]));
+        editor.core.module = Module::Develop;
+        editor.core.document.catalog_photo = Some(ids[1]);
+        editor.core.library.as_mut().unwrap().select(Some(ids[1]));
         let ctx = editor.context.clone();
         editor.menu_action(Action::SelectAll, &ctx);
-        let library = editor.library.as_ref().unwrap();
+        let library = editor.core.library.as_ref().unwrap();
         assert_eq!(library.selected_photos().len(), 2);
         assert_eq!(library.selected(), Some(ids[1]));
         Ok(())

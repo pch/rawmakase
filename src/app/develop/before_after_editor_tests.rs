@@ -11,9 +11,9 @@ fn compact_inspector_keeps_canvas_and_before_preserves_edits() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.document.edit.setup_mut().exposure = 1.25;
-    editor.document.edit.setup_mut().crop = [0.1, 0.1, 0.9, 0.9];
-    let saved = editor.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 1.25;
+    editor.core.document.edit.setup_mut().crop = [0.1, 0.1, 0.9, 0.9];
+    let saved = editor.core.document.edit.recipe().clone();
     for frame in 0..30 {
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -43,7 +43,7 @@ fn compact_inspector_keeps_canvas_and_before_preserves_edits() {
         editor.view.compare,
         crate::app::develop::before_after::Compare::BeforeOnly
     );
-    assert_eq!(*editor.document.edit.recipe(), saved);
+    assert_eq!(*editor.core.document.edit.recipe(), saved);
     assert_eq!(editor.effective_recipe().crop, saved.crop);
     assert_eq!(editor.effective_recipe().exposure, 0.);
 }
@@ -64,9 +64,9 @@ fn before_asks_for_its_own_hdr_master() {
         float_surface: true,
         ..HdrDisplay::default()
     };
-    e.document.edit.setup_mut().hdr.enabled = true;
-    let mut before = e.document.edit.recipe().clone();
-    e.document.before = Some(before.clone());
+    e.core.document.edit.setup_mut().hdr.enabled = true;
+    let mut before = e.core.document.edit.recipe().clone();
+    e.core.document.before = Some(before.clone());
     e.view.compare = Compare::SideBySide(Axis::LeftRight);
     e.schedule_sides();
     let asked = e.preview.before.submitted.as_ref().unwrap().hdr;
@@ -80,7 +80,7 @@ fn before_asks_for_its_own_hdr_master() {
         "a new headroom renders again"
     );
     before.hdr.enabled = false;
-    e.document.before = Some(before);
+    e.core.document.before = Some(before);
     e.schedule_sides();
     assert_eq!(e.preview.before.submitted.as_ref().unwrap().hdr, None);
 }
