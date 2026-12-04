@@ -1,6 +1,5 @@
 use super::bindings::ALL;
 use super::*;
-use crate::app::shell::commands::Action;
 use crate::app::shell::keymap::Mods;
 
 #[test]
@@ -124,88 +123,6 @@ fn the_punctuation_rule_holds_across_bindings() {
             }
         }
     }
-}
-
-#[test]
-fn every_automation_action_is_a_command_in_its_order() {
-    let names = Action::names();
-    for name in &names {
-        assert!(command_by_id(name).is_some(), "{name} is not a command");
-    }
-    // The registry starts with them, in their order: automation's
-    // `capabilities` lists them so.
-    let ids: Vec<&str> = COMMANDS.iter().take(names.len()).map(|c| c.id).collect();
-    assert_eq!(ids, names);
-}
-
-#[test]
-fn the_automation_action_names_are_unchanged() {
-    assert_eq!(
-        Action::names(),
-        [
-            "undo",
-            "redo",
-            "rating:0",
-            "rating:1",
-            "rating:2",
-            "rating:3",
-            "rating:4",
-            "rating:5",
-            "pick",
-            "reject",
-            "unflag",
-            "label:red",
-            "label:yellow",
-            "label:green",
-            "label:blue",
-            "label:purple",
-            "label:none",
-            "toggle_label:red",
-            "toggle_label:yellow",
-            "toggle_label:green",
-            "toggle_label:blue",
-            "toggle_label:purple",
-            "copy",
-            "paste",
-            "paste_previous",
-            "sync",
-            "reset",
-            "auto_tone",
-            "auto_white_balance",
-            "curve:linear",
-            "curve:medium_contrast",
-            "curve:strong_contrast",
-            "export_dialog",
-            "export_previous",
-            "toggle:bw",
-            "treatment:bw",
-            "treatment:color",
-            "compare",
-            "camera_thumbnail",
-            "clipping",
-            "zoom",
-            "fit",
-            "crop",
-            "remove",
-            "white_balance",
-            "mask",
-            "mixer:hue",
-            "mixer:sat",
-            "mixer:lum",
-            "library",
-            "develop",
-            "loupe",
-            "next",
-            "previous",
-            "panels:sides",
-            "panels:all",
-            "panels:left",
-            "panels:right",
-            "panels:filmstrip",
-            "panels:presets",
-            "chrome",
-        ]
-    );
 }
 
 #[test]

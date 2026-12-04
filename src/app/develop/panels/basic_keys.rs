@@ -9,7 +9,10 @@
 //! close): see [`Editor::develop_key_steps`].
 use crate::app::Editor;
 use crate::app::history::Step;
-use crate::app::shell::keymap::{FrameKeys, Press};
+use crate::app::shell::frame_keys::FrameKeys;
+#[cfg(test)]
+use crate::app::shell::frame_keys::press_from_egui;
+use crate::app::shell::keymap::{Mods, Press};
 use crate::camera_data::Metadata;
 use crate::model::params::{KeyStep, ParameterId};
 use eframe::egui;
@@ -87,7 +90,7 @@ enum Action {
 fn decode(event: &egui::Event) -> Option<Action> {
     decode_press(
         &FrameKeys::of(&egui::Context::default()),
-        &Press::of(event)?,
+        &press_from_egui(event)?,
     )
 }
 
@@ -99,16 +102,16 @@ fn decode(event: &egui::Event) -> Option<Action> {
 /// without any modifier.
 fn decode_press(keys: &FrameKeys, press: &Press) -> Option<Action> {
     use crate::app::shell::commands::registry::bindings as b;
-    let modifiers = press.modifiers;
+    let modifiers = press.mods;
     // A press that rates, flags or labels the photo is that, not a step:
     // Dvorak types `]` on the `=` key. With other modifiers than the rating
     // key's (Option+`]`), it is a step.
     if crate::app::library::photo_metadata::is_shortcut(keys, press) {
         return None;
     }
-    let size = if modifiers.alt {
+    let size = if modifiers.contains(Mods::ALT) {
         KeyStep::Fine
-    } else if modifiers.shift {
+    } else if modifiers.contains(Mods::SHIFT) {
         KeyStep::Large
     } else {
         KeyStep::Normal
@@ -196,7 +199,7 @@ impl Editor {
             && !self.onboarding.visible
             && !self.workspace_modal()
             && !ctx.text_edit_focused()
-            && !self.close.is_active()
+            && !self.core.close.is_active()
             && !ctx.input(|i| i.viewport().close_requested() || !i.raw.dropped_files.is_empty())
     }
 }

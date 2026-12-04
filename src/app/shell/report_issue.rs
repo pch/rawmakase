@@ -97,7 +97,7 @@ impl Editor {
     /// Opens the dialog from any of its entry points, even while a
     /// background task keeps the rest of the window busy.
     pub(in crate::app) fn open_report_issue(&mut self) {
-        if self.close.is_confirming_work() {
+        if self.core.close.is_confirming_work() {
             return;
         }
         self.preferences.open = false;
@@ -169,7 +169,7 @@ impl Editor {
     /// task, a catalog opening, an export, a preview build or a folder scan.
     fn background_work(&self) -> bool {
         self.activity.is_busy()
-            || self.catalog_work.is_some()
+            || self.core.catalog_work.is_some()
             || self.exporting()
             || self
                 .preview_builds
@@ -631,7 +631,7 @@ mod tests {
         assert!(text(&e).contains("Background task: none\n"));
         e.close_report_issue();
         // A catalog opening, which leaves the window's activity idle.
-        e.catalog_work = Some("Opening".into());
+        e.core.catalog_work = Some("Opening".into());
         assert!(!e.activity.is_busy());
         e.open_report_issue();
         assert!(text(&e).contains("Background task: running\n"));

@@ -28,7 +28,7 @@ struct Fixture {
 fn fixture() -> anyhow::Result<Fixture> {
     let (dir, mut e, ids) = testing::editor_with_catalog(&["a.dng"])?;
     let id = ids[0];
-    e.copies = StandIn::copies();
+    e.core.copies = StandIn::copies();
     let library = e.library.as_mut().unwrap();
     let path = library.photo(id).unwrap().path.clone();
     // A RAW that decodes, for the tests that open the original.
@@ -244,7 +244,7 @@ fn edits_save_as_the_originals_while_it_is_absent() -> anyhow::Result<()> {
         std::time::Instant::now() - std::time::Duration::from_secs(1),
     );
     f.e.autosave(&ctx);
-    while f.e.autosave.busy() || f.e.document.edit.save_state().needs_save() {
+    while f.e.core.autosave.busy() || f.e.document.edit.save_state().needs_save() {
         std::thread::sleep(std::time::Duration::from_millis(5));
         f.e.autosave(&ctx);
         if matches!(
@@ -283,7 +283,7 @@ fn edits_are_refused_once_another_file_is_at_the_originals_path() -> anyhow::Res
         std::time::Instant::now() - std::time::Duration::from_secs(1),
     );
     f.e.autosave(&ctx);
-    while f.e.autosave.busy() {
+    while f.e.core.autosave.busy() {
         std::thread::sleep(std::time::Duration::from_millis(5));
         f.e.autosave(&ctx);
     }

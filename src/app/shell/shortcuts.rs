@@ -8,7 +8,7 @@ use crate::app::ui::design::{self, Tone, inset, radius, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{modal_frame, search_field};
-use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
 /// A shortcut: its keys and what it does. Keys are written "Cmd+Shift+Z";
 /// " / " separates alternatives, and a word in lower case ("click") is an
@@ -619,16 +619,16 @@ fn row_keys(row: &Row, map: &Effective) -> String {
         }
     }
     let arrows = [
-        Key::ArrowLeft,
-        Key::ArrowRight,
-        Key::ArrowUp,
-        Key::ArrowDown,
+        crate::app::shell::keymap::KeyCode::ArrowLeft,
+        crate::app::shell::keymap::KeyCode::ArrowRight,
+        crate::app::shell::keymap::KeyCode::ArrowUp,
+        crate::app::shell::keymap::KeyCode::ArrowDown,
     ];
     let all_arrows = chords.len() == 4
         && arrows.iter().all(|a| chords.iter().any(|c| c.key == *a))
         && chords.iter().all(|c| c.mods == chords[0].mods);
     if all_arrows {
-        let prefix = Chord::new(Key::A, chords[0].mods).to_string();
+        let prefix = Chord::new(crate::app::shell::keymap::KeyCode::A, chords[0].mods).to_string();
         alternatives.push(format!("{}Arrows", prefix.trim_end_matches('A')));
     } else {
         let mut before: Option<Mods> = None;
@@ -740,7 +740,7 @@ impl Editor {
         if cleared {
             query.clear();
         }
-        let map = self.keymap.effective();
+        let map = self.core.keymap.effective();
         let [
             library,
             stacks,

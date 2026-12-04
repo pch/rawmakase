@@ -17,7 +17,7 @@ impl Editor {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let scan = self.presets.next_scan();
-        let presets = self.libraries.presets.clone();
+        let presets = self.core.libraries.presets.clone();
         crate::app::task::spawn(
             tx,
             ctx,
@@ -48,7 +48,7 @@ impl Editor {
             self.presets.library = library;
             self.presets.scanned = true;
             // A preset named as a raw default may have been imported or changed.
-            if let Err(e) = self.set_raw_defaults(self.raw_defaults.settings().clone()) {
+            if let Err(e) = self.set_raw_defaults(self.core.raw_defaults().settings().clone()) {
                 self.messages.fail(format!("Raw defaults not saved: {e:#}"));
             }
             self.refresh_preset_support();
@@ -82,7 +82,7 @@ impl Editor {
                     m,
                     &self.document.profiles,
                     None,
-                    &self.libraries.lensfun,
+                    &self.core.libraries.lensfun,
                 )
                 .err()
                 .map(|e| format!("{e:#}"))
@@ -281,18 +281,19 @@ impl Editor {
                                     thumbnail_inputs(
                                         &self.document,
                                         &self.presets.library,
-                                        &self.libraries.lensfun,
+                                        &self.core.libraries.lensfun,
                                         self.view.display_profile(),
                                     )
                                 })
                                 .flatten();
                             if grid {
-                                self.preset_thumbnails.begin(
-                                    ui.ctx(),
+                                self.core.preset_thumbnails.begin(
                                     now,
                                     layout.edge,
                                     inputs.as_ref(),
                                 );
+                                self.preset_thumbnail_textures
+                                    .prune(&self.core.preset_thumbnails);
                             }
                             // Tiles this far above or below the scrolled view are rendered
                             // too, so a short scroll finds them there.
@@ -417,7 +418,7 @@ impl Editor {
                                         let p = &library.presets[i];
                                         let rect = layout.tile(row, k);
                                         if ahead.intersects(rect) {
-                                            self.preset_thumbnails.want(i, &p.id);
+                                            self.core.preset_thumbnails.want(i, &p.id);
                                         }
                                         let response = ui.interact(
                                             rect,
@@ -431,15 +432,19 @@ impl Editor {
                                         }
                                         let issue =
                                             self.presets.issues.get(i).and_then(Option::as_ref);
-                                        let shown = self.preset_thumbnails.tile(&p.id);
-                                        let failed = match shown {
-                                            thumbnails::Tile::Failed(why) => Some(why.to_owned()),
+                                        let mut shown = self.core.preset_thumbnails.tile(&p.id);
+                                        let failed = match &shown {
+                                            thumbnails::Tile::Failed(why) => {
+                                                Some((*why).to_owned())
+                                            }
                                             _ => None,
                                         };
                                         paint_tile(
                                             ui,
                                             rect,
-                                            &shown,
+                                            &p.id,
+                                            &mut shown,
+                                            &mut self.preset_thumbnail_textures,
                                             TileLook {
                                                 name,
                                                 enabled: enabled && issue.is_none(),
@@ -458,8 +463,13 @@ impl Editor {
                             }
                             if grid {
                                 let idle = !self.preview.task.is_running();
-                                self.preset_thumbnails
-                                    .end(ui.ctx(), now, idle, inputs.as_ref());
+                                if let Some(delay) =
+                                    self.core.preset_thumbnails.end(now, idle, inputs.as_ref())
+                                {
+                                    ui.ctx().request_repaint_after(delay);
+                                }
+                                self.preset_thumbnail_textures
+                                    .prune(&self.core.preset_thumbnails);
                             }
                             if let Some(i) = toggled {
                                 let id = library.presets[i].id.clone();
@@ -468,6 +478,7 @@ impl Editor {
                                 }
                                 self.presets.revision += 1;
                                 if let Err(e) = self
+                                    .core
                                     .libraries
                                     .presets
                                     .save_favorites(&self.presets.favorites)
@@ -516,7 +527,7 @@ impl Editor {
                         .measures()
                         .as_ref()
                         .map(|m| m as &dyn crate::xmp::PhotoMeasures),
-                    &self.libraries.lensfun,
+                    &self.core.libraries.lensfun,
                 )
             {
                 self.presets.preview = Some(applied.recipe);
@@ -639,7 +650,7 @@ impl Editor {
                 .measures()
                 .as_ref()
                 .map(|m| m as &dyn crate::xmp::PhotoMeasures),
-            &self.libraries.lensfun,
+            &self.core.libraries.lensfun,
         )?;
         let before = self.document.edit.recipe().clone();
         self.document.edit.replace_as_step(recipe, None);
@@ -1078,7 +1089,9 @@ fn tile_name(ui: &egui::Ui, name: &str, width: f32) -> Arc<egui::Galley> {
 pub(in crate::app) fn paint_tile(
     ui: &egui::Ui,
     rect: egui::Rect,
-    shown: &thumbnails::Tile,
+    id: &str,
+    shown: &mut thumbnails::Tile,
+    textures: &mut thumbnail_textures::ThumbnailTextures,
     look: TileLook,
 ) {
     use egui::{Color32, CornerRadius, Stroke, StrokeKind};
@@ -1086,10 +1099,14 @@ pub(in crate::app) fn paint_tile(
     let painter = ui.painter_at(rect);
     let corners = CornerRadius::same(radius::CONTROL as u8);
     match shown {
-        thumbnails::Tile::Picture(texture) => {
-            egui::Image::new((texture.id(), rect.size()))
-                .corner_radius(corners)
-                .paint_at(ui, rect);
+        thumbnails::Tile::Picture(buffer) => {
+            if let Some(texture) = textures.texture(ui.ctx(), id, buffer) {
+                egui::Image::new((texture.id(), rect.size()))
+                    .corner_radius(corners)
+                    .paint_at(ui, rect);
+            } else {
+                painter.rect_filled(rect, corners, palette.tone(Tone::CARD));
+            }
         }
         thumbnails::Tile::Missing | thumbnails::Tile::Failed(_) => {
             painter.rect_filled(rect, corners, palette.tone(Tone::CARD));
@@ -1419,5 +1436,6 @@ pub(in crate::app) mod bulk_import;
 pub(in crate::app) mod lut_import;
 pub(in crate::app) mod manager;
 pub(in crate::app) mod profile_manager;
+pub(in crate::app) mod thumbnail_textures;
 pub(in crate::app) mod thumbnails;
 pub(in crate::app) mod user_presets;

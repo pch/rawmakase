@@ -134,8 +134,8 @@ fn identity_of(e: &Editor, id: PhotoId) -> String {
         .unwrap();
     identity(
         &record,
-        &e.raw_defaults,
-        &e.profile_library,
+        e.core.raw_defaults(),
+        e.core.profile_library(),
         e.session.demosaic,
     )
 }
@@ -332,7 +332,6 @@ fn edited_in_grid(e: &mut Editor, id: PhotoId) {
     let library = e.library.as_mut().unwrap();
     let rendered = crate::storage::Identity::read(&library.photo(id).unwrap().path).ok();
     library.update_edited(
-        &ctx,
         id,
         rendered
             .as_ref()
@@ -341,6 +340,7 @@ fn edited_in_grid(e: &mut Editor, id: PhotoId) {
         image::RgbImage::new(4, 4),
         &Default::default(),
     );
+    library.sync_textures(&ctx);
 }
 
 #[test]
@@ -709,7 +709,10 @@ fn profiled(width: u32, height: u32) -> (crate::camera_data::CameraImage, Recipe
 #[test]
 fn builds_and_exports_render_through_one_backend() {
     let (_dir, e, _) = editor_with_catalog(&["a.ARW"]).unwrap();
-    assert!(Arc::ptr_eq(&e.export_backend, &e.preview_builds.backend));
+    assert!(Arc::ptr_eq(
+        &e.core.export_backend,
+        &e.preview_builds.backend
+    ));
 }
 
 #[test]

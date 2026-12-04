@@ -244,17 +244,24 @@ The target layering above the workspace domain crates is:
    by the desktop app and desktop CLI subcommands): `catalog_environment`,
    `catalog_session`, `catalog_command`, `merge_hdr`, `merge_pano`,
    `merge_command`, and `pano_command`.
-3. **Window-free desktop core** inside `src/app/`, ratcheted by
-   `scripts/deps-app-core.txt` and `scripts/deps.py check`. Listed files —
+3. **Window-free desktop core** inside `src/app/`, anchored by `AppCore`
+   (`src/app/core.rs`, wrapped by `Editor { core: AppCore, ... }`) and ratcheted
+   by `scripts/deps-app-core.txt` and `scripts/deps.py check`. Listed files —
    including all of their `#[cfg(test)]` items (inline spans and out-of-line
    test files resolved through `#[path]`) — may only import from and `impl`
    types defined in listed files and layers below `app`, and must never reach
    `egui`, `eframe`, `winit`, `rfd`, GUI `fastframe-*` crates (`fastframe-update`
    stays allowed), or window-bound platform adapters. Unlisted files may not
    `impl` types defined in listed files (preventing future orphan-rule `E0116`
-   violations when listed files move into a separate crate).
-4. **Desktop UI frontend**: `egui`/`eframe` panels, dialogs, viewport drawing
-   and `window_platform` adapters driving the desktop core.
+   violations when listed files move into a separate crate). Non-drawing state
+   inside the ratchet uses plain value types (`keymap::KeyCode`/`Mods`,
+   `image_buffer::{RgbBuffer, RgbaBuffer, PackedRgba, Rect2}`, `view::zoom::Zoom`, and
+   `display_profile::DisplayProfile`) instead of `egui` input, geometry or
+   texture handles.
+4. **Desktop UI frontend**: `egui`/`eframe` panels, dialogs, viewport drawing,
+   thin input/texture adapters (`shell::frame_keys`, `library::texture_cache`,
+   `presets::thumbnail_textures`, `develop::tools::live_brush_textures`) and
+   `window_platform` adapters driving the desktop core.
 
 ## Module ownership
 
@@ -572,7 +579,10 @@ same rule from the photo's edit record.
 
 ## Desktop composition
 
-`app/mod.rs` owns the `Editor`, initialization and lifecycle. Its fields remain
+`app/mod.rs` owns the `Editor`, initialization and lifecycle, wrapping the
+UI-free `AppCore` (`app/core.rs`) for host clock/scheduling, close guard, dialog
+runner, keymap, environment services and plain CPU-buffer workers while keeping
+`egui` texture caches and view state on the `Editor` side. Its fields remain
 private. UI and workflow methods have visibility limited to the app module, one
 file per tool, workflow or policy. Each Develop adjustment panel has its own file
 in `inspector/panels/`: it takes the recipe, the view state and a read-only view
@@ -922,7 +932,10 @@ automation actions first, in their order) and its bindings: one per command and
 context, each with its default chords, its variants and how its presses are
 matched. A command's id names it to the key map, automation and MIDI.
 
-`app::shell::keymap::FrameKeys` is the one reader of the frame's key presses. Each
+`app::shell::frame_keys::FrameKeys` is the thin `egui` input adapter and one
+reader of the frame's key presses, translating `egui::Key`/`egui::Modifiers` to
+plain `keymap::KeyCode`/`Mods` and delegating precedence and conflict
+arbitration to `keymap::arbitrate` over `keymap::{Effective, Live, Binding}`. Each
 handler keeps its place in the frame and its guards, and takes its bindings'
 presses from it; a press runs one command. A chord's modifiers match exactly,
 except a command's variants (Shift to go on to the next photo, extend the selection

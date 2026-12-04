@@ -176,7 +176,7 @@ impl crate::app::Editor {
             ));
             return;
         }
-        self.ai_denoise.set_model(model);
+        self.core.ai_denoise.set_model(model);
         let source_region = region.map(|[x, y, w, h]| {
             let (gw, gh) = (geometry.width.max(1) as f32, geometry.height.max(1) as f32);
             let corners = [(x, y), (x + w, y), (x, y + h), (x + w, y + h)]
@@ -193,8 +193,8 @@ impl crate::app::Editor {
         let wanted = Arc::new(AtomicBool::new(true));
         self.document.ai.requested = Some((Arc::downgrade(image), wanted.clone()));
         self.document.ai.status = Some(State::Queued);
-        let (tx, wake) = (Mutex::new(self.tx.clone()), self.wake.clone());
-        self.ai_denoise.request(Request {
+        let (tx, wake) = (Mutex::new(self.tx.clone()), self.core.wake.clone());
+        self.core.ai_denoise.request(Request {
             path,
             file,
             plain: image.clone(),
@@ -261,7 +261,7 @@ impl crate::app::Editor {
     /// Removes AI Denoise's model: the service lets go of it first, off the UI thread,
     /// and the photo shown asks again (and is told to install it) when next rendered.
     pub(in crate::app) fn remove_ai_denoise_model(&mut self) {
-        let service = self.ai_denoise.clone();
+        let service = self.core.ai_denoise.clone();
         self.ai_denoise_model.remove(
             move || service.unload(),
             self.tx.clone(),
@@ -273,12 +273,12 @@ impl crate::app::Editor {
     /// The service as exports reach it, with the installed model (or none, when every
     /// photo with AI Denoise on fails with the reason).
     pub(in crate::app) fn ai_service(&self) -> rawmakase_decode::ai::denoise::AiService {
-        self.ai_denoise.set_model(self.ai_denoise_model.path());
-        rawmakase_decode::ai::denoise::AiService(Arc::new(self.ai_denoise.clone()))
+        self.core.ai_denoise.set_model(self.ai_denoise_model.path());
+        rawmakase_decode::ai::denoise::AiService(Arc::new(self.core.ai_denoise.clone()))
     }
     /// The results' disk cache, which follows the decode cache's folder.
     pub(in crate::app) fn ai_denoise_cache(&self) -> &AiCache {
-        self.ai_denoise.cache()
+        self.core.ai_denoise.cache()
     }
     /// An update from the service: kept when it is for the image on screen, which is
     /// rendered again with a new result.

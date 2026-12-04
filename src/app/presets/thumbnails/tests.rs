@@ -22,7 +22,7 @@ impl Render for Stub {
         job: &JobView,
         change: TileChange,
         cancel: &AtomicBool,
-    ) -> anyhow::Result<egui::ColorImage> {
+    ) -> anyhow::Result<RgbBuffer> {
         let id = match change {
             TileChange::Preset(preset) => preset.id.clone(),
             TileChange::Profile(profile) => {
@@ -40,10 +40,10 @@ impl Render for Stub {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
-        let side = job.edge as usize;
-        Ok(egui::ColorImage::new(
+        let side = job.edge;
+        Ok(RgbBuffer::new(
             [side, side],
-            vec![egui::Color32::GRAY; side * side],
+            vec![128; side as usize * side as usize * 3],
         ))
     }
     fn reset(&mut self) {
@@ -80,10 +80,39 @@ struct Photo {
     library: Arc<crate::presets::Library>,
     path: PathBuf,
 }
+fn blue_image() -> Arc<CameraImage> {
+    let (width, height) = (32u32, 24u32);
+    let metadata = Metadata {
+        width,
+        height,
+        wb: [1.; 3],
+        daylight_wb: [1.; 3],
+        matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        ..Default::default()
+    };
+    Arc::new(CameraImage {
+        recovered: Default::default(),
+        width,
+        height,
+        pixels: (0..width * height)
+            .map(|i| {
+                let v = 0.05 + 0.3 * (i % width) as f32 / width as f32;
+                [v, v, 2. * v]
+            })
+            .collect(),
+        metadata,
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    })
+}
+
 impl Photo {
     fn new(ids: &[&str]) -> Self {
         Self {
-            image: crate::app::testing::blue_image(),
+            image: blue_image(),
             recipe: Recipe::default(),
             library: Arc::new(crate::presets::Library {
                 presets: ids.iter().map(|id| preset(id)).collect(),
@@ -114,7 +143,6 @@ impl Photo {
 }
 
 struct Panel {
-    ctx: egui::Context,
     stub: Stub,
     t: Thumbnails,
     /// The first frame is as if the grid had opened a second before.
@@ -122,7 +150,6 @@ struct Panel {
 }
 impl Panel {
     fn new() -> Self {
-        let ctx = egui::Context::default();
         let stub = Stub::default();
         let t = Thumbnails::with_render(
             crate::app::shell::host::noop_wake(),
@@ -130,7 +157,6 @@ impl Panel {
             stub.clone(),
         );
         Self {
-            ctx,
             stub,
             t,
             opened_before: true,
@@ -147,16 +173,16 @@ impl Panel {
     fn frame_at(&mut self, now: f64, edge: u32, photo: &Photo, ids: &[&str], idle: bool) {
         let inputs = photo.inputs();
         if self.opened_before && self.t.seen.is_none() {
-            self.t.begin(&self.ctx, now - 1., edge, Some(&inputs));
-            self.t.end(&self.ctx, now - 1., idle, Some(&inputs));
+            self.t.begin(now - 1., edge, Some(&inputs));
+            let _ = self.t.end(now - 1., idle, Some(&inputs));
             self.t.sweep();
         }
-        self.t.begin(&self.ctx, now, edge, Some(&inputs));
+        self.t.begin(now, edge, Some(&inputs));
         for id in ids {
             self.t.want(photo.index(id), id);
             let _ = self.t.tile(id);
         }
-        self.t.end(&self.ctx, now, idle, Some(&inputs));
+        let _ = self.t.end(now, idle, Some(&inputs));
         self.t.sweep();
     }
     fn frame(&mut self, now: f64, photo: &Photo, ids: &[&str]) {
@@ -322,10 +348,7 @@ fn an_edit_cancels_the_batch_and_keeps_the_tiles_until_replaced() {
         generation,
         edge: 64,
         id: "block".into(),
-        result: Ok(egui::ColorImage::new(
-            [64, 64],
-            vec![egui::Color32::RED; 64 * 64],
-        )),
+        result: Ok(RgbBuffer::new([64, 64], vec![255; 64 * 64 * 3])),
     });
     p.frame(1.3, &photo, &["a", "block"]);
     assert_eq!(p.shows("block"), "missing");
@@ -363,7 +386,7 @@ fn what_renders_the_tiles_again() {
     assert_eq!(p.shows("a"), "stale", "the draft's tile shows meanwhile");
     // Another photo: nothing of this one's shows.
     photo.path = "b.ARW".into();
-    photo.image = crate::app::testing::blue_image();
+    photo.image = blue_image();
     assert!(bumped(&mut p, &photo, 5.));
     assert_eq!(p.shows("a"), "missing");
     // The monitor profile and the profiles are inputs too.
@@ -405,7 +428,7 @@ fn a_resize_shows_scaled_tiles_and_waits_for_the_quiet_period() {
         std::thread::sleep(Duration::from_millis(2));
     }
     match p.t.tile("a") {
-        Tile::Picture(texture) => assert_eq!(texture.size(), [96, 96]),
+        Tile::Picture(buffer) => assert_eq!(buffer.usize_size(), [96, 96]),
         _ => unreachable!(),
     }
 }
@@ -507,7 +530,7 @@ fn quitting_stops_the_worker_within_the_deadline() {
     let cancel = p.batch_cancel();
     let stopping = p.t.stop();
     assert!(cancel.load(Ordering::Relaxed));
-    let waited = crate::app::task::wait_for(vec![stopping], Duration::from_secs(5));
+    let waited = crate::app::task::lifecycle::wait_for(vec![stopping], Duration::from_secs(5));
     assert_eq!(waited.detached, 0);
     assert!(
         p.t.inbox.lock().unwrap().is_empty(),
@@ -529,9 +552,9 @@ fn a_tile_is_the_middle_of_its_render() {
             .collect(),
     };
     let tile = square(&out, 4, None);
-    assert_eq!(tile.size, [4, 4]);
-    assert!(tile.pixels.iter().all(|p| *p == egui::Color32::WHITE));
-    assert_eq!(square(&out, 9, None).size, [4, 4]);
+    assert_eq!(tile.usize_size(), [4, 4]);
+    assert!(tile.pixels().iter().all(|p| *p == 255));
+    assert_eq!(square(&out, 9, None).usize_size(), [4, 4]);
 }
 
 /// While no photo is decoded (the next one opening), the grid shows placeholders,
@@ -542,10 +565,10 @@ fn no_tiles_show_while_the_next_photo_opens() {
     let mut p = Panel::new();
     p.settle(1., &photo, &["a"]);
     assert_eq!(p.shows("a"), "picture");
-    p.t.begin(&p.ctx, 2., 64, None);
+    p.t.begin(2., 64, None);
     p.t.want(0, "a");
     assert_eq!(p.shows("a"), "missing");
-    p.t.end(&p.ctx, 2., true, None);
+    let _ = p.t.end(2., true, None);
     assert!(p.t.batch.is_none());
 }
 
@@ -578,12 +601,12 @@ fn a_profile_tile_renders_the_edit_with_that_profile() {
     loop {
         // A second a frame, so the quiet period passes.
         now += 1.;
-        p.t.begin(&p.ctx, now, 64, Some(&inputs));
+        p.t.begin(now, 64, Some(&inputs));
         p.t.want_profile(Some(&look), "look");
         p.t.want_profile(None, "matrix");
         let _ = p.t.tile("look");
         let _ = p.t.tile("matrix");
-        p.t.end(&p.ctx, now, true, Some(&inputs));
+        let _ = p.t.end(now, true, Some(&inputs));
         p.t.sweep();
         if !p.t.due("look") && !p.t.due("matrix") {
             break;
@@ -635,11 +658,11 @@ fn a_tile_shown_twice_renders_once() {
     let mut now = 5.;
     loop {
         now += 1.;
-        p.t.begin(&p.ctx, now, 64, Some(&inputs));
+        p.t.begin(now, 64, Some(&inputs));
         p.t.want_profile(Some(&look), "look");
         p.t.want_profile(Some(&look), "look");
         let _ = p.t.tile("look");
-        p.t.end(&p.ctx, now, true, Some(&inputs));
+        let _ = p.t.end(now, true, Some(&inputs));
         p.t.sweep();
         if !p.t.due("look") {
             break;

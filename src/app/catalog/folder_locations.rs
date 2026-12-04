@@ -416,8 +416,8 @@ impl Editor {
         // A panic ends the folder change as a failure does, so closing never waits
         // for it.
         let opened = ctx.clone();
-        let libraries = self.libraries.clone();
-        let keyword_sets = self.keyword_sets.clone();
+        let libraries = self.core.libraries.clone();
+        let keyword_sets = self.core.keyword_sets.clone();
         crate::app::task::spawn(
             self.tx.clone(),
             ctx.clone(),

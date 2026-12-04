@@ -32,7 +32,7 @@ fn editor() -> (egui::Context, Editor) {
     ctx.all_styles_mut(|s| s.animation_time = 0.);
     let (mut editor, _) =
         crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
-    let _ = editor.preset_thumbnails.stop();
+    let _ = editor.core.preset_thumbnails.stop();
     let mut presets: Vec<_> = (0..4).map(|i| preset(&format!("a{i}"), "A")).collect();
     presets.extend((0..40).map(|i| preset(&format!("b{i:02}"), "B")));
     editor.presets.library = Arc::new(crate::presets::Library {
@@ -66,7 +66,7 @@ fn frame(
         },
     );
     output.textures_delta.clear();
-    editor.preset_thumbnails.sweep();
+    editor.core.preset_thumbnails.sweep();
     output
         .platform_output
         .accesskit_update
@@ -92,12 +92,12 @@ fn only_the_tiles_on_screen_are_asked_for() {
     assert_eq!(editor.presets.view, crate::app::presets::PresetView::Grid);
     frame(&ctx, &mut editor, 0., vec![]);
     assert!(
-        editor.preset_thumbnails.wanted_ids().is_empty(),
+        editor.core.preset_thumbnails.wanted_ids().is_empty(),
         "both groups closed"
     );
     click(&ctx, &mut editor, 0.1, "B");
     frame(&ctx, &mut editor, 0.2, vec![]);
-    let wanted = editor.preset_thumbnails.wanted_ids();
+    let wanted = editor.core.preset_thumbnails.wanted_ids();
     assert!(wanted.iter().all(|id| id.starts_with('b')), "{wanted:?}");
     assert_eq!(wanted.first().map(String::as_str), Some("b00"));
     // A 600-point panel shows about four rows of two: never the whole group.
@@ -138,18 +138,18 @@ fn tiles_sit_in_two_aligned_columns() {
 fn a_favorite_toggle_renders_nothing_again() {
     let (ctx, mut editor) = editor();
     frame(&ctx, &mut editor, 0., vec![]);
-    let generation = editor.preset_thumbnails.generation();
+    let generation = editor.core.preset_thumbnails.generation();
     editor.presets.favorites.insert("b01".into());
     editor.presets.revision += 1;
     frame(&ctx, &mut editor, 0.1, vec![]);
-    assert_eq!(editor.preset_thumbnails.generation(), generation);
+    assert_eq!(editor.core.preset_thumbnails.generation(), generation);
     // An edit does.
     editor.document.edit.replace(Recipe {
         exposure: 1.,
         ..Default::default()
     });
     frame(&ctx, &mut editor, 0.2, vec![]);
-    assert_eq!(editor.preset_thumbnails.generation(), generation + 1);
+    assert_eq!(editor.core.preset_thumbnails.generation(), generation + 1);
 }
 
 /// List view asks for no tiles, and the choice is kept for the next launch.
@@ -162,11 +162,11 @@ fn list_view_asks_for_no_tiles_and_is_remembered() {
     frame(&ctx, &mut editor, 0., vec![]);
     click(&ctx, &mut editor, 0.1, "B");
     frame(&ctx, &mut editor, 0.2, vec![]);
-    assert!(!editor.preset_thumbnails.wanted_ids().is_empty());
+    assert!(!editor.core.preset_thumbnails.wanted_ids().is_empty());
     click(&ctx, &mut editor, 0.3, "List");
     assert_eq!(editor.presets.view, crate::app::presets::PresetView::List);
     frame(&ctx, &mut editor, 0.4, vec![]);
-    assert!(editor.preset_thumbnails.wanted_ids().is_empty());
+    assert!(editor.core.preset_thumbnails.wanted_ids().is_empty());
     let saved: crate::app::preferences::session::Session =
         serde_json::from_slice(&std::fs::read(&session).unwrap()).unwrap();
     assert!(saved.preset_list);
@@ -278,8 +278,10 @@ fn rendered(
     let monitor = e.view.display_profile();
     let none = crate::lens::lensfun::installed::Handle::none();
     let inputs = crate::app::presets::thumbnail_inputs(&e.document, &library, &none, monitor);
-    e.preset_thumbnails
-        .show_for_test(ctx, &inputs.unwrap(), edge, tiles);
+    e.core
+        .preset_thumbnails
+        .show_for_test(&inputs.unwrap(), edge, tiles);
+    e.preset_thumbnail_textures.prune(&e.core.preset_thumbnails);
 }
 
 fn builtin() -> crate::presets::Library {

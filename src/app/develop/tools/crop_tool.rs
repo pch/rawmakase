@@ -95,7 +95,7 @@ impl crate::app::Editor {
     /// and Shift+O turns it. The caller leaves them alone while a text field has focus.
     pub(in crate::app) fn crop_keys(&mut self, ctx: &egui::Context) {
         use crate::app::shell::commands::registry::bindings as b;
-        let keys = crate::app::shell::keymap::FrameKeys::of(ctx);
+        let keys = crate::app::shell::frame_keys::FrameKeys::of(ctx);
         // The modifiers held with each key press, which a quick release of Shift
         // before the frame does not change.
         for press in keys.presses() {

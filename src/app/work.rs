@@ -187,7 +187,7 @@ const WORK: &[Row] = &[
         status: None,
         slows_previews: false,
         pauses_checksums: false,
-        stop: Some(|e, _| vec![e.vectorscope.stop(), e.reference_scope.stop()]),
+        stop: Some(|e, _| e.core.stop_vectorscopes()),
     },
     // The Presets and Looks tabs' tiles, each on a worker of its own; they show as
     // they land.
@@ -198,7 +198,7 @@ const WORK: &[Row] = &[
         status: None,
         slows_previews: false,
         pauses_checksums: false,
-        stop: Some(|e, _| vec![e.preset_thumbnails.stop(), e.look_thumbnails.stop()]),
+        stop: Some(|e, _| e.core.stop_thumbnails()),
     },
     // Its progress in the bar. Queued exports count, not only the one running.
     Row {
@@ -321,7 +321,7 @@ const WORK: &[Row] = &[
         status: None,
         slows_previews: false,
         pauses_checksums: false,
-        stop: Some(|e, _| Vec::from(e.stand_ins.stop())),
+        stop: Some(|e, _| Vec::from(e.core.stop_stand_ins())),
     },
     // Its tile (Subject, Sky, an extension's mask generator), and the status
     // line while a request is in flight, until its reply, error, cancel, the
@@ -361,13 +361,13 @@ const WORK: &[Row] = &[
     // Detail's AI Denoise status line; its model installer is stopped with it.
     Row {
         kind: Kind::AiDenoise,
-        running: Some(|e| e.ai_denoise.busy()),
+        running: Some(|e| e.core.ai_denoise.busy()),
         closing: None,
         status: None,
         slows_previews: true,
         pauses_checksums: false,
         stop: Some(|e, _| {
-            let mut stopping = vec![task::Stopping::new(e.ai_denoise.stop())];
+            let mut stopping = vec![task::Stopping::new(e.core.ai_denoise.stop())];
             stopping.extend(e.ai_denoise_model.stop());
             stopping
         }),
@@ -472,7 +472,12 @@ const WORK: &[Row] = &[
         kind: Kind::CatalogWork,
         running: None,
         closing: None,
-        status: Some(|e| e.catalog_work.as_deref().map(|text| work("catalog", text))),
+        status: Some(|e| {
+            e.core
+                .catalog_work
+                .as_deref()
+                .map(|text| work("catalog", text))
+        }),
         slows_previews: false,
         pauses_checksums: false,
         stop: None,

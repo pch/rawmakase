@@ -1,6 +1,7 @@
 //! Lightroom-compatible catalog metadata and keyboard commands.
 use crate::app::shell::commands::registry::bindings;
-use crate::app::shell::keymap::{Binding, FrameKeys, Press};
+use crate::app::shell::frame_keys::FrameKeys;
+use crate::app::shell::keymap::{Binding, Mods, Press};
 use crate::app::ui::design::{Tone, size, space, text};
 use crate::app::ui::theme;
 use crate::catalog::Photo;
@@ -100,7 +101,11 @@ pub(in crate::app) fn shortcut(ctx: &egui::Context) -> Option<(Edit, bool, Press
     keys.presses().into_iter().find_map(|press| {
         let binding = bindings::METADATA.iter().find(|b| keys.is(&press, b))?;
         let edit = edit_for_command(binding.command)?;
-        Some((edit, press.modifiers.shift && !is_flag_step(binding), press))
+        Some((
+            edit,
+            press.mods.contains(Mods::SHIFT) && !is_flag_step(binding),
+            press,
+        ))
     })
 }
 

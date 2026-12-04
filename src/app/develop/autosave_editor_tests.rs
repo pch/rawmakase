@@ -32,7 +32,7 @@ fn autosave_writes_the_catalog_in_the_background() -> anyhow::Result<()> {
     editor.document.edit.setup_mut().exposure = 0.8;
     *editor.document.edit.save_state_mut() = settled();
     editor.autosave(&ctx);
-    assert!(editor.autosave.busy());
+    assert!(editor.core.autosave.busy());
     // Edited again while that save runs: still unsaved once it finishes.
     editor.document.edit.setup_mut().exposure = 1.1;
     editor.document.edit.save_state_mut().mark_changed();
@@ -44,7 +44,7 @@ fn autosave_writes_the_catalog_in_the_background() -> anyhow::Result<()> {
     {
         *at += std::time::Duration::from_secs(3600);
     }
-    while editor.autosave.busy() {
+    while editor.core.autosave.busy() {
         std::thread::sleep(std::time::Duration::from_millis(5));
         editor.autosave(&ctx);
     }
@@ -69,7 +69,7 @@ fn autosave_writes_the_catalog_in_the_background() -> anyhow::Result<()> {
     editor.document.edit.setup_mut().exposure = 1.4;
     editor.document.edit.save_state_mut().mark_changed();
     assert!(editor.flush());
-    assert!(!editor.autosave.busy());
+    assert!(!editor.core.autosave.busy());
     assert!(!editor.document.edit.save_state().needs_save());
     assert_eq!(saved(&editor)?, 1.4);
     Ok(())
@@ -100,12 +100,12 @@ fn an_autosave_tells_the_session_whether_or_not_the_document_takes_it() -> anyho
             std::time::Instant::now() - std::time::Duration::from_secs(1),
         );
         editor.autosave(&ctx);
-        assert!(editor.autosave.busy());
+        assert!(editor.core.autosave.busy());
         if !taken {
             editor.document.edit.save_state_mut().saved();
         }
         let before = revision(&editor);
-        while editor.autosave.busy() {
+        while editor.core.autosave.busy() {
             std::thread::sleep(std::time::Duration::from_millis(5));
             editor.autosave(&ctx);
         }
@@ -146,13 +146,13 @@ fn autosave_without_a_saver_fails_and_tries_again() -> anyhow::Result<()> {
     editor.library = Some(Box::new(l));
     editor.document.catalog_photo = Some(id);
     editor.document.opened_at(photo.clone());
-    editor.autosave = crate::app::develop::autosave::Autosave::gone();
+    editor.core.autosave = crate::app::develop::autosave::Autosave::gone();
     editor.document.edit.setup_mut().exposure = 0.8;
     *editor.document.edit.save_state_mut() = save_state::SaveState::Pending(
         std::time::Instant::now() - std::time::Duration::from_secs(1),
     );
     editor.autosave(&ctx);
-    assert!(!editor.autosave.busy());
+    assert!(!editor.core.autosave.busy());
     assert!(matches!(
         editor.document.edit.save_state(),
         save_state::SaveState::Failed { .. }
@@ -164,7 +164,7 @@ fn autosave_without_a_saver_fails_and_tries_again() -> anyhow::Result<()> {
         *retry_after = std::time::Instant::now();
     }
     editor.autosave(&ctx);
-    while editor.autosave.busy() {
+    while editor.core.autosave.busy() {
         std::thread::sleep(std::time::Duration::from_millis(5));
         editor.autosave(&ctx);
     }

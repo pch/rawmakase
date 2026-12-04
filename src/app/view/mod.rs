@@ -4,3 +4,4 @@ pub(in crate::app) mod backdrop;
 pub(in crate::app) mod magnifier;
 pub(in crate::app) mod minimap;
 pub(in crate::app) mod navigator;
+pub(in crate::app) mod zoom;

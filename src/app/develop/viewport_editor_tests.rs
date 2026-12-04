@@ -51,7 +51,10 @@ fn keyboard_fit_and_physical_pixel_region() {
     e.view.viewport = Vec2::new(4., 2.);
     // The view's own region is in physical pixels; the one rendered adds a
     // margin around it.
-    let view = e.view.zoom.region(e.view.viewport, 12, 8);
+    let view = e
+        .view
+        .zoom
+        .region([e.view.viewport.x, e.view.viewport.y], 12, 8);
     assert_eq!(view, Some([4, 3, 4, 2]));
     assert_eq!(e.region(), Some([3, 2, 6, 4]));
 }
