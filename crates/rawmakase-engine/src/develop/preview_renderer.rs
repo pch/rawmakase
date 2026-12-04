@@ -713,7 +713,8 @@ impl PreviewRenderer {
         self.note_denoised(denoised);
         out.and_then(|out| match out {
             Rendering::Master(mut master) => {
-                mark_master_outside(&mut master, image, &recipe, max_edge, region)?;
+                let grid = region.map_or(MasterGrid::Whole(max_edge), MasterGrid::Region);
+                mark_master_outside(&mut master, image, &recipe, grid)?;
                 Ok(Rendering::Master(master))
             }
             out => Ok(out),
@@ -966,7 +967,13 @@ impl PreviewRenderer {
         self.backend.master = false;
         self.forget_gone();
         self.note_denoised(denoised);
-        out
+        out.and_then(|out| match out {
+            Rendering::Master(mut master) => {
+                mark_master_outside(&mut master, image, &recipe, MasterGrid::Preview(region))?;
+                Ok(Rendering::Master(master))
+            }
+            out => Ok(out),
+        })
     }
     fn region_preview_view(
         &mut self,
@@ -1004,17 +1011,8 @@ impl PreviewRenderer {
                 && y.checked_add(h).is_some_and(|b| b <= full.height),
             "Invalid viewport region"
         );
-        // Halve until the preview has at most PREVIEW_PIXELS.
-        let mut k = 1;
-        while (w as u64 * h as u64) >> (2 * k) > PREVIEW_PIXELS && k < 4 {
-            k += 1;
-        }
-        let div = |v: u32| v.div_ceil(1 << k).max(1);
-        let size = (div(full.width), div(full.height));
-        let (px, py) = (x >> k, y >> k);
-        let (pw, ph) = (div(w).min(size.0 - px), div(h).min(size.1 - py));
+        let (k, size, region) = preview_grid((full.width, full.height), region);
         let needed = image.width.max(image.height).div_ceil(1 << k) as f32;
-        let region = [px, py, pw, ph];
         if let Some(out) = self.render_gpu_denoised_level(
             image, &resolved, needed, size, region, cancel, display, hdr,
         )? {
@@ -1171,24 +1169,55 @@ enum HdrFilePart {
     /// A 100% drag's reduced preview of this region.
     Preview([u32; 4]),
 }
-/// Marks the pixels of `master`, an HDR master read back for a threshold view (the
-/// whole photo within `max_edge`, or the 100% `region`), that lie outside the photo
-/// ([`super::threshold::mark_outside`]), as an SDR threshold view's are: they render
-/// white, which grain and sharpening take above white. The master's geometry is the
-/// SDR rendition's.
+/// The reduced grid a 100% `region` of a photo `full` in size is previewed on while a
+/// slider drags: halved `k` times, until at most [`PREVIEW_PIXELS`]; its size and the
+/// region on it.
+fn preview_grid(full: (u32, u32), [x, y, w, h]: [u32; 4]) -> (u32, (u32, u32), [u32; 4]) {
+    let mut k = 1;
+    while (w as u64 * h as u64) >> (2 * k) > PREVIEW_PIXELS && k < 4 {
+        k += 1;
+    }
+    let div = |v: u32| v.div_ceil(1 << k).max(1);
+    let size = (div(full.0), div(full.1));
+    let (px, py) = (x >> k, y >> k);
+    let region = [px, py, div(w).min(size.0 - px), div(h).min(size.1 - py)];
+    (k, size, region)
+}
+/// The grid an HDR master was read back on, for [`mark_master_outside`].
+#[derive(Clone, Copy)]
+enum MasterGrid {
+    /// The whole photo within this long edge (0 for full size).
+    Whole(u32),
+    /// This 100% region.
+    Region([u32; 4]),
+    /// This 100% region's drag preview: on [`preview_grid`]'s grid from the GPU, or
+    /// the region itself from the CPU, which has no reduced preview.
+    Preview([u32; 4]),
+}
+/// Marks the pixels of `master`, an HDR master read back for a threshold view on
+/// `grid`, that lie outside the photo ([`super::threshold::mark_outside`]), as an SDR
+/// threshold view's are: they render white, which grain and sharpening take above
+/// white. The master's geometry is the SDR rendition's.
 fn mark_master_outside(
     master: &mut Rendered,
     image: &CameraImage,
     recipe: &Recipe,
-    max_edge: u32,
-    region: Option<[u32; 4]>,
+    grid: MasterGrid,
 ) -> Result<()> {
     let recipe = recipe.checked()?;
     let resolved = quality::resolve_hdr(image, &recipe);
     let mut g = resolved.geometry;
-    let region = match region {
-        Some(region) => region,
-        None => {
+    let region = match grid {
+        MasterGrid::Region(region) => region,
+        MasterGrid::Preview(region) if [master.width, master.height] == [region[2], region[3]] => {
+            region
+        }
+        MasterGrid::Preview(region) => {
+            let (_, size, region) = preview_grid((g.width, g.height), region);
+            (g.width, g.height) = size;
+            region
+        }
+        MasterGrid::Whole(max_edge) => {
             (g.width, g.height) = quality::output_size(g.width, g.height, max_edge);
             [0, 0, g.width, g.height]
         }
@@ -1840,7 +1869,8 @@ mod tests {
     }
     /// An HDR master's threshold view leaves the corners outside the photo unclipped
     /// too, though grain takes their white above graphics white: black in the
-    /// highlights' view and white in the shadows', at full size, at Fit and at 100%.
+    /// highlights' view and white in the shadows', at full size, at Fit, at 100% and
+    /// in a region's drag preview.
     #[test]
     fn an_hdr_threshold_view_shows_the_corners_outside_the_photo_unclipped() {
         use crate::camera_profiles::CameraProfile;
@@ -1875,6 +1905,8 @@ mod tests {
                 p.render(&im, &recipe, 0, None, Cancel::NEVER).unwrap(),
                 p.render(&im, &recipe, 32, None, Cancel::NEVER).unwrap(),
                 p.render(&im, &recipe, 0, Some([0, 0, 24, 20]), Cancel::NEVER)
+                    .unwrap(),
+                p.render_region_preview(&im, &recipe, [0, 0, 24, 20], Cancel::NEVER)
                     .unwrap(),
             ];
             for (i, view) in views.iter().enumerate() {

@@ -6217,3 +6217,72 @@ fn an_hdr_threshold_view_on_the_gpu_judges_the_cpu_master() -> Result<()> {
     }
     Ok(())
 }
+
+/// On the GPU too, an HDR master's threshold view leaves the corners a transform
+/// leaves outside the photo unclipped, though sharpening takes their white above
+/// white along its edge: at Fit, at 100% and in a region's drag preview, which reads
+/// the master back on the pyramid level's grid.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn an_hdr_threshold_view_on_the_gpu_shows_the_corners_unclipped() -> Result<()> {
+    use crate::camera_data::{CameraImage, Metadata};
+    use crate::camera_profiles::CameraProfile;
+    use crate::develop::{HdrThreshold, PreviewRenderer};
+    use crate::rendered::ClipSide;
+    let (w, h) = (320u32, 240u32);
+    let metadata = Metadata {
+        width: w,
+        height: h,
+        wb: [1.; 3],
+        daylight_wb: [1.; 3],
+        matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        ..Default::default()
+    };
+    // A dark photo, which nothing takes above white.
+    let image = CameraImage {
+        width: w,
+        height: h,
+        pixels: vec![[0.02, 0.02, 0.01]; (w * h) as usize].into(),
+        metadata,
+        recovered: Default::default(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    };
+    let mut recipe = Recipe {
+        profile: CameraProfile::camera_matrix_default(&image.metadata).map(std::sync::Arc::new),
+        sharpening: 1.,
+        ..Default::default()
+    };
+    recipe.hdr.enabled = true;
+    recipe.transform.rotate = 10.;
+    recipe.transform.scale = 0.8;
+    let mut renderer = PreviewRenderer::with_gpu(&Default::default());
+    renderer.set_threshold_hdr(Some(HdrThreshold {
+        headroom: 2.,
+        visualize: false,
+    }));
+    renderer.set_threshold(Some(ClipSide::Highlights));
+    let views = [
+        (
+            "Fit",
+            renderer.render(&image, &recipe, 160, None, Cancel::NEVER)?,
+        ),
+        (
+            "100%",
+            renderer.render(&image, &recipe, 0, Some([0, 0, 120, 90]), Cancel::NEVER)?,
+        ),
+        (
+            "drag preview",
+            renderer.render_region_preview(&image, &recipe, [0, 0, 120, 90], Cancel::NEVER)?,
+        ),
+    ];
+    assert!(renderer.used_gpu(), "{:?}", renderer.fallback_reason());
+    for (what, view) in views {
+        let lit = view.pixels.iter().filter(|p| **p != [0.; 3]).count();
+        assert_eq!(lit, 0, "{what}: {lit} lit of {}", view.pixels.len());
+    }
+    Ok(())
+}
