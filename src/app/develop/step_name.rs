@@ -1,6 +1,6 @@
-//! Stack-local History step name collector passed to egui slider and control
-//! widgets during a single panel draw, then handed to [`Editor::commit_pointer_draft`].
-use crate::app::history::Step;
+//! Stack-local History step name collector passed to slider and control
+//! widgets during a single panel draw, then handed to `Editor::commit_pointer_draft`.
+use crate::edit_session::history::Step;
 
 #[derive(Debug, Default)]
 pub(in crate::app) struct StepName(Option<Step>);

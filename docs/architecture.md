@@ -91,7 +91,7 @@ the app, runs them, and `scripts/deps-crates.txt` keeps them out.)
 | --- | --- | --- |
 | `rawmakase-model` | What an edit is, as values: the recipe and its settings, camera and lens profiles, color primitives, DNG hints, output buffers, file identity and storage helpers given their folders; whether a photo matches the filter bar or a smart collection's rules, and Lightroom's rule text (`collection_rules`, over a plain `Entry` the catalog session builds) | The RAW decoders, the renderer, wgpu, the GUI, the control protocol (where the desktop keeps its data is the app's `environment`) |
 | `rawmakase-interop` | The file formats and presets over the model: XMP (including non-destructive, diff-aware sidecar writing and XML merging in `xmp::sidecar`), Lightroom's Develop settings, presets, raw defaults, EXIF and JPEG, export settings, which edit a photo develops with (`edits`), and importing profiles and presets from the files a user chooses into the libraries a caller names (`import`) | The same |
-| `rawmakase-editing` | Editing a photo apart from any window (re-exported as `edit_session`): the edit session, its bounded History (named steps, one per gesture, saved with the edit), its frames, gestures and save state, and the operations that keep them consistent: opening a stored edit with its protections, the two-phase save and what it does to the stored History, autosave's readiness, the settings set as a whole as a step, Clear History, and what was analysed stored without one; the identity of each mask while the photo is edited (`mask_id`, `mask_index`), which History keeps with every state and no saved format holds; and what the tools do with a pointer, a key or a command, one module per tool (`before_after`, `color_grading`, `crop`, `crop_guides`, `red_eye`, `retouch`, `straighten`) with `steps` for how `[`, `]` and the wheel step a size or feather, in plain types | The RAW decoders, the renderer, the catalog, inference, wgpu, the GUI |
+| `rawmakase-editing` | Editing a photo apart from any window (re-exported as `edit_session`): the edit session, its bounded History (named steps, one per gesture, saved with the edit), its gesture coalescing (`GestureId`, `edit_gesture`, `finish_gesture`) and save state, and the operations that keep them consistent: opening a stored edit with its protections, the two-phase save and what it does to the stored History, autosave's readiness, the settings set as a whole as a step, Clear History, and what was analysed stored without one; the identity of each mask while the photo is edited (`mask_id`, `mask_index`), which History keeps with every state and no saved format holds; and what the tools do with a pointer, a key or a command, one module per tool (`before_after`, `color_grading`, `crop`, `crop_guides`, `red_eye`, `retouch`, `straighten`) with `steps` for how `[`, `]` and the wheel step a size or feather, in plain types | The RAW decoders, the renderer, the catalog, inference, wgpu, the GUI |
 | `rawmakase-catalog` | The SQLite catalog, Lightroom catalog import, file operations, and the stored edit records `edits` resolves | The same |
 | `rawmakase-engine` | The renderer (`develop`): the CPU pipeline, which is the reference, the GPU preview port, and the headless GPU export core (`ExportBackend`, whose devices and buffers stay inside the crate; a caller gives only how its device is opened, `develop::gpu::Options`) | The RAW decoders, the catalog, the GUI |
 | `rawmakase-raw` | RAWmakase's own RAW decoders ([RAW decoding](raw-decoding.md)) | Everything but `rawmakase-tiff` and `rawmakase-cancel` |
@@ -257,14 +257,22 @@ The target layering above the workspace domain crates is:
    stays allowed), or window-bound platform adapters. Unlisted files may not
    `impl` types defined in listed files (preventing future orphan-rule `E0116`
    violations when listed files move into a separate crate). Non-drawing state
-   inside the ratchet uses plain value types (`keymap::KeyCode`/`Mods`,
-   `image_buffer::{RgbBuffer, RgbaBuffer, PackedRgba, Rect2}`, `view::zoom::Zoom`, and
-   `display_profile::DisplayProfile`) instead of `egui` input, geometry or
-   texture handles.
+   inside the ratchet owns host clock/scheduling and `Wake` routing, close guard,
+   dialog runner, keymap, environment services, messages state, undo log,
+   preset/look/profile-menu data, gesture leases (`develop::gestures`), typed
+   Develop edit operations (`develop::ops`), plain CPU-buffer workers (`autosave`,
+   `vectorscope`, `hdr_preview`, `hdr_histogram`, `curve_histogram`,
+   `preset_thumbnails`, `look_thumbnails`, `stand_in`, driven by explicit
+   visibility transitions rather than per-frame sweeps), and plain value types
+   (`keymap::KeyCode`/`Mods`, `image_buffer::{RgbBuffer, RgbaBuffer, PackedRgba,
+   Rect2}`, `view::zoom::Zoom`, `display_profile::DisplayProfile`, and
+   `develop::tools::overlay_scene::OverlayScene`) instead of `egui` input,
+   geometry, painter or texture handles.
 4. **Desktop UI frontend**: `egui`/`eframe` panels, dialogs, viewport drawing,
-   thin input/texture adapters (`shell::frame_keys`, `library::texture_cache`,
-   `presets::thumbnail_textures`, `develop::tools::live_brush_textures`) and
-   `window_platform` adapters driving the desktop core.
+   thin input/texture/painter adapters (`shell::frame_keys`, `library::texture_cache`,
+   `presets::thumbnail_textures`, `develop::tools::live_brush_textures`,
+   `develop::tools::overlay::paint_scene`) and `window_platform` adapters driving
+   the desktop core.
 
 ## Module ownership
 
@@ -583,15 +591,22 @@ same rule from the photo's edit record.
 ## Desktop composition
 
 `app/mod.rs` owns the `Editor`, initialization and lifecycle, wrapping the
-UI-free `AppCore` (`app/core.rs`) for host clock/scheduling, close guard, dialog
-runner, keymap, environment services and plain CPU-buffer workers while keeping
+UI-free `AppCore` (`app/core.rs`) for host clock/scheduling and `Wake` routing,
+close guard, dialog runner, keymap, environment services, messages state, undo
+log, preset/look/profile-menu data, gesture leases (`GestureLeases`), typed
+Develop operations (`develop::ops`) and plain CPU-buffer workers while keeping
 `egui` texture caches and view state on the `Editor` side. Its fields remain
 private. UI and workflow methods have visibility limited to the app module, one
-file per tool, workflow or policy. Each Develop adjustment panel has its own file
-in `inspector/panels/`: it takes the recipe, the view state and a read-only view
-of what it shows, edits the recipe during the edit frame and returns the actions
-it can't carry out itself (Auto, imports, dialogs), which `Editor::controls`
-carries out after every panel is drawn. The [code map](code-map.md#desktop-application) lists them.
+file per tool, workflow or policy. `EditSession` has no outer frame wrapper:
+every mutation enters explicitly through `change_edit`, `edit_gesture`,
+`commit_pointer_draft` or `develop::ops`, with gesture leases and tick-driven
+expiry tracked separately on `AppCore::gestures` and slider/Before peeks cloned
+without mutating the session recipe. Each Develop adjustment panel has its own
+file in `inspector/panels/`: it edits a local recipe draft alongside a
+stack-local `StepName` and returns the actions it can't carry out itself (Auto,
+imports, dialogs), which `Editor::controls` commits via `commit_pointer_draft`
+and carries out after every panel is drawn. The
+[code map](code-map.md#desktop-application) lists them.
 
 The `Editor` takes what photos are opened with (`libraries::Libraries`: the
 lens, camera profile and preset libraries, Lensfun's database, Camera Look's
@@ -626,9 +641,9 @@ Some features span several owners; each module's docs describe its part:
   (`session.json`) and hands the Library its source each frame, as the monitor
   profile. Its workers stop at exit as `work::Kind::MapTiles`.
 - Shortcuts: see [Commands and keys](#commands-and-keys).
-- `app::shell::messages` owns what the app says to the user, and the running-work line
-  is read each frame from the state that owns the work, so nothing starts or ends it
-  by hand.
+- `app::shell::messages_state` (on `AppCore`) owns what the app says to the user,
+  `app::shell::messages` renders the bar, and the running-work line is read each
+  frame from the state that owns the work, so nothing starts or ends it by hand.
 - `app::preferences::monitor` resolves the Monitor profile into the profile each render job
   captures; `window_platform::display` owns the OS queries. No choice changes the
   renderer's output color space or export profiles.
