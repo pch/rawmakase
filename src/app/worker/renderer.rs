@@ -1860,7 +1860,7 @@ mod tests {
             thumbnail: false,
             samples: false,
             scope: false,
-            overlay: crate::app::worker::Overlay::Threshold(ClipSide::Highlights),
+            overlay: Overlay::Threshold(ClipSide::Highlights),
             ai: None,
             hdr: None,
             measure_crop: None,
@@ -1886,7 +1886,6 @@ mod tests {
     /// its kept render serves it with J on.
     #[test]
     fn a_kept_render_serves_its_job_unless_it_lacks_warnings_shown() {
-        use crate::app::worker::Overlay;
         use crate::develop::sharpening::SharpeningPreview;
         use crate::rendered::{ClipOverlay, ClipSide};
         let job = |region: Option<[u32; 4]>, overlay: Overlay, clipping: ClipOverlay| RenderJob {
@@ -2402,7 +2401,6 @@ mod tests {
     /// photo, as a region of the photo itself gets it.
     #[test]
     fn a_threshold_view_measures_the_photo_and_is_never_the_photos_view() {
-        use crate::app::worker::Overlay;
         use crate::rendered::ClipSide;
         let (worker, rx) = cpu_renderer();
         let image = image();
