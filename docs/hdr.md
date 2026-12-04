@@ -283,10 +283,14 @@ falls back on it where no HDR preview shows.
 The display's current headroom is applied only where the histogram is drawn, so a
 change shows at once and renders nothing: what lies beyond it (all light above
 white on a display without HDR, or while the window shows the SDR rendition) is
-dimmed under a red bar, as Lightroom marks what the display can't show. Wherever
+dimmed under a red bar, as Lightroom marks what the display can't show; on a
+display with four stops of headroom or more, the last bar is marked so while the
+light piled in it lies beyond the headroom. That light is added to the last bar
+alone, after the bars are smoothed, and sets no scale. Wherever
 the master judges the clipping warning, the highlight triangle lights only for light
 past the histogram's four stops, by its channels (white when all three reach
-there), as Lightroom Classic 15.6's lit white at Exposure +3.45 with an HDR limit
+there; a neutral channel at the end, which the conversion to the histogram's
+primaries rounds a hair either way, doesn't count), as Lightroom Classic 15.6's lit white at Exposure +3.45 with an HDR limit
 of 5.3 or 8 on DSCF2959; it stays unlit for light within and beyond the display's
 headroom, or flattened at a limit below four stops (2.3), and while the SDR
 histogram shows in the HDR one's place, as Lightroom's did, though Adobe's

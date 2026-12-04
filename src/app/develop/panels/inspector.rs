@@ -194,8 +194,8 @@ impl Editor {
                 Stroke::new(1., palette.tone(Tone::LABEL)),
             );
             let shown = headroom.log2();
-            if shown < HDR_SPAN {
-                let x = x_at(hdr_x(shown));
+            if let Some(from) = hdr.as_ref().and_then(|h| beyond_marked_from(h, headroom)) {
+                let x = x_at(hdr_x(from));
                 let beyond = Rect::from_x_y_ranges(x..=rect.right(), rect.y_range());
                 painter.rect_filled(beyond, 0., Color32::from_black_alpha(110));
                 painter.rect_filled(
@@ -1414,8 +1414,11 @@ fn triangle_light(
     master_judges: bool,
 ) -> Option<Color32> {
     match (hdr, side) {
+        // Past the end by a bin: a neutral channel at it reaches a hair either way
+        // through the conversion to the histogram's primaries.
         (Some(h), ClipSide::Highlights) if master_judges => {
-            clipping::indicator_color(clipping::clipped_share(h.above(HDR_SPAN), h.total()))
+            let past = HDR_SPAN + 1. / crate::rendered::HDR_BINS_PER_STOP as f32;
+            clipping::indicator_color(clipping::clipped_share(h.above(past), h.total()))
         }
         (None, ClipSide::Highlights) if master_judges => None,
         (Some(h), ClipSide::Shadows) => {
@@ -1439,6 +1442,19 @@ const SDR_SHARE: f32 = 0.5;
 /// The stops above graphics white an HDR histogram spans, whatever the HDR limit, as
 /// Lightroom Classic 15.6's: light past them is counted at its right end.
 const HDR_SPAN: f32 = 4.;
+
+/// Where, in stops above graphics white, an HDR histogram marks what a display with
+/// `headroom` (linear) can't show, dimmed under a red bar: from the headroom, while it
+/// lies within [`HDR_SPAN`]; past it, at the last bar, while light piled there lies
+/// beyond the headroom too; otherwise nowhere.
+fn beyond_marked_from(h: &crate::rendered::HdrHistogram, headroom: f32) -> Option<f32> {
+    let shown = headroom.log2();
+    if shown < HDR_SPAN {
+        return Some(shown);
+    }
+    let last = HDR_SPAN - 1. / crate::rendered::HDR_BINS_PER_STOP as f32;
+    h.above(shown).iter().any(|&n| n > 0).then_some(last)
+}
 
 /// Where `stops` above graphics white falls across an HDR histogram:
 /// [`SDR_SHARE`] at white, 1 at [`HDR_SPAN`] and beyond.
@@ -1475,17 +1491,20 @@ fn hdr_columns(h: &crate::rendered::HdrHistogram) -> Vec<Column> {
     use crate::rendered::HDR_BINS_PER_STOP;
     let per = HDR_BINS_PER_STOP as f32;
     let n = ((HDR_SPAN * per) as usize).clamp(1, h.hdr[0].len());
-    let bins = h.hdr.map(|c| {
-        let mut kept = c[..n].to_vec();
-        kept[n - 1] += c[n..].iter().sum::<u32>();
-        kept
-    });
+    let bins = h.hdr.map(|c| c[..n].to_vec());
     let mut columns = sdr_columns(&h.sdr, 0., SDR_SHARE);
     columns.extend(spread(
         &bins,
         |i| (hdr_x(i as f32 / per), hdr_x((i + 1) as f32 / per)),
         |i| i + 1 < n,
     ));
+    // Light past the span, after smoothing: it piles in the last bar alone.
+    if let Some(last) = columns.last_mut() {
+        let width = ((last.to - last.from) * 256.).max(1e-6);
+        for (count, c) in last.counts.iter_mut().zip(&h.hdr) {
+            *count += c[n..].iter().sum::<u32>() as f32 / width;
+        }
+    }
     columns
 }
 
@@ -1569,6 +1588,50 @@ mod histogram_tests {
             assert!(!columns.last().unwrap().scaled);
         }
     }
+
+    /// Light past the HDR histogram's four stops piles in its last bar only: it
+    /// spreads into no other bar and sets no scale, however much of it there is.
+    #[test]
+    fn light_past_four_stops_stays_in_the_last_bar() {
+        let mut pixels = vec![[40.; 3]; 4000];
+        pixels.extend(vec![[0.5; 3]; 20]);
+        let master = crate::rendered::HdrImage {
+            width: pixels.len() as u32,
+            height: 1,
+            pixels,
+            peak: 256.,
+        };
+        let columns = hdr_columns(&master.histogram());
+        let n = columns.len();
+        assert_eq!(columns[n - 2].counts, [0.; 3], "spread before the last bar");
+        assert!(columns[n - 1].counts.iter().all(|&c| c > 0.));
+        let scale = columns
+            .iter()
+            .filter(|c| c.scaled)
+            .flat_map(|c| c.counts)
+            .fold(0f32, f32::max);
+        assert!(scale <= 20., "{scale}");
+    }
+
+    /// Where the display shows four stops or more, what it can't show of the light
+    /// piled past them is still marked, at the last bar; light within it isn't.
+    #[test]
+    fn light_past_the_headroom_in_the_last_bar_is_marked() {
+        let master = |v: f32| {
+            crate::rendered::HdrImage {
+                width: 1,
+                height: 1,
+                pixels: vec![[v; 3]],
+                peak: 256.,
+            }
+            .histogram()
+        };
+        let last = HDR_SPAN - 1. / crate::rendered::HDR_BINS_PER_STOP as f32;
+        assert_eq!(beyond_marked_from(&master(3.), 2.), Some(1.));
+        assert_eq!(beyond_marked_from(&master(40.), 32.), Some(last));
+        assert_eq!(beyond_marked_from(&master(20.), 32.), None);
+        assert_eq!(beyond_marked_from(&master(3.), 32.), None);
+    }
 }
 
 #[cfg(test)]
@@ -1614,6 +1677,10 @@ mod tests {
         // Flattened at a limit below the end (2.3 stops): unlit.
         let flat = master(vec![[0.5; 3], [4.9; 3]], 2f32.powf(2.3));
         assert_eq!(light(&sdr, Some(&flat), ClipSide::Highlights), None);
+        // Neutral light flattened right at four stops, which the conversion to the
+        // histogram's primaries rounds a hair either way: unlit.
+        let at_end = master(vec![[0.5; 3], [16.; 3]], 16.);
+        assert_eq!(light(&sdr, Some(&at_end), ClipSide::Highlights), None);
         let crushed = master(vec![[0.; 3]], 256.);
         assert!(light(&sdr, Some(&crushed), ClipSide::Shadows).is_some());
         // The SDR histogram standing in while the HDR one renders lights nothing.

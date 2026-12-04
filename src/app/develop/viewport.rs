@@ -563,6 +563,9 @@ impl Editor {
                 }
             }
         }
+        // Whether a region was drawn, turned or not, the GPU's master over it or not:
+        // what lies under the HDR overlay there (`Editor::cpu_overlay_needed`).
+        let mut region_drawn = false;
         // A region rendered before a turn (and no flip), with no whole render to
         // show instead, is drawn turned where it now sits until the one for the
         // turn lands.
@@ -584,9 +587,9 @@ impl Editor {
                 rect.min + Vec2::new(n[2], n[3]) * rect.size(),
             );
             painter.add(turned_image(region.id(), turned, region_turns));
+            region_drawn = true;
         }
         let mut gpu_region = None;
-        let mut region_drawn = false;
         // Nor over the whole render shown in Crop, while the region was rendered at
         // another angle: it would hide the turn (including when turning back to the whole
         // render's own angle). Below Fit, Crop renders only regions, so one at the angle
