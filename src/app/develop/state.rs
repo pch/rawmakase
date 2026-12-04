@@ -1133,6 +1133,13 @@ impl PreviewState {
                 *slot = None;
             }
         }
+        // A slider's Alt view the GPU presented goes with its frame, and the note
+        // naming it with the last of them.
+        self.texture_alt_view &= self.texture.is_some();
+        self.region_alt_view &= self.region.is_some();
+        if !self.texture_alt_view && !self.region_alt_view {
+            self.shown_threshold_hdr = None;
+        }
     }
 }
 impl ViewState {

@@ -1987,3 +1987,43 @@ fn the_basic_note_names_the_hdr_threshold_view_shown() {
     e.preview.clear_document();
     assert!(!threshold(&e), "the photo let go");
 }
+
+/// A renderer that resets lets go of its presented frames (`Event::RendererReset`),
+/// an HDR threshold view's among them now that the GPU presents it, and with them
+/// the Basic panel's note naming the view: the canvas no longer shows it.
+#[test]
+fn a_renderer_reset_lets_go_of_a_presented_hdr_threshold_view_and_its_note() {
+    use crate::app::develop::hdr_preview::Presentation;
+    use crate::rendered::ClipSide;
+    let ctx = egui::Context::default();
+    let mut e = hdr_editor(&ctx);
+    let judge = crate::develop::HdrThreshold {
+        headroom: 2.,
+        visualize: false,
+    };
+    for zoomed in [false, true] {
+        let frame = Some(crate::app::develop::state::Picture::presented(
+            egui::TextureId::User(1),
+            [16, 12],
+        ));
+        if zoomed {
+            e.preview.region = frame;
+            e.preview.region_alt_view = true;
+        } else {
+            e.preview.texture = frame;
+            e.preview.texture_alt_view = true;
+        }
+        e.preview.shown_threshold_hdr = Some((ClipSide::Highlights, judge));
+        assert!(matches!(
+            e.hdr_presentation(),
+            Presentation::Threshold { .. }
+        ));
+        e.preview.forget_presented();
+        assert!(e.preview.texture.is_none() && e.preview.region.is_none());
+        assert!(
+            !matches!(e.hdr_presentation(), Presentation::Threshold { .. }),
+            "zoomed {zoomed}: the view's frame is gone"
+        );
+        assert!(!e.preview.texture_alt_view && !e.preview.region_alt_view);
+    }
+}
