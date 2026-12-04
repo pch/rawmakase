@@ -451,8 +451,19 @@ backend only with its feature (`metal`, `vulkan`, `dx12`, none by default; the
 app turns on all three) and opens a device only as it is told
 (`develop::gpu::Options`, which the desktop's `environment::gpu_options` builds
 from wgpu's variables at startup), so a library build without a backend renders
-on the CPU and reads no GPU variable. Headless UI tests and the
-legacy `worker::renderer` entry point remain CPU-only. Domain color processing
+on the CPU and reads no GPU variable. `develop::gpu::Processor` supports both a
+shared UI device (`Processor::with_device`, which guards submissions and 2 ms
+poll slices with the global `SURFACE` lock for `egui-wgpu` resize safety) and a
+dedicated compute device (`Processor::new`, which bypasses `SURFACE` locking
+and poll slicing). Presented viewport, minimap, and HDR GPU targets are
+returned as ref-counted `gpu::TextureLease` handles (with `gpu::WeakTextureId`
+slot identities) so the pool reclaims a slot only once no frontend holds a
+lease. `app::worker::renderer` emits UI-agnostic `PreviewSurface` frames
+(`CpuRgb8`, `GpuLease`, `ReadbackRgba8`) and `app::develop::hdr_preview`
+produces UI-agnostic `CpuHdrFrame` buffers; `app::shell::presentation` is the
+thin `egui-wgpu` adapter that registers leased textures, uploads CPU HDR
+frames, and garbage-collects expired leases at the start of each frame.
+Headless UI tests and the `RenderBackend::Cpu` entry point remain CPU-only. Domain color processing
 and RAW development keep the CPU pipeline as the authoritative reference: the GPU
 preview port covers recipes resolved with a camera profile, and everything else
 renders on the CPU. For exports, `develop::ExportBackend` provides a separate

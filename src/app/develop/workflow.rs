@@ -636,7 +636,6 @@ impl Editor {
                 scope: self.view.vectorscope.shown,
                 overlay,
                 ai,
-                drawn: self.preview.presented(),
                 hdr,
                 measure_crop,
             });
@@ -687,24 +686,58 @@ impl Editor {
         self.preview.embedded = false;
         self.preview.stand_in = None;
     }
-    /// A GPU render, presented into textures the renderer registered.
-    pub(in crate::app) fn set_presented(
+    /// An 8-bit RGBA readback render (from [`crate::app::worker::PreviewSurface::ReadbackRgba8`]).
+    pub(in crate::app) fn set_rgba_pixels(
         &mut self,
+        ctx: &egui::Context,
         region: bool,
-        (id, size): (egui::TextureId, [usize; 2]),
-        navigator: Option<(egui::TextureId, [usize; 2])>,
-        hdr: Option<crate::app::worker::HdrTexture>,
+        [w, h]: [u32; 2],
+        rgba: &[u8],
         orientation: Option<Orientation>,
     ) {
-        let mut picture = Some(Picture::presented_with(id, size, hdr));
+        let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba);
+        if region {
+            Picture::upload(&mut self.preview.region, ctx, "photo region", image);
+            oriented(&mut self.preview.region, orientation);
+            self.preview.stand_in = None;
+            return;
+        }
+        Picture::upload(&mut self.preview.texture, ctx, "photo", image);
+        oriented(&mut self.preview.texture, orientation);
+        self.preview.embedded = false;
+        self.preview.stand_in = None;
+    }
+    /// A GPU render backed by ref-counted [`crate::develop::gpu::TextureLease`]s,
+    /// registered through the `egui` presentation adapter so each displayed
+    /// [`Picture`] keeps its pooled texture pinned.
+    pub(in crate::app) fn set_presented_lease(
+        &mut self,
+        region: bool,
+        sdr: crate::develop::gpu::TextureLease,
+        navigator: Option<crate::develop::gpu::TextureLease>,
+        hdr: Option<crate::app::worker::GpuHdrLease>,
+        orientation: Option<Orientation>,
+    ) {
+        let Some((id, size)) = self.presentation.present_lease(&sdr) else {
+            return;
+        };
+        let hdr = hdr.and_then(|h| {
+            let (id, size) = self.presentation.present_lease(&h.texture)?;
+            Some(crate::app::develop::state::PresentedHdr::from_lease(
+                id, size, h.headroom, h.texture,
+            ))
+        });
+        let mut picture = Some(Picture::presented_lease(id, size, sdr, hdr));
         oriented(&mut picture, orientation);
         if region {
             self.preview.region = picture;
             self.preview.stand_in = None;
             return;
         }
-        if let Some((id, size)) = navigator.filter(|_| self.fills_navigator()) {
-            self.preview.navigator = Some(Picture::presented(id, size));
+        if let Some(nav) = navigator.filter(|_| self.fills_navigator())
+            && let Some((nav_id, nav_size)) = self.presentation.present_lease(&nav)
+        {
+            self.preview.navigator = Some(Picture::presented_lease(nav_id, nav_size, nav, None));
             oriented(&mut self.preview.navigator, orientation);
         }
         self.preview.texture = picture;

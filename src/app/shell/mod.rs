@@ -15,6 +15,7 @@ pub(in crate::app) mod messages;
 #[cfg(any(target_os = "macos", test))]
 pub(in crate::app) mod native_menu;
 pub(in crate::app) mod panels;
+pub(in crate::app) mod presentation;
 pub(in crate::app) mod report_issue;
 pub(in crate::app) mod shortcuts;
 pub(in crate::app) mod undo;

@@ -1780,7 +1780,6 @@ fn gpu_export_matches_develop_100_percent_preview() -> Result<()> {
         scope: None,
         samples: true,
         pixels: false,
-        drawn: Vec::new(),
     };
     let Output::Frame(frame) =
         preview.render_to(&im, &r, 0, None, Cancel::NEVER, Some(&display))?

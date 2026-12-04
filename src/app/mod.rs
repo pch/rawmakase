@@ -90,8 +90,9 @@ pub(crate) struct Editor {
     /// The Looks tab's tiles, kept apart from the presets' so each tab keeps its own.
     look_thumbnails: crate::app::presets::thumbnails::Thumbnails,
     looks: crate::app::develop::state::LookBrowser,
-    /// The window's wgpu state this frame, for the HDR preview's texture.
-    render_state: Option<eframe::egui_wgpu::RenderState>,
+    /// `egui-wgpu` presentation adapter mapping GPU texture leases and CPU HDR
+    /// frames to native `egui::TextureId`s.
+    presentation: crate::app::shell::presentation::Presentation,
     /// Reads the window's display's HDR headroom.
     headroom: crate::app::shell::display::HeadroomReader,
     clipboard: Option<crate::app::develop::settings_transfer::Clipboard>,
@@ -264,12 +265,23 @@ impl Editor {
         // than only its fonts, so panels sized for their labels grow with them.
         follow_text_scale(&cc.egui_ctx);
         library::remember_drives_in(crate::environment::data_dir().join("drives.json"));
+        let render_backend = match &cc.wgpu_render_state {
+            Some(state) => worker::RenderBackend::GpuShared(Box::new(worker::SharedGpuDevice {
+                device: state.device.clone(),
+                queue: state.queue.clone(),
+                adapter: state.adapter.get_info(),
+            })),
+            None => worker::RenderBackend::GpuDedicated {
+                present_leases: false,
+            },
+        };
         let mut editor = Self::with_backend(
             &cc.egui_ctx,
             path,
             session,
             Some(crate::environment::data_dir().join("session.json")),
-            worker::RenderBackend::Gpu(cc.wgpu_render_state.clone()),
+            render_backend,
+            cc.wgpu_render_state.clone(),
             libraries,
         );
         editor.controls = crate::app::shell::automation::Hub::start(&cc.egui_ctx);
@@ -308,6 +320,7 @@ impl Editor {
             session,
             session_file,
             worker::RenderBackend::Cpu,
+            None,
             crate::environment::libraries(),
         );
         // The models folder is this computer's own and never moves with
@@ -325,6 +338,7 @@ impl Editor {
         session: crate::app::preferences::session::Session,
         session_file: Option<PathBuf>,
         backend: worker::RenderBackend,
+        render_state: Option<eframe::egui_wgpu::RenderState>,
         libraries: crate::libraries::Libraries,
     ) -> Self {
         crate::app::ui::theme::apply(
@@ -386,16 +400,13 @@ impl Editor {
             &session,
             session_file.is_some().then_some(ctx),
         );
-        let gpu = match &backend {
-            worker::RenderBackend::Gpu(Some(render_state)) => {
-                let (format, color_space) = render_state.surface_format();
-                Some(crate::diagnostics::Gpu::from_adapter(
-                    &render_state.adapter.get_info(),
-                    crate::diagnostics::surface(format, color_space),
-                ))
-            }
-            _ => None,
-        };
+        let gpu = render_state.as_ref().map(|render_state| {
+            let (format, color_space) = render_state.surface_format();
+            crate::diagnostics::Gpu::from_adapter(
+                &render_state.adapter.get_info(),
+                crate::diagnostics::surface(format, color_space),
+            )
+        });
         let report_issue = crate::app::shell::report_issue::ReportIssue::new(gpu);
         let last = session
             .last_path
@@ -557,7 +568,7 @@ impl Editor {
                 },
                 ..Default::default()
             },
-            render_state: None,
+            presentation: crate::app::shell::presentation::Presentation::new(render_state),
             headroom: Default::default(),
             clipboard: None,
             previous_settings: None,
@@ -872,11 +883,14 @@ impl eframe::App for Editor {
         self.headroom.focus(ui.ctx().input(|i| i.focused));
         self.view.hdr_display =
             crate::app::shell::display::HdrDisplay::of(frame, &mut self.headroom);
-        self.render_state = frame.wgpu_render_state().cloned();
+        self.presentation
+            .set_render_state(frame.wgpu_render_state());
+        self.presentation.gc_leases();
         self.view.hdr_shown = false;
         self.draw(ui);
         // HDR previews the frame didn't draw are of views that are gone.
-        self.hdr_preview.sweep(self.render_state.as_ref());
+        self.hdr_preview.sweep();
+        self.presentation.sweep_hdr(&self.hdr_preview);
         // The Tone Curve's histogram, when no panel showed it.
         self.curve_histogram.sweep();
         // The vectorscope and its Reference View ghost, when they didn't show.
@@ -906,7 +920,7 @@ impl eframe::App for Editor {
         // unless it can't watch them.
         let polled = !display_changes_announced;
         let windows_float = cfg!(windows)
-            && self.render_state.as_ref().is_some_and(|s| {
+            && self.presentation.render_state().is_some_and(|s| {
                 s.target_color_space == wgpu::SurfaceColorSpace::ExtendedSrgbLinear
             });
         if (self.view.hdr_shown && polled)

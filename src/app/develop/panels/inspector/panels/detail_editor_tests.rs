@@ -223,7 +223,7 @@ fn a_sharpening_view_render_keeps_histogram_scope_and_samples() {
     e.tx.send(crate::app::worker::Event::Rendered {
         id,
         pane: crate::app::worker::Pane::After,
-        preview: crate::app::worker::Preview::Pixels {
+        preview: crate::app::worker::PreviewSurface::CpuRgb8 {
             image: crate::rendered::Rendered {
                 width: 4,
                 height: 4,

@@ -470,7 +470,7 @@ impl Editor {
         // is due at that headroom; the CPU's renders where there is none.
         let due = self.hdr_preview_due();
         let gpu_hdr = |picture: &crate::app::develop::state::Picture| {
-            gpu_hdr_for(Some(picture), due.as_ref().ok())
+            gpu_hdr_for(Some(picture), due.as_ref().ok()).map(|h| h.id)
         };
         // A turn changes the shown aspect before the render for it lands: the old
         // render is drawn turned with it, its crop turned as `turn` turns it, and
@@ -534,12 +534,12 @@ impl Editor {
             match whole_angle.filter(|then| *then != recipe.straighten) {
                 Some(from) => {
                     let clipped = painter.with_clip_rect(panes.after.clip.intersect(rect));
-                    for id in std::iter::once(texture.id()).chain(hdr.map(|h| h.id)) {
+                    for id in std::iter::once(texture.id()).chain(hdr) {
                         clipped.add(straightened_image(id, rect, from, recipe.straighten));
                     }
                 }
                 None => {
-                    for id in std::iter::once(texture.id()).chain(hdr.map(|h| h.id)) {
+                    for id in std::iter::once(texture.id()).chain(hdr) {
                         clipped.add(turned_image(id, at, turns));
                     }
                 }
@@ -577,7 +577,7 @@ impl Editor {
         if let (Some(region), Some(at), false) = (&region_texture, region_rect, region_held) {
             let hdr = gpu_hdr(region);
             gpu_region = hdr.is_some();
-            for id in std::iter::once(region.id()).chain(hdr.map(|h| h.id)) {
+            for id in std::iter::once(region.id()).chain(hdr) {
                 painter.image(id, at, uv, Color32::WHITE);
             }
         }
@@ -1326,10 +1326,10 @@ pub(in crate::app) fn straightened_image(
 
 /// The GPU's HDR master preview presented with `picture`, when it is the master `due`
 /// shows at the same headroom.
-pub(in crate::app) fn gpu_hdr_for(
-    picture: Option<&crate::app::develop::state::Picture>,
+pub(in crate::app) fn gpu_hdr_for<'a>(
+    picture: Option<&'a crate::app::develop::state::Picture>,
     due: Option<&HdrDue>,
-) -> Option<crate::app::worker::HdrTexture> {
+) -> Option<&'a crate::app::develop::state::PresentedHdr> {
     let due = due?;
     picture?.hdr().filter(|h| h.headroom == due.key.headroom())
 }
@@ -1555,7 +1555,7 @@ impl crate::app::Editor {
         g: &Geometry,
     ) {
         use crate::app::develop::hdr_preview::{Part, Slot};
-        let (Ok(due), Some(state)) = (self.hdr_overlay_due(), self.render_state.clone()) else {
+        let (Ok(due), true) = (self.hdr_overlay_due(), self.presentation.has_render_state()) else {
             return;
         };
         let (slot, other) = match due.key.part() {
@@ -1565,14 +1565,20 @@ impl crate::app::Editor {
         self.hdr_preview
             .request(slot, due.key.clone(), due.image.clone());
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
-        let shown = self.hdr_preview.texture(slot, &due.key, &state);
+        let shown = self
+            .hdr_preview
+            .frame(slot, &due.key)
+            .and_then(|frame| self.presentation.hdr_texture(slot, &frame));
         // While a region renders, the whole photo's overlay of the same edit shows,
         // coarser, rather than none. Not under the region's own: its clear pixels
         // would show the coarser colors through.
         if let Some(under) = &due.under {
             self.hdr_preview.keep(other);
             if shown.is_none()
-                && let Some(id) = self.hdr_preview.texture(other, under, &state)
+                && let Some(id) = self
+                    .hdr_preview
+                    .frame(other, under)
+                    .and_then(|frame| self.presentation.hdr_texture(other, &frame))
             {
                 painter.image(id, hdr_drawn_at(rect, g, under.part()), uv, Color32::WHITE);
             }
@@ -1709,33 +1715,40 @@ impl crate::app::Editor {
             self.view.hdr_shown = true;
             return;
         }
-        let Some(state) = self.render_state.clone() else {
+        if !self.presentation.has_render_state() {
             return;
-        };
+        }
         let (slot, other) = due.slots(side);
         self.hdr_preview
             .request(slot, due.key.clone(), due.image.clone());
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
-        let draw = |preview: &mut crate::app::develop::hdr_preview::HdrPreview,
-                    slot,
-                    key: &crate::app::develop::hdr_preview::Key| {
-            let at = hdr_drawn_at(rect, g, key.part());
-            if let Some(id) = preview.texture(slot, key, &state) {
-                painter.image(id, at, uv, Color32::WHITE);
-            }
-        };
         // The SDR rendition's own region is drawn over its whole photo; an HDR one
         // under it would hide it. So the whole photo's preview shows under a region
         // only with the region's.
-        let shown = self.hdr_preview.texture(slot, &due.key, &state).is_some();
+        let shown = self
+            .hdr_preview
+            .frame(slot, &due.key)
+            .and_then(|frame| self.presentation.hdr_texture(slot, &frame));
         // Under a region the GPU's whole photo may already show; then not the CPU's.
         if let Some(under) = due.under.as_ref().filter(|_| !gpu.whole) {
             self.hdr_preview.keep(other);
-            if shown {
-                draw(&mut self.hdr_preview, other, under);
+            if shown.is_some()
+                && let Some(id) = self
+                    .hdr_preview
+                    .frame(other, under)
+                    .and_then(|frame| self.presentation.hdr_texture(other, &frame))
+            {
+                painter.image(id, hdr_drawn_at(rect, g, under.part()), uv, Color32::WHITE);
             }
         }
-        draw(&mut self.hdr_preview, slot, &due.key);
+        if let Some(id) = shown {
+            painter.image(
+                id,
+                hdr_drawn_at(rect, g, due.key.part()),
+                uv,
+                Color32::WHITE,
+            );
+        }
         // EDR stays on while an edit's preview is re-rendered: macOS ramps the
         // display's headroom when it is switched, and the next preview needs it.
         if self.hdr_preview.failure(slot, &due.key).is_none() {
