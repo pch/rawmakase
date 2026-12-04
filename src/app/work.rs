@@ -156,7 +156,7 @@ const WORK: &[Row] = &[
         status: None,
         slows_previews: false,
         pauses_checksums: false,
-        stop: Some(|e, _| vec![e.hdr_preview.stop()]),
+        stop: Some(|e, _| vec![e.core.hdr_preview.stop()]),
     },
     // Develop's HDR histogram, on a worker of its own.
     Row {
@@ -166,7 +166,7 @@ const WORK: &[Row] = &[
         status: None,
         slows_previews: false,
         pauses_checksums: false,
-        stop: Some(|e, _| vec![e.hdr_histogram.stop()]),
+        stop: Some(|e, _| vec![e.core.hdr_histogram.stop()]),
     },
     // The Tone Curve panel's histogram, on a worker of its own.
     Row {
@@ -176,7 +176,7 @@ const WORK: &[Row] = &[
         status: None,
         slows_previews: false,
         pauses_checksums: false,
-        stop: Some(|e, _| vec![e.curve_histogram.stop()]),
+        stop: Some(|e, _| vec![e.core.curve_histogram.stop()]),
     },
     // Develop's vectorscope and its Reference View ghost, each on a worker of its
     // own.

@@ -350,6 +350,14 @@ impl MaskTool {
     pub(in crate::app) fn hovered(&self) -> Option<usize> {
         self.hovered_pin.or(self.hovered_row)
     }
+    /// Sets the mask hovered via its pin on the viewport.
+    pub(in crate::app) fn set_hovered_pin(&mut self, index: Option<usize>) {
+        self.hovered_pin = index;
+    }
+    /// Sets the mask hovered via its row in the Masks panel.
+    pub(in crate::app) fn set_hovered_row(&mut self, index: Option<usize>) {
+        self.hovered_row = index;
+    }
     /// Forgets what the pointer was over.
     pub(in crate::app) fn leave(&mut self) {
         self.hovered_pin = None;
@@ -709,6 +717,7 @@ impl Editor {
             _ => None,
         };
         let (alt, shift) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift));
+        self.egui_views.mask_overlay = true;
         self.view.masking.hovered_pin = pointer
             .filter(|p| view_clip.contains(*p))
             .and_then(near_pin);
@@ -1585,11 +1594,13 @@ impl Editor {
         });
     }
     fn mask_list(&mut self, ui: &mut egui::Ui) {
+        self.egui_views.mask_panel = true;
         let palette = theme::palette(ui.ctx());
         let selected = self.selected_mask();
         let mut select = None;
         let mut rename = None;
         let mut select_component = None;
+        let mut hovered_row = None;
         let masks = self.document.edit.recipe().masks.clone();
         let pass = ui.ctx().cumulative_pass_nr();
         self.view.masking.expire_rename(pass);
@@ -1599,7 +1610,7 @@ impl Editor {
                 let (rect, response) =
                     ui.allocate_exact_size(Vec2::new(width, 24.), Sense::click());
                 if response.hovered() {
-                    self.view.masking.hovered_row = Some(i);
+                    hovered_row = Some(i);
                 }
                 let active = selected == Some(i);
                 response.widget_info(|| {
@@ -1760,6 +1771,7 @@ impl Editor {
                 self.mask_actions(ui, i);
             }
         }
+        self.view.masking.hovered_row = hovered_row;
         if let Some(i) = select {
             let component = i.filter(|i| !masks[*i].components.is_empty()).map(|_| 0);
             self.select_mask(i, component);

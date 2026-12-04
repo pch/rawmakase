@@ -526,6 +526,7 @@ mod view_tests {
         /// A frame given `events`, a tenth of a second after the last.
         fn frame(&mut self, events: Vec<egui::Event>) -> accesskit::TreeUpdate {
             self.time += 0.1;
+            self.editor.egui_views.before_peek = false;
             let mut output = self.ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(
@@ -539,7 +540,9 @@ mod view_tests {
                 |ui| self.editor.toolbar(ui),
             );
             // As the window does after the toolbar.
-            self.editor.end_before_peek_not_drawn();
+            if !self.editor.egui_views.before_peek {
+                self.editor.end_before_peek();
+            }
             output.textures_delta.clear();
             output
                 .platform_output
@@ -743,7 +746,7 @@ mod view_tests {
             |_| {},
         );
         t.time += 0.1;
-        t.editor.end_before_peek_not_drawn();
+        t.editor.end_before_peek();
         assert_eq!(t.editor.view.compare, Compare::Off, "the peek ended");
         t.editor.set_compare(Compare::BeforeOnly);
         t.frame(vec![]);
@@ -803,7 +806,7 @@ mod view_tests {
             |_| {},
         );
         output.textures_delta.clear();
-        t.editor.end_before_peek_not_drawn();
+        t.editor.end_before_peek();
         assert_eq!(t.editor.view.compare, Compare::Off);
         assert!(
             t.editor.preview.task.id() > before_render,

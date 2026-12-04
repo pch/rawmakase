@@ -1655,10 +1655,13 @@ impl crate::app::Editor {
             Part::Region(_) => (Slot::OverlayRegion, Slot::OverlayWhole),
             Part::Whole(_) => (Slot::OverlayWhole, Slot::OverlayRegion),
         };
-        self.hdr_preview
+        self.egui_views.hdr_slots[slot.lane()] = true;
+        self.core
+            .hdr_preview
             .request(slot, due.key.clone(), due.image.clone());
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
         let shown = self
+            .core
             .hdr_preview
             .frame(slot, &due.key)
             .and_then(|frame| self.presentation.hdr_texture(slot, &frame));
@@ -1666,9 +1669,10 @@ impl crate::app::Editor {
         // coarser, rather than none. Not under the region's own: its clear pixels
         // would show the coarser colors through.
         if let Some(under) = &due.under {
-            self.hdr_preview.keep(other);
+            self.egui_views.hdr_slots[other.lane()] = true;
             if shown.is_none()
                 && let Some(id) = self
+                    .core
                     .hdr_preview
                     .frame(other, under)
                     .and_then(|frame| self.presentation.hdr_texture(other, &frame))
@@ -1773,9 +1777,9 @@ impl crate::app::Editor {
             },
             Ok(due) => {
                 let (slot, _) = due.slots(side);
-                match self.hdr_preview.failure(slot, &due.key) {
+                match self.core.hdr_preview.failure(slot, &due.key) {
                     Some(e) => Presentation::Failed(e.to_owned()),
-                    None if self.hdr_preview.shows(slot, &due.key) => Presentation::Hdr {
+                    None if self.core.hdr_preview.shows(slot, &due.key) => Presentation::Hdr {
                         stops: self.view.hdr_display.headroom.log2(),
                     },
                     None => Presentation::Rendering,
@@ -1786,8 +1790,8 @@ impl crate::app::Editor {
     /// Draws the HDR master of one side of the viewport over its SDR rendition when
     /// it is `due`: the photo drawn at `rect` with geometry `g`, and, over it, its
     /// 100% region. Each draws once its preview for exactly this edit, part and
-    /// headroom is there; the SDR rendition shows until then. What a side leaves
-    /// unused is released when the frame ends ([`crate::app::develop::hdr_preview::HdrPreview::sweep`]). Asks for EDR (`ViewState::hdr_shown`) whenever a master is due and
+    /// headroom is there; the SDR rendition shows until then. Unused slots are
+    /// released via [`crate::app::develop::hdr_preview::HdrPreview::sync_slots`]. Asks for EDR (`ViewState::hdr_shown`) whenever a master is due and
     /// hasn't failed.
     pub(in crate::app) fn hdr_preview_ui(
         &mut self,
@@ -1812,21 +1816,25 @@ impl crate::app::Editor {
             return;
         }
         let (slot, other) = due.slots(side);
-        self.hdr_preview
+        self.egui_views.hdr_slots[slot.lane()] = true;
+        self.core
+            .hdr_preview
             .request(slot, due.key.clone(), due.image.clone());
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
         // The SDR rendition's own region is drawn over its whole photo; an HDR one
         // under it would hide it. So the whole photo's preview shows under a region
         // only with the region's.
         let shown = self
+            .core
             .hdr_preview
             .frame(slot, &due.key)
             .and_then(|frame| self.presentation.hdr_texture(slot, &frame));
         // Under a region the GPU's whole photo may already show; then not the CPU's.
         if let Some(under) = due.under.as_ref().filter(|_| !gpu.whole) {
-            self.hdr_preview.keep(other);
+            self.egui_views.hdr_slots[other.lane()] = true;
             if shown.is_some()
                 && let Some(id) = self
+                    .core
                     .hdr_preview
                     .frame(other, under)
                     .and_then(|frame| self.presentation.hdr_texture(other, &frame))
@@ -1844,7 +1852,7 @@ impl crate::app::Editor {
         }
         // EDR stays on while an edit's preview is re-rendered: macOS ramps the
         // display's headroom when it is switched, and the next preview needs it.
-        if self.hdr_preview.failure(slot, &due.key).is_none() {
+        if self.core.hdr_preview.failure(slot, &due.key).is_none() {
             self.view.hdr_shown = true;
         }
     }

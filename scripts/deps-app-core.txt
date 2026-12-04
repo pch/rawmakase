@@ -15,7 +15,9 @@ src/app/core.rs
 src/app/develop/auto_kind.rs
 src/app/develop/autosave.rs
 src/app/develop/clipping.rs
+src/app/develop/curve_histogram.rs
 src/app/develop/gestures.rs
+src/app/develop/hdr_histogram.rs
 src/app/develop/hdr_preview.rs
 src/app/develop/ops.rs
 src/app/develop/stand_in.rs

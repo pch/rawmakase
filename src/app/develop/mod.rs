@@ -16,6 +16,7 @@ pub(in crate::app) mod curve_histogram;
 pub(in crate::app) mod editing;
 pub(in crate::app) mod gestures;
 pub(in crate::app) mod hdr_histogram;
+mod hdr_histogram_editor;
 pub(in crate::app) mod hdr_preview;
 pub(in crate::app) mod lensfun;
 pub(in crate::app) mod model_installer;

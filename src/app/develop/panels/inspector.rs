@@ -261,6 +261,7 @@ impl Editor {
         // Clipping triangles, as Lightroom's: each lit in the colors of the
         // channels clipping at its end; a click toggles its warning, hovering
         // shows it while the pointer stays, and J toggles both.
+        let mut hovered_clip = None;
         for (side, ClipTriangle { corner, dir, hit }) in ClipSide::BOTH.into_iter().zip(triangles) {
             let left = side == ClipSide::Shadows;
             let response = ui
@@ -274,7 +275,7 @@ impl Editor {
                 self.view.clipping.toggle(side);
             }
             if response.hovered() {
-                self.view.clipping.set_hover(Some(side));
+                hovered_clip = Some(side);
             }
             let on = self.view.clipping.is_on(side);
             let lit = match (&hdr, side) {
@@ -313,6 +314,8 @@ impl Editor {
                 },
             ));
         }
+        self.view.clipping.set_hover(hovered_clip);
+        self.egui_views.histogram = true;
         // The region and its value take the EXIF line's place, as in Lightroom.
         let region_text = region.map(|region| {
             format!(
@@ -778,10 +781,12 @@ impl Editor {
         let mut requests = panels::Requests::default();
         let mut draft = self.document.edit.recipe().clone();
         let mut step = crate::app::develop::step_name::StepName::default();
+        let mut curve_histogram_drawn = false;
         crate::app::ui::widgets::take_peeked(ui);
         {
             let view = &mut self.view;
-            let curve_histograms = &mut self.curve_histogram;
+            view.alt_view = None;
+            let curve_histograms = &mut self.core.curve_histogram;
             let photo = self.document.colors();
             let r = &mut draft;
             let step = &mut step;
@@ -800,6 +805,7 @@ impl Editor {
                 r,
                 view,
                 || {
+                    curve_histogram_drawn = true;
                     curve_histogram_due
                         .and_then(|(key, image)| curve_histograms.shown(key, image).map(|h| h.bins))
                         .unwrap_or(output_histogram)
@@ -842,6 +848,8 @@ impl Editor {
                 &palette,
             ));
         }
+        self.egui_views.detail = true;
+        self.egui_views.curve_histogram |= curve_histogram_drawn;
         ui.add_space(space::XXL);
         let peeked = crate::app::ui::widgets::take_peeked(ui);
         let mut profile_changed = false;
@@ -866,6 +874,22 @@ impl Editor {
             );
         }
         self.carry_out(requests, profile_changed, ui, &adobe, adobe_key);
+    }
+    /// The Tone Curve histogram due for the edit shown: its key and the decoded
+    /// photo, or `None` while the photo opens.
+    pub(in crate::app) fn curve_histogram_due(
+        &self,
+    ) -> Option<(
+        crate::app::develop::curve_histogram::Key,
+        std::sync::Arc<crate::camera_data::CameraImage>,
+    )> {
+        let image = self.document.full()?;
+        let recipe = self.effective_recipe();
+        let ai = self.shown_ai_source(image, &recipe.ai_denoise);
+        Some((
+            crate::app::develop::curve_histogram::Key::new(image, &recipe, ai.as_ref()),
+            image.clone(),
+        ))
     }
     /// Carries out what the Develop panels asked for this frame.
     fn carry_out(

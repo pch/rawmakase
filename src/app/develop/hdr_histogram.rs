@@ -12,12 +12,10 @@
 //! photo stays, as the SDR histogram stays until its next render; another photo's
 //! never shows. Where the master is refused the SDR histogram shows, with the
 //! reason.
-use crate::app::worker::Latest;
+use crate::app::worker::latest::Latest;
 use crate::camera_data::CameraImage;
 use crate::model::recipe::Recipe;
 use crate::rendered::{HdrHistogram, HdrImage};
-#[cfg(test)]
-use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -128,7 +126,7 @@ impl HdrHistograms {
         }
     }
     /// Stops the worker; a render under way is cancelled and dropped.
-    pub(in crate::app) fn stop(&mut self) -> crate::app::task::Stopping {
+    pub(in crate::app) fn stop(&mut self) -> crate::app::task::lifecycle::Stopping {
         if let Some(cancel) = &self.cancel {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -203,6 +201,10 @@ impl HdrHistograms {
     pub(in crate::app) fn current(&self, key: &Key) -> Option<&Measured> {
         self.measured.as_ref().filter(|m| &m.key == key)
     }
+    #[cfg(test)]
+    pub(in crate::app) fn has_measured(&self) -> bool {
+        self.measured.is_some()
+    }
 }
 
 /// The HDR master of the whole photo `job` names, at [`EDGE`], and its histogram.
@@ -224,46 +226,6 @@ pub(in crate::app) enum Source<'a> {
     Sdr(Option<String>),
     /// The HDR master's.
     Hdr(&'a Measured),
-}
-
-impl crate::app::Editor {
-    /// The HDR histogram due for the edit shown, or why there is none.
-    pub(in crate::app) fn hdr_histogram_due(
-        &self,
-    ) -> Result<(Key, Arc<CameraImage>), &'static str> {
-        // Preview for SDR display shows the SDR rendition's histogram, as the photo.
-        if self.view.sdr_preview {
-            return Err(crate::app::develop::viewport::SDR_PREVIEW);
-        }
-        let image = self.document.full().ok_or("the photo is still opening")?;
-        let recipe = self.effective_recipe();
-        crate::app::develop::viewport::hdr_master_refused(&recipe, image)?;
-        let ai = self.shown_ai_source(image, &recipe.ai_denoise);
-        Ok((Key::new(image, &recipe, ai.as_ref()), image.clone()))
-    }
-    /// What Develop's histogram shows, asking for the HDR histogram it is due.
-    pub(in crate::app) fn histogram_source(&mut self) -> Source<'_> {
-        let due = self.hdr_histogram_due();
-        let (key, image) = match due {
-            Ok(due) => due,
-            Err(why) => {
-                self.hdr_histogram.release();
-                let hdr = self.effective_recipe().hdr.is_active();
-                return Source::Sdr(hdr.then(|| why.to_owned()));
-            }
-        };
-        self.hdr_histogram.request(key.clone(), image);
-        match self.hdr_histogram.shown(&key) {
-            Shown::Current(m) | Shown::Earlier(m) => Source::Hdr(m),
-            Shown::Rendering => Source::Sdr(Some("the HDR histogram is rendering".into())),
-            Shown::Failed(e) => Source::Sdr(Some(format!("the HDR histogram failed: {e}"))),
-        }
-    }
-    /// The master measured for the edit as it is now, if there is one.
-    pub(in crate::app) fn hdr_histogram_master(&self) -> Option<&HdrImage> {
-        let (key, _) = self.hdr_histogram_due().ok()?;
-        self.hdr_histogram.current(&key).map(|m| &m.master)
-    }
 }
 
 /// How the highlight triangle reads an HDR histogram on a display with `headroom`
@@ -301,8 +263,27 @@ mod tests {
         recipe
     }
 
-    fn photo(ctx: &egui::Context) -> Arc<CameraImage> {
-        crate::app::testing::editor_with_blue_photo(ctx, Default::default(), false).1
+    fn photo() -> Arc<CameraImage> {
+        let (width, height) = (16, 12);
+        Arc::new(CameraImage {
+            recovered: Default::default(),
+            width,
+            height,
+            pixels: vec![[0.02, 0.08, 0.35]; (width * height) as usize].into(),
+            metadata: crate::camera_data::Metadata {
+                width,
+                height,
+                wb: [1.; 3],
+                daylight_wb: [1.; 3],
+                matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                ..Default::default()
+            },
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+        })
     }
 
     /// Waits at most ten seconds for the worker's result.
@@ -332,8 +313,7 @@ mod tests {
     /// the histogram's size; asking again for the same key renders nothing new.
     #[test]
     fn a_request_measures_the_master_it_names_once() {
-        let ctx = egui::Context::default();
-        let image = photo(&ctx);
+        let image = photo();
         let mut h = HdrHistograms::new(crate::app::shell::host::noop_wake());
         let key = Key::new(&image, &hdr_recipe(), None);
         h.request(key.clone(), image.clone());
@@ -358,8 +338,7 @@ mod tests {
     /// edit's renders.
     #[test]
     fn a_stale_completion_is_dropped() {
-        let ctx = egui::Context::default();
-        let image = photo(&ctx);
+        let image = photo();
         let mut h = HdrHistograms::new(crate::app::shell::host::noop_wake());
         let _ = h.worker.stop();
         let a = Key::new(&image, &hdr_recipe(), None);
@@ -393,8 +372,7 @@ mod tests {
     /// released histogram drops its late result.
     #[test]
     fn another_photo_never_shows_this_ones_histogram() {
-        let ctx = egui::Context::default();
-        let image = photo(&ctx);
+        let image = photo();
         let mut h = HdrHistograms::new(crate::app::shell::host::noop_wake());
         let _ = h.worker.stop();
         let key = Key::new(&image, &hdr_recipe(), None);
@@ -402,13 +380,13 @@ mod tests {
         *h.done.lock().unwrap() = Some((1, Ok(measured(&key, 4.))));
         assert!(matches!(h.shown(&key), Shown::Current(_)));
         // Replaced: the same file decoded again is another photo.
-        let replaced = photo(&ctx);
+        let replaced = photo();
         let other = Key::new(&replaced, &hdr_recipe(), None);
         assert!(matches!(h.shown(&other), Shown::Rendering));
         // Deleted: its key matches no photo opened later.
         drop(image);
         for _ in 0..4 {
-            let next = photo(&ctx);
+            let next = photo();
             assert!(matches!(
                 h.shown(&Key::new(&next, &hdr_recipe(), None)),
                 Shown::Rendering
@@ -437,8 +415,7 @@ mod tests {
             }
             panic!("boom")
         }
-        let ctx = egui::Context::default();
-        let image = photo(&ctx);
+        let image = photo();
         let mut h = HdrHistograms::with_render(crate::app::shell::host::noop_wake(), panics);
         let key = Key::new(&image, &hdr_recipe(), None);
         h.request(key.clone(), image.clone());
@@ -489,72 +466,5 @@ mod tests {
         assert_eq!(HdrHighlights::of(&sdr, 1.), HdrHighlights::None);
         let limited = master(vec![[16.; 3]]);
         assert_eq!(HdrHighlights::of(&limited, 64.), HdrHighlights::Beyond);
-    }
-
-    /// An HDR edit's histogram is its master's on any display, keyed by the photo
-    /// and the edit alone: a headroom change renders nothing. Where it shows no
-    /// HDR preview, the readout reads that master; a refused master falls back to
-    /// the SDR histogram with the reason.
-    #[test]
-    fn an_hdr_edit_has_an_hdr_histogram_on_any_display() {
-        use crate::app::develop::readout::Values;
-        use crate::app::shell::display::HdrDisplay;
-        let ctx = egui::Context::default();
-        let (mut e, _) =
-            crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
-        assert_eq!(e.hdr_histogram_due().err(), Some("HDR is off"));
-        assert!(matches!(e.histogram_source(), Source::Sdr(None)));
-        e.document.edit.setup_mut().hdr.enabled = true;
-        // The default display shows no HDR.
-        let (key, _) = e
-            .hdr_histogram_due()
-            .expect("an HDR histogram on an SDR display");
-        e.view.hdr_display = HdrDisplay {
-            headroom: 4.,
-            potential: 16.,
-            float_surface: true,
-            ..HdrDisplay::default()
-        };
-        assert_eq!(
-            e.hdr_histogram_due().unwrap().0,
-            key,
-            "headroom isn't its key"
-        );
-        e.view.hdr_display = HdrDisplay::default();
-        let start = std::time::Instant::now();
-        loop {
-            match e.histogram_source() {
-                Source::Hdr(m) => {
-                    assert!(m.histogram.total() > 0);
-                    break;
-                }
-                Source::Sdr(why) => {
-                    assert_eq!(why.as_deref(), Some("the HDR histogram is rendering"))
-                }
-            }
-            assert!(start.elapsed().as_secs() < 20, "no HDR histogram");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        // The readout reads the master, with no headroom on this display.
-        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(64., 48.));
-        e.update_readout(Some(egui::Pos2::new(10., 10.)), rect, None);
-        assert!(
-            matches!(
-                e.view.readout.values,
-                Some(Values::Hdr { headroom, .. }) if headroom == 1.
-            ),
-            "{:?}",
-            e.view.readout.values
-        );
-        // Refused in HDR: the SDR histogram, with why, and the master is dropped.
-        e.document.edit.setup_mut().highlights = 20.;
-        assert!(matches!(
-            e.histogram_source(),
-            Source::Sdr(Some(why)) if why == "this edit doesn't render in HDR yet"
-        ));
-        assert!(e.hdr_histogram.measured.is_none());
-        e.update_readout(Some(egui::Pos2::new(10., 10.)), rect, None);
-        assert!(!matches!(e.view.readout.values, Some(Values::Hdr { .. })));
-        let _ = e.hdr_histogram.stop();
     }
 }

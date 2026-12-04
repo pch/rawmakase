@@ -194,11 +194,14 @@ impl Editor {
             })
             .flatten();
         if grid {
+            self.egui_views.look_thumbnails = true;
             self.core
                 .look_thumbnails
                 .begin(now, layout.edge, inputs.as_ref());
             self.look_thumbnail_textures
                 .prune(&self.core.look_thumbnails);
+        } else {
+            self.core.look_thumbnails.set_shown(false);
         }
         // Tiles this far above or below the scrolled view are rendered too, so a
         // short scroll finds them there.

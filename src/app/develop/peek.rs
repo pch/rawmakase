@@ -17,8 +17,6 @@ use eframe::egui;
 #[derive(Default)]
 pub(in crate::app) struct Peek {
     recipe: Option<Recipe>,
-    /// The sliders were drawn this frame, and said whether one is held.
-    drawn: bool,
     /// Clone-based peek recipe reported by a slider panel inside the current
     /// [`Editor::with_peek`] scope.
     reported: Option<Recipe>,
@@ -62,15 +60,14 @@ impl Editor {
             out
         };
         let recipe = self.preview.peek.reported.take();
-        self.preview.peek.drawn = true;
+        self.egui_views.peek = true;
         self.show_peek(recipe);
         out
     }
-    /// Ends a peek whose sliders this frame did not draw.
-    pub(in crate::app) fn end_peek_not_drawn(&mut self) {
-        if !std::mem::take(&mut self.preview.peek.drawn) {
-            self.show_peek(None);
-        }
+    /// Explicitly ends any active slider-label peek (e.g. when the slider panel
+    /// is hidden or Develop is left).
+    pub(in crate::app) fn end_peek(&mut self) {
+        self.show_peek(None);
     }
     pub(in crate::app) fn show_peek(&mut self, recipe: Option<Recipe>) {
         if self.preview.peek.recipe != recipe {

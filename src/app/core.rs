@@ -9,7 +9,10 @@
 //! ratchet.
 use crate::ai_denoise::Service as AiDenoiseService;
 use crate::app::develop::autosave::Autosave;
+use crate::app::develop::curve_histogram::CurveHistograms;
 use crate::app::develop::gestures::GestureLeases;
+use crate::app::develop::hdr_histogram::HdrHistograms;
+use crate::app::develop::hdr_preview::{self, HdrPreview};
 use crate::app::develop::stand_in::StandIns;
 use crate::app::develop::vectorscope::Vectorscopes;
 use crate::app::looks::data::LookBrowser;
@@ -68,6 +71,12 @@ pub(crate) struct AppCore {
     pub(in crate::app) vectorscope: Vectorscopes,
     /// The Reference View photo's scope, and its worker.
     pub(in crate::app) reference_scope: Vectorscopes,
+    /// Develop's HDR preview and its worker.
+    pub(in crate::app) hdr_preview: HdrPreview,
+    /// Develop's HDR histogram and its worker.
+    pub(in crate::app) hdr_histogram: HdrHistograms,
+    /// The Tone Curve panel's histogram of what the curves take in, and its worker.
+    pub(in crate::app) curve_histogram: CurveHistograms,
     /// The Presets panel's tiles in Grid view, and their worker.
     pub(in crate::app) preset_thumbnails: Thumbnails,
     /// The Looks tab's tiles, kept apart from the presets' so each tab keeps its own.
@@ -161,6 +170,9 @@ impl AppCore {
         Self {
             vectorscope: Vectorscopes::new(wake.clone()),
             reference_scope: Vectorscopes::new(wake.clone()),
+            hdr_preview: HdrPreview::new(wake.clone()),
+            hdr_histogram: HdrHistograms::new(wake.clone()),
+            curve_histogram: CurveHistograms::new(wake.clone()),
             preset_thumbnails: Thumbnails::new(wake.clone(), Kind::Preset),
             look_thumbnails: Thumbnails::new(wake.clone(), Kind::Look),
             presets,
@@ -287,14 +299,36 @@ impl AppCore {
         self.profile_library = fingerprint;
     }
 
-    /// Sweeps frame-driven CPU-buffer workers whose views were not drawn this
-    /// frame (`vectorscope`, `reference_scope`, `preset_thumbnails`, and
-    /// `look_thumbnails`).
-    pub(in crate::app) fn sweep_frame_workers(&mut self) {
-        self.vectorscope.sweep();
-        self.reference_scope.sweep();
-        self.preset_thumbnails.sweep();
-        self.look_thumbnails.sweep();
+    /// Sets whether Develop's edit vectorscope is currently shown; hiding
+    /// cancels in-flight work and releases the worker's photo copy.
+    pub(in crate::app) fn set_vectorscope_shown(&mut self, shown: bool) {
+        self.vectorscope.set_shown(shown);
+    }
+
+    /// Sets whether the Reference View vectorscope ghost is currently shown.
+    pub(in crate::app) fn set_reference_scope_shown(&mut self, shown: bool) {
+        self.reference_scope.set_shown(shown);
+    }
+
+    /// Sets whether the Presets thumbnail grid is currently shown.
+    pub(in crate::app) fn set_preset_thumbnails_shown(&mut self, shown: bool) {
+        self.preset_thumbnails.set_shown(shown);
+    }
+
+    /// Sets whether the Looks thumbnail grid is currently shown.
+    pub(in crate::app) fn set_look_thumbnails_shown(&mut self, shown: bool) {
+        self.look_thumbnails.set_shown(shown);
+    }
+
+    /// Sets whether the Tone Curve input histogram is currently shown.
+    pub(in crate::app) fn set_curve_histogram_shown(&mut self, shown: bool) {
+        self.curve_histogram.set_shown(shown);
+    }
+
+    /// Releases any HDR preview slot not marked active in `active` (keeping
+    /// `Slot::Whole` pinned for Fit).
+    pub(in crate::app) fn sync_hdr_preview_slots(&mut self, active: [bool; hdr_preview::SLOTS]) {
+        self.hdr_preview.sync_slots(active);
     }
 
     /// Stops both vectorscope workers during exit.
@@ -383,11 +417,19 @@ mod tests {
     }
 
     #[test]
-    fn app_core_sweep_and_stop_workers_cleanly() {
+    fn app_core_visibility_and_stop_workers_cleanly() {
         let mut core = test_core(Instant::now());
-        core.sweep_frame_workers();
+        core.set_vectorscope_shown(false);
+        core.set_reference_scope_shown(false);
+        core.set_preset_thumbnails_shown(false);
+        core.set_look_thumbnails_shown(false);
+        core.set_curve_histogram_shown(false);
+        core.sync_hdr_preview_slots([false; hdr_preview::SLOTS]);
         assert_eq!(core.stop_vectorscopes().len(), 2);
         assert_eq!(core.stop_thumbnails().len(), 2);
+        let _ = core.hdr_preview.stop();
+        let _ = core.hdr_histogram.stop();
+        let _ = core.curve_histogram.stop();
         let _ = core.stop_stand_ins();
     }
 }

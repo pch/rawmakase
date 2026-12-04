@@ -26,7 +26,6 @@ pub(in crate::app) fn frame(
         },
         |ui| {
             e.ensure_aspect_read();
-            e.view.alt_view = None;
             egui::CentralPanel::default().show(ui, |ui| e.controls(ui));
             e.reconcile_view();
         },

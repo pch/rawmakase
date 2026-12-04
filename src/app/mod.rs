@@ -53,11 +53,9 @@ pub(crate) struct Editor {
     /// Develop's Reference View, and the worker developing its photo.
     reference: crate::app::develop::reference::ReferenceView,
     reference_loader: Latest<worker::ReferenceJob>,
-    /// Develop's HDR preview and its worker.
-    hdr_preview: crate::app::develop::hdr_preview::HdrPreview,
-    hdr_histogram: crate::app::develop::hdr_histogram::HdrHistograms,
-    /// The Tone Curve panel's histogram of what the curves take in, and its worker.
-    curve_histogram: crate::app::develop::curve_histogram::CurveHistograms,
+    /// Tracks which immediate-mode egui panels/views drew during the current
+    /// frame so hidden views trigger explicit visibility transitions on `AppCore`.
+    egui_views: EguiFrameViews,
     /// GPU texture cache synced with `self.core.preset_thumbnails`.
     preset_thumbnail_textures: crate::app::presets::thumbnail_textures::ThumbnailTextures,
     /// GPU texture cache synced with `self.core.look_thumbnails`.
@@ -158,6 +156,26 @@ pub(crate) struct Editor {
     #[cfg(test)]
     test_models: Option<tempfile::TempDir>,
 }
+/// Immediate-mode `egui` frame bookkeeping: records which Develop views and
+/// panels actually rendered during `Editor::draw` so hidden views trigger
+/// explicit `set_*_shown(false)` / `end_*` transitions rather than relying on
+/// CPU-side frame sweeps inside [`AppCore`].
+#[derive(Default)]
+pub(in crate::app) struct EguiFrameViews {
+    pub(in crate::app) peek: bool,
+    pub(in crate::app) before_peek: bool,
+    pub(in crate::app) histogram: bool,
+    pub(in crate::app) detail: bool,
+    pub(in crate::app) mask_panel: bool,
+    pub(in crate::app) mask_overlay: bool,
+    pub(in crate::app) vectorscope: bool,
+    pub(in crate::app) reference_scope: bool,
+    pub(in crate::app) preset_thumbnails: bool,
+    pub(in crate::app) look_thumbnails: bool,
+    pub(in crate::app) curve_histogram: bool,
+    pub(in crate::app) hdr_slots: [bool; crate::app::develop::hdr_preview::SLOTS],
+}
+
 impl Editor {
     /// The user's Desktop and Pictures folders as they are now, for an export
     /// to `destination`: asked at each use, so a folder moved while the app
@@ -487,11 +505,7 @@ impl Editor {
             renderer,
             reference: Default::default(),
             reference_loader,
-            hdr_preview: crate::app::develop::hdr_preview::HdrPreview::new(wake.clone()),
-            hdr_histogram: crate::app::develop::hdr_histogram::HdrHistograms::new(wake.clone()),
-            curve_histogram: crate::app::develop::curve_histogram::CurveHistograms::new(
-                wake.clone(),
-            ),
+            egui_views: Default::default(),
             preset_thumbnail_textures:
                 crate::app::presets::thumbnail_textures::ThumbnailTextures::new(
                     crate::app::presets::thumbnails::Kind::Preset,
@@ -800,14 +814,8 @@ impl eframe::App for Editor {
         self.presentation.gc_leases();
         self.view.hdr_shown = false;
         self.draw(ui);
-        // HDR previews the frame didn't draw are of views that are gone.
-        self.hdr_preview.sweep();
-        self.presentation.sweep_hdr(&self.hdr_preview);
-        // The Tone Curve's histogram, when no panel showed it.
-        self.curve_histogram.sweep();
-        // The vectorscope, Reference View ghost, and Presets/Looks tiles, when
-        // their views didn't show.
-        self.core.sweep_frame_workers();
+        // Prune GPU/egui texture caches against the core workers' retained buffers.
+        self.presentation.sweep_hdr(&self.core.hdr_preview);
         self.preset_thumbnail_textures
             .prune(&self.core.preset_thumbnails);
         self.look_thumbnail_textures

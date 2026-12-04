@@ -66,7 +66,6 @@ fn frame(
         },
     );
     output.textures_delta.clear();
-    editor.core.preset_thumbnails.sweep();
     output
         .platform_output
         .accesskit_update

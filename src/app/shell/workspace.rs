@@ -528,6 +528,7 @@ impl Editor {
             library.poll_previews();
             library.sync_textures(&ctx);
         }
+        self.egui_views = Default::default();
         self.tick_visible_before_frame();
         self.themes.apply_if_dirty(&ctx);
         // Entering a module draws its chrome: the whole-window mode belongs to
@@ -625,9 +626,6 @@ impl Editor {
             }) {
                 self.on_pointer_button();
             }
-            self.view.clipping.set_hover(None);
-            self.view.masking.leave();
-            self.view.alt_view = None;
             self.settle_mask_selection();
             if !modal {
                 self.develop_shortcuts(&ctx);
@@ -654,14 +652,41 @@ impl Editor {
             // through an out-of-frame key-held gesture lease.
             self.slider_key_steps(&ctx);
             self.slider_keys_label(&ctx);
-            self.reconcile_view();
         }
-        // The sliders went (the Library, the panel hidden) with a label held.
-        self.end_peek_not_drawn();
-        // As the toolbar's Before button, held.
-        self.end_before_peek_not_drawn();
+        // Apply explicit visibility transitions for any views/panels that were
+        // not drawn in this egui pass (e.g. Library, hidden chrome, collapsed
+        // panels), replacing CPU-side sweeps and pre-frame hover resets.
+        let views = std::mem::take(&mut self.egui_views);
+        if !views.peek {
+            self.end_peek();
+        }
+        if !views.before_peek {
+            self.end_before_peek();
+        }
+        if !views.histogram {
+            self.view.clipping.set_hover(None);
+        }
+        if !views.detail {
+            self.view.alt_view = None;
+        }
+        if !views.mask_panel {
+            self.view.masking.set_hovered_row(None);
+        }
+        if !views.mask_overlay {
+            self.view.masking.set_hovered_pin(None);
+        }
+        self.core.set_vectorscope_shown(views.vectorscope);
+        self.core.set_reference_scope_shown(views.reference_scope);
+        self.core
+            .set_preset_thumbnails_shown(views.preset_thumbnails);
+        self.core.set_look_thumbnails_shown(views.look_thumbnails);
+        self.core.set_curve_histogram_shown(views.curve_histogram);
+        self.core.sync_hdr_preview_slots(views.hdr_slots);
         // The Profile menu went with the adjustments, its preview showing.
         self.end_menu_profile_hover_not_drawn();
+        if self.module == Module::Develop && !self.onboarding.visible {
+            self.reconcile_view();
+        }
         if self.chrome.hidden(self.module) {
             title_bar_pad(ui);
         }

@@ -299,8 +299,6 @@ pub(in crate::app) struct Vectorscopes {
     measured: Option<Measured>,
     /// The worker may keep a photo: a measurement was asked for since it last let go.
     holding: bool,
-    /// Whether the frame being drawn asked for a scope ([`Self::sweep`]).
-    asked: bool,
     /// What was made of the scope drawn last, with its attempt.
     trace: Option<(u64, Arc<[f32]>)>,
 }
@@ -348,7 +346,6 @@ impl Vectorscopes {
             cancel: None,
             measured: None,
             holding: false,
-            asked: false,
             trace: None,
         }
     }
@@ -419,19 +416,18 @@ impl Vectorscopes {
     /// Asks for `key`'s scope and returns what shows meanwhile: `key`'s own, or
     /// an earlier edit's of the same photo while it renders; `None` before any of
     /// this photo, and after a failure. Without a photo (`None`: Reference View
-    /// left, or the photo still opening), nothing is asked and nothing shows, and
-    /// the frame counts as asking for no scope ([`Self::sweep`]): what was asked
-    /// for is let go, so the same photo asked for again is measured again.
+    /// left, or the photo still opening), immediately releases what was asked
+    /// for via [`Self::set_shown`], so the same photo asked for again is
+    /// measured again.
     pub(in crate::app) fn shown(
         &mut self,
         due: Option<(Key, Arc<CameraImage>)>,
     ) -> Option<&Measured> {
         self.collect();
         let Some((key, image)) = due else {
-            self.measured = None;
+            self.set_shown(false);
             return None;
         };
-        self.asked = true;
         // Another photo's is never shown, so it isn't kept either.
         if self
             .measured
@@ -469,14 +465,13 @@ impl Vectorscopes {
     pub(in crate::app) fn current(&self) -> Option<&Measured> {
         self.measured.as_ref()
     }
-    /// After each frame: when it asked for no scope (the card hidden, Develop
-    /// left), cancels the render under way, has the worker let go of the photo it
-    /// keeps, and lets go of what was asked for and measured, and of a result that
-    /// arrives late, so no photo or AI Denoise source outlives its use here.
-    /// Attempts keep counting, so a late result is never taken for a later
-    /// request's.
-    pub(in crate::app) fn sweep(&mut self) {
-        if std::mem::take(&mut self.asked) {
+    /// Sets whether this scope view is currently shown. When hidden (`false`),
+    /// cancels any render under way, asks the worker to let go of the photo it
+    /// keeps, and drops what was asked for, measured, or waiting in `done`, so
+    /// no photo or AI Denoise source outlives its use here. Attempts keep
+    /// counting, so a late result is never taken for a later request's.
+    pub(in crate::app) fn set_shown(&mut self, shown: bool) {
+        if shown {
             return;
         }
         if let Some(cancel) = self.cancel.take() {
@@ -495,9 +490,9 @@ impl Vectorscopes {
     }
 }
 
-/// Hands `job`'s result over, unless it was cancelled. [`Vectorscopes::sweep`]
+/// Hands `job`'s result over, unless it was cancelled. [`Vectorscopes::set_shown`]
 /// cancels before it empties `done` under the same lock, so a result finished
-/// after a sweep never stays there holding the photo.
+/// after hiding never stays there holding the photo.
 fn publish(done: &Mutex<Option<Outcome>>, job: &Job, result: Result<Measured, String>) {
     let mut done = done
         .lock()
@@ -962,10 +957,10 @@ mod tests {
         v.shown(Some((key.clone(), image.clone())));
         *v.done.lock().unwrap() = Some((1, Ok(measured(&key, 1))));
         assert!(v.shown(Some((key.clone(), image.clone()))).is_some());
-        v.sweep();
-        assert!(v.measured.is_some(), "kept while the frame asked for it");
+        v.set_shown(true);
+        assert!(v.measured.is_some(), "kept while shown");
         let cancel = v.cancel.clone().unwrap();
-        v.sweep();
+        v.set_shown(false);
         assert!(cancel.load(Ordering::Relaxed), "the render is cancelled");
         assert!(v.requested.is_none() && v.measured.is_none());
         assert!(!v.holding, "the worker was asked to let go");
@@ -974,11 +969,11 @@ mod tests {
             v.worker.submit_to(0, Message::Release),
             Some(Message::Release)
         ));
-        // A late completion is dropped by the next sweep, not kept.
+        // A late completion is dropped when hidden, not kept.
         *v.done.lock().unwrap() = Some((1, Ok(measured(&key, 1))));
-        v.sweep();
+        v.set_shown(false);
         assert!(v.done.lock().unwrap().is_none());
-        // A render that finishes after the sweep cancelled it publishes nothing.
+        // A render that finishes after hiding cancelled it publishes nothing.
         let job = Job {
             key: key.clone(),
             attempt: 1,
@@ -992,10 +987,9 @@ mod tests {
         assert!(v.requested.is_some() && v.holding);
     }
 
-    /// A frame that asks without a photo (Reference View left, or the photo still
-    /// opening) lets go as a frame without the card does, so the same photo asked
-    /// for again, as on going back into Reference View, is measured again rather
-    /// than left blank.
+    /// Asking without a photo (Reference View left, or the photo still
+    /// opening) lets go immediately, so the same photo asked for again, as on
+    /// going back into Reference View, is measured again rather than left blank.
     #[test]
     fn a_frame_without_a_photo_lets_go_and_the_same_photo_measures_again() {
         let image = blue_image();
@@ -1005,10 +999,9 @@ mod tests {
         v.shown(Some((key.clone(), image.clone())));
         *v.done.lock().unwrap() = Some((1, Ok(measured(&key, 1))));
         assert!(v.shown(Some((key.clone(), image.clone()))).is_some());
-        v.sweep();
+        v.set_shown(true);
         let cancel = v.cancel.clone().unwrap();
         assert!(v.shown(None).is_none());
-        v.sweep();
         assert!(cancel.load(Ordering::Relaxed), "the render is cancelled");
         assert!(v.requested.is_none() && !v.holding, "the photo let go");
         v.shown(Some((key.clone(), image.clone())));

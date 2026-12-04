@@ -153,7 +153,7 @@ impl Editor {
         // A window that lost focus may never hear the release: it ends the
         // hold as one would.
         let held = ctx.input(|i| i.focused && i.pointer.primary_down());
-        self.view.before_peek_drawn = true;
+        self.egui_views.before_peek = true;
         if self.view.before_peek.is_none()
             && before.is_pointer_button_down_on()
             && held
@@ -176,13 +176,10 @@ impl Editor {
         }
         true
     }
-    /// Once a frame, after the toolbar: a peek whose Before button wasn't
-    /// drawn (the chrome hidden, or Develop left, while it was held) ends,
-    /// going back to what was shown before it, as a hold's release does.
-    pub(in crate::app) fn end_before_peek_not_drawn(&mut self) {
-        if std::mem::take(&mut self.view.before_peek_drawn) {
-            return;
-        }
+    /// Explicitly ends an active Before-button peek (e.g. when the toolbar is
+    /// hidden or Develop is left while held), returning to what was shown
+    /// before it and scheduling a fresh render of the edit.
+    pub(in crate::app) fn end_before_peek(&mut self) {
         if let Some((previous, _)) = self.view.before_peek.take()
             && self.view.compare.shows_before()
         {

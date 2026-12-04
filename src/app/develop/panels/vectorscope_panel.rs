@@ -1065,6 +1065,8 @@ impl Editor {
             }
         }
 
+        self.egui_views.vectorscope = true;
+        self.egui_views.reference_scope = true;
         let due = self.vectorscope_due();
         let due_mask = self.scope_mask();
         let reference = self.reference_scope_due();

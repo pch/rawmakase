@@ -123,7 +123,6 @@ pub(in crate::app) fn in_edit_frame(
     action: impl FnOnce(&mut Editor),
 ) {
     editor.ensure_aspect_read();
-    editor.view.clipping.set_hover(None);
     action(editor);
     editor.reconcile_view();
 }

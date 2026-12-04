@@ -647,14 +647,10 @@ pub(in crate::app) struct ViewState {
     /// Before shown while the toolbar's Before button is held: what showed
     /// before the press, and when it was pressed, in egui's seconds.
     pub(in crate::app) before_peek: Option<(crate::app::develop::before_after::Compare, f64)>,
-    /// Whether the Before button was drawn this frame, so a peek ends when it
-    /// isn't (`Editor::end_before_peek_not_drawn`).
-    pub(in crate::app) before_peek_drawn: bool,
     /// The histogram's clipping warnings.
     pub(in crate::app) clipping: crate::app::develop::clipping::ClippingView,
     /// The view of the slider held with Alt, shown in place of the photo only
-    /// while it stays held: each frame that draws Develop clears it and the slider
-    /// sets it again.
+    /// while it stays held.
     pub(in crate::app) alt_view: Option<AltView>,
     /// The vectorscope under the histogram: whether it shows, and how.
     pub(in crate::app) vectorscope: crate::app::develop::vectorscope::VectorscopeView,
@@ -787,7 +783,6 @@ impl Default for ViewState {
             histogram_shown: true,
             before_view: crate::app::develop::before_after::Compare::BeforeOnly,
             before_peek: None,
-            before_peek_drawn: false,
             clipping: Default::default(),
             alt_view: None,
             vectorscope: Default::default(),

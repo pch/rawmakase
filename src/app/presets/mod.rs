@@ -297,6 +297,7 @@ impl Editor {
                                 })
                                 .flatten();
                             if grid {
+                                self.egui_views.preset_thumbnails = true;
                                 self.core.preset_thumbnails.begin(
                                     now,
                                     layout.edge,
@@ -304,6 +305,8 @@ impl Editor {
                                 );
                                 self.preset_thumbnail_textures
                                     .prune(&self.core.preset_thumbnails);
+                            } else {
+                                self.core.preset_thumbnails.set_shown(false);
                             }
                             // Tiles this far above or below the scrolled view are rendered
                             // too, so a short scroll finds them there.
