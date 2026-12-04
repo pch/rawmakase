@@ -1213,7 +1213,7 @@ fn copy_previews_ignore_stale_results_and_reuse_of_a_removed_id() -> Result<()> 
     let path = directory.path().join("copies.rawmakase");
     Catalog::create(&path)?.add_folder(&folder)?;
     let ctx = egui::Context::default();
-    let mut library = Library::load(&path, ctx.clone())?;
+    let mut library = Library::load(&path, ctx)?;
     let master = library.session.photos()[0].id;
     let (tx, rx) = std::sync::mpsc::channel();
     library.cache.edit_rx = rx;
@@ -2220,7 +2220,7 @@ fn renders_from_an_editable_preview_are_kept_and_looked_up_under_the_copy() -> R
     // a offline, b online, as the Library finds them when it opens.
     std::fs::remove_file(&a.path)?;
     drop(library);
-    let mut library = Library::load(&directory.path().join("library.rawmakase"), ctx.clone())?;
+    let mut library = Library::load(&directory.path().join("library.rawmakase"), ctx)?;
     library.wait_for_availability();
     let (job_tx, jobs) = previews::EditQueue::detached();
     library.cache.edit_tx = job_tx;

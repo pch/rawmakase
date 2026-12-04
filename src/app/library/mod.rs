@@ -2301,6 +2301,7 @@ mod views;
 mod volumes;
 pub(crate) use volumes::remember_drives_in;
 mod zoom;
+#[cfg(test)]
 use thumbnails::thumbnail;
 #[cfg(test)]
 mod monitor_tests;

@@ -28,7 +28,9 @@ use crate::app::shell::commands::registry::bindings;
 use crate::app::shell::frame_keys::{FrameKeys, key_from_egui, mods_from_egui, press_from_egui};
 use crate::app::shell::keymap::{Binding, Context, KeyCode, Mods, Press};
 use crate::model::params::{KeyStep, LocalParameterId, ParameterId};
-use eframe::egui::{self, Key};
+use eframe::egui;
+#[cfg(test)]
+use eframe::egui::Key;
 
 /// Each slider's key, in the key map. By default a letter of its name: Temp and
 /// Tint by their color, Texture by its X, Clarity by its L and Saturation by its

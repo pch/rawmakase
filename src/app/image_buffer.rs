@@ -47,6 +47,7 @@ impl RgbBuffer {
         self
     }
 
+    #[cfg(test)]
     pub(in crate::app) fn size(&self) -> [u32; 2] {
         self.size
     }
