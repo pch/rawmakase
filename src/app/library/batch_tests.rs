@@ -539,3 +539,280 @@ fn a_batch_waits_for_auto_or_straighten_on_the_open_photo() -> anyhow::Result<()
     assert_eq!(e.batch_target_count(), 1);
     Ok(())
 }
+
+/// A catalog of black & white negatives, `(name, thin, dense, converted)`, the
+/// converted ones sharing the conversion synced from one frame: its folder, the
+/// catalog file and the photos, in the order given.
+fn negatives_catalog(
+    frames: &[(&str, f32, f32, bool)],
+) -> anyhow::Result<(tempfile::TempDir, PathBuf, Vec<Photo>)> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    for (name, thin, dense, _) in frames {
+        crate::app::testing::negative_scan_png(&photos.join(name), *thin, *dense)?;
+    }
+    let path = d.path().join("test.rawmakase");
+    let mut catalog = crate::catalog::Catalog::create(&path)?;
+    catalog.add_folder(&photos)?;
+    let all = catalog.photos()?;
+    let mut ids = Vec::new();
+    for (name, _, _, converted) in frames {
+        let p = all.iter().find(|p| p.filename == *name).unwrap();
+        if *converted {
+            crate::app::testing::save_conversion(
+                &mut catalog,
+                p.id,
+                &p.path,
+                crate::app::testing::synced_conversion(),
+            )?;
+        }
+        ids.push((p.id, p.path.clone()));
+    }
+    Ok((d, path, ids))
+}
+
+/// An editor on [`negatives_catalog`]'s catalog, in the Library. Accessibility is
+/// on, so Quick Develop's buttons can be found.
+fn editor_with_negatives(
+    frames: &[(&str, f32, f32, bool)],
+) -> anyhow::Result<(tempfile::TempDir, Editor, Vec<Photo>)> {
+    let (d, path, ids) = negatives_catalog(frames)?;
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.library = Some(Box::new(crate::app::library::Library::load(&path, ctx)?));
+    e.module = Module::Library;
+    e.onboarding.visible = false;
+    Ok((d, e, ids))
+}
+
+/// A frame of the whole window given `events`, and its accessibility tree.
+fn window(e: &mut Editor, events: Vec<egui::Event>) -> egui::accesskit::TreeUpdate {
+    let ctx = e.context.clone();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400., 900.),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ui| e.draw(ui),
+    );
+    output.textures_delta.clear();
+    output
+        .platform_output
+        .accesskit_update
+        .expect("accessibility is on")
+}
+
+/// Quick Develop's Auto Negative Levels, whether it can be clicked; clicked when
+/// `click`.
+fn negative_levels_button(e: &mut Editor, click: bool) -> bool {
+    use crate::app::testing::{centre, labelled, press_and_release};
+    // The panels take their size on the first frame.
+    window(e, Vec::new());
+    let tree = window(e, Vec::new());
+    let button = labelled(&tree, super::NEGATIVE_LEVELS).expect("Quick Develop's button");
+    let enabled = !button.is_disabled();
+    if click {
+        let [down, up] = press_and_release(centre(button));
+        window(e, down);
+        window(e, up);
+    }
+    enabled
+}
+
+fn history_steps(e: &Editor, photo: &Photo) -> Vec<(String, String)> {
+    let library = e.library.as_ref().unwrap();
+    let history = library.session.catalog().load_history(photo.0).readable();
+    history
+        .unwrap()
+        .map(|h| h.steps.into_iter().map(|s| (s.name, s.value)).collect())
+        .unwrap_or_default()
+}
+
+/// A roll converted from one frame, selected in the Library: Quick Develop's Auto
+/// Negative Levels gives each converted frame its own levels, as the Negative
+/// panel's Auto would, with one History step each; a flat frame is named in the
+/// status line and left as it was, a photo without a conversion is left alone (and
+/// not counted), and one Undo takes the batch back. With nothing selected, the button
+/// is disabled.
+#[test]
+fn quick_develops_auto_negative_levels_levels_each_converted_frame() -> anyhow::Result<()> {
+    let (_d, mut e, photos) = editor_with_negatives(&[
+        ("a.png", 0.1, 0.8, true),
+        ("b.png", 0.4, 1.8, true),
+        ("flat.png", 0.6, 0.6, true),
+        ("plain.png", 0.3, 1.4, false),
+    ])?;
+    let ids: Vec<_> = photos.iter().map(|p| p.0).collect();
+    e.library.as_mut().unwrap().select(None);
+    assert!(!negative_levels_button(&mut e, true));
+    assert!(!e.activity.is_busy());
+    select(&mut e, &ids);
+    let undo = e.undo_log.len().0;
+    assert!(negative_levels_button(&mut e, true));
+    let progress = e.activity.batch().expect("a batch runs");
+    assert_eq!(progress.name(), "Auto Negative Levels");
+    // Only the converted frames are measured.
+    assert_eq!(progress.counts().1, 3);
+    finish_batch(&mut e);
+    let line = e.messages.line().to_owned();
+    assert!(
+        line.starts_with("Auto Negative Levels: 2 photos changed")
+            && line.contains("flat.png not changed: The frame is too flat"),
+        "{line}"
+    );
+    let shared = crate::app::testing::synced_conversion();
+    let mut levels = Vec::new();
+    for photo in &photos[..2] {
+        let n = saved(&e, photo).unwrap().negative.unwrap();
+        assert_eq!((n.film, n.base), (shared.film, shared.base));
+        assert_ne!((n.dmin, n.dmax), (shared.dmin, shared.dmax));
+        levels.push((n.dmin, n.dmax));
+        assert_eq!(
+            history_steps(&e, photo),
+            [("Negative".to_owned(), "Auto".to_owned())]
+        );
+    }
+    assert_ne!(levels[0], levels[1]);
+    assert_eq!(
+        saved(&e, &photos[2]).unwrap().negative,
+        Some(shared.clone())
+    );
+    assert!(saved(&e, &photos[3]).is_none());
+    assert!(history_steps(&e, &photos[2]).is_empty() && history_steps(&e, &photos[3]).is_empty());
+    // One Undo for the batch.
+    assert_eq!(e.undo_log.len().0, undo + 1);
+    e.undo();
+    for photo in &photos[..2] {
+        assert_eq!(saved(&e, photo).unwrap().negative, Some(shared.clone()));
+    }
+    Ok(())
+}
+
+/// With no selected photo converted, Auto Negative Levels starts nothing and the
+/// status line says why.
+#[test]
+fn auto_negative_levels_without_a_converted_photo_says_why() -> anyhow::Result<()> {
+    let (_d, mut e, photos) =
+        editor_with_negatives(&[("a.png", 0.1, 0.8, false), ("b.png", 0.4, 1.8, false)])?;
+    select(&mut e, &[photos[0].0, photos[1].0]);
+    assert!(negative_levels_button(&mut e, true));
+    assert!(!e.activity.is_busy());
+    let line = e.messages.line();
+    assert!(
+        line.contains("none of the selected photos has a negative conversion"),
+        "{line}"
+    );
+    assert!(photos.iter().all(|p| saved(&e, p).is_none()));
+    Ok(())
+}
+
+/// The open photo's conversion, not saved yet, counts: it is saved first, levelled
+/// with the others, and opens again with its levels.
+#[test]
+fn auto_negative_levels_saves_the_open_photo_first() -> anyhow::Result<()> {
+    let (_d, mut e, photos) =
+        editor_with_negatives(&[("a.png", 0.1, 0.8, false), ("b.png", 0.4, 1.8, true)])?;
+    open(&mut e, &photos[0]);
+    let ctx = e.context.clone();
+    let frame = e.begin_edit_frame();
+    e.document.edit.recipe_mut().negative = Some(crate::app::testing::synced_conversion());
+    e.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
+    assert!(e.document.edit.save_state().needs_save());
+    e.module = Module::Library;
+    select(&mut e, &[photos[0].0, photos[1].0]);
+    e.quick_develop_request(super::QuickRequest::NegativeLevels);
+    assert_eq!(e.activity.batch().expect("a batch runs").counts().1, 2);
+    finish_batch(&mut e);
+    assert!(
+        e.messages
+            .line()
+            .starts_with("Auto Negative Levels: 2 photos changed"),
+        "{}",
+        e.messages.line()
+    );
+    wait(&mut e, "the photo to open again", settled);
+    let written = saved(&e, &photos[0]).unwrap();
+    let shared = crate::app::testing::synced_conversion();
+    assert_ne!(
+        written.negative.as_ref().map(|n| (n.dmin, n.dmax)),
+        Some((shared.dmin, shared.dmax))
+    );
+    assert_eq!(*e.document.edit.recipe(), written);
+    Ok(())
+}
+
+/// Quick Develop with Auto Negative Levels under Auto Settings, for
+/// `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]): with a roll selected, with
+/// nothing selected (disabled), and after a click on photos none of which has a
+/// conversion, the status line saying why.
+#[test]
+fn shots_of_quick_develops_auto_negative_levels() -> anyhow::Result<()> {
+    let (_d, catalog, photos) = negatives_catalog(&[
+        ("roll-01.png", 0.1, 0.8, true),
+        ("roll-02.png", 0.4, 1.8, true),
+        ("roll-03.png", 0.3, 1.4, true),
+        ("digital-01.png", 0.3, 1.4, false),
+        ("digital-02.png", 0.2, 1.2, false),
+    ])?;
+    let window = |e: &mut Editor, ctx: &egui::Context| {
+        let mut ui = egui::Ui::new(
+            ctx.clone(),
+            egui::Id::new("quick-develop-shot"),
+            egui::UiBuilder::new()
+                .layer_id(egui::LayerId::background())
+                .max_rect(ctx.content_rect()),
+        );
+        e.draw(&mut ui);
+    };
+    for (name, selected, click) in [
+        ("quick-develop-negative-levels", &photos[..3], false),
+        (
+            "quick-develop-negative-levels-disabled",
+            &photos[..0],
+            false,
+        ),
+        (
+            "quick-develop-negative-levels-none-converted",
+            &photos[3..],
+            true,
+        ),
+    ] {
+        let ids: Vec<PhotoId> = selected.iter().map(|p| p.0).collect();
+        crate::app::ui::shots::shot(
+            name,
+            egui::vec2(1200., 760.),
+            |e, ctx| {
+                let library =
+                    crate::app::library::Library::load(&catalog, ctx.clone()).expect("the catalog");
+                e.library = Some(Box::new(library));
+                e.module = Module::Library;
+                e.onboarding.visible = false;
+                if ids.is_empty() {
+                    e.library.as_mut().unwrap().select(None);
+                } else {
+                    select(e, &ids);
+                }
+                if click {
+                    e.quick_develop_request(super::QuickRequest::NegativeLevels);
+                }
+            },
+            window,
+        );
+    }
+    Ok(())
+}

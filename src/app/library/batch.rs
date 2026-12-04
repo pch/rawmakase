@@ -1,7 +1,8 @@
 //! Batch edits of the Library's selection: Quick Develop's Saved Preset and Auto
-//! Settings, as in Lightroom's Library, and the window every batch edit (these, Sync
-//! Settings and Match Total Exposures) shows while it runs, with its Cancel. The
-//! batch itself runs on the Sync path (see `sync`).
+//! Settings, as in Lightroom's Library, and Auto Negative Levels, the Negative
+//! panel's Auto on each converted negative; and the window every batch edit (these,
+//! Sync Settings and Match Total Exposures) shows while it runs, with its Cancel.
+//! The batch itself runs on the Sync path (see `sync`).
 use crate::app::Editor;
 use crate::app::develop::state::PresetBrowser;
 use crate::app::library::sync::{BatchChange, BatchPreset, BatchStage};
@@ -21,12 +22,13 @@ const REDRAW: Duration = Duration::from_millis(100);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum QuickRequest {
     AutoSettings,
+    NegativeLevels,
     /// Preset `i` of the preset library.
     Preset(usize),
 }
 
-/// Quick Develop's batch controls, under Open in Develop: a Saved Preset chooser and
-/// Auto Settings, for the `count` photos selected.
+/// Quick Develop's batch controls, under Open in Develop: a Saved Preset chooser,
+/// Auto Settings and Auto Negative Levels, for the `count` photos selected.
 pub(in crate::app) fn quick_develop(
     ui: &mut egui::Ui,
     presets: &mut PresetBrowser,
@@ -75,8 +77,28 @@ pub(in crate::app) fn quick_develop(
     {
         request = Some(QuickRequest::AutoSettings);
     }
+    // Which of them have a conversion is known only once it runs: the selection
+    // isn't read from the catalog every frame.
+    ui.add_space(space::XS);
+    if ui
+        .add_enabled(
+            count > 0,
+            egui::Button::new(NEGATIVE_LEVELS).min_size(Vec2::new(width, 24.)),
+        )
+        .on_hover_text(format!(
+            "Set the Negative panel's Auto levels on each of the {photos} \
+             that has a negative conversion, measured on its own frame"
+        ))
+        .on_disabled_hover_text("Select the negatives to level")
+        .clicked()
+    {
+        request = Some(QuickRequest::NegativeLevels);
+    }
     request
 }
+
+/// Quick Develop's button for Auto Negative Levels.
+pub(in crate::app) const NEGATIVE_LEVELS: &str = "Auto Negative Levels";
 
 /// The chooser's list: a search, then favorites, then every group as the Presets
 /// panel orders them. Returns the preset clicked.
@@ -138,6 +160,10 @@ impl Editor {
     pub(in crate::app) fn quick_develop_request(&mut self, request: QuickRequest) {
         let change = match request {
             QuickRequest::AutoSettings => BatchChange::AutoSettings,
+            QuickRequest::NegativeLevels => {
+                self.start_negative_levels();
+                return;
+            }
             QuickRequest::Preset(i) => {
                 // Read now: a scan finishing while the batch runs does not change it.
                 let Some(preset) = self.presets.library.presets.get(i) else {
