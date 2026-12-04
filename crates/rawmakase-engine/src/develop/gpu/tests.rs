@@ -5668,8 +5668,10 @@ fn assert_view_is_the_cpus(
     for (i, ((a, e), r)) in actual.iter().zip(expected).zip(romm).enumerate() {
         for c in 0..3 {
             if a[c] != e[c] {
+                // Only clipped or not, the other way: a view's channel is 0 or 1.
+                let flip = (e[c] == 0. || e[c] == 1.) && a[c] == 1. - e[c];
                 assert!(
-                    at_the_cutoff(r[c], side),
+                    flip && at_the_cutoff(r[c], side),
                     "{case}: pixel {i} channel {c}: GPU {a:?} vs CPU {e:?}, ROMM {r:?}"
                 );
                 flipped += 1;
@@ -5714,6 +5716,14 @@ fn a_channel_an_ulp_from_the_cutoff_is_at_it() {
             far.is_err(),
             "{side:?}: a channel far from the cutoff must match"
         );
+        // At the cutoff, only clipped or not may differ: nothing in between, nor NaN.
+        for wrong in [0.5, 128. / 255., f32::NAN] {
+            let at = [[ulp(false), 0.5, 0.5]];
+            let off = std::panic::catch_unwind(|| {
+                assert_view_is_the_cpus(&[[wrong, 0., 0.]], &[dark], &at, side, "not a flip")
+            });
+            assert!(off.is_err(), "{side:?}: {wrong} is no view's value");
+        }
     }
 }
 
@@ -6061,6 +6071,11 @@ fn a_threshold_view_presented_on_the_gpu_matches_the_cpus() -> Result<()> {
                 }
                 let (w, h, rgba) = frame.pixels.expect("the frame's pixels");
                 assert_eq!((w, h), (on_cpu.width, on_cpu.height), "{case}");
+                assert_eq!(
+                    rgba.len(),
+                    4 * (w * h) as usize,
+                    "{case}: the frame's bytes"
+                );
                 assert!(
                     rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
                     "{case}"
