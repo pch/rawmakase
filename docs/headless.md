@@ -134,16 +134,19 @@ A job names a source, an edit and a destination:
 }
 ```
 
-- **Sources and destinations.** A local path opens only under an
-  `--allow-root` folder (outputs under an `--allow-output-root` folder):
-  `..` is refused, and so is a symlink anywhere below the root, even one
-  that points inside it, and (on Unix) an input with more than one hard
-  link. Make the output roots writable only by the server's user: the server
-  refuses symlinks as it creates folders, but cannot stop another user who
-  can write there from swapping a folder between its check and its write.
-  An S3 source or destination names one of the
-  administrator's profiles and a key; endpoints and credentials never appear
-  in a job.
+- **Sources and destinations.** Only two kinds are supported: `local` files
+  and configured `s3` storage profiles — arbitrary HTTP/HTTPS URLs are not
+  accepted. A local path opens only under an `--allow-root` folder (outputs
+  under an `--allow-output-root` folder): `..` is refused, and so is a symlink
+  anywhere below the root, even one that points inside it, and (on Unix) an
+  input with more than one hard link. Make the output roots writable only by
+  the server's user: the server refuses symlinks as it creates folders, but
+  cannot stop another user who can write there from swapping a folder between
+  its check and its write. An S3 source or destination names one of the
+  administrator's profiles and a key (for example,
+  `{"kind": "s3", "profile": "originals", "key": "2026/IMG_0412.CR3"}`, plus an
+  optional `"etag"` on a source to verify before queueing); endpoints and
+  credentials never appear in a job.
 - **The edit.** `recipe` (a RAWmakase recipe or preset as JSON), `xmp` (a
   develop preset) and `profile` (a `.dcp` or look `.xmp`) are given inline or
   by a path under an allowed root, then `exposure`, `auto_wb` and `auto`, as
@@ -230,7 +233,7 @@ SIGTERM or Ctrl-C stops admitting jobs (`draining`, HTTP 503), lets admitted
 jobs finish within `drain_seconds`, cancels the rest, and exits; a second
 signal exits at once. See [shutdown](shutdown.md#headless-server).
 
-## Writing to S3
+## S3 sources and outputs
 
 `serve` and `worker` upload outputs to S3-compatible storage themselves
 (single `PUT` below 8 MiB, multipart above, aborted if it fails or is
@@ -282,10 +285,12 @@ develops a photo once for several presets or sizes.
   patches are refused.
 - The HTTP server has no TLS: keep it on loopback or behind a proxy that
   terminates TLS.
-- The desktop Export dialog has no S3 destination yet.
+- Remote sources come only from configured S3 profiles (no arbitrary HTTP/HTTPS
+  URLs).
+- The desktop Export dialog writes local files only (S3 is server-mode only).
 - Prebuilt Linux release archives target glibc 2.39 (older-glibc 2.34 container
   release archives for `rawmakase-cli` remain a follow-up in the
   [headless plan](headless-plan.md)).
 
-What remains (older-glibc release packaging, S3 in the Export dialog) is in
-the [headless plan](headless-plan.md).
+What remains (older-glibc release packaging) is in the
+[headless plan](headless-plan.md).
