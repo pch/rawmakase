@@ -872,7 +872,9 @@ fn a_selected_mask_survives_saving_and_reopening_without_the_store() {
     {
         let e = &mut f.editor;
         let g = begin(e, subject(e));
-        let made = generated(90);
+        // A seed no other test uses: registering the same raster elsewhere,
+        // in a test running alongside, marks it unsaved again.
+        let made = generated(201);
         id = made.id.clone();
         finish(e, g, Ok(made));
         assert!(e.flush());
@@ -890,7 +892,7 @@ fn a_selected_mask_survives_saving_and_reopening_without_the_store() {
     );
     assert!(mask_assets::unsaved([id.as_str()]).is_empty());
     let read = catalog.mask_asset_loader().load(&id).unwrap().unwrap();
-    assert_eq!(read.data, (0..12).map(|i| 90 + i).collect::<Vec<u8>>());
+    assert_eq!(read.data, (0..12).map(|i| 201 + i).collect::<Vec<u8>>());
 }
 
 /// The text the Masking drawer paints, one entry per label.
