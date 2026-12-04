@@ -1,7 +1,7 @@
 //! The control socket's legacy `cc` and `note` commands, a core compatibility
 //! adapter apart from MIDI devices. It keeps a frozen copy of the Loupedeck+
 //! table those commands have always used, its own held modifiers and, through
-//! [`Hub::photo_turn`], its own photo dial, so it works whether or not any MIDI
+//! [`super::Hub::photo_turn`], its own photo dial, so it works whether or not any MIDI
 //! device is configured, and no device's mapping or connection changes it.
 use super::hub::{DeviceOp, Input};
 use super::mapping::{Action, SHIFT, command, press};

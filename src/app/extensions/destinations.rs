@@ -9,7 +9,7 @@
 //! module drives it, and this sends each request and keeps the delivery
 //! open meanwhile, so an on-demand program isn't stopped while it waits for
 //! the export. Each request's outcome comes back as
-//! [`Outcome::Delivery`](super::Outcome::Delivery). A delivery ends with
+//! [`Outcome::Delivery`]. A delivery ends with
 //! `export.end`'s answer, a failed request, Stop, the extension disabled, or
 //! its program gone: a request after its program's run ended is refused, not
 //! sent to a program started again.

@@ -360,6 +360,8 @@ pub(in crate::app) struct EditableBuilds {
     pub(super) discarded: HashMap<PhotoId, u64>,
     /// The catalog session's generation whose files no row names were last
     /// deleted ([`Editor::sweep_editable_previews`]).
+    ///
+    /// [`Editor::sweep_editable_previews`]: crate::app::Editor::sweep_editable_previews
     pub(super) swept: Option<u64>,
     /// The pace photos start at, which a worker started later starts at too.
     pace: Pace,
@@ -373,6 +375,8 @@ impl EditableBuilds {
     }
     /// The pace photos start at from now on: the edited previews'
     /// ([`Editor::preview_pace`]). The photo under way finishes at its own.
+    ///
+    /// [`Editor::preview_pace`]: crate::app::Editor::preview_pace
     pub(in crate::app) fn set_pace(&mut self, pace: Pace) {
         if self.pace == pace {
             return;

@@ -39,7 +39,7 @@
 //!
 //! A proposal that changes photos not open in Develop runs on a worker (see
 //! `targets.rs`) and is answered when it finishes. Until then it is a
-//! [`Deferred`] of the session, holding the work's cancel: the moment its
+//! `Deferred` entry in [`host`], holding the work's cancel: the moment its
 //! `op` stops being admitted (answered, cancelled, past its deadline, the
 //! extension disabled, the program gone, quitting), the cancel is set, and
 //! the worker writes nothing it hadn't written. The worker's one write takes
@@ -55,15 +55,15 @@
 //! `source-started` and `source-stopped`; a scope's number is never reused,
 //! and a program start gets its scopes again after `hello`. A
 //! `source.report` is admitted only in its source's current scope, and is
-//! added on a worker (see `sources.rs`) as a [`Deferred`] holding the
+//! added on a worker (see `sources.rs`) as a `Deferred` entry holding the
 //! worker's write gate: the scope ending, the program cancelling it or its
 //! session ending closes the gate, and the worker writes nothing unless it
 //! has begun.
 //!
 //! A read of photos not open in Develop opens their files, so it runs on a
-//! worker too: a program's read is a [`Deferred`] with no `op`, answered by
+//! worker too: a program's read is a `Deferred` entry with no `op`, answered by
 //! [`Host::finish_read`] and cancelled with its session or by the program;
-//! a command's target is a [`TargetRead`] of its extension, and the command
+//! a command's target is a `TargetRead` of its extension, and the command
 //! is sent only once it is read. Until then the command is running (the
 //! status line and Stop show it), and Stop, disabling, uninstalling or
 //! quitting cancels the read and fails the command; its read's report then
@@ -84,6 +84,9 @@
 //! ([`Host::close_channels`]), each program is stopped by the shared deadline
 //! ([`Host::stop`]), and the exit hook ends every unit left
 //! ([`Host::kill_remaining`]).
+//!
+//! [`Ledger`]: rawmakase_extensions::shm::Ledger
+//! [`Update::Hung`]: rawmakase_extensions::session::Update::Hung
 pub(in crate::app) mod command_input;
 pub(in crate::app) mod destinations;
 mod devices;
