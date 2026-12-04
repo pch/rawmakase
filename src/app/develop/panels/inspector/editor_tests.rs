@@ -1269,6 +1269,31 @@ fn hovering_the_highlight_triangle_tints_the_hdr_histogram() {
     };
     let (tint, stops, hit) = tinted(&mut e, vec![]);
     assert!(!tint && stops, "Visualize HDR's stops, no tint");
+    // A drag begun on the histogram and carried over the triangle doesn't hover it:
+    // the photo keeps Visualize HDR, and so does the histogram.
+    let button = |pressed: bool, at: Pos2| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let inside = hit.center() - Vec2::new(120., -30.);
+    tinted(
+        &mut e,
+        vec![egui::Event::PointerMoved(inside), button(true, inside)],
+    );
+    for _ in 0..2 {
+        let (tint, stops, _) = tinted(&mut e, vec![egui::Event::PointerMoved(hit.center())]);
+        assert!(!tint && stops, "dragged over, not hovered");
+        assert!(
+            !e.view.clipping.overlay().any(),
+            "the photo shows no warning"
+        );
+    }
+    tinted(
+        &mut e,
+        vec![button(false, hit.center()), egui::Event::PointerGone],
+    );
     for _ in 0..2 {
         let (tint, stops, _) = tinted(&mut e, vec![egui::Event::PointerMoved(hit.center())]);
         assert!(tint, "the hovered triangle's warning tints the histogram");

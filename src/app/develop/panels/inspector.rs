@@ -158,11 +158,13 @@ impl Editor {
             segment(v[1].0, v[2].0, colors[v[2].1]);
         }
         // The warning shown this frame: a frame clears the hovered triangle's, which
-        // the triangle sets again only once drawn, below, so the pointer over it
-        // counts here.
+        // the triangle sets again only once drawn, below, so its hover counts here,
+        // read as egui will answer it then (not the pointer's position: a drag
+        // carried over a triangle, or a disabled one, isn't hovered).
         let mut warning = self.view.clipping.overlay();
         for side in ClipSide::BOTH {
-            if ui.rect_contains_pointer(ClipTriangle::new(rect, side).hit) {
+            let id = triangle_id(ui, side);
+            if ui.ctx().read_response(id).is_some_and(|r| r.hovered()) {
                 match side {
                     ClipSide::Shadows => warning.shadows = true,
                     ClipSide::Highlights => warning.highlights = true,
@@ -275,7 +277,7 @@ impl Editor {
         for (side, ClipTriangle { corner, dir, hit }) in ClipSide::BOTH.into_iter().zip(triangles) {
             let left = side == ClipSide::Shadows;
             let response = ui
-                .interact(hit, ui.id().with(("clip", left)), Sense::click())
+                .interact(hit, triangle_id(ui, side), Sense::click())
                 .on_hover_text(if left {
                     "Show shadow clipping · J shows both"
                 } else {
@@ -1464,6 +1466,11 @@ fn triangle_light(
         }
         _ => clipping::indicator_color(clipping::clipped_channels(histogram, side)),
     }
+}
+
+/// The id of `side`'s clipping triangle in the histogram drawn in `ui`.
+fn triangle_id(ui: &egui::Ui, side: ClipSide) -> egui::Id {
+    ui.id().with(("clip", side == ClipSide::Shadows))
 }
 
 /// The HDR readout's colors for light above white the display shows and beyond it:
