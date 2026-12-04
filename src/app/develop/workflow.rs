@@ -617,6 +617,7 @@ impl Editor {
                     alt_view: overlay.replaces_photo(),
                     measures: overlay.measures(),
                     threshold_hdr: threshold_hdr(overlay),
+                    clipping: self.sdr_clipping(),
                 },
             );
             self.request_ai_denoise(&image, &geometry, region);

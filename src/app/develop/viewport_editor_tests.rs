@@ -971,6 +971,32 @@ fn the_clipping_warning_and_visualize_hdr_exclude_each_other() {
     assert_eq!(e.hdr_job().unwrap().marks.map(|m| m.visualize), Some(false));
     e.view.clipping.set_hover(None);
     assert!(e.hdr_overlay_due().unwrap().key.marks().visualize);
+    // Under Preview for SDR display, J is drawn into the SDR rendition's frame: until
+    // a frame without it lands, Visualize HDR isn't drawn over that one.
+    use crate::app::develop::viewport::GpuHdr;
+    e.view.set_visualize_hdr(false);
+    e.view.sdr_preview = true;
+    e.view.toggle_clipping_both();
+    e.preview.texture = Some(crate::app::develop::state::Picture::presented(
+        egui::TextureId::User(1),
+        [16, 12],
+    ));
+    e.preview.texture_clipping = e.sdr_clipping();
+    assert!(e.preview.texture_clipping.any());
+    e.view.set_visualize_hdr(true);
+    let due = e.hdr_overlay_due().unwrap();
+    let drawn = GpuHdr {
+        whole: None,
+        region: None,
+        region_drawn: false,
+        cpu_master: false,
+    };
+    assert!(
+        !e.cpu_overlay_needed(&due, drawn),
+        "over J drawn into the frame"
+    );
+    e.preview.texture_clipping = crate::rendered::ClipOverlay::NONE;
+    assert!(e.cpu_overlay_needed(&due, drawn), "the frame without it");
 }
 
 /// Whether the master or the SDR rendition judges the clipping warning is a view

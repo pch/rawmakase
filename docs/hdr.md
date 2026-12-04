@@ -334,7 +334,9 @@ never show together, as in Lightroom Classic 15.6 (measured on DSCF2959 both way
 turning either on turns the other off (J, the toolbar's button or a triangle's click
 turns Visualize HDR off; Visualize HDR turns the warning off), and a triangle hovered
 with Visualize HDR on shows its warning alone (`ViewState::toggle_clipping`,
-`ViewState::set_visualize_hdr`). The rest is left clear, and the master
+`ViewState::set_visualize_hdr`). Under Preview for SDR display the warning is drawn
+into the SDR rendition's frame, and Visualize HDR's overlay waits for a frame
+without it. The rest is left clear, and the master
 shows through: J no longer turns an HDR edit into its SDR rendition, whose render
 then draws no warning of its own (`Editor::sdr_clipping`).
 

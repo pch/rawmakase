@@ -424,8 +424,10 @@ impl Editor {
                     self.preview.shown_threshold_hdr = request.threshold_hdr;
                     if !region {
                         self.preview.texture_alt_view = request.alt_view;
+                        self.preview.texture_clipping = request.clipping;
                     } else {
                         self.preview.region_alt_view = request.alt_view;
+                        self.preview.region_clipping = request.clipping;
                         if !request.alt_view && self.preview.texture_alt_view {
                             self.preview.texture = None;
                             self.preview.texture_alt_view = false;

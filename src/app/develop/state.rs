@@ -255,6 +255,9 @@ pub(in crate::app) struct Pending {
     /// follows the display's headroom as the master does.
     pub(in crate::app) threshold_hdr:
         Option<(crate::rendered::ClipSide, crate::develop::HdrThreshold)>,
+    /// The clipping warnings the render draws into its SDR frame
+    /// (`Editor::sdr_clipping`).
+    pub(in crate::app) clipping: crate::rendered::ClipOverlay,
 }
 /// What a slider held with Alt (Option) shows in place of the photo, as in
 /// Lightroom.
@@ -278,6 +281,7 @@ impl Default for Pending {
             alt_view: false,
             measures: true,
             threshold_hdr: None,
+            clipping: crate::rendered::ClipOverlay::NONE,
         }
     }
 }
@@ -324,10 +328,15 @@ pub(in crate::app) struct PreviewState {
     /// region of the photo to land over it lets it go, as zoomed in nothing else
     /// would replace it.
     pub(in crate::app) texture_alt_view: bool,
+    /// The clipping warnings drawn into `texture`'s SDR frame, which the HDR overlay
+    /// isn't drawn over (`Editor::cpu_overlay_needed`).
+    pub(in crate::app) texture_clipping: crate::rendered::ClipOverlay,
     /// The last 100% region render, drawn over `texture` while `mode` is a region.
     pub(in crate::app) region: Option<Picture>,
     /// Whether `region` is a slider's Alt view rather than the photo.
     pub(in crate::app) region_alt_view: bool,
+    /// As `texture_clipping`, for `region`.
+    pub(in crate::app) region_clipping: crate::rendered::ClipOverlay,
     /// The photo's last render failed and no frame has landed since: what the canvas
     /// says when it has nothing to show (`Editor::placeholder_failure`).
     pub(in crate::app) failed: bool,
@@ -406,9 +415,11 @@ impl Default for PreviewState {
             task: Default::default(),
             texture: None,
             texture_alt_view: false,
+            texture_clipping: crate::rendered::ClipOverlay::NONE,
             shown_threshold_hdr: None,
             region: None,
             region_alt_view: false,
+            region_clipping: crate::rendered::ClipOverlay::NONE,
             failed: false,
             navigator: None,
             histogram: crate::rendered::Histogram::EMPTY,
@@ -1008,9 +1019,11 @@ impl PreviewState {
         self.overtaken.clear();
         self.texture = None;
         self.texture_alt_view = false;
+        self.texture_clipping = crate::rendered::ClipOverlay::NONE;
         self.shown_threshold_hdr = None;
         self.region = None;
         self.region_alt_view = false;
+        self.region_clipping = crate::rendered::ClipOverlay::NONE;
         self.failed = false;
         self.navigator = None;
         self.histogram = crate::rendered::Histogram::EMPTY;

@@ -1756,6 +1756,21 @@ impl crate::app::Editor {
         let coming = self.hdr_render_pending() && self.gpu_presents_master();
         let marked =
             |h: Option<crate::app::worker::HdrTexture>| h.is_some_and(|h| h.marks.is_some());
+        // Nor over an SDR frame shown with warnings drawn into it, as Preview for SDR
+        // display shows J, until one without them lands.
+        let (whole, region) = (self.preview.texture_clipping, self.preview.region_clipping);
+        let sdr_marked = !gpu.cpu_master
+            && match (due.key.part(), self.preview.mode) {
+                (Part::Region(due), TextureMode::Region(drawn))
+                    if due == drawn && gpu.region_drawn =>
+                {
+                    gpu.region.is_none() && region.any()
+                }
+                _ => {
+                    (gpu.whole.is_none() && self.preview.texture.is_some() && whole.any())
+                        || (gpu.region_drawn && gpu.region.is_none() && region.any())
+                }
+            };
         let marked_under = !gpu.cpu_master
             && match (due.key.part(), self.preview.mode) {
                 (Part::Region(due), TextureMode::Region(drawn))
@@ -1766,7 +1781,7 @@ impl crate::app::Editor {
                 // A kept whole frame, or a region a failed pan left where it was.
                 _ => marked(gpu.whole) || marked(gpu.region),
             };
-        !coming && !marked_under && !self.gpu_marks_shown(due, gpu)
+        !coming && !marked_under && !sdr_marked && !self.gpu_marks_shown(due, gpu)
     }
     /// Whether the edit's render of what the GPU is to present of the master
     /// ([`Self::hdr_job`]) is still to come: asked for at the end of this frame, as a
