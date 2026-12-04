@@ -131,15 +131,17 @@ pub(in crate::app::develop::panels::inspector) fn show(
             actions.push(Action::Treatment(treatment));
         }
         if offers_hdr {
+            let mut visualize = view.visualize_hdr;
             hdr_options(
                 ui,
                 r,
                 &mut view.sdr_preview,
-                &mut view.visualize_hdr,
+                &mut visualize,
                 hdr_photo.unwrap_or(&raw),
                 hdr,
                 hdr_second,
             );
+            view.set_visualize_hdr(visualize);
         } else {
             // Beside a reference photo in HDR, still say what it shows.
             second_side_note(ui, false, hdr_second);
@@ -574,9 +576,10 @@ fn hdr_options(
             ui,
             visualize_hdr,
             "Visualize HDR",
-            "Color what lies above SDR white by its stops: cyan up to 1, blue up \
-             to 2, purple up to 3, magenta beyond. The histogram marks its stops \
-             the same way. Not saved with the edit.",
+            "Color what lies above SDR white by its stops: green up to 1, blue-violet \
+             up to 2, yellow up to 3, light blue beyond. The histogram marks its stops \
+             the same way. Turns the clipping warning off, as J turns this off. \
+             Not saved with the edit.",
         );
         let text = match crate::model::hdr::check_for(r, metadata) {
             Err(e) => format!("Showing the SDR rendition. HDR export unavailable: {e}"),
@@ -684,6 +687,18 @@ fn presentation_note(shown: &crate::app::develop::hdr_preview::Presentation) -> 
         Presentation::Rendering => "Showing the SDR rendition while HDR renders".to_owned(),
         Presentation::Failed(e) => format!("Showing the SDR rendition. HDR preview failed: {e}"),
         Presentation::Sdr(why) => format!("Showing the SDR rendition: {why}"),
+        Presentation::Threshold {
+            side: crate::rendered::ClipSide::Shadows,
+            ..
+        } => "Showing the master's crushed channels".to_owned(),
+        Presentation::Threshold {
+            visualize: false, ..
+        } => "Showing the master's light above white: yellow where this display shows it, \
+              red beyond"
+            .to_owned(),
+        Presentation::Threshold {
+            visualize: true, ..
+        } => "Showing the master's light above white by its stops".to_owned(),
     }
 }
 

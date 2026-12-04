@@ -1132,6 +1132,187 @@ fn shots_of_the_point_curve_and_its_menu() {
     }
 }
 
+/// The HDR histogram, laid out as Lightroom Classic 15.6's: SDR over half its width,
+/// then four stops above white whatever the HDR limit. With the limit at 8 and light
+/// past four stops, it piles at the right end and the highlight triangle lights; at
+/// a limit of 2.3 the light is flattened there and the triangle stays unlit. With
+/// the clipping warning on, the HDR section is tinted yellow up to the display's
+/// headroom and red from it to the limit, as Lightroom's; without it, only what the
+/// display can't show is dimmed; with Visualize HDR, each stop's color at the foot.
+#[test]
+fn shots_of_the_hdr_histogram() {
+    for (name, exposure, limit, headroom, warned, visualize) in [
+        (
+            "hdr-histogram-light-past-four-stops",
+            5.,
+            8.,
+            4.,
+            true,
+            false,
+        ),
+        ("hdr-histogram-limit-2-3", 5., 2.3, 4., true, false),
+        (
+            "hdr-histogram-warning-one-stop-headroom",
+            1.5,
+            2.3,
+            2.,
+            true,
+            false,
+        ),
+        (
+            "hdr-histogram-no-warning-one-stop-headroom",
+            1.5,
+            2.3,
+            2.,
+            false,
+            false,
+        ),
+        (
+            "hdr-histogram-warning-sdr-display",
+            1.5,
+            2.3,
+            1.,
+            true,
+            false,
+        ),
+        ("hdr-histogram-visualize", 1.5, 8., 2., false, true),
+    ] {
+        crate::app::ui::shots::shot(
+            name,
+            Vec2::new(300., 140.),
+            |e, ctx| {
+                *e = crate::app::testing::editor_with_blue_photo(ctx, Default::default(), true).0;
+                e.view.hdr_display = crate::app::shell::display::HdrDisplay {
+                    headroom,
+                    potential: 16.,
+                    float_surface: true,
+                    ..Default::default()
+                };
+                let r = e.document.edit.setup_mut();
+                r.hdr.enabled = true;
+                r.hdr.limit = limit;
+                r.exposure = exposure;
+                if warned {
+                    e.view.toggle_clipping_both();
+                }
+                e.view.visualize_hdr = visualize;
+                // Measured once, before the frames are drawn.
+                let _ = e.histogram_source();
+                e.hdr_histogram.wait_for_result();
+            },
+            |e, ctx| {
+                crate::app::ui::shots::panel(ctx, 280., |ui| {
+                    let edit = e.begin_edit_frame();
+                    e.histogram_ui(ui);
+                    e.finish_edit_frame(
+                        edit,
+                        crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+                    );
+                });
+            },
+        );
+    }
+}
+
+/// Hovering the highlight triangle shows the clipping warning, so the HDR histogram
+/// tints its section in the same frame, as it does with the warning toggled on, and
+/// drops Visualize HDR's stops from its foot, as the photo shows the warning alone.
+#[test]
+fn hovering_the_highlight_triangle_tints_the_hdr_histogram() {
+    let ctx = egui::Context::default();
+    let mut e = crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true).0;
+    e.view.hdr_display = crate::app::shell::display::HdrDisplay {
+        headroom: 2.,
+        potential: 16.,
+        float_surface: true,
+        ..Default::default()
+    };
+    let r = e.document.edit.setup_mut();
+    r.hdr.enabled = true;
+    r.exposure = 1.5;
+    e.view.visualize_hdr = true;
+    let _ = e.histogram_source();
+    e.hdr_histogram.wait_for_result();
+    let within = super::tinted(super::WITHIN_HEADROOM);
+    let [r, g, b] = crate::rendered::HDR_STOP_COLORS[0];
+    let first_stop = egui::Color32::from_rgb(r, g, b);
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(280., 200.));
+    let enabled = std::cell::Cell::new(true);
+    let tinted = |e: &mut Editor, events: Vec<egui::Event>| {
+        let mut hit = Rect::NOTHING;
+        let mut faded = 1.;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let edit = e.begin_develop_frame();
+                // Where the histogram lays itself out: the full width, 96 points high.
+                let rect =
+                    Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 96.));
+                hit = super::ClipTriangle::new(rect, super::ClipSide::Highlights).hit;
+                faded = ui.visuals().disabled_alpha();
+                // As Before alone and a busy activity show the histogram: disabled.
+                ui.add_enabled_ui(enabled.get(), |ui| e.histogram_ui(ui));
+                e.finish_edit_frame(
+                    edit,
+                    crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+                );
+            },
+        );
+        output.textures_delta.clear();
+        // A disabled histogram paints faded, as egui fades a disabled Ui.
+        let filled = |fill: egui::Color32| {
+            output.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Rect(r)
+                    if r.fill == fill || r.fill == fill.gamma_multiply(faded))
+            })
+        };
+        (filled(within), filled(first_stop), hit)
+    };
+    let (tint, stops, hit) = tinted(&mut e, vec![]);
+    assert!(!tint && stops, "Visualize HDR's stops, no tint");
+    // A drag begun on the histogram and carried over the triangle doesn't hover it:
+    // the photo keeps Visualize HDR, and so does the histogram.
+    let button = |pressed: bool, at: Pos2| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let inside = hit.center() - Vec2::new(120., -30.);
+    tinted(
+        &mut e,
+        vec![egui::Event::PointerMoved(inside), button(true, inside)],
+    );
+    for _ in 0..2 {
+        let (tint, stops, _) = tinted(&mut e, vec![egui::Event::PointerMoved(hit.center())]);
+        assert!(!tint && stops, "dragged over, not hovered");
+        assert!(
+            !e.view.clipping.overlay().any(),
+            "the photo shows no warning"
+        );
+    }
+    tinted(
+        &mut e,
+        vec![button(false, hit.center()), egui::Event::PointerGone],
+    );
+    for _ in 0..2 {
+        let (tint, stops, _) = tinted(&mut e, vec![egui::Event::PointerMoved(hit.center())]);
+        assert!(tint, "the hovered triangle's warning tints the histogram");
+        assert!(!stops, "and takes Visualize HDR's place");
+    }
+    // The histogram disabled under the resting pointer (Before alone, say): from its
+    // first frame, the triangle isn't hovered, and the photo shows Visualize HDR.
+    enabled.set(false);
+    for _ in 0..2 {
+        let (tint, stops, _) = tinted(&mut e, vec![egui::Event::PointerMoved(hit.center())]);
+        assert!(!tint && stops, "a disabled triangle isn't hovered");
+    }
+}
+
 /// Right-clicking the histogram opens its menu, whose Show Vectorscope shows
 /// the vectorscope, though the histogram's tone drag lies over the same area.
 #[test]

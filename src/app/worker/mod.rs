@@ -506,7 +506,8 @@ pub(in crate::app) use reference::{ReferenceImage, ReferenceJob, Resolution, ref
 #[cfg(test)]
 pub(in crate::app) use renderer::holding;
 pub(crate) use renderer::{
-    GpuHdrLease, Overlay, Pane, PreviewSurface, RenderJob, RenderStage, Renderer, ScopeFrame,
+    GpuHdrLease, HdrJob, Overlay, Pane, PreviewSurface, RenderJob, RenderStage, Renderer,
+    ScopeFrame,
 };
 pub(in crate::app) use renderer::{RenderBackend, SharedGpuDevice};
 

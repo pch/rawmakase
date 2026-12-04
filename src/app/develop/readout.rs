@@ -12,7 +12,7 @@
 //! An HDR edit whose master renders reads the master instead
 //! (docs/hdr.md#histogram-and-readout): the HDR preview's where it shows, otherwise
 //! the HDR histogram's, so an SDR display reads it too. A channel up to graphics white is its Melissa RGB percentage; one
-//! above it, its stops above white (`+1.3`), as Lightroom writes them: orange where
+//! above it, its stops above white (`+1.3`), as Lightroom writes them: yellow where
 //! the display shows it, red beyond the display's headroom or at the HDR limit.
 use crate::app::Editor;
 use crate::camera_profiles::RGB_TO_PRO;
@@ -94,8 +94,10 @@ fn hdr_segments(master: [f32; 3], headroom: f32, peak: f32) -> Vec<(String, Shad
             parts.push((format!("{gap}{name} {percent:.1}%"), Shade::Plain));
         } else {
             parts.push((format!("{gap}{name} "), Shade::Plain));
-            let beyond = v > headroom || v >= crate::rendered::HIGHLIGHT_CLIP * peak;
-            let shade = if beyond { Shade::Beyond } else { Shade::Within };
+            let shade = match crate::rendered::HdrLight::of(v, headroom, peak) {
+                Some(crate::rendered::HdrLight::Beyond) => Shade::Beyond,
+                _ => Shade::Within,
+            };
             parts.push((format!("+{:.1}", v.log2()), shade));
         }
     }
@@ -266,7 +268,7 @@ mod tests {
     }
 
     /// An HDR channel up to white reads as its percentage, one above as its stops
-    /// above white: orange where the display shows it, red beyond its headroom or at
+    /// above white: yellow where the display shows it, red beyond its headroom or at
     /// the HDR limit.
     #[test]
     fn hdr_values_read_in_stops_above_white() {

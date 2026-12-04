@@ -130,29 +130,46 @@ pub(in crate::app) struct PresentedHdr {
     #[allow(dead_code)]
     pub size: [usize; 2],
     pub headroom: f32,
+    /// The clipping warning's and Visualize HDR's marks drawn into it, if any.
+    pub marks: Option<crate::develop::HdrMarks>,
     /// Keeps the HDR pooled texture leased while displayed.
     _lease: Option<crate::develop::gpu::TextureLease>,
 }
 impl PresentedHdr {
+    /// What it was presented for: its headroom and the marks drawn into it.
+    pub(in crate::app) fn job(&self) -> crate::app::worker::HdrJob {
+        crate::app::worker::HdrJob {
+            headroom: self.headroom,
+            marks: self.marks,
+        }
+    }
     pub(in crate::app) fn from_lease(
         id: egui::TextureId,
         size: [usize; 2],
         headroom: f32,
+        marks: Option<crate::develop::HdrMarks>,
         lease: crate::develop::gpu::TextureLease,
     ) -> Self {
         Self {
             id,
             size,
             headroom,
+            marks,
             _lease: Some(lease),
         }
     }
     #[cfg(test)]
-    pub(in crate::app) fn synthetic(id: egui::TextureId, size: [usize; 2], headroom: f32) -> Self {
+    pub(in crate::app) fn synthetic(
+        id: egui::TextureId,
+        size: [usize; 2],
+        headroom: f32,
+        marks: Option<crate::develop::HdrMarks>,
+    ) -> Self {
         Self {
             id,
             size,
             headroom,
+            marks,
             _lease: None,
         }
     }
@@ -307,8 +324,20 @@ pub(in crate::app) struct Pending {
     /// The AI Denoise result the render was given.
     pub(in crate::app) ai: RenderedAi,
     /// A slider's Alt view ([`AltView`]): not the photo, so it must not overwrite
-    /// the edit's histogram, vectorscope or samples.
+    /// the edit's vectorscope or samples.
     pub(in crate::app) alt_view: bool,
+    /// Whether the render's histogram is the edit's: all but a Sharpening view's and
+    /// an HDR master's threshold view's. A threshold view's of the SDR rendition is the
+    /// photo it replaces, judged from the render it shows; an HDR master's comes
+    /// unjudged, as the HDR histogram measures the master apart.
+    pub(in crate::app) measures: bool,
+    /// A slider's threshold view of the HDR master, and how it judged it, which
+    /// follows the display's headroom as the master does.
+    pub(in crate::app) threshold_hdr:
+        Option<(crate::rendered::ClipSide, crate::develop::HdrThreshold)>,
+    /// The clipping warnings the render draws into its SDR frame
+    /// (`Editor::sdr_clipping`).
+    pub(in crate::app) clipping: crate::rendered::ClipOverlay,
 }
 /// What a slider held with Alt (Option) shows in place of the photo, as in
 /// Lightroom.
@@ -330,6 +359,9 @@ impl Default for Pending {
             crop: [0., 0., 1., 1.],
             ai: RenderedAi::None,
             alt_view: false,
+            measures: true,
+            threshold_hdr: None,
+            clipping: crate::rendered::ClipOverlay::NONE,
         }
     }
 }
@@ -368,14 +400,23 @@ pub(in crate::app) struct PreviewState {
     pub(in crate::app) task: crate::app::task::Task,
     /// The last whole-photo render, always drawn so zooming never shows a gap.
     pub(in crate::app) texture: Option<Picture>,
+    /// The threshold view of the HDR master the last frame to land shows
+    /// ([`Pending::threshold_hdr`]), which the Basic panel's note names.
+    pub(in crate::app) shown_threshold_hdr:
+        Option<(crate::rendered::ClipSide, crate::develop::HdrThreshold)>,
     /// Whether `texture` is a slider's Alt view rather than the photo: the first
     /// region of the photo to land over it lets it go, as zoomed in nothing else
     /// would replace it.
     pub(in crate::app) texture_alt_view: bool,
+    /// The clipping warnings drawn into `texture`'s SDR frame, which the HDR overlay
+    /// isn't drawn over (`Editor::cpu_overlay_needed`).
+    pub(in crate::app) texture_clipping: crate::rendered::ClipOverlay,
     /// The last 100% region render, drawn over `texture` while `mode` is a region.
     pub(in crate::app) region: Option<Picture>,
     /// Whether `region` is a slider's Alt view rather than the photo.
     pub(in crate::app) region_alt_view: bool,
+    /// As `texture_clipping`, for `region`.
+    pub(in crate::app) region_clipping: crate::rendered::ClipOverlay,
     /// The photo's last render failed and no frame has landed since: what the canvas
     /// says when it has nothing to show (`Editor::placeholder_failure`).
     pub(in crate::app) failed: bool,
@@ -407,9 +448,9 @@ pub(in crate::app) struct PreviewState {
     pub(in crate::app) status: String,
     pub(in crate::app) last_fit_edge: u32,
     pub(in crate::app) last_region: Option<[u32; 4]>,
-    /// The display headroom the last render of the edit asked for its HDR master's
-    /// GPU preview at (`RenderJob::hdr`): when what is due changes, it renders again.
-    pub(in crate::app) last_hdr: Option<f32>,
+    /// The HDR master's GPU preview the last render of the edit asked for
+    /// (`RenderJob::hdr`): when what is due changes, it renders again.
+    pub(in crate::app) last_hdr: Option<crate::app::worker::HdrJob>,
     pub(in crate::app) mode: TextureMode,
     /// The size of the (cropped) photo whose pixels the region in `mode` counts.
     /// A region rendered from a RAW's half-size draft counts the draft's, and is
@@ -454,8 +495,11 @@ impl Default for PreviewState {
             task: Default::default(),
             texture: None,
             texture_alt_view: false,
+            texture_clipping: crate::rendered::ClipOverlay::NONE,
+            shown_threshold_hdr: None,
             region: None,
             region_alt_view: false,
+            region_clipping: crate::rendered::ClipOverlay::NONE,
             failed: false,
             navigator: None,
             histogram: crate::rendered::Histogram::EMPTY,
@@ -621,6 +665,7 @@ pub(in crate::app) struct PointColorView {
 pub(in crate::app) struct RenderModes {
     pub(in crate::app) crop: bool,
     pub(in crate::app) clipping: crate::rendered::ClipOverlay,
+    pub(in crate::app) sdr_clipping: crate::rendered::ClipOverlay,
     pub(in crate::app) compare: crate::app::develop::before_after::Compare,
     pub(in crate::app) zoom: bool,
     /// The swatch Point Color's Visualize Range shows.
@@ -1084,6 +1129,7 @@ impl PreviewState {
     }
     /// Lets go of the frames of a slider's Alt view, whole and region.
     pub(in crate::app) fn forget_alt_view_frames(&mut self) {
+        self.shown_threshold_hdr = None;
         if std::mem::take(&mut self.texture_alt_view) {
             self.texture = None;
         }
@@ -1097,8 +1143,11 @@ impl PreviewState {
         self.overtaken.clear();
         self.texture = None;
         self.texture_alt_view = false;
+        self.texture_clipping = crate::rendered::ClipOverlay::NONE;
+        self.shown_threshold_hdr = None;
         self.region = None;
         self.region_alt_view = false;
+        self.region_clipping = crate::rendered::ClipOverlay::NONE;
         self.failed = false;
         self.navigator = None;
         self.histogram = crate::rendered::Histogram::EMPTY;
@@ -1185,6 +1234,28 @@ impl PreviewState {
     }
 }
 impl ViewState {
+    /// A triangle's click: its clipping warning on or off. A warning turned on turns
+    /// Visualize HDR off: Lightroom Classic 15.6 never shows the two together.
+    pub(in crate::app) fn toggle_clipping(
+        &mut self,
+        side: crate::app::develop::clipping::ClipSide,
+    ) {
+        self.clipping.toggle(side);
+        self.visualize_hdr &= !self.clipping.is_on(side);
+    }
+    /// J, the toolbar's Clipping button and its menu item: both warnings on or off,
+    /// Visualize HDR off when they come on ([`Self::toggle_clipping`]).
+    pub(in crate::app) fn toggle_clipping_both(&mut self) {
+        self.clipping.toggle_both();
+        self.visualize_hdr &= !self.clipping.both_on();
+    }
+    /// Visualize HDR on or off; on turns the clipping warnings off, as in Lightroom.
+    pub(in crate::app) fn set_visualize_hdr(&mut self, on: bool) {
+        if on && !self.visualize_hdr {
+            self.clipping.clear();
+        }
+        self.visualize_hdr = on;
+    }
     /// Moves the view on to where the minimap points, once a frame before the
     /// photo is drawn; see [`Glide`](crate::app::view::navigator::Glide).
     pub(in crate::app) fn glide_pan(&mut self, ctx: &egui::Context, photo: Option<PhotoId>) {

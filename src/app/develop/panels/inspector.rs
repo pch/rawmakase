@@ -1,6 +1,6 @@
 use crate::app::develop::auto::AutoSlider;
 use crate::app::develop::clipping::{self, ClipSide};
-use crate::app::develop::hdr_histogram::{HdrHighlights, Source};
+use crate::app::develop::hdr_histogram::Source;
 use crate::app::develop::panels::tone_drag::tone_drag_ui;
 use crate::app::develop::readout::Shade;
 use crate::app::develop::state::Tool;
@@ -157,17 +157,32 @@ impl Editor {
             segment(v[0].0, v[1].0, pair(v[1].1, v[2].1));
             segment(v[1].0, v[2].0, colors[v[2].1]);
         }
-        if let Some(h) = &hdr
-            && self.view.visualize_hdr
-        {
+        // The warning shown this frame: a frame clears the hovered triangle's, which
+        // the triangle sets again only once drawn, below, so its hover counts here,
+        // read as egui will answer it then (not the pointer's position: a drag
+        // carried over a triangle, or a disabled one, isn't hovered).
+        let mut warning = self.view.clipping.overlay();
+        for side in ClipSide::BOTH {
+            let id = triangle_id(ui, side);
+            // Its last widget's enabled state, not this one's: a histogram disabled
+            // this frame (Before alone) hovers nothing.
+            if ui.is_enabled() && ui.ctx().read_response(id).is_some_and(|r| r.hovered()) {
+                match side {
+                    ClipSide::Shadows => warning.shadows = true,
+                    ClipSide::Highlights => warning.highlights = true,
+                }
+            }
+        }
+        // Visualize HDR's stops give way to the warning, as on the photo.
+        if hdr.is_some() && self.view.visualize_hdr && !warning.any() {
             // Visualize HDR marks each stop's section in the color it gives the
             // photo, as Lightroom's histogram does.
             let mut stop = 0.;
-            while stop < h.limit {
-                let to = (stop + 1.).min(h.limit);
-                if let Some(k) = crate::app::develop::hdr_preview::stop_color(to) {
-                    let [r, g, b] = crate::app::develop::hdr_preview::STOP_COLORS[k];
-                    let (x0, x1) = (x_at(hdr_x(stop, h.limit)), x_at(hdr_x(to, h.limit)));
+            while stop < HDR_SPAN {
+                let to = stop + 1.;
+                if let Some(k) = crate::rendered::hdr_stop_color(to) {
+                    let [r, g, b] = crate::rendered::HDR_STOP_COLORS[k];
+                    let (x0, x1) = (x_at(hdr_x(stop)), x_at(hdr_x(to)));
                     painter.rect_filled(
                         Rect::from_x_y_ranges(x0..=x1, rect.bottom() - 3.0..=rect.bottom()),
                         0.,
@@ -177,12 +192,12 @@ impl Editor {
                 stop += 1.;
             }
         }
-        if let Some(h) = &hdr {
+        if hdr.is_some() {
             // A dashed line at each whole stop above white, over the bars.
             let mut stop = 1.;
-            while stop < h.limit - 0.05 {
+            while stop < HDR_SPAN {
                 painter.extend(egui::Shape::dashed_line(
-                    &line(x_at(hdr_x(stop, h.limit))),
+                    &line(x_at(hdr_x(stop))),
                     Stroke::new(1., palette.tone(Tone::OUTLINE_STRONG)),
                     3.,
                     3.,
@@ -190,23 +205,33 @@ impl Editor {
                 stop += 1.;
             }
             // Graphics white, and what the display can't show now: dimmed, under a
-            // red bar, as Lightroom marks it.
+            // red bar, as Lightroom marks it, or tinted by the clipping warning.
             painter.line_segment(
-                line(x_at(hdr_x(0., h.limit))),
+                line(x_at(hdr_x(0.))),
                 Stroke::new(1., palette.tone(Tone::LABEL)),
             );
+            let warned = warning.highlights && self.hdr_threshold().is_some();
+            if let Some(h) = &hdr {
+                for (from, to, fill) in hdr_sections(h, headroom, warned) {
+                    let (x0, x1) = (x_at(hdr_x(from)), x_at(hdr_x(to)));
+                    painter.rect_filled(Rect::from_x_y_ranges(x0..=x1, rect.y_range()), 0., fill);
+                }
+            }
             let shown = headroom.log2();
-            if shown < h.limit {
-                let x = x_at(hdr_x(shown, h.limit));
-                let beyond = Rect::from_x_y_ranges(x..=rect.right(), rect.y_range());
-                painter.rect_filled(beyond, 0., Color32::from_black_alpha(110));
+            if let Some(from) = hdr.as_ref().and_then(|h| beyond_marked_from(h, headroom)) {
+                let x = x_at(hdr_x(from));
                 painter.rect_filled(
                     Rect::from_x_y_ranges(x..=rect.right(), rect.top()..=rect.top() + 3.),
                     0.,
                     BEYOND_HEADROOM,
                 );
-                if shown > 0.05 {
-                    painter.line_segment(line(x), Stroke::new(1., Color32::from_white_alpha(140)));
+                // The headroom's own line, where it falls within the histogram: at the
+                // headroom, whatever the shading covers.
+                if shown > 0.05 && shown < HDR_SPAN {
+                    painter.line_segment(
+                        line(x_at(hdr_x(shown))),
+                        Stroke::new(1., Color32::from_white_alpha(140)),
+                    );
                 }
             }
         }
@@ -250,44 +275,31 @@ impl Editor {
         // Clipping triangles, as Lightroom's: each lit in the colors of the
         // channels clipping at its end; a click toggles its warning, hovering
         // shows it while the pointer stays, and J toggles both.
+        let master_judges = self.hdr_threshold().is_some();
         for (side, ClipTriangle { corner, dir, hit }) in ClipSide::BOTH.into_iter().zip(triangles) {
             let left = side == ClipSide::Shadows;
             let response = ui
-                .interact(hit, ui.id().with(("clip", left)), Sense::click())
+                .interact(hit, triangle_id(ui, side), Sense::click())
                 .on_hover_text(if left {
                     "Show shadow clipping · J shows both"
                 } else {
                     "Show highlight clipping · J shows both"
                 });
             if response.clicked() {
-                self.view.clipping.toggle(side);
+                self.view.toggle_clipping(side);
             }
             if response.hovered() {
                 self.view.clipping.set_hover(Some(side));
             }
             let on = self.view.clipping.is_on(side);
-            let lit = match (&hdr, side) {
-                (None, _) => {
-                    clipping::indicator_color(clipping::clipped_channels(&histogram, side))
-                        .map(|[r, g, b]| Color32::from_rgb(r, g, b))
-                }
-                (Some(h), ClipSide::Shadows) => {
-                    clipping::indicator_color(clipping::clipped_share(h.shadows, h.total()))
-                        .map(|[r, g, b]| Color32::from_rgb(r, g, b))
-                }
-                (Some(h), ClipSide::Highlights) => match HdrHighlights::of(h, headroom) {
-                    HdrHighlights::None => None,
-                    HdrHighlights::Within => Some(WITHIN_HEADROOM),
-                    HdrHighlights::Beyond => Some(BEYOND_HEADROOM),
-                },
-            };
-            let color = lit.unwrap_or_else(|| {
-                palette.tone(if on || response.hovered() {
-                    Tone::SECONDARY
-                } else {
-                    Tone::OUTLINE_STRONG
-                })
-            });
+            let color = triangle_light(&histogram, hdr.as_ref(), side, master_judges)
+                .unwrap_or_else(|| {
+                    palette.tone(if on || response.hovered() {
+                        Tone::SECONDARY
+                    } else {
+                        Tone::OUTLINE_STRONG
+                    })
+                });
             painter.add(egui::Shape::convex_polygon(
                 vec![
                     corner,
@@ -315,10 +327,11 @@ impl Editor {
         let readout = self.view.readout.segments().map(|parts| {
             let mut job = egui::text::LayoutJob::default();
             for (part, shade) in parts {
+                let [within, beyond] = readout_shades(!ui.visuals().dark_mode);
                 let color = match shade {
                     Shade::Plain => label,
-                    Shade::Within => WITHIN_HEADROOM,
-                    Shade::Beyond => BEYOND_HEADROOM,
+                    Shade::Within => within,
+                    Shade::Beyond => beyond,
                 };
                 job.append(
                     &part,
@@ -337,8 +350,10 @@ impl Editor {
                 };
                 format!(
                     "HDR histogram of the whole photo: SDR up to graphics white (the solid \
-                     line), then a stop per dashed line up to the HDR limit, {:.1} stops. \
-                     Dimmed under the red bar: beyond {display}.",
+                     line), then a stop per dashed line up to four stops, light beyond \
+                     them at the right end; the HDR limit is {:.1} stops. Under the red \
+                     bar: beyond {display}, dimmed, or tinted red up to the limit while \
+                     the highlight clipping warning shows.",
                     h.limit
                 )
             }
@@ -1428,19 +1443,122 @@ fn setting_control(
     });
 }
 
-/// Light above white the display shows: the HDR readout's and the highlight
-/// triangle's color, as Lightroom's.
-const WITHIN_HEADROOM: Color32 = Color32::from_rgb(235, 160, 40);
-/// Light beyond the display's headroom or at the HDR limit.
-const BEYOND_HEADROOM: Color32 = Color32::from_rgb(230, 56, 48);
-/// The share of an HDR histogram's width its SDR section takes, from black to
-/// graphics white; stops above white share the rest up to the HDR limit.
-const SDR_SHARE: f32 = 0.4;
+/// The color a clipping triangle lights in, `None` unlit: from the clipped channels
+/// of the histogram shown, the HDR master's (`hdr`) or the SDR rendition's, as
+/// Lightroom's. Where the master judges the clipping warning (`master_judges`,
+/// [`crate::app::Editor::hdr_threshold`]), the highlight triangle stays unlit, as
+/// Lightroom Classic 15.6's did for light within and beyond the display's headroom,
+/// or flattened at a limit below [`HDR_SPAN`], but for light past the HDR histogram's
+/// end, by its channels, as Lightroom's lit white then; and while the SDR histogram
+/// stands in for the HDR one.
+fn triangle_light(
+    histogram: &crate::rendered::Histogram,
+    hdr: Option<&crate::rendered::HdrHistogram>,
+    side: ClipSide,
+    master_judges: bool,
+) -> Option<Color32> {
+    let channels = match (hdr, side) {
+        // Past the end, beyond the rounding a neutral channel at it gets through the
+        // conversion to the histogram's primaries.
+        (Some(h), ClipSide::Highlights) if master_judges => {
+            clipping::clipped_share(h.past_shown, h.total())
+        }
+        (None, ClipSide::Highlights) if master_judges => return None,
+        (Some(h), ClipSide::Shadows) => clipping::clipped_share(h.shadows, h.total()),
+        _ => clipping::clipped_channels(histogram, side),
+    };
+    clipping::indicator_color(channels).map(rgb)
+}
 
-/// Where `stops` above graphics white falls across an HDR histogram of an HDR
-/// limit of `limit` stops: [`SDR_SHARE`] at white, 1 at the limit.
-fn hdr_x(stops: f32, limit: f32) -> f32 {
-    SDR_SHARE + (1. - SDR_SHARE) * (stops / limit.max(1e-3)).clamp(0., 1.)
+/// The id of `side`'s clipping triangle in the histogram drawn in `ui`.
+fn triangle_id(ui: &egui::Ui, side: ClipSide) -> egui::Id {
+    ui.id().with(("clip", side == ClipSide::Shadows))
+}
+
+/// The HDR readout's colors for light above white the display shows and beyond it:
+/// Lightroom's ([`WITHIN_HEADROOM`], [`BEYOND_HEADROOM`]) on a dark palette; on a
+/// light one, darker shades of them, which its light panel leaves legible.
+fn readout_shades(light: bool) -> [Color32; 2] {
+    match light {
+        false => [WITHIN_HEADROOM, BEYOND_HEADROOM],
+        true => [Color32::from_rgb(140, 95, 0), Color32::from_rgb(185, 0, 0)],
+    }
+}
+
+/// Light above white the display shows, as Lightroom marks it.
+const WITHIN_HEADROOM: Color32 = rgb(crate::rendered::HdrLight::WITHIN_COLOR);
+/// Light beyond the display's headroom or at the HDR limit.
+const BEYOND_HEADROOM: Color32 = rgb(crate::rendered::HdrLight::BEYOND_COLOR);
+const fn rgb([r, g, b]: [u8; 3]) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+/// The share of an HDR histogram's width its SDR section takes, from black to
+/// graphics white, as Lightroom Classic 15.6's (about half); [`HDR_SPAN`] stops above
+/// white share the rest.
+const SDR_SHARE: f32 = 0.5;
+/// The stops above graphics white an HDR histogram spans, whatever the HDR limit, as
+/// Lightroom Classic 15.6's: light past them is counted at its right end.
+const HDR_SPAN: f32 = crate::rendered::HDR_SHOWN_STOPS;
+
+/// Where, in stops above graphics white, an HDR histogram marks what a display with
+/// `headroom` (linear) can't show, dimmed under a red bar: from the headroom, while it
+/// lies within [`HDR_SPAN`]; past it, at the last bar, while light piled there lies
+/// beyond the headroom too; otherwise nowhere.
+fn beyond_marked_from(h: &crate::rendered::HdrHistogram, headroom: f32) -> Option<f32> {
+    let shown = headroom.log2();
+    let last = HDR_SPAN - 1. / crate::rendered::HDR_BINS_PER_STOP as f32;
+    // Light past the headroom, beyond the rounding light at it gets through the
+    // primaries, marks the last bar whole wherever the headroom falls in it.
+    if h.brightest > headroom * crate::rendered::WHITE_ROUNDING {
+        return Some(shown.min(last));
+    }
+    (shown < HDR_SPAN).then_some(shown)
+}
+
+/// The alpha of the clipping warning's tint over an HDR histogram's sections, about
+/// Lightroom Classic 15.6's (measured on screen: an eighth of the warning's color).
+const HDR_TINT: u8 = 32;
+
+/// `c` as the clipping warning's tint over an HDR histogram ([`HDR_TINT`]).
+fn tinted(c: Color32) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), HDR_TINT)
+}
+
+/// How an HDR histogram shades its HDR section, as `(from, to, fill)` in stops above
+/// graphics white, for a display with `headroom` (linear): what the display can't show
+/// dimmed ([`beyond_marked_from`]). While the clipping warning's highlights judge the
+/// master (`warned`), as Lightroom Classic 15.6's: tinted faintly in the warning's
+/// colors instead, [`WITHIN_HEADROOM`] up to the headroom and [`BEYOND_HEADROOM`] from
+/// it to the HDR limit, and dimmed past the limit, where no neutral light reaches.
+fn hdr_sections(
+    h: &crate::rendered::HdrHistogram,
+    headroom: f32,
+    warned: bool,
+) -> Vec<(f32, f32, Color32)> {
+    let dim = Color32::from_black_alpha(110);
+    let from = beyond_marked_from(h, headroom);
+    if !warned {
+        return from
+            .map(|from| vec![(from, HDR_SPAN, dim)])
+            .unwrap_or_default();
+    }
+    let tint = tinted;
+    let limit = h.limit.clamp(0., HDR_SPAN);
+    let edge = from.unwrap_or(HDR_SPAN).clamp(0., limit);
+    [
+        (0., edge, tint(WITHIN_HEADROOM)),
+        (edge, limit, tint(BEYOND_HEADROOM)),
+        (limit, HDR_SPAN, dim),
+    ]
+    .into_iter()
+    .filter(|(from, to, _)| to > from)
+    .collect()
+}
+
+/// Where `stops` above graphics white falls across an HDR histogram:
+/// [`SDR_SHARE`] at white, 1 at [`HDR_SPAN`] and beyond.
+fn hdr_x(stops: f32) -> f32 {
+    SDR_SHARE + (1. - SDR_SHARE) * (stops / HDR_SPAN).clamp(0., 1.)
 }
 
 /// One bar of the histogram: its span across it (0–1), its height per channel as a
@@ -1465,30 +1583,31 @@ fn sdr_columns(bins: &[[u32; 256]; 3], from: f32, to: f32) -> Vec<Column> {
     )
 }
 
-/// An HDR histogram's bars: its SDR section, then each bin above white up to the
-/// HDR limit. Channels the conversion to sRGB primaries takes past the limit go in
-/// the last bin, which, holding the light the limit flattens, doesn't set the
-/// scale.
+/// An HDR histogram's bars: its SDR section, then each bin above white up to
+/// [`HDR_SPAN`] stops. Light past them goes in the last bin, which, holding what
+/// piles up there, doesn't set the scale.
 fn hdr_columns(h: &crate::rendered::HdrHistogram) -> Vec<Column> {
     use crate::rendered::HDR_BINS_PER_STOP;
     let per = HDR_BINS_PER_STOP as f32;
-    let n = ((h.limit * per).ceil() as usize).clamp(1, h.hdr[0].len());
-    let bins = h.hdr.map(|c| {
-        let mut kept = c[..n].to_vec();
-        kept[n - 1] += c[n..].iter().sum::<u32>();
-        kept
-    });
+    let n = ((HDR_SPAN * per) as usize).clamp(1, h.hdr[0].len());
+    // The last bar holds its bin and the light past the span, unsmoothed: light
+    // flattened at the end, which a primaries conversion splits across it, stays
+    // there, and sets no scale.
+    let bins = h.hdr.map(|c| c[..n - 1].to_vec());
     let mut columns = sdr_columns(&h.sdr, 0., SDR_SHARE);
     columns.extend(spread(
         &bins,
-        |i| {
-            (
-                hdr_x(i as f32 / per, h.limit),
-                hdr_x(((i + 1) as f32 / per).min(h.limit), h.limit),
-            )
-        },
-        |i| i + 1 < n,
+        |i| (hdr_x(i as f32 / per), hdr_x((i + 1) as f32 / per)),
+        |_| true,
     ));
+    let (from, to) = (hdr_x((n - 1) as f32 / per), hdr_x(n as f32 / per));
+    let width = ((to - from) * 256.).max(1e-6);
+    columns.push(Column {
+        from,
+        to,
+        counts: h.hdr.map(|c| c[n - 1..].iter().sum::<u32>() as f32 / width),
+        scaled: false,
+    });
     columns
 }
 
@@ -1535,34 +1654,114 @@ mod histogram_tests {
         assert!(!columns[0].scaled && columns[2].scaled && !columns[254].scaled);
     }
 
-    /// An HDR histogram is Lightroom's: SDR up to white, then stops above it to the
-    /// limit, with light past the limit in its last bar; bars of any width compare.
+    /// An HDR histogram is Lightroom Classic 15.6's: SDR up to white over half its
+    /// width, then four stops above it whatever the HDR limit, with light past them in
+    /// its last bar; bars of any width compare.
     #[test]
-    fn hdr_bars_split_at_white_and_end_at_the_limit() {
+    fn hdr_bars_split_at_white_and_span_four_stops() {
+        for (peak, pixels) in [
+            (4., vec![[0.5; 3], [2.; 3], [3.9; 3]]),
+            (256., vec![[0.5; 3], [2.; 3], [3.9; 3], [100.; 3]]),
+        ] {
+            let master = crate::rendered::HdrImage {
+                width: pixels.len() as u32,
+                height: 1,
+                pixels,
+                peak,
+            };
+            let h = master.histogram();
+            let columns = hdr_columns(&h);
+            let per = crate::rendered::HDR_BINS_PER_STOP;
+            assert_eq!(columns.len(), 256 + 4 * per, "limit {}", h.limit);
+            assert!((columns[255].to - SDR_SHARE).abs() < 1e-6);
+            assert!((SDR_SHARE - 0.5).abs() < 1e-6);
+            assert!((columns.last().unwrap().to - 1.).abs() < 1e-6);
+            assert!((hdr_x(2.) - (SDR_SHARE + (1. - SDR_SHARE) / 2.)).abs() < 1e-6);
+            assert_eq!(hdr_x(5.), 1.);
+            // Two stops above white start the second half of the HDR section.
+            assert!((columns[256 + 2 * per].from - hdr_x(2.)).abs() < 1e-6);
+            // Each HDR bin is wider than an SDR one, so its count stands for less;
+            // light past four stops is counted in the last bar.
+            let total: f32 = columns[256..]
+                .iter()
+                .map(|c| c.counts[1] * (c.to - c.from) * 256.)
+                .sum();
+            let above = h.hdr[1].iter().sum::<u32>() as f32;
+            assert!((total - above).abs() < 1e-3, "{total}");
+            assert!(!columns.last().unwrap().scaled);
+        }
+    }
+
+    /// Light past the HDR histogram's four stops piles in its last bar only: it
+    /// spreads into no other bar and sets no scale, however much of it there is.
+    #[test]
+    fn light_past_four_stops_stays_in_the_last_bar() {
+        let mut pixels = vec![[40.; 3]; 4000];
+        pixels.extend(vec![[0.5; 3]; 20]);
         let master = crate::rendered::HdrImage {
-            width: 3,
+            width: pixels.len() as u32,
             height: 1,
-            pixels: vec![[0.5; 3], [2.; 3], [3.9; 3]],
-            peak: 4.,
+            pixels,
+            peak: 256.,
         };
-        let h = master.histogram();
-        let columns = hdr_columns(&h);
-        let per = crate::rendered::HDR_BINS_PER_STOP;
-        assert_eq!(columns.len(), 256 + 2 * per);
-        assert!((columns[255].to - SDR_SHARE).abs() < 1e-6);
-        assert!((columns.last().unwrap().to - 1.).abs() < 1e-6);
-        assert!((hdr_x(1., 2.) - (SDR_SHARE + (1. - SDR_SHARE) / 2.)).abs() < 1e-6);
-        assert_eq!(hdr_x(5., 2.), 1.);
-        // One stop above white starts the second half of the HDR section.
-        let one_stop = &columns[256 + per];
-        assert!((one_stop.from - hdr_x(1., 2.)).abs() < 1e-6);
-        // Each HDR bin is wider than an SDR one, so its count stands for less.
-        let total: f32 = columns[256..]
+        let columns = hdr_columns(&master.histogram());
+        let n = columns.len();
+        assert_eq!(columns[n - 2].counts, [0.; 3], "spread before the last bar");
+        assert!(columns[n - 1].counts.iter().all(|&c| c > 0.));
+        let scale = columns
             .iter()
-            .map(|c| c.counts[1] * (c.to - c.from) * 256.)
-            .sum();
-        assert!((total - 2.).abs() < 1e-3, "{total}");
-        assert!(!columns.last().unwrap().scaled);
+            .filter(|c| c.scaled)
+            .flat_map(|c| c.counts)
+            .fold(0f32, f32::max);
+        assert!(scale <= 20., "{scale}");
+    }
+
+    /// Neutral light flattened at a four-stop limit, which the conversion to sRGB
+    /// primaries splits across the end, stays in the last bar: none is smoothed into
+    /// the bar before it, which sets the scale.
+    #[test]
+    fn light_at_four_stops_stays_in_the_last_bar() {
+        let mut pixels = vec![[15.9999; 3]; 4000];
+        pixels.extend(vec![[0.5; 3]; 20]);
+        let master = crate::rendered::HdrImage {
+            width: pixels.len() as u32,
+            height: 1,
+            pixels,
+            peak: 16.,
+        };
+        let columns = hdr_columns(&master.histogram());
+        let n = columns.len();
+        assert_eq!(columns[n - 2].counts, [0.; 3]);
+        assert!(columns[n - 1].counts.iter().all(|&c| c > 0.));
+    }
+
+    /// Where the display shows four stops or more, what it can't show of the light
+    /// piled past them is still marked, at the last bar; light within it isn't.
+    #[test]
+    fn light_past_the_headroom_in_the_last_bar_is_marked() {
+        let master = |v: f32| {
+            crate::rendered::HdrImage {
+                width: 1,
+                height: 1,
+                pixels: vec![[v; 3]],
+                peak: 256.,
+            }
+            .histogram()
+        };
+        let last = HDR_SPAN - 1. / crate::rendered::HDR_BINS_PER_STOP as f32;
+        assert_eq!(beyond_marked_from(&master(3.), 2.), Some(1.));
+        assert_eq!(beyond_marked_from(&master(40.), 32.), Some(last));
+        assert_eq!(beyond_marked_from(&master(20.), 32.), None);
+        assert_eq!(beyond_marked_from(&master(3.), 32.), None);
+        // Light past the headroom in the same bin as it: marked.
+        assert_eq!(beyond_marked_from(&master(32.2), 32.1), Some(last));
+        assert_eq!(
+            beyond_marked_from(&master(32.), 32.),
+            None,
+            "at the headroom"
+        );
+        // A headroom within the last bar, light past it piled there: the whole bar.
+        assert_eq!(beyond_marked_from(&master(32.), 15.99), Some(last));
     }
 }
 
@@ -1573,6 +1772,162 @@ mod editor_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The HDR readout's shades stay legible on the panel they're written on: at least
+    /// 3:1 against the light palette's panel and surface greys, and the dark one's.
+    #[test]
+    fn hdr_readout_shades_are_legible_on_either_palette() {
+        let luminance = |c: Color32| {
+            let lin = |v: u8| {
+                let v = f32::from(v) / 255.;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+        };
+        let contrast = |a: Color32, b: Color32| {
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        for (light, backgrounds) in [(true, [210, 222]), (false, [35, 52])] {
+            for shade in readout_shades(light) {
+                for gray in backgrounds {
+                    let ratio = contrast(shade, Color32::from_gray(gray));
+                    assert!(ratio >= 3., "{shade:?} on {gray}: {ratio:.2}");
+                }
+            }
+        }
+    }
+
+    /// With the clipping warning's highlights on an HDR edit, the HDR section is
+    /// tinted as Lightroom Classic 15.6 tints it: the warning's light color, faintly,
+    /// from white to the display's headroom, and its beyond color from there to the
+    /// HDR limit, in place of the dimming; past the limit it stays dimmed. Without the
+    /// warning only what the display can't show is dimmed, as before.
+    #[test]
+    fn the_clipping_warning_tints_the_hdr_sections() {
+        let master = |pixels: Vec<[f32; 3]>, peak: f32| {
+            crate::rendered::HdrImage {
+                width: pixels.len() as u32,
+                height: 1,
+                pixels,
+                peak,
+            }
+            .histogram()
+        };
+        let tint = |c: Color32| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), HDR_TINT);
+        let (within, beyond, dim) = (
+            tint(WITHIN_HEADROOM),
+            tint(BEYOND_HEADROOM),
+            Color32::from_black_alpha(110),
+        );
+        let limit = 2.3f32;
+        let h = master(vec![[0.5; 3], [3.; 3]], limit.exp2());
+        let close = |got: Vec<(f32, f32, Color32)>, want: &[(f32, f32, Color32)]| {
+            assert_eq!(got.len(), want.len(), "{got:?}");
+            for (g, w) in got.iter().zip(want) {
+                assert!(
+                    (g.0 - w.0).abs() < 1e-4 && (g.1 - w.1).abs() < 1e-4,
+                    "{got:?}"
+                );
+                assert_eq!(g.2, w.2, "{got:?}");
+            }
+        };
+        close(hdr_sections(&h, 2., false), &[(1., HDR_SPAN, dim)]);
+        close(
+            hdr_sections(&h, 2., true),
+            &[
+                (0., 1., within),
+                (1., limit, beyond),
+                (limit, HDR_SPAN, dim),
+            ],
+        );
+        // An SDR display: all of it beyond.
+        close(
+            hdr_sections(&h, 1., true),
+            &[(0., limit, beyond), (limit, HDR_SPAN, dim)],
+        );
+        // A headroom past the limit: all of it shown, past the limit dimmed.
+        close(
+            hdr_sections(&h, 8., true),
+            &[(0., limit, within), (limit, HDR_SPAN, dim)],
+        );
+        close(hdr_sections(&h, 8., false), &[(3., HDR_SPAN, dim)]);
+        // A limit past the histogram's end: the tint ends with it.
+        let far = master(vec![[0.5; 3], [3.; 3]], 8f32.exp2());
+        close(
+            hdr_sections(&far, 2., true),
+            &[(0., 1., within), (1., HDR_SPAN, beyond)],
+        );
+        // A headroom past the histogram's end: light piled in the last bar beyond it
+        // marks that bar red, as the dimming marks it; light within it, none.
+        let last = HDR_SPAN - 1. / crate::rendered::HDR_BINS_PER_STOP as f32;
+        let piled = master(vec![[0.5; 3], [40.; 3]], 8f32.exp2());
+        close(
+            hdr_sections(&piled, 32., true),
+            &[(0., last, within), (last, HDR_SPAN, beyond)],
+        );
+        let short = master(vec![[0.5; 3], [20.; 3]], 8f32.exp2());
+        close(hdr_sections(&short, 32., true), &[(0., HDR_SPAN, within)]);
+    }
+
+    /// Where the master judges the clipping warning, the highlight triangle lights
+    /// only for light past the HDR histogram's four stops, by its channels, as
+    /// Lightroom Classic 15.6's lit white then and stayed unlit for light within and
+    /// beyond the display's headroom, or flattened at a lower limit; while the SDR
+    /// histogram shows in the HDR one's place, it stays unlit. The shadow triangle
+    /// lights from the histogram shown, as an SDR edit's triangles do.
+    #[test]
+    fn an_hdr_edits_highlight_triangle_lights_only_past_the_histograms_end() {
+        let master = |pixels: Vec<[f32; 3]>, peak: f32| {
+            crate::rendered::HdrImage {
+                width: pixels.len() as u32,
+                height: 1,
+                pixels,
+                peak,
+            }
+            .histogram()
+        };
+        let light = |sdr, hdr, side| triangle_light(sdr, hdr, side, true);
+        let sdr = crate::rendered::Histogram::EMPTY;
+        // Light within the histogram's four stops, within and beyond the headroom:
+        // unlit, as Lightroom's.
+        let bright = master(vec![[0.5; 3], [3.; 3], [15.; 3]], 256.);
+        assert_eq!(light(&sdr, Some(&bright), ClipSide::Highlights), None);
+        // Light past its end, in all three channels: white, as Lightroom's.
+        let past = master(vec![[0.5; 3], [40.; 3]], 256.);
+        assert_eq!(
+            light(&sdr, Some(&past), ClipSide::Highlights),
+            clipping::indicator_color([true; 3]).map(rgb)
+        );
+        // In red alone: red, as the SDR triangle lights a channel.
+        let red = master(vec![[0.5; 3], [40., 0.5, 0.5]], 256.);
+        assert!(light(&sdr, Some(&red), ClipSide::Highlights).is_some());
+        // Flattened at a limit below the end (2.3 stops): unlit.
+        let flat = master(vec![[0.5; 3], [4.9; 3]], 2f32.powf(2.3));
+        assert_eq!(light(&sdr, Some(&flat), ClipSide::Highlights), None);
+        // Neutral light flattened right at four stops, which the conversion to the
+        // histogram's primaries rounds a hair either way: unlit.
+        let at_end = master(vec![[0.5; 3], [16.; 3]], 16.);
+        assert_eq!(light(&sdr, Some(&at_end), ClipSide::Highlights), None);
+        // Just past it, within the first bin beyond: lit.
+        let just_past = master(vec![[0.5; 3], [16.2; 3]], 256.);
+        assert_eq!(
+            light(&sdr, Some(&just_past), ClipSide::Highlights),
+            clipping::indicator_color([true; 3]).map(rgb)
+        );
+        let crushed = master(vec![[0.; 3]], 256.);
+        assert!(light(&sdr, Some(&crushed), ClipSide::Shadows).is_some());
+        // The SDR histogram standing in while the HDR one renders lights nothing.
+        let mut clipped = sdr;
+        clipped.clipped.highlights = [1, 0, 0];
+        clipped.bins[1][128] = 1;
+        assert_eq!(light(&clipped, None, ClipSide::Highlights), None);
+        assert!(triangle_light(&clipped, None, ClipSide::Highlights, false).is_some());
+    }
 
     /// A heading's tool button stays clear of the heading's text (issue #1159:
     /// the Fringe Color Selector was drawn over "Defringe").

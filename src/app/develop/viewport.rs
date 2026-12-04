@@ -496,6 +496,9 @@ impl Editor {
         let gpu_hdr = |picture: &crate::app::develop::state::Picture| {
             gpu_hdr_for(Some(picture), due.as_ref().ok()).map(|h| h.id)
         };
+        let gpu_job = |picture: &crate::app::develop::state::Picture| {
+            gpu_hdr_for(Some(picture), due.as_ref().ok()).map(|h| h.job())
+        };
         // A turn changes the shown aspect before the render for it lands: the old
         // render is drawn turned with it, its crop turned as `turn` turns it, and
         // a 100% region rendered before the turn waits for one rendered after it.
@@ -511,13 +514,13 @@ impl Editor {
         let region_turns = region_then
             .and_then(|then| then.turns_to(shown))
             .unwrap_or(0);
-        let mut gpu_whole = false;
+        let mut gpu_whole = None;
         // Whether the whole render can stand in for the current Crop frame, upright or
         // turned to the current angle.
         let mut whole_crop_ready = false;
         if self.preview.texture.is_some() {
             let hdr = gpu_hdr(&texture);
-            gpu_whole = hdr.is_some();
+            gpu_whole = gpu_job(&texture);
             // Opening or leaving the Crop tool changes the crop before the render for
             // it lands: the old render goes where its crop sits, clipped to the new one.
             let now = zoomed.as_ref().map_or(recipe.crop, |g| g.crop());
@@ -569,6 +572,9 @@ impl Editor {
                 }
             }
         }
+        // Whether a region was drawn, turned or not, the GPU's master over it or not:
+        // what lies under the HDR overlay there (`Editor::cpu_overlay_needed`).
+        let mut region_drawn = false;
         // A region rendered before a turn (and no flip), with no whole render to
         // show instead, is drawn turned where it now sits until the one for the
         // turn lands.
@@ -590,8 +596,9 @@ impl Editor {
                 rect.min + Vec2::new(n[2], n[3]) * rect.size(),
             );
             painter.add(turned_image(region.id(), turned, region_turns));
+            region_drawn = true;
         }
-        let mut gpu_region = false;
+        let mut gpu_region = None;
         // Nor over the whole render shown in Crop, while the region was rendered at
         // another angle: it would hide the turn (including when turning back to the whole
         // render's own angle). Below Fit, Crop renders only regions, so one at the angle
@@ -600,7 +607,8 @@ impl Editor {
             || (whole_crop_ready && self.preview.region_straighten != Some(recipe.straighten));
         if let (Some(region), Some(at), false) = (&region_texture, region_rect, region_held) {
             let hdr = gpu_hdr(region);
-            gpu_region = hdr.is_some();
+            gpu_region = gpu_job(region);
+            region_drawn = true;
             for id in std::iter::once(region.id()).chain(hdr) {
                 painter.image(id, at, uv, Color32::WHITE);
             }
@@ -609,9 +617,11 @@ impl Editor {
             let gpu = GpuHdr {
                 whole: gpu_whole,
                 region: gpu_region,
+                region_drawn,
+                cpu_master: false,
             };
-            self.hdr_preview_ui(&painter, rect, g, due, None, gpu);
-            self.hdr_overlay_ui(&painter, rect, g);
+            let cpu_master = self.hdr_preview_ui(&painter, rect, g, due, None, gpu);
+            self.hdr_overlay_ui(&painter, rect, g, GpuHdr { cpu_master, ..gpu });
         }
         if self.view.compare.renders_before_alone() {
             before_after::caption(ui, self.view.backdrop, rect, panes.after, "Before");
@@ -1403,21 +1413,30 @@ pub(in crate::app) fn straightened_image(
 }
 
 /// The GPU's HDR master preview presented with `picture`, when it is the master `due`
-/// shows at the same headroom.
+/// shows at the same headroom, with the marks due drawn into it or none: one with
+/// other marks, stale ones, isn't. One without marks is drawn while those due render,
+/// and the CPU's overlay over it.
 pub(in crate::app) fn gpu_hdr_for<'a>(
     picture: Option<&'a crate::app::develop::state::Picture>,
     due: Option<&HdrDue>,
 ) -> Option<&'a crate::app::develop::state::PresentedHdr> {
     let due = due?;
-    picture?.hdr().filter(|h| h.headroom == due.key.headroom())
+    picture?
+        .hdr()
+        .filter(|h| h.headroom == due.key.headroom() && (h.marks.is_none() || h.marks == due.marks))
 }
 
 /// Which parts of a side the GPU's HDR master preview was drawn over: there the CPU's
 /// isn't asked for.
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::app) struct GpuHdr {
-    pub(in crate::app) whole: bool,
-    pub(in crate::app) region: bool,
+    pub(in crate::app) whole: Option<crate::app::worker::HdrJob>,
+    pub(in crate::app) region: Option<crate::app::worker::HdrJob>,
+    /// Whether the 100% region was drawn at all, the GPU's master over it or not.
+    pub(in crate::app) region_drawn: bool,
+    /// Whether the CPU's master of the part due was drawn over it
+    /// ([`Editor::hdr_preview_ui`]): then nothing under it shows.
+    pub(in crate::app) cpu_master: bool,
 }
 
 /// Why a side shows its SDR rendition when its settings have HDR off.
@@ -1433,6 +1452,9 @@ pub(in crate::app) struct HdrDue {
     /// Under a region, the whole photo the SDR rendition draws there too; shown when
     /// a preview of it is there (from Fit), never asked for while zoomed in.
     pub(in crate::app) under: Option<crate::app::develop::hdr_preview::Key>,
+    /// The clipping warning's and Visualize HDR's marks the GPU's master is to carry
+    /// ([`Editor::hdr_job`]); a master with others isn't this one.
+    pub(in crate::app) marks: Option<crate::develop::HdrMarks>,
 }
 impl std::fmt::Debug for HdrDue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1522,14 +1544,64 @@ impl crate::app::Editor {
             self.view.compare == before_after::Compare::CameraThumbnail,
             "the camera's thumbnail is shown",
         )?;
-        // Visualizations render into the SDR rendition: the clipping warning,
-        // Remove's spots, a mask's overlay and Point Color's range.
+        // Visualizations render into the SDR rendition: the clipping warning where
+        // the master doesn't judge it, Remove's spots, a mask's overlay and Point
+        // Color's range.
         refuse(
-            self.view.clipping.overlay().any()
+            self.sdr_clipping().any()
                 || self.overlay() != crate::app::worker::Overlay::None
                 || self.visualized_swatch().is_some(),
             "a visualization is shown",
         )
+    }
+    /// As [`Self::hdr_refused`], for a side beside the edit: the master's clipping
+    /// warning is drawn over the photo Develop renders alone, as Visualize HDR is, so
+    /// a side with the warning on shows its SDR rendition's.
+    pub(in crate::app) fn hdr_side_refused(&self) -> Result<(), &'static str> {
+        self.hdr_refused()?;
+        match self.view.clipping.overlay().any() {
+            true => Err("a visualization is shown"),
+            false => Ok(()),
+        }
+    }
+    /// Whether the clipping warning (J) judges the master of the photo Develop
+    /// renders, as Lightroom Classic 15.6's does while its SDR preview is off and as
+    /// a slider's threshold view does ([`Self::hdr_threshold`]): drawn over it by the
+    /// HDR preview's overlay slots ([`Self::hdr_overlay_due`]), not into the SDR
+    /// rendition.
+    pub(in crate::app) fn clipping_judges_master(&self) -> bool {
+        self.view.clipping.overlay().any() && self.hdr_threshold().is_some()
+    }
+    /// The clipping warnings the SDR rendition of the photo Develop renders draws:
+    /// none where the master judges them ([`Self::clipping_judges_master`]).
+    pub(in crate::app) fn sdr_clipping(&self) -> crate::rendered::ClipOverlay {
+        match self.clipping_judges_master() {
+            true => crate::rendered::ClipOverlay::NONE,
+            false => self.view.clipping.overlay(),
+        }
+    }
+    /// How a slider's threshold view judges the edit, as Lightroom's does: an edit with
+    /// HDR on whose master renders, unless Preview for SDR display is on, by its
+    /// master's light above white and the display's headroom now, which the histogram
+    /// and readout mark too (1 where no HDR shows), to a tenth of a stop; `None`
+    /// judges its SDR rendition.
+    pub(in crate::app) fn hdr_threshold(&self) -> Option<crate::develop::HdrThreshold> {
+        if self.view.sdr_preview || self.module != Module::Develop {
+            return None;
+        }
+        let image = self.document.full()?;
+        let recipe = self.effective_recipe();
+        // Before validating the whole recipe, its profile's tables included: the
+        // histogram's triangles ask every frame.
+        if !recipe.hdr.is_active() {
+            return None;
+        }
+        crate::develop::check_hdr_master(image, &recipe.checked().ok()?).ok()?;
+        let stops = (self.view.hdr_display.shown_headroom().log2() * 10.).round() / 10.;
+        Some(crate::develop::HdrThreshold {
+            headroom: stops.exp2(),
+            visualize: self.view.visualize_hdr,
+        })
     }
     /// The HDR preview due for `recipe` of `image`, shown as `part` with `under` it
     /// (see [`HdrDue`]), or why its SDR rendition shows.
@@ -1572,11 +1644,13 @@ impl crate::app::Editor {
                 image: image.clone(),
                 key: Key::new(image, recipe, ai, Part::Region(region), headroom),
                 under: Some(whole),
+                marks: None,
             },
             None => HdrDue {
                 image: image.clone(),
                 key: whole,
                 under: None,
+                marks: None,
             },
         })
     }
@@ -1594,15 +1668,46 @@ impl crate::app::Editor {
         let recipe = self.effective_recipe();
         let g = Geometry::new(image, &recipe, 0);
         let max_edge = self.render_edges(&g).max_edge;
-        self.hdr_due_for(image, &recipe, self.region_in(&g), max_edge)
+        let due = self.hdr_due_for(image, &recipe, self.region_in(&g), max_edge)?;
+        Ok(HdrDue {
+            marks: self.hdr_marks_due(),
+            ..due
+        })
     }
-    /// Visualize HDR's overlay due over the photo Develop's viewport renders (the edit,
-    /// or Before alone), at its zoom: wherever its master renders, whatever the
-    /// display shows, as the histogram describes the edit, not the display. Its key
-    /// is the master's at no headroom, so a display change renders nothing.
+    /// The clipping warning's and Visualize HDR's marks due over the photo Develop
+    /// renders ([`Self::hdr_overlay_due`]), as its overlay's key judges them.
+    fn hdr_marks_due(&self) -> Option<crate::develop::HdrMarks> {
+        let overlay = self.hdr_overlay_due().ok()?;
+        let marks = overlay.key.marks();
+        Some(crate::develop::HdrMarks {
+            highlights: marks.clipping.highlights,
+            shadows: marks.clipping.shadows,
+            visualize: marks.visualize,
+            headroom: overlay.key.headroom(),
+        })
+    }
+    /// The overlay due over the photo Develop's viewport renders (the edit, or Before
+    /// alone), at its zoom: Visualize HDR's, and the clipping warning's where the
+    /// master judges it ([`Self::clipping_judges_master`]). Wherever its master
+    /// renders, whatever the display shows, as the histogram describes the edit, not
+    /// the display. Its key is the master's at no headroom, so a display change
+    /// renders nothing, but for the warning's light above white without Visualize
+    /// HDR, which is judged by the display's headroom as the threshold view judges it.
     pub(in crate::app) fn hdr_overlay_due(&self) -> Result<HdrDue, &'static str> {
         let refuse = |no: bool, why| if no { Err(why) } else { Ok(()) };
-        refuse(!self.view.visualize_hdr, "Visualize HDR is off")?;
+        // As [`Self::clipping_judges_master`], judged once.
+        let warning = self.view.clipping.overlay();
+        let judge = warning.any().then(|| self.hdr_threshold()).flatten();
+        // A hovered triangle shows its warning alone: Lightroom never shows the
+        // warning and Visualize HDR together.
+        let marks = crate::app::develop::hdr_preview::Marks {
+            visualize: self.view.visualize_hdr && !warning.any(),
+            clipping: match judge {
+                Some(_) => warning,
+                None => crate::rendered::ClipOverlay::NONE,
+            },
+        };
+        refuse(marks == Default::default(), "Visualize HDR is off")?;
         refuse(self.module != Module::Develop, "HDR shows in Develop")?;
         refuse(
             self.view.compare == before_after::Compare::CameraThumbnail,
@@ -1618,9 +1723,19 @@ impl crate::app::Editor {
         hdr_master_refused(&recipe, image)?;
         let g = Geometry::new(image, &recipe, 0);
         let max_edge = self.render_edges(&g).max_edge;
-        self.hdr_due_at(image, &recipe, self.region_in(&g), max_edge, 1.)
+        let headroom = match judge {
+            Some(judge) if marks.clipping.highlights && !marks.visualize => judge.headroom,
+            _ => 1.,
+        };
+        let due = self.hdr_due_at(image, &recipe, self.region_in(&g), max_edge, headroom)?;
+        Ok(HdrDue {
+            key: due.key.with_marks(marks),
+            under: due.under.map(|under| under.with_marks(marks)),
+            ..due
+        })
     }
-    /// Draws Visualize HDR's overlay over the photo drawn at `rect` with geometry `g`
+    /// Draws the HDR overlay ([`Self::hdr_overlay_due`]: Visualize HDR and the
+    /// master's clipping warning) over the photo drawn at `rect` with geometry `g`
     /// when it is due: the whole photo's, and over it the 100% region's once there.
     /// A view that is gone releases its slot when the frame ends.
     pub(in crate::app) fn hdr_overlay_ui(
@@ -1628,11 +1743,16 @@ impl crate::app::Editor {
         painter: &egui::Painter,
         rect: Rect,
         g: &Geometry,
+        gpu: GpuHdr,
     ) {
         use crate::app::develop::hdr_preview::{Part, Slot};
         let (Ok(due), true) = (self.hdr_overlay_due(), self.presentation.has_render_state()) else {
             return;
         };
+        // The GPU draws the marks into the master it presents: nothing to draw over it.
+        if !self.cpu_overlay_needed(&due, gpu) {
+            return;
+        }
         let (slot, other) = match due.key.part() {
             Part::Region(_) => (Slot::OverlayRegion, Slot::OverlayWhole),
             Part::Whole(_) => (Slot::OverlayWhole, Slot::OverlayRegion),
@@ -1640,6 +1760,7 @@ impl crate::app::Editor {
         self.hdr_preview
             .request(slot, due.key.clone(), due.image.clone());
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
+        let draw = |id, at: Rect| painter.image(id, at, uv, Color32::WHITE);
         let shown = self
             .hdr_preview
             .frame(slot, &due.key)
@@ -1655,16 +1776,11 @@ impl crate::app::Editor {
                     .frame(other, under)
                     .and_then(|frame| self.presentation.hdr_texture(other, &frame))
             {
-                painter.image(id, hdr_drawn_at(rect, g, under.part()), uv, Color32::WHITE);
+                draw(id, hdr_drawn_at(rect, g, under.part()));
             }
         }
         if let Some(id) = shown {
-            painter.image(
-                id,
-                hdr_drawn_at(rect, g, due.key.part()),
-                uv,
-                Color32::WHITE,
-            );
+            draw(id, hdr_drawn_at(rect, g, due.key.part()));
         }
     }
     /// The HDR preview due of `side`, Before or the reference photo, as its SDR
@@ -1676,19 +1792,133 @@ impl crate::app::Editor {
             .side_submitted(side)
             .ok_or("nothing is beside the edit")?;
         hdr_master_refused(shown.recipe, shown.image)?;
-        self.hdr_refused()?;
+        self.hdr_side_refused()?;
         self.hdr_due_for(shown.image, shown.recipe, shown.region, shown.max_edge)
     }
+    /// What the edit's GPU render is to present of the HDR master (`RenderJob::hdr`):
+    /// held to the display's headroom where its preview is due
+    /// ([`Self::hdr_preview_due`]), with the overlay due over it drawn into it
+    /// ([`Self::hdr_overlay_due`]: the clipping warning's and Visualize HDR's marks).
+    pub(in crate::app) fn hdr_job(&self) -> Option<crate::app::worker::HdrJob> {
+        let due = self.hdr_preview_due().ok()?;
+        Some(crate::app::worker::HdrJob {
+            headroom: due.key.headroom(),
+            marks: due.marks,
+        })
+    }
+    /// Whether the GPU's HDR master preview drawn (`gpu`, as [`Self::viewport_ui`]
+    /// drew it) covers all of the part of the edit the overlay `due` names, with its
+    /// marks drawn in: then the CPU's overlay isn't needed. A region rendered before a
+    /// pan covers only part of the one due, and one held back by a turn none.
+    pub(in crate::app) fn gpu_marks_shown(&self, due: &HdrDue, gpu: GpuHdr) -> bool {
+        // `gpu_hdr_for` let through only these marks or none.
+        self.gpu_master_over(due, gpu)
+            .is_some_and(|h| h.marks.is_some())
+    }
+    /// Whether the CPU's overlay `due` is to be drawn over the edit: not where the
+    /// GPU's master drawn carries its marks ([`Self::gpu_marks_shown`]); nor while the
+    /// edit's render asking for them runs where the GPU presents the master, which
+    /// brings them within a frame or two; nor over a photo drawn with marks of its own
+    /// (a kept whole frame under a region not drawn yet, or a region a failed pan left
+    /// where it was) that the CPU's master doesn't cover, whose stale marks would show
+    /// through the overlay's clear pixels: those stand, with the photo they mark,
+    /// until the render for the part due lands.
+    pub(in crate::app) fn cpu_overlay_needed(&self, due: &HdrDue, gpu: GpuHdr) -> bool {
+        use crate::app::develop::hdr_preview::Part;
+        let coming = self.hdr_render_pending() && self.gpu_presents_master();
+        let marked = |h: Option<crate::app::worker::HdrJob>| h.is_some_and(|h| h.marks.is_some());
+        // Nor over an SDR frame shown with warnings drawn into it, as Preview for SDR
+        // display shows J, until one without them lands.
+        let (whole, region) = (self.preview.texture_clipping, self.preview.region_clipping);
+        let sdr_marked = !gpu.cpu_master
+            && match (due.key.part(), self.preview.mode) {
+                (Part::Region(due), TextureMode::Region(drawn))
+                    if due == drawn && gpu.region_drawn =>
+                {
+                    gpu.region.is_none() && region.any()
+                }
+                _ => {
+                    (gpu.whole.is_none() && self.preview.texture.is_some() && whole.any())
+                        || (gpu.region_drawn && gpu.region.is_none() && region.any())
+                }
+            };
+        let marked_under = !gpu.cpu_master
+            && match (due.key.part(), self.preview.mode) {
+                (Part::Region(due), TextureMode::Region(drawn))
+                    if due == drawn && gpu.region_drawn =>
+                {
+                    marked(gpu.region)
+                }
+                // A kept whole frame, or a region a failed pan left where it was.
+                _ => marked(gpu.whole) || marked(gpu.region),
+            };
+        !coming && !marked_under && !sdr_marked && !self.gpu_marks_shown(due, gpu)
+    }
+    /// Whether the edit's render of what the GPU is to present of the master
+    /// ([`Self::hdr_job`]) is still to come: asked for at the end of this frame, as a
+    /// toggle of J ([`Self::follow_hdr_display`]) or a pan at 100% (`schedule_pan`)
+    /// draws first, or running.
+    fn hdr_render_pending(&self) -> bool {
+        self.preview.last_hdr != self.hdr_job()
+            || (self.view.zoom.on && self.region() != self.preview.last_region)
+            || self.preview.task.is_running()
+    }
+    /// Whether the GPU presented the master of the view that last landed (the whole
+    /// photo or the 100% region, as `mode` says), whatever its headroom and marks,
+    /// while one is due: the GPU renders the master, and its render for what is due
+    /// brings it. A kept frame of the other zoom says nothing of a view the CPU
+    /// renders; landing a view the GPU didn't present ends the wait.
+    fn gpu_presents_master(&self) -> bool {
+        if self.hdr_preview_due().is_err() {
+            return false;
+        }
+        let picture = match self.preview.mode {
+            TextureMode::Whole => self.preview.texture.as_ref(),
+            TextureMode::Region(_) => self.preview.region.as_ref(),
+        };
+        picture
+            .and_then(crate::app::develop::state::Picture::hdr)
+            .is_some()
+    }
+    /// Whether the CPU's master `due` of `side` (the edit's, `None`) is to be asked
+    /// for: not where the GPU drew it (`gpu`), nor, for the edit, while the GPU's
+    /// render bringing it comes, as when J is let go and the master shown carries
+    /// marks no longer due.
+    pub(in crate::app) fn cpu_master_needed(
+        &self,
+        due: &HdrDue,
+        side: Option<Side>,
+        gpu: GpuHdr,
+    ) -> bool {
+        use crate::app::develop::hdr_preview::Part;
+        let drawn = match due.key.part() {
+            Part::Region(_) => gpu.region.is_some(),
+            Part::Whole(_) => gpu.whole.is_some(),
+        };
+        let coming = side.is_none() && self.hdr_render_pending() && self.gpu_presents_master();
+        !drawn && !coming
+    }
+    /// The GPU's master drawn over all of the part the overlay `due` names.
+    fn gpu_master_over(&self, due: &HdrDue, gpu: GpuHdr) -> Option<crate::app::worker::HdrJob> {
+        use crate::app::develop::hdr_preview::Part;
+        match (due.key.part(), self.preview.mode) {
+            (Part::Region(due), TextureMode::Region(drawn)) if due == drawn => gpu.region,
+            (Part::Whole(_), TextureMode::Whole) => gpu.whole,
+            _ => None,
+        }
+    }
     /// Renders the edit again when what its GPU render is to present of the HDR
-    /// master changed since it was asked for (`RenderJob::hdr`): the display's
-    /// headroom moved by a tenth of a stop (its brightness, or another monitor), or
-    /// the master became due or stopped being due. The sides beside the edit
+    /// master changed since it was asked for ([`Self::hdr_job`]): the display's
+    /// headroom moved by a tenth of a stop (its brightness, or another monitor), the
+    /// marks drawn into it changed, or the master became due or stopped being due. The sides beside the edit
     /// compare their own ([`Editor::schedule_sides`]). A view change, never an
     /// edit.
     pub(in crate::app) fn follow_hdr_display(&mut self) {
         if self.module == Module::Develop
             && self.document.full().is_some()
-            && self.hdr_preview_due().ok().map(|due| due.key.headroom()) != self.preview.last_hdr
+            && (self.hdr_job() != self.preview.last_hdr
+                || crate::app::develop::workflow::threshold_hdr(self.overlay())
+                    != self.preview.pending.threshold_hdr)
         {
             self.schedule();
         }
@@ -1697,6 +1927,14 @@ impl crate::app::Editor {
     pub(in crate::app) fn hdr_presentation(
         &self,
     ) -> crate::app::develop::hdr_preview::Presentation {
+        // The view shown, not the slider's: a slider sets its Alt view again only as
+        // it is drawn, after the panels read this.
+        if let Some((side, hdr)) = self.preview.shown_threshold_hdr {
+            return crate::app::develop::hdr_preview::Presentation::Threshold {
+                side,
+                visualize: hdr.visualize,
+            };
+        }
         let due = self.hdr_preview_due();
         let gpu = self.gpu_hdr_shown(due.as_ref().ok(), None);
         self.presentation_of(due, None, gpu)
@@ -1720,10 +1958,16 @@ impl crate::app::Editor {
     /// (the edit's, `None`): presented with the picture drawn there, at the
     /// headroom due.
     fn gpu_hdr_shown(&self, due: Option<&HdrDue>, side: Option<Side>) -> bool {
+        self.gpu_hdr_texture(due, side).is_some()
+    }
+    /// As [`Self::gpu_hdr_shown`], the GPU's HDR master preview shown there.
+    fn gpu_hdr_texture(
+        &self,
+        due: Option<&HdrDue>,
+        side: Option<Side>,
+    ) -> Option<crate::app::worker::HdrJob> {
         use crate::app::develop::hdr_preview::Part;
-        let Some(due) = due else {
-            return false;
-        };
+        let due = due?;
         let (whole, region, mode) = if let Some(side) = side {
             let b = self.preview.side(side);
             (&b.texture, &b.region, b.mode)
@@ -1739,7 +1983,7 @@ impl crate::app::Editor {
             (Part::Region(_), TextureMode::Whole) => None,
             (Part::Whole(_), _) => whole.as_ref().or(region.as_ref()),
         };
-        gpu_hdr_for(picture, Some(due)).is_some()
+        gpu_hdr_for(picture, Some(due)).map(|h| h.job())
     }
     fn presentation_of(
         &self,
@@ -1770,7 +2014,7 @@ impl crate::app::Editor {
     /// 100% region. Each draws once its preview for exactly this edit, part and
     /// headroom is there; the SDR rendition shows until then. What a side leaves
     /// unused is released when the frame ends ([`crate::app::develop::hdr_preview::HdrPreview::sweep`]). Asks for EDR (`ViewState::hdr_shown`) whenever a master is due and
-    /// hasn't failed.
+    /// hasn't failed. Whether the CPU's master of the part due was drawn.
     pub(in crate::app) fn hdr_preview_ui(
         &mut self,
         painter: &egui::Painter,
@@ -1779,19 +2023,26 @@ impl crate::app::Editor {
         due: Result<HdrDue, &'static str>,
         side: Option<Side>,
         gpu: GpuHdr,
-    ) {
-        use crate::app::develop::hdr_preview::Part;
-        let Ok(due) = due else {
-            return;
-        };
-        // Where the GPU drew the master, it is shown: no CPU master is asked for.
-        let region = matches!(due.key.part(), Part::Region(_));
-        if (region && gpu.region) || (!region && gpu.whole) {
+    ) -> bool {
+        // A slider's threshold view of the master marks the light the display shows
+        // by its headroom, which macOS reports only while EDR is asked for, and the
+        // master shows again when the slider is let go.
+        if matches!(
+            self.overlay(),
+            crate::app::worker::Overlay::Threshold(_, Some(_))
+        ) {
             self.view.hdr_shown = true;
-            return;
+        }
+        let Ok(due) = due else {
+            return false;
+        };
+        // Where the GPU drew the master, or brings it, no CPU master is asked for.
+        if !self.cpu_master_needed(&due, side, gpu) {
+            self.view.hdr_shown = true;
+            return false;
         }
         if !self.presentation.has_render_state() {
-            return;
+            return false;
         }
         let (slot, other) = due.slots(side);
         self.hdr_preview
@@ -1805,7 +2056,7 @@ impl crate::app::Editor {
             .frame(slot, &due.key)
             .and_then(|frame| self.presentation.hdr_texture(slot, &frame));
         // Under a region the GPU's whole photo may already show; then not the CPU's.
-        if let Some(under) = due.under.as_ref().filter(|_| !gpu.whole) {
+        if let Some(under) = due.under.as_ref().filter(|_| gpu.whole.is_none()) {
             self.hdr_preview.keep(other);
             if shown.is_some()
                 && let Some(id) = self
@@ -1829,6 +2080,7 @@ impl crate::app::Editor {
         if self.hdr_preview.failure(slot, &due.key).is_none() {
             self.view.hdr_shown = true;
         }
+        shown.is_some()
     }
 }
 

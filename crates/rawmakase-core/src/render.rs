@@ -275,8 +275,11 @@ impl Renderer {
             device.queue.clone(),
             &device.adapter,
         );
+        let mut preview = PreviewRenderer::with_processor(processor);
+        // No histogram or clipping warnings here: pixels needn't be judged.
+        preview.set_judged(false);
         Self {
-            preview: PreviewRenderer::with_processor(processor),
+            preview,
             ..Self::on_the_cpu()
         }
     }
@@ -416,7 +419,9 @@ impl Renderer {
                         true,
                     ))
                 }
-                Output::Pixels(rendered) => Ok((Pixels::Float(rendered), self.preview.used_gpu())),
+                Output::Pixels(rendered, _) => {
+                    Ok((Pixels::Float(rendered), self.preview.used_gpu()))
+                }
             };
         }
         let (camera, settings) = (image.camera(), &recipe.0);

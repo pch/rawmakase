@@ -25,12 +25,17 @@ fn mean_error(a: &rawmakase::rendered::Rendered, b: &rawmakase::rendered::Render
         .sum();
     d / (a.pixels.len() * 3) as f32
 }
-/// What the desktop does with a CPU-side render before it can be drawn: 8-bit
-/// conversion and histogram on the render worker, then on the UI thread the texture
-/// image and, for whole-photo views, the Navigator thumbnail.
-fn cpu_display(out: &rawmakase::rendered::Rendered, navigator: bool) -> usize {
+/// What the desktop does with a CPU-side render before it can be drawn, with the
+/// clipping warnings off as in the presented modes: 8-bit conversion on the render
+/// worker (the histogram came judged with the render), then on the UI thread the
+/// texture image and, for whole-photo views, the Navigator thumbnail.
+fn cpu_display(
+    out: &rawmakase::rendered::Rendered,
+    judged: &rawmakase::rendered::Judged,
+    navigator: bool,
+) -> usize {
     let rgb = out.rgb8();
-    let histogram = out.histogram();
+    let histogram = &judged.histogram;
     let image = eframe::egui::ColorImage::from_rgb([out.width as usize, out.height as usize], &rgb);
     let mut n = image.pixels.len() + histogram.bins[0][0] as usize;
     if navigator && let Some(full) = image::RgbImage::from_raw(out.width, out.height, rgb) {
@@ -161,6 +166,8 @@ fn main() -> Result<()> {
                 } else {
                     develop::gpu::Slot::Region
                 };
+                // As the desktop: the whole photo is judged for its histogram.
+                gpu.set_judged(slot == develop::gpu::Slot::Whole);
                 let display = develop::gpu::Display {
                     slot,
                     clipping: rawmakase::rendered::ClipOverlay::NONE,
@@ -207,20 +214,34 @@ fn main() -> Result<()> {
                 } else {
                     recipe.exposure = i as f32 * 0.1;
                 }
+                // As the desktop: a region's own histogram is never shown, and with the
+                // warnings off it isn't judged.
+                gpu.set_judged(!mode.contains("region"));
                 let t = Instant::now();
                 let out = match mode {
-                    "cpu-fit" => cpu.render(&image, &recipe, FIT, None, Cancel::new(&cancel))?,
+                    "cpu-fit" => {
+                        cpu.render_to(&image, &recipe, FIT, None, Cancel::new(&cancel), None)?
+                    }
                     "gpu-fit" | "clarity-fit" => {
-                        gpu.render(&image, &recipe, FIT, None, Cancel::new(&cancel))?
+                        gpu.render_to(&image, &recipe, FIT, None, Cancel::new(&cancel), None)?
                     }
                     // The reduced 100% view shown while dragging, before the full region.
-                    "region-preview" | "clarity-region-preview" => {
-                        gpu.render_region_preview(&image, &recipe, region, Cancel::new(&cancel))?
+                    "region-preview" | "clarity-region-preview" => gpu.render_region_preview_to(
+                        &image,
+                        &recipe,
+                        region,
+                        Cancel::new(&cancel),
+                        None,
+                    )?,
+                    _ => {
+                        gpu.render_to(&image, &recipe, 0, Some(region), Cancel::new(&cancel), None)?
                     }
-                    _ => gpu.render(&image, &recipe, 0, Some(region), Cancel::new(&cancel))?,
+                };
+                let develop::quality::Output::Pixels(out, judged) = out else {
+                    anyhow::bail!("A render without a display gave a frame");
                 };
                 let rendered = ms(t);
-                std::hint::black_box(cpu_display(&out, !mode.contains("region")));
+                std::hint::black_box(cpu_display(&out, &judged, !mode.contains("region")));
                 if i > 0 {
                     times.push(rendered);
                     shown.push(ms(t));
@@ -283,8 +304,12 @@ fn main() -> Result<()> {
                     if i > 0 {
                         presented.push(ms(t));
                     }
-                    if let develop::quality::Output::Pixels(out) = out {
-                        std::hint::black_box(cpu_display(&out, slot == develop::gpu::Slot::Whole));
+                    if let develop::quality::Output::Pixels(out, judged) = out {
+                        std::hint::black_box(cpu_display(
+                            &out,
+                            &judged,
+                            slot == develop::gpu::Slot::Whole,
+                        ));
                         println!("  ({mode} fell back to CPU pixels)");
                     }
                 }
