@@ -50,19 +50,19 @@ fn closing_waits_for_each_blocking_kind_of_work_by_its_name() {
         Some(crate::app::work::FILE_CHANGE)
     );
     e.activity.finish_file_change();
-    e.automation.hold_running_output();
+    e.core.automation.hold_running_output();
     assert_eq!(
         e.closing_waits_for().as_deref(),
         Some(crate::app::work::OUTPUT)
     );
-    e.automation.cancel_outputs();
+    e.core.automation.cancel_outputs();
     assert_eq!(e.closing_waits_for(), None);
 }
 
 #[test]
 fn a_foreground_operation_is_named_before_a_commands_output() {
     let mut e = editor();
-    e.automation.hold_running_output();
+    e.core.automation.hold_running_output();
     assert!(
         e.activity
             .begin_sync(Arc::new(BatchProgress::new("Auto Settings", 2)))
@@ -139,9 +139,9 @@ fn edited_previews_slow_down_for_develops_load_and_a_commands_output_only() {
     assert_eq!(e.preview_pace(), Pace::Background);
     e.document.invalidate_load();
     assert_eq!(e.preview_pace(), Pace::Full);
-    e.automation.hold_running_output();
+    e.core.automation.hold_running_output();
     assert_eq!(e.preview_pace(), Pace::Background);
-    e.automation.cancel_outputs();
+    e.core.automation.cancel_outputs();
     assert_eq!(e.preview_pace(), Pace::Full);
     // Work that renders nothing leaves them at full pace.
     e.document.auto.start();

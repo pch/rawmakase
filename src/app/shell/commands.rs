@@ -6,407 +6,30 @@ mod parameter;
 mod photo_text;
 mod preset;
 pub(in crate::app) mod registry;
-mod reply;
+pub(in crate::app) mod reply;
+pub(in crate::app) mod types;
 use crate::app::Module;
-use crate::app::shell::panels::{PanelChange, WorkspacePanel};
 use reply::{
     Capabilities, CurveCapabilities, Curves, MaskState, PhotoIdentity, PhotoSummary, State,
 };
 pub(in crate::app) use reply::{Outcome, Reply};
-
-#[derive(Default)]
-pub(in crate::app) struct Automation {
-    pub revision: u64,
-    observed: Option<(u64, crate::model::recipe::Recipe)>,
-    outputs: output::Outputs,
-    turn: Option<(
-        std::time::Instant,
-        TurnScope,
-        crate::edit_session::GestureId,
-    )>,
-}
-impl Automation {
-    /// Whether output job `id` has finished, or does not exist.
-    pub(in crate::app) fn job_finished(&self, id: u64) -> bool {
-        self.outputs.finished(id)
-    }
-    /// Whether an export or preview job a command started is still running, and
-    /// not cancelled.
-    pub(in crate::app) fn outputs_running(&self) -> bool {
-        self.outputs.any_running()
-    }
-    /// An output job that runs until cancelled, for tests.
-    #[cfg(test)]
-    pub(in crate::app) fn hold_running_output(&mut self) {
-        self.outputs.hold_running();
-    }
-    /// Cancels the export and preview jobs commands started.
-    pub(in crate::app) fn cancel_outputs(&self) {
-        self.outputs.cancel_all();
-    }
-    /// The export and preview jobs commands started, cancelled, to wait for at exit.
-    pub(in crate::app) fn stop_outputs(&mut self) -> Vec<crate::app::task::Stopping> {
-        self.outputs.stop()
-    }
-}
-pub(in crate::app) use crate::app::develop::ops::Param;
-pub(in crate::app) use preset::PresetTarget;
-
-/// Who sent a command, so a gesture ([`TurnScope`]) never joins commands of two
-/// senders.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum Source {
-    /// The control socket, its legacy `cc` and `note` commands included.
-    Socket,
-    /// A control device of an extension's adapter: `device` (the host's
-    /// number for it) of the program start `session`, in its connection
-    /// `epoch`. A new epoch, after a reconnection, or a new start of the
-    /// program starts new gestures.
-    Device {
-        session: u64,
-        device: u64,
-        epoch: u64,
-    },
-}
-#[derive(Clone, Copy, PartialEq)]
-struct TurnScope(Source, Param, Option<usize>, u64, usize);
-/// How long a control-surface dial turn waits after its last tick before
-/// committing as one History step.
-const TURN_PAUSE: std::time::Duration = std::time::Duration::from_millis(400);
-
-impl Automation {
-    #[allow(dead_code)]
-    pub(in crate::app) fn turning(&self) -> bool {
-        self.turning_at(std::time::Instant::now())
-    }
-    pub(in crate::app) fn turning_at(&self, now: std::time::Instant) -> bool {
-        self.turn
-            .is_some_and(|(at, ..)| now.saturating_duration_since(at) < TURN_PAUSE)
-    }
-    #[cfg(test)]
-    pub(in crate::app) fn has_turn(&self) -> bool {
-        self.turn.is_some()
-    }
-    pub(in crate::app) fn turn_gesture(&self) -> Option<crate::edit_session::GestureId> {
-        self.turn.map(|(_, _, id)| id)
-    }
-    pub(in crate::app) fn end_turn(&mut self) {
-        self.turn = None;
-    }
-    /// Who sent the gesture in progress, if any.
-    pub(in crate::app) fn turn_source(&self) -> Option<Source> {
-        self.turn.map(|(_, TurnScope(source, ..), _)| source)
-    }
-}
+use types::{TURN_PAUSE, TurnScope};
+pub(in crate::app) use types::{
+    Action, Command, CurveChannel, Error, Operation, PROTOCOL, Param, PhotoTarget, PresetTarget,
+    Result, Source, Target, Until,
+};
 
 use crate::app::{Editor, develop::state::Tool};
 use crate::catalog::{Photo, PhotoId};
 use eframe::egui;
-use serde::Serialize;
-
-pub(in crate::app) use rawmakase_protocol::PROTOCOL;
-
-/// A command's [`rawmakase_protocol::Target`], its photo id typed.
-#[derive(Clone, Debug, Default)]
-pub(in crate::app) struct Target {
-    pub photo_id: Option<PhotoId>,
-    pub generation: Option<u64>,
-    pub revision: Option<u64>,
-    /// A mask index from state. Requires generation and revision guards, since
-    /// masks have no persistent IDs and can be removed or reordered by the UI.
-    pub mask: Option<usize>,
-}
-
-impl From<rawmakase_protocol::Target> for Target {
-    fn from(t: rawmakase_protocol::Target) -> Self {
-        Self {
-            photo_id: t.photo_id.map(PhotoId),
-            generation: t.generation,
-            revision: t.revision,
-            mask: t.mask,
-        }
-    }
-}
-pub(in crate::app) use rawmakase_protocol::CurveChannel;
-
-#[derive(Clone, Debug)]
-pub(in crate::app) struct Command {
-    pub operation: Operation,
-    pub target: Target,
-}
-impl Command {
-    pub(crate) fn new(operation: Operation) -> Self {
-        Self {
-            operation,
-            target: Target::default(),
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(in crate::app) enum Operation {
-    State,
-    Capabilities,
-    Photos {
-        query: String,
-        /// Only photos whose capture time begins with this: a day, month or year.
-        captured: Option<String>,
-        offset: usize,
-        limit: usize,
-    },
-    /// The collections and sets, as the Collections panel shows them.
-    Collections,
-    /// Create Collection… (`set` false, with `photos` as Include selected
-    /// photos puts them in) or Create Collection Set….
-    CreateCollection {
-        set: bool,
-        name: String,
-        parent: Option<crate::catalog::CollectionId>,
-        photos: Vec<PhotoId>,
-    },
-    /// Adds `photos` to `collection` (`add`) or takes them out of it.
-    ChangeCollection {
-        collection: crate::catalog::CollectionId,
-        photos: Vec<PhotoId>,
-        add: bool,
-    },
-    /// Sets `photo`'s Title, Caption and Note, those given, as one step.
-    PhotoText {
-        photo: PhotoId,
-        title: Option<String>,
-        caption: Option<String>,
-        note: Option<String>,
-    },
-    /// The develop presets, of one group or all.
-    Presets {
-        group: Option<String>,
-    },
-    Preset(PresetTarget),
-    Set(Param, f32),
-    Curve(CurveChannel, Vec<[f32; 2]>),
-    Adjust(Param, i32),
-    ControlValue(Param, u8),
-    Action(Action),
-    Metadata {
-        edit: crate::app::library::photo_metadata::Edit,
-        advance: bool,
-    },
-    Open(PhotoTarget),
-    Search(String),
-    Module(bool),
-    Navigate(i32),
-    DeviceNavigate(i32),
-    Save,
-    Output {
-        path: std::path::PathBuf,
-        max_edge: u32,
-        /// The color space: an export's choice, sRGB for a preview.
-        space: crate::color::OutputSpace,
-    },
-    Job(u64),
-    /// Builds previews of the selection, as the thumbnail menu does.
-    BuildPreviews(crate::catalog::preview_cache::PreviewKind),
-    /// Answers once `Until` holds, or after the time given, so a client waiting
-    /// for a photo or an output is woken rather than polling.
-    Wait(Until, std::time::Duration),
-    /// Runs an enabled extension's command, `<extension>/<command>`; answered
-    /// once it is sent, not when it finishes.
-    Extension(String),
-}
-
-/// What a `wait` command waits for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum Until {
-    /// The photo is loaded, or no longer the one opened (another replaced it).
-    Loaded(PhotoId),
-    /// The output job has finished, or does not exist.
-    Job(u64),
-}
-
-#[derive(Clone, Debug)]
-pub(in crate::app) enum PhotoTarget {
-    Name(String),
-    Id(PhotoId),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum Action {
-    Undo,
-    Redo,
-    Rating(u8),
-    Flag(i8),
-    Label(u8),
-    ToggleLabel(u8),
-    Copy,
-    Paste,
-    PastePrevious,
-    Sync,
-    Reset,
-    AutoTone,
-    AutoWhiteBalance,
-    CurveLinear,
-    CurveMedium,
-    CurveStrong,
-    ExportDialog,
-    ExportPrevious,
-    ToggleMono,
-    Treatment(bool),
-    Compare,
-    CameraThumbnail,
-    Clipping,
-    Zoom,
-    Fit,
-    Crop,
-    Remove,
-    WhiteBalance,
-    Mask,
-    Mixer(usize),
-    Library,
-    Develop,
-    Loupe,
-    Next,
-    Previous,
-    /// Hides or shows the open module's panels, as Tab, Shift+Tab and F6–F8 do.
-    Panels(PanelChange),
-    /// Hides or shows everything but the photo, as F does.
-    Chrome,
-}
-impl Action {
-    const NAMED: &[(&'static str, Self)] = &[
-        ("undo", Self::Undo),
-        ("redo", Self::Redo),
-        ("rating:0", Self::Rating(0)),
-        ("rating:1", Self::Rating(1)),
-        ("rating:2", Self::Rating(2)),
-        ("rating:3", Self::Rating(3)),
-        ("rating:4", Self::Rating(4)),
-        ("rating:5", Self::Rating(5)),
-        ("pick", Self::Flag(1)),
-        ("reject", Self::Flag(-1)),
-        ("unflag", Self::Flag(0)),
-        ("label:red", Self::Label(0)),
-        ("label:yellow", Self::Label(1)),
-        ("label:green", Self::Label(2)),
-        ("label:blue", Self::Label(3)),
-        ("label:purple", Self::Label(4)),
-        ("label:none", Self::Label(5)),
-        ("toggle_label:red", Self::ToggleLabel(0)),
-        ("toggle_label:yellow", Self::ToggleLabel(1)),
-        ("toggle_label:green", Self::ToggleLabel(2)),
-        ("toggle_label:blue", Self::ToggleLabel(3)),
-        ("toggle_label:purple", Self::ToggleLabel(4)),
-        ("copy", Self::Copy),
-        ("paste", Self::Paste),
-        ("paste_previous", Self::PastePrevious),
-        ("sync", Self::Sync),
-        ("reset", Self::Reset),
-        ("auto_tone", Self::AutoTone),
-        ("auto_white_balance", Self::AutoWhiteBalance),
-        ("curve:linear", Self::CurveLinear),
-        ("curve:medium_contrast", Self::CurveMedium),
-        ("curve:strong_contrast", Self::CurveStrong),
-        ("export_dialog", Self::ExportDialog),
-        ("export_previous", Self::ExportPrevious),
-        ("toggle:bw", Self::ToggleMono),
-        ("treatment:bw", Self::Treatment(true)),
-        ("treatment:color", Self::Treatment(false)),
-        ("compare", Self::Compare),
-        ("camera_thumbnail", Self::CameraThumbnail),
-        ("clipping", Self::Clipping),
-        ("zoom", Self::Zoom),
-        ("fit", Self::Fit),
-        ("crop", Self::Crop),
-        ("remove", Self::Remove),
-        ("white_balance", Self::WhiteBalance),
-        ("mask", Self::Mask),
-        ("mixer:hue", Self::Mixer(0)),
-        ("mixer:sat", Self::Mixer(1)),
-        ("mixer:lum", Self::Mixer(2)),
-        ("library", Self::Library),
-        ("develop", Self::Develop),
-        ("loupe", Self::Loupe),
-        ("next", Self::Next),
-        ("previous", Self::Previous),
-        ("panels:sides", Self::Panels(PanelChange::Sides)),
-        ("panels:all", Self::Panels(PanelChange::All)),
-        (
-            "panels:left",
-            Self::Panels(PanelChange::Toggle(WorkspacePanel::Left)),
-        ),
-        (
-            "panels:right",
-            Self::Panels(PanelChange::Toggle(WorkspacePanel::Right)),
-        ),
-        (
-            "panels:filmstrip",
-            Self::Panels(PanelChange::Toggle(WorkspacePanel::Filmstrip)),
-        ),
-        (
-            "panels:presets",
-            Self::Panels(PanelChange::Toggle(WorkspacePanel::Presets)),
-        ),
-        ("chrome", Self::Chrome),
-    ];
-    pub(in crate::app) fn metadata(self) -> Option<crate::app::library::photo_metadata::Edit> {
-        use crate::app::library::photo_metadata::{Edit, LABELS};
-        Some(match self {
-            Self::Rating(n) => Edit::Rating(i32::from(n)),
-            Self::Flag(n) => Edit::Flag(i32::from(n)),
-            Self::Label(n) => Edit::Label(LABELS.get(usize::from(n)).copied().unwrap_or("").into()),
-            Self::ToggleLabel(n) => {
-                Edit::ToggleLabel(LABELS.get(usize::from(n)).copied().unwrap_or("").into())
-            }
-            _ => return None,
-        })
-    }
-    pub(crate) fn parse(name: &str) -> Option<Self> {
-        Self::NAMED
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, action)| *action)
-    }
-    pub(crate) fn name(self) -> &'static str {
-        Self::NAMED
-            .iter()
-            .find(|(_, action)| *action == self)
-            .expect("named action")
-            .0
-    }
-    pub(crate) fn names() -> Vec<&'static str> {
-        Self::NAMED.iter().map(|(name, _)| *name).collect()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub(in crate::app) struct Error {
-    pub code: &'static str,
-    pub message: String,
-}
-impl Error {
-    pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
-    }
-}
-pub(in crate::app) type Result<T> = std::result::Result<T, Error>;
 
 impl Editor {
     /// Reconcile at command/frame boundaries as worker results and undo can edit
-    /// the recipe outside an edit frame. Revisions identify observed recipe states.
+    /// the recipe outside an interactive gesture. Revisions identify observed recipe states.
     pub(in crate::app) fn sync_command_revision(&mut self) {
-        let generation = self.document.load_id();
-        if let Some((seen_generation, recipe)) = &self.automation.observed
-            && *seen_generation == generation
-            && *recipe == *self.document.edit.recipe()
-        {
-            return;
-        }
-        if self.automation.observed.is_some() {
-            self.automation.revision = self.automation.revision.wrapping_add(1);
-        }
-        self.automation.observed = Some((generation, self.document.edit.recipe().clone()));
+        self.core
+            .automation
+            .sync_revision(self.document.load_id(), self.document.edit.recipe());
     }
     pub(in crate::app) fn command_state(&mut self) -> State {
         self.sync_command_revision();
@@ -453,7 +76,7 @@ impl Editor {
                 .flatten(),
             photo_id: develop.then_some(self.document.catalog_photo).flatten(),
             generation: self.document.load_id(),
-            revision: self.automation.revision,
+            revision: self.core.automation.revision,
             loaded: develop && self.document.full().is_some() && !self.document.loading(),
             open_failed: self.open_failed(),
             open_error: self
@@ -549,7 +172,7 @@ impl Editor {
                 .is_some_and(|n| n != self.document.load_id())
             || target
                 .revision
-                .is_some_and(|n| n != self.automation.revision)
+                .is_some_and(|n| n != self.core.automation.revision)
         {
             return Err(Error::new(
                 "stale_target",
@@ -600,7 +223,9 @@ impl Editor {
         match operation {
             // A wait sent by a device answers at once; the control socket keeps it.
             Operation::State | Operation::Wait(..) => return Ok(Outcome::Empty),
-            Operation::Job(id) => return self.automation.outputs.state(id).map(Outcome::Output),
+            Operation::Job(id) => {
+                return self.core.automation.output_state(id).map(Outcome::Output);
+            }
             Operation::Extension(id) => {
                 return self
                     .run_extension_command(&id, crate::app::extensions::RunBy::Control)
@@ -801,20 +426,16 @@ impl Editor {
         };
         let now = self.now();
         let turn_gesture = match turn {
-            Some(scope)
-                if self.automation.turning_at(now)
-                    && self.automation.turn.map(|(_, s, _)| s) == Some(scope) =>
-            {
-                let id = self.automation.turn.unwrap().2;
-                self.automation.turn = Some((now, scope, id));
-                Some(id)
-            }
             Some(scope) => {
-                self.end_command_turn();
-                self.finish_gesture();
-                let id = crate::edit_session::GestureId::next();
-                self.automation.turn = Some((now, scope, id));
-                Some(id)
+                if let Some(id) = self.core.automation.continue_turn(now, scope) {
+                    Some(id)
+                } else {
+                    self.end_command_turn();
+                    self.finish_gesture();
+                    let id = crate::edit_session::GestureId::next();
+                    self.core.automation.begin_turn(now, scope, id);
+                    Some(id)
+                }
             }
             None => {
                 self.end_command_turn();
@@ -829,7 +450,7 @@ impl Editor {
         if let Some(id) = turn_gesture
             && !self.core.gestures.contains(id)
         {
-            self.automation.end_turn();
+            self.core.automation.end_turn();
         }
         self.reconcile_view();
         self.sync_undo();
@@ -849,7 +470,7 @@ impl Editor {
         operation: Operation,
         target: &Target,
         turn_gesture: Option<crate::edit_session::GestureId>,
-        ctx: &egui::Context,
+        _ctx: &egui::Context,
     ) -> Result<Outcome> {
         match operation {
             Operation::Set(param, value) => {
@@ -951,9 +572,12 @@ impl Editor {
                 let photo = self
                     .export_photo()
                     .ok_or_else(|| Error::new("not_ready", "The photo is not ready to export"))?;
+                let revision = self.core.automation.revision;
+                let wake = self.core.wake.clone();
                 return self
+                    .core
                     .automation
-                    .outputs
+                    .outputs_mut()
                     .start(
                         photo,
                         path,
@@ -961,8 +585,8 @@ impl Editor {
                         space,
                         self.exports.in_flight(),
                         self.document.load_id(),
-                        self.automation.revision,
-                        ctx.clone(),
+                        revision,
+                        wake,
                     )
                     .map(Outcome::Output);
             }

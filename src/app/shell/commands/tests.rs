@@ -139,7 +139,7 @@ fn command_edit_records_history_and_undo_returns_post_action_state() {
     set(&mut e, &ctx, 1.25).unwrap();
     assert_eq!(json(e.command_state())["values"]["exposure"], 1.25);
     assert!(e.document.edit.save_state().needs_save());
-    assert!(e.automation.revision > 0);
+    assert!(e.core.automation.revision > 0);
     e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
         .unwrap();
     assert_eq!(e.document.edit.recipe().exposure, initial);
@@ -256,7 +256,7 @@ fn explicit_mask_has_local_units_and_rejects_stale_index() {
     let target = Target {
         mask: Some(0),
         generation: Some(e.document.load_id()),
-        revision: Some(e.automation.revision),
+        revision: Some(e.core.automation.revision),
         ..Default::default()
     };
     let command = Command {
@@ -272,7 +272,7 @@ fn explicit_mask_has_local_units_and_rejects_stale_index() {
         "stale_target"
     );
     let target = Target {
-        revision: Some(e.automation.revision),
+        revision: Some(e.core.automation.revision),
         ..target
     };
     let before = e.document.edit.recipe().clone();
@@ -307,7 +307,7 @@ fn a_mask_commands_step_names_the_mask_as_the_list_does() {
         command.target = Target {
             mask: Some(mask),
             generation: Some(e.document.load_id()),
-            revision: Some(e.automation.revision),
+            revision: Some(e.core.automation.revision),
             ..Default::default()
         };
         e.execute_command(command, &ctx).unwrap();
@@ -770,7 +770,7 @@ fn no_op_parameters_do_not_name_the_next_unrelated_edit() {
         &ctx,
     )
     .unwrap();
-    e.automation.end_turn();
+    e.core.automation.end_turn();
     e.finish_gesture();
     let old = e.document.edit.recipe().clone();
     e.document.edit.setup_mut().preset_name = "Another".into();
@@ -816,7 +816,7 @@ fn turns_group_only_the_same_parameter_and_scope() {
     command.target = Target {
         mask: Some(0),
         generation: Some(e.document.load_id()),
-        revision: Some(e.automation.revision),
+        revision: Some(e.core.automation.revision),
         ..Default::default()
     };
     e.execute_command(command, &ctx).unwrap();
@@ -1257,12 +1257,12 @@ fn a_paused_turn_ends_without_drawing() {
         "ended while turning"
     );
     let paused = std::time::Instant::now() - std::time::Duration::from_secs(1);
-    if let Some((_, _, id)) = e.automation.turn {
+    if let Some(id) = e.core.automation.turn_gesture() {
         e.core.gestures.hold_until(id, paused);
     }
-    e.automation.turn = e.automation.turn.map(|(_, scope, id)| (paused, scope, id));
+    e.core.automation.set_turn_at(paused);
     logic(&mut e);
-    assert!(!e.automation.has_turn());
+    assert!(!e.core.automation.has_turn());
     assert!(!e.document.edit.history().in_gesture());
     e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
         .unwrap();
@@ -1279,12 +1279,12 @@ fn an_edit_during_a_turn_is_named_after_the_turn_ends() {
         &ctx,
     )
     .unwrap();
-    assert!(e.automation.has_turn());
+    assert!(e.core.automation.has_turn());
     e.change_edit(
         Some(crate::app::history::Step::new("Contrast", "+20")),
         |r| r.contrast = 0.2,
     );
-    assert!(!e.automation.has_turn());
+    assert!(!e.core.automation.has_turn());
     let (steps, applied) = e.document.edit.history().steps();
     let names: Vec<&str> = steps[..applied].iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["Exposure", "Contrast"]);

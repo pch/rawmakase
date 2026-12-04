@@ -2,7 +2,28 @@
 use super::filter::Filters;
 use super::folder_selection::FolderSelection;
 use super::selection_state::Selection;
-use crate::catalog::{Photo, PhotoId};
+use crate::catalog::{CollectionId, Photo, PhotoId};
+
+/// A collection or set as the control protocol lists it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub(in crate::app) struct ListedCollection {
+    pub id: CollectionId,
+    pub name: String,
+    /// `set`, `collection` or `smart`.
+    pub kind: &'static str,
+    /// The set it is in; `None` at the top.
+    pub parent_id: Option<CollectionId>,
+    /// How many photos it shows: a set every photo of the collections in
+    /// it, each once. `None` for a smart collection whose photos aren't
+    /// known yet, or can't be.
+    pub photos: Option<usize>,
+    /// Whether photos can be added to it and taken out of it.
+    pub takes_photos: bool,
+    /// For a smart collection: `ready`, `pending` while its photos are
+    /// worked out, or `unsupported` when its rules can't be evaluated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smart: Option<&'static str>,
+}
 
 /// Where the Library was: its source, filter bar and selection, for undo to
 /// return to.

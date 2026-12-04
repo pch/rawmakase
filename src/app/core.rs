@@ -19,7 +19,9 @@ use crate::app::looks::data::LookBrowser;
 use crate::app::presets::data::{PresetBrowser, PresetView};
 use crate::app::presets::menu_choices::MenuChoices;
 use crate::app::presets::thumbnails::Thumbnails;
+use crate::app::shell::automation::hub::Hub;
 use crate::app::shell::close::CloseGuard;
+use crate::app::shell::commands::types::Automation;
 use crate::app::shell::host::{DialogRunner, HostState, ScheduleAccumulator, TickSchedule, Wake};
 use crate::app::shell::keymap::file::KeymapFile;
 use crate::app::shell::messages_state::Messages;
@@ -93,6 +95,10 @@ pub(crate) struct AppCore {
     pub(in crate::app) autosave: Autosave,
     /// Active Develop gesture holds (pointer drags, key holds, timed wheel/dial holds).
     pub(in crate::app) gestures: GestureLeases,
+    /// Shared automation queue and independently configured input adapters.
+    pub(in crate::app) controls: Hub,
+    /// Command revision tracking, control-surface turn state and command output jobs.
+    pub(in crate::app) automation: Automation,
     /// Gives back to the system what the app's work freed, once it goes quiet.
     freed: Release,
     /// The headless GPU (or CPU reference) renderer that exports and preview
@@ -191,6 +197,8 @@ impl AppCore {
             stand_ins: init.stand_ins,
             autosave: Autosave::default(),
             gestures: GestureLeases::default(),
+            controls: Hub::inactive(),
+            automation: Automation::default(),
             freed: Release::default(),
             export_backend: init.export_backend,
             copies: init.copies,
@@ -249,6 +257,13 @@ impl AppCore {
     ) {
         self.gestures.hold_until(id, deadline);
         self.schedule.request_at(deadline);
+    }
+
+    /// Clears all gesture leases and any active control-surface dial turn
+    /// together (for document open/close or catalog switches).
+    pub(in crate::app) fn clear_gesture_holds(&mut self) {
+        self.gestures.clear();
+        self.automation.end_turn();
     }
 
     /// Ask the host to wake after `delay` from [`Self::now`].

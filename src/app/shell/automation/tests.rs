@@ -386,7 +386,7 @@ mod integration_tests {
         );
         e.onboarding.visible = false;
         let (tx, rx) = mpsc::sync_channel(4);
-        e.controls = Hub::new(Settings::default(), rx);
+        e.core.controls = Hub::new(Settings::default(), rx);
         let (first, r1) = socket::test_request(vec![Msg::Command(Command::new(
             commands::Operation::Set(Param::Setting(ParameterId::Exposure), 1.),
         ))]);
@@ -411,7 +411,7 @@ mod integration_tests {
             None,
         );
         let (tx, rx) = mpsc::sync_channel(4);
-        e.controls = Hub::new(Settings::default(), rx);
+        e.core.controls = Hub::new(Settings::default(), rx);
         let (state, reply) =
             socket::test_request(vec![Msg::Command(Command::new(commands::Operation::State))]);
         tx.send(Msg::Request(state)).unwrap();
@@ -434,7 +434,7 @@ mod integration_tests {
             None,
         );
         let (tx, rx) = mpsc::sync_channel(4);
-        e.controls = Hub::new(Settings::default(), rx);
+        e.core.controls = Hub::new(Settings::default(), rx);
         let wait = |until, millis| {
             socket::test_request(vec![Msg::Command(Command::new(commands::Operation::Wait(
                 until,
@@ -482,7 +482,7 @@ mod integration_tests {
             Duration::from_secs(30),
         );
         let (tx, rx) = mpsc::sync_channel(8);
-        e.controls = Hub::new(Settings::default(), rx);
+        e.core.controls = Hub::new(Settings::default(), rx);
         let send = |adapter: Option<&str>, operation| {
             let (request, reply) =
                 socket::test_request_from(vec![Msg::Command(Command::new(operation))], adapter);
@@ -534,7 +534,7 @@ mod integration_tests {
             None,
         );
         let (tx, rx) = mpsc::sync_channel(4);
-        e.controls = Hub::new(Settings::default(), rx);
+        e.core.controls = Hub::new(Settings::default(), rx);
         e.module = Module::Develop;
         let photo = crate::catalog::PhotoId(1);
         e.document.reset(Some(photo));
@@ -581,7 +581,7 @@ mod integration_tests {
             None,
         );
         let (tx, rx) = mpsc::sync_channel(4);
-        e.controls = Hub::new(Settings { socket: true }, rx);
+        e.core.controls = Hub::new(Settings { socket: true }, rx);
         let (pending, answer) =
             socket::test_request(vec![Msg::Command(Command::new(commands::Operation::Wait(
                 commands::Until::Loaded(crate::catalog::PhotoId(1)),

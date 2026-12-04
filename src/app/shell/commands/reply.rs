@@ -1,9 +1,25 @@
 //! Typed application results. Transports choose how to encode these snapshots.
 use super::output::OutputState;
+use crate::app::library::place::ListedCollection;
+use crate::app::presets::data::AppliedPreset;
 use crate::catalog::PhotoId;
 use crate::color::curve::ToneCurve;
+use crate::session::PanelLayout;
 use serde::Serialize;
 use std::collections::BTreeMap;
+
+/// The fields a change set, as they are after it: a field not asked about,
+/// the private note above all, is never read back to the client.
+#[derive(Debug, Serialize)]
+pub(in crate::app) struct PhotoText {
+    pub id: PhotoId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
 
 #[derive(Debug, Serialize)]
 pub(in crate::app) struct State {
@@ -41,7 +57,7 @@ pub(in crate::app) struct State {
     pub save_state: &'static str,
     /// Which of the open module's panels show: `left`, `right` and `filmstrip`,
     /// each `shown` or `hidden`; all hidden while the chrome is.
-    pub panels: crate::app::shell::panels::PanelLayout,
+    pub panels: PanelLayout,
     /// Whether the whole-window mode hides the chrome: `shown` or `hidden`.
     pub chrome: &'static str,
 }
@@ -84,27 +100,27 @@ pub(in crate::app) enum Outcome {
         query: String,
     },
     Collections {
-        collections: Vec<crate::app::library::ListedCollection>,
+        collections: Vec<ListedCollection>,
     },
     CreatedCollection {
-        created: crate::app::library::ListedCollection,
+        created: ListedCollection,
     },
     /// Photos added to a collection or taken out: how many were, beside
     /// those already in it or not in it.
     ChangedCollection {
-        collection: crate::app::library::ListedCollection,
+        collection: ListedCollection,
         added: usize,
         removed: usize,
     },
     /// A photo's Title, Caption and Note after `set_photo_metadata`.
     PhotoText {
-        photo: super::photo_text::PhotoText,
+        photo: PhotoText,
     },
     Presets {
         presets: Vec<super::preset::PresetSummary>,
     },
     Preset {
-        applied: crate::app::presets::AppliedPreset,
+        applied: AppliedPreset,
     },
     Opened {
         opened: PhotoIdentity,

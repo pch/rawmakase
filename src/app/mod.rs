@@ -128,9 +128,6 @@ pub(crate) struct Editor {
     merge_pano: merge_pano::MergePano,
     /// Edit In: the external editors, and the files on their way to them.
     edit_in: edit_in::EditIn,
-    /// Shared automation queue and independently configured input adapters.
-    controls: crate::app::shell::automation::Hub,
-    automation: crate::app::shell::commands::Automation,
     /// The extensions and their programs: inert in a test editor.
     extensions: crate::app::extensions::Host,
     /// What the extensions were last told of the editor.
@@ -236,7 +233,7 @@ impl Editor {
             cc.wgpu_render_state.clone(),
             libraries,
         );
-        editor.controls = crate::app::shell::automation::Hub::start(editor.core.wake.clone());
+        editor.core.controls = crate::app::shell::automation::Hub::start(editor.core.wake.clone());
         editor.core.keymap = crate::app::shell::keymap::file::KeymapFile::load(
             crate::app::shell::keymap::file::KeymapFile::path_in_data_dir(),
         );
@@ -579,8 +576,6 @@ impl Editor {
                 session.external_editors.clone(),
                 session.edit_in_color_space.as_deref(),
             ),
-            controls: crate::app::shell::automation::Hub::inactive(),
-            automation: crate::app::shell::commands::Automation::default(),
             extensions: crate::app::extensions::Host::inert(),
             extensions_told: Default::default(),
             extension_page: Default::default(),

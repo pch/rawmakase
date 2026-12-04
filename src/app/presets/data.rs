@@ -8,6 +8,36 @@ use std::time::{Duration, Instant};
 /// How long a preset is hovered before the photo previews it.
 pub(in crate::app) const HOVER_PREVIEW: Duration = Duration::from_millis(300);
 
+/// Whether an Amount change changed the photo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum AmountChange {
+    Same,
+    Changed,
+}
+
+/// A preset applied to the open photo, as the status bar and the control API report it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub(in crate::app) struct AppliedPreset {
+    pub name: String,
+    /// The profile used in place of one the preset names but this camera lacks.
+    pub substitute: Option<String>,
+    /// The settings that do not fit this photo and were left as they were.
+    pub skipped: Vec<String>,
+}
+
+impl std::fmt::Display for AppliedPreset {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Applied {}", self.name)?;
+        if let Some(used) = &self.substitute {
+            write!(f, " · using {used}")?;
+        }
+        if !self.skipped.is_empty() {
+            write!(f, " · skipped: {}", self.skipped.join("; "))?;
+        }
+        Ok(())
+    }
+}
+
 /// How the Presets panel shows its presets: as tiles of the open photo with each
 /// applied, or as a list of names.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

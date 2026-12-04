@@ -79,7 +79,7 @@ impl Editor {
         self.preview.magnifier.task.invalidate();
         self.reference.cancel_load();
         self.neighbour_prefetch.cancel();
-        self.automation.cancel_outputs();
+        self.core.automation.cancel_outputs();
         self.merge_hdr.cancel();
         self.merge_pano.close_dialog();
         self.merge_pano.cancel();
@@ -88,7 +88,7 @@ impl Editor {
     /// Drops the channel ends workers wait on, so none waits for the interface.
     fn close_channels(&mut self) {
         self.updates.close();
-        self.controls.close_requests();
+        self.core.controls.close_requests();
         self.extensions.close_channels();
     }
 }

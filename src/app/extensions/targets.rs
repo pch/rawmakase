@@ -328,7 +328,7 @@ impl Editor {
                 photos.push(Entry::Closed(sync_target(photo)));
                 continue;
             }
-            let open = Some((self.document.load_id(), self.automation.revision));
+            let open = Some((self.document.load_id(), self.core.automation.revision));
             // Without its facts, the open photo's load failed: Develop never
             // installed its edit (`header_ready` installs both), so it has no
             // settings to give. Reading its file here would hold up the UI. It
@@ -607,7 +607,7 @@ impl Editor {
         let same = match read.open {
             Some((load, revision)) => {
                 self.sync_command_revision();
-                (load == self.document.load_id() && revision == self.automation.revision)
+                (load == self.document.load_id() && revision == self.core.automation.revision)
                     || (read.clean && as_catalog(self))
             }
             None => as_catalog(self),

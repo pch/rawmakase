@@ -3,7 +3,10 @@
 //! table those commands have always used, its own held modifiers and, through
 //! [`Hub::photo_turn`], its own photo dial, so it works whether or not any MIDI
 //! device is configured, and no device's mapping or connection changes it.
-use super::*;
+use super::hub::{DeviceOp, Input};
+use super::mapping::{Action, SHIFT, command, parse_action, press, resolve};
+use crate::app::shell::commands::types::{self as commands, Param};
+use crate::app::shell::keymap::{KeyCode as Key, Mods};
 use crate::model::params::ParameterId;
 
 const PHOTO_DIAL: u8 = 48;

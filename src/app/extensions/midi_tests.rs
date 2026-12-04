@@ -367,7 +367,7 @@ fn devices_drive_the_editor_through_the_midi_program() {
     pump(&mut e, "a turn", |e| exposure(e) < before);
     let turned = exposure(&e);
     assert!(matches!(
-        e.automation.turn_source(),
+        e.core.automation.turn_source(),
         Some(Source::Device { .. })
     ));
     send(
@@ -384,7 +384,7 @@ fn devices_drive_the_editor_through_the_midi_program() {
         connections(&inputs, "a") == 2
     });
     assert!(
-        !e.automation.has_turn(),
+        !e.core.automation.has_turn(),
         "the disconnection ended the gesture"
     );
     send(&inputs, "a", &["b0 21 01"]);
@@ -409,7 +409,7 @@ fn devices_drive_the_editor_through_the_midi_program() {
     pump(&mut e, "input b read again", |_| {
         connections(&inputs, "b") == 2
     });
-    assert!(!e.automation.has_turn(), "the crash ended the gesture");
+    assert!(!e.core.automation.has_turn(), "the crash ended the gesture");
     assert_eq!(e.extensions.get(MIDI).unwrap().crashes, 1);
     send(&inputs, "b", &["b0 21 7f"]);
     pump(&mut e, "a turn after the restart", |e| {
@@ -761,14 +761,14 @@ fn end_device_gesture_finishes_open_history_gesture() {
         &ctx,
     )
     .unwrap();
-    assert!(e.automation.has_turn());
+    assert!(e.core.automation.has_turn());
     assert!(
         e.document.edit.history().in_gesture(),
         "dial turn should open a History gesture"
     );
     // Device 1/1/1 is not current in the inert host, matching a disconnect.
     e.extensions_poll(Instant::now());
-    assert!(!e.automation.has_turn());
+    assert!(!e.core.automation.has_turn());
     assert!(
         !e.document.edit.history().in_gesture(),
         "ending a disconnected device's turn must also finish the History gesture"

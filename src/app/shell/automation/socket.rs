@@ -1,10 +1,13 @@
 //! Versioned, bounded local control transport. Every request carries its own
 //! reply channel; a timed-out request still in the queue is cancelled atomically.
-use super::{Input, Msg, Sender, parse_action, resolve};
-use crate::app::shell::commands::{
-    self, Command, Error, Operation, Param, PhotoTarget, PresetTarget, Target, Until,
+use super::hub::{Input, Msg};
+use super::mapping::{parse_action, resolve};
+use crate::app::shell::commands::reply::Reply;
+use crate::app::shell::commands::types::{
+    self as commands, Command, Error, Operation, Param, PhotoTarget, PresetTarget, Target, Until,
 };
 use crate::app::shell::host::Wake;
+use crate::app::task::lifecycle::Stopping;
 use crate::catalog::{CollectionId, PhotoId};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,7 +17,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
-        mpsc,
+        mpsc::{self, SyncSender as Sender},
     },
     time::{Duration, Instant},
 };
@@ -29,7 +32,7 @@ pub(super) struct Request {
     /// request's optional `adapter` field. It identifies, cooperatively; the
     /// token authorizes. Dispatch refuses it while that adapter isn't enabled.
     pub adapter: Option<String>,
-    pub reply: mpsc::SyncSender<commands::Result<commands::Reply>>,
+    pub reply: mpsc::SyncSender<commands::Result<Reply>>,
     phase: Arc<AtomicU8>, // pending, executing, cancelled
     deadline: Instant,
     pub(super) stop: Arc<AtomicBool>,
@@ -239,7 +242,7 @@ fn messages(request: &Value) -> commands::Result<Vec<Msg>> {
     Ok(vec![Msg::Command(Command { operation, target })])
 }
 
-fn handle(
+pub(super) fn handle(
     line: &str,
     token: &str,
     tx: &Sender<Msg>,
@@ -443,9 +446,17 @@ impl Handle {
     /// Stops accepting connections, to wait for at exit. The listener sees the stop
     /// on the wake-up connection made here; should that fail, it is never woken,
     /// and is left to end with the process.
-    pub(in crate::app) fn stop(&mut self) -> crate::app::task::Stopping {
+    pub(in crate::app) fn stop(&mut self) -> Stopping {
         self.signal_stop();
-        crate::app::task::Stopping::new(self.thread.take())
+        Stopping::new(self.thread.take())
+    }
+    #[cfg(test)]
+    pub(super) fn port(&self) -> u16 {
+        self.port
+    }
+    #[cfg(test)]
+    pub(super) fn token(&self) -> &str {
+        &self.token
     }
     fn signal_stop(&self) {
         if !self.stop.swap(true, Ordering::SeqCst) {
@@ -502,7 +513,7 @@ pub(super) fn start_at(
 #[cfg(test)]
 pub(super) fn test_request(
     messages: Vec<Msg>,
-) -> (Request, mpsc::Receiver<commands::Result<commands::Reply>>) {
+) -> (Request, mpsc::Receiver<commands::Result<Reply>>) {
     test_request_from(messages, None)
 }
 /// A request naming the control adapter `adapter` as its sender.
@@ -510,7 +521,7 @@ pub(super) fn test_request(
 pub(super) fn test_request_from(
     messages: Vec<Msg>,
     adapter: Option<&str>,
-) -> (Request, mpsc::Receiver<commands::Result<commands::Reply>>) {
+) -> (Request, mpsc::Receiver<commands::Result<Reply>>) {
     let (reply, rx) = mpsc::sync_channel(1);
     (
         Request {
@@ -529,7 +540,6 @@ pub(super) fn test_request_from(
 mod tests {
     use super::*;
     use crate::app::shell::host::noop_wake;
-    use eframe::egui;
     #[test]
     fn rejects_invalid_numbers_scopes_and_versions() {
         for value in [
@@ -637,113 +647,6 @@ mod tests {
         assert!(!request.begin());
     }
     #[test]
-    fn clients_receive_only_their_own_results() {
-        let (tx, rx) = mpsc::sync_channel(4);
-        let clients: Vec<_> = (1..=2)
-            .map(|id| {
-                let tx = tx.clone();
-                std::thread::spawn(move || {
-                    handle(
-                        &json!({"token":"t","cmd":"open","id":id}).to_string(),
-                        "t",
-                        &tx,
-                        &noop_wake(),
-                        &Arc::default(),
-                        Duration::from_secs(5),
-                    )
-                    .unwrap()
-                })
-            })
-            .collect();
-        for _ in 0..2 {
-            let Msg::Request(request) = rx.recv().unwrap() else {
-                panic!()
-            };
-            assert!(request.begin());
-            let Msg::Command(Command {
-                operation: Operation::Open(PhotoTarget::Id(id)),
-                ..
-            }) = &request.messages[0]
-            else {
-                panic!()
-            };
-            let ctx = egui::Context::default();
-            let mut editor = super::super::Editor::with_context(
-                &ctx,
-                None,
-                crate::app::preferences::session::Session::default(),
-                None,
-            );
-            request
-                .reply
-                .send(Ok(commands::Reply {
-                    state: editor.command_state(),
-                    result: commands::Outcome::Search {
-                        query: id.to_string(),
-                    },
-                    status: "applied",
-                }))
-                .unwrap();
-        }
-        for (index, client) in clients.into_iter().enumerate() {
-            assert_eq!(
-                client.join().unwrap()["result"]["query"],
-                (index + 1).to_string()
-            );
-        }
-    }
-    #[test]
-    fn real_tcp_reply_contains_the_executed_requests_identity() {
-        let dir = tempfile::tempdir().unwrap();
-        let (tx, rx) = mpsc::sync_channel(8);
-        let ctx = egui::Context::default();
-        let mut editor = crate::app::Editor::with_context(
-            &ctx,
-            None,
-            crate::app::preferences::session::Session::default(),
-            None,
-        );
-        editor.controls = super::super::Hub::new(super::super::Settings::default(), rx);
-        let handle = start_at(
-            tx,
-            editor.core.wake.clone(),
-            dir.path().join("control.json"),
-        )
-        .unwrap();
-        let port = handle.port;
-        let token = handle.token.clone();
-        let client = std::thread::spawn(move || {
-            let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            writeln!(
-                stream,
-                "{}",
-                json!({"protocol":1,"request_id":"state-1","token":token,"cmd":"state"})
-            )
-            .unwrap();
-            let mut line = String::new();
-            BufReader::new(stream).read_line(&mut line).unwrap();
-            serde_json::from_str::<Value>(&line).unwrap()
-        });
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !client.is_finished() {
-            editor.control_commands(&ctx);
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let reply = client.join().unwrap();
-        assert_eq!(reply["ok"], true);
-        assert_eq!(reply["protocol"], 1);
-        assert_eq!(reply["request_id"], "state-1");
-        assert_eq!(
-            reply["state"],
-            serde_json::to_value(editor.command_state()).unwrap()
-        );
-        drop(handle);
-    }
-    #[test]
     fn disable_and_backpressure_prevent_execution() {
         let (request, _) = test_request(vec![]);
         request.stop.store(true, Ordering::SeqCst);
@@ -812,7 +715,7 @@ mod tests {
         // Closing the queue answers the request at once.
         drop(queued);
         drop(rx);
-        let waited = crate::app::task::wait_for(vec![stopping], Duration::from_secs(10));
+        let waited = crate::app::task::lifecycle::wait_for(vec![stopping], Duration::from_secs(10));
         assert_eq!(waited.detached, 0);
         let reply: Value = serde_json::from_str(&client.join().unwrap()).unwrap();
         assert_eq!(reply["ok"], false);

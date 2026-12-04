@@ -154,7 +154,7 @@ impl Editor {
             session,
             device,
             epoch,
-        }) = self.automation.turn_source()
+        }) = self.core.automation.turn_source()
             && !self.extensions.device_current(session, device, epoch)
         {
             self.end_command_turn();

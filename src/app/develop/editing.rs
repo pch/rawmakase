@@ -139,24 +139,23 @@ impl Editor {
     /// Clears all gesture leases and any active control-surface dial turn
     /// together (for document open/close or catalog switches).
     pub(in crate::app) fn clear_gesture_holds(&mut self) {
-        self.core.gestures.clear();
-        self.automation.end_turn();
+        self.core.clear_gesture_holds();
     }
     /// Clears `automation.turn` if the session's active gesture no longer
     /// matches it (for example because another edit or Undo ended the turn).
     pub(in crate::app) fn sync_turn_state(&mut self) {
-        if let Some(id) = self.automation.turn_gesture()
+        if let Some(id) = self.core.automation.turn_gesture()
             && self.document.edit.current_gesture() != Some(id)
         {
             self.core.gestures.release(id);
-            self.automation.end_turn();
+            self.core.automation.end_turn();
         }
     }
     /// Explicitly ends any active control-surface dial turn and finishes its
     /// History span if it is still open.
     pub(in crate::app) fn end_command_turn(&mut self) {
-        if let Some(id) = self.automation.turn_gesture() {
-            self.automation.end_turn();
+        if let Some(id) = self.core.automation.turn_gesture() {
+            self.core.automation.end_turn();
             self.release_gesture(id);
         }
     }
@@ -246,8 +245,8 @@ impl Editor {
             .tick(host.now, host.focused, host.pointer_down);
         let mut finished = false;
         for id in expired {
-            if self.automation.turn_gesture() == Some(id) {
-                self.automation.end_turn();
+            if self.core.automation.turn_gesture() == Some(id) {
+                self.core.automation.end_turn();
             }
             if self.document.edit.finish_gesture_if(id) {
                 finished = true;
@@ -319,7 +318,7 @@ impl Editor {
         EditDraft {
             load_id: self.document.load_id(),
             history_id: self.document.edit.history().id(),
-            revision: self.automation.revision,
+            revision: self.core.automation.revision,
             recipe: self.document.edit.recipe().clone(),
         }
     }
@@ -347,7 +346,7 @@ impl Editor {
         self.sync_command_revision();
         if draft.load_id != self.document.load_id()
             || draft.history_id != self.document.edit.history().id()
-            || draft.revision != self.automation.revision
+            || draft.revision != self.core.automation.revision
         {
             return false;
         }

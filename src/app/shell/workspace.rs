@@ -2659,7 +2659,7 @@ impl Editor {
         &mut self,
     ) -> crate::app::shell::close::QuitDecision {
         let waits_for = self.closing_waits_for();
-        self.automation.cancel_outputs();
+        self.core.automation.cancel_outputs();
         self.cancel_merge_hdr();
         self.cancel_merge_pano();
         self.stop_all_deliveries();

@@ -1,7 +1,7 @@
 //! Whether local scripts and AI clients may reach the editor: the control
 //! socket's switch, in `automation.json`. MIDI devices are the bundled MIDI
 //! extension's, in its own data folder.
-use super::*;
+use crate::app::shell::commands::types as commands;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Settings {
@@ -49,7 +49,7 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::Settings;
 
     #[test]
     fn only_a_version_0_midi_file_switches_the_socket_on() {

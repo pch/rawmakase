@@ -1,6 +1,6 @@
 //! Develop presets as the control API lists and finds them. Only presets in the
 //! loaded library can be named: an id is never read as a path.
-use super::{Error, Result};
+use super::types::{Error, Result};
 use crate::presets::display_name;
 use crate::xmp::Preset;
 use serde::Serialize;

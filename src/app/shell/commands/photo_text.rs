@@ -1,25 +1,12 @@
 //! A catalog photo's Title, Caption and Note by command: one undoable step
 //! through the Library's own descriptive edit, as the Metadata panel makes
 //! it, on the photo named and never on the selection.
+use super::reply::PhotoText;
 use super::{Error, Outcome, Result};
 use crate::app::Editor;
 use crate::catalog::PhotoId;
 use crate::catalog_session::DescriptiveEdit;
 use crate::metadata::{TextField, Value};
-use serde::Serialize;
-
-/// The fields a change set, as they are after it: a field not asked about,
-/// the private note above all, is never read back to the client.
-#[derive(Debug, Serialize)]
-pub(in crate::app) struct PhotoText {
-    pub id: PhotoId,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub caption: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-}
 
 impl Editor {
     /// Sets the fields given of `photo`, trailing whitespace trimmed as the

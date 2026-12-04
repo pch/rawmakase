@@ -286,7 +286,7 @@ fn the_chosen_aspect_is_its_own_edit_before_the_next_operation() {
     }));
     editor.document.edit.change(None, |r| r.exposure = 1.25);
     editor.sync_command_revision();
-    let revision = editor.automation.revision;
+    let revision = editor.core.automation.revision;
     let steps = editor.document.edit.history().steps().0.len();
     // A queued command opens Crop; the next command's frame (a Navigate, say, which
     // drops its frame with the photo) finds the photo uncropped.
@@ -300,9 +300,9 @@ fn the_chosen_aspect_is_its_own_edit_before_the_next_operation() {
     assert!(editor.document.edit.save_state().needs_save());
     // Commands see the cropped settings as a revision of their own, before the
     // frame's command reads them.
-    assert_eq!(editor.automation.revision, revision + 1);
+    assert_eq!(editor.core.automation.revision, revision + 1);
     editor.sync_command_revision();
-    assert_eq!(editor.automation.revision, revision + 1);
+    assert_eq!(editor.core.automation.revision, revision + 1);
     assert!(editor.document.edit.undo());
     assert_eq!(editor.document.edit.recipe().crop, [0., 0., 1., 1.]);
     assert_eq!(editor.document.edit.recipe().exposure, 1.25);

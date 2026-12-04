@@ -2,21 +2,11 @@
 //! through the control socket. Shown twice, as one setting: in Preferences >
 //! General for scripts, and on the MCP extension's page for its clients,
 //! which reach the editor through the same socket.
-use super::*;
+use super::hub::LocalAccess;
+use crate::app::Editor;
 use crate::app::ui::design::{Tone, text};
 use crate::app::{ui::theme, ui::widgets::form_row};
-
-/// Whether the control socket admits local programs.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(in crate::app) enum LocalAccess {
-    Off,
-    /// On, and listening.
-    Ready,
-    /// On, but the socket couldn't start.
-    Failed,
-    /// `automation.json` couldn't be read, so it stays as it was.
-    Unreadable,
-}
+use eframe::egui;
 
 fn hint(ui: &mut egui::Ui, text: &str) {
     ui.add(
@@ -32,21 +22,13 @@ fn hint(ui: &mut egui::Ui, text: &str) {
 impl Editor {
     /// Whether local scripts and MCP clients can reach the editor now.
     pub(in crate::app) fn local_access(&self) -> LocalAccess {
-        if self.controls.load_error.is_some() {
-            LocalAccess::Unreadable
-        } else if self.controls.socket.is_some() {
-            LocalAccess::Ready
-        } else if self.controls.settings.socket {
-            LocalAccess::Failed
-        } else {
-            LocalAccess::Off
-        }
+        self.core.controls.local_access()
     }
 
     /// Local access's switch and status, saved to `automation.json` as it is
     /// changed. `ready` says what it is ready for where it is shown.
     pub(in crate::app) fn local_access_rows(&mut self, ui: &mut egui::Ui, ready: &str) {
-        if let Some(error) = &self.controls.load_error {
+        if let Some(error) = &self.core.controls.load_error {
             form_row(ui, "Local access", |ui| hint(ui, error));
             form_row(ui, "", |ui| {
                 hint(
@@ -56,7 +38,7 @@ impl Editor {
             });
             return;
         }
-        let mut settings = self.controls.settings.clone();
+        let mut settings = self.core.controls.settings.clone();
         form_row(ui, "Local access", |ui| {
             ui.checkbox(&mut settings.socket, "Allow local scripts and applications");
         });
@@ -72,9 +54,9 @@ impl Editor {
                 "One setting for scripts (rawmakase control) and MCP clients alike. Only programs running under your account can connect.",
             );
         });
-        if settings != self.controls.settings {
+        if settings != self.core.controls.settings {
             match settings.save() {
-                Ok(()) => self.controls.apply(settings),
+                Ok(()) => self.core.controls.apply(settings),
                 Err(e) => self
                     .core
                     .messages

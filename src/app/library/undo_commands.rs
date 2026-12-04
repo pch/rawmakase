@@ -3,13 +3,58 @@
 use super::place::Place;
 use crate::app::develop::auto_kind::AutoKind;
 use crate::catalog::{
-    CatalogLocation, CollectionId, KeywordChange, Member, MetadataSnapshot, PhotoId,
+    CatalogLocation, CollectionId, KeywordChange, Member, MetadataSnapshot, Photo, PhotoId,
     RemovedCollections, SavedHistory, SmartRules, StackState,
 };
 use crate::edit_session::history::Step;
 use crate::model::recipe::Recipe;
 use crate::model::settings_groups::GroupSelection;
 use std::path::PathBuf;
+
+pub(crate) use crate::collection_rules::LABELS;
+
+/// A rating, flag or color-label edit applied to one or more catalog photos.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Edit {
+    Rating(i32),
+    RatingDelta(i32),
+    Flag(i32),
+    /// Cmd+Up and Cmd+Down: reject, unflagged, pick, one step at a time.
+    FlagDelta(i32),
+    TogglePick,
+    ToggleLabel(String),
+    Label(String),
+}
+impl Edit {
+    pub(crate) fn values(&self, photo: &Photo) -> (i32, i32, String) {
+        let (mut rating, mut flag, mut label) = (photo.rating, photo.flag, photo.label.clone());
+        match self {
+            Self::Rating(v) => rating = *v,
+            Self::RatingDelta(v) => rating = (rating + v).clamp(0, 5),
+            Self::Flag(v) => flag = *v,
+            Self::FlagDelta(v) => flag = (flag + v).clamp(-1, 1),
+            Self::TogglePick => flag = if flag == 1 { 0 } else { 1 },
+            Self::ToggleLabel(v) => {
+                label = if label == *v {
+                    String::new()
+                } else {
+                    v.clone()
+                }
+            }
+            Self::Label(v) => label = v.clone(),
+        }
+        (rating, flag, label)
+    }
+    /// The same edit with its toggle settled by `lead`, the active photo, so
+    /// every photo of a batch gets the same value.
+    pub(crate) fn resolve(self, lead: &Photo) -> Self {
+        match self {
+            Self::TogglePick => Self::Flag(self.values(lead).1),
+            Self::ToggleLabel(_) => Self::Label(self.values(lead).2),
+            edit => edit,
+        }
+    }
+}
 
 /// Rating, flag and label of a photo.
 pub(crate) type Metadata = (PhotoId, i32, i32, String);

@@ -513,12 +513,12 @@ const WORK: &[Row] = &[
     // and not cancelled.
     Row {
         kind: Kind::Outputs,
-        running: Some(|e| e.automation.outputs_running()),
+        running: Some(|e| e.core.automation.outputs_running()),
         closing: Some(Label::Fixed(OUTPUT)),
         status: None,
         slows_previews: true,
         pauses_checksums: false,
-        stop: Some(|e, _| e.automation.stop_outputs()),
+        stop: Some(|e, _| e.core.automation.stop_outputs()),
     },
     // The MIDI listeners and the control socket (their requests close earlier,
     // with the other channels).
@@ -529,7 +529,7 @@ const WORK: &[Row] = &[
         status: None,
         slows_previews: false,
         pauses_checksums: false,
-        stop: Some(|e, _| e.controls.stop()),
+        stop: Some(|e, _| e.core.controls.stop()),
     },
     // Extensions' programs: a program's own `status`, or the command it runs.
     // Their requests were cancelled and their channels closed earlier; each

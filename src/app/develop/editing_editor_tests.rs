@@ -614,7 +614,7 @@ fn reset_paste_snapshot_and_history_jump_schedule_renders() {
     editor.change_edit(None, |r| r.exposure = 1.25);
     editor.copy_settings(GroupSelection::all());
     let task_after_edit = editor.preview.task.id();
-    let rev_after_edit = editor.automation.revision;
+    let rev_after_edit = editor.core.automation.revision;
 
     // 2. Reset All Settings must schedule a render and bump automation.revision.
     editor.reset_settings();
@@ -623,9 +623,9 @@ fn reset_paste_snapshot_and_history_jump_schedule_renders() {
         task_after_edit,
         "reset_settings must schedule a preview render"
     );
-    assert_ne!(editor.automation.revision, rev_after_edit);
+    assert_ne!(editor.core.automation.revision, rev_after_edit);
     let task_after_reset = editor.preview.task.id();
-    let rev_after_reset = editor.automation.revision;
+    let rev_after_reset = editor.core.automation.revision;
 
     // 3. Paste Settings must schedule a render and bump automation.revision.
     editor.paste_settings();
@@ -635,9 +635,9 @@ fn reset_paste_snapshot_and_history_jump_schedule_renders() {
         task_after_reset,
         "paste_settings must schedule a preview render"
     );
-    assert_ne!(editor.automation.revision, rev_after_reset);
+    assert_ne!(editor.core.automation.revision, rev_after_reset);
     let task_after_paste = editor.preview.task.id();
-    let rev_after_paste = editor.automation.revision;
+    let rev_after_paste = editor.core.automation.revision;
 
     // 4. Applying a Snapshot must schedule a render and bump automation.revision.
     let mut snap_recipe = editor.document.edit.recipe().clone();
@@ -654,9 +654,9 @@ fn reset_paste_snapshot_and_history_jump_schedule_renders() {
         task_after_paste,
         "apply_snapshot must schedule a preview render"
     );
-    assert_ne!(editor.automation.revision, rev_after_paste);
+    assert_ne!(editor.core.automation.revision, rev_after_paste);
     let task_after_snap = editor.preview.task.id();
-    let rev_after_snap = editor.automation.revision;
+    let rev_after_snap = editor.core.automation.revision;
 
     // 5. Clicking a History row (`jump_history`) must schedule a render and bump automation.revision.
     assert!(editor.jump_history(start_mark));
@@ -666,7 +666,7 @@ fn reset_paste_snapshot_and_history_jump_schedule_renders() {
         task_after_snap,
         "jump_history must schedule a preview render"
     );
-    assert_ne!(editor.automation.revision, rev_after_snap);
+    assert_ne!(editor.core.automation.revision, rev_after_snap);
 }
 
 #[test]
