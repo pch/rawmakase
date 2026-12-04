@@ -540,10 +540,13 @@ operation step by step; in terms of the crates:
   `rawmakase-decode` (`photo::open_source`, then the embedded preview, the half-size
   and the full-size decode through the decode cache) and the renderer develops it
   with `rawmakase-engine`.
-- **Editing.** A panel changes the recipe inside the editor's frame
-  (`edit_session`): the frame records one History step and marks the edit for
-  saving. The renderer gets the captured recipe and view; autosave writes the edit
-  through `catalog::edit_rows` on its own thread.
+- **Editing.** Panels edit a local recipe draft committed through
+  `Editor::commit_pointer_draft`, and discrete edits or tool gestures enter
+  explicitly through `change_edit`, `replace_edit`, `jump_history`,
+  `edit_gesture` or `replace_gesture` (`edit_session`), recording one History
+  step per discrete edit or gesture and marking the edit for saving. The
+  renderer gets the captured recipe and view; autosave writes the edit through
+  `catalog::edit_rows` on its own thread.
 - **Exporting.** The export job captures each photo's recipe and options, decodes
   with `DecodePolicy::Export`, renders SDR outputs through `develop::ExportBackend`
   (dedicated headless GPU compute with zero-copy `Rgb8`/`Rgb16` readback for
@@ -596,13 +599,13 @@ UI-free `AppCore` (`app/core.rs`) for host clock/scheduling and `Wake` routing,
 close guard, dialog runner, keymap, environment services, messages state, undo
 log, preset/look/profile-menu data, gesture leases (`GestureLeases`), and plain
 CPU-buffer workers while keeping `egui` texture caches and view state on the
-`Editor` side. Its fields remain private. UI and workflow methods have
-visibility limited to the app module, one file per tool, workflow or policy.
-`EditSession` has no outer frame wrapper: every mutation enters explicitly
-through `change_edit`, `replace_edit`, `jump_history`, `edit_gesture`,
-`replace_gesture`, or `commit_pointer_draft` (with keyboard and control-command
-parameter edits sharing `develop::ops` free functions over `&mut Recipe`), with
-gesture leases and tick-driven expiry tracked separately on `AppCore::gestures`
+`Editor` side. `Editor` and `AppCore` fields stay private to `crate::app`. UI
+and workflow methods have visibility limited to the app module, one file per
+tool, workflow or policy. `EditSession` has no outer frame wrapper: every
+mutation enters explicitly through `change_edit`, `replace_edit`, `jump_history`,
+`edit_gesture`, `replace_gesture`, `commit_pointer_draft`, or
+`ensure_aspect_read` (with keyboard and control-command parameter edits sharing
+`develop::ops` free functions over `&mut Recipe`), with gesture leases and tick-driven expiry tracked separately on `AppCore::gestures`
 and slider/Before peeks cloned without mutating the session recipe. Each Develop
 adjustment panel has its own file in `inspector/panels/`: it edits a local
 recipe draft alongside a stack-local `StepName` and returns the actions it can't
