@@ -102,7 +102,7 @@ fn real_tcp_reply_contains_the_executed_requests_identity() {
         .unwrap();
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line).unwrap();
-        serde_json::from_str::<Value>(&line).unwrap()
+        line
     });
     let deadline = Instant::now() + Duration::from_secs(5);
     while !client.is_finished() {
@@ -110,7 +110,7 @@ fn real_tcp_reply_contains_the_executed_requests_identity() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(5));
     }
-    let reply = client.join().unwrap();
+    let reply: Value = serde_json::from_str(&client.join().unwrap()).unwrap();
     assert_eq!(reply["ok"], true);
     assert_eq!(reply["protocol"], 1);
     assert_eq!(reply["request_id"], "state-1");
