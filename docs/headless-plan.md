@@ -141,7 +141,11 @@ over the existing `ureq`):
 - Sources read with `If-Match` on their ETag, so one replaced mid-job fails as
   stale.
 
-### 5. S3 in the Export dialog
+### 5. S3 in the Export dialog (skipped)
+
+Skipped / not planned for the desktop app; headless S3 input and output live in
+`rawmakase-cli` (`rawmakase-s3`). The original design notes stay below in case
+an export-destination extension ever revisits it.
 
 As the `export-destination` contribution the [extensions
 plan](extensions-plan.md#designed-not-scheduled) holds back until a real extension
