@@ -1215,7 +1215,8 @@ fn shots_of_the_hdr_histogram() {
 }
 
 /// Hovering the highlight triangle shows the clipping warning, so the HDR histogram
-/// tints its section in the same frame, as it does with the warning toggled on.
+/// tints its section in the same frame, as it does with the warning toggled on, and
+/// drops Visualize HDR's stops from its foot, as the photo shows the warning alone.
 #[test]
 fn hovering_the_highlight_triangle_tints_the_hdr_histogram() {
     let ctx = egui::Context::default();
@@ -1229,9 +1230,12 @@ fn hovering_the_highlight_triangle_tints_the_hdr_histogram() {
     let r = e.document.edit.setup_mut();
     r.hdr.enabled = true;
     r.exposure = 1.5;
+    e.view.visualize_hdr = true;
     let _ = e.histogram_source();
     e.hdr_histogram.wait_for_result();
     let within = super::tinted(super::WITHIN_HEADROOM);
+    let [r, g, b] = crate::rendered::HDR_STOP_COLORS[0];
+    let first_stop = egui::Color32::from_rgb(r, g, b);
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(280., 200.));
     let tinted = |e: &mut Editor, events: Vec<egui::Event>| {
         let mut hit = Rect::NOTHING;
@@ -1255,19 +1259,20 @@ fn hovering_the_highlight_triangle_tints_the_hdr_histogram() {
             },
         );
         output.textures_delta.clear();
-        let tint = output
-            .shapes
-            .iter()
-            .any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == within));
-        (tint, hit)
+        let filled = |fill: egui::Color32| {
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == fill))
+        };
+        (filled(within), filled(first_stop), hit)
     };
-    let (tint, hit) = tinted(&mut e, vec![]);
-    assert!(!tint, "no warning, no tint");
+    let (tint, stops, hit) = tinted(&mut e, vec![]);
+    assert!(!tint && stops, "Visualize HDR's stops, no tint");
     for _ in 0..2 {
-        assert!(
-            tinted(&mut e, vec![egui::Event::PointerMoved(hit.center())]).0,
-            "the hovered triangle's warning tints the histogram"
-        );
+        let (tint, stops, _) = tinted(&mut e, vec![egui::Event::PointerMoved(hit.center())]);
+        assert!(tint, "the hovered triangle's warning tints the histogram");
+        assert!(!stops, "and takes Visualize HDR's place");
     }
 }
 

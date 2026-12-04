@@ -157,7 +157,20 @@ impl Editor {
             segment(v[0].0, v[1].0, pair(v[1].1, v[2].1));
             segment(v[1].0, v[2].0, colors[v[2].1]);
         }
-        if hdr.is_some() && self.view.visualize_hdr {
+        // The warning shown this frame: a frame clears the hovered triangle's, which
+        // the triangle sets again only once drawn, below, so the pointer over it
+        // counts here.
+        let mut warning = self.view.clipping.overlay();
+        for side in ClipSide::BOTH {
+            if ui.rect_contains_pointer(ClipTriangle::new(rect, side).hit) {
+                match side {
+                    ClipSide::Shadows => warning.shadows = true,
+                    ClipSide::Highlights => warning.highlights = true,
+                }
+            }
+        }
+        // Visualize HDR's stops give way to the warning, as on the photo.
+        if hdr.is_some() && self.view.visualize_hdr && !warning.any() {
             // Visualize HDR marks each stop's section in the color it gives the
             // photo, as Lightroom's histogram does.
             let mut stop = 0.;
@@ -193,12 +206,7 @@ impl Editor {
                 line(x_at(hdr_x(0.))),
                 Stroke::new(1., palette.tone(Tone::LABEL)),
             );
-            // The highlight triangle under the pointer shows its warning this frame,
-            // though the triangle sets it again only once drawn, below.
-            let hovered =
-                ui.rect_contains_pointer(ClipTriangle::new(rect, ClipSide::Highlights).hit);
-            let warned = (self.view.clipping.overlay().highlights || hovered)
-                && self.hdr_threshold().is_some();
+            let warned = warning.highlights && self.hdr_threshold().is_some();
             if let Some(h) = &hdr {
                 for (from, to, fill) in hdr_sections(h, headroom, warned) {
                     let (x0, x1) = (x_at(hdr_x(from)), x_at(hdr_x(to)));
