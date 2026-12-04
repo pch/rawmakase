@@ -520,8 +520,7 @@ impl EditSession {
     /// Abandons the gesture under way, as Escape during a slider drag does: the
     /// settings go back to where it began, including whatever else the change
     /// set (a panel turned on, white balance made Custom), and History records
-    /// nothing. Call it after the frame's [`Self::finish`]. Returns whether the
-    /// settings changed.
+    /// nothing. Returns whether the settings changed.
     ///
     /// A gesture [`Self::finish_gesture`] ended part-way (Undo, an Auto result
     /// or a command during the drag) is a recorded step up to there: only the
@@ -1831,7 +1830,7 @@ mod tests {
         let amount = GestureId::next();
         let mut r1 = session.recipe().clone();
         r1.exposure = 0.7;
-        assert!(session.replace_gesture(amount, r1.clone(), Some(Step::new("Preset Amount", ""))));
+        assert!(session.replace_gesture(amount, r1, Some(Step::new("Preset Amount", ""))));
         assert_eq!(session.current_gesture(), Some(amount));
 
         // Save while held writes the gesture as a step.

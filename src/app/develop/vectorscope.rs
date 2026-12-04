@@ -19,8 +19,8 @@
 //! edits of one photo, so another edit reruns only the stages it changes.
 //!
 //! Each scope is measured on a latest-only worker of its own. It works only
-//! while the card shows: a frame without it cancels the work under way and has
-//! the worker let go of the photo ([`Vectorscopes::sweep`]). An earlier edit's
+//! while the card shows: hiding the card cancels the work under way and has
+//! the worker let go of the photo ([`Vectorscopes::set_shown`]). An earlier edit's
 //! scope of the same photo finishes and shows on the way, as the preview's
 //! renders do, so a slider dragged faster than the worker measures still moves
 //! the trace; a result older than the one shown is dropped. While the next edit

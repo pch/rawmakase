@@ -1,4 +1,4 @@
-//! [`Editor`](crate::app::Editor) integration for [`super::hdr_histogram`].
+//! [`Editor`] integration for [`super::hdr_histogram`].
 use crate::app::Editor;
 use crate::app::develop::hdr_histogram::{Key, Shown, Source};
 use crate::camera_data::CameraImage;

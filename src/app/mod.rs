@@ -159,7 +159,7 @@ pub(crate) struct Editor {
 /// Immediate-mode `egui` frame bookkeeping: records which Develop views and
 /// panels actually rendered during `Editor::draw` so hidden views trigger
 /// explicit `set_*_shown(false)` / `end_*` transitions rather than relying on
-/// CPU-side frame sweeps inside [`AppCore`].
+/// CPU-side frame sweeps inside [`core::AppCore`].
 #[derive(Default)]
 pub(in crate::app) struct EguiFrameViews {
     pub(in crate::app) peek: bool,
@@ -440,7 +440,7 @@ impl Editor {
             keyword_sets: crate::environment::keyword_sets(),
             ai_denoise,
             export_backend: export_backend.clone(),
-            copies: crate::app::worker::editable_preview::decoder(libraries.clone()),
+            copies: crate::app::worker::editable_preview::decoder(libraries),
             stand_ins,
             raw_defaults: std::sync::Arc::new(
                 crate::raw_defaults::DevelopDefaults::load(session.raw_defaults.clone())
