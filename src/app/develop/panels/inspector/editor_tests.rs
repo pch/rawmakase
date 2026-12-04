@@ -1137,11 +1137,12 @@ fn shots_of_the_hdr_histogram() {
                 r.hdr.limit = limit;
                 r.exposure = exposure;
                 e.view.toggle_clipping_both();
+                // Measured once, before the frames are drawn.
+                let _ = e.histogram_source();
+                e.hdr_histogram.wait_for_result();
             },
             |e, ctx| {
                 crate::app::ui::shots::panel(ctx, 280., |ui| {
-                    let _ = e.histogram_source();
-                    e.hdr_histogram.wait_for_result();
                     let edit = e.begin_edit_frame();
                     e.histogram_ui(ui);
                     e.finish_edit_frame(edit, ui.ctx());

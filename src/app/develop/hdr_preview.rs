@@ -77,8 +77,10 @@ pub(in crate::app) enum Part {
 }
 
 /// What an overlay slot draws over the photo of its master ([`marks`]): Visualize
-/// HDR's stops, the clipping warning's (J) light above white and crushed shadows, or
-/// both. A master's own slots draw none.
+/// HDR's stops, or the clipping warning's (J) light above white and crushed shadows;
+/// never both, as Lightroom never shows them together
+/// ([`crate::app::develop::state::ViewState::set_visualize_hdr`]). A master's own slots
+/// draw none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::app) struct Marks {
     pub(in crate::app) visualize: bool,
