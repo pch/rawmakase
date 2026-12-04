@@ -350,7 +350,7 @@ into it in the same pass (`PreviewRenderer::set_hdr_marks`, `present_hdr.wgsl`),
 photo: the edit's render asks for them (`Editor::hdr_job`) and renders again when
 they change, Visualize HDR included. The CPU's overlay isn't drawn where the master
 drawn carries them over all of the part due, nor while the render bringing them is
-asked for or runs where the GPU presents that part's master (nor the CPU's master,
+asked for or runs where the GPU presented the view last shown (nor the CPU's master,
 when a master shown with marks no longer due waits for its render without them),
 nor over a photo drawn with marks of its own (a kept whole frame under a 100%
 region not drawn yet, unless the CPU's master of the region covers it), whose marks

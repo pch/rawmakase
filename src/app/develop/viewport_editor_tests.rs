@@ -882,6 +882,23 @@ fn a_toggle_of_hdr_marks_waits_for_the_gpus_render() {
         e.cpu_master_needed(&preview, None, gpu(&e)),
         "landed without one"
     );
+
+    // The display's headroom moves: the master shown, held to the old one, isn't
+    // drawn, and nothing is asked of the CPU while the GPU's render for the new one
+    // comes.
+    e.preview.texture = presented(None);
+    e.schedule();
+    e.preview.task.finish(e.preview.task.id());
+    e.view.hdr_display.headroom = 8.;
+    let preview = e.hdr_preview_due().unwrap();
+    e.view.clipping.toggle(ClipSide::Highlights);
+    let due = e.hdr_overlay_due().unwrap();
+    assert_eq!(gpu(&e).whole, None, "held to another headroom");
+    assert!(
+        !e.cpu_master_needed(&preview, None, gpu(&e)),
+        "the master comes"
+    );
+    assert!(!e.cpu_overlay_needed(&due, gpu(&e)), "the marks come");
 }
 
 /// Whether the master or the SDR rendition judges the clipping warning is a view

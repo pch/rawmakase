@@ -1754,7 +1754,7 @@ impl crate::app::Editor {
     /// until the render for the part due lands.
     pub(in crate::app) fn cpu_overlay_needed(&self, due: &HdrDue, gpu: GpuHdr) -> bool {
         use crate::app::develop::hdr_preview::Part;
-        let coming = self.hdr_render_pending() && self.gpu_presented_for(due);
+        let coming = self.hdr_render_pending() && self.gpu_presents_master();
         let under = match (due.key.part(), self.preview.mode) {
             _ if gpu.cpu_master => None,
             (Part::Region(due), TextureMode::Region(drawn)) if due == drawn && gpu.region_drawn => {
@@ -1771,25 +1771,22 @@ impl crate::app::Editor {
     fn hdr_render_pending(&self) -> bool {
         self.preview.last_hdr != self.hdr_job() || self.preview.task.is_running()
     }
-    /// Whether the GPU presented the edit's master for the part `due` names, where it
-    /// is drawn and at the headroom due, whatever its marks: the GPU renders that
-    /// part, and its render for what is due brings it. A kept whole frame says
-    /// nothing of a region the CPU renders.
-    fn gpu_presented_for(&self, due: &HdrDue) -> bool {
-        use crate::app::develop::hdr_preview::Part;
-        let Ok(preview) = self.hdr_preview_due() else {
+    /// Whether the GPU presented the master of the view that last landed (the whole
+    /// photo or the 100% region, as `mode` says), whatever its headroom and marks,
+    /// while one is due: the GPU renders the master, and its render for what is due
+    /// brings it. A kept frame of the other zoom says nothing of a view the CPU
+    /// renders; landing a view the GPU didn't present ends the wait.
+    fn gpu_presents_master(&self) -> bool {
+        if self.hdr_preview_due().is_err() {
             return false;
-        };
-        let picture = match (due.key.part(), self.preview.mode) {
-            (Part::Region(due), TextureMode::Region(drawn)) if due == drawn => {
-                self.preview.region.as_ref()
-            }
-            (Part::Whole(_), TextureMode::Whole) => self.preview.texture.as_ref(),
-            _ => None,
+        }
+        let picture = match self.preview.mode {
+            TextureMode::Whole => self.preview.texture.as_ref(),
+            TextureMode::Region(_) => self.preview.region.as_ref(),
         };
         picture
             .and_then(crate::app::develop::state::Picture::hdr)
-            .is_some_and(|h| h.headroom == preview.key.headroom())
+            .is_some()
     }
     /// Whether the CPU's master `due` of `side` (the edit's, `None`) is to be asked
     /// for: not where the GPU drew it (`gpu`), nor, for the edit, while the GPU's
@@ -1806,7 +1803,7 @@ impl crate::app::Editor {
             Part::Region(_) => gpu.region.is_some(),
             Part::Whole(_) => gpu.whole.is_some(),
         };
-        let coming = side.is_none() && self.hdr_render_pending() && self.gpu_presented_for(due);
+        let coming = side.is_none() && self.hdr_render_pending() && self.gpu_presents_master();
         !drawn && !coming
     }
     /// The GPU's master drawn over all of the part the overlay `due` names.
