@@ -29,6 +29,7 @@ impl Library {
     /// Draws `photo` fitted to `rect`, outlined when `active`, with its
     /// caption below (led by `role`, e.g. "Select"). Returns where the
     /// photo is drawn.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn stage_photo(
         &mut self,
         ui: &egui::Ui,
@@ -36,6 +37,8 @@ impl Library {
         photo: &Photo,
         role: Option<&str>,
         active: bool,
+        preview_slot: super::PreviewSlot,
+        screen_slot: super::ScreenSlot,
     ) -> Option<Rect> {
         let palette = theme::palette(ui.ctx());
         // A tile too small for a caption shows the photo alone.
@@ -45,7 +48,8 @@ impl Library {
         } else {
             rect
         };
-        let (texture, note) = self.stage_preview(ui.ctx(), photo, image_area);
+        let (texture, note) =
+            self.stage_preview(ui.ctx(), photo, image_area, preview_slot, screen_slot);
         let shown = texture.map(|texture| {
             let size = texture.size_vec2();
             let scale = (image_area.width() / size.x).min(image_area.height() / size.y);
@@ -85,8 +89,10 @@ impl Library {
         ctx: &egui::Context,
         photo: &Photo,
         area: Rect,
+        preview_slot: super::PreviewSlot,
+        screen_slot: super::ScreenSlot,
     ) -> (Option<egui::TextureHandle>, Option<String>) {
-        self.request_previews(photo);
+        self.request_previews_in(preview_slot, photo);
         self.sync_textures(ctx);
         let stand_in = self.texture(photo).cloned();
         if !self.is_available(&photo.path) {
@@ -109,7 +115,7 @@ impl Library {
             super::edit_source(catalog, photo.id)
                 .or_else(|| Some(EditSource::Defaults(defaults.clone())))
         };
-        match self.screen.get(photo, edge, stamp, edit) {
+        match self.screen.get_in(screen_slot, photo, edge, stamp, edit) {
             Shown::Ready(key, buffer) => {
                 let texture = self
                     .gpu

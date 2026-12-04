@@ -59,9 +59,6 @@ impl Library {
             self.filter();
             self.scroll_to_active = true;
         }
-        // Survey keeps every photo's preview it shows; other views the usual
-        // number.
-        self.cache.shown_at_once = 0;
         // Compare settles its pair, so the strip highlights the photo it shows.
         if self.compare.open {
             if self.keep_compared_shown().is_some() {
@@ -168,6 +165,7 @@ impl Library {
                     }
                 }
                 let glide = self.grid_kinetic.begin(ui);
+                self.begin_preview_slot(super::PreviewSlot::Grid);
                 let output = scroll.show_rows(
                     ui,
                     height,
@@ -182,7 +180,7 @@ impl Library {
                                     };
                                     let p = self.session.photos()[index].clone();
                                     let exists = self.is_available(&p.path);
-                                    self.request_previews(&p);
+                                    self.request_previews_in(super::PreviewSlot::Grid, &p);
                                     let shown = cell::Shown {
                                         mark: self.mark(p.id),
                                         number: row * columns + col + 1,
@@ -236,6 +234,7 @@ impl Library {
                         }
                     },
                 );
+                self.commit_preview_slot(super::PreviewSlot::Grid, 0);
                 self.grid_kinetic.end(ui, glide);
                 self.grid_offset = output.state.offset.y;
                 // Page Up and Page Down move by the rows wholly in view, with

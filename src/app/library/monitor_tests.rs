@@ -75,7 +75,7 @@ fn grid_thumbnails_are_converted_to_the_monitor_profile() -> Result<()> {
     assert!(!close(expected, RED), "the profile moves the color");
 
     library.set_display(Some(display_p3()));
-    library.cache.request_thumbnail(&photo.path);
+    library.cache.request_thumbnail_in(PreviewSlot::Grid, &photo.path);
     wait_for_thumbnail(&mut library, &photo.path);
     let texture = library.texture(&photo).unwrap().clone();
     let got = uploaded(&ctx, &texture);
@@ -84,7 +84,7 @@ fn grid_thumbnails_are_converted_to_the_monitor_profile() -> Result<()> {
     // Back to sRGB: the converted texture goes, and the next is sRGB again.
     library.set_display(None);
     assert!(library.texture(&photo).is_none());
-    library.cache.request_thumbnail(&photo.path);
+    library.cache.request_thumbnail_in(PreviewSlot::Grid, &photo.path);
     wait_for_thumbnail(&mut library, &photo.path);
     let texture = library.texture(&photo).unwrap().clone();
     // Within the preview cache's JPEG rounding.
@@ -108,7 +108,7 @@ fn a_thumbnail_converted_for_the_last_profile_is_asked_for_again() -> Result<()>
     let (result_tx, result_rx) = std::sync::mpsc::sync_channel(8);
     library.cache.thumb_rx = result_rx;
     library.set_display(Some(display_p3()));
-    library.cache.request_thumbnail(&path);
+    library.cache.request_thumbnail_in(PreviewSlot::Grid, &path);
     let asked: Vec<_> = rx.try_iter().collect();
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].display, p3());
@@ -125,7 +125,7 @@ fn a_thumbnail_converted_for_the_last_profile_is_asked_for_again() -> Result<()>
     assert!(!library.cache.thumbs().contains_key(&path));
     assert!(!library.cache.pending.contains(&path));
     assert!(!library.cache.failed.contains(&path));
-    library.cache.request_thumbnail(&path);
+    library.cache.request_thumbnail_in(PreviewSlot::Grid, &path);
     let asked: Vec<_> = rx.try_iter().collect();
     assert_eq!(asked.len(), 1);
     assert!(!asked[0].display.converts());
@@ -143,7 +143,7 @@ fn edited_previews_follow_a_profile_switch() -> Result<()> {
     library.cache.edit_rx = rx;
     library.set_display(Some(display_p3()));
     let edit = || Some(previews::EditSource::saved(Default::default()));
-    library.cache.request_edited(&photo, edit);
+    library.cache.request_edited_in(PreviewSlot::Grid, &photo, edit);
     let Some(previews::EditJob::Render {
         ticket, display, ..
     }) = sent.try_recv()
@@ -161,7 +161,7 @@ fn edited_previews_follow_a_profile_switch() -> Result<()> {
 
     // A second request on its way when the profile changes.
     library.cache.ask_again(photo.id);
-    library.cache.request_edited(&photo, edit);
+    library.cache.request_edited_in(PreviewSlot::Grid, &photo, edit);
     let Some(previews::EditJob::Render { ticket, .. }) = sent.try_recv() else {
         panic!("a render");
     };
@@ -174,7 +174,7 @@ fn edited_previews_follow_a_profile_switch() -> Result<()> {
     ))?;
     library.cache.poll();
     assert!(!library.cache.has_edited(photo.id));
-    library.cache.request_edited(&photo, edit);
+    library.cache.request_edited_in(PreviewSlot::Grid, &photo, edit);
     let Some(previews::EditJob::Render { display, .. }) = sent.try_recv() else {
         panic!("a render");
     };
@@ -300,7 +300,7 @@ fn a_built_preview_is_converted_on_the_worker() -> Result<()> {
     let photo = library.session.photos()[0].clone();
     let sent = library.detach_edited_previews();
     library.set_display(Some(display_p3()));
-    library.cache.request_edited(&photo, || {
+    library.cache.request_edited_in(PreviewSlot::Grid, &photo, || {
         Some(previews::EditSource::saved(Default::default()))
     });
     let Some(previews::EditJob::Render { ticket, .. }) = sent.try_recv() else {

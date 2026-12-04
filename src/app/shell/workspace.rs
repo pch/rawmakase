@@ -390,9 +390,9 @@ impl Editor {
     /// Ungated work runs even when `!host.visible` (occluded/minimized).
     /// Visible-only background polls run only when `host.visible` is `true`,
     /// preserving the after-Develop-frame order of `add_merged` / `add_stitched`
-    /// / `add_edits`. View-driven work (`publish_shown`, `smart_editor_window`,
-    /// `updates.receipt.acknowledge()`, `folder_sync` review modal opening, and
-    /// `library.poll_previews`) stays in the view.
+    /// / `add_edits`. View-driven work (per-consumer preview demand passes,
+    /// `smart_editor_window`, `updates.receipt.acknowledge()`, `folder_sync`
+    /// review modal opening, and `library.sync_textures`) stays in the view.
     pub(in crate::app) fn tick(
         &mut self,
         host: crate::app::shell::host::HostState,
@@ -524,7 +524,7 @@ impl Editor {
             library.set_preview_pace(pace);
             library.set_display(self.view.display_profile());
             library.set_map(self.map.source());
-            library.publish_shown();
+            library.begin_egui_demand_pass();
             library.poll_previews();
             library.sync_textures(&ctx);
         }
@@ -685,6 +685,9 @@ impl Editor {
         self.core.set_look_thumbnails_shown(views.look_thumbnails);
         self.core.set_curve_histogram_shown(views.curve_histogram);
         self.core.sync_hdr_preview_slots(views.hdr_slots);
+        if let Some(library) = &mut self.library {
+            library.end_egui_demand_pass();
+        }
         // The Profile menu went with the adjustments, its preview showing.
         self.end_menu_profile_hover_not_drawn();
         // Expire any pointer-held gesture whose widget was not drawn (or did

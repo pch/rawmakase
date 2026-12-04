@@ -335,6 +335,7 @@ impl Library {
         // Shift needed. Only the strip changes this setting.
         let only_direction =
             std::mem::replace(&mut ui.style_mut().always_scroll_the_only_direction, true);
+        self.begin_preview_slot(super::PreviewSlot::Filmstrip);
         egui::ScrollArea::horizontal()
             .id_salt(ID)
             .auto_shrink(false)
@@ -382,6 +383,7 @@ impl Library {
                     }
                 }
             });
+        self.commit_preview_slot(super::PreviewSlot::Filmstrip, 0);
         ui.style_mut().always_scroll_the_only_direction = only_direction;
         self.strip.kinetic.end(ui, glide);
         Outcome {
@@ -408,7 +410,7 @@ impl Library {
             Module::Develop => egui::Sense::click_and_drag(),
         };
         let response = ui.interact(rect, ui.id().with(photo.id), sense);
-        self.request_previews(photo);
+        self.request_previews_in(super::PreviewSlot::Filmstrip, photo);
         // One palette read per cell, shared by everything the cell paints.
         let palette = theme::palette(ui.ctx());
         let image = paint_cell(

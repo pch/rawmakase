@@ -20,7 +20,9 @@ pub(crate) use requests::{
     Action, CatalogExportRequest, CopyAction, FileRequest, FolderRemoval, PreviewsRequest,
 };
 pub(in crate::app) use requests::DeleteKey;
+pub(in crate::app) use screen::ScreenSlot;
 pub(in crate::app) use stacks::StackAction;
+pub(in crate::app) use textures::{PreviewSlot, SlotDemand};
 pub(in crate::app) use thumbnails::thumbnail_of;
 /// Folders being dragged in the Folders panel, by root and logical path
 /// ("" for a root itself): one, or several chosen together; named `name`
@@ -172,6 +174,11 @@ pub(crate) struct Library {
     grid_kinetic: kinetic::Kinetic,
     /// Positions in `visible` the grid drew last frame; all until it is drawn.
     grid_shown: std::ops::Range<usize>,
+    /// Immediate-mode `egui` frame tracking: which consumer slots committed
+    /// during the current draw pass so un-drawn consumers are explicitly cleared
+    /// at pass end without disturbing retained-mode callers.
+    frame_preview_slots: [bool; PreviewSlot::COUNT],
+    frame_screen_slots: [bool; ScreenSlot::COUNT],
     /// External volumes attached at the last check, to notice one returning;
     /// None before the first check.
     attached: Option<HashSet<crate::platform::volume::Volume>>,
@@ -298,6 +305,8 @@ impl Library {
             grid_offset: 0.,
             grid_kinetic: Default::default(),
             grid_shown: 0..usize::MAX,
+            frame_preview_slots: [false; PreviewSlot::COUNT],
+            frame_screen_slots: [false; ScreenSlot::COUNT],
             attached: None,
             outbox: Default::default(),
             messages: Default::default(),
@@ -1662,11 +1671,73 @@ impl Library {
         self.gpu.prune_screen(&self.screen);
         self.gpu.prune_zoom(&self.loupe.regions);
     }
-    /// Hands the worker the photos shown last frame, and at full pace asks
-    /// for the edited previews of the ones after them. Call once per frame.
-    pub(in crate::app) fn publish_shown(&mut self) {
-        self.cache.publish_shown();
-        self.screen.publish_shown();
+    /// Starts an immediate-mode `egui` draw pass for tracking which preview
+    /// consumer slots draw this frame without disturbing previously committed
+    /// demand until each slot commits or [`Self::end_egui_demand_pass`] clears
+    /// un-drawn consumers.
+    pub(in crate::app) fn begin_egui_demand_pass(&mut self) {
+        self.frame_preview_slots = [false; PreviewSlot::COUNT];
+        self.frame_screen_slots = [false; ScreenSlot::COUNT];
+    }
+    /// Ends an immediate-mode `egui` draw pass: clears any consumer slot that
+    /// was not drawn this frame without clobbering active consumers, and at
+    /// full pace asks for edited previews ahead of the grid's visible range.
+    pub(in crate::app) fn end_egui_demand_pass(&mut self) {
+        for slot in PreviewSlot::ALL {
+            if !self.frame_preview_slots[slot.index()] {
+                self.cache.clear_slot(slot);
+            }
+        }
+        for slot in ScreenSlot::ALL {
+            if !self.frame_screen_slots[slot.index()] {
+                self.screen.clear_slot(slot);
+            }
+        }
+        self.request_ahead();
+    }
+    /// Begins collecting a fresh pass of thumbnail/edited-preview demand for
+    /// `slot`.
+    pub(in crate::app) fn begin_preview_slot(&mut self, slot: PreviewSlot) {
+        self.cache.begin_slot(slot);
+    }
+    /// Commits `slot`'s demand collected since [`Self::begin_preview_slot`]
+    /// with its `shown_at_once` cache floor, marking it drawn in the current
+    /// `egui` pass.
+    pub(in crate::app) fn commit_preview_slot(&mut self, slot: PreviewSlot, shown_at_once: usize) {
+        self.frame_preview_slots[slot.index()] = true;
+        self.cache.commit_slot(slot, shown_at_once);
+    }
+    /// Replaces `slot`'s demand directly (for retained-mode frontends and
+    /// tests) and republishes the cross-consumer union.
+    #[allow(dead_code)]
+    pub(in crate::app) fn set_preview_demand(&mut self, slot: PreviewSlot, demand: SlotDemand) {
+        self.frame_preview_slots[slot.index()] = true;
+        self.cache.set_slot_demand(slot, demand);
+    }
+    /// Clears `slot`'s thumbnail/edited-preview demand without disturbing any
+    /// other consumer slot.
+    #[allow(dead_code)]
+    pub(in crate::app) fn clear_preview_slot(&mut self, slot: PreviewSlot) {
+        self.cache.clear_slot(slot);
+    }
+    /// Begins collecting a fresh pass of screen-preview demand for `slot`.
+    pub(in crate::app) fn begin_screen_slot(&mut self, slot: ScreenSlot) {
+        self.screen.begin_slot(slot);
+    }
+    /// Commits `slot`'s screen-preview demand collected since
+    /// [`Self::begin_screen_slot`], marking it drawn in the current `egui` pass.
+    pub(in crate::app) fn commit_screen_slot(&mut self, slot: ScreenSlot) {
+        self.frame_screen_slots[slot.index()] = true;
+        self.screen.commit_slot(slot);
+    }
+    /// Clears `slot`'s screen-preview demand without disturbing any other slot.
+    #[allow(dead_code)]
+    pub(in crate::app) fn clear_screen_slot(&mut self, slot: ScreenSlot) {
+        self.screen.clear_slot(slot);
+    }
+    /// At full pace, asks for the edited previews of photos just ahead of the
+    /// grid's visible range.
+    pub(in crate::app) fn request_ahead(&mut self) {
         let catalog = self.session.catalog();
         self.cache.request_ahead(
             self.session.photos(),
@@ -1684,12 +1755,13 @@ impl Library {
     fn texture(&self, photo: &Photo) -> Option<&egui::TextureHandle> {
         self.gpu.preview_texture(photo, &self.cache)
     }
-    /// Queues the previews a shown photo needs; its edit comes from the catalog,
-    /// and without one, should its file have no embedded preview to show, it is
-    /// developed with the defaults.
-    fn request_previews(&mut self, photo: &Photo) {
+    /// Queues the previews a shown photo needs under consumer `slot`; its edit
+    /// comes from the catalog, and without one, should its file have no
+    /// embedded preview to show, it is developed with the defaults.
+    fn request_previews_in(&mut self, slot: PreviewSlot, photo: &Photo) {
         let (catalog, defaults) = (self.session.catalog(), &self.defaults);
-        self.cache.request(
+        self.cache.request_in(
+            slot,
             photo,
             || edit_source(catalog, photo.id),
             || EditSource::Defaults(defaults.clone()),

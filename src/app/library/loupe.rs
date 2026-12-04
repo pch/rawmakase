@@ -594,7 +594,9 @@ impl Library {
         if let Some(e) = self.loupe.take_failure() {
             self.messages.warn(format!("Preview unavailable: {e}"));
         }
-        self.request_previews(&photo);
+        self.begin_preview_slot(super::PreviewSlot::Loupe);
+        self.request_previews_in(super::PreviewSlot::Loupe, &photo);
+        self.commit_preview_slot(super::PreviewSlot::Loupe, 0);
         self.sync_textures(ui.ctx());
         let inset = rect.shrink(crate::app::shell::workspace::PHOTO_MARGIN);
         // Until its own preview is in, the grid's stands in, enlarged.
