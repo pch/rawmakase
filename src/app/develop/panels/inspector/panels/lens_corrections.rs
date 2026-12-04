@@ -209,7 +209,26 @@ fn correction_note(r: &Recipe, m: &Metadata) -> Option<String> {
         let used = missing.map_or(String::new(), |missing| format!("{missing}. "));
         let rendering = r.lens_correction(m);
         let stand_in = (m.lens_stand_in.as_ref()).filter(|s| rendering.as_deref() == Some(*s));
-        let by = stand_in.map_or("The profile in use replaces", |s| s.source.as_str());
+        // When the file's always-on correction is lateral CA alone (Sony
+        // E-mount) and the active Adobe profile carries it through unchanged,
+        // the profile includes it rather than replacing it.
+        let ca_only_included = stand_in.is_none()
+            && m.lens.as_ref().is_some_and(|l| {
+                l.distortion.is_none()
+                    && l.vignetting.is_none()
+                    && l.gain_map.is_none()
+                    && l.chromatic.is_some()
+                    && rendering.as_deref().and_then(|c| c.chromatic.as_ref())
+                        == l.chromatic.as_ref()
+            });
+        let by = stand_in.map_or(
+            if ca_only_included {
+                "The profile in use includes"
+            } else {
+                "The profile in use replaces"
+            },
+            |s| s.source.as_str(),
+        );
         let verb = if stand_in.is_some() { " includes" } else { "" };
         return Some(format!(
             "{used}{by}{verb} the lens correction stored in this file, so its switch \
@@ -366,5 +385,21 @@ mod tests {
         assert!(note(&m, Off, false).ends_with(OFF));
         assert!(note(&m, On, false).starts_with("The profile in use replaces"));
         assert!(note(&m, On, false).ends_with(NOTHING));
+
+        // When the file's default-on correction is lateral CA alone (Sony
+        // E-mount) and the LCP lacks chromatic models, the LCP keeps that CA
+        // and the note says it includes the file's correction.
+        let ca = Radial::new(vec![0., 1.], vec![1., 1.0004]).unwrap();
+        let sony_ca = Metadata {
+            lens: Some(LensCorrection {
+                source: LensCorrection::SONY_BUILTIN.into(),
+                default_on: true,
+                chromatic: Some([ca.clone(), ca]),
+                ..Default::default()
+            }),
+            ..m
+        };
+        assert!(note(&sony_ca, On, true).starts_with("The profile in use includes"));
+        assert!(note(&sony_ca, On, true).ends_with(NOTHING));
     }
 }

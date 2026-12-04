@@ -961,8 +961,12 @@ impl Recipe {
     }
     /// The lens correction to apply: the Lensfun lens the edit chose or the Adobe
     /// profile in use, else the built-in correction if enabled and present in the
-    /// file. A Lensfun lens renders from the edit's own copy of its calibration; when
-    /// it can't correct this photo (not resolved, or not covering it), the built-in
+    /// file. When an imported Adobe profile carries no chromatic model of its own
+    /// and [`Self::lens_builtin`] is on, the file's built-in lateral CA is kept
+    /// alongside the profile's distortion and vignetting, as Lightroom applies
+    /// the camera's CA opcode alongside profiles that omit chromatic models. A
+    /// Lensfun lens renders from the edit's own copy of its calibration; when it
+    /// can't correct this photo (not resolved, or not covering it), the built-in
     /// correction renders, never an Adobe profile.
     pub fn lens_correction<'a>(
         &self,
@@ -976,11 +980,27 @@ impl Recipe {
                 .map(Cow::Owned)
                 .or_else(|| self.builtin_correction(m).map(Cow::Borrowed));
         }
-        self.lens_profile_in_use(m)
+        if let Some(lcp) = self
+            .lens_profile_in_use(m)
             .used
             .and_then(|c| c.correction(m))
-            .or_else(|| self.builtin_correction(m))
-            .map(Cow::Borrowed)
+        {
+            if lcp.chromatic.is_none()
+                && self.lens_builtin
+                && let Some(builtin) = m
+                    .lens
+                    .as_ref()
+                    .filter(|l| l.chromatic.is_some())
+                    .or_else(|| m.lens_stand_in.as_ref().filter(|l| l.chromatic.is_some()))
+            {
+                let mut combined = lcp.clone();
+                combined.chromatic = builtin.chromatic.clone();
+                combined.chromatic_at_source = builtin.chromatic_at_source;
+                return Some(Cow::Owned(combined));
+            }
+            return Some(Cow::Borrowed(lcp));
+        }
+        self.builtin_correction(m).map(Cow::Borrowed)
     }
     /// Recipe as rendered in SDR: switched-off panels bypassed, profile-internal
     /// adjustments and the default profile. A monochrome photo renders without white
@@ -1889,6 +1909,103 @@ mod tests {
         assert_eq!(r.lens_amounts(&sony), [1., 0.25]);
         r.lens_file_correction = true;
         assert_eq!(r.lens_amounts(&sony), [1., 0.25]);
+    }
+
+    #[test]
+    fn imported_profile_without_chromatic_keeps_builtin_lateral_ca() {
+        use crate::optics::{LensCorrection, Radial};
+
+        let lens = "FE 20-70mm F4 G";
+        let red = Radial::new(vec![0., 1.], vec![1., 1.0004]).unwrap();
+        let blue = Radial::new(vec![0., 1.], vec![1., 1.0002]).unwrap();
+        let builtin_ca = [red, blue];
+
+        let lcp_no_ca = crate::lens::lcp::test_profile(
+            "SONY",
+            lens,
+            "Adobe (Sony FE 20-70mm F4 G)",
+            -0.1,
+            -0.4,
+        );
+        let mut m = Metadata {
+            make: "SONY".into(),
+            model: "ILCE-7M5".into(),
+            lens_model: lens.into(),
+            focal: 35.,
+            aperture: 4.,
+            width: 6000,
+            height: 4000,
+            lens: Some(LensCorrection {
+                source: LensCorrection::SONY_BUILTIN.into(),
+                default_on: true,
+                chromatic: Some(builtin_ca.clone()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        m.lens_profiles =
+            crate::lens::lcp::Library::from_texts([("sony.lcp", lcp_no_ca.as_str())]).for_photo(&m);
+
+        // With Enable Profile Corrections on and lens_builtin on, an LCP that
+        // omits chromatic models keeps the file's built-in lateral CA.
+        let mut r = Recipe::for_metadata(&m);
+        r.set_profile_corrections(&m, ProfileCorrections::On);
+        let c = r.lens_correction(&m).unwrap();
+        assert_eq!(c.chromatic.as_ref(), Some(&builtin_ca));
+        assert!(!c.chromatic_at_source);
+        assert!(c.distortion.is_some() && c.vignetting.is_some());
+
+        // Older saved edits with lens_builtin off do not gain built-in CA.
+        let mut old = r.clone();
+        old.lens_builtin = false;
+        assert!(old.lens_correction(&m).unwrap().chromatic.is_none());
+
+        // Optional built-in CA (`default_on: false`, e.g. Nikon mode-1 / Canon
+        // CTMD) is also preserved when Enable Profile Corrections turns on
+        // `lens_builtin`; any `chromatic_at_source` flag on the built-in data
+        // is forwarded unchanged.
+        m.lens = Some(LensCorrection {
+            source: "Nikon built-in".into(),
+            default_on: false,
+            chromatic: Some(builtin_ca.clone()),
+            chromatic_at_source: true,
+            ..Default::default()
+        });
+        let mut opt = Recipe::for_metadata(&m);
+        opt.set_profile_corrections(&m, ProfileCorrections::On);
+        let c_opt = opt.lens_correction(&m).unwrap();
+        assert_eq!(c_opt.chromatic.as_ref(), Some(&builtin_ca));
+        assert!(c_opt.chromatic_at_source);
+
+        // Without built-in CA, the LCP's chromatic stays None.
+        m.lens = None;
+        assert!(r.lens_correction(&m).unwrap().chromatic.is_none());
+
+        // An LCP that defines its own chromatic models still replaces the
+        // file's built-in CA.
+        let lcp_with_ca = lcp_no_ca.replace(
+            r#"<stCamera:VignetteModel"#,
+            r#"<stCamera:ChromaticRedGreenModel stCamera:ScaleFactor="1.001" stCamera:RadialDistortParam1="0.0005"/>
+            <stCamera:ChromaticBlueGreenModel stCamera:ScaleFactor="0.999" stCamera:RadialDistortParam1="-0.0005"/>
+            <stCamera:VignetteModel"#,
+        );
+        m.lens = Some(LensCorrection {
+            source: LensCorrection::SONY_BUILTIN.into(),
+            default_on: true,
+            chromatic: Some(builtin_ca.clone()),
+            chromatic_at_source: true,
+            ..Default::default()
+        });
+        m.lens_profiles =
+            crate::lens::lcp::Library::from_texts([("sony.lcp", lcp_with_ca.as_str())])
+                .for_photo(&m);
+        let c_lcp = r.lens_correction(&m).unwrap();
+        let [lcp_r, lcp_b] = c_lcp.chromatic.as_ref().expect("LCP chromatic");
+        assert_ne!(lcp_r, &builtin_ca[0]);
+        assert_ne!(lcp_b, &builtin_ca[1]);
+        assert!((lcp_r.eval(0.) - 1.001).abs() < 1e-5, "{}", lcp_r.eval(0.));
+        assert!((lcp_b.eval(0.) - 0.999).abs() < 1e-5, "{}", lcp_b.eval(0.));
+        assert!(!c_lcp.chromatic_at_source);
     }
 
     /// As Camera Raw 18.7 writes it: Denoise on sets manual noise reduction to 0, off
