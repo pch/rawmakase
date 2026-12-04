@@ -19,11 +19,11 @@ use std::{path::PathBuf, sync::mpsc};
 
 pub(crate) struct Editor {
     /// UI-free desktop core state and infrastructure.
-    pub(in crate::app) core: core::AppCore,
+    pub(in crate::app) core: Box<core::AppCore>,
     #[cfg(target_os = "macos")]
     native_menu: bool,
-    view: ViewState,
-    preview: PreviewState,
+    view: Box<ViewState>,
+    preview: Box<PreviewState>,
     context: egui::Context,
     /// Continuations for in-flight [`crate::app::shell::host::HostRequest`] dialogs.
     pending_dialogs: crate::app::shell::dialogs::PendingDialogs,
@@ -451,7 +451,7 @@ impl Editor {
         // The level as read, so a saved level out of reach or unreadable is
         // written again only once the zoom changes.
         session_state.zoom_level = session.zoom_level.map(|_| zoom.level);
-        let core = core::AppCore::new(core::AppCoreInit {
+        let core = Box::new(core::AppCore::new(core::AppCoreInit {
             wake: wake.clone(),
             now: std::time::Instant::now(),
             dialog_runner: crate::app::shell::dialogs::rfd_dialog_runner(),
@@ -498,12 +498,12 @@ impl Editor {
             session: session_state,
             tx,
             rx,
-        });
+        }));
         let mut app = Self {
             core,
             #[cfg(target_os = "macos")]
             native_menu: false,
-            view: ViewState {
+            view: Box::new(ViewState {
                 monitor: crate::app::preferences::monitor::MonitorProfile::from_session(
                     session.monitor,
                     session.monitor_srgb,
@@ -529,7 +529,7 @@ impl Editor {
                     .unwrap_or(crate::edit_session::crop::ORIGINAL),
                 remember_aspect: session.crop_remember_aspect,
                 ..Default::default()
-            },
+            }),
             preview: Default::default(),
             context: ctx.clone(),
             pending_dialogs: Default::default(),

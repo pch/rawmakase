@@ -284,7 +284,7 @@ type Render = fn(&Job, &mut Option<Kept>) -> anyhow::Result<(Vectorscope, ScopeF
 pub struct Vectorscopes {
     worker: Latest<Message>,
     done: Arc<Mutex<Option<Outcome>>>,
-    requested: Option<Key>,
+    requested: Option<Box<Key>>,
     attempt: u64,
     /// The latest attempt taken from the worker, measured or failed: an earlier
     /// one arriving after it is dropped.
@@ -292,7 +292,7 @@ pub struct Vectorscopes {
     /// Cancels the work for the requested photo: every request of one photo
     /// shares it, so an earlier edit's finishes, and another photo cancels it.
     cancel: Option<Arc<AtomicBool>>,
-    measured: Option<Measured>,
+    measured: Option<Box<Measured>>,
     /// The worker may keep a photo: a measurement was asked for since it last let go.
     holding: bool,
     /// What was made of the scope drawn last, with its attempt.
@@ -354,17 +354,20 @@ impl Vectorscopes {
         self.worker.stop()
     }
     pub fn requested(&self) -> Option<&Key> {
-        self.requested.as_ref()
+        self.requested.as_deref()
     }
     /// Asks for the scope of `key`, unless it was asked for already. Work for
     /// another photo is cancelled; an earlier edit's of the same photo finishes
     /// and shows on the way, as the preview's renders do, or a slider dragged
     /// faster than the worker measures would show nothing until it stops.
     fn request(&mut self, key: Key, image: Arc<CameraImage>) {
-        if self.requested.as_ref() == Some(&key) {
+        if self.requested.as_deref() == Some(&key) {
             return;
         }
-        let same_photo = self.requested.as_ref().is_some_and(|r| r.same_photo(&key));
+        let same_photo = self
+            .requested
+            .as_deref()
+            .is_some_and(|r| r.same_photo(&key));
         if !same_photo && let Some(old) = self.cancel.take() {
             old.store(true, Ordering::Relaxed);
         }
@@ -372,7 +375,7 @@ impl Vectorscopes {
             .cancel
             .get_or_insert_with(|| Arc::new(AtomicBool::new(false)))
             .clone();
-        self.requested = Some(key.clone());
+        self.requested = Some(Box::new(key.clone()));
         self.attempt += 1;
         self.holding = true;
         self.worker.submit(Message::Measure(Box::new(Job {
@@ -401,7 +404,7 @@ impl Vectorscopes {
         }
         self.taken = attempt;
         match result {
-            Ok(measured) => self.measured = Some(measured),
+            Ok(measured) => self.measured = Some(Box::new(measured)),
             Err(e) if attempt == self.attempt => {
                 log::warn!("The vectorscope failed: {e}");
                 self.measured = None;
@@ -424,13 +427,13 @@ impl Vectorscopes {
         // Another photo's is never shown, so it isn't kept either.
         if self
             .measured
-            .as_ref()
+            .as_deref()
             .is_some_and(|m| !m.key.same_photo(&key))
         {
             self.measured = None;
         }
         self.request(key, image);
-        self.measured.as_ref()
+        self.measured.as_deref()
     }
     /// [`Self::shown`]'s scope with what `make` makes of it, made again only for
     /// another measurement. Both come from the one result taken, so a frame draws
@@ -445,7 +448,7 @@ impl Vectorscopes {
             self.trace = None;
             return None;
         }
-        let measured = self.measured.as_ref()?;
+        let measured = self.measured.as_deref()?;
         let attempt = measured.attempt;
         if !(self.trace.as_ref()).is_some_and(|(a, _)| *a == attempt) {
             self.trace = Some((attempt, make(measured.scope())));
@@ -456,7 +459,7 @@ impl Vectorscopes {
     /// result or asking again.
     #[cfg(any(test, feature = "test-support"))]
     pub fn current(&self) -> Option<&Measured> {
-        self.measured.as_ref()
+        self.measured.as_deref()
     }
     /// Sets whether this scope view is currently shown. When hidden (`false`),
     /// cancels any render under way, asks the worker to let go of the photo it

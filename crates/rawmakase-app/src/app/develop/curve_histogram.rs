@@ -82,10 +82,10 @@ type Render = fn(&Job) -> anyhow::Result<Measured>;
 pub struct CurveHistograms {
     worker: Latest<Job>,
     done: Arc<Mutex<Option<Outcome>>>,
-    requested: Option<Key>,
+    requested: Option<Box<Key>>,
     attempt: u64,
     cancel: Option<Arc<AtomicBool>>,
-    measured: Option<Measured>,
+    measured: Option<Box<Measured>>,
 }
 
 impl CurveHistograms {
@@ -123,14 +123,14 @@ impl CurveHistograms {
     /// Asks for the histogram of `key`, unless it was asked for already; a render of
     /// the earlier request is cancelled.
     fn request(&mut self, key: Key, image: Arc<CameraImage>) {
-        if self.requested.as_ref() == Some(&key) {
+        if self.requested.as_deref() == Some(&key) {
             return;
         }
         if let Some(old) = self.cancel.take() {
             old.store(true, Ordering::Relaxed);
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        self.requested = Some(key.clone());
+        self.requested = Some(Box::new(key.clone()));
         self.attempt += 1;
         self.cancel = Some(cancel.clone());
         self.worker.submit(Job {
@@ -155,7 +155,7 @@ impl CurveHistograms {
             return;
         }
         match result {
-            Ok(measured) => self.measured = Some(measured),
+            Ok(measured) => self.measured = Some(Box::new(measured)),
             Err(e) => {
                 log::warn!("The Tone Curve's histogram failed: {e}");
                 self.measured = None;

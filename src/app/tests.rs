@@ -185,3 +185,20 @@ fn a_desktop_moved_while_the_app_runs_is_followed() -> anyhow::Result<()> {
     assert_eq!(value("after=").as_deref(), Some("/srv/moved"), "{out}");
     Ok(())
 }
+
+/// Windows threads default to a 1 MiB stack; keeping `Editor` and `AppCore`
+/// compact prevents by-value construction chains from overflowing it in debug
+/// builds.
+#[test]
+fn editor_and_app_core_stay_small_enough_for_windows_stacks() {
+    assert!(
+        std::mem::size_of::<Editor>() <= 24 * 1024,
+        "Editor grew to {} bytes",
+        std::mem::size_of::<Editor>()
+    );
+    assert!(
+        std::mem::size_of::<core::AppCore>() <= 40 * 1024,
+        "AppCore grew to {} bytes",
+        std::mem::size_of::<core::AppCore>()
+    );
+}

@@ -198,12 +198,12 @@ struct Shown {
 #[derive(Default)]
 struct State {
     /// The latest request, its attempt, and the flag that cancels its render.
-    requested: Option<Key>,
+    requested: Option<Box<Key>>,
     attempt: u64,
     cancel: Option<Arc<AtomicBool>>,
-    shown: Option<Shown>,
+    shown: Option<Box<Shown>>,
     /// Why the render for this key failed.
-    failure: Option<(Key, String)>,
+    failure: Option<Box<(Key, String)>>,
 }
 
 pub struct HdrPreview {
@@ -248,14 +248,14 @@ impl HdrPreview {
     /// A render of its earlier request is cancelled.
     pub fn request(&mut self, slot: Slot, key: Key, image: Arc<CameraImage>) {
         let state = &mut self.slots[slot.lane()];
-        if state.requested.as_ref() == Some(&key) {
+        if state.requested.as_deref() == Some(&key) {
             return;
         }
         if let Some(old) = state.cancel.take() {
             old.store(true, Ordering::Relaxed);
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        state.requested = Some(key.clone());
+        state.requested = Some(Box::new(key.clone()));
         state.attempt += 1;
         state.cancel = Some(cancel.clone());
         // A key asked for again renders again, and its earlier failure goes.
@@ -346,15 +346,19 @@ impl HdrPreview {
                     is_overlay: slot.is_overlay(),
                 });
                 state.failure = None;
-                state.shown = Some(Shown {
+                state.shown = Some(Box::new(Shown {
                     key: done.key,
                     frame,
                     master: done.master,
-                });
+                }));
                 true
             }
             Err(e) => {
-                state.failure = state.requested.clone().map(|key| (key, e));
+                state.failure = state
+                    .requested
+                    .as_deref()
+                    .cloned()
+                    .map(|key| Box::new((key, e)));
                 false
             }
         }
@@ -395,7 +399,7 @@ impl HdrPreview {
     pub fn failure(&self, slot: Slot, key: &Key) -> Option<&str> {
         self.slots[slot.lane()]
             .failure
-            .as_ref()
+            .as_deref()
             .filter(|(k, _)| k == key)
             .map(|(_, e)| e.as_str())
     }
@@ -798,7 +802,7 @@ mod tests {
             preview.done.lock().unwrap()[slot.lane()] = Some(outcome);
         };
         // A, B and A again: the first A's late failure is not the second A's.
-        preview.slots[slot.lane()].requested = Some(a.clone());
+        preview.slots[slot.lane()].requested = Some(Box::new(a.clone()));
         preview.slots[slot.lane()].attempt = 3;
         set(&preview, (1, Err("first A".into())));
         assert!(!preview.collect_slot(slot));

@@ -91,11 +91,11 @@ pub enum Shown<'a> {
 pub struct HdrHistograms {
     worker: Latest<Job>,
     done: Arc<Mutex<Option<Outcome>>>,
-    requested: Option<Key>,
+    requested: Option<Box<Key>>,
     attempt: u64,
     cancel: Option<Arc<AtomicBool>>,
-    measured: Option<Measured>,
-    failure: Option<(Key, String)>,
+    measured: Option<Box<Measured>>,
+    failure: Option<Box<(Key, String)>>,
 }
 
 impl HdrHistograms {
@@ -135,14 +135,14 @@ impl HdrHistograms {
     /// Asks for the histogram of `key`, unless it was asked for already; a render of
     /// the earlier request is cancelled.
     pub fn request(&mut self, key: Key, image: Arc<CameraImage>) {
-        if self.requested.as_ref() == Some(&key) {
+        if self.requested.as_deref() == Some(&key) {
             return;
         }
         if let Some(old) = self.cancel.take() {
             old.store(true, Ordering::Relaxed);
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        self.requested = Some(key.clone());
+        self.requested = Some(Box::new(key.clone()));
         self.attempt += 1;
         self.cancel = Some(cancel.clone());
         self.failure = None;
@@ -180,18 +180,24 @@ impl HdrHistograms {
         match result {
             Ok(measured) => {
                 self.failure = None;
-                self.measured = Some(measured);
+                self.measured = Some(Box::new(measured));
             }
-            Err(e) => self.failure = self.requested.clone().map(|key| (key, e)),
+            Err(e) => {
+                self.failure = self
+                    .requested
+                    .as_deref()
+                    .cloned()
+                    .map(|key| Box::new((key, e)))
+            }
         }
     }
     /// What shows for `key`, taking a finished render first.
     pub fn shown(&mut self, key: &Key) -> Shown<'_> {
         self.collect();
-        if let Some((_, e)) = self.failure.as_ref().filter(|(k, _)| k == key) {
+        if let Some((_, e)) = self.failure.as_deref().filter(|(k, _)| k == key) {
             return Shown::Failed(e);
         }
-        match &self.measured {
+        match self.measured.as_deref() {
             Some(m) if &m.key == key => Shown::Current(m),
             Some(m) if m.key.same_photo(key) => Shown::Earlier(m),
             _ => Shown::Rendering,
@@ -199,7 +205,7 @@ impl HdrHistograms {
     }
     /// The master measured for exactly `key`, without taking a finished render.
     pub fn current(&self, key: &Key) -> Option<&Measured> {
-        self.measured.as_ref().filter(|m| &m.key == key)
+        self.measured.as_deref().filter(|m| &m.key == key)
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn has_measured(&self) -> bool {
