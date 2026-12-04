@@ -3,7 +3,8 @@
 use super::quick::QuickKey;
 use super::{DeleteKey, Library, StackAction};
 use crate::app::shell::commands::registry::bindings as b;
-use crate::app::shell::keymap::{Binding, FrameKeys, Press};
+use crate::app::shell::frame_keys::FrameKeys;
+use crate::app::shell::keymap::{Binding, Mods, Press};
 use crate::catalog::PhotoId;
 use eframe::egui;
 use std::collections::HashSet;
@@ -367,7 +368,7 @@ impl Library {
         let page = self.grid_page_rows.max(1) as isize;
         for press in presses {
             // Shift extends the selection.
-            let shift = press.modifiers.shift;
+            let shift = press.mods.contains(Mods::SHIFT);
             // Space opens the Loupe too, as in Lightroom; it is read in place
             // (`rules::FIXED_KEYS`), so no command takes it here.
             if keys.is(press, &b::GRID_LOUPE) || keys.is_space(press) {

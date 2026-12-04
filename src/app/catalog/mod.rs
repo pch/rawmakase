@@ -200,8 +200,8 @@ impl Editor {
         let place = self.default_catalog();
         let tx = self.tx.clone();
         let ctx = ctx.clone();
-        let libraries = self.libraries.clone();
-        let keyword_sets = self.keyword_sets.clone();
+        let libraries = self.core.libraries.clone();
+        let keyword_sets = self.core.keyword_sets.clone();
         crate::app::task::spawn(
             tx,
             ctx.clone(),
@@ -257,7 +257,8 @@ impl Editor {
         }
         self.messages.note("Opening catalog…");
         let tx = self.tx.clone();
-        let (libraries, keyword_sets) = (self.libraries.clone(), self.keyword_sets.clone());
+        let (libraries, keyword_sets) =
+            (self.core.libraries.clone(), self.core.keyword_sets.clone());
         let ctx = ctx.clone();
         crate::app::task::spawn(
             tx,
@@ -407,8 +408,8 @@ impl Editor {
     pub(in crate::app) fn run_catalog_create(&mut self, path: PathBuf, ctx: &egui::Context) {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
-        let libraries = self.libraries.clone();
-        let keyword_sets = self.keyword_sets.clone();
+        let libraries = self.core.libraries.clone();
+        let keyword_sets = self.core.keyword_sets.clone();
         crate::app::task::spawn(
             tx,
             ctx.clone(),
@@ -449,8 +450,8 @@ impl Editor {
     pub(in crate::app) fn run_catalog_open(&mut self, path: PathBuf, ctx: &egui::Context) {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
-        let libraries = self.libraries.clone();
-        let keyword_sets = self.keyword_sets.clone();
+        let libraries = self.core.libraries.clone();
+        let keyword_sets = self.core.keyword_sets.clone();
         crate::app::task::spawn(
             tx,
             ctx.clone(),
@@ -486,8 +487,8 @@ impl Editor {
     ) {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
-        let libraries = self.libraries.clone();
-        let keyword_sets = self.keyword_sets.clone();
+        let libraries = self.core.libraries.clone();
+        let keyword_sets = self.core.keyword_sets.clone();
         crate::app::task::spawn(
             tx,
             ctx.clone(),
@@ -539,8 +540,8 @@ impl Editor {
     ) {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
-        let libraries = self.libraries.clone();
-        let keyword_sets = self.keyword_sets.clone();
+        let libraries = self.core.libraries.clone();
+        let keyword_sets = self.core.keyword_sets.clone();
         let relinks = matches!(
             action,
             FolderAction::RelinkRoot(_) | FolderAction::RelinkFolder(..)
@@ -664,11 +665,11 @@ impl Editor {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        self.catalog_work = Some(format!("Importing {name}…"));
+        self.core.catalog_work = Some(format!("Importing {name}…"));
         let tx = self.tx.clone();
         let ctx = ctx.clone();
-        let libraries = self.libraries.clone();
-        let keyword_sets = self.keyword_sets.clone();
+        let libraries = self.core.libraries.clone();
+        let keyword_sets = self.core.keyword_sets.clone();
         crate::app::task::spawn(
             tx,
             ctx.clone(),
@@ -753,7 +754,8 @@ impl Editor {
         self.messages
             .note(format!("Adding {} folders to the Library…", folders.len()));
         let tx = self.tx.clone();
-        let (libraries, keyword_sets) = (self.libraries.clone(), self.keyword_sets.clone());
+        let (libraries, keyword_sets) =
+            (self.core.libraries.clone(), self.core.keyword_sets.clone());
         let ctx = self.context.clone();
         crate::app::task::spawn(
             tx,
@@ -873,7 +875,8 @@ impl Editor {
                 .note(format!("Adding {name}'s folder to the Library…"));
         }
         let tx = self.tx.clone();
-        let (libraries, keyword_sets) = (self.libraries.clone(), self.keyword_sets.clone());
+        let (libraries, keyword_sets) =
+            (self.core.libraries.clone(), self.core.keyword_sets.clone());
         let ctx = self.context.clone();
         crate::app::task::spawn(
             tx,

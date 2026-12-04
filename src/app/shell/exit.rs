@@ -20,6 +20,7 @@ impl Editor {
     /// keeps the deadline it started with its save.
     pub(in crate::app) fn exit(&mut self) -> task::Waited {
         let until = self
+            .core
             .close
             .take_deadline()
             .unwrap_or_else(|| Instant::now() + DEADLINE);
@@ -43,7 +44,7 @@ impl Editor {
             Flushed::Saved => {}
             Flushed::Failed => eprintln!("{}", self.messages.line()),
             // Saved, with Auto Sync still writing: a save in flight is the other Late.
-            Flushed::Late if self.auto_sync_busy() && !self.autosave.busy() => {
+            Flushed::Late if self.auto_sync_busy() && !self.core.autosave.busy() => {
                 eprintln!("Auto Sync's last steps were not written to the other photos");
             }
             Flushed::Late => eprintln!("Edits not saved: the catalog did not answer in time"),
@@ -52,7 +53,7 @@ impl Editor {
         // A level chosen by a drag the quit cut short.
         self.remember_zoom_level();
         // Only now: the save went through it.
-        stopping.push(self.autosave.close());
+        stopping.push(self.core.autosave.close());
         let waited = task::wait_for(stopping, until.saturating_duration_since(Instant::now()));
         // Whatever an extension's program left running (its stopper detached,
         // the deadline already past, a helper it started) is ended now; this

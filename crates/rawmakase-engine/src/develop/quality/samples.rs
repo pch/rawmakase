@@ -260,6 +260,23 @@ pub fn render_stage_sized(
     }
     let source = retouched(im, r, None, cancel, None)?;
     let g = Geometry::new(&source.image, r, max_edge);
+    if stage == Stage::AutoBasis
+        && develop::texture::measured(r) == 0.
+        && !r
+            .masks
+            .iter()
+            .any(crate::model::masks::MaskGroup::is_active)
+        && !develop::pipeline::measures_contrast_pivot(r)
+        && develop::rule_dump::path().is_none()
+    {
+        return develop::pipeline::auto_basis_samples(
+            develop::pipeline::Source::new(&source.image),
+            r,
+            &g,
+            [0, 0, g.width, g.height],
+            cancel,
+        );
+    }
     let (toned, tonal) = local_stage(&source.image, &source, r, 1., cancel, None, None)?;
     let output = match stage {
         Stage::SceneInput => PixelOutput::SceneInput,

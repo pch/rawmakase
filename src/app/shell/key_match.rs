@@ -8,7 +8,7 @@
 //! matched by its place as well as by what it types could run two shortcuts at
 //! once: Dvorak's `U` key types G, which once unflagged the photo and went to the
 //! grid.
-use eframe::egui::Key;
+use crate::app::shell::keymap::KeyCode as Key;
 
 /// The key a press with `key` typed at `physical` stands for: the digit of a
 /// number-row key typing a digit or a symbol, otherwise the typed key. A key that

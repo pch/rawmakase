@@ -54,6 +54,26 @@ impl Identity {
             prefix_hash: format!("{hash:016x}"),
         })
     }
+
+    /// Reads the identity of an already-opened regular file without opening
+    /// its path again, and rewinds the handle to offset 0 afterward. Unlike
+    /// [`Identity::read`], it seeks, so it fails on a pipe.
+    pub fn from_file(file: &mut File) -> Result<Self> {
+        use std::io::{Seek, SeekFrom};
+        let m = file.metadata()?;
+        let size = m.len();
+        let modified_ns = m.modified()?.duration_since(UNIX_EPOCH)?.as_nanos();
+        file.seek(SeekFrom::Start(0))?;
+        let mut bytes = Vec::new();
+        file.take(IDENTITY_PREFIX).read_to_end(&mut bytes)?;
+        file.seek(SeekFrom::Start(0))?;
+        let hash = fnv1a(FNV_OFFSET, &bytes);
+        Ok(Self {
+            size,
+            modified_ns,
+            prefix_hash: format!("{hash:016x}"),
+        })
+    }
     /// Whether `other` names the same photo, as a saved edit is bound to it:
     /// the same size and first bytes, whatever the modification time.
     ///

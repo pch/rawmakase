@@ -7,10 +7,11 @@
 //! by the worker while 1:1 is on and dropped when the photo changes or the
 //! Loupe goes back to Fit. In flight: one region at a time, the latest asked
 //! for. Retained: one region texture, no larger than the view.
-use crate::app::preferences::monitor::DisplayProfile;
-use crate::app::worker::Latest;
+use crate::app::image_buffer::RgbBuffer;
+use crate::app::preferences::display_profile::DisplayProfile;
+use crate::app::shell::host::Wake;
+use crate::app::worker::latest::Latest;
 use crate::catalog::PhotoId;
-use eframe::egui;
 use std::path::PathBuf;
 use std::sync::{
     Arc,
@@ -59,7 +60,7 @@ pub(super) struct Regions {
     /// The photo the region and size below belong to.
     pub photo: Option<PhotoId>,
     pub full: Option<[u32; 2]>,
-    pub region: Option<(egui::TextureHandle, [f32; 4])>,
+    pub region: Option<(RgbBuffer, [f32; 4])>,
     /// Asked for and not in yet.
     pub pending: bool,
     worker: Latest<Option<RegionJob>>,
@@ -71,9 +72,8 @@ pub(super) struct Regions {
     display: DisplayProfile,
 }
 impl Regions {
-    pub(super) fn new(ctx: &egui::Context) -> Self {
+    pub(super) fn new(wake: Wake) -> Self {
         let (tx, results) = channel();
-        let ctx = ctx.clone();
         let mut held: Option<Held> = None;
         let cache = crate::catalog_environment::previews().clone();
         let worker = Latest::new(move |job: Option<RegionJob>| {
@@ -96,7 +96,7 @@ impl Regions {
                 ticket: job.ticket,
                 result: result.map_err(|e| format!("{e:#}")),
             });
-            ctx.request_repaint();
+            wake();
         });
         Self {
             photo: None,
@@ -180,7 +180,7 @@ impl Regions {
             cancel: self.cancel.clone(),
         }));
     }
-    pub(super) fn poll(&mut self, ctx: &egui::Context) {
+    pub(super) fn poll(&mut self) {
         while let Ok(done) = self.results.try_recv() {
             if done.ticket != self.ticket {
                 continue;
@@ -188,17 +188,9 @@ impl Regions {
             self.pending = false;
             match done.result {
                 Ok(region) => {
-                    let size = [
-                        region.image.width() as usize,
-                        region.image.height() as usize,
-                    ];
-                    let texture = ctx.load_texture(
-                        "library-loupe-region",
-                        egui::ColorImage::from_rgb(size, region.image.as_raw()),
-                        egui::TextureOptions::NEAREST,
-                    );
+                    let buffer = RgbBuffer::from_owned_rgb_image(region.image);
                     self.full = Some(region.full);
-                    self.region = Some((texture, region.rect));
+                    self.region = Some((buffer, region.rect));
                     self.error = None;
                 }
                 Err(e) => self.error = Some(e),
@@ -206,11 +198,11 @@ impl Regions {
         }
     }
     #[cfg(test)]
-    pub(super) fn wait(&mut self, ctx: &egui::Context) {
+    pub(super) fn wait(&mut self) {
         let started = std::time::Instant::now();
         while self.pending && started.elapsed() < std::time::Duration::from_secs(20) {
             std::thread::sleep(std::time::Duration::from_millis(5));
-            self.poll(ctx);
+            self.poll();
         }
     }
 }

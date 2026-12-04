@@ -216,6 +216,11 @@ impl Handle {
             Self::Given(given) => given.clone(),
         }
     }
+    /// Captures the currently installed Lensfun database into an immutable
+    /// [`Handle::Given`] snapshot so subsequent lookups never touch disk.
+    pub fn snapshot(&self) -> Self {
+        Self::Given(self.get())
+    }
 }
 impl std::fmt::Debug for Handle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

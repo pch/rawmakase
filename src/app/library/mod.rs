@@ -296,6 +296,7 @@ pub(crate) struct Library {
     availability: availability::Availability,
     ctx: egui::Context,
     cache: textures::PreviewTextures,
+    gpu: texture_cache::LibraryTextureCache,
     /// What the Library asked the editor to do, in order ([`outbox`]).
     outbox: outbox::Outbox,
     /// After a synchronization added photos, the status bar offers to show
@@ -456,6 +457,7 @@ impl Library {
             visible: Vec::new(),
             availability: Default::default(),
             cache,
+            gpu: texture_cache::LibraryTextureCache::default(),
             ctx,
             offer_previous_import: false,
             copy_names: Default::default(),
@@ -567,6 +569,8 @@ impl Library {
             self.cache.forget(*id);
             self.screen.forget(*id);
         }
+        self.gpu.prune_previews(&self.cache);
+        self.gpu.prune_screen(&self.screen);
         let reread = self.reload();
         match &reread {
             // Moved and added photos are looked for where they are now.
@@ -1529,13 +1533,8 @@ impl Library {
     /// A built preview, as the photo's edited thumbnail (converted to the
     /// monitor profile first); the caller has checked it is still the photo's
     /// latest.
-    pub(in crate::app) fn show_built_preview(
-        &mut self,
-        ctx: &egui::Context,
-        id: PhotoId,
-        image: &image::RgbImage,
-    ) {
-        self.cache.show_built(ctx, id, image);
+    pub(in crate::app) fn show_built_preview(&mut self, id: PhotoId, image: &image::RgbImage) {
+        self.cache.show_built(id, image);
     }
     /// What Synchronize Folder covers for the folder selected in the
     /// Folders panel, and its name; none for All Photographs, a collection
@@ -1817,10 +1816,13 @@ impl Library {
     /// Converts the Library's previews to the monitor profile `profile` from
     /// now on (none: sRGB as it is); the workspace sets it every frame.
     pub(in crate::app) fn set_display(&mut self, profile: Option<std::path::PathBuf>) {
-        let display = crate::app::preferences::monitor::DisplayProfile::new(profile);
+        let display = crate::app::preferences::display_profile::DisplayProfile::new(profile);
         self.loupe.set_display(display.clone());
         self.screen.set_display(display.clone());
         self.cache.set_display(display);
+        self.gpu.prune_previews(&self.cache);
+        self.gpu.prune_screen(&self.screen);
+        self.gpu.prune_zoom(&self.loupe.regions);
     }
     /// Shows the Metadata panel's map from `source`, or none; the workspace
     /// sets it every frame.
@@ -1832,7 +1834,7 @@ impl Library {
         self.map.close()
     }
     /// Drain in every workspace so the bounded worker never waits for the grid.
-    pub(in crate::app) fn poll_previews(&mut self, ctx: &egui::Context) {
+    pub(in crate::app) fn poll_previews(&mut self) {
         if self.availability.poll(false, self.session.photos()) {
             self.availability_known();
         }
@@ -1843,11 +1845,20 @@ impl Library {
         self.poll_checksums();
         self.poll_reread();
         self.poll_sidecar_writer();
-        self.cache.poll(ctx);
-        self.screen.poll(ctx);
+        self.cache.poll();
+        self.gpu.prune_previews(&self.cache);
+        self.screen.poll();
+        self.gpu.prune_screen(&self.screen);
         for e in self.screen.take_failures() {
             self.messages.warn(format!("Preview unavailable: {e}"));
         }
+    }
+    /// Uploads newly arrived preview CPU buffers to `egui` GPU textures and
+    /// drops any evicted or replaced handles. O(1) when nothing changed.
+    pub(in crate::app) fn sync_textures(&mut self, ctx: &egui::Context) {
+        self.gpu.sync_previews(ctx, &mut self.cache);
+        self.gpu.prune_screen(&self.screen);
+        self.gpu.prune_zoom(&self.loupe.regions);
     }
     /// Hands the worker the photos shown last frame, and at full pace asks
     /// for the edited previews of the ones after them. Call once per frame.
@@ -1869,16 +1880,15 @@ impl Library {
     }
     /// The photo's preview: its edit once rendered, else the embedded one.
     fn texture(&self, photo: &Photo) -> Option<&egui::TextureHandle> {
-        self.cache.texture(photo)
+        self.gpu.preview_texture(photo, &self.cache)
     }
     /// Queues the previews a shown photo needs; its edit comes from the catalog,
     /// and without one, should its file have no embedded preview to show, it is
     /// developed with the defaults.
-    fn request_previews(&mut self, photo: &Photo, ctx: &egui::Context) {
+    fn request_previews(&mut self, photo: &Photo) {
         let (catalog, defaults) = (self.session.catalog(), &self.defaults);
         self.cache.request(
             photo,
-            ctx,
             || edit_source(catalog, photo.id),
             || EditSource::Defaults(defaults.clone()),
         );
@@ -1899,7 +1909,6 @@ impl Library {
     /// original's renders never find it.
     pub(in crate::app) fn update_edited(
         &mut self,
-        ctx: &egui::Context,
         id: PhotoId,
         rendered: Option<RenderedFrom<'_>>,
         ai: PreviewAi,
@@ -1915,8 +1924,7 @@ impl Library {
             Some(RenderedFrom::Copy(copy, file)) => (copy.to_path_buf(), Some(file.stamp())),
         };
         let source = EditSource::saved(recipe.clone());
-        self.cache
-            .store_edited(ctx, id, path, stamp, &source, ai, image);
+        self.cache.store_edited(id, path, stamp, &source, ai, image);
     }
     /// Renders photo `id` with the edit `recipe` as its thumbnail, the one shown
     /// staying until it comes: for an edit Develop shows but renders no
@@ -1948,6 +1956,7 @@ impl Library {
             self.cache.ask_again(id);
             self.screen.forget(id);
         }
+        self.gpu.prune_screen(&self.screen);
     }
     /// The file at `path` was saved again by another program: its photos'
     /// thumbnails and previews are made again from it, those shown staying
@@ -1967,6 +1976,8 @@ impl Library {
             self.cache.ask_again(id);
             self.screen.forget(id);
         }
+        self.gpu.prune_screen(&self.screen);
+        self.gpu.prune_zoom(&self.loupe.regions);
     }
     /// The selected photo, or else the first one shown in the current
     /// folder or filter (which then becomes selected), as Lightroom does
@@ -2003,6 +2014,8 @@ impl Library {
         for id in unedited {
             self.cache.forget(id);
         }
+        self.gpu.prune_previews(&self.cache);
+        self.gpu.prune_screen(&self.screen);
     }
     /// Whether the photo's thumbnail already shows its edit (crop included).
     pub(in crate::app) fn has_edited_thumbnail(&self, id: PhotoId) -> bool {
@@ -2016,7 +2029,13 @@ impl Library {
         self.cache.progress_active()
     }
     pub(in crate::app) fn preview_progress(&self, ui: &mut egui::Ui) {
-        self.cache.show_progress(ui);
+        previews::progress_ui::show(
+            &self.cache.progress,
+            ui,
+            self.cache.edits_pending,
+            !self.cache.ahead.is_empty(),
+            self.cache.stand_ins.len(),
+        );
     }
 }
 impl Library {
@@ -2274,6 +2293,7 @@ mod sort;
 mod stacks;
 mod stage;
 mod survey;
+mod texture_cache;
 mod textures;
 mod thumbnails;
 mod tree;
@@ -2281,6 +2301,7 @@ mod views;
 mod volumes;
 pub(crate) use volumes::remember_drives_in;
 mod zoom;
+#[cfg(test)]
 use thumbnails::thumbnail;
 #[cfg(test)]
 mod monitor_tests;

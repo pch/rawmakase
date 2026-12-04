@@ -41,7 +41,7 @@ pub(super) fn available_paths(photos: &[Photo]) -> HashSet<PathBuf> {
 
 /// The Library's thumbnail of `path`, within 640 pixels, from the file's
 /// embedded preview or its rendered image ([`crate::thumbnail::within`]).
-pub(super) fn thumbnail(path: &std::path::Path) -> Result<image::RgbImage> {
+pub(in crate::app::library) fn thumbnail(path: &std::path::Path) -> Result<image::RgbImage> {
     thumbnail_of(path, 640)
 }
 pub(super) use crate::thumbnail::downscale;

@@ -5,7 +5,6 @@
 use crate::model::params::ParameterId;
 pub(in crate::app) use crate::rendered::ClipSide;
 use crate::rendered::{ClipOverlay, Histogram};
-use eframe::egui::Color32;
 
 /// The end of the range whose threshold view a Basic slider held with Alt shows,
 /// as in Lightroom: Exposure, Highlights and Whites the highlights', Shadows and
@@ -87,11 +86,11 @@ pub(in crate::app) fn clipped_share(counts: [u32; 3], total: u32) -> [bool; 3] {
     let total = total.max(1) as f32;
     counts.map(|n| n as f32 / total > CLIPPED_SHARE)
 }
-/// The triangle's color: the clipping channels mixed, white when all three
-/// clip, as Lightroom's; `None` when none clips.
-pub(in crate::app) fn indicator_color(channels: [bool; 3]) -> Option<Color32> {
-    let [r, g, b] = channels.map(|on| if on { 235 } else { 60 });
-    channels.contains(&true).then(|| Color32::from_rgb(r, g, b))
+/// The triangle's color as sRGB `[r, g, b]`: the clipping channels mixed, white
+/// when all three clip, as Lightroom's; `None` when none clips.
+pub(in crate::app) fn indicator_color(channels: [bool; 3]) -> Option<[u8; 3]> {
+    let rgb = channels.map(|on| if on { 235 } else { 60 });
+    channels.contains(&true).then_some(rgb)
 }
 
 #[cfg(test)]
@@ -168,16 +167,6 @@ mod tests {
         }
     }
 
-    /// The tooltip names the clipping view on exactly the sliders that show it.
-    #[test]
-    fn the_tooltip_tells_of_the_clipping_view_where_it_shows() {
-        use crate::app::ui::widgets::alt_view;
-        for id in ParameterId::ALL {
-            let clipping = alt_view(id) == Some("show clipping alone");
-            assert_eq!(clipping, threshold_side(id).is_some(), "{id:?}");
-        }
-    }
-
     #[test]
     fn triangles_light_from_the_working_space_counts_not_the_end_bins() {
         let mut h = Histogram::EMPTY;
@@ -195,17 +184,7 @@ mod tests {
         // 5 of 10,000 is under the visible share.
         assert_eq!(clipped_channels(&h, ClipSide::Shadows), [false; 3]);
         assert_eq!(indicator_color([false; 3]), None);
-        assert_eq!(
-            indicator_color([true, true, false]),
-            Some(Color32::from_rgb(235, 235, 60))
-        );
-        assert_eq!(
-            indicator_color([true; 3]),
-            Some(Color32::from_rgb(235, 235, 235))
-        );
+        assert_eq!(indicator_color([true, true, false]), Some([235, 235, 60]));
+        assert_eq!(indicator_color([true; 3]), Some([235, 235, 235]));
     }
 }
-
-#[cfg(test)]
-#[path = "clipping_editor_tests.rs"]
-mod editor_tests;

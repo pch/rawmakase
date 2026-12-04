@@ -293,8 +293,8 @@ fn a_library_opened_by_a_job_has_the_editors_libraries_from_the_start() -> anyho
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.libraries = crate::libraries::Libraries::new(std::slice::from_ref(&data), None);
-    e.keyword_sets = sets;
+    e.core.libraries = crate::libraries::Libraries::new(std::slice::from_ref(&data), None);
+    e.core.keyword_sets = sets;
     e.load_catalog(path, &ctx);
     // The job's own event, as it arrives, before the editor handles it.
     let mut library = loop {

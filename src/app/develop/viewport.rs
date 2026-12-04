@@ -94,8 +94,10 @@ impl Editor {
     /// zoom (the 100% region the renderer draws exists only from 100% up).
     pub(in crate::app) fn navigator_view(&self) -> (Option<navigator::Photo>, Option<[f32; 4]>) {
         let shown = self.zoom_geometry().and_then(|g| {
-            let size = Vec2::new(g.width as f32, g.height as f32);
-            self.view.zoom.shown(self.view.viewport, size)
+            let size = [g.width as f32, g.height as f32];
+            self.view
+                .zoom
+                .shown([self.view.viewport.x, self.view.viewport.y], size)
         });
         // Until a whole render makes one (none while zoomed in), the
         // Library's preview stands in. One from before a turn is drawn turned,
@@ -337,8 +339,12 @@ impl Editor {
     }
     /// Screen rectangle of the whole photo for the current zoom: see `Zoom::photo_rect`.
     fn photo_rect(&self, area: Rect, g: &Geometry, ppp: f32) -> Rect {
-        let size = Vec2::new(g.width as f32, g.height as f32);
-        self.view.zoom.photo_rect(area, size, ppp)
+        let size = [g.width as f32, g.height as f32];
+        navigator::rect_from_plain(self.view.zoom.photo_rect(
+            navigator::rect_to_plain(area),
+            size,
+            ppp,
+        ))
     }
     pub(in crate::app) fn viewport_ui(&mut self, ui: &mut egui::Ui) -> egui::Response {
         let (whole, response) =
@@ -739,8 +745,14 @@ impl Editor {
         {
             match &zoomed {
                 Some(g) => {
-                    let size = Vec2::new(g.width as f32, g.height as f32);
-                    self.view.zoom.toggle_at(pos, rect, area, size, ppp);
+                    let size = [g.width as f32, g.height as f32];
+                    self.view.zoom.toggle_at(
+                        [pos.x, pos.y],
+                        navigator::rect_to_plain(rect),
+                        navigator::rect_to_plain(area),
+                        size,
+                        ppp,
+                    );
                 }
                 None if self.view.zoom.on => self.view.zoom.fit(),
                 None => self.view.zoom.on = true,

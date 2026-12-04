@@ -686,7 +686,7 @@ impl Editor {
                 .then_some(crate::app::develop::ai_denoise::CONNECT_FOR_AI_DENOISE),
         };
         // Cached per camera: this scans Adobe's profile folders.
-        let profiles = self.libraries.profiles.clone();
+        let profiles = self.core.libraries.profiles.clone();
         let adobe_key = self
             .document
             .metadata
@@ -695,6 +695,7 @@ impl Editor {
         let adobe: Vec<std::path::PathBuf> = match (&adobe_key, &self.document.metadata) {
             // A JPEG, TIFF or PNG has its Embedded profile only.
             (Some(key), Some(m)) if !m.is_rendered() => self
+                .core
                 .adobe_profiles
                 .entry(key.clone())
                 .or_insert_with(|| profiles.adobe_installed(m))
@@ -961,7 +962,7 @@ impl Editor {
                 "Not imported: Manage Profiles is changing the profile library. Import again when it finishes.",
             );
         } else if import_adobe && let Some(m) = self.document.metadata.clone() {
-            let result = match self.libraries.profiles.destination() {
+            let result = match self.core.libraries.profiles.destination() {
                 Some(library) => crate::camera_profiles::import_readable(adobe, library),
                 None => Err(anyhow::anyhow!(
                     "There is no profile library to import into"
@@ -970,9 +971,9 @@ impl Editor {
             if let Some(key) = adobe_key {
                 // Imported or unreadable, none of them is worth offering again.
                 if result.is_ok() {
-                    self.adobe_profiles.insert(key, Vec::new());
+                    self.core.adobe_profiles.insert(key, Vec::new());
                 } else {
-                    self.adobe_profiles.remove(&key);
+                    self.core.adobe_profiles.remove(&key);
                 }
             }
             match result {
@@ -1011,12 +1012,12 @@ impl Editor {
     /// edit; the Library's previews follow them then, once it is known whether
     /// the open photo's recipe changed.
     pub(in crate::app) fn list_imported_profiles(&mut self, m: &crate::camera_data::Metadata) {
-        self.profile_library = self.libraries.profiles.fingerprint();
+        self.core.refresh_profile_library();
         let crate::camera_profiles::Listed {
             profiles,
             errors,
             groups,
-        } = self.libraries.profiles.listed(m);
+        } = self.core.libraries.profiles.listed(m);
         let profiles = crate::app::develop::camera_look::keep_fitted_default(
             &self.document.profiles,
             m,
@@ -1456,18 +1457,17 @@ fn triangle_light(
     side: ClipSide,
     master_judges: bool,
 ) -> Option<Color32> {
-    match (hdr, side) {
+    let channels = match (hdr, side) {
         // Past the end, beyond the rounding a neutral channel at it gets through the
         // conversion to the histogram's primaries.
         (Some(h), ClipSide::Highlights) if master_judges => {
-            clipping::indicator_color(clipping::clipped_share(h.past_shown, h.total()))
+            clipping::clipped_share(h.past_shown, h.total())
         }
-        (None, ClipSide::Highlights) if master_judges => None,
-        (Some(h), ClipSide::Shadows) => {
-            clipping::indicator_color(clipping::clipped_share(h.shadows, h.total()))
-        }
-        _ => clipping::indicator_color(clipping::clipped_channels(histogram, side)),
-    }
+        (None, ClipSide::Highlights) if master_judges => return None,
+        (Some(h), ClipSide::Shadows) => clipping::clipped_share(h.shadows, h.total()),
+        _ => clipping::clipped_channels(histogram, side),
+    };
+    clipping::indicator_color(channels).map(rgb)
 }
 
 /// The id of `side`'s clipping triangle in the histogram drawn in `ui`.
@@ -1901,7 +1901,7 @@ mod tests {
         let past = master(vec![[0.5; 3], [40.; 3]], 256.);
         assert_eq!(
             light(&sdr, Some(&past), ClipSide::Highlights),
-            clipping::indicator_color([true; 3])
+            clipping::indicator_color([true; 3]).map(rgb)
         );
         // In red alone: red, as the SDR triangle lights a channel.
         let red = master(vec![[0.5; 3], [40., 0.5, 0.5]], 256.);
@@ -1917,7 +1917,7 @@ mod tests {
         let just_past = master(vec![[0.5; 3], [16.2; 3]], 256.);
         assert_eq!(
             light(&sdr, Some(&just_past), ClipSide::Highlights),
-            clipping::indicator_color([true; 3])
+            clipping::indicator_color([true; 3]).map(rgb)
         );
         let crushed = master(vec![[0.; 3]], 256.);
         assert!(light(&sdr, Some(&crushed), ClipSide::Shadows).is_some());

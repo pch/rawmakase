@@ -7,18 +7,19 @@
 use super::{cards, gap, group, hint};
 use crate::app::Editor;
 use crate::app::shell::commands::registry::{COMMANDS, Command, bindings};
+use crate::app::shell::frame_keys::FrameKeys;
 use crate::app::shell::keymap::conflicts::{Clash, clashes};
 use crate::app::shell::keymap::file::{Saved, State};
 use crate::app::shell::keymap::rules::{self, FIXED_KEYS};
 use crate::app::shell::keymap::{
-    Binding, Chord, Context, Effective, FrameKeys, Mods, Press, Tool, chord_of,
+    Binding, Chord, Context, Effective, KeyCode, Mods, Press, Tool, chord_of,
 };
 use crate::app::shell::shortcuts::{cap_label, search_matches, split_caps, tokens};
 use crate::app::ui::design::{Tone, radius, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::search_field;
-use eframe::egui::{self, Key, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Pos2, Rect, Sense, Stroke, Vec2};
 
 /// What the page keeps between frames.
 #[derive(Default)]
@@ -216,7 +217,7 @@ fn rows(map: &Effective, clashes: &[Clash]) -> Vec<Row> {
                 Context::Grid => "Library grid",
                 Context::LoupeZoom => "Loupe",
                 // Space's hand, beside the tools it pans for.
-                _ if fixed.keys.contains(&Key::Space) => "Develop tools",
+                _ if fixed.keys.contains(&KeyCode::Space) => "Develop tools",
                 _ => "Develop",
             },
             title: fixed.title,
@@ -292,9 +293,9 @@ impl Editor {
         {
             self.captured(capture, &press);
         }
-        let editable = self.keymap.editable();
+        let editable = self.core.keymap.editable();
         let mut asks = Vec::new();
-        if let State::Unreadable(why) = self.keymap.state() {
+        if let State::Unreadable(why) = self.core.keymap.state() {
             egui::Frame::new()
                 .fill(palette.tone(Tone::CARD))
                 .stroke(Stroke::new(1., palette.warning()))
@@ -354,7 +355,7 @@ impl Editor {
                 asks.push(Ask::ResetAll);
             }
         });
-        if let Some(path) = self.keymap.path() {
+        if let Some(path) = self.core.keymap.path() {
             hint(
                 ui,
                 &format!(
@@ -364,7 +365,7 @@ impl Editor {
             );
         }
         ui.add_space(space::M);
-        let map = self.keymap.effective();
+        let map = self.core.keymap.effective();
         let found = clashes(&map, cfg!(target_os = "macos"));
         let tokens = tokens(&self.preferences.shortcuts.query);
         let conflicts_only = self.preferences.shortcuts.conflicts_only;
@@ -379,8 +380,8 @@ impl Editor {
         let capture = self.preferences.shortcuts.capture;
         let mut capture_at = None;
         let refused = self.preferences.shortcuts.refused.clone();
-        let unknown = self.keymap.unknown().to_vec();
-        let skipped = self.keymap.skipped().to_vec();
+        let unknown = self.core.keymap.unknown().to_vec();
+        let skipped = self.core.keymap.skipped().to_vec();
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
@@ -434,12 +435,12 @@ impl Editor {
                     self.preferences.shortcuts.refused = None;
                 }
                 Ask::Reset(id) => {
-                    let result = self.keymap.reset(id);
+                    let result = self.core.keymap.reset(id);
                     self.keys_saved(id, result);
                 }
                 Ask::ResetAll => {
                     self.preferences.shortcuts.capture = None;
-                    let result = self.keymap.reset_all();
+                    let result = self.core.keymap.reset_all();
                     self.keys_saved("", result);
                 }
             }
@@ -450,12 +451,12 @@ impl Editor {
     /// Escape keeps the keys as they were, and Delete takes the key away.
     fn captured(&mut self, capture: Capture, press: &Press) {
         self.preferences.shortcuts.capture = None;
-        let alone = Mods::of(press.modifiers) == Mods::NONE;
-        if press.key == Key::Escape && alone {
+        let alone = press.mods == Mods::NONE;
+        if press.key == KeyCode::Escape && alone {
             return;
         }
-        let mut keys = keys_of(&self.keymap.effective(), capture.command);
-        if matches!(press.key, Key::Delete | Key::Backspace) && alone {
+        let mut keys = keys_of(&self.core.keymap.effective(), capture.command);
+        if matches!(press.key, KeyCode::Delete | KeyCode::Backspace) && alone {
             match capture.replacing {
                 Some(old) => keys.retain(|k| *k != old),
                 None => return,
@@ -463,6 +464,7 @@ impl Editor {
         } else {
             // As the command reads keys: the Basic panel's by their place.
             let template = self
+                .core
                 .keymap
                 .effective()
                 .bindings_of(capture.command)
@@ -477,7 +479,7 @@ impl Editor {
                 None => keys.push(chord),
             }
         }
-        let result = self.keymap.set(capture.command, &keys);
+        let result = self.core.keymap.set(capture.command, &keys);
         self.keys_saved(capture.command, result);
     }
 

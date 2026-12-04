@@ -29,7 +29,7 @@ It is a personal project in active development. It develops photos from almost e
 - **Presets and profiles**: 28 built-in presets and your Lightroom XMP presets; RAWmakase's own Standard and Color profiles and the measured [Fuji-ish film looks](docs/lightroom-profiles.md#fuji-ish-film-looks) for every camera with a usable color matrix, plus DCP and XMP camera profiles you import yourself, and `.cube` LUTs imported as looks, as Camera Raw makes them.
 - **Non-destructive**: the contents of your originals are never modified. Edits live in the catalog, and all writes are atomic.
 - **Fast previews**: every change renders at viewport size, with the color and tone stage on the GPU (Metal on macOS, Vulkan on Linux, DirectX 12 on Windows) and a CPU fallback.
-- **Command line and headless rendering**: inspect, render, export thumbnails, import catalogs and profiles, and benchmark without the GUI; render on a server or in a container with no display or GPU.
+- **Command line and headless rendering**: inspect, render, export thumbnails, import catalogs and profiles, and benchmark without the GUI; run the standalone `rawmakase-cli` binary (no GUI or SQLite) for one-shot renders, an HTTP/JSON server (`serve`) or stdin queue worker (`worker`), with local or S3 input and output and no display or GPU.
 - **Keyboard shortcuts**: Lightroom's, each one changeable in Preferences > Shortcuts or in a `keymap.toml`; see [keyboard shortcuts](docs/shortcuts.md).
 - **Extensions**: add commands, panels, control adapters, mask generators, retouch generators and photo sources (watched folders, tethering), written in Rust with the extension SDK and packaged with `cargo rawmakase`. MIDI, MCP and AI Masks are bundled; others install from Preferences > Extensions. See [extensions](docs/extensions/overview.md).
 - **External control**: [MIDI controllers](docs/midi.md), [scripts](docs/automation.md), and an [MCP server](docs/mcp.md) for agents to adjust the running editor, inspect previews, save and export.
@@ -201,15 +201,23 @@ rawmakase help
 
 ### Headless rendering
 
-`render` and `render-batch` open no window and need no display server or GPU, so they run on a server, in a container or from a script. Point `RAWMAKASE_DATA_DIR` at a folder, import the camera profiles your presets use into it with `import-profiles`, and render:
+`rawmakase-cli` is a standalone headless binary (no GUI/windowing or SQLite dependencies) for servers, containers and scripts; the desktop `rawmakase` binary exposes the same file commands alongside `--catalog`. Neither needs a display server or GPU. Point `RAWMAKASE_DATA_DIR` at a folder, import the camera profiles your presets use, and render directly or run as a server or queue worker:
 
 ```sh
 export RAWMAKASE_DATA_DIR=/srv/rawmakase
-rawmakase import-profiles /path/to/profiles/
-rawmakase render photo.ARW out.jpg --xmp preset.xmp --max-edge 2400 --quality 85
+rawmakase-cli import-profiles /path/to/profiles/
+rawmakase-cli install-model
+rawmakase-cli render photo.ARW out.jpg --xmp preset.xmp --max-edge 2400 --quality 85
 ```
 
-The Linux build needs glibc 2.39 or newer (Ubuntu 24.04+, Debian 13+, Fedora 43+), so AWS Lambda needs a container image. Output goes to local files; copy them to S3-compatible storage with `rclone` or the AWS CLI. See [Headless rendering](docs/headless.md) for the folders, AI Denoise's model, a container example and the limits.
+For queued or remote work, `rawmakase-cli serve` accepts JSON render jobs over HTTP and `rawmakase-cli worker` reads the same JSON-lines jobs from stdin, with per-job memory reservations, disconnect/SIGTERM cancellation, allow-listed local roots, and direct S3-compatible input and output via configured storage profiles:
+
+```sh
+rawmakase-cli serve --config /etc/rawmakase/server.toml --listen 127.0.0.1:8484
+rawmakase-cli worker --allow-root /srv/photos --allow-output-root /srv/exports < jobs.jsonl
+```
+
+Build `rawmakase-cli` from source with `cargo build --release -p rawmakase-cli`, or use the prebuilt `rawmakase` release packages. The Linux release build needs glibc 2.39 or newer (Ubuntu 24.04+, Debian 13+, Fedora 43+), so AWS Lambda needs a container image. See [Headless rendering](docs/headless.md) for server configuration, S3 profiles, folders, AI Denoise's model, a container example and the limits.
 
 ### Where data lives
 

@@ -115,7 +115,7 @@ impl Editor {
         };
         let (generation, _) = self.document.camera_thumbnail_task.start();
         let id = self.document.load_id();
-        let lenses = self.libraries.lenses.clone();
+        let lenses = self.core.libraries.lenses.clone();
         crate::app::task::spawn(
             self.tx.clone(),
             self.context.clone(),

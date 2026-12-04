@@ -267,16 +267,23 @@ fn gray_world(pixels: &[[f32; 3]]) -> Result<[f32; 3]> {
     Ok(std::array::from_fn(|c| (sum[1] / sum[c]) as f32))
 }
 
-/// Sorted luminance, brightest-channel and chroma values of a render, in display
-/// encoding. Chroma is the spread of a pixel's channels relative to its brightest one,
-/// 0 for gray and 1 for a fully saturated color.
+/// Luminance, brightest-channel and chroma percentiles of a render, in display
+/// encoding, needed by [`AutoTone::predict`]. Chroma is the spread of a pixel's
+/// channels relative to its brightest one, 0 for gray and 1 for a fully saturated
+/// color.
 struct Measure {
-    luma: Vec<f32>,
-    peak: Vec<f32>,
-    chroma: Vec<f32>,
+    luma_01: f32,
+    luma_40: f32,
+    luma_90: f32,
+    luma_99: f32,
+    peak_10: f32,
+    peak_25: f32,
+    peak_998: f32,
+    chroma_35: f32,
 }
 impl Measure {
     fn of(im: &CameraImage, r: &Recipe, cancel: Cancel<'_>) -> Result<Self> {
+        use rayon::prelude::*;
         check_cancel(cancel)?;
         // The render the fit measured (`Stage::AutoBasis`), at the copy's size.
         let out = crate::develop::quality::render_stage(
@@ -286,37 +293,65 @@ impl Measure {
             cancel,
         )?;
         ensure!(!out.pixels.is_empty(), "Nothing to measure for Auto");
-        let mut luma = Vec::with_capacity(out.pixels.len());
-        let mut peak = Vec::with_capacity(out.pixels.len());
-        let mut chroma = Vec::with_capacity(out.pixels.len());
-        for p in &out.pixels {
-            let p = p.map(|v| if v.is_finite() { v.clamp(0., 1.) } else { 0. });
-            let (max, min) = (p[0].max(p[1]).max(p[2]), p[0].min(p[1]).min(p[2]));
-            luma.push(crate::color::luminance(p));
-            peak.push(max);
-            chroma.push(if max > CHROMA_FLOOR {
-                (max - min) / max
-            } else {
-                0.
+        let len = out.pixels.len();
+        let mut luma = vec![0f32; len];
+        let mut peak = vec![0f32; len];
+        let mut chroma = vec![0f32; len];
+        out.pixels
+            .par_iter()
+            .zip(luma.par_iter_mut())
+            .zip(peak.par_iter_mut())
+            .zip(chroma.par_iter_mut())
+            .for_each(|(((p, l), pk), ch)| {
+                let p = p.map(|v| if v.is_finite() { v.clamp(0., 1.) } else { 0. });
+                let (max, min) = (p[0].max(p[1]).max(p[2]), p[0].min(p[1]).min(p[2]));
+                *l = crate::color::luminance(p);
+                *pk = max;
+                *ch = if max > CHROMA_FLOOR {
+                    (max - min) / max
+                } else {
+                    0.
+                };
             });
-        }
-        luma.sort_by(f32::total_cmp);
-        peak.sort_by(f32::total_cmp);
-        chroma.sort_by(f32::total_cmp);
-        Ok(Self { luma, peak, chroma })
-    }
-    fn luma(&self, q: f32) -> f32 {
-        percentile(&self.luma, q)
-    }
-    fn peak(&self, q: f32) -> f32 {
-        percentile(&self.peak, q)
-    }
-    fn chroma(&self, q: f32) -> f32 {
-        percentile(&self.chroma, q)
+        let ([luma_01, luma_40, luma_90, luma_99], ([peak_10, peak_25, peak_998], [chroma_35])) =
+            rayon::join(
+                || select_percentiles(&mut luma, [0.01, 0.4, 0.9, 0.99]),
+                || {
+                    rayon::join(
+                        || select_percentiles(&mut peak, [0.1, 0.25, 0.998]),
+                        || select_percentiles(&mut chroma, [0.35]),
+                    )
+                },
+            );
+        Ok(Self {
+            luma_01,
+            luma_40,
+            luma_90,
+            luma_99,
+            peak_10,
+            peak_25,
+            peak_998,
+            chroma_35,
+        })
     }
 }
-fn percentile(sorted: &[f32], q: f32) -> f32 {
-    sorted[((sorted.len() - 1) as f32 * q.clamp(0., 1.)).round() as usize]
+/// Exact percentiles at ascending `qs` using in-place selection from right to left,
+/// matching `sort_by(f32::total_cmp)` without sorting the whole slice.
+fn select_percentiles<const N: usize>(data: &mut [f32], qs: [f32; N]) -> [f32; N] {
+    let last = (data.len() - 1) as f32;
+    let mut out = [0f32; N];
+    let mut end = data.len();
+    for k in (0..N).rev() {
+        let idx = (last * qs[k].clamp(0., 1.)).round() as usize;
+        if idx < end {
+            let (_, v, _) = data[..end].select_nth_unstable_by(idx, f32::total_cmp);
+            out[k] = *v;
+            end = idx;
+        } else {
+            out[k] = data[idx];
+        }
+    }
+    out
 }
 
 /// The settings Auto chooses, in slider units (Exposure in EV, the rest −1 to 1): the
@@ -368,17 +403,17 @@ impl AutoTone {
     /// down and opens Shadows.
     fn predict(m: &Measure) -> Self {
         // Brighter midtones and highlights both take Exposure down.
-        let exposure = 2.22 - 2.13 * m.luma(0.4) - 1.52 * m.luma(0.99);
+        let exposure = 2.22 - 2.13 * m.luma_40 - 1.52 * m.luma_99;
         // About −65; more for bright highlights, less for photos with bright shadows.
-        let highlights = -36. - 51.9 * m.luma(0.9) + 26.9 * m.peak(0.25);
+        let highlights = -36. - 51.9 * m.luma_90 + 26.9 * m.peak_25;
         // About +50; less as the shadows brighten.
-        let shadows = 54.4 - 41.5 * m.peak(0.1);
+        let shadows = 54.4 - 41.5 * m.peak_10;
         // Raised the more the brightest channel falls short of white.
-        let whites = 67.5 - 52.2 * m.peak(0.998);
+        let whites = 67.5 - 52.2 * m.peak_998;
         // About −20, from the darkest 1% in stops: deep shadows are darkened less.
-        let blacks = -38. - 1.86 * srgb_decode(m.luma(0.01)).max(1e-4).log2();
+        let blacks = -38. - 1.86 * srgb_decode(m.luma_01).max(1e-4).log2();
         // +2 for a photo without color, less the more colorful its duller part is.
-        let saturation = 2.07 - 10.2 * m.chroma(0.35);
+        let saturation = 2.07 - 10.2 * m.chroma_35;
         Self {
             exposure: round(exposure.clamp(-5., 5.), 100.),
             contrast: AUTO_CONTRAST,
@@ -1114,5 +1149,25 @@ mod tests {
         assert_ne!(expected, base.effects.gray_mix);
         assert_eq!(r.effects.gray_mix, expected);
         Ok(())
+    }
+
+    #[test]
+    fn select_percentiles_matches_full_sort() {
+        let qs: [f32; 4] = [0.01, 0.4, 0.9, 0.99];
+        for sample in [
+            vec![0.5],
+            vec![0.8, 0.2],
+            vec![0.3, 0.3, 0.3, 0.3],
+            (0..257)
+                .map(|i| ((i * 73 + 19) % 257) as f32 / 256.)
+                .collect(),
+        ] {
+            let mut sorted = sample.clone();
+            sorted.sort_by(f32::total_cmp);
+            let expected =
+                qs.map(|q| sorted[((sorted.len() - 1) as f32 * q.clamp(0., 1.)).round() as usize]);
+            let mut selected = sample;
+            assert_eq!(select_percentiles(&mut selected, qs), expected);
+        }
     }
 }

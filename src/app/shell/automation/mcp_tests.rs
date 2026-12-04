@@ -155,9 +155,8 @@ fn fixture() -> Fixture {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.raw_defaults = Arc::new(crate::raw_defaults::DevelopDefaults::with_presets(
-        Default::default(),
-        |_| None,
+    editor.core.set_raw_defaults(Arc::new(
+        crate::raw_defaults::DevelopDefaults::with_presets(Default::default(), |_| None),
     ));
     editor.onboarding.visible = false;
     let library = crate::app::library::Library::load(&catalog, ctx.clone()).unwrap();
@@ -186,7 +185,7 @@ fn fixture() -> Fixture {
     editor.controls.socket = Some(
         socket::start_at(
             tx.clone(),
-            ctx.clone(),
+            editor.core.wake.clone(),
             rawmakase_protocol::Endpoint::path(&data),
         )
         .unwrap(),

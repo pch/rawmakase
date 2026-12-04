@@ -6,9 +6,8 @@
 //! it names a modifier the command reads as a variant, when the command runs
 //! while typing and the chord would type, or when a fixed key (one read in
 //! place by a widget or a gesture) has it where the command acts.
-use super::{Binding, Chord, Context, Mods};
+use super::{Binding, Chord, Context, KeyCode as Key, Mods};
 use crate::app::shell::commands::registry::Command;
-use eframe::egui::Key;
 use std::fmt;
 
 /// The platform a chord is judged for: its reserved keys differ.
