@@ -202,6 +202,30 @@ pub fn hdr_highlight(
     }
 }
 
+/// The color the clipping warning (J) or Visualize HDR's overlay marks a pixel of an
+/// HDR master with (linear ProPhoto, 1 = graphics white, after the limit's `peak`), as
+/// Lightroom draws them while its SDR preview is off: light above white as
+/// [`hdr_highlight`] colors it when `highlights` or `visualize`, otherwise the
+/// shadows' warning color where all three channels are crushed when `shadows`, judged
+/// in Melissa RGB as in SDR. `None` leaves the pixel clear, as it does one outside the
+/// photo, which the master marks NaN.
+pub fn hdr_clipping_mark(
+    master: [f32; 3],
+    highlights: bool,
+    shadows: bool,
+    visualize: bool,
+    headroom: f32,
+    peak: f32,
+) -> Option<[u8; 3]> {
+    let crushed = master
+        .iter()
+        .all(|v| !v.is_nan() && ClipSide::Shadows.clips(crate::color::srgb_encode(v.max(0.))));
+    (highlights || visualize)
+        .then(|| hdr_highlight(master, headroom, peak, visualize))
+        .flatten()
+        .or((shadows && crushed).then_some(ClipOverlay::SHADOW_COLOR))
+}
+
 #[derive(Clone)]
 pub struct Rendered {
     pub width: u32,

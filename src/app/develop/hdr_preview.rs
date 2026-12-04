@@ -492,7 +492,7 @@ fn render(job: &Job) -> anyhow::Result<Done> {
 /// white, after the limit's `peak`), RGBA half floats, premultiplied as egui draws
 /// them, as Lightroom draws Visualize HDR and the clipping warning (J) while its SDR
 /// preview is off. A pixel whose brightest channel is above white takes the threshold
-/// view's color ([`crate::rendered::hdr_highlight`]): its stop's with Visualize HDR,
+/// view's color ([`crate::rendered::hdr_highlight`], [`crate::rendered::hdr_clipping_mark`]): its stop's with Visualize HDR,
 /// otherwise the warning's for a display with `headroom`. A pixel whose channels are
 /// all crushed takes the shadows' warning color, as in SDR, judged in Melissa RGB.
 /// Each is opaque; the rest are clear, so the photo shows through, and so are pixels
@@ -503,19 +503,17 @@ pub(in crate::app) fn marks(
     headroom: f32,
     peak: f32,
 ) -> Vec<u16> {
-    use crate::rendered::{ClipOverlay, ClipSide, hdr_highlight};
-    let light = marks.visualize || marks.clipping.highlights;
-    let crushed = |p: &[f32; 3]| {
-        p.iter()
-            .all(|v| !v.is_nan() && ClipSide::Shadows.clips(crate::color::srgb_encode(v.max(0.))))
-    };
     pixels
         .iter()
         .flat_map(|p| {
-            let shown = light
-                .then(|| hdr_highlight(*p, headroom, peak, marks.visualize))
-                .flatten()
-                .or((marks.clipping.shadows && crushed(p)).then_some(ClipOverlay::SHADOW_COLOR));
+            let shown = crate::rendered::hdr_clipping_mark(
+                *p,
+                marks.clipping.highlights,
+                marks.clipping.shadows,
+                marks.visualize,
+                headroom,
+                peak,
+            );
             match shown {
                 Some(rgb) => {
                     let [r, g, b] = rgb.map(|c| half(f32::from(c) / 255.));
