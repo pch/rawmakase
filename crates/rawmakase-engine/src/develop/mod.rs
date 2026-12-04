@@ -78,4 +78,6 @@ pub use pipeline::{
     MeasureCrop, neutral_pick, pick_fringe, preview, render, render_export, render_region,
     render_with_ai,
 };
-pub use quality::{check_hdr_master, render_hdr, render_hdr_preview, render_hdr_region};
+pub use quality::{
+    check_hdr_master, render_hdr, render_hdr_preview, render_hdr_region, threshold_master,
+};

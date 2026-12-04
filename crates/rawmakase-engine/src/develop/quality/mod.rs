@@ -188,8 +188,10 @@ mod prepare;
 mod render;
 mod samples;
 pub(crate) use detail::*;
-pub use hdr::{check_hdr_master, render_hdr, render_hdr_preview, render_hdr_region};
-pub(crate) use hdr::{hdr_file_recipe, hdr_file_scene, threshold_master};
+pub use hdr::{
+    check_hdr_master, render_hdr, render_hdr_preview, render_hdr_region, threshold_master,
+};
+pub(crate) use hdr::{hdr_file_recipe, hdr_file_scene};
 pub use highlights::*;
 pub(crate) use local::*;
 pub(crate) use prepare::{Resolved, resolve, resolve_hdr};

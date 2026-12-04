@@ -13,9 +13,10 @@
 //! matches the photo, the edit, the part of it and the headroom it was rendered for;
 //! a display change is a view change, never an edit.
 //!
-//! Visualize HDR (Lightroom's) has slots of its own: the same master, rendered
-//! whatever the display, drawn as the color of the stop above SDR white each pixel
-//! reaches ([`overlay`]) and left clear below white.
+//! Visualize HDR and the clipping warning (J) of an HDR edit, as Lightroom's, have
+//! slots of their own: the same master, rendered whatever the display, drawn as the
+//! color of each pixel's light above SDR white and of its crushed shadows, and left
+//! clear elsewhere ([`marks`]).
 use crate::app::worker::Latest;
 use crate::camera_data::CameraImage;
 use crate::develop::AiSource;
@@ -39,9 +40,9 @@ pub(in crate::app) enum Slot {
     ReferenceRegion,
     /// The reference photo's whole photo.
     ReferenceWhole,
-    /// Visualize HDR's overlay of the shown photo's 100% region.
+    /// The overlay ([`Marks`]) of the shown photo's 100% region.
     OverlayRegion,
-    /// Visualize HDR's overlay of the shown photo's whole photo.
+    /// The overlay ([`Marks`]) of the shown photo's whole photo.
     OverlayWhole,
 }
 const SLOTS: usize = 8;
@@ -59,7 +60,7 @@ impl Slot {
     fn lane(self) -> usize {
         self as usize
     }
-    /// Whether this slot holds Visualize HDR's overlay rather than the master.
+    /// Whether this slot holds an overlay ([`Marks`]) rather than the master.
     fn overlay(self) -> bool {
         matches!(self, Slot::OverlayRegion | Slot::OverlayWhole)
     }
@@ -73,6 +74,15 @@ pub(in crate::app) enum Part {
     Whole(u32),
     /// This region `[x, y, w, h]` at 100%.
     Region([u32; 4]),
+}
+
+/// What an overlay slot draws over the photo of its master ([`marks`]): Visualize
+/// HDR's stops, the clipping warning's (J) light above white and crushed shadows, or
+/// both. A master's own slots draw none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) struct Marks {
+    pub(in crate::app) visualize: bool,
+    pub(in crate::app) clipping: crate::rendered::ClipOverlay,
 }
 
 /// What a preview was rendered for.
@@ -90,6 +100,8 @@ pub(in crate::app) struct Key {
     /// The display's headroom, to a tenth of a stop: macOS moves it with the
     /// display's brightness, and each step is a new render.
     headroom: i32,
+    /// What an overlay slot draws of the master.
+    marks: Marks,
 }
 impl Key {
     pub(in crate::app) fn new(
@@ -105,7 +117,16 @@ impl Key {
             ai: ai.cloned(),
             part,
             headroom: (headroom.log2() * 10.).round() as i32,
+            marks: Marks::default(),
         }
+    }
+    /// This key for an overlay slot drawing `marks`.
+    pub(in crate::app) fn with_marks(self, marks: Marks) -> Self {
+        Self { marks, ..self }
+    }
+    #[cfg(test)]
+    pub(in crate::app) fn marks(&self) -> Marks {
+        self.marks
     }
     /// The display headroom this preview is for, to a tenth of a stop.
     pub(in crate::app) fn headroom(&self) -> f32 {
@@ -122,6 +143,7 @@ impl PartialEq for Key {
             && self.ai == other.ai
             && self.part == other.part
             && self.headroom == other.headroom
+            && self.marks == other.marks
     }
 }
 
@@ -428,6 +450,27 @@ fn render(job: &Job) -> anyhow::Result<Done> {
     let recipe = key.recipe.checked()?;
     let cancel = rawmakase_cancel::Cancel::new(&job.cancel);
     let ai = key.ai.as_ref();
+    // An overlay's master marks the pixels outside the photo, as a threshold view's
+    // does, so they are judged as no light; nothing reads its master back.
+    if job.slot.overlay() {
+        let part = match key.part {
+            Part::Whole(edge) => Err(edge),
+            Part::Region(region) => Ok(region),
+        };
+        let master = crate::develop::threshold_master(&job.image, &recipe, ai, part, cancel)?;
+        return Ok(Done {
+            key: key.clone(),
+            width: master.width,
+            height: master.height,
+            rgba: marks(
+                &master.pixels,
+                key.marks,
+                key.headroom(),
+                key.recipe.hdr.peak(),
+            ),
+            master: Master::default(),
+        });
+    }
     let master = match key.part {
         Part::Whole(edge) => {
             crate::develop::render_hdr_preview(&job.image, &recipe, ai, edge, cancel)?
@@ -436,37 +479,46 @@ fn render(job: &Job) -> anyhow::Result<Done> {
             crate::develop::render_hdr_region(&job.image, &recipe, ai, region, cancel)?
         }
     };
-    let rgba = match job.slot.overlay() {
-        true => overlay(&master.pixels),
-        false => encode(&master.pixels, key.headroom()),
-    };
     Ok(Done {
         key: key.clone(),
         width: master.width,
         height: master.height,
-        rgba,
+        rgba: encode(&master.pixels, key.headroom()),
         master: Master(master.pixels.iter().map(|p| p.map(half)).collect()),
     })
 }
 
-/// Visualize HDR's overlay of HDR master pixels (linear ProPhoto, 1 = graphics
-/// white), RGBA half floats, premultiplied as egui draws them: each pixel whose
-/// brightest channel in the display's primaries (linear sRGB, as the histogram and
-/// readout read them) is above white takes its stop's color, opaque; the rest are
-/// clear, so the photo shows through.
-pub(in crate::app) fn overlay(pixels: &[[f32; 3]]) -> Vec<u16> {
-    let to_srgb = crate::color::hdr_output::HdrGamut::Rec709.prophoto_to_rgb();
+/// The overlay `marks` draws over HDR master pixels (linear ProPhoto, 1 = graphics
+/// white, after the limit's `peak`), RGBA half floats, premultiplied as egui draws
+/// them, as Lightroom draws Visualize HDR and the clipping warning (J) while its SDR
+/// preview is off. A pixel whose brightest channel is above white takes the threshold
+/// view's color ([`crate::rendered::hdr_highlight`]): its stop's with Visualize HDR,
+/// otherwise the warning's for a display with `headroom`. A pixel whose channels are
+/// all crushed takes the shadows' warning color, as in SDR, judged in Melissa RGB.
+/// Each is opaque; the rest are clear, so the photo shows through, and so are pixels
+/// outside the photo, which the master marks NaN.
+pub(in crate::app) fn marks(
+    pixels: &[[f32; 3]],
+    marks: Marks,
+    headroom: f32,
+    peak: f32,
+) -> Vec<u16> {
+    use crate::rendered::{ClipOverlay, ClipSide, hdr_highlight};
+    let light = marks.visualize || marks.clipping.highlights;
+    let crushed = |p: &[f32; 3]| {
+        p.iter()
+            .all(|v| !v.is_nan() && ClipSide::Shadows.clips(crate::color::srgb_encode(v.max(0.))))
+    };
     pixels
         .iter()
         .flat_map(|p| {
-            let top = crate::color::mul(to_srgb, *p)
-                .into_iter()
-                .filter(|v| v.is_finite())
-                .fold(0f32, f32::max);
-            match crate::rendered::hdr_stop_color(top.max(f32::MIN_POSITIVE).log2()) {
-                Some(k) => {
-                    let [r, g, b] =
-                        crate::rendered::HDR_STOP_COLORS[k].map(|c| half(f32::from(c) / 255.));
+            let shown = light
+                .then(|| hdr_highlight(*p, headroom, peak, marks.visualize))
+                .flatten()
+                .or((marks.clipping.shadows && crushed(p)).then_some(ClipOverlay::SHADOW_COLOR));
+            match shown {
+                Some(rgb) => {
+                    let [r, g, b] = rgb.map(|c| half(f32::from(c) / 255.));
                     [r, g, b, half(1.)]
                 }
                 None => [0; 4],
@@ -564,6 +616,7 @@ mod tests {
             key(4.),
             Key::new(&other, &recipe, None, Part::Whole(100), 4.)
         );
+        assert_ne!(key(4.), key(4.).with_marks(VISUALIZE), "an overlay's marks");
         // A closed photo's key keeps its identity: no photo opened later is it.
         let closed = Key::new(&other, &recipe, None, Part::Whole(100), 4.);
         drop(other);
@@ -572,6 +625,15 @@ mod tests {
                 crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), false);
             assert_ne!(closed, Key::new(&next, &recipe, None, Part::Whole(100), 4.));
         }
+    }
+
+    const VISUALIZE: Marks = Marks {
+        visualize: true,
+        clipping: crate::rendered::ClipOverlay::NONE,
+    };
+    /// Visualize HDR's overlay alone.
+    fn overlay(pixels: &[[f32; 3]]) -> Vec<u16> {
+        marks(pixels, VISUALIZE, 1., 1.)
     }
 
     fn hdr_recipe() -> Recipe {
@@ -629,8 +691,12 @@ mod tests {
         recipe.exposure = 3.;
         let mut preview = HdrPreview::new(ctx);
         let key = Key::new(&image, &recipe, None, Part::Whole(16), 1.);
-        preview.request(Slot::OverlayWhole, key.clone(), image.clone());
-        preview.request(Slot::Whole, key, image);
+        preview.request(
+            Slot::OverlayWhole,
+            key.clone().with_marks(VISUALIZE),
+            image.clone(),
+        );
+        preview.request(Slot::Whole, key, image.clone());
         let shown = finished(&preview, Slot::OverlayWhole)
             .1
             .expect("an overlay");
@@ -641,6 +707,53 @@ mod tests {
             shown.rgba.chunks(4).any(|p| p[3] != 0),
             "light above white is colored"
         );
+        // The clipping warning's marks, for the display's headroom its key names.
+        let warned = Marks {
+            visualize: false,
+            clipping: crate::rendered::ClipOverlay {
+                highlights: true,
+                shadows: true,
+            },
+        };
+        let key = Key::new(&image, &recipe, None, Part::Whole(16), 2.).with_marks(warned);
+        preview.request(Slot::OverlayWhole, key, image);
+        let shown = finished(&preview, Slot::OverlayWhole).1.expect("J's marks");
+        assert_eq!(shown.rgba, marks(&pixels, warned, 2., recipe.hdr.peak()));
+        let _ = preview.stop();
+    }
+
+    /// An overlay leaves the corners outside the photo clear, as the threshold view
+    /// shows them unclipped, though grain takes their white above graphics white:
+    /// the master it judges marks them, on the grid it rendered, at Fit and at 100%.
+    #[test]
+    fn an_overlay_leaves_the_corners_outside_the_photo_clear() {
+        let ctx = egui::Context::default();
+        let (_, image) =
+            crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), false);
+        let mut recipe = hdr_recipe();
+        recipe.transform.rotate = 10.;
+        recipe.transform.scale = 0.8;
+        recipe.effects.grain = 0.8;
+        let all = Marks {
+            visualize: false,
+            clipping: crate::rendered::ClipOverlay {
+                highlights: true,
+                shadows: true,
+            },
+        };
+        let mut preview = HdrPreview::new(ctx);
+        let parts = [
+            (Slot::OverlayWhole, Part::Whole(16)),
+            (Slot::OverlayRegion, Part::Region([0, 0, 6, 4])),
+        ];
+        for (slot, part) in parts {
+            for marks in [all, VISUALIZE] {
+                let key = Key::new(&image, &recipe, None, part, 1.).with_marks(marks);
+                preview.request(slot, key, image.clone());
+                let shown = finished(&preview, slot).1.expect("an overlay");
+                assert_eq!(shown.rgba[..4], [0; 4], "{part:?}, {marks:?}");
+            }
+        }
         let _ = preview.stop();
     }
 
@@ -846,12 +959,92 @@ mod tests {
             }
             assert_eq!(got[3], 1.);
         }
-        // A saturated color counts by its brightest channel in the display's
-        // primaries, not its luminance.
-        let to_prophoto =
+        // A saturated color counts by its brightest channel, not its luminance.
+        assert_eq!(unhalf(overlay(&[[1.5, 0.1, 0.1]])[3]), 1.);
+    }
+
+    /// The overlay judges the master's channels in ProPhoto primaries, as Lightroom
+    /// does and as the threshold view does, so a color beyond sRGB takes the same
+    /// stop in both: an sRGB red far above white in linear sRGB but not in ProPhoto
+    /// stays clear, and a ProPhoto red 1.3 stops above white (2.3 in linear sRGB) is
+    /// blue, not purple.
+    #[test]
+    fn the_overlay_judges_prophoto_channels_as_the_threshold_view() {
+        let from_srgb =
             crate::color::inverse(crate::color::hdr_output::HdrGamut::Rec709.prophoto_to_rgb());
-        let red = crate::color::mul(to_prophoto, [1.5, 0.1, 0.1]);
-        assert_eq!(unhalf(overlay(&[red])[3]), 1.);
+        let srgb_red = crate::color::mul(from_srgb, [1.7, 0., 0.]);
+        assert!(srgb_red[0] < 1., "{srgb_red:?}");
+        let shown = overlay(&[srgb_red, [2.5, 0.2, 0.2]]);
+        let pixel = |k: usize| -> [f32; 4] { std::array::from_fn(|c| unhalf(shown[4 * k + c])) };
+        assert_eq!(pixel(0), [0.; 4], "beyond sRGB, within ProPhoto white");
+        let blue = crate::rendered::HDR_STOP_COLORS[1].map(|c| f32::from(c) / 255.);
+        let got = pixel(1);
+        for c in 0..3 {
+            assert!((got[c] - blue[c]).abs() < 2e-3, "{got:?}");
+        }
+    }
+
+    /// The clipping warning's (J) marks of an HDR master, as Lightroom's: each pixel
+    /// whose brightest channel is above white in the threshold view's colors for the
+    /// display's headroom, each pixel crushed in all three channels in the shadows'
+    /// color, the rest clear. With Visualize HDR on too, the light takes its stop's
+    /// color, as the view's does.
+    #[test]
+    fn the_clipping_warning_marks_the_masters_light_and_crushed_shadows() {
+        let low = crate::color::srgb_decode(crate::rendered::SHADOW_CLIP);
+        let pixels = [
+            [0.5; 3],
+            [1.5, 0.2, 0.1],
+            [3., 0.2, 0.1],
+            [7.99, 0.2, 0.1],
+            [low; 3],
+            [low, 0.5, low],
+        ];
+        let both = Marks {
+            visualize: false,
+            clipping: crate::rendered::ClipOverlay {
+                highlights: true,
+                shadows: true,
+            },
+        };
+        let shown = marks(&pixels, both, 2., 8.);
+        let pixel = |k: usize| -> [f32; 4] { std::array::from_fn(|c| unhalf(shown[4 * k + c])) };
+        let opaque = |rgb: [u8; 3]| {
+            let [r, g, b] = rgb.map(|c| unhalf(half(f32::from(c) / 255.)));
+            [r, g, b, 1.]
+        };
+        use crate::rendered::{ClipOverlay, HDR_STOP_COLORS, HdrLight};
+        assert_eq!(pixel(0), [0.; 4]);
+        assert_eq!(pixel(1), opaque(HdrLight::WITHIN_COLOR));
+        assert_eq!(pixel(2), opaque(HdrLight::BEYOND_COLOR));
+        assert_eq!(pixel(3), opaque(HdrLight::BEYOND_COLOR), "at the limit");
+        assert_eq!(pixel(4), opaque(ClipOverlay::SHADOW_COLOR));
+        assert_eq!(
+            pixel(5),
+            [0.; 4],
+            "one channel above the shadows' threshold"
+        );
+        assert_eq!(
+            marks(&[[f32::NAN; 3]], both, 2., 8.),
+            [0; 4],
+            "outside the photo"
+        );
+
+        let highlights = Marks {
+            clipping: crate::rendered::ClipOverlay {
+                shadows: false,
+                ..both.clipping
+            },
+            ..both
+        };
+        assert_eq!(marks(&pixels[4..], highlights, 2., 8.), [0; 8]);
+        let visualize = Marks {
+            visualize: true,
+            ..both
+        };
+        let shown = marks(&pixels[1..3], visualize, 2., 8.);
+        assert_eq!(shown[..4], opaque(HDR_STOP_COLORS[0]).map(half));
+        assert_eq!(shown[4..], opaque(HDR_STOP_COLORS[1]).map(half));
     }
 
     #[test]

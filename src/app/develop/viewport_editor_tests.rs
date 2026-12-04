@@ -434,6 +434,10 @@ fn the_hdr_overlay_is_due_wherever_the_master_renders() {
             part,
             1.,
         )
+        .with_marks(crate::app::develop::hdr_preview::Marks {
+            visualize: true,
+            clipping: crate::rendered::ClipOverlay::NONE,
+        })
     };
     // An SDR display: no master shows, the overlay does.
     assert!(e.hdr_preview_due().is_err());
@@ -479,11 +483,147 @@ fn the_hdr_overlay_is_due_wherever_the_master_renders() {
     assert_eq!(e.hdr_overlay_due().unwrap_err(), "HDR is off");
 }
 
+/// The clipping warning (J) of an HDR edit whose master renders judges the master, as
+/// Lightroom Classic 15.6's does while its SDR preview is off and as the threshold
+/// view does: drawn over the master, which still shows, as Visualize HDR's overlay
+/// is, keyed by the display's headroom for its highlights, on an SDR display too (at
+/// headroom 1). The SDR rendition's render then draws no warning of its own. Preview
+/// for SDR display, HDR off or a refused master bring back the SDR rendition's.
+#[test]
+fn the_clipping_warning_of_an_hdr_edit_judges_its_master() {
+    use crate::app::develop::clipping::ClipSide;
+    use crate::app::develop::hdr_preview::Marks;
+    use crate::app::shell::display::HdrDisplay;
+    use crate::rendered::ClipOverlay;
+    let ctx = egui::Context::default();
+    let (mut e, _) = crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+    e.preview.last_fit_edge = 64;
+    e.view.viewport = egui::Vec2::new(16., 12.);
+    let hdr = HdrDisplay {
+        headroom: 4.,
+        potential: 16.,
+        float_surface: true,
+        ..HdrDisplay::default()
+    };
+    e.view.hdr_display = hdr;
+    e.document.edit.setup_mut().hdr.enabled = true;
+    let highlights = ClipOverlay {
+        highlights: true,
+        shadows: false,
+    };
+    e.view.clipping.toggle(ClipSide::Highlights);
+
+    assert!(e.hdr_preview_due().is_ok(), "the master still shows");
+    assert_eq!(e.sdr_clipping(), ClipOverlay::NONE);
+    let due = e.hdr_overlay_due().expect("J's marks over the master");
+    assert_eq!(
+        due.key.marks(),
+        Marks {
+            visualize: false,
+            clipping: highlights,
+        }
+    );
+    assert_eq!(due.key.headroom(), 4.);
+
+    // With Visualize HDR on, the light takes its stop's colors, which the display
+    // changes nothing of.
+    e.view.visualize_hdr = true;
+    let due = e.hdr_overlay_due().unwrap();
+    assert_eq!(
+        due.key.marks(),
+        Marks {
+            visualize: true,
+            clipping: highlights,
+        }
+    );
+    assert_eq!(due.key.headroom(), 1.);
+    e.view.visualize_hdr = false;
+
+    // The shadows' warning alone needs no headroom.
+    e.view.clipping.toggle(ClipSide::Highlights);
+    e.view.clipping.toggle(ClipSide::Shadows);
+    assert_eq!(e.hdr_overlay_due().unwrap().key.headroom(), 1.);
+    e.view.clipping.toggle(ClipSide::Shadows);
+    e.view.clipping.toggle(ClipSide::Highlights);
+
+    // An SDR display: the SDR rendition shows, J's marks are the master's.
+    e.view.hdr_display = HdrDisplay {
+        potential: 1.,
+        ..hdr
+    };
+    assert!(e.hdr_preview_due().is_err());
+    assert_eq!(e.sdr_clipping(), ClipOverlay::NONE);
+    assert_eq!(e.hdr_overlay_due().unwrap().key.headroom(), 1.);
+    e.view.hdr_display = hdr;
+
+    // Beside the edit, a side shows its SDR rendition's warning: the master's marks
+    // are drawn over the photo Develop renders alone, as Visualize HDR's are.
+    use crate::app::develop::before_after::{Axis, Compare, Side};
+    e.document.before = Some(e.document.edit.recipe().clone());
+    e.view.compare = Compare::SideBySide(Axis::LeftRight);
+    e.schedule_sides();
+    assert!(e.hdr_preview_due().is_ok(), "the edit beside Before");
+    assert_eq!(
+        e.hdr_side_due(Side::Before).unwrap_err(),
+        "a visualization is shown"
+    );
+    e.view.compare = Compare::Off;
+
+    // Preview for SDR display, HDR off, or a master refused: the SDR rendition's J.
+    e.view.sdr_preview = true;
+    assert_eq!(e.sdr_clipping(), highlights);
+    assert!(e.hdr_overlay_due().is_err());
+    e.view.sdr_preview = false;
+    e.document.edit.setup_mut().highlights = 20.;
+    assert_eq!(e.sdr_clipping(), highlights);
+    assert!(e.hdr_overlay_due().is_err());
+    assert!(e.hdr_preview_due().is_err(), "drawn into the SDR rendition");
+    e.document.edit.setup_mut().highlights = 0.;
+    e.document.edit.setup_mut().hdr.enabled = false;
+    assert_eq!(e.sdr_clipping(), highlights);
+    assert!(e.hdr_overlay_due().is_err());
+}
+
+/// Whether the master or the SDR rendition judges the clipping warning is a view
+/// change the SDR rendition renders again for, both ways, on an SDR display too,
+/// where the master shows in neither: its warning is drawn into that render.
+#[test]
+fn a_view_change_moving_the_clipping_warning_renders_again() {
+    use crate::app::develop::clipping::ClipSide;
+    let ctx = egui::Context::default();
+    let (mut e, _) = crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+    e.preview.last_fit_edge = 64;
+    e.view.viewport = egui::Vec2::new(16., 12.);
+    e.document.edit.setup_mut().hdr.enabled = true;
+    e.view.clipping.toggle(ClipSide::Highlights);
+    e.schedule();
+    assert!(e.clipping_judges_master());
+    for sdr_preview in [true, false] {
+        let before = e.preview.task.id();
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.view.sdr_preview = sdr_preview);
+        assert_eq!(e.clipping_judges_master(), !sdr_preview);
+        assert_ne!(
+            e.preview.task.id(),
+            before,
+            "Preview for SDR display {sdr_preview}"
+        );
+    }
+    // Turning the warning off and on while the master judges it changes nothing the
+    // SDR rendition draws, but a side beside the edit draws it: it renders again.
+    for _ in 0..2 {
+        let before = e.preview.task.id();
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
+            e.view.clipping.toggle(ClipSide::Highlights)
+        });
+        assert_ne!(e.preview.task.id(), before, "J toggled");
+    }
+}
+
 /// Develop is due to show an HDR edit's master on a display with headroom: the whole
 /// photo in Fit and zoomed out, a 100% region over it zoomed in, of Before alone, and
 /// of each side of Before/After. The SDR rendition shows where the display has none,
 /// the edit is SDR or refused in HDR, the camera's thumbnail shows, or a visualization
-/// is drawn into the render.
+/// is drawn into the render (but the clipping warning, which judges the master).
 #[test]
 fn the_hdr_master_is_due_in_every_view_of_an_hdr_edit() {
     use crate::app::develop::before_after::{Axis, Compare, Side};
@@ -587,8 +727,9 @@ fn the_hdr_master_is_due_in_every_view_of_an_hdr_edit() {
     assert!(e.hdr_preview_due().is_err(), "the camera's thumbnail");
     e.view.compare = Compare::Off;
 
+    // The clipping warning judges the master, drawn over it.
     e.view.clipping.toggle(ClipSide::Highlights);
-    assert!(e.hdr_preview_due().is_err(), "the clipping warning");
+    assert!(e.hdr_preview_due().is_ok(), "the clipping warning");
     e.view.clipping.toggle(ClipSide::Highlights);
 
     e.view.monitor = crate::app::preferences::monitor::MonitorProfile::Srgb;
@@ -762,14 +903,10 @@ fn the_gpus_hdr_master_shows_where_it_was_presented_at_the_headroom_due() {
     e.view.hdr_display.headroom = 8.;
     assert_eq!(e.hdr_presentation(), Presentation::Rendering);
     e.view.hdr_display.headroom = 4.;
-    // Not due (the clipping warning): the SDR rendition, whatever was presented.
-    e.view
-        .clipping
-        .toggle(crate::app::develop::clipping::ClipSide::Highlights);
+    // Not due (Preview for SDR display): the SDR rendition, whatever was presented.
+    e.view.sdr_preview = true;
     assert!(matches!(e.hdr_presentation(), Presentation::Sdr(_)));
-    e.view
-        .clipping
-        .toggle(crate::app::develop::clipping::ClipSide::Highlights);
+    e.view.sdr_preview = false;
     // An SDR picture alone: the CPU's master.
     e.preview.texture = Some(Picture::presented(egui::TextureId::User(1), [16, 12]));
     assert_eq!(e.hdr_presentation(), Presentation::Rendering);

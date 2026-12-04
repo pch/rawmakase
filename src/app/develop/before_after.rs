@@ -559,7 +559,7 @@ impl Editor {
         let max_edge =
             crate::app::develop::workflow::render_edges(&zoom, viewport, &geometry).max_edge;
         let hdr = self
-            .hdr_refused()
+            .hdr_side_refused()
             .and_then(|()| self.hdr_due_for(&image, &recipe, region, max_edge))
             .ok()
             .map(|due| due.key.headroom());

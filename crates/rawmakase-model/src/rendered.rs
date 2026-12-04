@@ -180,6 +180,28 @@ pub fn hdr_stop_color(stops: f32) -> Option<usize> {
     (stops > 1e-3).then(|| (stops.ceil() as usize).clamp(1, 4) - 1)
 }
 
+/// The color Lightroom marks a pixel of an HDR master with above graphics white, in
+/// a slider's threshold view, the clipping warning (J) and Visualize HDR: by its
+/// brightest channel of `master` (linear ProPhoto, 1 = graphics white, after the HDR
+/// limit's `peak`), in [`HdrLight::color`] for a display with `headroom`, or with
+/// `visualize` its stop's color. `None` at or below white. ProPhoto's channels need no
+/// primaries' tolerance at white, so light just above it takes the first stop.
+pub fn hdr_highlight(
+    master: [f32; 3],
+    headroom: f32,
+    peak: f32,
+    visualize: bool,
+) -> Option<[u8; 3]> {
+    let top = master
+        .into_iter()
+        .filter(|v| v.is_finite())
+        .fold(0f32, f32::max);
+    match visualize {
+        true => (top > 1.).then(|| HDR_STOP_COLORS[hdr_stop_color(top.log2()).unwrap_or(0)]),
+        false => HdrLight::of(top, headroom, peak).map(HdrLight::color),
+    }
+}
+
 #[derive(Clone)]
 pub struct Rendered {
     pub width: u32,
