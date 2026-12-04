@@ -606,9 +606,10 @@ impl Editor {
                 whole: gpu_whole,
                 region: gpu_region,
                 region_drawn,
+                cpu_master: false,
             };
-            self.hdr_preview_ui(&painter, rect, g, due, None, gpu);
-            self.hdr_overlay_ui(&painter, rect, g, gpu);
+            let cpu_master = self.hdr_preview_ui(&painter, rect, g, due, None, gpu);
+            self.hdr_overlay_ui(&painter, rect, g, GpuHdr { cpu_master, ..gpu });
         }
         if self.view.compare.renders_before_alone() {
             before_after::caption(ui, self.view.backdrop, rect, panes.after, "Before");
@@ -1367,6 +1368,9 @@ pub(in crate::app) struct GpuHdr {
     pub(in crate::app) region: Option<crate::app::worker::HdrTexture>,
     /// Whether the 100% region was drawn at all, the GPU's master over it or not.
     pub(in crate::app) region_drawn: bool,
+    /// Whether the CPU's master of the part due was drawn over it
+    /// ([`Editor::hdr_preview_ui`]): then nothing under it shows.
+    pub(in crate::app) cpu_master: bool,
 }
 
 /// Why a side shows its SDR rendition when its settings have HDR off.
@@ -1750,8 +1754,9 @@ impl crate::app::Editor {
     /// until the render for the part due lands.
     pub(in crate::app) fn cpu_overlay_needed(&self, due: &HdrDue, gpu: GpuHdr) -> bool {
         use crate::app::develop::hdr_preview::Part;
-        let coming = self.hdr_render_pending() && self.gpu_presents_master();
+        let coming = self.hdr_render_pending() && self.gpu_presented_for(due);
         let under = match (due.key.part(), self.preview.mode) {
+            _ if gpu.cpu_master => None,
             (Part::Region(due), TextureMode::Region(drawn)) if due == drawn && gpu.region_drawn => {
                 gpu.region
             }
@@ -1766,17 +1771,25 @@ impl crate::app::Editor {
     fn hdr_render_pending(&self) -> bool {
         self.preview.last_hdr != self.hdr_job() || self.preview.task.is_running()
     }
-    /// Whether the GPU presented the edit's master at the headroom due, whatever its
-    /// marks: it renders the master, and its render for what is due brings it.
-    fn gpu_presents_master(&self) -> bool {
-        let Ok(due) = self.hdr_preview_due() else {
+    /// Whether the GPU presented the edit's master for the part `due` names, where it
+    /// is drawn and at the headroom due, whatever its marks: the GPU renders that
+    /// part, and its render for what is due brings it. A kept whole frame says
+    /// nothing of a region the CPU renders.
+    fn gpu_presented_for(&self, due: &HdrDue) -> bool {
+        use crate::app::develop::hdr_preview::Part;
+        let Ok(preview) = self.hdr_preview_due() else {
             return false;
         };
-        [&self.preview.texture, &self.preview.region]
-            .into_iter()
-            .flatten()
-            .filter_map(crate::app::develop::state::Picture::hdr)
-            .any(|h| h.headroom == due.key.headroom())
+        let picture = match (due.key.part(), self.preview.mode) {
+            (Part::Region(due), TextureMode::Region(drawn)) if due == drawn => {
+                self.preview.region.as_ref()
+            }
+            (Part::Whole(_), TextureMode::Whole) => self.preview.texture.as_ref(),
+            _ => None,
+        };
+        picture
+            .and_then(crate::app::develop::state::Picture::hdr)
+            .is_some_and(|h| h.headroom == preview.key.headroom())
     }
     /// Whether the CPU's master `due` of `side` (the edit's, `None`) is to be asked
     /// for: not where the GPU drew it (`gpu`), nor, for the edit, while the GPU's
@@ -1793,7 +1806,7 @@ impl crate::app::Editor {
             Part::Region(_) => gpu.region.is_some(),
             Part::Whole(_) => gpu.whole.is_some(),
         };
-        let coming = side.is_none() && self.hdr_render_pending() && self.gpu_presents_master();
+        let coming = side.is_none() && self.hdr_render_pending() && self.gpu_presented_for(due);
         !drawn && !coming
     }
     /// The GPU's master drawn over all of the part the overlay `due` names.
@@ -1912,7 +1925,7 @@ impl crate::app::Editor {
     /// 100% region. Each draws once its preview for exactly this edit, part and
     /// headroom is there; the SDR rendition shows until then. What a side leaves
     /// unused is released when the frame ends ([`crate::app::develop::hdr_preview::HdrPreview::sweep`]). Asks for EDR (`ViewState::hdr_shown`) whenever a master is due and
-    /// hasn't failed.
+    /// hasn't failed. Whether the CPU's master of the part due was drawn.
     pub(in crate::app) fn hdr_preview_ui(
         &mut self,
         painter: &egui::Painter,
@@ -1921,7 +1934,7 @@ impl crate::app::Editor {
         due: Result<HdrDue, &'static str>,
         side: Option<Side>,
         gpu: GpuHdr,
-    ) {
+    ) -> bool {
         // A slider's threshold view of the master marks the light the display shows
         // by its headroom, which macOS reports only while EDR is asked for, and the
         // master shows again when the slider is let go.
@@ -1932,15 +1945,15 @@ impl crate::app::Editor {
             self.view.hdr_shown = true;
         }
         let Ok(due) = due else {
-            return;
+            return false;
         };
         // Where the GPU drew the master, or brings it, no CPU master is asked for.
         if !self.cpu_master_needed(&due, side, gpu) {
             self.view.hdr_shown = true;
-            return;
+            return false;
         }
         let Some(state) = self.render_state.clone() else {
-            return;
+            return false;
         };
         let (slot, other) = due.slots(side);
         self.hdr_preview
@@ -1971,6 +1984,7 @@ impl crate::app::Editor {
         if self.hdr_preview.failure(slot, &due.key).is_none() {
             self.view.hdr_shown = true;
         }
+        shown
     }
 }
 

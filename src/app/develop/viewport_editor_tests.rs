@@ -638,6 +638,7 @@ fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
         whole: drawn(e, &e.preview.texture),
         region: None,
         region_drawn: false,
+        cpu_master: false,
     };
     let due = e.hdr_overlay_due().unwrap();
     let presented = |marks| {
@@ -717,6 +718,7 @@ fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
         whole: drawn(e, &e.preview.texture),
         region: drawn(e, &e.preview.region),
         region_drawn: true,
+        cpu_master: false,
     };
     assert!(e.gpu_marks_shown(&due, zoomed(&e)), "the region due");
     let held = GpuHdr {
@@ -743,6 +745,7 @@ fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
         whole: drawn(&e, &e.preview.texture),
         region: None,
         region_drawn: false,
+        cpu_master: false,
     };
     assert!(
         !e.cpu_overlay_needed(&due, kept),
@@ -764,6 +767,41 @@ fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
         ..kept
     };
     assert!(e.cpu_overlay_needed(&due, plain));
+    // A region render that failed leaves the kept frame in its mode; the CPU's master
+    // of the region drawn over it hides its marks, so the CPU draws the region's.
+    e.preview.texture = presented(Some(marks));
+    e.preview.mode = TextureMode::Whole;
+    let failed = GpuHdr {
+        whole: drawn(&e, &e.preview.texture),
+        ..kept
+    };
+    assert!(
+        !e.cpu_overlay_needed(&due, failed),
+        "the kept frame's marks"
+    );
+    let covered = GpuHdr {
+        cpu_master: true,
+        ..failed
+    };
+    assert!(e.cpu_overlay_needed(&due, covered), "over the CPU's master");
+    // A region the CPU renders (grain, say) under a kept GPU frame: a render of the
+    // same view doesn't wait for the GPU, which doesn't render that region.
+    e.preview.mode = TextureMode::Region(region);
+    e.preview.region = Some(Picture::presented(egui::TextureId::User(3), [16, 12]));
+    e.schedule();
+    assert!(e.preview.task.is_running());
+    let cpu_region = GpuHdr {
+        whole: drawn(&e, &e.preview.texture),
+        region: None,
+        region_drawn: true,
+        cpu_master: false,
+    };
+    let preview = e.hdr_preview_due().unwrap();
+    assert!(
+        e.cpu_master_needed(&preview, None, cpu_region),
+        "its master"
+    );
+    assert!(e.cpu_overlay_needed(&due, cpu_region), "its marks");
 }
 
 /// A toggle of J or Visualize HDR, in the frame it happens, before the edit's render
@@ -807,6 +845,7 @@ fn a_toggle_of_hdr_marks_waits_for_the_gpus_render() {
         ),
         region: None,
         region_drawn: false,
+        cpu_master: false,
     };
     // The GPU's master, no marks, its render landed.
     e.schedule();
@@ -1181,6 +1220,7 @@ fn the_gpus_hdr_master_shows_where_it_was_presented_at_the_headroom_due() {
             whole: Some(hdr),
             region: None,
             region_drawn: false,
+            cpu_master: false,
         };
         let due = e.hdr_preview_due();
         e.hdr_preview_ui(&painter, ui.max_rect(), &g, due, None, gpu);
