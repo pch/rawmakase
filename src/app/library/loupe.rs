@@ -350,7 +350,7 @@ impl Loupe {
 /// The stored Standard preview of an offline RAW, else its 1:1 preview.
 fn stored(path: &std::path::Path, identity: &str) -> anyhow::Result<image::RgbImage> {
     use crate::catalog::preview_cache::PreviewKind;
-    let cache = crate::environment::previews().open()?;
+    let cache = crate::catalog_environment::previews().open()?;
     match cache.load_sized(path, identity, PreviewKind::Standard)? {
         Some(image) => Ok(image),
         None => cache

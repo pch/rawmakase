@@ -401,7 +401,7 @@ impl Catalog {
                 }
             }
         }
-        copy.db.write(|w| {
+        copy.db.write_immediate(|w| {
             for id in &leave {
                 super::copies::delete_photo(w, *id)?;
             }

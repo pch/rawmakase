@@ -123,7 +123,10 @@ pub(in crate::app) fn in_edit_frame(
 ) {
     let frame = editor.begin_edit_frame();
     action(editor);
-    editor.finish_edit_frame(frame, ctx);
+    editor.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(ctx),
+    );
 }
 
 /// A catalog of two photos, A and B, the latter rated 2, in an editor.
@@ -220,7 +223,10 @@ pub(in crate::app) fn controls_frame(
         |ui| {
             let frame = editor.begin_edit_frame();
             egui::CentralPanel::default().show(ui, |ui| editor.controls(ui));
-            editor.finish_edit_frame(frame, ui.ctx());
+            editor.finish_edit_frame(
+                frame,
+                crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+            );
         },
     );
     output.textures_delta.clear();
@@ -265,12 +271,9 @@ pub(in crate::app) fn community_editor(ctx: &egui::Context, model: &str, rendere
         },
         ..Default::default()
     });
-    ctx.data_mut(|d| {
-        d.insert_temp(
-            egui::Id::new(("adobe-profiles", "Fujifilm", model)),
-            Vec::<std::path::PathBuf>::new(),
-        );
-    });
+    editor
+        .adobe_profiles
+        .insert(("Fujifilm".into(), model.into()), Vec::new());
     // Nor on the profile library's files.
     editor.assume_catalogue_profiles_available();
     editor

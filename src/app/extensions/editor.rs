@@ -80,12 +80,8 @@ impl Editor {
     /// Starts the extension host on the user's data folder, with the key map
     /// taking up the enabled extensions' commands. Only `Editor::new` calls
     /// it: a test editor's host stays inert.
-    pub(in crate::app) fn start_extensions(&mut self, ctx: &eframe::egui::Context) {
-        let wake = ctx.clone();
-        self.extensions = Host::start(
-            &crate::environment::data_dir(),
-            std::sync::Arc::new(move || wake.request_repaint()),
-        );
+    pub(in crate::app) fn start_extensions(&mut self, _ctx: &eframe::egui::Context) {
+        self.extensions = Host::start(&crate::environment::data_dir(), self.wake.clone());
         self.sync_extension_commands();
         for error in self.extensions.take_errors() {
             self.messages.warn(format!("Extensions: {error}"));
@@ -102,16 +98,23 @@ impl Editor {
 
     /// One frame's work of the extension host: what programs sent, their
     /// requests answered, and the editor's changes told to them.
-    pub(in crate::app) fn extensions_frame(&mut self, ctx: &eframe::egui::Context) {
+    #[allow(dead_code)]
+    pub(in crate::app) fn extensions_frame(&mut self, _ctx: &eframe::egui::Context) {
+        self.extensions_frame_at(Instant::now());
+    }
+
+    /// [`Self::extensions_frame`] evaluated at `now`, recording any next poll
+    /// deadline into the editor's schedule accumulator.
+    pub(in crate::app) fn extensions_frame_at(&mut self, now: Instant) {
         let lost = self.extensions.take_lost_deliveries();
         self.extension_outcomes(lost);
         if !self.extensions.active() {
             return;
         }
-        let (outcomes, next) = self.extensions_poll(Instant::now());
+        let (outcomes, next) = self.extensions_poll(now);
         self.extension_outcomes(outcomes);
         if let Some(next) = next {
-            ctx.request_repaint_after(next.saturating_duration_since(Instant::now()));
+            self.schedule_at(next);
         }
     }
 
@@ -155,6 +158,7 @@ impl Editor {
             && !self.extensions.device_current(session, device, epoch)
         {
             self.automation.end_turn();
+            self.finish_gesture();
         }
     }
 
@@ -463,34 +467,38 @@ impl Editor {
         if !self.activity.begin_dialog() {
             return;
         }
-        let ctx = self.context.clone();
-        crate::app::task::spawn(
-            self.tx.clone(),
-            ctx,
-            move |tx| {
-                let chosen = match &target {
-                    PathTarget::Package => rfd::FileDialog::new()
-                        .add_filter("RAWmakase extension", &["rmext"])
-                        .pick_file(),
-                    PathTarget::Folder
-                    | PathTarget::Setting { folder: true, .. }
-                    | PathTarget::Control { folder: true, .. } => {
-                        rfd::FileDialog::new().pick_folder()
-                    }
-                    PathTarget::Control { extensions, .. } if !extensions.is_empty() => {
-                        rfd::FileDialog::new()
-                            .add_filter("Files", extensions)
-                            .pick_file()
-                    }
-                    PathTarget::Setting { .. } | PathTarget::Control { .. } => {
-                        rfd::FileDialog::new().pick_file()
-                    }
-                };
-                let _ = tx.send(Event::Extensions(Box::new(Done::Chosen(target, chosen))));
+        use crate::app::shell::host::{FileFilter, HostRequest};
+        let request = match &target {
+            PathTarget::Package => HostRequest::PickFile {
+                title: None,
+                directory: None,
+                filters: vec![FileFilter::new("RAWmakase extension", &["rmext"])],
+                multiple: false,
             },
-            |tx, _| {
-                let _ = tx.send(Event::DialogClosed);
+            PathTarget::Folder
+            | PathTarget::Setting { folder: true, .. }
+            | PathTarget::Control { folder: true, .. } => HostRequest::PickFolder {
+                title: None,
+                directory: None,
             },
+            PathTarget::Control { extensions, .. } if !extensions.is_empty() => {
+                HostRequest::PickFile {
+                    title: None,
+                    directory: None,
+                    filters: vec![FileFilter::new("Files", extensions)],
+                    multiple: false,
+                }
+            }
+            PathTarget::Setting { .. } | PathTarget::Control { .. } => HostRequest::PickFile {
+                title: None,
+                directory: None,
+                filters: Vec::new(),
+                multiple: false,
+            },
+        };
+        self.request_file_dialog(
+            request,
+            crate::app::shell::dialogs::DialogPurpose::Extension(target),
         );
     }
 

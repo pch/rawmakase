@@ -1,39 +1,253 @@
-use super::{
-    Event, Latest, Pane, Preview, RenderJob, RenderStage, RetiredTextures, ScopeFrame, TaskKind,
-    send,
-};
+//! Window-free 4-lane preview render worker and UI-agnostic [`PreviewSurface`] seam.
+use crate::app::task::lifecycle::Stopping;
+use crate::app::worker::latest::{Latest, panic_message};
+use crate::camera_data::CameraImage;
+use crate::develop::draft::{Drafts, draft_edge};
 use crate::model::recipe::Recipe;
 use crate::{
     color_management,
     develop::{self, gpu, quality::Output},
 };
-use eframe::{egui, egui_wgpu};
 use rawmakase_cancel::Cancel;
 use std::{
-    collections::HashMap,
     path::PathBuf,
-    sync::{Arc, atomic::Ordering, mpsc::Sender},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Instant,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RenderStage {
+    Draft,
+    Fit,
+    Region,
+}
+impl RenderStage {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Draft => "Draft • refining",
+            Self::Fit => "Fit • full quality",
+            Self::Region => "100% • full quality",
+        }
+    }
+}
+
+/// Which view of the edit a render is for: the edit itself, the Before beside it
+/// in Lightroom's Before/After views, the reference photo, or the magnifier's
+/// 100% region over a fitted photo. Each has its own render lane and caches, so
+/// an edit renders only the After.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Pane {
+    #[default]
+    After,
+    Before,
+    /// The reference photo, in its panel beside the edit.
+    Reference,
+    Magnifier,
+}
+
+/// What is drawn over (or instead of) the rendered photo.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Overlay {
+    #[default]
+    None,
+    /// Visualize Spots with its threshold (0–1).
+    Spots(f32),
+    /// The mask at this index of the recipe's masks, tinted with this color and
+    /// opacity.
+    Mask {
+        index: usize,
+        color: [u8; 3],
+        opacity: f32,
+    },
+    /// A Sharpening slider's grayscale view while it is held with Alt, in place
+    /// of the photo.
+    Sharpening(crate::develop::sharpening::SharpeningPreview),
+    /// A Basic tone slider's threshold view of this end while it is held with
+    /// Alt, in place of the photo (`PreviewRenderer::set_threshold`), judging an
+    /// edit's HDR master as this says, or its SDR rendition when `None`
+    /// (`PreviewRenderer::set_threshold_hdr`).
+    Threshold(
+        crate::rendered::ClipSide,
+        Option<crate::develop::HdrThreshold>,
+    ),
+}
+impl Overlay {
+    /// Whether a render with it measures the edit: its histogram is the photo's. Not
+    /// a Sharpening view's, which renders the photo before sharpening, nor an HDR
+    /// master's threshold view's, which comes unjudged as the HDR histogram measures
+    /// the master apart. A threshold view of the SDR rendition is judged from the
+    /// render it shows, so the histogram stays live while it is held.
+    pub(crate) fn measures(self) -> bool {
+        !matches!(self, Self::Sharpening(_) | Self::Threshold(_, Some(_)))
+    }
+    /// Whether it is shown in place of the photo, so the render is no measure of the
+    /// edit: no thumbnail, minimap, samples or vectorscope come from it, and no
+    /// clipping warnings show. Its histogram may still be the photo's
+    /// ([`Self::measures`]).
+    pub(crate) fn replaces_photo(self) -> bool {
+        matches!(self, Self::Sharpening(_) | Self::Threshold(..))
+    }
+}
+
+/// A rendered frame of the whole photo as the vectorscope measures it: the finished
+/// SDR rendition, encoded sRGB without overlays or monitor profile, box-reduced to
+/// [`SCOPE_EDGE`] (`quality::reduced`, or the GPU's reduction of the presented frame).
+/// Shared, as one frame is kept by the renderer, the preview and the vectorscope's job.
+pub(crate) type ScopeFrame = Arc<crate::rendered::Rendered>;
+
+/// Long edge of the vectorscope's reduced copy ([`ScopeFrame`]).
+pub(in crate::app) const SCOPE_EDGE: u32 = 512;
+
+/// An HDR master's preview presented on the GPU (`PreviewRenderer::render_hdr_to`):
+/// extended sRGB half floats held to `headroom`, the display headroom it was
+/// rendered for, pinned by an owned [`gpu::TextureLease`].
+#[derive(Clone, Debug)]
+pub(crate) struct GpuHdrLease {
+    pub texture: gpu::TextureLease,
+    pub headroom: f32,
+}
+
+/// A rendered preview handed from the render worker to the frontend.
+///
+/// UI-agnostic: carries either CPU 8-bit display bytes, ref-counted GPU texture
+/// leases, or a GPU-finished 8-bit RGBA readback.
+pub(crate) enum PreviewSurface {
+    /// Rendered on the CPU: display bytes for a frontend texture upload.
+    CpuRgb8 {
+        image: crate::rendered::Rendered,
+        display_rgb: Vec<u8>,
+        /// The minimap's copy, for whole-photo views.
+        navigator: Option<image::RgbImage>,
+    },
+    /// Presented on the GPU into ref-counted pooled textures.
+    ///
+    /// Holding each [`gpu::TextureLease`] keeps its pooled slot pinned so the
+    /// engine's presenter never overwrites it while in flight or displayed.
+    GpuLease {
+        sdr: gpu::TextureLease,
+        navigator: Option<gpu::TextureLease>,
+        /// The HDR master's preview of the same view, when the job asked for it
+        /// (`RenderJob::hdr`) and the GPU rendered it.
+        hdr: Option<GpuHdrLease>,
+    },
+    /// Finished on the GPU and read back as 8-bit RGBA (`gpu::Display::pixels`),
+    /// for callers that upload pixels instead of sharing a GPU device.
+    #[allow(dead_code)]
+    ReadbackRgba8 {
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
+}
+
+pub(crate) struct RenderJob {
+    pub id: u64,
+    pub pane: Pane,
+    pub image: Arc<CameraImage>,
+    pub max_edge: u32,
+    pub cancel: Arc<AtomicBool>,
+    pub recipe: Recipe,
+    pub region: Option<[u32; 4]>,
+    pub monitor: Option<PathBuf>,
+    /// The clipping warnings painted over the shown pixels.
+    pub clipping: crate::rendered::ClipOverlay,
+    /// Update the minimap's copy (Fit views).
+    pub navigator: bool,
+    /// Also produce a library thumbnail of the result.
+    pub thumbnail: bool,
+    /// Also return the shown pixels, for the white balance selector's loupe.
+    pub samples: bool,
+    /// Also return the whole photo reduced for the vectorscope
+    /// ([`ScopeFrame`]), with every frame of it and with a 100% region's
+    /// whole-photo histogram.
+    pub scope: bool,
+    pub overlay: Overlay,
+    /// The photo's AI Denoise source when the recipe renders it, as the job started.
+    pub ai: Option<crate::develop::AiSource>,
+    /// Also present the HDR master's preview, held to this display headroom: where
+    /// the viewport is due to show the master (`Editor::hdr_preview_due`).
+    pub hdr: Option<f32>,
+    /// Crop override for negative measurements while the Crop tool renders uncropped.
+    pub measure_crop: Option<crate::develop::MeasureCrop>,
+}
+
+/// Output emitted by the preview render worker, independent of the app's outer
+/// event enum.
+pub(in crate::app) enum RenderEvent {
+    Rendered {
+        id: u64,
+        pane: Pane,
+        preview: PreviewSurface,
+        histogram: Box<crate::rendered::Histogram>,
+        /// A reduced copy for the library, without overlays, when the job asked for one.
+        thumbnail: Option<image::RgbImage>,
+        /// The shown pixels without overlays or monitor profile, when the job asked.
+        samples: Option<image::RgbImage>,
+        /// The whole photo for the vectorscope, when the job asked and this is a
+        /// render of the whole photo.
+        scope: Option<ScopeFrame>,
+        stage: RenderStage,
+        status: String,
+    },
+    /// The whole photo's histogram, for a render that showed a 100% region, and
+    /// its frame for the vectorscope when the job asked.
+    Histogram {
+        id: u64,
+        histogram: Box<crate::rendered::Histogram>,
+        scope: Option<ScopeFrame>,
+    },
+    Failed {
+        id: u64,
+        pane: Pane,
+        error: String,
+    },
+}
+
+/// Shared `wgpu` device handed in by a frontend (such as `egui-wgpu`) so previews
+/// present directly into textures the frontend can bind without copying.
+#[derive(Clone)]
+pub(in crate::app) struct SharedGpuDevice {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub adapter: wgpu::AdapterInfo,
+}
+
 #[derive(Clone)]
 pub(in crate::app) enum RenderBackend {
     /// The CPU, for headless tests.
     #[cfg(test)]
     Cpu,
-    /// The GPU; with the UI's render state, previews are presented into textures
-    /// the viewport draws, and otherwise read back from a device of their own.
-    Gpu(Option<egui_wgpu::RenderState>),
+    /// Dedicated GPU compute device opened via [`gpu::Processor::new`] (no
+    /// `SURFACE` lock or 2 ms poll slicing). When `present_leases` is `false`,
+    /// renders compute-only and returns [`PreviewSurface::CpuRgb8`]; when `true`,
+    /// presents into [`PreviewSurface::GpuLease`].
+    GpuDedicated { present_leases: bool },
+    /// Shared GPU device provided by the frontend (`gpu::Processor::with_device`),
+    /// presenting directly into [`PreviewSurface::GpuLease`].
+    GpuShared(Box<SharedGpuDevice>),
 }
+
+impl RenderBackend {
+    fn presents_leases(&self) -> bool {
+        match self {
+            #[cfg(test)]
+            Self::Cpu => false,
+            Self::GpuDedicated { present_leases } => *present_leases,
+            Self::GpuShared(_) => true,
+        }
+    }
+}
+
 /// Long edges of the minimap's and the library thumbnail's copies.
 const NAVIGATOR: u32 = 360;
 const THUMBNAIL: u32 = 640;
-use crate::develop::draft::{Drafts, draft_edge};
-/// The long edge of the vectorscope's copy ([`ScopeFrame`]).
-const SCOPE: u32 = crate::app::develop::vectorscope::EDGE;
 
 /// CPU pixels of the whole photo as the vectorscope measures them ([`ScopeFrame`]).
 fn scope_frame(out: &crate::rendered::Rendered) -> ScopeFrame {
-    Arc::new(develop::quality::reduced(out, SCOPE))
+    Arc::new(develop::quality::reduced(out, SCOPE_EDGE))
 }
 /// A presented frame's copy for the vectorscope, read back as 8-bit RGB.
 fn scope_bytes((width, height, rgb): (u32, u32, Vec<u8>)) -> ScopeFrame {
@@ -56,12 +270,12 @@ fn scope_bytes((width, height, rgb): (u32, u32, Vec<u8>)) -> ScopeFrame {
 /// it showed (its decode and recovered copy, 1.4 GB of a 61-megapixel photo)
 /// until that pane rendered that view again, whatever was opened since.
 #[derive(Clone)]
-struct Origin(std::sync::Weak<crate::camera_data::CameraImage>);
+struct Origin(std::sync::Weak<CameraImage>);
 impl Origin {
-    fn of(image: &Arc<crate::camera_data::CameraImage>) -> Self {
+    fn of(image: &Arc<CameraImage>) -> Self {
         Self(Arc::downgrade(image))
     }
-    fn is(&self, image: &Arc<crate::camera_data::CameraImage>) -> bool {
+    fn is(&self, image: &Arc<CameraImage>) -> bool {
         std::ptr::eq(self.0.as_ptr(), Arc::as_ptr(image))
     }
     /// A photo's AI Denoise source, if it renders with one.
@@ -78,6 +292,31 @@ impl Origin {
     }
 }
 
+/// Weak reference to a cached pooled GPU texture and the generation written into it.
+///
+/// Stored weakly inside [`PaneState`] so caching a previous view never pins a
+/// pooled texture against reuse once the frontend drops its own lease.
+struct CachedLease {
+    weak: gpu::WeakTextureId,
+    generation: u64,
+}
+impl CachedLease {
+    fn of(lease: &gpu::TextureLease) -> Self {
+        Self {
+            weak: lease.weak_id(),
+            generation: lease.generation(),
+        }
+    }
+    fn upgrade(&self, gpu: &gpu::Processor) -> Option<gpu::TextureLease> {
+        gpu.lease_if_intact(&self.weak, self.generation)
+    }
+}
+
+struct CachedHdrLease {
+    lease: CachedLease,
+    headroom: f32,
+}
+
 /// A finished render and the view it shows.
 struct Shown {
     image: Origin,
@@ -89,7 +328,7 @@ struct Shown {
     clipping: crate::rendered::ClipOverlay,
     monitor: Option<PathBuf>,
     navigator: bool,
-    overlay: super::Overlay,
+    overlay: Overlay,
     /// Whether its pixels were judged ([`judged`]).
     judged: bool,
     out: Shot,
@@ -106,18 +345,24 @@ fn judged(job: &RenderJob) -> bool {
 enum Shot {
     /// Pixels, and the photo judged in Melissa RGB.
     Pixels(crate::rendered::Rendered, crate::rendered::Judged),
-    /// A presented frame, valid while its texture still holds `generation`, and its
-    /// HDR master's, valid likewise.
+    /// A presented frame, valid while its pooled texture leases still hold their
+    /// generations.
     Frame {
-        texture: wgpu::Texture,
-        generation: u64,
-        /// The minimap's copy, valid likewise.
-        navigator: Option<Box<(wgpu::Texture, u64)>>,
-        preview: Presented,
+        sdr: CachedLease,
+        navigator: Option<CachedLease>,
+        hdr: Option<CachedHdrLease>,
         histogram: Box<crate::rendered::Histogram>,
         /// The vectorscope's copy, when the job that rendered it asked.
         scope: Option<ScopeFrame>,
-        hdr: Option<Box<(wgpu::Texture, u64)>>,
+    },
+}
+enum CachedHit {
+    Pixels(crate::rendered::Rendered, crate::rendered::Judged),
+    Lease {
+        preview: PreviewSurface,
+        has_hdr: bool,
+        histogram: Box<crate::rendered::Histogram>,
+        scope: Option<ScopeFrame>,
     },
 }
 /// Renders an HDR master's preview for a display headroom, onto a display.
@@ -143,8 +388,10 @@ impl Shown {
             out,
         }
     }
-    /// The same photo, view and edit, with pixels that are still there.
-    fn matches(&self, job: &RenderJob, gpu: Option<&gpu::Processor>) -> bool {
+    /// Returns the cached output if it still matches `job` and (for GPU frames)
+    /// all pooled textures still hold their exact generations, minting fresh
+    /// strong [`gpu::TextureLease`]s before sending them to the frontend.
+    fn cached_hit(&self, job: &RenderJob, gpu: Option<&gpu::Processor>) -> Option<CachedHit> {
         let same = self.image.is(&job.image)
             && Origin::is_ai(&self.ai, &job.ai)
             && self.max_edge == job.max_edge
@@ -152,126 +399,90 @@ impl Shown {
             && self.recipe == job.recipe
             && self.measure_crop == job.measure_crop
             && self.overlay == job.overlay;
+        if !same {
+            return None;
+        }
         match &self.out {
             // Pixels rendered unjudged serve only a job that judges nothing either.
-            Shot::Pixels(..) => same && (self.judged || !judged(job)),
+            Shot::Pixels(out, judged_) => (self.judged || !judged(job))
+                .then(|| CachedHit::Pixels(out.clone(), judged_.clone())),
             Shot::Frame {
-                texture,
-                generation,
+                sdr,
                 navigator,
-                preview,
-                scope,
                 hdr,
-                ..
+                histogram,
+                scope,
             } => {
-                let held = |texture, generation| {
-                    gpu.and_then(|g| g.generation(texture)) == Some(generation)
-                };
                 // A cached frame kept no loupe samples.
-                same && !job.samples
+                if job.samples
                     // Its vectorscope copy, when one is asked for: none is read
                     // back from a kept frame. A region has none: the whole
                     // photo's comes with its histogram.
-                    && (scope.is_some() || !job.scope || self.region.is_some())
-                    && self.clipping == job.clipping
-                    && self.monitor == job.monitor
-                    && self.navigator == job.navigator
-                    && held(texture, *generation)
-                    && navigator.as_deref().is_none_or(|(t, g)| held(t, *g))
+                    || !(scope.is_some() || !job.scope || self.region.is_some())
+                    || self.clipping != job.clipping
+                    || self.monitor != job.monitor
+                    || self.navigator != job.navigator
                     // The HDR master's preview at the headroom asked for, or none.
-                    && preview.hdr.map(|h| h.headroom) == job.hdr
-                    && hdr.as_deref().is_none_or(|(t, g)| held(t, *g))
-            }
-        }
-    }
-}
-/// A presented frame's textures as the UI names them.
-#[derive(Clone, Copy)]
-struct Presented {
-    id: egui::TextureId,
-    size: [usize; 2],
-    navigator: Option<(egui::TextureId, [usize; 2])>,
-    hdr: Option<super::HdrTexture>,
-}
-impl Presented {
-    /// As sent in the frame numbered `published` ([`Published::send`]).
-    fn preview(self, published: u64) -> Preview {
-        Preview::Texture {
-            id: self.id,
-            size: self.size,
-            navigator: self.navigator,
-            hdr: self.hdr,
-            published,
-        }
-    }
-}
-/// The status line's name for where a presented frame rendered: with its HDR
-/// master's preview when one came with it.
-fn gpu_label(presented: &Presented) -> &'static str {
-    if presented.hdr.is_some() {
-        "GPU HDR"
-    } else {
-        "GPU"
-    }
-}
-/// egui's names for the textures frames are presented into.
-struct Textures {
-    state: egui_wgpu::RenderState,
-    ids: HashMap<wgpu::Texture, egui::TextureId>,
-}
-impl Textures {
-    fn id(&mut self, texture: &wgpu::Texture) -> (egui::TextureId, [usize; 2]) {
-        let size = [texture.width() as usize, texture.height() as usize];
-        let id = *self.ids.entry(texture.clone()).or_insert_with(|| {
-            self.state.renderer.write().register_native_texture(
-                &self.state.device,
-                &texture.create_view(&Default::default()),
-                wgpu::FilterMode::Linear,
-            )
-        });
-        (id, size)
-    }
-    /// Unregisters textures the GPU dropped; the UI shows newer frames by then.
-    fn release(&mut self, textures: Vec<wgpu::Texture>) {
-        for texture in textures {
-            if let Some(id) = self.ids.remove(&texture) {
-                self.state.renderer.write().free_texture(&id);
+                    || hdr.as_ref().map(|h| h.headroom) != job.hdr
+                {
+                    return None;
+                }
+                let gpu = gpu?;
+                let sdr = sdr.upgrade(gpu)?;
+                let navigator = match navigator {
+                    Some(nav) => Some(nav.upgrade(gpu)?),
+                    None => None,
+                };
+                let hdr = match hdr {
+                    Some(h) => Some(GpuHdrLease {
+                        texture: h.lease.upgrade(gpu)?,
+                        headroom: h.headroom,
+                    }),
+                    None => None,
+                };
+                let has_hdr = hdr.is_some();
+                Some(CachedHit::Lease {
+                    preview: PreviewSurface::GpuLease {
+                        sdr,
+                        navigator,
+                        hdr,
+                    },
+                    has_hdr,
+                    histogram: histogram.clone(),
+                    scope: scope.clone(),
+                })
             }
         }
     }
 }
 
+/// The status line's name for where a presented frame rendered: with its HDR
+/// master's preview when one came with it.
+fn gpu_label(has_hdr: bool) -> &'static str {
+    if has_hdr { "GPU HDR" } else { "GPU" }
+}
+
 /// The preview renderer: one thread, with a lane for the edit, one for Before, one
 /// for the reference photo and one for the magnifier, so each keeps its latest job
 /// and the edit's goes first.
-pub(crate) struct Renderer {
-    lanes: Latest<RenderJob>,
-    /// The number of the last presented frame the UI handled.
-    seen: u64,
-}
+pub(crate) struct Renderer(Latest<RenderJob>);
 /// The renderer's lanes: one per [`Pane`].
 const LANES: usize = 4;
 impl Renderer {
     /// Stops rendering once the current job is done.
-    pub(in crate::app) fn stop(&mut self) -> crate::app::task::Stopping {
-        self.lanes.stop()
-    }
-    /// Notes that the UI handled the presented frame numbered `published`, taken or
-    /// ignored: jobs queued after it may write that frame's textures unless drawn.
-    pub(in crate::app) fn seen(&mut self, published: u64) {
-        self.seen = self.seen.max(published);
+    pub(in crate::app) fn stop(&mut self) -> Stopping {
+        self.0.stop()
     }
     /// Queues `job` as its pane's latest. Returns the id of the pane's job it replaced,
     /// which never runs and so never reports.
-    pub(crate) fn submit(&self, mut job: RenderJob) -> Option<u64> {
-        job.seen = self.seen;
+    pub(crate) fn submit(&self, job: RenderJob) -> Option<u64> {
         let lane = match job.pane {
             Pane::After => 0,
             Pane::Before => 1,
             Pane::Reference => 2,
             Pane::Magnifier => 3,
         };
-        self.lanes.submit_to(lane, job).map(|replaced| replaced.id)
+        self.0.submit_to(lane, job).map(|replaced| replaced.id)
     }
 }
 
@@ -279,75 +490,45 @@ impl Renderer {
 /// `release` sends or closes, rendering nothing: for tests of what the UI asks for.
 #[cfg(test)]
 pub(in crate::app) fn holding(
-    taken: Sender<u64>,
+    taken: std::sync::mpsc::Sender<u64>,
     release: std::sync::mpsc::Receiver<()>,
 ) -> Renderer {
-    Renderer {
-        lanes: Latest::with_lanes(LANES, move |job: RenderJob| {
-            let _ = taken.send(job.id);
-            let _ = release.recv();
-        }),
-        seen: 0,
-    }
+    Renderer(Latest::with_lanes(LANES, move |job: RenderJob| {
+        let _ = taken.send(job.id);
+        let _ = release.recv();
+    }))
 }
 
-/// A CPU-only renderer, for headless tests.
-#[cfg(test)]
-pub(crate) fn renderer(tx: Sender<Event>, ctx: egui::Context) -> Renderer {
-    renderer_with_backend(tx, ctx, RenderBackend::Cpu)
-}
-pub(in crate::app) fn renderer_with_backend(
-    tx: Sender<Event>,
-    ctx: egui::Context,
+/// Starts the 4-lane render worker emitting UI-agnostic [`RenderEvent`]s.
+pub(in crate::app) fn start(
+    emit: impl Fn(RenderEvent) + Send + 'static,
     backend: RenderBackend,
 ) -> Renderer {
     let mut state = RendererState::default();
-    let lanes = Latest::with_lanes(LANES, move |job: RenderJob| {
+    Renderer(Latest::with_lanes(LANES, move |job: RenderJob| {
         let pane = job.pane;
         let id = job.id;
         let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            render(&mut state, &backend, &tx, &ctx, job)
+            render(&mut state, &backend, &emit, job)
         }));
         if let Err(panic) = rendered {
-            // Whatever the panic interrupted is suspect: start over from nothing.
-            // The UI frees the presented textures once it stops drawing them.
-            if let Some(Textures { state: gpu, ids }) = state.textures.take()
-                && !ids.is_empty()
-            {
-                let ids = ids.into_values().collect();
-                send(
-                    &tx,
-                    &ctx,
-                    Event::RendererReset(RetiredTextures { state: gpu, ids }),
-                );
-            }
-            // The frames' numbering goes on: the UI compares jobs against it.
-            state = RendererState {
-                published: Published {
-                    frames: Vec::new(),
-                    last: state.published.last,
-                },
-                ..RendererState::default()
-            };
-            send(
-                &tx,
-                &ctx,
-                Event::Failed {
-                    id,
-                    task: TaskKind::Render(pane),
-                    error: format!("Rendering failed: {}", super::panic_message(&*panic)),
-                },
-            );
+            // Whatever the panic interrupted is suspect: drop the processor and start
+            // over cleanly. Any TextureLeases already held by the frontend keep their
+            // wgpu::Texture alive safely until dropped.
+            state = RendererState::default();
+            emit(RenderEvent::Failed {
+                id,
+                pane,
+                error: format!("Rendering failed: {}", panic_message(&*panic)),
+            });
         }
-    });
-    Renderer { lanes, seen: 0 }
+    }))
 }
 
 /// Everything the renderer keeps between jobs, replaced as a whole after a panic.
 #[derive(Default)]
 struct RendererState {
     processor: Option<develop::PreviewRenderer>,
-    textures: Option<Textures>,
     /// The monitor profile as the GPU applies it, per profile path.
     lut: Option<(PathBuf, Result<Arc<gpu::MonitorLut>, String>)>,
     /// What each pane last showed: the edit's, Before's, the reference's and
@@ -356,8 +537,6 @@ struct RendererState {
     before: PaneState,
     reference: PaneState,
     magnifier: PaneState,
-    /// The frames sent that the UI may not have handled yet.
-    published: Published<wgpu::Texture>,
 }
 /// What the renderer keeps between one pane's jobs.
 #[derive(Default)]
@@ -379,48 +558,11 @@ struct PaneState {
     /// there does not render the whole photo again.
     whole_shown: Option<WholeHistogram>,
 }
-/// The textures of the frames the renderer sent, numbered in the order it sends
-/// them, that the UI may not have handled yet. A job's snapshot of the textures the
-/// viewport draws is taken when it is queued, so it misses frames sent while it
-/// waited; writing one of them would show the new pixels in the place of the frame
-/// the viewport is taking. The UI notes the number of each frame it handles, taken
-/// or ignored, and a taken frame's textures are in the snapshots after that, so a
-/// job protects only those of frames sent after the last one the UI had handled.
-struct Published<T> {
-    frames: Vec<(u64, T)>,
-    /// The number of the last frame sent; kept when the renderer starts over, so the
-    /// UI's notes stay comparable.
-    last: u64,
-}
-impl<T> Default for Published<T> {
-    fn default() -> Self {
-        Self {
-            frames: Vec::new(),
-            last: 0,
-        }
-    }
-}
-impl<T: Clone> Published<T> {
-    /// Numbers the next frame, sent with `textures`.
-    fn send(&mut self, textures: impl IntoIterator<Item = T>) -> u64 {
-        self.last += 1;
-        let n = self.last;
-        self.frames.extend(textures.into_iter().map(|t| (n, t)));
-        n
-    }
-    /// What a job queued once the UI had handled the frames up to `seen` must not
-    /// write, besides its snapshot: the textures of the frames sent after them.
-    fn unseen(&mut self, seen: u64) -> Vec<T> {
-        self.frames.retain(|(n, _)| *n > seen);
-        self.frames.iter().map(|(_, t)| t.clone()).collect()
-    }
-}
 
 fn render(
     state: &mut RendererState,
     backend: &RenderBackend,
-    tx: &Sender<Event>,
-    ctx: &egui::Context,
+    emit: &impl Fn(RenderEvent),
     mut job: RenderJob,
 ) {
     // A sharpening view is drawn from the photo before sharpening, grain and
@@ -445,7 +587,7 @@ fn render(
         job.scope = false;
     }
     let mut inner = None;
-    let sharpened = matches!(job.overlay, super::Overlay::Sharpening(_)).then(|| {
+    let sharpened = matches!(job.overlay, Overlay::Sharpening(_)).then(|| {
         if let Some([x, y, w, h]) = job.region {
             let g = develop::Geometry::new(&job.image, &job.recipe, 0);
             if w > 0
@@ -481,13 +623,11 @@ fn render(
     let drafts = !replaced;
     let RendererState {
         processor,
-        textures,
         lut,
         after,
         before,
         reference,
         magnifier,
-        published,
     } = state;
     let PaneState {
         fit,
@@ -508,22 +648,19 @@ fn render(
         Pane::Reference => (gpu::Slot::ReferenceWhole, gpu::Slot::ReferenceRegion),
         Pane::Magnifier => (gpu::Slot::Magnifier, gpu::Slot::Magnifier),
     };
+    let presents_leases = backend.presents_leases();
     {
         let processor = processor.get_or_insert_with(|| match backend {
             #[cfg(test)]
             RenderBackend::Cpu => develop::PreviewRenderer::default(),
-            RenderBackend::Gpu(None) => {
+            RenderBackend::GpuDedicated { .. } => {
                 develop::PreviewRenderer::with_gpu(crate::environment::gpu_options())
             }
-            RenderBackend::Gpu(Some(state)) => {
-                *textures = Some(Textures {
-                    state: state.clone(),
-                    ids: HashMap::new(),
-                });
+            RenderBackend::GpuShared(shared) => {
                 develop::PreviewRenderer::with_processor(gpu::Processor::with_device(
-                    state.device.clone(),
-                    state.queue.clone(),
-                    &state.adapter.get_info(),
+                    shared.device.clone(),
+                    shared.queue.clone(),
+                    &shared.adapter,
                 ))
             }
         });
@@ -532,8 +669,8 @@ fn render(
         // Only a presented frame applies the monitor profile on the GPU, and a job
         // with an overlay never does: it is drawn into CPU pixels, or for a threshold
         // view presented without it. Its LUT isn't built for it.
-        let monitor = match (&job.monitor, textures.is_some()) {
-            (Some(path), true) if job.overlay == super::Overlay::None => {
+        let monitor = match (&job.monitor, presents_leases) {
+            (Some(path), true) if job.overlay == Overlay::None => {
                 if lut.as_ref().is_none_or(|(p, _)| p != path) {
                     let built = gpu::MonitorLut::sample(|rgb| {
                         color_management::display_transform(path, rgb)
@@ -554,29 +691,17 @@ fn render(
         };
         // Overlays are drawn into CPU pixels, but for a threshold view, which the GPU
         // presents in place of the photo, without the monitor profile.
-        let overlay = !matches!(
-            job.overlay,
-            super::Overlay::None | super::Overlay::Threshold(..)
-        );
-        let mut drawn: Vec<wgpu::Texture> = textures.as_ref().map_or_else(Vec::new, |t| {
-            t.ids
-                .iter()
-                .filter(|(_, id)| job.drawn.contains(id))
-                .map(|(texture, _)| texture.clone())
-                .collect()
-        });
-        drawn.extend(published.unseen(job.seen));
+        let overlay = !matches!(job.overlay, Overlay::None | Overlay::Threshold(..));
         let display = |slot, navigator: bool, thumbnail: bool, scope: bool| {
-            (textures.is_some() && !overlay).then(|| gpu::Display {
+            (presents_leases && !overlay).then(|| gpu::Display {
                 slot,
                 clipping: job.clipping,
                 monitor: monitor.clone(),
                 navigator: navigator.then_some(NAVIGATOR),
                 thumbnail: thumbnail.then_some(THUMBNAIL),
-                scope: scope.then_some(SCOPE),
+                scope: scope.then_some(SCOPE_EDGE),
                 samples: job.samples,
                 pixels: false,
-                drawn: drawn.clone(),
             })
         };
         let whole = display(whole_slot, job.navigator, job.thumbnail, job.scope);
@@ -600,7 +725,7 @@ fn render(
             // A sharpening view is drawn before anything else reads the pixels,
             // from the render with its margin, then both are cropped to the region.
             let (out, view) = match (job.overlay, sharpened.as_ref()) {
-                (super::Overlay::Sharpening(view), Some(edit)) => {
+                (Overlay::Sharpening(view), Some(edit)) => {
                     // Output pixels per pixel of the photo: a region is at 100%
                     // of the decoded image, a Fit reduced from it.
                     let decoded = develop::Geometry::new(&job.image, &job.recipe, 0).width;
@@ -645,11 +770,11 @@ fn render(
                 warning = format!(" • ICC failed: {e}");
             }
             match job.overlay {
-                super::Overlay::None => {}
-                super::Overlay::Spots(threshold) => {
+                Overlay::None => {}
+                Overlay::Spots(threshold) => {
                     rgb = develop::retouch::visualize_spots(&out, threshold);
                 }
-                super::Overlay::Mask {
+                Overlay::Mask {
                     index,
                     color,
                     opacity,
@@ -673,13 +798,13 @@ fn render(
                         }
                     }
                 }
-                super::Overlay::Sharpening(_) => {
+                Overlay::Sharpening(_) => {
                     if let Some(view) = view {
                         rgb = view;
                     }
                 }
                 // The view is the render itself.
-                super::Overlay::Threshold(..) => {}
+                Overlay::Threshold(..) => {}
             }
             // The clipping warnings are of the photo, not of a view in its place.
             if !replaced {
@@ -688,39 +813,33 @@ fn render(
             let navigator = (job.navigator && job.region.is_none())
                 .then(|| reduce(&rgb, NAVIGATOR))
                 .flatten();
-            send(
-                tx,
-                ctx,
-                Event::Rendered {
-                    id: job.id,
-                    pane: job.pane,
-                    // A threshold view's is the photo's, judged from the render it shows.
-                    histogram: judged.histogram,
-                    preview: Preview::Pixels {
-                        image: out,
-                        display_rgb: rgb,
-                        navigator,
-                    },
-                    thumbnail,
-                    samples,
-                    scope,
-                    stage,
-                    status: status(stage, if gpu { "GPU finish" } else { "CPU" }, &warning),
+            emit(RenderEvent::Rendered {
+                id: job.id,
+                pane: job.pane,
+                // A threshold view's is the photo's, judged from the render it shows.
+                histogram: judged.histogram,
+                preview: PreviewSurface::CpuRgb8 {
+                    image: out,
+                    display_rgb: rgb,
+                    navigator,
                 },
-            );
+                thumbnail,
+                samples,
+                scope,
+                stage,
+                status: status(stage, if gpu { "GPU finish" } else { "CPU" }, &warning),
+            });
         };
         // The AI Denoise source and negative measurement crop this job captured.
         processor.set_ai(job.ai.clone());
         processor.set_measure_crop(job.measure_crop);
         let (side, hdr) = match job.overlay {
-            super::Overlay::Threshold(side, hdr) => (Some(side), hdr),
+            Overlay::Threshold(side, hdr) => (Some(side), hdr),
             _ => (None, None),
         };
         processor.set_threshold(side);
         processor.set_threshold_hdr(hdr);
         processor.set_judged(judged(&job));
-        // The frames this job sends, protected from the next jobs' renders.
-        let sent = std::cell::RefCell::new(&mut *published);
         let result = (|| -> anyhow::Result<()> {
             if job.cancel.load(Ordering::Relaxed) {
                 return Ok(());
@@ -732,74 +851,66 @@ fn render(
             };
             // An SDR frame is published with its HDR master's frame, when one was asked
             // for and the GPU rendered it, so the viewport swaps both at once.
-            let mut publish = |out: Output,
-                               hdr: Option<gpu::HdrFrame>,
-                               stage: RenderStage,
-                               cache: bool,
-                               gpu: bool| match out {
+            let publish = |out: Output,
+                           hdr: Option<gpu::HdrFrame>,
+                           stage: RenderStage,
+                           cache: bool,
+                           gpu: bool| match out {
                 Output::Pixels(out, judged) => {
-                    if let (Some(textures), Some(hdr)) = (textures.as_mut(), hdr) {
-                        textures.release(hdr.released);
-                    }
                     publish_pixels(out.clone(), judged.clone(), stage, gpu);
                     Some(Shot::Pixels(out, judged))
                 }
                 Output::Frame(frame) => {
-                    let textures = textures.as_mut()?;
-                    textures.release(frame.released);
-                    let (id, size) = textures.id(&frame.texture);
-                    let hdr = hdr.and_then(|h| {
-                        textures.release(h.released);
+                    let hdr_lease = hdr.and_then(|h| {
                         let headroom = job.hdr?;
-                        let (id, size) = textures.id(&h.texture);
-                        Some((
-                            super::HdrTexture { id, size, headroom },
-                            (h.texture, h.generation),
-                        ))
+                        Some(GpuHdrLease {
+                            texture: h.texture,
+                            headroom,
+                        })
                     });
-                    let presented = Presented {
-                        id,
-                        size,
-                        navigator: frame.navigator.as_ref().map(|(t, _)| textures.id(t)),
-                        hdr: hdr.as_ref().map(|h| h.0),
-                    };
                     let scope = frame.scope.map(scope_bytes);
+                    let cached = cache.then(|| Shot::Frame {
+                        sdr: CachedLease::of(&frame.texture),
+                        navigator: frame.navigator.as_ref().map(CachedLease::of),
+                        hdr: hdr_lease.as_ref().map(|h| CachedHdrLease {
+                            lease: CachedLease::of(&h.texture),
+                            headroom: h.headroom,
+                        }),
+                        histogram: frame.histogram.clone(),
+                        scope: scope.clone(),
+                    });
+                    let has_hdr = hdr_lease.is_some();
                     if !job.cancel.load(Ordering::Relaxed) {
-                        let published = sent.borrow_mut().send(
-                            [frame.texture.clone()]
-                                .into_iter()
-                                .chain(frame.navigator.as_ref().map(|n| n.0.clone()))
-                                .chain(hdr.as_ref().map(|h| h.1.0.clone())),
-                        );
-                        send(
-                            tx,
-                            ctx,
-                            Event::Rendered {
-                                id: job.id,
-                                pane: job.pane,
-                                preview: presented.preview(published),
-                                histogram: frame.histogram.clone(),
-                                thumbnail: frame
-                                    .thumbnail
-                                    .and_then(|(w, h, rgb)| image::RgbImage::from_raw(w, h, rgb)),
-                                samples: frame
-                                    .samples
-                                    .and_then(|(w, h, rgb)| image::RgbImage::from_raw(w, h, rgb)),
-                                scope: scope.clone(),
-                                stage,
-                                status: status(stage, gpu_label(&presented), &warning),
-                            },
-                        );
+                        let preview = if let Some((width, height, rgba)) = frame.pixels {
+                            PreviewSurface::ReadbackRgba8 {
+                                width,
+                                height,
+                                rgba,
+                            }
+                        } else {
+                            PreviewSurface::GpuLease {
+                                sdr: frame.texture,
+                                navigator: frame.navigator,
+                                hdr: hdr_lease,
+                            }
+                        };
+                        emit(RenderEvent::Rendered {
+                            id: job.id,
+                            pane: job.pane,
+                            preview,
+                            histogram: frame.histogram,
+                            thumbnail: frame
+                                .thumbnail
+                                .and_then(|(w, h, rgb)| image::RgbImage::from_raw(w, h, rgb)),
+                            samples: frame
+                                .samples
+                                .and_then(|(w, h, rgb)| image::RgbImage::from_raw(w, h, rgb)),
+                            scope,
+                            stage,
+                            status: status(stage, gpu_label(has_hdr), &warning),
+                        });
                     }
-                    cache.then_some(Shot::Frame {
-                        texture: frame.texture,
-                        generation: frame.generation,
-                        navigator: frame.navigator.map(Box::new),
-                        preview: presented,
-                        histogram: frame.histogram,
-                        scope,
-                        hdr: hdr.map(|h| Box::new(h.1)),
-                    })
+                    cached
                 }
             };
             // The HDR master's preview of a view an SDR frame was just presented for;
@@ -821,46 +932,32 @@ fn render(
             } else {
                 &*fit
             };
-            if let Some(shown) = cached.as_ref().filter(|s| s.matches(&job, processor.gpu())) {
-                match &shown.out {
-                    Shot::Pixels(out, judged) => {
-                        publish_pixels(out.clone(), judged.clone(), stage, false)
-                    }
-                    Shot::Frame {
-                        texture,
-                        navigator,
+            if let Some(hit) = cached
+                .as_ref()
+                .and_then(|s| s.cached_hit(&job, processor.gpu()))
+            {
+                match hit {
+                    CachedHit::Pixels(out, judged) => publish_pixels(out, judged, stage, false),
+                    CachedHit::Lease {
                         preview,
+                        has_hdr,
                         histogram,
                         scope,
-                        hdr,
-                        ..
-                    } => {
-                        let published = sent.borrow_mut().send(
-                            [texture.clone()]
-                                .into_iter()
-                                .chain(navigator.as_ref().map(|n| n.0.clone()))
-                                .chain(hdr.as_ref().map(|h| h.0.clone())),
-                        );
-                        send(
-                            tx,
-                            ctx,
-                            Event::Rendered {
-                                id: job.id,
-                                pane: job.pane,
-                                preview: preview.preview(published),
-                                histogram: histogram.clone(),
-                                thumbnail: None,
-                                samples: None,
-                                scope: scope.clone().filter(|_| job.scope),
-                                stage,
-                                status: status(stage, gpu_label(preview), &warning),
-                            },
-                        )
-                    }
+                    } => emit(RenderEvent::Rendered {
+                        id: job.id,
+                        pane: job.pane,
+                        preview,
+                        histogram,
+                        thumbnail: None,
+                        samples: None,
+                        scope: scope.filter(|_| job.scope),
+                        stage,
+                        status: status(stage, gpu_label(has_hdr), &warning),
+                    }),
                 }
                 *showing_region = job.region.is_some();
                 if measures && job.region.is_some() && job.pane == Pane::After {
-                    whole_histogram(&job, processor, fit, whole_shown, tx, ctx)?;
+                    whole_histogram(&job, processor, fit, whole_shown, emit)?;
                 }
                 return Ok(());
             }
@@ -938,7 +1035,7 @@ fn render(
                 *showing_region = true;
                 // Only the edit's histogram is shown.
                 if measures && job.pane == Pane::After {
-                    whole_histogram(&job, processor, fit, whole_shown, tx, ctx)?;
+                    whole_histogram(&job, processor, fit, whole_shown, emit)?;
                 }
                 return Ok(());
             }
@@ -1015,15 +1112,11 @@ fn render(
         if let Err(e) = result
             && !job.cancel.load(Ordering::Relaxed)
         {
-            send(
-                tx,
-                ctx,
-                Event::Failed {
-                    id: job.id,
-                    task: TaskKind::Render(job.pane),
-                    error: e.to_string(),
-                },
-            );
+            emit(RenderEvent::Failed {
+                id: job.id,
+                pane: job.pane,
+                error: e.to_string(),
+            });
         }
     }
 }
@@ -1052,8 +1145,7 @@ fn whole_histogram(
     processor: &mut develop::PreviewRenderer,
     fit: &Option<Shown>,
     whole: &mut Option<WholeHistogram>,
-    tx: &Sender<Event>,
-    ctx: &egui::Context,
+    emit: &impl Fn(RenderEvent),
 ) -> anyhow::Result<()> {
     // The same edit, measured at the same Fit size.
     let same = |image: &Origin,
@@ -1127,15 +1219,11 @@ fn whole_histogram(
         scope.clone(),
     ));
     if !job.cancel.load(Ordering::Relaxed) {
-        send(
-            tx,
-            ctx,
-            Event::Histogram {
-                id: job.id,
-                histogram,
-                scope: scope.filter(|_| job.scope),
-            },
-        );
+        emit(RenderEvent::Histogram {
+            id: job.id,
+            histogram,
+            scope: scope.filter(|_| job.scope),
+        });
     }
     Ok(())
 }
@@ -1171,35 +1259,19 @@ mod tests {
     use super::*;
     use crate::camera_data::{CameraImage, Metadata};
     use rawmakase_cancel::Cancel;
-    use std::sync::{Arc, atomic::AtomicBool};
-    /// Two jobs queued while the viewport draws a frame: the first sends frame 1, in
-    /// texture `a`, and the second, queued before the UI handled frame 1, must not
-    /// write `a`, which the viewport may be about to draw. Once the UI has handled a
-    /// frame, taken or ignored, its textures are no longer this protection's: a
-    /// taken one is in the next snapshot of drawn textures. A texture sent again, in
-    /// a cached frame, stays protected for its last sending, and so do a frame's
-    /// minimap and HDR textures however many frames come before them.
-    #[test]
-    fn a_queued_render_never_writes_a_frame_the_viewport_has_not_taken_yet() {
-        let mut published = Published::default();
-        assert!(published.unseen(0).is_empty());
-        assert_eq!(published.send(["a"]), 1);
-        assert_eq!(
-            published.unseen(0),
-            ["a"],
-            "the second job was queued first"
+    use std::sync::{Arc, atomic::AtomicBool, mpsc};
+
+    fn cpu_renderer() -> (Renderer, mpsc::Receiver<RenderEvent>) {
+        let (tx, rx) = mpsc::channel();
+        let worker = start(
+            move |event| {
+                let _ = tx.send(event);
+            },
+            RenderBackend::Cpu,
         );
-        assert_eq!(published.send(["b", "b-minimap"]), 2);
-        assert_eq!(published.unseen(1), ["b", "b-minimap"], "the UI handled 1");
-        // Frame 1's texture sent again from the cache.
-        assert_eq!(published.send(["a"]), 3);
-        assert_eq!(published.unseen(2), ["a"]);
-        assert!(published.unseen(3).is_empty());
-        for n in 4..20 {
-            published.send(["c", "c-minimap", "c-hdr"]);
-            assert_eq!(published.unseen(n - 1), ["c", "c-minimap", "c-hdr"]);
-        }
+        (worker, rx)
     }
+
     fn image() -> Arc<CameraImage> {
         image_of(240, 160)
     }
@@ -1230,7 +1302,7 @@ mod tests {
     /// Renders one job and returns its published stages and final pixels.
     fn run(
         worker: &Renderer,
-        rx: &std::sync::mpsc::Receiver<Event>,
+        rx: &mpsc::Receiver<RenderEvent>,
         id: u64,
         image: &Arc<CameraImage>,
         recipe: &Recipe,
@@ -1241,7 +1313,7 @@ mod tests {
     /// `run`, for `pane`.
     fn run_in(
         worker: &Renderer,
-        rx: &std::sync::mpsc::Receiver<Event>,
+        rx: &mpsc::Receiver<RenderEvent>,
         pane: Pane,
         id: u64,
         image: &Arc<CameraImage>,
@@ -1254,7 +1326,7 @@ mod tests {
     #[expect(clippy::too_many_arguments)]
     fn run_at(
         worker: &Renderer,
-        rx: &std::sync::mpsc::Receiver<Event>,
+        rx: &mpsc::Receiver<RenderEvent>,
         pane: Pane,
         id: u64,
         image: &Arc<CameraImage>,
@@ -1279,16 +1351,14 @@ mod tests {
             scope: false,
             overlay: Default::default(),
             ai,
-            drawn: Vec::new(),
-            seen: 0,
             hdr: None,
             measure_crop: None,
         });
         let mut stages = Vec::new();
         loop {
             match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-                Event::Rendered {
-                    preview: Preview::Pixels { image, .. },
+                RenderEvent::Rendered {
+                    preview: PreviewSurface::CpuRgb8 { image, .. },
                     stage,
                     id: i,
                     pane: p,
@@ -1299,7 +1369,7 @@ mod tests {
                         return stages;
                     }
                 }
-                Event::Failed { error, .. } => panic!("{error}"),
+                RenderEvent::Failed { error, .. } => panic!("{error}"),
                 _ => {}
             }
         }
@@ -1311,8 +1381,7 @@ mod tests {
     /// 1.4 GB stayed until each pane rendered that view of another photo.
     #[test]
     fn a_photo_left_is_freed_though_panes_last_showed_it() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let (worker, rx) = cpu_renderer();
         let recipe = Recipe::default();
         let region = Some([10, 10, 80, 60]);
         let first = image();
@@ -1339,8 +1408,7 @@ mod tests {
     /// Amount slider moved). Other edits still show one first.
     #[test]
     fn ai_denoise_changes_at_100_percent_show_no_reduced_preview() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let (worker, rx) = cpu_renderer();
         let image = image();
         let ai = develop::AiSource::recover((*image_of(240, 160)).clone(), Cancel::NEVER).unwrap();
         let mut recipe = Recipe::default();
@@ -1379,8 +1447,7 @@ mod tests {
     /// the histogram kept from before it.
     #[test]
     fn the_whole_histogram_at_100_percent_follows_the_ai_result() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let (worker, rx) = cpu_renderer();
         let image = image();
         let brighter = Arc::new(CameraImage {
             pixels: image.pixels.iter().map(|p| p.map(|v| v * 2.)).collect(),
@@ -1405,7 +1472,7 @@ mod tests {
             );
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-                    Event::Histogram {
+                    RenderEvent::Histogram {
                         id: i, histogram, ..
                     } if i == id => return histogram,
                     _ => {}
@@ -1421,8 +1488,7 @@ mod tests {
     }
     #[test]
     fn switching_views_shows_the_previous_images_without_drafts() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let (worker, rx) = cpu_renderer();
         let image = image();
         let mut recipe = Recipe::default();
         let region = Some([10, 10, 80, 60]);
@@ -1447,8 +1513,7 @@ mod tests {
     }
     #[test]
     fn editing_the_whole_photo_shows_a_reduced_preview_first() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let (worker, rx) = cpu_renderer();
         let image = image_of(1800, 1200);
         let mut recipe = Recipe::default();
         let fit = |id, recipe: &Recipe, edge| {
@@ -1486,8 +1551,7 @@ mod tests {
     }
     #[test]
     fn before_renders_beside_the_edit_keep_the_edits_views() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let (worker, rx) = cpu_renderer();
         let image = image();
         let mut recipe = Recipe::default();
         let before = Recipe {
@@ -1513,8 +1577,8 @@ mod tests {
     /// replaces the other's, only a newer one of its own.
     #[test]
     fn before_and_the_reference_keep_their_own_jobs() {
-        let (taken, taking) = std::sync::mpsc::channel();
-        let (release, held) = std::sync::mpsc::channel();
+        let (taken, taking) = mpsc::channel();
+        let (release, held) = mpsc::channel();
         let worker = holding(taken, held);
         let image = image();
         let job = |pane, id| RenderJob {
@@ -1533,8 +1597,6 @@ mod tests {
             scope: false,
             overlay: Default::default(),
             ai: None,
-            drawn: Vec::new(),
-            seen: 0,
             hdr: None,
             measure_crop: None,
         };
@@ -1551,8 +1613,7 @@ mod tests {
     }
     #[test]
     fn a_panicking_render_fails_and_the_next_one_succeeds() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let (worker, rx) = cpu_renderer();
         let recipe = Recipe::default();
         // Fewer pixels than its size says: indexing it panics.
         let mut broken = (*image()).clone();
@@ -1573,18 +1634,16 @@ mod tests {
             scope: false,
             overlay: Default::default(),
             ai: None,
-            drawn: Vec::new(),
-            seen: 0,
             hdr: None,
             measure_crop: None,
         });
         loop {
             match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-                Event::Failed { id: 1, task, .. } => {
-                    assert_eq!(task, TaskKind::Render(Pane::After));
+                RenderEvent::Failed { id: 1, pane, .. } => {
+                    assert_eq!(pane, Pane::After);
                     break;
                 }
-                Event::Rendered { id: 1, .. } => panic!("the broken image rendered"),
+                RenderEvent::Rendered { id: 1, .. } => panic!("the broken image rendered"),
                 _ => {}
             }
         }
@@ -1592,8 +1651,7 @@ mod tests {
     }
     #[test]
     fn the_histogram_describes_the_whole_photo_at_100_percent() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let (worker, rx) = cpu_renderer();
         let image = image();
         let mut recipe = Recipe::default();
         let region = Some([10, 10, 80, 60]);
@@ -1615,14 +1673,12 @@ mod tests {
                 scope: false,
                 overlay: Default::default(),
                 ai: None,
-                drawn: Vec::new(),
-                seen: 0,
                 hdr: None,
                 measure_crop: None,
             });
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-                    Event::Rendered {
+                    RenderEvent::Rendered {
                         id: i,
                         stage,
                         histogram,
@@ -1630,10 +1686,10 @@ mod tests {
                     } if i == id && region.is_none() && stage != RenderStage::Draft => {
                         return histogram;
                     }
-                    Event::Histogram {
+                    RenderEvent::Histogram {
                         id: i, histogram, ..
                     } if i == id => return histogram,
-                    Event::Failed { error, .. } => panic!("{error}"),
+                    RenderEvent::Failed { error, .. } => panic!("{error}"),
                     _ => {}
                 }
             }
@@ -1651,8 +1707,7 @@ mod tests {
     /// in: a green Saturation pushes beyond sRGB, which crushes it in sRGB's red.
     #[test]
     fn pixels_are_judged_in_melissa_rgb() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let (worker, rx) = cpu_renderer();
         let mut image = (*image()).clone();
         for p in &mut image.pixels {
             *p = [0.08, 0.3, 0.12];
@@ -1700,16 +1755,14 @@ mod tests {
             scope: false,
             overlay: Default::default(),
             ai: None,
-            drawn: Vec::new(),
             hdr: None,
             measure_crop: None,
-            seen: 0,
         });
         loop {
             match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-                Event::Rendered {
+                RenderEvent::Rendered {
                     id: 1,
-                    preview: Preview::Pixels { display_rgb, .. },
+                    preview: PreviewSurface::CpuRgb8 { display_rgb, .. },
                     histogram,
                     stage,
                     ..
@@ -1718,17 +1771,195 @@ mod tests {
                     assert_eq!(display_rgb, expected);
                     break;
                 }
-                Event::Failed { error, .. } => panic!("{error}"),
+                RenderEvent::Failed { error, .. } => panic!("{error}"),
                 _ => {}
             }
         }
+    }
+    /// Pixels rendered on the CPU are judged only where a histogram or warnings show:
+    /// a 100% region's own histogram is never shown (the whole photo's is), nor is
+    /// Before's, so with the warnings off they render once, unjudged. Kept and asked
+    /// for again with the warnings on, they are judged.
+    #[test]
+    fn pixels_are_judged_only_where_they_are_measured() {
+        let (worker, rx) = cpu_renderer();
+        let image = image();
+        let recipe = Recipe {
+            exposure: -2.5,
+            blacks: -1.,
+            ..Default::default()
+        };
+        let warned = crate::rendered::ClipOverlay {
+            shadows: true,
+            ..crate::rendered::ClipOverlay::NONE
+        };
+        let rendered = |id: u64,
+                        pane: Pane,
+                        region: Option<[u32; 4]>,
+                        clipping: crate::rendered::ClipOverlay| {
+            worker.submit(RenderJob {
+                id,
+                pane,
+                image: image.clone(),
+                max_edge: 60,
+                cancel: Arc::new(AtomicBool::new(false)),
+                recipe: recipe.clone(),
+                region,
+                monitor: None,
+                clipping,
+                navigator: false,
+                thumbnail: false,
+                samples: false,
+                scope: false,
+                overlay: Default::default(),
+                ai: None,
+                hdr: None,
+                measure_crop: None,
+            });
+            loop {
+                match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+                    RenderEvent::Rendered {
+                        id: i,
+                        preview: PreviewSurface::CpuRgb8 { display_rgb, .. },
+                        histogram,
+                        stage,
+                        ..
+                    } if i == id && stage != RenderStage::Draft => {
+                        return (display_rgb, histogram);
+                    }
+                    RenderEvent::Failed { error, .. } => panic!("{error}"),
+                    _ => {}
+                }
+            }
+        };
+        let mut id = 0;
+        for (pane, region) in [(Pane::After, Some([10, 10, 80, 60])), (Pane::Before, None)] {
+            id += 1;
+            let (_, unjudged) = rendered(id, pane, region, crate::rendered::ClipOverlay::NONE);
+            assert_eq!(
+                *unjudged,
+                crate::rendered::Histogram::EMPTY,
+                "{pane:?}: not judged"
+            );
+            id += 1;
+            let (rgb, _) = rendered(id, pane, region, warned);
+            assert!(
+                rgb.as_chunks::<3>()
+                    .0
+                    .contains(&crate::rendered::ClipOverlay::SHADOW_COLOR),
+                "{pane:?}: the warnings show"
+            );
+        }
+    }
+    /// A threshold view at 100% shows no warnings, and its region's histogram is never
+    /// shown: with J on, its pixels on the CPU aren't judged.
+    #[test]
+    fn a_threshold_views_region_is_not_judged() {
+        use crate::rendered::ClipSide;
+        let (worker, rx) = cpu_renderer();
+        worker.submit(RenderJob {
+            id: 1,
+            pane: Pane::After,
+            image: image(),
+            max_edge: 60,
+            cancel: Arc::new(AtomicBool::new(false)),
+            recipe: Recipe::default(),
+            region: Some([10, 10, 80, 60]),
+            monitor: None,
+            clipping: crate::rendered::ClipOverlay {
+                shadows: true,
+                highlights: true,
+            },
+            navigator: false,
+            thumbnail: false,
+            samples: false,
+            scope: false,
+            overlay: Overlay::Threshold(ClipSide::Highlights, None),
+            ai: None,
+            hdr: None,
+            measure_crop: None,
+        });
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+                RenderEvent::Rendered {
+                    id: 1,
+                    histogram,
+                    stage: RenderStage::Region,
+                    ..
+                } => {
+                    assert_eq!(*histogram, crate::rendered::Histogram::EMPTY);
+                    break;
+                }
+                RenderEvent::Failed { error, .. } => panic!("{error}"),
+                _ => {}
+            }
+        }
+    }
+    /// A kept render serves the same job again, warnings on or off, unless it wasn't
+    /// judged and the job shows warnings: a view in place of the photo shows none, so
+    /// its kept render serves it with J on.
+    #[test]
+    fn a_kept_render_serves_its_job_unless_it_lacks_warnings_shown() {
+        use crate::develop::sharpening::SharpeningPreview;
+        use crate::rendered::{ClipOverlay, ClipSide};
+        let job = |region: Option<[u32; 4]>, overlay: Overlay, clipping: ClipOverlay| RenderJob {
+            id: 1,
+            pane: Pane::After,
+            image: image(),
+            max_edge: 60,
+            cancel: Arc::new(AtomicBool::new(false)),
+            recipe: Recipe::default(),
+            region,
+            monitor: None,
+            clipping,
+            navigator: false,
+            thumbnail: false,
+            samples: false,
+            scope: false,
+            overlay,
+            ai: None,
+            hdr: None,
+            measure_crop: None,
+        };
+        let warned = ClipOverlay {
+            highlights: true,
+            ..ClipOverlay::NONE
+        };
+        let pixels = || {
+            Shot::Pixels(
+                crate::rendered::Rendered {
+                    width: 1,
+                    height: 1,
+                    pixels: vec![[0.5; 3]],
+                },
+                Default::default(),
+            )
+        };
+        let region = Some([10, 10, 80, 60]);
+        for (region, overlay) in [
+            (None, Overlay::Sharpening(SharpeningPreview::Radius)),
+            (region, Overlay::Sharpening(SharpeningPreview::Radius)),
+            (region, Overlay::Threshold(ClipSide::Highlights, None)),
+        ] {
+            let asked = job(region, overlay, warned);
+            let kept = Shown::new(&asked, pixels());
+            assert!(
+                kept.cached_hit(&asked, None).is_some(),
+                "{region:?} {overlay:?}"
+            );
+        }
+        let unjudged = Shown::new(&job(region, Overlay::None, ClipOverlay::NONE), pixels());
+        assert!(
+            unjudged
+                .cached_hit(&job(region, Overlay::None, warned), None)
+                .is_none()
+        );
     }
     /// The whole photo's histogram a 100% region gets is measured at the region's
     /// Fit size: a Fit render or a histogram kept at another size isn't taken for it.
     #[test]
     fn the_whole_histogram_follows_the_fit_size() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let (worker, rx) = cpu_renderer();
         let image = image();
         let recipe = Recipe::default();
         let total = |edge: u32| {
@@ -1762,14 +1993,12 @@ mod tests {
                 scope: false,
                 overlay: Default::default(),
                 ai: None,
-                drawn: Vec::new(),
                 hdr: None,
                 measure_crop: None,
-                seen: 0,
             });
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-                    Event::Rendered {
+                    RenderEvent::Rendered {
                         id: i,
                         histogram,
                         stage,
@@ -1777,10 +2006,10 @@ mod tests {
                     } if i == id && region.is_none() && stage != RenderStage::Draft => {
                         return histogram;
                     }
-                    Event::Histogram {
+                    RenderEvent::Histogram {
                         id: i, histogram, ..
                     } if i == id => return histogram,
-                    Event::Failed { error, .. } => panic!("{error}"),
+                    RenderEvent::Failed { error, .. } => panic!("{error}"),
                     _ => {}
                 }
             }
@@ -1798,194 +2027,12 @@ mod tests {
             "not the histogram kept"
         );
     }
-    /// Pixels rendered on the CPU are judged only where a histogram or warnings show:
-    /// a 100% region's own histogram is never shown (the whole photo's is), nor is
-    /// Before's, so with the warnings off they render once, unjudged. Kept and asked
-    /// for again with the warnings on, they are judged.
-    #[test]
-    fn pixels_are_judged_only_where_they_are_measured() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
-        let image = image();
-        let recipe = Recipe {
-            exposure: -2.5,
-            blacks: -1.,
-            ..Default::default()
-        };
-        let warned = crate::rendered::ClipOverlay {
-            shadows: true,
-            ..crate::rendered::ClipOverlay::NONE
-        };
-        let rendered = |id: u64,
-                        pane: Pane,
-                        region: Option<[u32; 4]>,
-                        clipping: crate::rendered::ClipOverlay| {
-            worker.submit(RenderJob {
-                id,
-                pane,
-                image: image.clone(),
-                max_edge: 60,
-                cancel: Arc::new(AtomicBool::new(false)),
-                recipe: recipe.clone(),
-                region,
-                monitor: None,
-                clipping,
-                navigator: false,
-                thumbnail: false,
-                samples: false,
-                scope: false,
-                overlay: Default::default(),
-                ai: None,
-                drawn: Vec::new(),
-                hdr: None,
-                measure_crop: None,
-                seen: 0,
-            });
-            loop {
-                match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-                    Event::Rendered {
-                        id: i,
-                        preview: Preview::Pixels { display_rgb, .. },
-                        histogram,
-                        stage,
-                        ..
-                    } if i == id && stage != RenderStage::Draft => {
-                        return (display_rgb, histogram);
-                    }
-                    Event::Failed { error, .. } => panic!("{error}"),
-                    _ => {}
-                }
-            }
-        };
-        let mut id = 0;
-        for (pane, region) in [(Pane::After, Some([10, 10, 80, 60])), (Pane::Before, None)] {
-            id += 1;
-            let (_, unjudged) = rendered(id, pane, region, crate::rendered::ClipOverlay::NONE);
-            assert_eq!(
-                *unjudged,
-                crate::rendered::Histogram::EMPTY,
-                "{pane:?}: not judged"
-            );
-            id += 1;
-            let (rgb, _) = rendered(id, pane, region, warned);
-            assert!(
-                rgb.as_chunks::<3>()
-                    .0
-                    .contains(&crate::rendered::ClipOverlay::SHADOW_COLOR),
-                "{pane:?}: the warnings show"
-            );
-        }
-    }
-    /// A kept render serves the same job again, warnings on or off, unless it wasn't
-    /// judged and the job shows warnings: a view in place of the photo shows none, so
-    /// its kept render serves it with J on.
-    #[test]
-    fn a_kept_render_serves_its_job_unless_it_lacks_warnings_shown() {
-        use crate::app::worker::Overlay;
-        use crate::develop::sharpening::SharpeningPreview;
-        use crate::rendered::{ClipOverlay, ClipSide};
-        let job = |region: Option<[u32; 4]>, overlay: Overlay, clipping: ClipOverlay| RenderJob {
-            id: 1,
-            pane: Pane::After,
-            image: image(),
-            max_edge: 60,
-            cancel: Arc::new(AtomicBool::new(false)),
-            recipe: Recipe::default(),
-            region,
-            monitor: None,
-            clipping,
-            navigator: false,
-            thumbnail: false,
-            samples: false,
-            scope: false,
-            overlay,
-            ai: None,
-            drawn: Vec::new(),
-            hdr: None,
-            measure_crop: None,
-            seen: 0,
-        };
-        let warned = ClipOverlay {
-            highlights: true,
-            ..ClipOverlay::NONE
-        };
-        let pixels = || {
-            Shot::Pixels(
-                crate::rendered::Rendered {
-                    width: 1,
-                    height: 1,
-                    pixels: vec![[0.5; 3]],
-                },
-                Default::default(),
-            )
-        };
-        let region = Some([10, 10, 80, 60]);
-        for (region, overlay) in [
-            (None, Overlay::Sharpening(SharpeningPreview::Radius)),
-            (region, Overlay::Sharpening(SharpeningPreview::Radius)),
-            (region, Overlay::Threshold(ClipSide::Highlights, None)),
-        ] {
-            let asked = job(region, overlay, warned);
-            let kept = Shown::new(&asked, pixels());
-            assert!(kept.matches(&asked, None), "{region:?} {overlay:?}");
-        }
-        let unjudged = Shown::new(&job(region, Overlay::None, ClipOverlay::NONE), pixels());
-        assert!(!unjudged.matches(&job(region, Overlay::None, warned), None));
-    }
-    /// A threshold view at 100% shows no warnings, and its region's histogram is never
-    /// shown: with J on, its pixels on the CPU aren't judged.
-    #[test]
-    fn a_threshold_views_region_is_not_judged() {
-        use crate::rendered::ClipSide;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
-        worker.submit(RenderJob {
-            id: 1,
-            pane: Pane::After,
-            image: image(),
-            max_edge: 60,
-            cancel: Arc::new(AtomicBool::new(false)),
-            recipe: Recipe::default(),
-            region: Some([10, 10, 80, 60]),
-            monitor: None,
-            clipping: crate::rendered::ClipOverlay {
-                shadows: true,
-                highlights: true,
-            },
-            navigator: false,
-            thumbnail: false,
-            samples: false,
-            scope: false,
-            overlay: crate::app::worker::Overlay::Threshold(ClipSide::Highlights, None),
-            ai: None,
-            drawn: Vec::new(),
-            hdr: None,
-            measure_crop: None,
-            seen: 0,
-        });
-        loop {
-            match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-                Event::Rendered {
-                    id: 1,
-                    histogram,
-                    stage: RenderStage::Region,
-                    ..
-                } => {
-                    assert_eq!(*histogram, crate::rendered::Histogram::EMPTY);
-                    break;
-                }
-                Event::Failed { error, .. } => panic!("{error}"),
-                _ => {}
-            }
-        }
-    }
     /// A sharpening view is drawn, gray, from the photo as it renders without
     /// sharpening, in place of the photo and its clipping warnings.
     #[test]
     fn a_sharpening_view_replaces_the_photo_with_its_gray_view() {
         use crate::develop::sharpening::SharpeningPreview;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let (worker, rx) = cpu_renderer();
         let image = image();
         let recipe = Recipe {
             sharpening: 0.8,
@@ -1994,7 +2041,7 @@ mod tests {
         };
         let region = Some([10, 10, 80, 60]);
         let mut id = 0;
-        let mut shown = |overlay: crate::app::worker::Overlay| {
+        let mut shown = |overlay: Overlay| {
             id += 1;
             worker.submit(RenderJob {
                 id,
@@ -2015,16 +2062,14 @@ mod tests {
                 scope: false,
                 overlay,
                 ai: None,
-                drawn: Vec::new(),
-                seen: 0,
                 hdr: None,
                 measure_crop: None,
             });
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-                    Event::Rendered {
+                    RenderEvent::Rendered {
                         preview:
-                            Preview::Pixels {
+                            PreviewSurface::CpuRgb8 {
                                 image, display_rgb, ..
                             },
                         stage,
@@ -2033,15 +2078,13 @@ mod tests {
                     } if i == id && stage != RenderStage::Draft => {
                         return (image.pixels, display_rgb);
                     }
-                    Event::Failed { error, .. } => panic!("{error}"),
+                    RenderEvent::Failed { error, .. } => panic!("{error}"),
                     _ => {}
                 }
             }
         };
-        let (sharpened, _) = shown(crate::app::worker::Overlay::None);
-        let (unsharpened, amount) = shown(crate::app::worker::Overlay::Sharpening(
-            SharpeningPreview::Amount,
-        ));
+        let (sharpened, _) = shown(Overlay::None);
+        let (unsharpened, amount) = shown(Overlay::Sharpening(SharpeningPreview::Amount));
         assert_ne!(unsharpened, sharpened);
         let plain = run(&worker, &rx, 100, &image, &Recipe::default(), region);
         // As rendered without sharpening, within what the region's margin for
@@ -2064,9 +2107,7 @@ mod tests {
         );
         // Masking at 0 holds nothing back: white throughout, unpainted by the
         // clipping warnings.
-        let (_, masking) = shown(crate::app::worker::Overlay::Sharpening(
-            SharpeningPreview::Masking,
-        ));
+        let (_, masking) = shown(Overlay::Sharpening(SharpeningPreview::Masking));
         assert!(masking.iter().all(|v| *v == 255));
     }
     /// A sharpening view is rendered without the edit's sharpening, grain and
@@ -2074,11 +2115,10 @@ mod tests {
     #[test]
     fn a_sharpening_view_makes_no_thumbnail() {
         use crate::develop::sharpening::SharpeningPreview;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let (worker, rx) = cpu_renderer();
         let image = image();
         let mut id = 0;
-        let mut thumbnail = |overlay: crate::app::worker::Overlay| {
+        let mut thumbnail = |overlay: Overlay| {
             id += 1;
             worker.submit(RenderJob {
                 id,
@@ -2096,36 +2136,31 @@ mod tests {
                 scope: false,
                 overlay,
                 ai: None,
-                drawn: Vec::new(),
-                seen: 0,
                 hdr: None,
                 measure_crop: None,
             });
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-                    Event::Rendered {
+                    RenderEvent::Rendered {
                         thumbnail,
                         stage,
                         id: i,
                         ..
                     } if i == id && stage != RenderStage::Draft => return thumbnail.is_some(),
-                    Event::Failed { error, .. } => panic!("{error}"),
+                    RenderEvent::Failed { error, .. } => panic!("{error}"),
                     _ => {}
                 }
             }
         };
-        assert!(thumbnail(crate::app::worker::Overlay::None));
-        assert!(!thumbnail(crate::app::worker::Overlay::Sharpening(
-            SharpeningPreview::Amount
-        )));
+        assert!(thumbnail(Overlay::None));
+        assert!(!thumbnail(Overlay::Sharpening(SharpeningPreview::Amount)));
     }
     /// At 100% a sharpening view's blur reaches past the region as the
     /// sharpening's does: its edges are as in the view of the whole photo.
     #[test]
     fn a_sharpening_view_of_a_region_matches_the_whole_photos() {
         use crate::develop::sharpening::SharpeningPreview;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let (worker, rx) = cpu_renderer();
         let image = image();
         let recipe = Recipe {
             sharpening: 0.8,
@@ -2150,22 +2185,20 @@ mod tests {
                 thumbnail: false,
                 samples: false,
                 scope: false,
-                overlay: crate::app::worker::Overlay::Sharpening(SharpeningPreview::Radius),
+                overlay: Overlay::Sharpening(SharpeningPreview::Radius),
                 ai: None,
-                drawn: Vec::new(),
-                seen: 0,
                 hdr: None,
                 measure_crop: None,
             });
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-                    Event::Rendered {
-                        preview: Preview::Pixels { display_rgb, .. },
+                    RenderEvent::Rendered {
+                        preview: PreviewSurface::CpuRgb8 { display_rgb, .. },
                         stage,
                         id: i,
                         ..
                     } if i == id && stage != RenderStage::Draft => return display_rgb,
-                    Event::Failed { error, .. } => panic!("{error}"),
+                    RenderEvent::Failed { error, .. } => panic!("{error}"),
                     _ => {}
                 }
             }
@@ -2188,10 +2221,8 @@ mod tests {
     /// sliders redraws the view from the render already made.
     #[test]
     fn an_alt_view_shows_no_reduced_preview_while_its_slider_moves() {
-        use crate::app::worker::Overlay;
         use crate::develop::sharpening::SharpeningPreview;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let (worker, rx) = cpu_renderer();
         let image = image();
         let region = Some([10, 10, 80, 60]);
         let mut id = 0;
@@ -2213,16 +2244,14 @@ mod tests {
                 scope: false,
                 overlay,
                 ai: None,
-                drawn: Vec::new(),
-                seen: 0,
                 hdr: None,
                 measure_crop: None,
             });
             let mut stages = Vec::new();
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-                    Event::Rendered {
-                        preview: Preview::Pixels { display_rgb, .. },
+                    RenderEvent::Rendered {
+                        preview: PreviewSurface::CpuRgb8 { display_rgb, .. },
                         stage,
                         id: i,
                         ..
@@ -2232,7 +2261,7 @@ mod tests {
                             return stages;
                         }
                     }
-                    Event::Failed { error, .. } => panic!("{error}"),
+                    RenderEvent::Failed { error, .. } => panic!("{error}"),
                     _ => {}
                 }
             }
@@ -2285,10 +2314,8 @@ mod tests {
     /// samples or vectorscope frame, nor emit a whole-photo histogram at 100%.
     #[test]
     fn a_sharpening_view_leaves_navigator_histogram_scope_and_samples_alone() {
-        use crate::app::worker::Overlay;
         use crate::develop::sharpening::SharpeningPreview;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let (worker, rx) = cpu_renderer();
         let image = image();
         let mut recipe = Recipe {
             sharpening: 0.8,
@@ -2312,8 +2339,6 @@ mod tests {
                 scope: true,
                 overlay,
                 ai: None,
-                drawn: Vec::new(),
-                seen: 0,
                 hdr: None,
                 measure_crop: None,
             });
@@ -2322,9 +2347,9 @@ mod tests {
         submit(1, None, Overlay::Sharpening(SharpeningPreview::Masking));
         loop {
             match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-                Event::Rendered {
+                RenderEvent::Rendered {
                     id: 1,
-                    preview: Preview::Pixels { navigator, .. },
+                    preview: PreviewSurface::CpuRgb8 { navigator, .. },
                     thumbnail,
                     samples,
                     scope,
@@ -2340,13 +2365,13 @@ mod tests {
                     );
                     break;
                 }
-                Event::Failed { error, .. } => panic!("{error}"),
+                RenderEvent::Failed { error, .. } => panic!("{error}"),
                 _ => {}
             }
         }
         // 100%: a sharpening view emits no whole-photo histogram. Wait for
         // job 2's region render first (the renderer keeps only the latest job
-        // per pane), then submit job 3 as a barrier so any Event::Histogram
+        // per pane), then submit job 3 as a barrier so any RenderEvent::Histogram
         // for job 2 would arrive before job 3's Rendered event.
         submit(
             2,
@@ -2355,30 +2380,30 @@ mod tests {
         );
         loop {
             match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-                Event::Rendered {
+                RenderEvent::Rendered {
                     id: 2,
                     stage: RenderStage::Region,
                     ..
                 } => break,
-                Event::Histogram { id: 2, .. } => {
+                RenderEvent::Histogram { id: 2, .. } => {
                     panic!("a sharpening view must not emit a whole-photo histogram");
                 }
-                Event::Failed { error, .. } => panic!("{error}"),
+                RenderEvent::Failed { error, .. } => panic!("{error}"),
                 _ => {}
             }
         }
         submit(3, None, Overlay::None);
         loop {
             match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-                Event::Histogram { id: 2, .. } => {
+                RenderEvent::Histogram { id: 2, .. } => {
                     panic!("a sharpening view must not emit a whole-photo histogram");
                 }
-                Event::Rendered {
+                RenderEvent::Rendered {
                     id: 3,
                     stage: RenderStage::Fit,
                     ..
                 } => break,
-                Event::Failed { error, .. } => panic!("{error}"),
+                RenderEvent::Failed { error, .. } => panic!("{error}"),
                 _ => {}
             }
         }
@@ -2390,10 +2415,8 @@ mod tests {
     /// photo, as a region of the photo itself gets it.
     #[test]
     fn a_threshold_view_measures_the_photo_and_is_never_the_photos_view() {
-        use crate::app::worker::Overlay;
         use crate::rendered::ClipSide;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let (worker, rx) = cpu_renderer();
         let image = image();
         let recipe = Recipe {
             exposure: -2.5,
@@ -2420,8 +2443,6 @@ mod tests {
                 scope: true,
                 overlay,
                 ai: None,
-                drawn: Vec::new(),
-                seen: 0,
                 hdr: None,
                 measure_crop: None,
             });
@@ -2444,10 +2465,10 @@ mod tests {
         submit(1, None, Overlay::Threshold(ClipSide::Shadows, None));
         loop {
             match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-                Event::Rendered {
+                RenderEvent::Rendered {
                     id: 1,
                     preview:
-                        Preview::Pixels {
+                        PreviewSurface::CpuRgb8 {
                             display_rgb,
                             navigator,
                             ..
@@ -2465,7 +2486,7 @@ mod tests {
                     assert!(samples.is_none() && scope.is_none());
                     break;
                 }
-                Event::Failed { error, .. } => panic!("{error}"),
+                RenderEvent::Failed { error, .. } => panic!("{error}"),
                 _ => {}
             }
         }
@@ -2476,7 +2497,7 @@ mod tests {
             submit(id, Some([10, 10, 80, 60]), overlay);
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-                    Event::Histogram {
+                    RenderEvent::Histogram {
                         id: i,
                         histogram,
                         scope,
@@ -2489,7 +2510,7 @@ mod tests {
                         }
                         break;
                     }
-                    Event::Failed { error, .. } => panic!("{error}"),
+                    RenderEvent::Failed { error, .. } => panic!("{error}"),
                     _ => {}
                 }
             }
@@ -2502,8 +2523,7 @@ mod tests {
     fn an_hdr_threshold_view_leaves_the_photos_histogram_to_the_photo() {
         use crate::app::worker::Overlay;
         use crate::rendered::ClipSide;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let (worker, rx) = cpu_renderer();
         let mut image = (*image()).clone();
         image.metadata.cam_xyz = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
         let image = Arc::new(image);
@@ -2537,8 +2557,6 @@ mod tests {
                 scope: false,
                 overlay,
                 ai: None,
-                drawn: Vec::new(),
-                seen: 0,
                 hdr: None,
                 measure_crop: None,
             });
@@ -2560,7 +2578,7 @@ mod tests {
             submit(id, region, overlay);
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-                    Event::Histogram {
+                    RenderEvent::Histogram {
                         id: i, histogram, ..
                     } => {
                         histograms.push((i, histogram));
@@ -2568,12 +2586,12 @@ mod tests {
                             break;
                         }
                     }
-                    Event::Rendered { id: i, stage, .. }
+                    RenderEvent::Rendered { id: i, stage, .. }
                         if i == id && stage != RenderStage::Draft && id < 3 =>
                     {
                         break;
                     }
-                    Event::Failed { error, .. } => panic!("{error}"),
+                    RenderEvent::Failed { error, .. } => panic!("{error}"),
                     _ => {}
                 }
             }
@@ -2590,11 +2608,9 @@ mod tests {
     /// drawn from.
     #[test]
     fn a_sharpening_view_ignores_mask_sharpness() {
-        use crate::app::worker::Overlay;
         use crate::develop::sharpening::SharpeningPreview;
         use crate::model::masks::{LocalAdjust, MaskComponent, MaskGroup, MaskShape};
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let (worker, rx) = cpu_renderer();
         let image = image();
         let plain = Recipe {
             sharpening: 0.8,
@@ -2635,20 +2651,18 @@ mod tests {
                 scope: false,
                 overlay: Overlay::Sharpening(preview),
                 ai: None,
-                drawn: Vec::new(),
-                seen: 0,
                 hdr: None,
                 measure_crop: None,
             });
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-                    Event::Rendered {
-                        preview: Preview::Pixels { display_rgb, .. },
+                    RenderEvent::Rendered {
+                        preview: PreviewSurface::CpuRgb8 { display_rgb, .. },
                         stage,
                         id: i,
                         ..
                     } if i == id && stage != RenderStage::Draft => return display_rgb,
-                    Event::Failed { error, .. } => panic!("{error}"),
+                    RenderEvent::Failed { error, .. } => panic!("{error}"),
                     _ => {}
                 }
             }
@@ -2661,10 +2675,8 @@ mod tests {
     /// rather than panicking in the sharpening margin crop.
     #[test]
     fn a_sharpening_view_rejects_an_out_of_bounds_region() {
-        use crate::app::worker::Overlay;
         use crate::develop::sharpening::SharpeningPreview;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let (worker, rx) = cpu_renderer();
         worker.submit(RenderJob {
             id: 1,
             pane: Pane::After,
@@ -2681,19 +2693,17 @@ mod tests {
             scope: false,
             overlay: Overlay::Sharpening(SharpeningPreview::Amount),
             ai: None,
-            drawn: Vec::new(),
-            seen: 0,
             hdr: None,
             measure_crop: None,
         });
         match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-            Event::Failed { id: 1, error, .. } => {
+            RenderEvent::Failed { id: 1, error, .. } => {
                 assert!(
                     error.contains("Invalid viewport region"),
                     "expected invalid viewport region error, got: {error}"
                 );
             }
-            _ => panic!("expected Event::Failed for out-of-bounds region"),
+            _ => panic!("expected RenderEvent::Failed for out-of-bounds region"),
         }
     }
     /// A job asking for the vectorscope's frame gets it with each render of the
@@ -2702,8 +2712,7 @@ mod tests {
     /// a whole histogram kept without one is not reused for a job asking.
     #[test]
     fn the_scope_frame_comes_with_the_whole_photo() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = renderer(tx, egui::Context::default());
+        let (worker, rx) = cpu_renderer();
         let image = image();
         let recipe = Recipe::default();
         let region = Some([10, 10, 80, 60]);
@@ -2729,18 +2738,16 @@ mod tests {
                 scope,
                 overlay: Default::default(),
                 ai: None,
-                drawn: Vec::new(),
-                seen: 0,
                 hdr: None,
                 measure_crop: None,
             });
             let mut seen = Vec::new();
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-                    Event::Rendered {
+                    RenderEvent::Rendered {
                         id: i,
                         stage,
-                        preview: Preview::Pixels { image, .. },
+                        preview: PreviewSurface::CpuRgb8 { image, .. },
                         scope,
                         ..
                     } if i == id => {
@@ -2749,11 +2756,11 @@ mod tests {
                             return seen;
                         }
                     }
-                    Event::Histogram { id: i, scope, .. } if i == id => {
+                    RenderEvent::Histogram { id: i, scope, .. } if i == id => {
                         seen.push((None, None, scope));
                         return seen;
                     }
-                    Event::Failed { error, .. } => panic!("{error}"),
+                    RenderEvent::Failed { error, .. } => panic!("{error}"),
                     _ => {}
                 }
             }
@@ -2763,7 +2770,10 @@ mod tests {
             let (out, scope) = (out.as_ref().unwrap(), scope.as_ref().expect("a frame"));
             // Within the scope's edge already: the render as it is, unpainted.
             assert_eq!((scope.width, scope.height), (out.width, out.height));
-            assert_eq!(scope.pixels, develop::quality::reduced(out, SCOPE).pixels);
+            assert_eq!(
+                scope.pixels,
+                develop::quality::reduced(out, SCOPE_EDGE).pixels
+            );
         }
         let zoomed = frames(2, region, true);
         let (last, regions) = zoomed.split_last().unwrap();

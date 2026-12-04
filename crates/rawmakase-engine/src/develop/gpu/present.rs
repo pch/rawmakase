@@ -14,10 +14,147 @@ use crate::rendered::{ClipOverlay, ClipSide, Histogram, Rendered};
 use anyhow::{Context, Result, ensure};
 use rawmakase_cancel::Cancel;
 use std::{
-    sync::{Arc, mpsc},
+    hash::{Hash, Hasher},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 use wgpu::util::DeviceExt;
+
+/// Global monotonic allocator for pooled preview texture IDs, so IDs never
+/// collide across [`Processor`] resets.
+static NEXT_TEXTURE_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Backing pool entry for one GPU preview texture.
+struct PooledTexture<T = wgpu::Texture> {
+    id: u64,
+    texture: T,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+    /// Generation last written into `texture` by the presenter.
+    generation: AtomicU64,
+}
+
+/// Owned, ref-counted lease on a pooled GPU preview texture.
+///
+/// Cloning keeps the slot pinned in [`Presenter`]; while any [`TextureLease`]
+/// exists outside the pool (`Arc::strong_count > 1`), the presenter never
+/// overwrites or evicts that slot. Dropping the last external lease returns the
+/// slot to the pool automatically for reuse or eviction.
+#[derive(Clone)]
+pub struct TextureLease {
+    slot: Arc<PooledTexture>,
+    leased_generation: u64,
+}
+
+impl TextureLease {
+    /// Globally unique identity of the underlying pooled texture slot.
+    pub fn id(&self) -> u64 {
+        self.slot.id
+    }
+
+    /// Borrow the leased GPU texture.
+    pub fn texture(&self) -> &wgpu::Texture {
+        &self.slot.texture
+    }
+
+    /// Generation written into this texture when this lease was minted.
+    pub fn generation(&self) -> u64 {
+        self.leased_generation
+    }
+
+    /// Width and height of the texture in pixels.
+    pub fn size(&self) -> [u32; 2] {
+        self.slot.size
+    }
+
+    /// Format of the texture (`Rgba8Unorm` for SDR, `Rgba16Float` for HDR).
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.slot.format
+    }
+
+    /// Weak identity handle for keying frontend texture registration caches
+    /// without keeping the texture alive or leased.
+    pub fn weak_id(&self) -> WeakTextureId {
+        WeakTextureId {
+            id: self.slot.id,
+            slot: Arc::downgrade(&self.slot),
+        }
+    }
+
+    /// Returns `true` if the underlying texture still holds the exact generation
+    /// this lease was minted for.
+    pub fn is_intact(&self) -> bool {
+        self.slot.generation.load(Ordering::Acquire) == self.leased_generation
+    }
+}
+
+impl std::fmt::Debug for TextureLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextureLease")
+            .field("id", &self.slot.id)
+            .field("size", &self.slot.size)
+            .field("format", &self.slot.format)
+            .field("generation", &self.leased_generation)
+            .finish()
+    }
+}
+
+/// Weak identity handle for a pooled preview texture.
+///
+/// Frontends key their native texture registration cache by [`Self::id`] and
+/// drop stale registrations once [`Self::is_alive`] returns `false` (meaning
+/// both the presenter pool and all external [`TextureLease`]s have dropped it).
+#[derive(Clone)]
+pub struct WeakTextureId {
+    id: u64,
+    slot: Weak<PooledTexture>,
+}
+
+impl WeakTextureId {
+    /// Globally unique identity of the pooled texture slot.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Whether the pooled texture is still alive in the presenter pool or held
+    /// by at least one [`TextureLease`]. Never mutates the strong count.
+    pub fn is_alive(&self) -> bool {
+        self.slot.strong_count() > 0
+    }
+}
+
+impl PartialEq for WeakTextureId {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for WeakTextureId {}
+
+impl Hash for WeakTextureId {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
+}
+
+impl std::fmt::Debug for WeakTextureId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WeakTextureId")
+            .field("id", &self.id)
+            .field("alive", &self.is_alive())
+            .finish()
+    }
+}
+
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<TextureLease>();
+    assert_send_sync::<WeakTextureId>();
+};
 
 /// The histogram buffer: 256 bins per channel, then `Clipped`'s highlight and
 /// shadow counts per channel.
@@ -64,10 +201,6 @@ pub struct Display {
     /// finishing, which grain and vignettes make slow (docs/embedding-plan.md,
     /// step 7).
     pub pixels: bool,
-    /// Textures the viewport is drawing until this preview arrives. They are never
-    /// written: panning at 100% renders a region of the same size, and writing it
-    /// into the drawn texture would show the new pixels at the old position.
-    pub drawn: Vec<wgpu::Texture>,
 }
 /// A presented preview.
 pub struct Frame {
@@ -75,12 +208,9 @@ pub struct Frame {
     pub width: u32,
     #[cfg(test)]
     pub height: u32,
-    /// Rgba8Unorm, holding the 8-bit display values.
-    pub texture: wgpu::Texture,
-    /// Changes whenever the texture is written, see [`Processor::generation`].
-    pub generation: u64,
-    /// The minimap's copy and its generation, as `texture`'s.
-    pub navigator: Option<(wgpu::Texture, u64)>,
+    /// Rgba8Unorm lease holding the 8-bit display values.
+    pub texture: TextureLease,
+    pub navigator: Option<TextureLease>,
     /// The whole photo's histogram in Melissa RGB, as [`crate::rendered::Judged`]
     /// counts it; empty for a region or when none is wanted.
     pub histogram: Box<Histogram>,
@@ -93,17 +223,11 @@ pub struct Frame {
     pub samples: Option<(u32, u32, Vec<u8>)>,
     /// Width, height and RGBA rows of the shown texture, when `Display::pixels`.
     pub pixels: Option<(u32, u32, Vec<u8>)>,
-    /// Textures dropped since the previous frame; nothing draws them any more.
-    pub released: Vec<wgpu::Texture>,
 }
 /// A presented HDR master preview ([`Processor::present_hdr`]).
 pub struct HdrFrame {
-    /// Rgba16Float, holding extended sRGB for the window.
-    pub texture: wgpu::Texture,
-    /// Changes whenever the texture is written, see [`Processor::generation`].
-    pub generation: u64,
-    /// Textures dropped since the previous frame; nothing draws them any more.
-    pub released: Vec<wgpu::Texture>,
+    /// Rgba16Float lease holding extended sRGB for the window.
+    pub texture: TextureLease,
 }
 /// The display a render that presents nothing is given: an HDR master read back for a
 /// threshold view ([`Processor::master_hdr`]). The GPU paths take a display to present
@@ -117,7 +241,6 @@ pub(crate) static READ_BACK: Display = Display {
     scope: None,
     samples: false,
     pixels: false,
-    drawn: Vec::new(),
 };
 /// Where [`Processor::present_hdr_inner`] puts the master.
 #[derive(Clone, Copy)]
@@ -178,12 +301,89 @@ enum Kind {
     Thumbnail,
     Scope,
 }
-struct Target {
+struct Target<T = wgpu::Texture> {
     kind: Kind,
-    texture: wgpu::Texture,
+    slot: Arc<PooledTexture<T>>,
+}
+
+/// Pool of reusable render targets keyed by [`Kind`] and dimensions.
+///
+/// A slot is eligible for reuse or eviction only when `Arc::strong_count(&slot) == 1`
+/// (i.e. no external lease holds it). Generic over `T` solely so deterministic
+/// unit tests can exercise every lease-pool transition without a hardware GPU.
+struct TargetPool<T = wgpu::Texture> {
+    targets: Vec<Target<T>>,
     generation: u64,
 }
-/// Textures kept per kind besides drawn ones: a view alternates between two sizes
+
+impl<T> Default for TargetPool<T> {
+    fn default() -> Self {
+        Self {
+            targets: Vec::new(),
+            generation: 0,
+        }
+    }
+}
+
+impl<T> TargetPool<T> {
+    /// Acquires an unleased slot of `kind` and `size`, allocating via `create`
+    /// if none is free, trimming excess unleased slots for `kind`, bumping the
+    /// slot's generation, and returning a fresh strong handle plus its generation.
+    fn acquire(
+        &mut self,
+        kind: Kind,
+        size: [u32; 2],
+        format: wgpu::TextureFormat,
+        create: impl FnOnce() -> T,
+    ) -> (Arc<PooledTexture<T>>, u64) {
+        let internal = matches!(kind, Kind::Plain | Kind::Thumbnail | Kind::Scope);
+        if let Some(i) = self
+            .targets
+            .iter()
+            .position(|t| t.kind == kind && t.slot.size == size && Arc::strong_count(&t.slot) == 1)
+        {
+            let target = self.targets.remove(i);
+            self.targets.insert(0, target);
+        } else {
+            let slot = Arc::new(PooledTexture {
+                id: NEXT_TEXTURE_ID.fetch_add(1, Ordering::Relaxed),
+                texture: create(),
+                size,
+                format,
+                generation: AtomicU64::new(0),
+            });
+            self.targets.insert(0, Target { kind, slot });
+        }
+        // Trim excess unleased slots of this kind (index 0 is always first in `same`
+        // and `keep >= 1`, so the newly acquired slot is never evicted).
+        let keep = if internal { 1 } else { TARGETS };
+        let same: Vec<usize> = (0..self.targets.len())
+            .filter(|&i| {
+                self.targets[i].kind == kind && Arc::strong_count(&self.targets[i].slot) == 1
+            })
+            .collect();
+        for &i in same.iter().skip(keep).rev() {
+            self.targets.remove(i);
+        }
+        self.generation += 1;
+        let target = &self.targets[0];
+        assert_eq!(
+            Arc::strong_count(&target.slot),
+            1,
+            "Presenter attempted to overwrite a leased texture slot"
+        );
+        target
+            .slot
+            .generation
+            .store(self.generation, Ordering::Release);
+        (Arc::clone(&target.slot), self.generation)
+    }
+
+    fn contains(&self, id: u64) -> bool {
+        self.targets.iter().any(|t| t.slot.id == id)
+    }
+}
+/// Textures kept per kind besides leased ones: a view alternates between two sizes
 /// while a slider moves at 100% (reduced preview, full region).
 const TARGETS: usize = 2;
 
@@ -200,9 +400,7 @@ pub(super) struct Presenter {
     judged: Option<wgpu::Buffer>,
     lut: Option<(Arc<MonitorLut>, wgpu::Buffer)>,
     no_lut: wgpu::Buffer,
-    targets: Vec<Target>,
-    released: Vec<wgpu::Texture>,
-    generation: u64,
+    pool: TargetPool<wgpu::Texture>,
     /// `present_hdr.wgsl`'s bindings and encode, blur_horizontal, sharpen and present,
     /// made when an HDR master is first presented.
     hdr: Option<(wgpu::BindGroupLayout, [wgpu::ComputePipeline; 4])>,
@@ -321,9 +519,7 @@ impl Presenter {
                 usage: wgpu::BufferUsages::STORAGE,
                 mapped_at_creation: false,
             }),
-            targets: Vec::new(),
-            released: Vec::new(),
-            generation: 0,
+            pool: TargetPool::default(),
             hdr: None,
         }
     }
@@ -397,33 +593,27 @@ impl Presenter {
             })
             .clone()
     }
-    /// A texture of `kind` and size, reusing one when the size is unchanged and it is
-    /// not `drawn`.
+    /// A texture lease of `kind` and size, reusing an unleased slot when one
+    /// matches and allocating otherwise.
     fn target(
         &mut self,
         device: &wgpu::Device,
         kind: Kind,
         width: u32,
         height: u32,
-        drawn: &[wgpu::Texture],
-    ) -> &mut Target {
-        if let Some(i) = self.targets.iter().position(|t| {
-            t.kind == kind
-                && t.texture.width() == width
-                && t.texture.height() == height
-                && !drawn.contains(&t.texture)
-        }) {
-            let target = self.targets.remove(i);
-            self.targets.insert(0, target);
-        } else {
+    ) -> TextureLease {
+        let format = match kind {
+            Kind::Hdr(_) => wgpu::TextureFormat::Rgba16Float,
+            _ => wgpu::TextureFormat::Rgba8Unorm,
+        };
+        let (slot, leased_generation) = self.pool.acquire(kind, [width, height], format, || {
             let mut usage = wgpu::TextureUsages::STORAGE_BINDING
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC;
-            let internal = matches!(kind, Kind::Plain | Kind::Thumbnail | Kind::Scope);
             if matches!(kind, Kind::Thumbnail | Kind::Scope) {
                 usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC;
             }
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
+            device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("Preview"),
                 size: wgpu::Extent3d {
                     width,
@@ -433,38 +623,15 @@ impl Presenter {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: match kind {
-                    Kind::Hdr(_) => wgpu::TextureFormat::Rgba16Float,
-                    _ => wgpu::TextureFormat::Rgba8Unorm,
-                },
+                format,
                 usage,
                 view_formats: &[],
-            });
-            self.targets.insert(
-                0,
-                Target {
-                    kind,
-                    texture,
-                    generation: 0,
-                },
-            );
-            let keep = if internal { 1 } else { TARGETS };
-            let same: Vec<usize> = (0..self.targets.len())
-                .filter(|i| {
-                    self.targets[*i].kind == kind && !drawn.contains(&self.targets[*i].texture)
-                })
-                .collect();
-            for &i in same.iter().skip(keep).rev() {
-                let old = self.targets.remove(i);
-                if !internal {
-                    self.released.push(old.texture);
-                }
-            }
+            })
+        });
+        TextureLease {
+            slot,
+            leased_generation,
         }
-        self.generation += 1;
-        let target = &mut self.targets[0];
-        target.generation = self.generation;
-        target
     }
 }
 
@@ -678,31 +845,33 @@ impl Processor {
             usage: wgpu::BufferUsages::UNIFORM,
         });
         // The master is written back into `pixels`; the texture bound is a stand-in.
-        let (texture, generation) = match to {
+        let photo = match to {
             HdrTo::Window { display, .. } => {
-                let photo =
-                    presenter.target(&device, Kind::Hdr(display.slot), cw, ch, &display.drawn);
-                (photo.texture.clone(), photo.generation)
+                Some(presenter.target(&device, Kind::Hdr(display.slot), cw, ch))
             }
-            HdrTo::Master => (
-                device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("HDR master stand-in"),
-                    size: wgpu::Extent3d {
-                        width: 1,
-                        height: 1,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba16Float,
-                    usage: wgpu::TextureUsages::STORAGE_BINDING,
-                    view_formats: &[],
-                }),
-                0,
-            ),
+            HdrTo::Master => None,
         };
-        let view = texture.create_view(&Default::default());
+        let stand_in = photo.is_none().then(|| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("HDR master stand-in"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::STORAGE_BINDING,
+                view_formats: &[],
+            })
+        });
+        let view = match (&photo, &stand_in) {
+            (Some(photo), _) => photo.texture().create_view(&Default::default()),
+            (None, Some(stand_in)) => stand_in.create_view(&Default::default()),
+            (None, None) => unreachable!("a target or its stand-in"),
+        };
         let scratch = presenter.scratch.clone().unwrap();
         let buffers = [&pixels, &scratch, &weights, &uniform];
         let mut entries: Vec<_> = buffers
@@ -752,16 +921,13 @@ impl Processor {
             staging
         });
         cancel.check("Render superseded")?;
-        let submission = super::submit(&self.queue, encoder);
+        let submission = super::submit_on(&self.queue, encoder, self.shared_with_surface);
         super::develop::submitted(&mut self.kept);
         let Some(staging) = staging else {
-            super::wait(&device, submission)?;
+            super::wait_on(&device, submission, self.shared_with_surface)?;
             cancel.check("Render superseded")?;
-            return Ok(HdrDone::Frame(HdrFrame {
-                texture,
-                generation,
-                released: std::mem::take(&mut presenter.released),
-            }));
+            let texture = photo.expect("a window's frame has its target");
+            return Ok(HdrDone::Frame(HdrFrame { texture }));
         };
         let (tx, rx) = mpsc::channel();
         staging
@@ -769,7 +935,7 @@ impl Processor {
             .map_async(wgpu::MapMode::Read, move |result| {
                 let _ = tx.send(result);
             });
-        super::wait(&device, submission)?;
+        super::wait_on(&device, submission, self.shared_with_surface)?;
         rx.recv_timeout(Duration::from_secs(1))
             .context("GPU readback timed out")??;
         let pixels = {
@@ -799,10 +965,25 @@ impl Processor {
     pub fn generation(&self, texture: &wgpu::Texture) -> Option<u64> {
         let presenter = self.presenter.as_ref()?;
         presenter
+            .pool
             .targets
             .iter()
-            .find(|t| t.texture == *texture)
-            .map(|t| t.generation)
+            .find(|t| t.slot.texture == *texture)
+            .map(|t| t.slot.generation.load(Ordering::Acquire))
+    }
+    /// Re-leases a cached pooled texture if it still belongs to this processor's
+    /// pool and still holds `generation`. Taking `&self` ensures no concurrent
+    /// mutable presentation can race with the strong-count check.
+    pub fn lease_if_intact(&self, weak: &WeakTextureId, generation: u64) -> Option<TextureLease> {
+        let presenter = self.presenter.as_ref()?;
+        if !presenter.pool.contains(weak.id) {
+            return None;
+        }
+        let slot = weak.slot.upgrade()?;
+        (slot.generation.load(Ordering::Acquire) == generation).then_some(TextureLease {
+            slot,
+            leased_generation: generation,
+        })
     }
     #[allow(clippy::too_many_arguments)]
     fn present_inner(
@@ -1023,9 +1204,8 @@ impl Processor {
                 pass.dispatch_workgroups(x.div_ceil(16), y.div_ceil(16), 1);
             }
         };
-        let photo = presenter.target(&device, Kind::Photo(display.slot), cw, ch, &display.drawn);
-        let (texture, generation) = (photo.texture.clone(), photo.generation);
-        let view = texture.create_view(&Default::default());
+        let photo = presenter.target(&device, Kind::Photo(display.slot), cw, ch);
+        let view = photo.texture().create_view(&Default::default());
         if sharpen {
             record(
                 &mut encoder,
@@ -1052,11 +1232,8 @@ impl Processor {
         let wants_plain =
             photo_only(display.thumbnail.is_some() || display.scope.is_some() || display.samples);
         let plain = (wants_plain && overlays).then(|| {
-            let plain = presenter
-                .target(&device, Kind::Plain, cw, ch, &[])
-                .texture
-                .clone();
-            let view = plain.create_view(&Default::default());
+            let plain = presenter.target(&device, Kind::Plain, cw, ch);
+            let view = plain.texture().create_view(&Default::default());
             record(
                 &mut encoder,
                 &view,
@@ -1085,8 +1262,7 @@ impl Processor {
                           edge: u32,
                           encoder: &mut wgpu::CommandEncoder| {
             let (rw, rh) = quality::output_size(cw, ch, edge.max(1));
-            let target = presenter.target(&device, kind, rw, rh, &display.drawn);
-            let (target, generation) = (target.texture.clone(), target.generation);
+            let target = presenter.target(&device, kind, rw, rh);
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Reduce bindings"),
                 layout: &presenter.reduce_layout,
@@ -1098,7 +1274,7 @@ impl Processor {
                     wgpu::BindGroupEntry {
                         binding: 1,
                         resource: wgpu::BindingResource::TextureView(
-                            &target.create_view(&Default::default()),
+                            &target.texture().create_view(&Default::default()),
                         ),
                     },
                 ],
@@ -1110,7 +1286,7 @@ impl Processor {
             pass.set_pipeline(&presenter.reduce);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(rw.div_ceil(16), rh.div_ceil(16), 1);
-            (target, generation)
+            target
         };
         let navigator = display
             .navigator
@@ -1118,21 +1294,28 @@ impl Processor {
             .map(|edge| reduce(Kind::Navigator, &view, edge, &mut encoder));
         let thumbnail = display.thumbnail.filter(|_| photo_only(true)).map(|edge| {
             let source = plain.as_ref().map_or(&view, |(_, view)| view);
-            let (texture, _) = reduce(Kind::Thumbnail, source, edge, &mut encoder);
-            readback(&device, &mut encoder, &texture, "Thumbnail readback")
+            let lease = reduce(Kind::Thumbnail, source, edge, &mut encoder);
+            readback(&device, &mut encoder, lease.texture(), "Thumbnail readback")
         });
         let scope = display.scope.filter(|_| photo_only(true)).map(|edge| {
             let source = plain.as_ref().map_or(&view, |(_, view)| view);
-            let (texture, _) = reduce(Kind::Scope, source, edge, &mut encoder);
-            readback(&device, &mut encoder, &texture, "Vectorscope readback")
+            let lease = reduce(Kind::Scope, source, edge, &mut encoder);
+            readback(
+                &device,
+                &mut encoder,
+                lease.texture(),
+                "Vectorscope readback",
+            )
         });
         let samples = photo_only(display.samples).then(|| {
-            let source = plain.as_ref().map_or(&texture, |(texture, _)| texture);
+            let source = plain
+                .as_ref()
+                .map_or(photo.texture(), |(lease, _)| lease.texture());
             readback(&device, &mut encoder, source, "Loupe readback")
         });
         let shown_pixels = display
             .pixels
-            .then(|| readback(&device, &mut encoder, &texture, "Frame readback"));
+            .then(|| readback(&device, &mut encoder, photo.texture(), "Frame readback"));
         if counted {
             encoder.copy_buffer_to_buffer(
                 &presenter.histogram,
@@ -1143,7 +1326,7 @@ impl Processor {
             );
         }
         cancel.check("Render superseded")?;
-        let submission = super::submit(&self.queue, encoder);
+        let submission = super::submit_on(&self.queue, encoder, self.shared_with_surface);
         super::develop::submitted(&mut self.kept);
         let (tx, rx) = mpsc::channel();
         let map = |buffer: &wgpu::Buffer| {
@@ -1167,7 +1350,7 @@ impl Processor {
             map(buffer);
         }
         drop(tx);
-        let poll = super::wait(&device, submission);
+        let poll = super::wait_on(&device, submission, self.shared_with_surface);
         let mapped: Result<()> = poll.map_err(anyhow::Error::from).and_then(|_| {
             for _ in 0..counted as usize + readbacks.len() {
                 rx.recv_timeout(Duration::from_secs(1))
@@ -1231,15 +1414,13 @@ impl Processor {
             width: cw,
             #[cfg(test)]
             height: ch,
-            texture,
-            generation,
+            texture: photo,
             navigator,
             histogram,
             thumbnail: small,
             scope: scoped,
             samples: shown,
             pixels: frame_pixels,
-            released: std::mem::take(&mut presenter.released),
         })
     }
 }
@@ -1293,5 +1474,167 @@ mod monitor_tests {
         assert_eq!(inverted.values[..3], [255.; 3]);
         assert!(MonitorLut::sample(|_| anyhow::bail!("no profile")).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn target_pool_reuses_unleased_slots_and_bumps_generation() {
+        let mut pool: TargetPool<u32> = TargetPool::default();
+        let next_backing = std::cell::Cell::new(0u32);
+        let alloc = || {
+            let n = next_backing.get() + 1;
+            next_backing.set(n);
+            n
+        };
+
+        let (slot1, gen1) = pool.acquire(
+            Kind::Photo(Slot::Whole),
+            [100, 80],
+            wgpu::TextureFormat::Rgba8Unorm,
+            alloc,
+        );
+        let id1 = slot1.id;
+        assert_eq!(slot1.texture, 1);
+        assert_eq!(slot1.generation.load(Ordering::Acquire), gen1);
+        assert_eq!(Arc::strong_count(&slot1), 2);
+
+        // Drop the external lease: strong_count returns to 1 (pool-only).
+        let weak1 = Arc::downgrade(&slot1);
+        drop(slot1);
+        assert_eq!(weak1.strong_count(), 1);
+
+        // Re-acquiring the same kind & size reuses the exact slot and bumps generation.
+        let (slot2, gen2) = pool.acquire(
+            Kind::Photo(Slot::Whole),
+            [100, 80],
+            wgpu::TextureFormat::Rgba8Unorm,
+            alloc,
+        );
+        assert_eq!(slot2.id, id1);
+        assert_eq!(slot2.texture, 1);
+        assert_eq!(next_backing.get(), 1, "no new backing texture allocated");
+        assert!(gen2 > gen1);
+        assert_eq!(slot2.generation.load(Ordering::Acquire), gen2);
+    }
+
+    #[test]
+    fn target_pool_never_overwrites_a_leased_slot_and_reclaims_on_drop() {
+        let mut pool: TargetPool<u32> = TargetPool::default();
+        let next_backing = std::cell::Cell::new(0u32);
+        let alloc = || {
+            let n = next_backing.get() + 1;
+            next_backing.set(n);
+            n
+        };
+
+        // Acquire first slot and keep its lease alive (simulating viewport display).
+        let (leased_a, gen_a) = pool.acquire(
+            Kind::Photo(Slot::Region),
+            [64, 64],
+            wgpu::TextureFormat::Rgba8Unorm,
+            alloc,
+        );
+        // Second acquire of the same kind & size MUST allocate a fresh slot.
+        let (leased_b, gen_b) = pool.acquire(
+            Kind::Photo(Slot::Region),
+            [64, 64],
+            wgpu::TextureFormat::Rgba8Unorm,
+            alloc,
+        );
+        assert_ne!(leased_a.id, leased_b.id);
+        assert_eq!(next_backing.get(), 2);
+        // The first lease's generation must remain completely untouched.
+        assert_eq!(leased_a.generation.load(Ordering::Acquire), gen_a);
+        assert!(gen_b > gen_a);
+
+        // Dropping the first lease allows the third acquire to reuse slot A
+        // while slot B remains pinned and intact.
+        let id_a = leased_a.id;
+        drop(leased_a);
+        let (leased_c, gen_c) = pool.acquire(
+            Kind::Photo(Slot::Region),
+            [64, 64],
+            wgpu::TextureFormat::Rgba8Unorm,
+            alloc,
+        );
+        assert_eq!(leased_c.id, id_a, "reclaimed slot A after lease dropped");
+        assert_eq!(
+            next_backing.get(),
+            2,
+            "ping-pong reuse without allocating a third"
+        );
+        assert!(gen_c > gen_b);
+        assert_eq!(
+            leased_b.generation.load(Ordering::Acquire),
+            gen_b,
+            "slot B stayed intact while leased"
+        );
+    }
+
+    #[test]
+    fn target_pool_evicts_excess_unleased_slots_after_resize_and_keeps_leased_alive() {
+        let mut pool: TargetPool<u32> = TargetPool::default();
+        let mut next_backing = 0u32;
+        let mut alloc = || {
+            next_backing += 1;
+            next_backing
+        };
+
+        let (s1, _) = pool.acquire(
+            Kind::Photo(Slot::Whole),
+            [100, 100],
+            wgpu::TextureFormat::Rgba8Unorm,
+            &mut alloc,
+        );
+        let w1 = Arc::downgrade(&s1);
+        let (s2, _) = pool.acquire(
+            Kind::Photo(Slot::Whole),
+            [200, 200],
+            wgpu::TextureFormat::Rgba8Unorm,
+            &mut alloc,
+        );
+        let w2 = Arc::downgrade(&s2);
+        let (s3, _) = pool.acquire(
+            Kind::Photo(Slot::Whole),
+            [300, 300],
+            wgpu::TextureFormat::Rgba8Unorm,
+            &mut alloc,
+        );
+        let w3 = Arc::downgrade(&s3);
+        // All three are leased: none may be evicted.
+        assert_eq!(pool.targets.len(), 3);
+
+        // Drop s1 and s2, then allocate s4 (TARGETS = 2 keeps s4 and s2; s1 is evicted).
+        drop(s1);
+        drop(s2);
+        let (s4, _) = pool.acquire(
+            Kind::Photo(Slot::Whole),
+            [400, 400],
+            wgpu::TextureFormat::Rgba8Unorm,
+            &mut alloc,
+        );
+        assert_eq!(
+            w1.strong_count(),
+            0,
+            "oldest unleased slot evicted and dropped"
+        );
+        assert!(
+            w2.strong_count() > 0,
+            "recent unleased slot kept within TARGETS"
+        );
+        assert!(w3.strong_count() > 0, "leased slot s3 still pinned");
+        assert!(Arc::strong_count(&s4) == 2);
+
+        // Drop s3 (which is still in pool): next acquire of another size evicts it
+        // once unleased slots exceed TARGETS.
+        drop(s3);
+        drop(s4);
+        let (_s5, _) = pool.acquire(
+            Kind::Photo(Slot::Whole),
+            [500, 500],
+            wgpu::TextureFormat::Rgba8Unorm,
+            &mut alloc,
+        );
+        assert_eq!(w2.strong_count(), 0);
+        assert_eq!(w3.strong_count(), 0);
     }
 }

@@ -997,26 +997,49 @@ fn apply_luma_linear_curve(q: vec3<f32>, base: i32) -> vec3<f32> {
     );
     return min(q * gain, vec3(1.0));
 }
-// print::Shoulder::apply on one value: `knee` and up rolled off by `curvature`.
-fn shoulder(x: f32, knee: f32, curvature: f32) -> f32 {
-    if x <= knee || curvature == 0.0 {
-        return x;
-    }
-    return knee + 1.0 / (1.0 / (x - knee) + curvature);
+// A print's curve as the CPU prepared it (print::PrintCurve::gpu, `P_SCENE_PRINT`).
+struct PrintCurve {
+    black: f32,
+    toe_end: f32,
+    pivot: f32,
+    lift: f32,
+    knee: f32,
+    curvature: f32,
 }
-// print::Shoulder::render (`P_SCENE_PRINT`) on non-negative values: the shoulder DNG
-// RGBTone fashion, and above white towards neutral white; without a print (knee 0),
-// `q` as it is.
-fn print_shoulder(q: vec3<f32>) -> vec3<f32> {
-    let knee = p(P_SCENE_PRINT);
-    let curvature = p(P_SCENE_PRINT + 1u);
-    if knee == 0.0 {
+// print::PrintCurve::apply on one non-negative value: the toe to the paper black, the
+// upper lift between the pivot and 1, then the shoulder from the knee.
+fn print_curve(x: f32, c: PrintCurve) -> f32 {
+    let u = max(1.0 - x / c.toe_end, 0.0);
+    var y = x + c.black * u * u * u;
+    if y > c.pivot && y < 1.0 {
+        let d = y - c.pivot;
+        let e = 1.0 - y;
+        y = y + c.lift * d * d * e * e;
+    }
+    if y <= c.knee || c.curvature == 0.0 {
+        return y;
+    }
+    return c.knee + 1.0 / (1.0 / (y - c.knee) + c.curvature);
+}
+// print::PrintCurve::render (`P_SCENE_PRINT`) on non-negative values: the curve DNG
+// RGBTone fashion, and above white towards neutral white keyed on the brightest
+// channel before the curve; without a print (knee 0), `q` as it is.
+fn print_render(q: vec3<f32>) -> vec3<f32> {
+    let c = PrintCurve(
+        p(P_SCENE_PRINT),
+        p(P_SCENE_PRINT + 1u),
+        p(P_SCENE_PRINT + 2u),
+        p(P_SCENE_PRINT + 3u),
+        p(P_SCENE_PRINT + 4u),
+        p(P_SCENE_PRINT + 5u),
+    );
+    if c.knee == 0.0 {
         return q;
     }
     let lo = min(min(q.x, q.y), q.z);
     let hi = max(max(q.x, q.y), q.z);
-    let a = shoulder(lo, knee, curvature);
-    let b = shoulder(hi, knee, curvature);
+    let a = print_curve(lo, c);
+    let b = print_curve(hi, c);
     var toned = vec3(a);
     if hi - lo > 1e-12 {
         toned = a + (b - a) * (q - lo) / (hi - lo);
@@ -1033,7 +1056,7 @@ fn print_shoulder(q: vec3<f32>) -> vec3<f32> {
 fn scene_global(q_in: vec3<f32>) -> vec3<f32> {
     let whites = p(P_SCENE_KEYS + 3u);
     let neg_whites = offset(P_SCENE_NEG_WHITES);
-    let q = print_shoulder(max(q_in, vec3(0.0)));
+    let q = print_render(max(q_in, vec3(0.0)));
     let lo = min(min(q.x, q.y), q.z);
     let hi = max(max(q.x, q.y), q.z);
     var ya: f32;

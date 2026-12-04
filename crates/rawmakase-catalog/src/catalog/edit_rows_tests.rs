@@ -396,3 +396,23 @@ fn an_edit_follows_its_file_rewritten_by_another_program() -> Result<()> {
     assert_eq!(cat.load_edit(id, &file)?.unwrap().recipe.exposure, 1.);
     Ok(())
 }
+
+#[test]
+fn follow_rewritten_files_rebinds_master_and_virtual_copy_together() -> Result<()> {
+    let (_dir, mut cat, file, master) = edited()?;
+    let was = crate::storage::Identity::read(&file)?;
+    let copy = cat.create_virtual_copy(master)?;
+    let mut bytes = std::fs::read(&file)?;
+    bytes[100] ^= 0xff;
+    bytes.extend_from_slice(b"edited by external app");
+    std::fs::write(&file, bytes)?;
+    let now = crate::storage::Identity::read(&file)?;
+    assert!(!was.same_photo(&now));
+    assert!(cat.load_edit(master, &file).is_err());
+    assert!(cat.load_edit(copy, &file).is_err());
+    assert!(!cat.follow_rewritten_files(&[], &was, &now)?);
+    assert!(cat.follow_rewritten_files(&[master, copy], &was, &now)?);
+    assert_eq!(cat.load_edit(master, &file)?.unwrap().recipe.exposure, 0.5);
+    assert_eq!(cat.load_edit(copy, &file)?.unwrap().recipe.exposure, 0.5);
+    Ok(())
+}

@@ -177,8 +177,14 @@ impl Editor {
         };
         let peak = self.effective_recipe().hdr.peak();
         for (slot, key, at) in self.hdr_preview_reads(rect) {
-            if let Some(m) = self.hdr_preview.master_at(slot, &key, at, pos) {
-                return Some(master(m, peak));
+            if at.contains(pos) && at.width() > 0. && at.height() > 0. {
+                let uv = [
+                    (pos.x - at.left()) / at.width(),
+                    (pos.y - at.top()) / at.height(),
+                ];
+                if let Some(m) = self.hdr_preview.master_at_uv(slot, &key, uv) {
+                    return Some(master(m, peak));
+                }
             }
         }
         let measured = self.hdr_histogram_master()?;

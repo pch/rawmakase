@@ -736,3 +736,41 @@ fn the_built_program_runs_its_page() {
     assert!(!e.extensions.device_current(1, 1, 1));
     e.extensions.stop(Instant::now() + Duration::from_secs(2));
 }
+
+/// Disconnecting a device mid-gesture ends both the automation turn and the
+/// open History gesture immediately, rather than leaving History stuck open.
+#[test]
+fn end_device_gesture_finishes_open_history_gesture() {
+    use crate::app::shell::commands::{Command, Operation, Param};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut e, _) = editor(dir.path());
+    e.module = Module::Develop;
+    let ctx = e.context.clone();
+    let source = Source::Device {
+        session: 1,
+        device: 1,
+        epoch: 1,
+    };
+    e.execute_command_from(
+        Command::new(Operation::Adjust(
+            Param::Setting(crate::model::params::ParameterId::Exposure),
+            1,
+        )),
+        source,
+        &ctx,
+    )
+    .unwrap();
+    assert!(e.automation.has_turn());
+    assert!(
+        e.document.edit.history().in_gesture(),
+        "dial turn should open a History gesture"
+    );
+    // Device 1/1/1 is not current in the inert host, matching a disconnect.
+    e.extensions_poll(Instant::now());
+    assert!(!e.automation.has_turn());
+    assert!(
+        !e.document.edit.history().in_gesture(),
+        "ending a disconnected device's turn must also finish the History gesture"
+    );
+}

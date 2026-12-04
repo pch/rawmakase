@@ -269,7 +269,7 @@ fn crop_stays_open_zoomed_out_and_closes_when_zoomed_in() {
     draw(&mut editor, 400.);
     editor.step_zoom(-1);
     assert!(editor.view.is(Tool::Crop) && editor.view.zoom.on);
-    editor.view.next_document(true);
+    editor.view.next_document();
     assert!(editor.view.is(Tool::Crop) && editor.view.zoom.on);
 }
 
@@ -610,6 +610,7 @@ fn the_hdr_master_is_due_in_every_view_of_an_hdr_edit() {
     let source =
         crate::develop::AiSource::recover((*image).clone(), rawmakase_cancel::Cancel::NEVER)
             .unwrap();
+    e.document.ai.begin_test_request(&image);
     e.ai_denoise_update(crate::ai_denoise::Update {
         plain: std::sync::Arc::downgrade(&image),
         state: crate::ai_denoise::State::Partial(source),
@@ -740,24 +741,17 @@ fn a_hidden_histogram_still_measures_the_hdr_master_for_the_readout() {
 #[test]
 fn the_gpus_hdr_master_shows_where_it_was_presented_at_the_headroom_due() {
     use crate::app::develop::hdr_preview::Presentation;
-    use crate::app::develop::state::Picture;
-    use crate::app::worker::HdrTexture;
+    use crate::app::develop::state::{Picture, PresentedHdr};
     let ctx = egui::Context::default();
     let mut e = hdr_editor(&ctx);
     let headroom = e.hdr_preview_due().unwrap().key.headroom();
-    let hdr = HdrTexture {
-        id: egui::TextureId::User(2),
-        size: [16, 12],
-        headroom,
-    };
+    let hdr = PresentedHdr::synthetic(egui::TextureId::User(2), [16, 12], headroom);
     e.preview.texture = Some(Picture::presented_with(
         egui::TextureId::User(1),
         [16, 12],
         Some(hdr),
     ));
     assert_eq!(e.hdr_presentation(), Presentation::Hdr { stops: 2. });
-    let drawn = e.preview.presented();
-    assert!(drawn.contains(&egui::TextureId::User(1)) && drawn.contains(&hdr.id));
     // Brighter: the display's headroom moved; until the GPU presents for it, the CPU's.
     e.view.hdr_display.headroom = 8.;
     assert_eq!(e.hdr_presentation(), Presentation::Rendering);
@@ -1033,7 +1027,7 @@ fn the_last_fit_goes_with_the_photo_closed() {
         last_fit: Some(0.25),
         ..Default::default()
     };
-    view.next_document(true);
+    view.next_document();
     assert_eq!(view.last_fit, Some(0.25));
     view.clear_document();
     assert_eq!(view.last_fit, None);
@@ -1144,7 +1138,7 @@ fn a_draft_region_stays_in_place_when_the_full_size_image_arrives() -> anyhow::R
     e.tx.send(Event::Rendered {
         id,
         pane: crate::app::worker::Pane::After,
-        preview: crate::app::worker::Preview::Pixels {
+        preview: crate::app::worker::PreviewSurface::CpuRgb8 {
             image: crate::rendered::Rendered {
                 width: w,
                 height: h,
@@ -1408,7 +1402,7 @@ fn a_click_places_the_photos_one_sample_point() {
         "kept while hidden"
     );
 
-    e.view.next_document(true);
+    e.view.next_document();
     assert!(e.view.sample_points.edit().is_empty());
     assert!(e.view.sample_points.on());
 }
@@ -1911,7 +1905,7 @@ fn the_basic_note_names_the_hdr_threshold_view_shown() {
         e.tx.send(crate::app::worker::Event::Rendered {
             id: e.preview.task.id(),
             pane: crate::app::worker::Pane::After,
-            preview: crate::app::worker::Preview::Pixels {
+            preview: crate::app::worker::PreviewSurface::CpuRgb8 {
                 image: crate::rendered::Rendered {
                     width: 1,
                     height: 1,

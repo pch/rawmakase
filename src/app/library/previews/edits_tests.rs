@@ -38,7 +38,7 @@ fn rendering_with(
         results: Results {
             tx,
             shared: shared.clone(),
-            ctx: egui::Context::default(),
+            wake: crate::app::shell::host::noop_wake(),
         },
         render,
         render_ai: render_edited_with_ai,

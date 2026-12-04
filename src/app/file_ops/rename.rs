@@ -414,7 +414,7 @@ impl Editor {
             move |tx| {
                 let ordered = super::wait_for_sidecar_idle(pause_gate.as_deref())
                     .and_then(|()| {
-                        crate::environment::catalogs()
+                        crate::catalog_environment::catalogs()
                             .open(&location)
                             .map_err(|e| format!("{e:#}"))
                     })
@@ -538,7 +538,7 @@ impl Editor {
             move |tx| {
                 let catalog = match reader {
                     Some(catalog) => Ok(catalog),
-                    None => crate::environment::catalogs()
+                    None => crate::catalog_environment::catalogs()
                         .open(&location)
                         .map_err(|e| format!("{e:#}")),
                 };

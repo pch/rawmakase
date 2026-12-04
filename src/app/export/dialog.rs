@@ -3,13 +3,15 @@ use super::{Editor, Status};
 use crate::app::export::naming::menu::Choice;
 use crate::app::export::naming::presets::Preset;
 use crate::app::extensions::FormOf;
+use crate::app::shell::dialogs::DialogPurpose;
+use crate::app::shell::host::HostRequest;
 use crate::app::ui::design::{Tone, button, radius, size, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{confirm_modal, form_row, modal_frame, pretty_path, primary_button};
 use crate::color::OutputSpace;
 use crate::export_settings::{AfterExport, Destination, Existing, Format, Include, NameContext};
 use eframe::egui::{self, Color32, Sense, Stroke, Vec2};
-use std::{path::Path, sync::atomic::Ordering};
+use std::path::{Path, PathBuf};
 
 const WIDTH: f32 = 880.;
 /// The presets' column, on the dialog's left.
@@ -49,10 +51,6 @@ impl Editor {
 
     fn export_dialog(&mut self, ctx: &egui::Context) {
         let palette = theme::palette(ctx);
-        if let Some(folder) = self.exports.picked.lock().ok().and_then(|mut p| p.take()) {
-            self.exports.draft.folder = Some(folder);
-            self.exports.draft.destination = Destination::Folder;
-        }
         // Names and folders are shown for the first photo.
         let (source, fields, place) = self
             .exports
@@ -315,7 +313,7 @@ impl Editor {
         ui.spacing_mut().item_spacing = Vec2::new(space::M, space::M);
         ui.spacing_mut().interact_size.y = size::FIELD;
         let palette = theme::palette(ui.ctx());
-        let picking = self.exports.picking.load(Ordering::Relaxed);
+        let picking = self.exports.picking;
         let s = &mut self.exports.draft;
         let mut choose = false;
         section(ui, "Export Location");
@@ -759,7 +757,7 @@ impl Editor {
         }
         ui.add_space(space::M);
         if choose {
-            self.choose_export_folder(ui.ctx());
+            self.choose_export_folder();
         }
     }
 
@@ -819,21 +817,30 @@ impl Editor {
         }
     }
 
-    /// The system folder chooser, on its own thread so the window keeps drawing.
-    fn choose_export_folder(&mut self, ctx: &egui::Context) {
-        self.exports.picking.store(true, Ordering::Relaxed);
-        let picked = self.exports.picked.clone();
-        let picking = self.exports.picking.clone();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            if let Some(folder) = rfd::FileDialog::new().pick_folder()
-                && let Ok(mut slot) = picked.lock()
-            {
-                *slot = Some(folder);
-            }
-            picking.store(false, Ordering::Relaxed);
-            ctx.request_repaint();
-        });
+    /// Opens the host folder chooser for the export destination.
+    pub(in crate::app) fn choose_export_folder(&mut self) {
+        if self.exports.picking {
+            return;
+        }
+        self.exports.picking = true;
+        self.request_file_dialog(
+            HostRequest::PickFolder {
+                title: None,
+                directory: None,
+            },
+            DialogPurpose::ExportFolder,
+        );
+    }
+
+    /// Applies the host folder chooser result for the export destination.
+    pub(in crate::app) fn finish_export_folder_pick(&mut self, folder: Option<PathBuf>) {
+        self.exports.picking = false;
+        if self.exports.dialog
+            && let Some(folder) = folder
+        {
+            self.exports.draft.folder = Some(folder);
+            self.exports.draft.destination = Destination::Folder;
+        }
     }
 
     /// Ask's question for a batch, once for all its files that exist, in

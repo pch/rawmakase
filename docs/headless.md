@@ -3,26 +3,46 @@
 Status: Current. How to render photos without the desktop app's window: on a
 server, in a container or from a script.
 
-`rawmakase render` and `rawmakase render-batch` develop a photo with an edit and
-write the result without opening a window. They need no display server
-(X11 or Wayland) and no GPU: exports render on the CPU pipeline, which is the
-engine's reference. The GUI libraries are loaded only when a window opens, so a
-render runs with an empty environment. For a running desktop app driven by
-scripts instead, see [Automation](automation.md).
+`rawmakase-cli` is the standalone headless binary (built with zero GUI/windowing
+dependencies and zero SQLite/`rawmakase-catalog` dependencies) for developing
+photo files without opening a window or catalog. The desktop `rawmakase` binary
+exposes the same file commands alongside `--catalog` and catalog management.
+Neither needs a display server (X11 or Wayland) or a GPU: exports render on the
+CPU pipeline by default, which is the engine's reference. For a running desktop
+app driven by scripts instead, see [Automation](automation.md).
 
 ```sh
-rawmakase render photo.ARW out.jpg --xmp preset.xmp --max-edge 2400 --quality 85
+rawmakase-cli render photo.ARW out.jpg --xmp preset.xmp --max-edge 2400 --quality 85
 ```
+
+Commands in `rawmakase-cli`:
+
+- `render` and `render-batch` — develop one photo (or a JSON batch of XMP jobs
+  over one photo) from files only (`--recipe`, `--xmp`, or raw defaults; no
+  `--catalog`).
+- `import-profiles` and `import-lens-profiles` — import DCPs, look XMPs,
+  `.cube`/HaldCLUT LUTs, and Adobe `.lcp` lens profiles.
+- `lensfun` (`status`, `install`, `update`, `remove`) — manage Lensfun's
+  community lens database.
+- `install-model` (`--status`, `--from <DIR>`) — download or import AI Denoise's
+  pinned model pack through `rawmakase-install`, verifying SHA-256 digests and
+  the `verified.txt` receipt.
+- `inspect` — print decoder metadata and matching camera profiles without
+  developing the photo.
+- `thumbnail` — write an upright thumbnail from an embedded preview or rendered
+  image without developing.
 
 See the [command line](../README.md#command-line) for every edit source and
 option, and [XMP presets](xmp-presets.md) for what a preset carries.
 
 ## What a server needs
 
-- **The binary.** The Linux tarball (`rawmakase-<version>-<arch>-linux.tar.gz`),
-  or the DEB or RPM package. In the tarball, `usr/bin/rawmakase` is a launcher
-  for `usr/lib/rawmakase/rawmakase`; keep the folder together, as ONNX Runtime
-  (`libonnxruntime.so`, for AI Denoise) sits beside the binary.
+- **The binary.** Build `rawmakase-cli` from source (`cargo build --release -p
+  rawmakase-cli`) for a standalone binary with no GUI or SQLite dependencies, or
+  use the release Linux tarball (`rawmakase-<version>-<arch>-linux.tar.gz`, DEB
+  or RPM) for prebuilt `rawmakase`. In the tarball, `usr/bin/rawmakase` is a
+  launcher for `usr/lib/rawmakase/rawmakase`; keep the folder together, as ONNX
+  Runtime (`libonnxruntime.so`, for AI Denoise) sits beside the binary.
 - **A new enough system.** The Linux build needs glibc 2.39 or newer: Ubuntu
   24.04+, Debian 13+, Fedora 43+. AWS Lambda's own runtimes (Amazon Linux 2023,
   glibc 2.34) are too old: use a container-image function on one of those
@@ -73,11 +93,19 @@ Two kinds of XMP file look alike:
 ## AI Denoise
 
 An edit with AI Denoise on needs its model, else the render fails (`AI Denoise
-is on but its model is not installed`). The command line can't install it:
-install it from the app on a computer, then copy that computer's
-`~/.local/share/rawmakase/models` folder, its `verified.txt` receipts
-included, to `$XDG_DATA_HOME/rawmakase/models` in the image. The tarball's
-bundled ONNX Runtime is found beside the binary.
+is on but its model is not installed`). Install it from the command line (or
+from a pre-downloaded folder with `--from`):
+
+```sh
+rawmakase-cli install-model
+rawmakase-cli install-model --status
+```
+
+The command verifies every pinned file's size and SHA-256 and writes the
+`verified.txt` receipt into `$XDG_DATA_HOME/rawmakase/models` (or copies from a
+local machine's `~/.local/share/rawmakase/models` folder, receipts included).
+Set `RAWMAKASE_ORT_LIB` or place `libonnxruntime.so` beside the binary so AI
+Denoise can load ONNX Runtime.
 
 ## Writing to S3 and other storage
 
@@ -112,10 +140,9 @@ develops a photo once for several presets or sizes.
 
 - One process per render: there is no server mode or HTTP API.
 - No S3 output: copy the files with another tool (above).
-- The Linux build's glibc 2.39 floor rules out older distributions and
-  Lambda's own runtimes.
-- The binary is the desktop app's; there is no separate build without the GUI
-  code, which it carries but doesn't load.
+- Prebuilt Linux release archives target glibc 2.39 (older-glibc 2.34 container
+  release archives for `rawmakase-cli` remain a follow-up in the
+  [headless plan](headless-plan.md)).
 
-What it would take to go further (a headless binary, server mode, S3 output)
-is in the [headless plan](headless-plan.md).
+What it would take to go further (older-glibc release packaging, server mode,
+S3 output) is in the [headless plan](headless-plan.md).

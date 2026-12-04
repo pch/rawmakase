@@ -1,0 +1,53 @@
+[package]
+name = "rawmakase-cli"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Headless command-line binary and library for RAWmakase: render, render-batch, profile/Lensfun/model management, inspect and thumbnail without the desktop GUI or catalog"
+license.workspace = true
+publish = false
+
+[features]
+# Exposes the preview-reads DNG fixture and font-directory lookup helper for the
+# desktop crate's tests.
+test-support = []
+
+[dependencies]
+rawmakase-cancel = { path = "../rawmakase-cancel", version = "0.1.0" }
+# The embedding library without `edit` (edit session / History is not needed by
+# headless CLI commands). GPU backends compile only on their own platforms.
+rawmakase-core = { path = "../rawmakase-core", version = "0.1.0", default-features = false, features = ["export", "ai-denoise", "gpu-metal", "gpu-vulkan", "gpu-dx12"] }
+rawmakase-decode = { path = "../rawmakase-decode", version = "0.1.0" }
+rawmakase-denoise = { path = "../rawmakase-denoise", version = "0.1.0" }
+rawmakase-engine = { path = "../rawmakase-engine", version = "0.1.0", features = ["metal", "vulkan", "dx12"] }
+rawmakase-export = { path = "../rawmakase-export", version = "0.1.0" }
+rawmakase-fs = { path = "../rawmakase-fs", version = "0.1.0" }
+rawmakase-inference = { path = "../rawmakase-inference", version = "0.1.0" }
+rawmakase-install = { path = "../rawmakase-install", version = "0.1.0" }
+rawmakase-interop = { path = "../rawmakase-interop", version = "0.1.0" }
+rawmakase-model = { path = "../rawmakase-model", version = "0.1.0" }
+rawmakase-pack = { path = "../rawmakase-pack", version = "0.1.0" }
+rawmakase-protocol = { path = "../rawmakase-protocol", version = "0.1.0" }
+anyhow.workspace = true
+clap.workspace = true
+directories = "6"
+image.workspace = true
+rayon.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+tempfile.workspace = true
+wgpu.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+
+[dev-dependencies]
+rawmakase-decode = { path = "../rawmakase-decode", version = "0.1.0", features = ["test-support"] }
+rawmakase-model = { path = "../rawmakase-model", version = "0.1.0", features = ["test-support"] }
+sha2.workspace = true
+
+[lints]
+workspace = true

@@ -84,7 +84,10 @@ fn the_crop_drawer_keeps_its_layout_whatever_its_buttons_show() {
                     ui.set_width(width);
                     let frame = e.begin_edit_frame();
                     rect = ui.scope(|ui| e.tool_drawer(ui)).response.rect;
-                    e.finish_edit_frame(frame, &ctx);
+                    e.finish_edit_frame(
+                        frame,
+                        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+                    );
                 },
             );
             output.textures_delta.clear();
@@ -271,7 +274,10 @@ fn the_crop_aspect_names_the_crops_ratio_beside_its_padlock() {
             |ui| {
                 let frame = e.begin_edit_frame();
                 e.tool_drawer(ui);
-                e.finish_edit_frame(frame, &ctx);
+                e.finish_edit_frame(
+                    frame,
+                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
+                );
             },
         );
         output.textures_delta.clear();
@@ -338,7 +344,10 @@ fn clicking_the_crop_padlock_locks_and_unlocks_the_aspect() {
             |ui| {
                 let frame = e.begin_edit_frame();
                 e.tool_drawer(ui);
-                e.finish_edit_frame(frame, &ctx);
+                e.finish_edit_frame(
+                    frame,
+                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
+                );
             },
         );
         output.textures_delta.clear();
@@ -390,7 +399,10 @@ fn picking_an_overlay_from_the_crop_panel_starts_it_upright() {
             |ui| {
                 let frame = e.begin_edit_frame();
                 e.tool_drawer(ui);
-                e.finish_edit_frame(frame, &ctx);
+                e.finish_edit_frame(
+                    frame,
+                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
+                );
             },
         );
         output.textures_delta.clear();
@@ -504,7 +516,10 @@ fn shots_of_the_crop_drawer() {
             crate::app::ui::shots::panel(ctx, 320., |ui| {
                 let frame = e.begin_edit_frame();
                 e.tool_drawer(ui);
-                e.finish_edit_frame(frame, ctx);
+                e.finish_edit_frame(
+                    frame,
+                    crate::app::develop::editing::frame_input_from_ctx(ctx),
+                );
             });
         },
     );
@@ -840,7 +855,10 @@ fn pasting_the_same_curve_leaves_no_history_step_and_does_not_name_the_next_edit
                     None,
                     &[],
                 );
-                e.finish_edit_frame(edit, ui.ctx());
+                e.finish_edit_frame(
+                    edit,
+                    crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+                );
             },
         );
         output.textures_delta.clear();
@@ -887,7 +905,10 @@ fn pasting_the_same_curve_leaves_no_history_step_and_does_not_name_the_next_edit
     // The next unnamed edit keeps its own name rather than "Point Curve".
     let edit = e.begin_edit_frame();
     e.document.edit.recipe_mut().exposure = 0.5;
-    e.finish_edit_frame(edit, &ctx);
+    e.finish_edit_frame(
+        edit,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     let (steps, applied) = e.document.edit.history().steps();
     assert_eq!(applied, 1);
     assert_ne!(
@@ -1134,7 +1155,10 @@ fn right_clicking_the_histogram_offers_the_vectorscope() {
             |ui| {
                 let edit = e.begin_edit_frame();
                 e.histogram_ui(ui);
-                e.finish_edit_frame(edit, ui.ctx());
+                e.finish_edit_frame(
+                    edit,
+                    crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+                );
             },
         );
         output.textures_delta.clear();
@@ -1199,7 +1223,10 @@ fn the_histogram_hides_from_its_menu_and_returns_from_the_vectorscopes() {
                 let edit = e.begin_edit_frame();
                 e.scope_cards(ui, true);
                 card = ui.min_rect();
-                e.finish_edit_frame(edit, ui.ctx());
+                e.finish_edit_frame(
+                    edit,
+                    crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+                );
             },
         );
         output.textures_delta.clear();

@@ -32,7 +32,7 @@ pub(super) struct Request {
     pub reply: mpsc::SyncSender<commands::Result<commands::Reply>>,
     phase: Arc<AtomicU8>, // pending, executing, cancelled
     deadline: Instant,
-    stop: Arc<AtomicBool>,
+    pub(super) stop: Arc<AtomicBool>,
 }
 impl Request {
     pub(crate) fn begin(&self) -> bool {
@@ -338,6 +338,22 @@ fn serve(
     reply["request_id"] = id.into();
     let _ = writeln!(stream, "{reply}");
 }
+struct ClientSlot(Arc<AtomicUsize>);
+impl ClientSlot {
+    fn acquire(clients: &Arc<AtomicUsize>) -> Option<Self> {
+        if clients.fetch_add(1, Ordering::SeqCst) >= MAX_CLIENTS {
+            clients.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(Self(clients.clone()))
+    }
+}
+impl Drop for ClientSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn spawn(
     listener: TcpListener,
     token: String,
@@ -345,39 +361,40 @@ fn spawn(
     ctx: egui::Context,
     stop: Arc<AtomicBool>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
+    let clients = Arc::new(AtomicUsize::new(0));
+    let serve_stop = stop.clone();
+    spawn_with(listener, stop, clients, move |stream| {
+        serve(stream, &token, &tx, &ctx, &serve_stop);
+    })
+}
+fn spawn_with(
+    listener: TcpListener,
+    stop: Arc<AtomicBool>,
+    clients: Arc<AtomicUsize>,
+    serve_fn: impl Fn(TcpStream) + Send + Sync + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    let serve_fn = Arc::new(serve_fn);
     std::thread::Builder::new()
         .name("control-socket".into())
         .spawn(move || {
-            let clients = Arc::new(AtomicUsize::new(0));
             let mut connections = Vec::new();
             for stream in listener.incoming().flatten() {
                 if stop.load(Ordering::SeqCst) {
                     break;
                 }
                 connections.retain(|c: &std::thread::JoinHandle<()>| !c.is_finished());
-                if clients.fetch_add(1, Ordering::SeqCst) >= MAX_CLIENTS {
-                    clients.fetch_sub(1, Ordering::SeqCst);
+                let Some(slot) = ClientSlot::acquire(&clients) else {
                     continue;
-                }
-                let (token, tx, ctx, stop, clients) = (
-                    token.clone(),
-                    tx.clone(),
-                    ctx.clone(),
-                    stop.clone(),
-                    clients.clone(),
-                );
-                let count = clients.clone();
+                };
+                let serve_fn = serve_fn.clone();
                 let spawned = std::thread::Builder::new()
                     .name("control-request".into())
                     .spawn(move || {
-                        serve(stream, &token, &tx, &ctx, &stop);
-                        clients.fetch_sub(1, Ordering::SeqCst);
+                        let _slot = slot;
+                        serve_fn(stream);
                     });
-                match spawned {
-                    Ok(connection) => connections.push(connection),
-                    Err(_) => {
-                        count.fetch_sub(1, Ordering::SeqCst);
-                    }
+                if let Ok(connection) = spawned {
+                    connections.push(connection);
                 }
             }
             // Bounded once stopped: each connection's reply comes at once from the
@@ -797,5 +814,45 @@ mod tests {
         assert_eq!(waited.detached, 0);
         let reply: Value = serde_json::from_str(&client.join().unwrap()).unwrap();
         assert_eq!(reply["ok"], false);
+    }
+
+    #[test]
+    fn panicking_client_handler_releases_client_slot() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let clients = Arc::new(AtomicUsize::new(0));
+        let handled = Arc::new(AtomicUsize::new(0));
+        let handled_in = handled.clone();
+        let thread = spawn_with(listener, stop.clone(), clients.clone(), move |_stream| {
+            let n = handled_in.fetch_add(1, Ordering::SeqCst);
+            if n < MAX_CLIENTS {
+                panic!("simulated handler panic");
+            }
+        })
+        .unwrap();
+
+        for i in 0..=MAX_CLIENTS {
+            let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while (handled.load(Ordering::SeqCst) <= i || clients.load(Ordering::SeqCst) > 0)
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, port));
+        let _ = thread.join();
+        assert_eq!(
+            clients.load(Ordering::SeqCst),
+            0,
+            "panicking client handlers must release their client slot"
+        );
+        assert_eq!(
+            handled.load(Ordering::SeqCst),
+            MAX_CLIENTS + 1,
+            "connections after panicking handlers must not be starved by leaked slots"
+        );
     }
 }

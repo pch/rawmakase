@@ -27,7 +27,10 @@ pub(in crate::app) fn frame(
         |ui| {
             let frame = e.begin_develop_frame();
             egui::CentralPanel::default().show(ui, |ui| e.controls(ui));
-            e.finish_edit_frame(frame, ui.ctx());
+            e.finish_edit_frame(
+                frame,
+                crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+            );
         },
     );
     output.textures_delta.clear();
@@ -232,7 +235,7 @@ fn a_sharpening_view_render_keeps_histogram_scope_and_samples() {
     e.tx.send(crate::app::worker::Event::Rendered {
         id,
         pane: crate::app::worker::Pane::After,
-        preview: crate::app::worker::Preview::Pixels {
+        preview: crate::app::worker::PreviewSurface::CpuRgb8 {
             image: crate::rendered::Rendered {
                 width: 4,
                 height: 4,
@@ -302,7 +305,7 @@ fn a_threshold_view_render_keeps_the_histogram_live() {
     e.tx.send(crate::app::worker::Event::Rendered {
         id,
         pane: crate::app::worker::Pane::After,
-        preview: crate::app::worker::Preview::Pixels {
+        preview: crate::app::worker::PreviewSurface::CpuRgb8 {
             image: out.clone(),
             display_rgb: vec![255; 4 * 4 * 3],
             navigator: None,

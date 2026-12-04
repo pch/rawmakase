@@ -108,7 +108,7 @@
 //! slices (`create_buffer` + `queue.write_buffer`, waiting between slices) rather than
 //! `create_buffer_init`, so uploading a large photo does not allocate a photo-sized
 //! staging buffer. Whenever a photo's device buffers are dropped or [`Processor`] is
-//! dropped, the processor briefly polls the device in short slices (matching [`wait`]
+//! dropped, the processor briefly polls the device in short slices (matching [`wait_on`]
 //! so a shared UI device stays responsive) and—unless a window surface
 //! reconfiguration is active—submits an empty batch inside error scopes so pending
 //! staging writes flush, completed backend command buffers drop, and wgpu deferred
@@ -139,21 +139,24 @@ pub(crate) use develop::Input;
 pub use export::{
     EXPORT_GPU_ENV, ExportBackend, ExportBackendPolicy, ExportBackendStatus, ExportFallbackKind,
 };
-pub use present::{Display, Frame, HdrFrame, MonitorLut, Slot};
+pub use present::{Display, Frame, HdrFrame, MonitorLut, Slot, TextureLease, WeakTextureId};
 pub(crate) use present::{Finish, READ_BACK};
 pub(crate) use resident::ResidentPhoto;
 
-/// Held by previews while they submit work, and exclusively while the window's
-/// surface is reconfigured for a new size.
+/// Held by shared-surface previews while they submit work, and exclusively while
+/// the window's surface is reconfigured for a new size.
 static SURFACE: RwLock<()> = RwLock::new(());
 
-/// Keeps previews from submitting work to the shared device until dropped.
+/// Keeps shared-device previews from submitting work to the shared device until
+/// dropped.
 ///
 /// Before configuring a surface, wgpu waits for the GPU to go idle and fails
 /// ("Failed to wait for GPU to come idle") when another thread submits during
 /// that wait. The surface then keeps its old size while egui draws the frame
 /// for the new one, which wgpu rejects. Resizing a tiled window on macOS while
-/// Develop rendered did exactly that, and crashed.
+/// Develop rendered did exactly that, and crashed. Dedicated-device processors
+/// (`Processor::new`, `shared_with_surface = false`) do not share the window's
+/// surface and bypass this lock completely.
 pub fn reconfiguring_surface() -> RwLockWriteGuard<'static, ()> {
     SURFACE.write().unwrap_or_else(PoisonError::into_inner)
 }
@@ -165,21 +168,49 @@ fn submitting<T>(submit: impl FnOnce() -> T) -> T {
     submit()
 }
 
-fn submit(queue: &wgpu::Queue, encoder: wgpu::CommandEncoder) -> wgpu::SubmissionIndex {
+/// Runs `submit` directly on a dedicated device, or under a shared read lock on
+/// [`SURFACE`] when sharing a device with a live window surface.
+fn maybe_submitting<T>(shared_with_surface: bool, submit: impl FnOnce() -> T) -> T {
+    if shared_with_surface {
+        submitting(submit)
+    } else {
+        submit()
+    }
+}
+
+pub(super) fn submit_on(
+    queue: &wgpu::Queue,
+    encoder: wgpu::CommandEncoder,
+    shared_with_surface: bool,
+) -> wgpu::SubmissionIndex {
     let commands = encoder.finish();
-    submitting(|| queue.submit([commands]))
+    maybe_submitting(shared_with_surface, || queue.submit([commands]))
 }
 
 /// Waits up to ten seconds for `submission` to finish on the GPU.
 ///
-/// wgpu holds the device's resource lock through a whole `PollType::Wait`,
-/// and the UI thread needs that lock exclusively to acquire and present each
-/// window frame. A render waiting in one long poll froze the interface (a
-/// slider stopped following the pointer) until the GPU finished; waiting in
-/// short slices lets the UI's frames through in between.
-fn wait(device: &wgpu::Device, submission: wgpu::SubmissionIndex) -> Result<(), wgpu::PollError> {
+/// When `shared_with_surface` is `true`, wgpu holds the device's resource lock
+/// through a whole `PollType::Wait`, and the UI thread needs that lock
+/// exclusively to acquire and present each window frame. Waiting in 2 ms slices
+/// lets the UI's frames through in between. Dedicated compute devices
+/// (`shared_with_surface = false`) wait in a single direct poll with zero
+/// slicing overhead.
+pub(super) fn wait_on(
+    device: &wgpu::Device,
+    submission: wgpu::SubmissionIndex,
+    shared_with_surface: bool,
+) -> Result<(), wgpu::PollError> {
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    if !shared_with_surface {
+        return device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(TIMEOUT),
+            })
+            .map(drop);
+    }
     const SLICE: Duration = Duration::from_millis(2);
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + TIMEOUT;
     loop {
         match device.poll(wgpu::PollType::Wait {
             submission_index: Some(submission.clone()),
@@ -191,13 +222,24 @@ fn wait(device: &wgpu::Device, submission: wgpu::SubmissionIndex) -> Result<(), 
     }
 }
 
-fn wait_cancellable(
+fn wait_cancellable_on(
     device: &wgpu::Device,
     submission: wgpu::SubmissionIndex,
     cancel: Cancel<'_>,
+    shared_with_surface: bool,
 ) -> Result<()> {
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    cancel.check("Render superseded")?;
+    if !shared_with_surface {
+        device.poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: Some(TIMEOUT),
+        })?;
+        cancel.check("Render superseded")?;
+        return Ok(());
+    }
     const SLICE: Duration = Duration::from_millis(2);
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + TIMEOUT;
     loop {
         cancel.check("Render superseded")?;
         match device.poll(wgpu::PollType::Wait {
@@ -214,6 +256,7 @@ fn wait_cancellable(
 struct ProcessorHost<'a> {
     device: &'a wgpu::Device,
     queue: &'a wgpu::Queue,
+    shared_with_surface: bool,
 }
 
 impl pyramid::PyramidHost for ProcessorHost<'_> {
@@ -224,11 +267,11 @@ impl pyramid::PyramidHost for ProcessorHost<'_> {
     }
 
     fn submit(&self, encoder: wgpu::CommandEncoder) -> wgpu::SubmissionIndex {
-        submit(self.queue, encoder)
+        submit_on(self.queue, encoder, self.shared_with_surface)
     }
 
     fn wait(&self, submission: wgpu::SubmissionIndex, cancel: Cancel<'_>) -> Result<()> {
-        wait_cancellable(self.device, submission, cancel)
+        wait_cancellable_on(self.device, submission, cancel, self.shared_with_surface)
     }
 
     fn cancelled(&self) -> anyhow::Error {
@@ -280,6 +323,10 @@ pub struct Processor {
     /// recently used first.
     kept: Vec<develop::Kept>,
     name: String,
+    /// Whether this processor shares a `wgpu::Device` with a live window surface
+    /// (true for [`Self::with_device`], false for [`Self::new`]). Gates the global
+    /// `SURFACE` lock and 2 ms poll slicing so dedicated devices pay zero overhead.
+    shared_with_surface: bool,
 }
 struct Buffers {
     dimensions: [u32; 4],
@@ -546,7 +593,7 @@ impl Drop for Processor {
 impl Processor {
     /// Releases dropped GPU buffers promptly rather than waiting for the next render.
     ///
-    /// Waits briefly in short slices (matching [`wait`] so the UI thread can keep
+    /// Waits briefly in short slices (matching [`wait_on`] so the UI thread can keep
     /// presenting on a shared device) for in-flight submissions to complete. Unless a
     /// window surface reconfiguration is already in progress (`SURFACE.try_read()`),
     /// submits an empty batch inside error scopes to flush any pending staging writes
@@ -560,19 +607,30 @@ impl Processor {
         }
         const SLICE: Duration = Duration::from_millis(2);
         const BUDGET: Duration = Duration::from_millis(50);
+        let shared = self.shared_with_surface;
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let deadline = std::time::Instant::now() + BUDGET;
-            let poll_until = |target: Option<wgpu::SubmissionIndex>| loop {
-                match self.device.poll(wgpu::PollType::Wait {
-                    submission_index: target.clone(),
-                    timeout: Some(SLICE),
-                }) {
-                    Err(wgpu::PollError::Timeout) if std::time::Instant::now() < deadline => {}
-                    _ => break,
+            let poll_until = |target: Option<wgpu::SubmissionIndex>| {
+                if !shared {
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    let _ = self.device.poll(wgpu::PollType::Wait {
+                        submission_index: target,
+                        timeout: Some(remaining),
+                    });
+                    return;
+                }
+                loop {
+                    match self.device.poll(wgpu::PollType::Wait {
+                        submission_index: target.clone(),
+                        timeout: Some(SLICE),
+                    }) {
+                        Err(wgpu::PollError::Timeout) if std::time::Instant::now() < deadline => {}
+                        _ => break,
+                    }
                 }
             };
             poll_until(None);
-            let sub = if let Ok(_surface) = SURFACE.try_read() {
+            let flush = || {
                 let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
                 let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
                 let allocation = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -580,9 +638,12 @@ impl Processor {
                 let _ = pollster::block_on(allocation.pop());
                 let _ = pollster::block_on(internal.pop());
                 let _ = pollster::block_on(validation.pop());
-                Some(sub)
+                sub
+            };
+            let sub = if shared {
+                SURFACE.try_read().ok().map(|_surface| flush())
             } else {
-                None
+                Some(flush())
             };
             if sub.is_some() {
                 poll_until(sub);
@@ -633,9 +694,11 @@ impl Processor {
             }
             let end = (start + slice_bytes).min(total_bytes);
             write_slice(&self.queue, &buffer, start, end);
-            let submission = submitting(|| self.queue.submit([]));
+            let submission = maybe_submitting(self.shared_with_surface, || self.queue.submit([]));
             submitted = true;
-            if let Err(err) = wait_cancellable(&self.device, submission, cancel) {
+            if let Err(err) =
+                wait_cancellable_on(&self.device, submission, cancel, self.shared_with_surface)
+            {
                 drop(buffer);
                 self.poll_release();
                 return Err(err);
@@ -719,18 +782,30 @@ impl Processor {
     }
 
     /// A device of its own, opened as `options` say ([`open`]). Fails cleanly if no
-    /// hardware compute adapter is available.
+    /// hardware compute adapter is available. Dedicated devices do not share a
+    /// window surface (`shared_with_surface = false`) and bypass the global
+    /// `SURFACE` lock and 2 ms poll slicing.
     pub fn new(options: &Options) -> Result<Self> {
         let (device, queue, info) = open(options, "RAWmakase preview compute")?;
-        Self::with_device(device, queue, &info)
+        Self::init(device, queue, &info, false)
     }
     /// Uses the UI's device and queue, so previews can be presented into textures it
     /// draws. The device should have [`required_limits`]; smaller limits only make
-    /// large regions fall back to the CPU.
+    /// large regions fall back to the CPU. Enables the global `SURFACE` lock and
+    /// 2 ms poll slicing (`shared_with_surface = true`) to prevent surface resize
+    /// deadlocks and UI stalls.
     pub fn with_device(
         device: wgpu::Device,
         queue: wgpu::Queue,
         adapter: &wgpu::AdapterInfo,
+    ) -> Result<Self> {
+        Self::init(device, queue, adapter, true)
+    }
+    fn init(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        adapter: &wgpu::AdapterInfo,
+        shared_with_surface: bool,
     ) -> Result<Self> {
         ensure!(
             adapter.device_type != wgpu::DeviceType::Cpu,
@@ -809,10 +884,16 @@ impl Processor {
             pyramid: None,
             kept: Vec::new(),
             name: adapter.name.clone(),
+            shared_with_surface,
         })
     }
     pub fn name(&self) -> &str {
         &self.name
+    }
+    /// Whether this processor shares its `wgpu::Device` with a window surface
+    /// (true for [`Self::with_device`], false for [`Self::new`]).
+    pub fn is_shared_with_surface(&self) -> bool {
+        self.shared_with_surface
     }
 
     /// Whether `image` fits the GPU Laplacian pyramid buffer and dispatch limits.
@@ -852,6 +933,7 @@ impl Processor {
         let host = ProcessorHost {
             device,
             queue: &self.queue,
+            shared_with_surface: self.shared_with_surface,
         };
         let photo_scale = base.photo_scale();
         if let Some(d) = chroma {
@@ -898,6 +980,7 @@ impl Processor {
             let host = ProcessorHost {
                 device: &gpu.device,
                 queue: &gpu.queue,
+                shared_with_surface: gpu.shared_with_surface,
             };
             let pixels = pyramid::GpuPyramid::readback_photo(
                 &host,
@@ -1010,6 +1093,7 @@ impl Processor {
             let host = ProcessorHost {
                 device,
                 queue: &gpu.queue,
+                shared_with_surface: gpu.shared_with_surface,
             };
             if let Some(d) = denoise.chroma {
                 runner.apply_chroma_denoise(
@@ -1083,6 +1167,7 @@ impl Processor {
             let host = ProcessorHost {
                 device,
                 queue: &gpu.queue,
+                shared_with_surface: gpu.shared_with_surface,
             };
             let (lw, lh, level_buf) =
                 runner.halve_to_level(&host, &photo_buf, width, height, steps, cancel)?;
@@ -1131,6 +1216,7 @@ impl Processor {
             let host = ProcessorHost {
                 device,
                 queue: &gpu.queue,
+                shared_with_surface: gpu.shared_with_surface,
             };
             runner.box_reduce(
                 &host, &photo_buf, width, height, crop, meas_w, meas_h, cancel,
@@ -1171,6 +1257,7 @@ impl Processor {
             let host = ProcessorHost {
                 device: &gpu.device,
                 queue: &gpu.queue,
+                shared_with_surface: gpu.shared_with_surface,
             };
             pyramid::GpuPyramid::readback_photo(&host, &photo_buf, width, height, cancel)
         });
@@ -1243,6 +1330,7 @@ impl Processor {
             let host = ProcessorHost {
                 device,
                 queue: &gpu.queue,
+                shared_with_surface: gpu.shared_with_surface,
             };
             let offset = super::texture::level_offset(image, scale);
             runner.compute_texture_detail(&host, &photo, image.width, image.height, offset, cancel)
@@ -1470,14 +1558,14 @@ impl Processor {
             0,
             sizes[2],
         );
-        let submission = submit(&self.queue, encoder);
+        let submission = submit_on(&self.queue, encoder, self.shared_with_surface);
         let (tx, rx) = mpsc::sync_channel(1);
         b.staging
             .slice(..)
             .map_async(wgpu::MapMode::Read, move |result| {
                 let _ = tx.send(result);
             });
-        let poll = wait(&self.device, submission);
+        let poll = wait_on(&self.device, submission, self.shared_with_surface);
         if let Err(error) = poll {
             b.staging.unmap();
             return Err(error.into());

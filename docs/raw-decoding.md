@@ -152,7 +152,7 @@ largest, so a camera without a smaller preview waits no longer for it.
 Thumbnails and photo info were read this way on network volumes only until
 2026-11-18, when a 100,000-photo catalog on a local disk was measured reading
 3.2 TB in fifteen minutes for its photo info, and a folder of 60 RAWs taking
-2 GB as its thumbnails were made (`platform::preview_reads`).
+2 GB as its thumbnails were made (`environment::preview_reads`).
 
 Modules, each with a small `pub(crate)` surface:
 

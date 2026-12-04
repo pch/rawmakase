@@ -54,8 +54,11 @@ pub(super) enum Action {
     ImportLuts,
     ImportAdobe,
     ManageProfiles,
-    /// Open the Looks tab on the photo's look.
+    /// Open the Looks tab on the photo's look, or fold it if it shows.
     BrowseLooks,
+    /// The pointer is on this profile (`None`: the camera matrix) in the open
+    /// Profile menu. A frame without it ends the menu's preview.
+    ProfileHovered(Option<Arc<CameraProfile>>),
 }
 
 /// The actions of one frame's panels, one of each kind (the last asked), which
@@ -82,6 +85,7 @@ pub(super) struct Requests {
     pub import_adobe: bool,
     pub manage_profiles: bool,
     pub browse_looks: bool,
+    pub profile_hovered: Option<Option<Arc<CameraProfile>>>,
 }
 
 impl Requests {
@@ -109,6 +113,7 @@ impl Requests {
                 Action::ImportAdobe => self.import_adobe = true,
                 Action::ManageProfiles => self.manage_profiles = true,
                 Action::BrowseLooks => self.browse_looks = true,
+                Action::ProfileHovered(profile) => self.profile_hovered = Some(profile),
             }
         }
     }

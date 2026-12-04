@@ -23,7 +23,7 @@ pub(crate) use import_stacks::{BurstRead, BurstsRead};
 /// have none: the Preferences' Creator and Copyright, with their other
 /// choices for photos added (Stack Camera Bursts), read once, when adding
 /// starts. The camera's EXIF and a CR3's own XMP are read by the catalog's
-/// opener's readers ([`environment::catalogs`](crate::environment::catalogs)).
+/// opener's readers ([`catalog_environment::catalogs`](crate::catalog_environment::catalogs)).
 pub(crate) fn new_photo_defaults() -> crate::catalog::NewPhotoDefaults {
     let data = crate::environment::data_dir();
     crate::catalog::NewPhotoDefaults::new(crate::catalog::MetadataDefaults::load_in(&data))
@@ -234,17 +234,17 @@ impl CatalogSession {
         self.changed();
         self.catalog.change_edits(changes)
     }
-    /// Binds photo `id`'s edit, made for the version `was` names, to the
-    /// version `now` names, which another program saved
-    /// ([`Catalog::follow_rewritten_file`]). Changes no list.
-    pub(crate) fn follow_rewritten_file(
+    /// Binds every photo in `ids` sharing a file rewritten by another program
+    /// from the version `was` names to `now` in a single write transaction
+    /// ([`Catalog::follow_rewritten_files`]). Changes no list.
+    pub(crate) fn follow_rewritten_files(
         &mut self,
-        id: PhotoId,
+        ids: &[PhotoId],
         was: &crate::storage::Identity,
         now: &crate::storage::Identity,
     ) -> Result<bool> {
         self.changed();
-        self.catalog.follow_rewritten_file(id, was, now)
+        self.catalog.follow_rewritten_files(ids, was, now)
     }
     /// Notes photo `id`'s original as the file `now` names, marking its
     /// editable preview out of date when that is another photo
@@ -348,7 +348,7 @@ impl CatalogSession {
     ) -> Result<Opened> {
         crate::platform::network::prepare_filesystem_bridge();
         let mut catalog =
-            crate::environment::catalogs().open_reporting(location.clone(), progress)?;
+            crate::catalog_environment::catalogs().open_reporting(location.clone(), progress)?;
         let upgraded = catalog.upgraded().cloned();
         // Masks made from a selection are read back from this catalog wherever they
         // are rendered: Develop, the Library's thumbnails, previews and exports.
@@ -783,7 +783,7 @@ mod tests {
         )?;
         std::fs::write(folder.join("unread.tif.xmp"), b"<x:xmpmeta><rdf:RDF>")?;
         let path = directory.path().join("library.rawmakase");
-        crate::environment::catalogs()
+        crate::catalog_environment::catalogs()
             .create(&path)?
             .add_folder_with(&folder, &Default::default())?;
         let Opened { mut session, .. } = CatalogSession::open(&CatalogLocation::from(&path))?;
@@ -1250,8 +1250,8 @@ mod tests {
         std::fs::write(folder.join("own.CR3"), camera_raw(Container::Cr3, own))?;
         let none = camera(vec![Field::ascii(tag::MAKE, "Canon")]);
         std::fs::write(folder.join("none.CR3"), camera_raw(Container::Cr3, none))?;
-        let mut catalog =
-            crate::environment::catalogs().create(&directory.path().join("Photos.rawmakase"))?;
+        let mut catalog = crate::catalog_environment::catalogs()
+            .create(&directory.path().join("Photos.rawmakase"))?;
         let defaults = crate::catalog::NewPhotoDefaults::new(crate::catalog::MetadataDefaults {
             creator: "Default Creator".into(),
             copyright: "© Default".into(),
@@ -1291,8 +1291,8 @@ mod tests {
         cr3.extend(body);
         let file = folder.join("rated.CR3");
         std::fs::write(&file, cr3)?;
-        let mut catalog =
-            crate::environment::catalogs().create(&directory.path().join("Photos.rawmakase"))?;
+        let mut catalog = crate::catalog_environment::catalogs()
+            .create(&directory.path().join("Photos.rawmakase"))?;
         catalog.add_folder_with(&folder, &Default::default())?;
         let photo = catalog.photos()?.into_iter().next().expect("added");
         assert_eq!(photo.rating, 3);

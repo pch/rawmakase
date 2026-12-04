@@ -178,7 +178,7 @@ fn start(
     let cancelled = cancel.clone();
     crate::raw::spawn_background(move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let catalog = crate::environment::catalogs().open(location)?;
+            let catalog = crate::catalog_environment::catalogs().open(location)?;
             let synonyms = catalog.keyword_synonyms()?;
             evaluate(&catalog, &smart, &lightroom, &clock, &synonyms, &cancelled)
         }));

@@ -218,14 +218,20 @@ fn a_wheel_scroll_resizing_a_spot_is_one_history_step() {
     for _ in 0..5 {
         let edit = editor.begin_edit_frame();
         editor.scroll_tool_size(notch);
-        editor.finish_edit_frame(edit, &ctx);
+        editor.finish_edit_frame(
+            edit,
+            crate::app::develop::editing::frame_input_from_ctx(&ctx),
+        );
     }
     assert!(editor.document.edit.recipe().retouch[0].radius() > radius);
     assert!(editor.document.edit.history().in_gesture());
     // Once the scroll pauses, the five notches are one step.
     std::thread::sleep(std::time::Duration::from_millis(450));
     let edit = editor.begin_edit_frame();
-    editor.finish_edit_frame(edit, &ctx);
+    editor.finish_edit_frame(
+        edit,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     let (steps, applied) = editor.document.edit.history().steps();
     assert_eq!(
         applied,
@@ -270,14 +276,20 @@ fn an_edit_right_after_a_wheel_scroll_is_its_own_history_step() {
         adjust: crate::app::develop::tools::brush_scroll::Adjust::Size,
         brush: crate::app::develop::tools::brush_scroll::MaskBrush::Current,
     });
-    editor.finish_edit_frame(edit, &ctx);
+    editor.finish_edit_frame(
+        edit,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     // At once, before the scroll pauses, a slider moves, naming its step.
     let edit = editor.begin_edit_frame();
     editor.document.edit.setup_mut().exposure = 0.5;
     editor
         .step_name
         .name("Exposure".to_string(), "+0.50".to_string());
-    editor.finish_edit_frame(edit, &ctx);
+    editor.finish_edit_frame(
+        edit,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     let (steps, applied) = editor.document.edit.history().steps();
     assert_eq!(applied, 2);
     assert_ne!(steps[0].name, "Exposure");
@@ -320,7 +332,10 @@ fn a_wheel_scroll_is_its_own_step_however_late_the_next_frame_comes() {
     };
     let edit = editor.begin_edit_frame();
     editor.scroll_tool_size(notch);
-    editor.finish_edit_frame(edit, &ctx);
+    editor.finish_edit_frame(
+        edit,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     // The pause passes with no frame, then the next frame brings a slider change.
     std::thread::sleep(std::time::Duration::from_millis(450));
     let edit = editor.begin_edit_frame();
@@ -328,14 +343,20 @@ fn a_wheel_scroll_is_its_own_step_however_late_the_next_frame_comes() {
     editor
         .step_name
         .name("Exposure".to_string(), "+0.50".to_string());
-    editor.finish_edit_frame(edit, &ctx);
+    editor.finish_edit_frame(
+        edit,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     let (steps, applied) = editor.document.edit.history().steps();
     assert_eq!(applied, 2);
     assert_eq!(steps[1].name, "Exposure");
     // A rating or flag right after a scroll is logged after it, so Undo takes it first.
     let edit = editor.begin_edit_frame();
     editor.scroll_tool_size(notch);
-    editor.finish_edit_frame(edit, &ctx);
+    editor.finish_edit_frame(
+        edit,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     editor.sync_undo();
     let logged = editor.undo_log.len().0;
     editor.finish_wheel_gesture();
@@ -378,7 +399,10 @@ fn a_wheel_scroll_closes_once_paused_even_while_a_button_goes_down() {
         adjust: crate::app::develop::tools::brush_scroll::Adjust::Size,
         brush: crate::app::develop::tools::brush_scroll::MaskBrush::Current,
     });
-    editor.finish_edit_frame(edit, &ctx);
+    editor.finish_edit_frame(
+        edit,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     std::thread::sleep(std::time::Duration::from_millis(450));
     // The next frame has the button going down over the photo; nothing changes yet.
     let mut output = ctx.run_ui(
@@ -395,7 +419,10 @@ fn a_wheel_scroll_closes_once_paused_even_while_a_button_goes_down() {
     );
     output.textures_delta.clear();
     let edit = editor.begin_edit_frame();
-    editor.finish_edit_frame(edit, &ctx);
+    editor.finish_edit_frame(
+        edit,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert!(!editor.document.edit.history().in_gesture());
     assert_eq!(editor.document.edit.history().steps().1, 1);
 }
@@ -435,7 +462,10 @@ fn a_click_after_a_wheel_scroll_closes_it_at_once() {
         adjust: crate::app::develop::tools::brush_scroll::Adjust::Size,
         brush: crate::app::develop::tools::brush_scroll::MaskBrush::Current,
     });
-    editor.finish_edit_frame(edit, &ctx);
+    editor.finish_edit_frame(
+        edit,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     // A click before the pause (on another spot, say) closes the scroll.
     let mut output = ctx.run_ui(
         egui::RawInput {
@@ -451,7 +481,10 @@ fn a_click_after_a_wheel_scroll_closes_it_at_once() {
     );
     output.textures_delta.clear();
     let edit = editor.begin_edit_frame();
-    editor.finish_edit_frame(edit, &ctx);
+    editor.finish_edit_frame(
+        edit,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert!(!editor.document.edit.history().in_gesture());
     assert_eq!(editor.document.edit.history().steps().1, 1);
 }

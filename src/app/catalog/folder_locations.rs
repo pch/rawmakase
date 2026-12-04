@@ -455,7 +455,7 @@ fn change_folders(
     catalog: &CatalogLocation,
     job: FolderJob,
 ) -> anyhow::Result<(bool, crate::catalog::SidecarReport, Vec<Conflict>)> {
-    let mut cat = crate::environment::catalogs().open(catalog)?;
+    let mut cat = crate::catalog_environment::catalogs().open(catalog)?;
     Ok(match job {
         FolderJob::Relink {
             root,

@@ -66,12 +66,18 @@ fn a_hovered_clipping_triangle_shows_its_warning_until_the_pointer_leaves() {
     e.view
         .clipping
         .set_hover(Some(crate::app::develop::clipping::ClipSide::Highlights));
-    e.finish_edit_frame(frame, &ctx);
+    e.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert!(e.view.clipping.overlay().highlights);
     // The next frame draws no hovered triangle: the warning goes, and nothing
     // was turned on.
     let frame = e.begin_edit_frame();
-    e.finish_edit_frame(frame, &ctx);
+    e.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     assert_eq!(
         e.view.clipping.overlay(),
         crate::rendered::ClipOverlay::NONE

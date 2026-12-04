@@ -405,13 +405,14 @@ impl Library {
             not_compacted,
             upgraded,
         } = opened;
-        session.wake_with(wake(&ctx));
+        let waker = wake(&ctx);
+        session.wake_with(waker.clone());
         session.set_lens_profiles(libraries.lenses.clone());
         let loupe = loupe::Loupe::new(&ctx);
-        let screen = screen::ScreenPreviews::new(&ctx);
+        let screen = screen::ScreenPreviews::new(waker.clone());
         screen.set_libraries(libraries);
         screen.set_ai_cache(&libraries.ai_denoise);
-        let cache = textures::PreviewTextures::new(&ctx);
+        let cache = textures::PreviewTextures::new(waker.clone());
         cache.edit_tx.set_libraries(libraries.clone());
         cache.edit_tx.set_ai_cache(libraries.ai_denoise.clone());
         let mut map = map::Map::new();
@@ -419,7 +420,7 @@ impl Library {
         let mut sets = keyword_sets::KeywordSetPanel::default();
         sets.set_store(keyword_sets.clone());
         let sidecar_writer =
-            sidecar_writer::SidecarWriter::new(session.catalog().location().clone(), ctx.clone());
+            sidecar_writer::SidecarWriter::new(session.catalog().location().clone(), waker);
         let mut s = Self {
             session,
             selection: Default::default(),
@@ -541,7 +542,8 @@ impl Library {
     }
     /// Checks which files are online again, after the catalog was read.
     fn check_files(&mut self) {
-        self.availability.start(self.session.photos(), &self.ctx);
+        let waker = self.wake();
+        self.availability.start(self.session.photos(), &waker);
         self.cache.retry_failed();
         self.screen.retry_failed();
         self.filter();
@@ -680,7 +682,8 @@ impl Library {
         };
         self.attached = Some(attached);
         if returned {
-            self.availability.start(self.session.photos(), &self.ctx);
+            let waker = self.wake();
+            self.availability.start(self.session.photos(), &waker);
             if self.session.sidecar_settings().auto_write {
                 self.sidecar_writer.retry_offline();
             }
@@ -691,7 +694,8 @@ impl Library {
     /// drive that stayed attached.
     pub(in crate::app) fn found(&mut self, path: &std::path::Path) {
         if !self.is_available(path) {
-            self.availability.start(self.session.photos(), &self.ctx);
+            let waker = self.wake();
+            self.availability.start(self.session.photos(), &waker);
         }
     }
     /// Asks for a repaint, for a background read with something to show.

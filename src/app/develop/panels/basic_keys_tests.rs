@@ -454,15 +454,29 @@ fn keys_rest_while_typing_in_a_dialog_or_closing() {
     e.activity = Default::default();
     // Closing, or about to.
     for set in [
-        |e: &mut Editor| e.close_confirm = true,
-        |e: &mut Editor| e.close_after_work = true,
-        |e: &mut Editor| e.quit_by = Some(std::time::Instant::now()),
+        |e: &mut Editor| {
+            let _ = e.close.finish_close_evaluation(
+                crate::app::shell::close::CloseOutcome::SaveFailed,
+                std::time::Instant::now(),
+            );
+        },
+        |e: &mut Editor| {
+            let _ = e.close.finish_close_evaluation(
+                crate::app::shell::close::CloseOutcome::WaitingForWork,
+                std::time::Instant::now(),
+            );
+        },
+        |e: &mut Editor| e.close.request_close_anyway(),
+        |e: &mut Editor| {
+            let _ = e.close.finish_close_evaluation(
+                crate::app::shell::close::CloseOutcome::Ready,
+                std::time::Instant::now(),
+            );
+        },
     ] {
         set(&mut e);
         step_with(&mut e, press(), &|_| {});
-        e.close_confirm = false;
-        e.close_after_work = false;
-        e.quit_by = None;
+        e.close.keep_editing();
     }
     let mut closing = press();
     closing.viewports.insert(

@@ -232,7 +232,10 @@ fn pasting_an_auto_straighten_measures_this_photo_within_the_paste() {
     // Pasted as the menu does, within a frame, which records the step.
     let frame = e.begin_edit_frame();
     e.paste_settings();
-    e.finish_edit_frame(frame, &ctx);
+    e.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
     let r = e.document.edit.recipe();
     assert_eq!(r.straighten_auto, Some(AutoStraighten::Pending(0.)));
     assert!(e.document.straighten.is_running());
