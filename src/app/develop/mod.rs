@@ -22,6 +22,7 @@ pub(in crate::app) mod model_installer;
 pub(in crate::app) mod negative;
 #[cfg(test)]
 pub(in crate::app) mod one_shot_worker_tests;
+pub(in crate::app) mod ops;
 pub(in crate::app) mod panels;
 pub(in crate::app) mod peek;
 pub(in crate::app) mod profile_download;

@@ -642,13 +642,14 @@ impl Editor {
             self.reference_panel(ui);
             self.follow_edit_frame(&mut frame);
             self.develop_photo(ui);
-            // Last in the frame's edit: the steps move the photo the frame ends on.
-            self.slider_key_steps(&ctx);
-            self.slider_keys_label(&ctx);
             self.finish_edit_frame(
                 frame,
                 crate::app::develop::editing::frame_input_from_ctx(&ctx),
             );
+            // Last in the frame's edit: the steps move the photo the frame ends on,
+            // through an out-of-frame key-held gesture lease.
+            self.slider_key_steps(&ctx);
+            self.slider_keys_label(&ctx);
         }
         // The sliders went (the Library, the panel hidden) with a label held.
         self.end_peek_not_drawn();

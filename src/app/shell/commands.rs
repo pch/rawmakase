@@ -45,7 +45,7 @@ impl Automation {
         self.outputs.stop()
     }
 }
-pub(in crate::app) use parameter::Param;
+pub(in crate::app) use crate::app::develop::ops::Param;
 pub(in crate::app) use preset::PresetTarget;
 
 /// Who sent a command, so a gesture ([`TurnScope`]) never joins commands of two
@@ -609,7 +609,7 @@ impl Editor {
                                 .map(|d| d.command.id),
                         )
                         .collect(),
-                    parameters: Param::capabilities(),
+                    parameters: parameter::capabilities(),
                     commands: &[
                         "state",
                         "capabilities",
@@ -849,16 +849,12 @@ impl Editor {
                 curve
                     .validate()
                     .map_err(|e| Error::new("invalid_curve", e.to_string()))?;
-                let current = match channel {
-                    CurveChannel::Rgb => &mut self.document.edit.recipe_mut().curve,
-                    CurveChannel::Red => &mut self.document.edit.recipe_mut().effects.channels[0],
-                    CurveChannel::Green => &mut self.document.edit.recipe_mut().effects.channels[1],
-                    CurveChannel::Blue => &mut self.document.edit.recipe_mut().effects.channels[2],
-                };
-                if *current != curve {
-                    *current = curve;
-                    self.step_name
-                        .name("Point Curve".into(), format!("{channel:?}"));
+                if let Some(step) = crate::app::develop::ops::apply_curve(
+                    self.document.edit.recipe_mut(),
+                    channel,
+                    curve,
+                ) {
+                    self.step_name.name(step.name, step.value);
                 }
             }
             Operation::ControlValue(param, value) => {
@@ -999,42 +995,20 @@ impl Editor {
         target: &Target,
     ) -> Result<()> {
         self.require_develop()?;
-        if value.is_some_and(|v| !v.is_finite()) {
-            return Err(Error::new("invalid_value", "Value must be finite"));
-        }
-        let before_recipe = self.document.edit.recipe().clone();
         let channel = self.view.mixer_adjust.min(2);
-        let shown = if let Some(index) = target.mask {
-            let mask = self
-                .document
-                .edit
-                .recipe_mut()
-                .masks
-                .get_mut(index)
-                .ok_or_else(|| Error::new("unknown_mask", "The mask does not exist"))?;
-            param.local_set(&mut mask.adjust, value, ticks)?
-        } else {
-            let recipe = self.document.edit.recipe_mut();
-            let change = |recipe: &mut crate::model::recipe::Recipe| match value {
-                Some(value) => param.set(recipe, value, channel),
-                None => param.turn(recipe, ticks, channel),
-            };
-            match param {
-                Param::Setting(id) => {
-                    let photo = self.document.metadata.as_ref();
-                    crate::model::edit::change_setting(recipe, id, photo, change)
-                }
-                _ => change(recipe),
-            }
-        };
-        let label = if let Some(index) = target.mask {
-            let mask = &self.document.edit.recipe().masks[index];
-            format!("{} {}", mask.display_name(index), param.label(channel))
-        } else {
-            param.label(channel)
-        };
-        if before_recipe != *self.document.edit.recipe() {
-            self.step_name.name(label, shown);
+        let photo = self.document.metadata.clone();
+        let step = crate::app::develop::ops::apply_param(
+            self.document.edit.recipe_mut(),
+            param,
+            value,
+            ticks,
+            target.mask,
+            channel,
+            photo.as_ref(),
+        )
+        .map_err(|e| Error::new(e.code(), e.message()))?;
+        if let Some(step) = step {
+            self.step_name.name(step.name, step.value);
         }
         Ok(())
     }
@@ -1058,29 +1032,14 @@ impl Editor {
         }
         self.automation.end_turn();
         self.finish_gesture();
-        let frame = self.begin_edit_frame();
-        let before = self.document.edit.recipe().clone();
+        self.ensure_aspect_read();
         let photo = self.document.metadata.clone();
-        let recipe = self.document.edit.recipe_mut();
-        for (param, value) in settings {
-            let param = match *param {
-                Param::Setting(id) => Param::Setting(id.for_photo(photo.as_ref())),
-                other => other,
-            };
-            let change = |r: &mut crate::model::recipe::Recipe| param.set(r, *value, 0);
-            match param {
-                Param::Setting(id) => {
-                    crate::model::edit::change_setting(recipe, id, photo.as_ref(), change);
-                }
-                _ => {
-                    change(recipe);
-                }
-            }
+        let mut draft = self.document.edit.recipe().clone();
+        if let Some(step) =
+            crate::app::develop::ops::apply_param_batch(&mut draft, settings, name, photo.as_ref())
+        {
+            self.change_edit(Some(step), |r| *r = draft);
         }
-        if before != *self.document.edit.recipe() {
-            self.step_name.name(name.to_string(), String::new());
-        }
-        self.finish_edit_frame(frame, self.command_frame_input());
         self.sync_undo();
         Ok(())
     }

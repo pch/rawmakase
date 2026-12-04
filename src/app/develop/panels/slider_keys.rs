@@ -21,13 +21,16 @@
 //! them. Repeats are worked out here from the keys down by their place,
 //! not from egui's own record, which goes by the key typed.
 use crate::app::Editor;
+use crate::app::develop::gestures::HoldKind;
+use crate::app::develop::ops;
 use crate::app::develop::panels::basic_keys;
 use crate::app::develop::state::Tool;
 use crate::app::shell::commands::Param;
 use crate::app::shell::commands::registry::bindings;
 use crate::app::shell::frame_keys::{FrameKeys, key_from_egui, mods_from_egui, press_from_egui};
 use crate::app::shell::keymap::{Binding, Context, KeyCode, Mods, Press};
-use crate::model::params::{KeyStep, LocalParameterId, ParameterId};
+use crate::edit_session::GestureId;
+use crate::model::params::{KeyStep, ParameterId};
 use eframe::egui;
 #[cfg(test)]
 use eframe::egui::Key;
@@ -148,24 +151,7 @@ fn place(key: KeyCode, physical: Option<KeyCode>) -> KeyCode {
 }
 
 /// The mask slider of a Basic slider: a mask has no Vibrance.
-pub(in crate::app) fn local(id: ParameterId) -> Option<LocalParameterId> {
-    use LocalParameterId as L;
-    Some(match id {
-        ParameterId::Exposure => L::Exposure,
-        ParameterId::Contrast => L::Contrast,
-        ParameterId::Highlights => L::Highlights,
-        ParameterId::Shadows => L::Shadows,
-        ParameterId::Whites => L::Whites,
-        ParameterId::Blacks => L::Blacks,
-        ParameterId::Temperature => L::Temperature,
-        ParameterId::Tint => L::Tint,
-        ParameterId::Texture => L::Texture,
-        ParameterId::Clarity => L::Clarity,
-        ParameterId::Dehaze => L::Dehaze,
-        ParameterId::Saturation => L::Saturation,
-        _ => return None,
-    })
-}
+pub(in crate::app) use crate::app::develop::ops::local_parameter_id as local;
 
 fn size(modifiers: Mods) -> KeyStep {
     if modifiers.contains(Mods::ALT) {
@@ -430,7 +416,7 @@ impl Editor {
 
     /// Ends the History step Slider Keys has under way.
     fn end_slider_step(&mut self) {
-        self.finish_gesture();
+        self.release_gesture(GestureId::SLIDER_KEYS);
         let keys = &mut self.view.slider_keys;
         keys.moving = None;
         keys.shown = None;
@@ -454,26 +440,25 @@ impl Editor {
         let keys = &mut self.view.slider_keys;
         // While a pointer button is down, a drag may be under way: its own step.
         if std::mem::take(&mut keys.wait) || ctx.input(|i| i.pointer.any_down()) {
-            ctx.request_repaint();
+            self.core.wake_now();
             return;
         }
         let ahead = keys.steps.iter().take_while(|s| s.0 == target).count();
         // The photo, the mask or History moved on in this frame: the steps were
         // for what was there.
-        if self.slider_target(target.id, target.hold) != target
-            || self.document.edit.history().is_replaying()
-        {
+        if self.slider_target(target.id, target.hold) != target {
             self.view.slider_keys.steps.drain(..ahead);
-            ctx.request_repaint();
+            self.core.wake_now();
             return;
         }
         if self.view.slider_keys.moving.is_some_and(|m| m != target) {
             // Another slider, mask or hold: its own step, from the next frame.
-            ctx.request_repaint();
+            self.core.wake_now();
             return;
         }
         if self.view.slider_keys.moving.is_none() {
-            // A drag that ended while the steps waited is a step of its own.
+            // A drag or earlier hold that ended while the steps waited is a step of its own.
+            self.release_gesture(GestureId::SLIDER_KEYS);
             self.finish_gesture();
         }
         let keys = &mut self.view.slider_keys;
@@ -483,62 +468,31 @@ impl Editor {
             .map(|(_, size, up)| (size, up))
             .collect();
         if !keys.steps.is_empty() {
-            ctx.request_repaint();
+            self.core.wake_now();
         }
         let id = target.id;
         let photo = self.document.metadata.clone();
         if target.mask.is_none() && !basic_keys::enabled(id, photo.as_ref()) {
             return;
         }
-        let shown = if let Some(index) = target.mask {
-            let param = Param::Setting(id);
-            let Some(mask) = self.document.edit.recipe().masks.get(index) else {
-                return;
-            };
-            let label = format!("{} {}", mask.display_name(index), id.descriptor().label);
-            // A mask has no Vibrance.
-            let Some(local) = local(id) else {
-                return;
-            };
-            let mut adjust = mask.adjust;
-            // Each step within the slider's ends, as the photo's are.
-            for (size, up) in &steps {
-                let value = local.value_mut(&mut adjust);
-                *value = local.key_stepped(*value, *size, *up);
-            }
-            let Ok(text) = param.local_set(&mut adjust, None, 0) else {
-                return;
-            };
-            if adjust != mask.adjust {
-                self.document.edit.recipe_mut().masks[index].adjust = adjust;
-                self.step_name.name(label.clone(), text.clone());
+        let mut draft = self.document.edit.recipe().clone();
+        let Some(outcome) =
+            ops::apply_key_steps(&mut draft, id, target.mask, &steps, photo.as_ref())
+        else {
+            return;
+        };
+        if outcome.changed {
+            let step = outcome.step();
+            self.edit_gesture(GestureId::SLIDER_KEYS, HoldKind::Key, step, |r| *r = draft);
+            if target.mask.is_some() {
                 // As a mask slider's drag does, the change hides the red overlay.
                 self.view.masking.adjusted();
             }
-            (label, text)
-        } else {
-            let id = id.for_photo(photo.as_ref());
-            let mut recipe = self.document.edit.recipe().clone();
-            let before = *id.value_mut(&mut recipe);
-            crate::model::edit::change_setting(&mut recipe, id, photo.as_ref(), |r| {
-                let value = id.value_mut(r);
-                for (size, up) in &steps {
-                    *value = id.key_stepped(*value, *size, *up);
-                }
-            });
-            let value = *id.value_mut(&mut recipe);
-            let label = id.descriptor().label.to_owned();
-            let text = id.text(value);
-            if value != before {
-                *self.document.edit.recipe_mut() = recipe;
-                self.step_name.name(label.clone(), text.clone());
-            }
-            (label, text)
-        };
+        }
         let keys = &mut self.view.slider_keys;
         keys.moving = Some(target);
-        keys.shown = Some(shown);
-        ctx.request_repaint();
+        keys.shown = Some((outcome.label, outcome.text));
+        self.core.wake_now();
     }
 
     /// The held slider's name and value, over the top of the photo.

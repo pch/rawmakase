@@ -8,7 +8,6 @@
 //! after everything else in the frame, just before the frame's pending work (save,
 //! close): see [`Editor::develop_key_steps`].
 use crate::app::Editor;
-use crate::app::history::Step;
 use crate::app::shell::frame_keys::FrameKeys;
 #[cfg(test)]
 use crate::app::shell::frame_keys::press_from_egui;
@@ -171,19 +170,28 @@ impl Editor {
                     else {
                         continue;
                     };
-                    let id = selected.for_photo(photo.as_ref());
-                    let value = id.value(self.document.edit.recipe());
-                    let stepped = id.key_stepped(value, size, up);
+                    let outcome = {
+                        let mut preview = self.document.edit.recipe().clone();
+                        crate::app::develop::ops::apply_key_steps(
+                            &mut preview,
+                            selected,
+                            None,
+                            &[(size, up)],
+                            photo.as_ref(),
+                        )
+                    };
                     // At the end of the slider: nothing changes, and no step.
-                    if stepped == value {
+                    let Some(step) = outcome.and_then(|o| o.step()) else {
                         continue;
-                    }
-                    let step = Step::new(id.descriptor().label, id.text(stepped));
+                    };
                     self.change_edit(Some(step), |r| {
-                        crate::model::edit::change_setting(r, id, photo.as_ref(), |r| {
-                            let value = id.value_mut(r);
-                            *value = id.key_stepped(*value, size, up);
-                        })
+                        crate::app::develop::ops::apply_key_steps(
+                            r,
+                            selected,
+                            None,
+                            &[(size, up)],
+                            photo.as_ref(),
+                        );
                     });
                     self.schedule_frame();
                 }

@@ -17,6 +17,7 @@ src/app/develop/autosave.rs
 src/app/develop/clipping.rs
 src/app/develop/gestures.rs
 src/app/develop/hdr_preview.rs
+src/app/develop/ops.rs
 src/app/develop/stand_in.rs
 src/app/develop/tools/live_brush.rs
 src/app/develop/tools/stroke_outline.rs

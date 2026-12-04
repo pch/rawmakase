@@ -194,7 +194,7 @@ impl Editor {
         let held = input.primary_down
             || self.view.wheel.active_at(now)
             || self.automation.turning_at(now)
-            || self.view.slider_keys.held();
+            || !self.core.gestures.is_empty();
         // A slider drag Escape cancelled is still held as the frame ends, even
         // if the button was let go in it, so its change is not recorded before
         // `cancel_gesture` takes it back.

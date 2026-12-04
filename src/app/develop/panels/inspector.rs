@@ -1029,9 +1029,7 @@ enum CropAction {
     AutoStraighten,
 }
 
-pub(in crate::app) const BANDS: [&str; 8] = [
-    "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta",
-];
+pub(in crate::app) use crate::app::develop::ops::BANDS;
 fn band_color(i: usize) -> Color32 {
     [
         Color32::from_rgb(208, 69, 61),
