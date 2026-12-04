@@ -11,6 +11,7 @@
 #   orphan-rule E0116 when listed files move into a separate crate).
 # - Only add files here as they become clean; never remove a listed file to bypass
 #   the check.
+src/app/develop/hdr_preview.rs
 src/app/extensions/devices.rs
 src/app/file_ops/import/settings.rs
 src/app/library/keyword_entry.rs
@@ -21,4 +22,7 @@ src/app/library/sort.rs
 src/app/library/thumbnails.rs
 src/app/shell/close.rs
 src/app/shell/host.rs
+src/app/task/lifecycle.rs
 src/app/worker/editable_preview.rs
+src/app/worker/latest.rs
+src/app/worker/renderer.rs

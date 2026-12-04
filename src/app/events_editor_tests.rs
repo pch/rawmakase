@@ -19,7 +19,7 @@ fn stale_preview_results_are_discarded() {
     e.tx.send(Event::Rendered {
         id: old,
         pane: worker::Pane::After,
-        preview: worker::Preview::Pixels {
+        preview: worker::PreviewSurface::CpuRgb8 {
             image: crate::rendered::Rendered {
                 width: 1,
                 height: 1,
@@ -78,7 +78,7 @@ fn a_render_overtaken_by_an_edit_still_shows_with_its_own_settings() {
     let rendered = |id, status: &str| Event::Rendered {
         id,
         pane: worker::Pane::After,
-        preview: worker::Preview::Pixels {
+        preview: worker::PreviewSurface::CpuRgb8 {
             image: crate::rendered::Rendered {
                 width: 1,
                 height: 1,
@@ -165,7 +165,7 @@ fn only_the_latest_render_becomes_the_library_thumbnail() -> anyhow::Result<()> 
     let rendered = |id, status: &str| Event::Rendered {
         id,
         pane: worker::Pane::After,
-        preview: worker::Preview::Pixels {
+        preview: worker::PreviewSurface::CpuRgb8 {
             image: crate::rendered::Rendered {
                 width: 1,
                 height: 1,
@@ -233,7 +233,7 @@ fn develop_renders_with_ai_denoise_are_kept_apart_from_plain_previews() -> anyho
         e.tx.send(Event::Rendered {
             id,
             pane: worker::Pane::After,
-            preview: worker::Preview::Pixels {
+            preview: worker::PreviewSurface::CpuRgb8 {
                 image: crate::rendered::Rendered {
                     width: 1,
                     height: 1,
@@ -300,7 +300,7 @@ fn before_and_after_renders_go_to_their_own_side() {
     let rendered = |pane, value: u8| Event::Rendered {
         id: after,
         pane,
-        preview: worker::Preview::Pixels {
+        preview: worker::PreviewSurface::CpuRgb8 {
             image: crate::rendered::Rendered {
                 width: 1,
                 height: 1,
@@ -340,8 +340,11 @@ fn before_and_after_renders_go_to_their_own_side() {
     assert!(!e.preview.task.is_running());
 }
 
+/// A failed render of Before finishes Before's task without rescheduling
+/// Before or disturbing the edit's displayed texture (leased textures stay
+/// alive across renderer panics).
 #[test]
-fn a_failed_before_render_renders_the_edit_again_but_not_before() {
+fn a_failed_before_render_leaves_the_edit_untouched_and_does_not_retry_before() {
     use worker::{Pane, TaskKind};
     let ctx = egui::Context::default();
     let mut e = Editor::with_context(
@@ -372,9 +375,13 @@ fn a_failed_before_render_renders_the_edit_again_but_not_before() {
     e.schedule();
     let after = e.preview.task.id();
     e.preview.task.finish(after);
+    crate::app::develop::state::Picture::upload(
+        &mut e.preview.texture,
+        &ctx,
+        "edit",
+        egui::ColorImage::filled([2, 2], egui::Color32::GRAY),
+    );
     let before = e.preview.before.task.id();
-    // The renderer reset after a panic: the edit's textures are gone as well.
-    e.preview.texture = None;
     e.tx.send(Event::Failed {
         id: before,
         task: TaskKind::Render(Pane::Before),
@@ -382,111 +389,22 @@ fn a_failed_before_render_renders_the_edit_again_but_not_before() {
     })
     .unwrap();
     e.events(&ctx);
-    assert!(e.preview.task.id() > after);
-    assert!(e.preview.task.is_running());
-    // Before's failed job is not asked for again.
-    assert_eq!(e.preview.before.task.id(), before);
-}
-
-#[test]
-fn a_failed_magnifier_render_renders_the_edit_again_but_not_the_magnifier() {
-    use worker::{Pane, TaskKind};
-    let ctx = egui::Context::default();
-    let mut e = Editor::with_context(
-        &ctx,
-        None,
-        crate::app::preferences::session::Session::default(),
-        None,
-    );
-    e.document.set_image(Arc::new(CameraImage {
-        recovered: Default::default(),
-        width: 2,
-        height: 2,
-        pixels: vec![[0.2; 3]; 4].into(),
-        metadata: Metadata {
-            width: 2,
-            height: 2,
-            ..Default::default()
-        },
-        fast: false,
-        scale_factor: 1.,
-        scale_clipped: 0,
-        hdr: Default::default(),
-    }));
-    e.view.viewport = Vec2::new(40., 40.);
-    e.schedule();
-    let after = e.preview.task.id();
-    e.preview.task.finish(after);
-    let (magnifier, _) = e.preview.magnifier.task.start();
-    // The renderer reset after a panic: the edit's textures are gone as well.
-    e.preview.texture = None;
-    e.tx.send(Event::Failed {
-        id: magnifier,
-        task: TaskKind::Render(Pane::Magnifier),
-        error: "Rendering failed".into(),
-    })
-    .unwrap();
-    e.events(&ctx);
-    assert!(e.preview.task.id() > after);
-    assert!(e.preview.task.is_running());
-    // The magnifier's failed job is not asked for again.
-    assert_eq!(e.preview.magnifier.task.id(), magnifier);
-}
-
-#[test]
-fn a_failed_edit_render_renders_before_again_but_not_the_edit() {
-    use worker::{Pane, TaskKind};
-    let ctx = egui::Context::default();
-    let mut e = Editor::with_context(
-        &ctx,
-        None,
-        crate::app::preferences::session::Session::default(),
-        None,
-    );
-    e.document.set_image(Arc::new(CameraImage {
-        recovered: Default::default(),
-        width: 2,
-        height: 2,
-        pixels: vec![[0.2; 3]; 4].into(),
-        metadata: Metadata {
-            width: 2,
-            height: 2,
-            ..Default::default()
-        },
-        fast: false,
-        scale_factor: 1.,
-        scale_clipped: 0,
-        hdr: Default::default(),
-    }));
-    e.view.viewport = Vec2::new(40., 40.);
-    e.set_compare(crate::app::develop::before_after::Compare::Split(
-        crate::app::develop::before_after::Axis::LeftRight,
-    ));
-    e.schedule();
-    let before = e.preview.before.task.id();
-    e.preview.before.task.finish(before);
-    let after = e.preview.task.id();
-    // The renderer reset after a panic: Before's textures are gone as well.
-    e.preview.before.texture = None;
-    e.tx.send(Event::Failed {
-        id: after,
-        task: TaskKind::Render(Pane::After),
-        error: "Rendering failed".into(),
-    })
-    .unwrap();
-    e.events(&ctx);
-    assert!(e.preview.before.task.id() > before);
     assert_eq!(e.preview.task.id(), after);
+    assert!(!e.preview.task.is_running());
+    assert!(e.preview.texture.is_some());
+    assert_eq!(e.preview.before.task.id(), before);
+    assert!(!e.preview.before.task.is_running());
 }
 
-/// An editor in Develop showing a 2 × 2 photo with Before beside it and the
-/// same photo as the reference, each side's first render done and its
-/// textures since retired by a renderer reset; the edit keeps its own, drawn
-/// on the CPU.
-fn editor_with_both_sides_retired(ctx: &egui::Context) -> Editor {
+/// A failed magnifier render finishes only the magnifier task and leaves the
+/// edit and side panes untouched.
+#[test]
+fn a_failed_magnifier_render_leaves_edit_and_sides_untouched() {
     use crate::app::develop::before_after::{Axis, Compare};
+    use worker::{Pane, TaskKind};
+    let ctx = egui::Context::default();
     let mut e = Editor::with_context(
-        ctx,
+        &ctx,
         None,
         crate::app::preferences::session::Session::default(),
         None,
@@ -519,49 +437,11 @@ fn editor_with_both_sides_retired(ctx: &egui::Context) -> Editor {
     ] {
         task.finish(task.id());
     }
-    crate::app::develop::state::Picture::upload(
-        &mut e.preview.texture,
-        ctx,
-        "edit",
-        egui::ColorImage::filled([2, 2], egui::Color32::GRAY),
-    );
-    e
-}
-
-/// A failed render of Before on the GPU retires the reference's textures
-/// too: the reference renders again; Before, which failed, does not, nor the
-/// edit, which kept its picture.
-#[test]
-fn a_failed_side_render_renders_the_other_side_again() {
-    use worker::{Pane, TaskKind};
-    let ctx = egui::Context::default();
-    let mut e = editor_with_both_sides_retired(&ctx);
     let (after, before, reference) = (
         e.preview.task.id(),
         e.preview.before.task.id(),
         e.preview.reference.task.id(),
     );
-    e.tx.send(Event::Failed {
-        id: before,
-        task: TaskKind::Render(Pane::Before),
-        error: "Rendering failed".into(),
-    })
-    .unwrap();
-    e.events(&ctx);
-    assert!(e.preview.reference.task.id() > reference);
-    assert!(e.preview.reference.task.is_running());
-    assert_eq!(e.preview.before.task.id(), before);
-    assert_eq!(e.preview.task.id(), after);
-}
-
-/// As a failed render of a side, a failed magnifier render on the GPU renders
-/// the sides again that lost their textures.
-#[test]
-fn a_failed_magnifier_render_renders_the_sides_again() {
-    use worker::{Pane, TaskKind};
-    let ctx = egui::Context::default();
-    let mut e = editor_with_both_sides_retired(&ctx);
-    let (before, reference) = (e.preview.before.task.id(), e.preview.reference.task.id());
     let (magnifier, _) = e.preview.magnifier.task.start();
     e.tx.send(Event::Failed {
         id: magnifier,
@@ -570,9 +450,58 @@ fn a_failed_magnifier_render_renders_the_sides_again() {
     })
     .unwrap();
     e.events(&ctx);
-    assert!(e.preview.before.task.id() > before);
-    assert!(e.preview.reference.task.id() > reference);
+    assert_eq!(e.preview.task.id(), after);
+    assert_eq!(e.preview.before.task.id(), before);
+    assert_eq!(e.preview.reference.task.id(), reference);
     assert_eq!(e.preview.magnifier.task.id(), magnifier);
+    assert!(!e.preview.magnifier.task.is_running());
+}
+
+/// A failed edit render finishes only the edit task without disturbing Before.
+#[test]
+fn a_failed_edit_render_leaves_before_untouched() {
+    use worker::{Pane, TaskKind};
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.document.set_image(Arc::new(CameraImage {
+        recovered: Default::default(),
+        width: 2,
+        height: 2,
+        pixels: vec![[0.2; 3]; 4].into(),
+        metadata: Metadata {
+            width: 2,
+            height: 2,
+            ..Default::default()
+        },
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    }));
+    e.view.viewport = Vec2::new(40., 40.);
+    e.set_compare(crate::app::develop::before_after::Compare::Split(
+        crate::app::develop::before_after::Axis::LeftRight,
+    ));
+    e.schedule();
+    let before = e.preview.before.task.id();
+    e.preview.before.task.finish(before);
+    let after = e.preview.task.id();
+    e.tx.send(Event::Failed {
+        id: after,
+        task: TaskKind::Render(Pane::After),
+        error: "Rendering failed".into(),
+    })
+    .unwrap();
+    e.events(&ctx);
+    assert_eq!(e.preview.before.task.id(), before);
+    assert!(!e.preview.before.task.is_running());
+    assert_eq!(e.preview.task.id(), after);
+    assert!(!e.preview.task.is_running());
 }
 
 #[test]
@@ -628,7 +557,7 @@ fn worker_failures_are_scoped_and_render_stages_do_not_depend_on_status_text() {
             .send(Event::Rendered {
                 id: current,
                 pane: worker::Pane::After,
-                preview: worker::Preview::Pixels {
+                preview: worker::PreviewSurface::CpuRgb8 {
                     image: crate::rendered::Rendered {
                         width: 1,
                         height: 1,
@@ -809,7 +738,7 @@ fn a_region_overtaken_by_a_pan_still_shows_where_it_was_rendered() {
     let rendered = |id, status: &str| Event::Rendered {
         id,
         pane: worker::Pane::After,
-        preview: worker::Preview::Pixels {
+        preview: worker::PreviewSurface::CpuRgb8 {
             image: crate::rendered::Rendered {
                 width: 1,
                 height: 1,
@@ -876,7 +805,7 @@ fn after_render(id: u64, stage: worker::RenderStage) -> Event {
     Event::Rendered {
         id,
         pane: worker::Pane::After,
-        preview: worker::Preview::Pixels {
+        preview: worker::PreviewSurface::CpuRgb8 {
             image: crate::rendered::Rendered {
                 width: 1,
                 height: 1,
@@ -1043,7 +972,7 @@ fn a_turned_photo_shows_its_last_render_turned_until_the_new_one_lands() {
     e.tx.send(Event::Rendered {
         id: e.preview.task.id(),
         pane: worker::Pane::After,
-        preview: worker::Preview::Pixels {
+        preview: worker::PreviewSurface::CpuRgb8 {
             image: crate::rendered::Rendered {
                 width: 32,
                 height: 24,
@@ -1119,7 +1048,7 @@ fn a_region_rendered_after_a_turn_shows_at_once() {
     let rendered = |id, width: usize, height: usize| Event::Rendered {
         id,
         pane: worker::Pane::After,
-        preview: worker::Preview::Pixels {
+        preview: worker::PreviewSurface::CpuRgb8 {
             image: crate::rendered::Rendered {
                 width: width as u32,
                 height: height as u32,
@@ -1222,7 +1151,7 @@ fn a_region_alone_is_drawn_turned_until_the_one_for_the_turn_lands() {
     e.tx.send(Event::Rendered {
         id: e.preview.task.id(),
         pane: worker::Pane::After,
-        preview: worker::Preview::Pixels {
+        preview: worker::PreviewSurface::CpuRgb8 {
             image: crate::rendered::Rendered {
                 width: 16,
                 height: 16,
@@ -1288,7 +1217,7 @@ fn the_minimap_turns_its_picture_from_before_a_turn() {
     e.tx.send(Event::Rendered {
         id: e.preview.task.id(),
         pane: worker::Pane::After,
-        preview: worker::Preview::Pixels {
+        preview: worker::PreviewSurface::CpuRgb8 {
             image: crate::rendered::Rendered {
                 width: 32,
                 height: 24,
@@ -1335,7 +1264,7 @@ fn a_flip_leaves_the_region_drawn() {
     let rendered = |id, width: usize, height: usize| Event::Rendered {
         id,
         pane: worker::Pane::After,
-        preview: worker::Preview::Pixels {
+        preview: worker::PreviewSurface::CpuRgb8 {
             image: crate::rendered::Rendered {
                 width: width as u32,
                 height: height as u32,
@@ -1449,7 +1378,7 @@ fn the_minimap_thumbnail_counts_turns_from_the_edit_opened() {
     e.tx.send(Event::Rendered {
         id: e.preview.task.id(),
         pane: worker::Pane::After,
-        preview: worker::Preview::Pixels {
+        preview: worker::PreviewSurface::CpuRgb8 {
             image: crate::rendered::Rendered {
                 width: 24,
                 height: 32,
@@ -1510,7 +1439,7 @@ fn a_turn_with_the_crop_tool_open_renders_the_library_thumbnail() -> anyhow::Res
         e.tx.send(Event::Rendered {
             id,
             pane: worker::Pane::After,
-            preview: worker::Preview::Pixels {
+            preview: worker::PreviewSurface::CpuRgb8 {
                 image: crate::rendered::Rendered {
                     width: 1,
                     height: 1,
@@ -1580,7 +1509,7 @@ fn the_vectorscope_follows_the_previews_frames() {
     let rendered = |id, scope| Event::Rendered {
         id,
         pane: worker::Pane::After,
-        preview: worker::Preview::Pixels {
+        preview: worker::PreviewSurface::CpuRgb8 {
             image: crate::rendered::Rendered {
                 width: 1,
                 height: 1,

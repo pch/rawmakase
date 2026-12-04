@@ -398,7 +398,7 @@ impl Editor {
                         .map(crate::app::develop::state::Orientation::of);
                     let straighten = request.recipe.as_ref().map(|r| r.straighten);
                     match preview {
-                        worker::Preview::Pixels {
+                        worker::PreviewSurface::CpuRgb8 {
                             image,
                             display_rgb,
                             navigator,
@@ -410,12 +410,16 @@ impl Editor {
                             navigator,
                             orientation,
                         ),
-                        worker::Preview::Texture {
-                            id,
-                            size,
+                        worker::PreviewSurface::GpuLease {
+                            sdr,
                             navigator,
                             hdr,
-                        } => self.set_presented(region, (id, size), navigator, hdr, orientation),
+                        } => self.set_presented_lease(region, sdr, navigator, hdr, orientation),
+                        worker::PreviewSurface::ReadbackRgba8 {
+                            width,
+                            height,
+                            rgba,
+                        } => self.set_rgba_pixels(ctx, region, [width, height], &rgba, orientation),
                     }
                     // Pixels asked for by a hover or loupe that has since ended are
                     // not kept.
@@ -492,11 +496,6 @@ impl Editor {
                     }
                     self.preview.task.finish(id);
                     self.preview.stand_in = None;
-                    // A failed render on the GPU retires the sides' textures too:
-                    // render them again, not the edit that failed.
-                    if self.forget_retired_sides(None) {
-                        self.schedule_sides();
-                    }
                 }
                 Event::Failed {
                     id,
@@ -519,14 +518,6 @@ impl Editor {
                 } if id == self.preview.magnifier.task.id() => {
                     self.messages.warn(format!("Magnifier: {error}"));
                     self.preview.magnifier.task.finish(id);
-                    // A failed render on the GPU retires the edit's and the sides'
-                    // textures too: render them again. The magnifier keeps its failed
-                    // job, so it is not retried until the pointer moves.
-                    self.render_retired(None);
-                }
-                Event::RendererReset(retired) => {
-                    self.preview.forget_presented();
-                    drop(retired);
                 }
                 Event::DialogClosed => {
                     self.catalog_work = None;

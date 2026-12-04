@@ -2,9 +2,7 @@ use crate::model::recipe::Recipe;
 use crate::{
     camera_data::{CameraImage, Metadata},
     export_settings::ExportOptions,
-    rendered::Rendered,
 };
-use eframe::egui;
 use std::{
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool, mpsc::Sender},
@@ -26,36 +24,9 @@ pub(crate) struct LoadedHeader {
     pub status: String,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RenderStage {
-    Draft,
-    Fit,
-    Region,
-}
-impl RenderStage {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Draft => "Draft • refining",
-            Self::Fit => "Fit • full quality",
-            Self::Region => "100% • full quality",
-        }
-    }
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TaskKind {
     Load,
     Render(Pane),
-}
-/// Which view of the edit a render is for: the edit itself, the Before beside it
-/// in Lightroom's Before/After views, or the magnifier's 100% region over a fitted
-/// photo. Each has its own render lane and caches, so an edit renders only the After.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Pane {
-    #[default]
-    After,
-    Before,
-    /// The reference photo, in its panel beside the edit.
-    Reference,
-    Magnifier,
 }
 
 /// What an Auto request sets.
@@ -317,7 +288,7 @@ pub(crate) enum Event {
     Rendered {
         id: u64,
         pane: Pane,
-        preview: Preview,
+        preview: PreviewSurface,
         histogram: Box<crate::rendered::Histogram>,
         /// A reduced copy for the library, without overlays, when the job asked for one.
         thumbnail: Option<image::RgbImage>,
@@ -341,9 +312,6 @@ pub(crate) enum Event {
         task: TaskKind,
         error: String,
     },
-    /// The renderer recovered from a failure and no longer uses the textures its
-    /// previews were presented into: stop drawing them, then drop this to free them.
-    RendererReset(RetiredTextures),
     /// A photo of an export batch has its outcome, its file in place if it
     /// was exported; before its batch's `BatchExported`.
     PhotoExported {
@@ -361,48 +329,6 @@ pub(crate) enum Event {
         ticket: u64,
         result: Result<Box<ReferenceImage>, String>,
     },
-}
-/// Textures the renderer registered with the UI and no longer uses. Freed when
-/// dropped, so the UI releases them only once it no longer draws them.
-pub(crate) struct RetiredTextures {
-    state: eframe::egui_wgpu::RenderState,
-    ids: Vec<egui::TextureId>,
-}
-impl Drop for RetiredTextures {
-    fn drop(&mut self) {
-        let mut renderer = self.state.renderer.write();
-        for id in &self.ids {
-            renderer.free_texture(id);
-        }
-    }
-}
-/// A rendered preview as the viewport draws it.
-pub(crate) enum Preview {
-    /// Rendered on the CPU: display bytes for a texture upload.
-    Pixels {
-        image: Rendered,
-        display_rgb: Vec<u8>,
-        /// The minimap's copy, for whole-photo views.
-        navigator: Option<image::RgbImage>,
-    },
-    /// Presented on the GPU into textures registered with the UI's renderer.
-    Texture {
-        id: egui::TextureId,
-        size: [usize; 2],
-        navigator: Option<(egui::TextureId, [usize; 2])>,
-        /// The HDR master's preview of the same view, when the job asked for it
-        /// (`RenderJob::hdr`) and the GPU renders it.
-        hdr: Option<HdrTexture>,
-    },
-}
-/// An HDR master's preview presented on the GPU (`PreviewRenderer::render_hdr_to`):
-/// extended sRGB half floats held to `headroom`, the display headroom it was
-/// rendered for.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct HdrTexture {
-    pub id: egui::TextureId,
-    pub size: [usize; 2],
-    pub headroom: f32,
 }
 pub(crate) struct LoadJob {
     pub id: u64,
@@ -510,83 +436,79 @@ impl NeighbourPrefetch {
         self.waiting.as_ref().map(|job| job.path.as_path())
     }
 }
-/// What is drawn over (or instead of) the rendered photo.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) enum Overlay {
-    #[default]
-    None,
-    /// Visualize Spots with its threshold (0–1).
-    Spots(f32),
-    /// The mask at this index of the recipe's masks, tinted with this color and
-    /// opacity.
-    Mask {
-        index: usize,
-        color: [u8; 3],
-        opacity: f32,
-    },
-    /// A Sharpening slider's grayscale view while it is held with Alt, in place
-    /// of the photo.
-    Sharpening(crate::develop::sharpening::SharpeningPreview),
-}
-pub(crate) struct RenderJob {
-    pub id: u64,
-    pub pane: Pane,
-    pub image: Arc<CameraImage>,
-    pub max_edge: u32,
-    pub cancel: Arc<AtomicBool>,
-    pub recipe: Recipe,
-    pub region: Option<[u32; 4]>,
-    pub monitor: Option<PathBuf>,
-    /// The clipping warnings painted over the shown pixels.
-    pub clipping: crate::rendered::ClipOverlay,
-    /// Update the minimap's copy (Fit views).
-    pub navigator: bool,
-    /// Also produce a library thumbnail of the result.
-    pub thumbnail: bool,
-    /// Also return the shown pixels, for the white balance selector's loupe.
-    pub samples: bool,
-    /// Also return the whole photo reduced for the vectorscope
-    /// ([`ScopeFrame`]), with every frame of it and with a 100% region's
-    /// whole-photo histogram.
-    pub scope: bool,
-    pub overlay: Overlay,
-    /// The photo's AI Denoise source when the recipe renders it, as the job started.
-    pub ai: Option<crate::develop::AiSource>,
-    /// Presented textures the viewport draws until this job's preview arrives.
-    pub drawn: Vec<egui::TextureId>,
-    /// Also present the HDR master's preview, held to this display headroom: where
-    /// the viewport is due to show the master (`Editor::hdr_preview_due`).
-    pub hdr: Option<f32>,
-    /// Crop override for negative measurements while the Crop tool renders uncropped.
-    pub measure_crop: Option<crate::develop::MeasureCrop>,
-}
-/// A rendered frame of the whole photo as the vectorscope measures it: the finished
-/// SDR rendition, encoded sRGB without overlays or monitor profile, box-reduced to
-/// [`crate::app::develop::vectorscope::EDGE`] (`quality::reduced`, or the GPU's
-/// reduction of the presented frame). Shared, as one frame is kept by the renderer,
-/// the preview and the vectorscope's job.
-pub(crate) type ScopeFrame = Arc<crate::rendered::Rendered>;
-
 fn send(tx: &Sender<Event>, wake: &crate::app::shell::host::Wake, event: Event) {
     let _ = tx.send(event);
     wake();
 }
 
+/// Starts the preview renderer forwarding [`renderer::RenderEvent`] into `tx`.
+pub(in crate::app) fn renderer_with_backend(
+    tx: Sender<Event>,
+    wake: crate::app::shell::host::Wake,
+    backend: RenderBackend,
+) -> Renderer {
+    renderer::start(
+        move |event| {
+            let mapped = match event {
+                renderer::RenderEvent::Rendered {
+                    id,
+                    pane,
+                    preview,
+                    histogram,
+                    thumbnail,
+                    samples,
+                    scope,
+                    stage,
+                    status,
+                } => Event::Rendered {
+                    id,
+                    pane,
+                    preview,
+                    histogram,
+                    thumbnail,
+                    samples,
+                    scope,
+                    stage,
+                    status,
+                },
+                renderer::RenderEvent::Histogram {
+                    id,
+                    histogram,
+                    scope,
+                } => Event::Histogram {
+                    id,
+                    histogram,
+                    scope,
+                },
+                renderer::RenderEvent::Failed { id, pane, error } => Event::Failed {
+                    id,
+                    task: TaskKind::Render(pane),
+                    error,
+                },
+            };
+            send(&tx, &wake, mapped);
+        },
+        backend,
+    )
+}
+
 pub(crate) mod editable_preview;
-mod latest;
+pub(in crate::app) mod latest;
 mod loader;
 #[cfg(test)]
 pub(in crate::app) use loader::tests::cmyk_profile;
 mod reference;
-mod renderer;
+pub(in crate::app) mod renderer;
 pub(crate) use latest::Latest;
 pub(crate) use latest::panic_message;
 pub(crate) use loader::Loader;
 pub(in crate::app) use reference::{ReferenceImage, ReferenceJob, Resolution, reference_loader};
-pub(crate) use renderer::Renderer;
 #[cfg(test)]
 pub(in crate::app) use renderer::holding;
-pub(in crate::app) use renderer::{RenderBackend, renderer_with_backend};
+pub(crate) use renderer::{
+    GpuHdrLease, Overlay, Pane, PreviewSurface, RenderJob, RenderStage, Renderer, ScopeFrame,
+};
+pub(in crate::app) use renderer::{RenderBackend, SharedGpuDevice};
 
 #[cfg(test)]
 mod neighbour_prefetch_tests {

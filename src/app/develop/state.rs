@@ -113,35 +113,91 @@ pub(in crate::app) enum TextureMode {
     Whole,
     Region([u32; 4]),
 }
+/// An HDR master's preview registered with `egui` and backed by an owned GPU lease.
+#[derive(Clone)]
+pub(in crate::app) struct PresentedHdr {
+    pub id: egui::TextureId,
+    #[allow(dead_code)]
+    pub size: [usize; 2],
+    pub headroom: f32,
+    /// Keeps the HDR pooled texture leased while displayed.
+    _lease: Option<crate::develop::gpu::TextureLease>,
+}
+impl PresentedHdr {
+    pub(in crate::app) fn from_lease(
+        id: egui::TextureId,
+        size: [usize; 2],
+        headroom: f32,
+        lease: crate::develop::gpu::TextureLease,
+    ) -> Self {
+        Self {
+            id,
+            size,
+            headroom,
+            _lease: Some(lease),
+        }
+    }
+    #[cfg(test)]
+    pub(in crate::app) fn synthetic(id: egui::TextureId, size: [usize; 2], headroom: f32) -> Self {
+        Self {
+            id,
+            size,
+            headroom,
+            _lease: None,
+        }
+    }
+}
 /// A texture the viewport draws: uploaded through egui, or presented by the GPU
-/// renderer into a texture it registered.
+/// renderer into a leased pooled texture registered with the presentation adapter.
 #[derive(Clone)]
 pub(in crate::app) struct Picture {
     id: egui::TextureId,
     size: [usize; 2],
-    /// Keeps an uploaded texture alive; presented ones belong to the renderer.
+    /// Keeps an uploaded texture alive; `None` for GPU-presented leases.
     handle: Option<egui::TextureHandle>,
+    /// Keeps a GPU-presented texture leased while this `Picture` is displayed so
+    /// the engine's presenter never overwrites it while in use.
+    _lease: Option<crate::develop::gpu::TextureLease>,
     /// The HDR master's preview of the same view, presented with it on the GPU.
-    hdr: Option<crate::app::worker::HdrTexture>,
+    hdr: Option<PresentedHdr>,
     /// The quarter turns and flips it was rendered with, when known: until a
     /// render for a turned photo lands, it is drawn turned with the photo.
     pub(in crate::app) orientation: Option<Orientation>,
 }
 impl Picture {
+    /// A GPU-presented texture backed by an owned [`crate::develop::gpu::TextureLease`].
+    pub(in crate::app) fn presented_lease(
+        id: egui::TextureId,
+        size: [usize; 2],
+        lease: crate::develop::gpu::TextureLease,
+        hdr: Option<PresentedHdr>,
+    ) -> Self {
+        Self {
+            id,
+            size,
+            handle: None,
+            _lease: Some(lease),
+            hdr,
+            orientation: None,
+        }
+    }
+    #[cfg(test)]
     pub(in crate::app) fn presented(id: egui::TextureId, size: [usize; 2]) -> Self {
         Self {
             id,
             size,
             handle: None,
+            _lease: None,
             hdr: None,
             orientation: None,
         }
     }
     /// As [`Self::presented`], with the HDR master's preview presented with it.
+    #[cfg(test)]
     pub(in crate::app) fn presented_with(
         id: egui::TextureId,
         size: [usize; 2],
-        hdr: Option<crate::app::worker::HdrTexture>,
+        hdr: Option<PresentedHdr>,
     ) -> Self {
         Self {
             hdr,
@@ -152,12 +208,8 @@ impl Picture {
         self.id
     }
     /// The HDR master's preview presented with this picture, if any.
-    pub(in crate::app) fn hdr(&self) -> Option<crate::app::worker::HdrTexture> {
-        self.hdr
-    }
-    /// Presented into a texture the renderer registered, rather than uploaded.
-    fn is_presented(&self) -> bool {
-        self.handle.is_none()
+    pub(in crate::app) fn hdr(&self) -> Option<&PresentedHdr> {
+        self.hdr.as_ref()
     }
     pub(in crate::app) fn size_vec2(&self) -> Vec2 {
         Vec2::new(self.size[0] as f32, self.size[1] as f32)
@@ -191,6 +243,7 @@ impl From<egui::TextureHandle> for Picture {
             id: handle.id(),
             size: handle.size(),
             handle: Some(handle),
+            _lease: None,
             hdr: None,
             orientation: None,
         }
@@ -1069,45 +1122,6 @@ impl PreviewState {
     /// The stored preview is what shows: there is one, and no live render yet.
     pub(crate) fn standing_in(&self) -> bool {
         self.stand_in.is_some() && !self.live()
-    }
-    /// Textures the renderer presented into that the viewport draws.
-    pub(crate) fn presented(&self) -> Vec<egui::TextureId> {
-        [
-            &self.texture,
-            &self.region,
-            &self.navigator,
-            &self.before.texture,
-            &self.before.region,
-            &self.reference.texture,
-            &self.reference.region,
-            &self.magnifier.texture,
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|p| p.is_presented())
-        .flat_map(|p| [Some(p.id), p.hdr.map(|h| h.id)])
-        .flatten()
-        .collect()
-    }
-    /// Stops drawing textures the renderer presented into, once it has freed them.
-    /// Not rendering again at once: a render that keeps failing would repeat.
-    pub(crate) fn forget_presented(&mut self) {
-        let [before, before_region] = self.before.pictures();
-        let [reference, reference_region] = self.reference.pictures();
-        for slot in [
-            &mut self.texture,
-            &mut self.region,
-            &mut self.navigator,
-            before,
-            before_region,
-            reference,
-            reference_region,
-            &mut self.magnifier.texture,
-        ] {
-            if slot.as_ref().is_some_and(Picture::is_presented) {
-                *slot = None;
-            }
-        }
     }
 }
 impl ViewState {

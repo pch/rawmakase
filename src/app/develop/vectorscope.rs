@@ -50,7 +50,7 @@ use std::sync::{Arc, Mutex, Weak};
 /// ([`super::hdr_histogram::EDGE`]): enough pixels for a smooth trace over
 /// [`crate::rendered::VECTORSCOPE_CELLS`] cells, few enough to measure in a few
 /// milliseconds.
-pub(in crate::app) const EDGE: u32 = 512;
+pub(in crate::app) const EDGE: u32 = crate::app::worker::renderer::SCOPE_EDGE;
 
 /// The scope's side, in points, until the user drags it to another size.
 pub(in crate::app) const DEFAULT_SIDE: u16 = 180;
