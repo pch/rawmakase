@@ -255,6 +255,13 @@ pub struct Metadata {
     /// alone renders nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdr_source: Option<HdrSource>,
+    /// A rendered file whose samples its scanner software declares linear light, with
+    /// no profile to say so (SilverFast's HDR scans, by `raster`'s rule), decoded as
+    /// linear light in sRGB's primaries. Earlier releases decoded such a scan through
+    /// sRGB's curve, and a negative conversion saved then is in those values
+    /// ([`crate::model::negative::ScanDecode`]). Read again on open, not saved.
+    #[serde(skip)]
+    pub linear_scan: bool,
     /// The sensor data's mean black, white and maximum (the samples' bit depth's)
     /// where the decoder knows them on opening (Canon's mosaics, whose white
     /// Adobe takes by ISO speed): the camera exposure follows the white as

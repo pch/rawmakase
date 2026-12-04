@@ -59,8 +59,9 @@ pub struct Recipe {
     /// the per-pixel stage, before white balance (`develop::negative`). RAWmakase's
     /// own, so XMP neither reads nor writes it. Omitted when off, so a recipe without
     /// it is written as before; releases that predate it keep it as an unknown setting
-    /// and render the scan as the negative it is.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// and render the scan as the negative it is. Saved with the decode its values are
+    /// in, for a linear scan's ([`crate::model::negative::saved`]).
+    #[serde(flatten, with = "crate::model::negative::saved")]
     pub negative: Option<crate::model::negative::NegativeConversion>,
     pub effects: crate::model::effects::Effects,
     pub preset_name: String,
@@ -2209,6 +2210,7 @@ mod tests {
             Recipe::with_profile_preference(&far, &profiles, ProfilePreference::Rawmakase);
         assert_eq!(far_shot.wb, [1.; 3]);
         let measured = NegativeConversion {
+            decode: Default::default(),
             base: [0.8, 0.5, 0.3],
             dmin: [0.05, 0.1, 0.15],
             dmax: [1.1, 1.3, 1.4],

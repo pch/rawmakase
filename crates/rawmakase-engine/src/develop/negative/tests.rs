@@ -111,6 +111,7 @@ fn the_conversion_renders_the_models_levels() {
 fn a_long_density_range_renders_as_its_levels_say() {
     for base in [[0.5; 3], UNPICKED_BASE] {
         let n = NegativeConversion {
+            decode: Default::default(),
             film: FilmType::BlackWhite,
             base,
             dmin: [0.; 3],
@@ -909,6 +910,7 @@ fn the_film_base_picker_reads_a_rendered_files_linear_values() {
 #[test]
 fn narrow_range_conversion_stays_finite_on_unlit_samples() {
     let n = NegativeConversion {
+        decode: Default::default(),
         film: FilmType::Colour,
         base: [1.; 3],
         dmin: [0.; 3],
@@ -1339,4 +1341,133 @@ fn a_pinhole_in_a_dark_scan_leaves_auto_its_frame() {
 
 fn close_levels(a: &NegativeConversion, b: &NegativeConversion) -> bool {
     (0..3).all(|c| (a.dmin[c] - b.dmin[c]).abs() < 0.02 && (a.dmax[c] - b.dmax[c]).abs() < 0.02)
+}
+
+/// The samples a scanner stores of film letting through light `t` (in sRGB's
+/// primaries, its white at 1): linear light, scaled so the clear base doesn't clip.
+fn stored(t: [f32; 3]) -> [f32; 3] {
+    t.map(|v| 0.7 * v)
+}
+
+/// A rendered scan of `film`'s negative of `scene`, 300 × 200, holding its light as
+/// linear samples ([`stored`]) and decoded as a scan SilverFast declares linear is:
+/// as that light (`linear`), as this release decodes it, or through sRGB's curve, as
+/// earlier releases did. Decoded as a rendered file is, to its pseudo-scene.
+fn linear_scan(film: &Film, scene: impl Fn(u32, u32) -> [f32; 3], linear: bool) -> CameraImage {
+    use crate::camera_profiles::RGB_TO_PRO;
+    use crate::color::{mul, srgb_decode};
+    let mut im = image(300, 200, |x, y| {
+        let s = stored(film.scan(scene(x, y)));
+        let decoded = match linear {
+            true => s,
+            false => s.map(srgb_decode),
+        };
+        mul(RGB_TO_PRO, decoded)
+    });
+    im.metadata.source = crate::camera_data::Source::Rendered;
+    im.metadata.linear_scan = linear;
+    crate::develop::rendered::to_scene(im)
+}
+
+/// The value film of density `d` above `base` (decoded values of the earlier
+/// decode) decodes to now: the samples it was decoded from, decoded as linear light,
+/// in the pseudo-scene.
+fn decoded_now(base: [f32; 3], d: [f32; 3]) -> [f32; 3] {
+    use crate::camera_profiles::{PRO_TO_RGB, RGB_TO_PRO};
+    use crate::color::{mul, srgb_encode};
+    let then: [f32; 3] = std::array::from_fn(|c| base[c] * 10f32.powf(-d[c]));
+    let samples = mul(PRO_TO_RGB, then).map(srgb_encode);
+    crate::develop::rendered::scene_from_rendered(mul(RGB_TO_PRO, samples))
+}
+
+/// A conversion an earlier release measured on a linear scan, in its decode through
+/// sRGB's curve, renders on the linear decode with the same film black and the same
+/// film white, and with Auto's middle grey within three quarters of a stop of where
+/// it was (brighter: the linear decode's density range is shorter). Its saved levels
+/// read as they are would render the frame almost black.
+#[test]
+fn a_conversion_saved_before_renders_its_film_alike_on_the_linear_decode() {
+    for (film, kind) in [
+        (&COLOUR, FilmType::Colour),
+        (&BLACK_WHITE, FilmType::BlackWhite),
+    ] {
+        let then = linear_scan(film, auto_scene(kind == FilmType::Colour), false);
+        let now = linear_scan(film, auto_scene(kind == FilmType::Colour), true);
+        let saved = auto(&then, &unlevelled(film, kind, false)).conversion;
+        assert_eq!(saved.decode, crate::model::negative::ScanDecode::SrgbCurve);
+        let r = Recipe {
+            negative: Some(saved.clone()),
+            ..Default::default()
+        };
+        let inversion = Inversion::of(&r, &now.metadata).unwrap();
+        let black = inversion.apply(decoded_now(saved.base, saved.dmin));
+        assert!(black.iter().all(|v| *v < 2e-3), "{kind:?}: {black:?}");
+        let white = inversion.apply(decoded_now(saved.base, saved.dmax));
+        assert!(
+            white.iter().all(|v| (v - 1.).abs() < 0.01),
+            "{kind:?}: {white:?}"
+        );
+        // Middle grey, at the frame's texture.
+        let at = |im: &CameraImage, inversion: &Inversion| {
+            inversion.apply(im.pixels[(100 * 300 + 150) as usize])
+        };
+        let was = at(&then, &Inversion::of(&r, &then.metadata).unwrap());
+        let is = at(&now, &inversion);
+        for c in 0..3 {
+            assert!(
+                (is[c] / was[c]).log2().abs() < 0.75,
+                "{kind:?}: {was:?} -> {is:?}"
+            );
+        }
+        // Read as they are, the old levels lie far denser than the linear decode's
+        // film: the frame renders black.
+        let as_saved = Inversion::new(&saved, true);
+        assert!(at(&now, &as_saved).iter().all(|v| *v < 0.01), "{kind:?}");
+    }
+}
+
+/// Auto on a conversion saved before, its base picked in the earlier decode, measures
+/// in the linear decode on that base carried into it: the conversion Auto gives the
+/// base picked on the linear decode, and its result is marked as of that decode.
+/// The picker reads the same base there as the saved one carried.
+#[test]
+fn auto_carries_a_base_picked_before_into_the_linear_decode() {
+    use crate::model::negative::ScanDecode;
+    let scene = auto_scene(true);
+    let then = linear_scan(&COLOUR, &scene, false);
+    let now = linear_scan(&COLOUR, &scene, true);
+    // The base as each decode reads the clear film.
+    let clear = |im: &CameraImage| {
+        let rebate = linear_scan(&COLOUR, |_, _| [0.; 3], im.metadata.linear_scan);
+        let v = transmitted(rebate.pixels[0], true);
+        let n = NegativeConversion::new(FilmType::Colour).for_photo(&rebate.metadata);
+        (n.with_base(v, MID_GREY), v)
+    };
+    let (picked_then, base_then) = clear(&then);
+    let (picked_now, base_now) = clear(&now);
+    assert_eq!(picked_then.decode, ScanDecode::SrgbCurve);
+    let carried = picked_then.for_photo(&now.metadata);
+    assert!(
+        relative_error(carried.base, base_now) < 1e-4,
+        "{carried:?} {base_now:?}"
+    );
+    assert!(relative_error(base_then, base_now) > 0.05);
+    let measure = |n: NegativeConversion| {
+        auto(
+            &now,
+            &Recipe {
+                negative: Some(n),
+                ..Default::default()
+            },
+        )
+        .conversion
+    };
+    let from_saved = measure(picked_then);
+    let from_now = measure(picked_now);
+    assert_eq!(from_saved.decode, ScanDecode::Linear);
+    assert!(relative_error(from_saved.base, from_now.base) < 1e-4);
+    assert!(
+        (0..3).all(|c| (from_saved.dmax[c] - from_now.dmax[c]).abs() < 1e-3),
+        "{from_saved:?} {from_now:?}"
+    );
 }

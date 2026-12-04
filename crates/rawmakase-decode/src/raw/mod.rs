@@ -453,6 +453,8 @@ impl Raw {
             dng_matrix_profile_signature: None,
             source: Source::Raw,
             hdr_source: None,
+            // A RAW is never one: the rule is a rendered file's (`raster`).
+            linear_scan: false,
             lens_profiles: Default::default(),
             lateral_ca: Default::default(),
             embedded_dcp: None,

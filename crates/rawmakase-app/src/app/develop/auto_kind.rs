@@ -85,10 +85,11 @@ pub fn apply_white_balance(auto: &Recipe, to: &mut Recipe) {
 }
 
 /// The Negative panel's Auto estimate `auto` set on `to`: only the conversion's
-/// levels, so its film and base stay as they are.
+/// levels, so its film stays as it is, and its base, which Auto measured them on, in
+/// the decode Auto measured in
+/// ([`rawmakase_model::model::negative::NegativeConversion::with_levels_of`]).
 pub fn apply_negative_levels(auto: &Recipe, to: &mut Recipe) {
     if let (Some(n), Some(a)) = (to.negative.as_mut(), auto.negative.as_ref()) {
-        n.dmin = a.dmin;
-        n.dmax = a.dmax;
+        *n = n.with_levels_of(a);
     }
 }

@@ -3572,6 +3572,7 @@ fn a_converted_rendered_scans_white_follows_its_highlights() {
     use crate::develop::quality::{Stage, render_stage};
     use crate::model::negative::{FilmType, NegativeConversion};
     let n = NegativeConversion {
+        decode: Default::default(),
         film: FilmType::BlackWhite,
         base: [0.5; 3],
         dmin: [0.; 3],
@@ -3615,6 +3616,7 @@ fn a_converted_rendered_scan_takes_highlights_as_a_raw_scan() {
     use crate::develop::quality::{Stage, render_stage};
     use crate::model::negative::{FilmType, NegativeConversion};
     let n = NegativeConversion {
+        decode: Default::default(),
         film: FilmType::BlackWhite,
         base: [0.5; 3],
         dmin: [0.; 3],

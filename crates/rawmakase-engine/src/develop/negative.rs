@@ -110,11 +110,17 @@ impl Inversion {
     /// The recipe's conversion for a photo with `metadata`, prepared; `None` when it
     /// has none.
     pub(crate) fn of(r: &Recipe, metadata: &Metadata) -> Option<Self> {
-        r.negative
-            .as_ref()
-            .map(|n| Self::new(n, metadata.is_rendered()))
+        r.negative.as_ref().map(|n| Self::for_photo(n, metadata))
     }
 
+    /// `n` prepared for the photo `metadata` describes, in the values that photo
+    /// decodes to ([`NegativeConversion::for_photo`]): how every render and measure of
+    /// a recipe's conversion reads it.
+    pub(crate) fn for_photo(n: &NegativeConversion, metadata: &Metadata) -> Self {
+        Self::new(&n.for_photo(metadata), metadata.is_rendered())
+    }
+
+    /// `n`, already in the decoded values of the photo it converts, prepared.
     pub(crate) fn new(n: &NegativeConversion, rendered: bool) -> Self {
         let levels = n.levels();
         Self {
@@ -474,6 +480,9 @@ pub fn auto_negative(im: &CameraImage, base: &Recipe, cancel: Cancel<'_>) -> Res
     let Some(n) = &base.negative else {
         bail!("Choose the film type before Auto")
     };
+    // Measured in the photo's decode now: a base picked in an earlier release's
+    // decode is carried into it first.
+    let n = &n.for_photo(&im.metadata);
     check_cancel(cancel)?;
     // The decoded values, not highlight-recovered ones: averaging them is what a
     // smaller scan records.
@@ -533,7 +542,11 @@ pub fn auto_negative(im: &CameraImage, base: &Recipe, cancel: Cancel<'_>) -> Res
     // to film on a light: middle grey is placed so that it renders at middle grey once
     // the baseline is applied, as a positive's does.
     let grey = grey_before(base.camera_exposure);
-    let conversion = levels(n.film, thin, dense, metered, grey).with_base(n.base, grey);
+    let conversion = NegativeConversion {
+        decode: n.decode,
+        ..levels(n.film, thin, dense, metered, grey)
+    }
+    .with_base(n.base, grey);
     conversion.validate()?;
     Ok(AutoLevels {
         conversion,
@@ -810,6 +823,7 @@ pub(crate) mod synthetic {
         pub(crate) fn conversion(&self, film: FilmType) -> NegativeConversion {
             let scan = |d: [f32; 3]| std::array::from_fn(|c| d[c] - self.base[c].log10());
             NegativeConversion {
+                decode: Default::default(),
                 film,
                 base: UNPICKED_BASE,
                 dmin: scan(self.fog),

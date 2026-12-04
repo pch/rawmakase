@@ -63,6 +63,15 @@ fn editor_with_scan(ctx: &egui::Context, flat: bool, decoded: bool) -> Editor {
 /// folding the panels above Calibration so the bottom of Develop sits inside
 /// `controls_frame`'s viewport.
 fn editor_with_scan_collapsed(ctx: &egui::Context, flat: bool, decoded: bool) -> Editor {
+    editor_with_image_collapsed(ctx, negative_scan(flat), decoded)
+}
+
+/// As [`editor_with_scan_collapsed`], with `image`.
+fn editor_with_image_collapsed(
+    ctx: &egui::Context,
+    image: Arc<CameraImage>,
+    decoded: bool,
+) -> Editor {
     ctx.enable_accesskit();
     ctx.all_styles_mut(|s| s.animation_time = 0.);
     let mut session = crate::app::preferences::session::Session::default();
@@ -80,7 +89,6 @@ fn editor_with_scan_collapsed(ctx: &egui::Context, flat: bool, decoded: bool) ->
     }
     let mut editor = Editor::with_context(ctx, None, session, None);
     editor.core.module = Module::Develop;
-    let image = negative_scan(flat);
     editor.core.document.metadata = Some(image.metadata.clone());
     if decoded {
         editor.core.document.set_image(image);
@@ -627,6 +635,7 @@ fn the_auto_mix_colors_hold_across_a_change_of_baseline_exposure() {
     let mut editor = editor_with_scan(&ctx, false, true);
     let image = editor.core.document.full().unwrap().clone();
     let n = NegativeConversion {
+        decode: Default::default(),
         film: FilmType::Colour,
         base: [0.7, 0.5, 0.3],
         dmin: [0.02, 0.1, 0.3],
@@ -1142,4 +1151,164 @@ fn measure_crop_respects_transform_panel_off_for_constrain_crop() {
     editor.change_edit(None, |r| r.crop = [0., 0., 1., 1.]);
     let effective = editor.effective_recipe();
     assert_eq!(editor.measure_crop(&effective), None);
+}
+
+/// [`negative_scan`] as a scanner that writes linear samples stores it (a scan
+/// SilverFast declares linear), opened as a rendered file: decoded as linear light,
+/// as this release decodes it (`linear`), or through sRGB's curve, as earlier ones
+/// did.
+fn linear_scan(linear: bool) -> Arc<CameraImage> {
+    use crate::camera_profiles::RGB_TO_PRO;
+    use crate::color::{mul, srgb_decode};
+    let mut im = (*negative_scan(false)).clone();
+    let pixels: Vec<[f32; 3]> = im
+        .pixels
+        .iter()
+        .map(|p| {
+            // The light around the film stays at the scanner's white, clipped.
+            let s = p.map(|v| if v >= 1. { 1. } else { 0.7 * v });
+            mul(RGB_TO_PRO, if linear { s } else { s.map(srgb_decode) })
+        })
+        .collect();
+    im.pixels = pixels.into();
+    im.recovered = Default::default();
+    im.metadata.source = crate::camera_data::Source::Rendered;
+    im.metadata.linear_scan = linear;
+    Arc::new(crate::develop::rendered::to_scene(im))
+}
+
+/// The conversion an earlier release's Auto saved for [`linear_scan`], its base
+/// picked on the clear film edge first when `picked`: in that release's decode.
+fn saved_before(picked: bool) -> NegativeConversion {
+    let then = linear_scan(false);
+    let mut n = NegativeConversion::new(FilmType::Colour);
+    if picked {
+        n = n.with_base(
+            crate::develop::film_base_pick(&then, &Default::default(), 8. / 64., 0.6).unwrap(),
+            MID_GREY,
+        );
+    }
+    let r = crate::model::recipe::Recipe {
+        negative: Some(n),
+        ..Default::default()
+    };
+    crate::develop::auto_negative(&then, &r, rawmakase_cancel::Cancel::NEVER)
+        .unwrap()
+        .conversion
+}
+
+/// An editor in Develop with [`linear_scan`] as this release decodes it, whose edit
+/// starts from `negative`, saved before.
+fn editor_with_edit_saved_before(ctx: &egui::Context, negative: NegativeConversion) -> Editor {
+    let mut editor = editor_with_image_collapsed(ctx, linear_scan(true), true);
+    expand_negative(ctx);
+    editor
+        .core
+        .document
+        .edit
+        .settle_start(crate::model::recipe::Recipe {
+            negative: Some(negative),
+            ..Default::default()
+        });
+    editor
+}
+
+/// An edit saved before on a linear scan opens as it was saved: nothing changes, no
+/// History step and nothing to save; it renders with its levels carried into the
+/// linear decode, about as bright as it was, where read as they are they would
+/// render it almost black. Auto's levels, a picked base and levels set any other way
+/// alike.
+#[test]
+fn an_edit_saved_before_on_a_linear_scan_opens_unchanged_and_renders() {
+    use crate::model::negative::ScanDecode;
+    let ctx = egui::Context::default();
+    let manual =
+        NegativeConversion::from_levels(FilmType::Colour, [0.5, 0.8, 1.1], [1.4, 1.7, 2.1]);
+    for saved in [saved_before(false), saved_before(true), manual] {
+        assert_eq!(saved.decode, ScanDecode::SrgbCurve);
+        let editor = editor_with_edit_saved_before(&ctx, saved.clone());
+        assert_eq!(
+            editor.core.document.edit.recipe().negative,
+            Some(saved.clone())
+        );
+        assert_eq!(last_step(&editor).2, 0);
+        assert!(!editor.core.document.edit.save_state().needs_save());
+        let now = mean_brightness(&editor);
+        let mut then = editor_with_image_collapsed(&ctx, linear_scan(false), true);
+        then.core
+            .document
+            .edit
+            .settle_start(editor.core.document.edit.recipe().clone());
+        let was = mean_brightness(&then);
+        assert!(
+            now > 0.15 && (now / was).log2().abs() < 0.5,
+            "{saved:?}: {was} -> {now}"
+        );
+        let mut as_saved = editor_with_image_collapsed(&ctx, linear_scan(true), true);
+        as_saved
+            .core
+            .document
+            .edit
+            .settle_start(crate::model::recipe::Recipe {
+                negative: Some(NegativeConversion {
+                    decode: ScanDecode::Linear,
+                    ..saved.clone()
+                }),
+                ..Default::default()
+            });
+        assert!(mean_brightness(&as_saved) < 0.1, "{saved:?}");
+    }
+}
+
+/// The picker and Auto on an edit saved before on a linear scan carry it into the
+/// linear decode, as one History step each, to be saved, with the mark of that decode:
+/// the base read on the linear decode, the levels measured there. Undo gives back the
+/// edit as it was saved.
+#[test]
+fn the_picker_and_auto_carry_an_edit_saved_before_into_the_linear_decode() {
+    use crate::model::negative::ScanDecode;
+    let ctx = egui::Context::default();
+    let now = linear_scan(true);
+    let rebate = crate::develop::film_base_pick(&now, &Default::default(), 8. / 64., 0.6).unwrap();
+    for saved in [saved_before(false), saved_before(true)] {
+        // The picker.
+        let mut editor = editor_with_edit_saved_before(&ctx, saved.clone());
+        in_edit_frame(&ctx, &mut editor, |e| e.pick_film_base(8. / 64., 0.6));
+        let picked = editor.core.document.edit.recipe().negative.clone().unwrap();
+        assert_eq!(picked.decode, ScanDecode::Linear);
+        assert!(
+            (0..3).all(|c| (picked.base[c] / rebate[c] - 1.).abs() < 1e-4),
+            "{picked:?} {rebate:?}"
+        );
+        assert_eq!(
+            picked,
+            saved
+                .for_photo(&now.metadata)
+                .with_base(picked.base, MID_GREY)
+        );
+        assert_eq!(
+            last_step(&editor),
+            ("Negative".into(), "Film Base".into(), 1)
+        );
+        assert!(editor.core.document.edit.save_state().needs_save());
+        editor.undo();
+        assert_eq!(
+            editor.core.document.edit.recipe().negative,
+            Some(saved.clone())
+        );
+        // Auto.
+        let mut editor = editor_with_edit_saved_before(&ctx, saved.clone());
+        click(&ctx, &mut editor, "Auto levels");
+        finish_auto(&ctx, &mut editor);
+        let levelled = editor.core.document.edit.recipe().negative.clone().unwrap();
+        assert_eq!(levelled.decode, ScanDecode::Linear);
+        assert_eq!(levelled.base, saved.for_photo(&now.metadata).base);
+        assert_eq!(last_step(&editor), ("Negative".into(), "Auto".into(), 1));
+        assert!(!editor.core.document.auto.is_running());
+        editor.undo();
+        assert_eq!(
+            editor.core.document.edit.recipe().negative,
+            Some(saved.clone())
+        );
+    }
 }

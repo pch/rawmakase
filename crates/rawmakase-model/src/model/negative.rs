@@ -19,6 +19,13 @@
 //! an edit renders in either release as it was made, from the midtones up, and only
 //! the black point differs. A release that predates the black point reads the same
 //! fields, so it opens, renders and saves the edit, only without the black point.
+//!
+//! A scan SilverFast declares linear ([`Metadata::linear_scan`]) decodes as linear
+//! light now, where earlier releases decoded it through sRGB's curve: a conversion
+//! says which of the two decodes its values are in ([`ScanDecode`]), saved beside it
+//! ([`saved`]), and one saved before is carried into the linear decode where it is
+//! used ([`NegativeConversion::for_photo`]).
+use crate::camera_data::Metadata;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -64,12 +71,26 @@ pub const MID_GREY: f32 = 0.18;
 /// its white, so a base picked denser than the frame still renders a positive.
 const MIN_WHITE: f32 = 0.01;
 
+/// Which decode of a scan SilverFast declares linear ([`Metadata::linear_scan`]) a
+/// conversion's base and levels are in. Every other photo decodes as it did in
+/// earlier releases, and its conversion's values mean the same either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScanDecode {
+    /// Through sRGB's curve, as earlier releases decoded such a scan: a conversion
+    /// saved without the mark of [`Self::Linear`] ([`saved`]) is in these values.
+    #[default]
+    SrgbCurve,
+    /// As linear light, as this release decodes it.
+    Linear,
+}
+
 /// A film negative conversion (see the module documentation).
 ///
 /// A field from a later release is refused rather than dropped, as in the recipe's
 /// other settings: the conversion would otherwise render differently from how it was
 /// made. 0.10.0 refuses one too, and would then not read the photo's edit at all, so
-/// the levels stay in the fields it knows.
+/// the levels stay in the fields it knows; the decode they are in is saved apart
+/// ([`saved`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NegativeConversion {
@@ -86,6 +107,10 @@ pub struct NegativeConversion {
     /// The density above the base that renders at 1.0 before white balance, per
     /// channel.
     pub dmax: [f32; 3],
+    /// Which decode of a linear scan the base and levels are in. Saved at the
+    /// recipe's top level ([`saved`]), not here.
+    #[serde(skip)]
+    pub decode: ScanDecode,
 }
 
 /// How a conversion renders each channel. With `d` the density above the base (black
@@ -127,6 +152,21 @@ impl Levels {
             ((10f64.powf(x - white) - floor).max(0.) / (1. - floor)) as f32
         })
     }
+}
+
+/// The least light a value carried into a linear scan's decode keeps
+/// ([`NegativeConversion::for_photo`]), so its density stays finite: the renderer's
+/// own floor.
+const LEAST_LIGHT: f32 = 1e-6;
+
+/// The value `v` of a scan SilverFast declares linear, as earlier releases decoded it
+/// (linear ProPhoto of its samples through sRGB's curve, in sRGB's primaries), as
+/// this release decodes the same samples: linear light in those primaries.
+fn linear_decode_of(v: [f32; 3]) -> [f32; 3] {
+    use crate::camera_profiles::{PRO_TO_RGB, RGB_TO_PRO};
+    use crate::color::{mul, srgb_encode};
+    let decoded = mul(PRO_TO_RGB, v);
+    mul(RGB_TO_PRO, decoded.map(|v| srgb_encode(v.max(0.))))
 }
 
 /// The value a frame's middle grey renders at, before the camera's baseline
@@ -194,6 +234,7 @@ impl NegativeConversion {
             base: UNPICKED_BASE,
             dmin: [0.; 3],
             dmax: [1.5; 3],
+            decode: ScanDecode::default(),
         }
     }
 
@@ -213,7 +254,73 @@ impl NegativeConversion {
     /// Whether the levels were measured (by Auto, or pasted): they aren't
     /// [`Self::new`]'s for this film and base.
     pub fn levels_measured(&self) -> bool {
-        *self != Self::new(self.film).shifted(self.base)
+        *self != Self::unmeasured(self.film, self.decode).shifted(self.base)
+    }
+
+    /// [`Self::new`]'s levels of `film`, in `decode`'s values.
+    fn unmeasured(film: FilmType, decode: ScanDecode) -> Self {
+        Self {
+            decode,
+            ..Self::new(film)
+        }
+    }
+
+    /// This conversion in the values the photo `m` describes decodes to in this
+    /// release: what renders it, and what anything measured on the photo now (the
+    /// film base picker, Auto) is combined with.
+    ///
+    /// A conversion of a scan SilverFast declares linear saved by an earlier release,
+    /// in the values that decoded it through sRGB's curve ([`ScanDecode::SrgbCurve`]),
+    /// keeps what its values mean, carried into the linear decode: the picked base is
+    /// the same patch of film, and the black point and the white (`dmin` and `dmax`)
+    /// the same densities of film, each a value of the old decode taken back to the
+    /// file's samples and decoded as linear light. The midtones then render where the
+    /// linear decode's density range puts them, as do Auto's levels measured on it.
+    /// Levels nothing measured stay unmeasured. Every other conversion is as it is.
+    pub fn for_photo(&self, m: &Metadata) -> Self {
+        if !m.linear_scan || self.decode == ScanDecode::Linear {
+            return self.clone();
+        }
+        let base = match self.base_picked() {
+            true => linear_decode_of(self.base),
+            false => UNPICKED_BASE,
+        };
+        let unmeasured = Self::new(self.film).shifted(base);
+        let mut n = match self.levels_measured() {
+            false => unmeasured,
+            true => {
+                let level = |d: [f32; 3]| -> [f64; 3] {
+                    let v = std::array::from_fn(|c| self.base[c] * 10f32.powf(-d[c]));
+                    let v = linear_decode_of(v);
+                    let d: [f64; 3] = std::array::from_fn(|c| {
+                        (f64::from(base[c]) / f64::from(v[c].max(LEAST_LIGHT))).log10()
+                    });
+                    match self.film {
+                        FilmType::Colour => d,
+                        // One density, the channels' mean, as the film renders.
+                        FilmType::BlackWhite => [d.iter().sum::<f64>() / 3.; 3],
+                    }
+                };
+                Self {
+                    base,
+                    ..self.clone()
+                }
+                .stored(level(self.dmin), level(self.dmax))
+            }
+        };
+        n.decode = ScanDecode::Linear;
+        n
+    }
+
+    /// This conversion's film with `measured`'s levels: Auto's, measured with this
+    /// conversion's film and base. `measured` is in the photo's decode in this release
+    /// ([`Self::for_photo`]), which may hold this base in other values: the base and
+    /// the decode come with the levels.
+    pub fn with_levels_of(&self, measured: &Self) -> Self {
+        Self {
+            film: self.film,
+            ..measured.clone()
+        }
     }
 
     /// This conversion for `film` instead. The base is the scan's and is kept. Black &
@@ -222,7 +329,7 @@ impl NegativeConversion {
     /// keeps them. Levels nothing measured stay unmeasured.
     pub fn with_film(&self, film: FilmType) -> Self {
         if !self.levels_measured() {
-            return Self::new(film).shifted(self.base);
+            return Self::unmeasured(film, self.decode).shifted(self.base);
         }
         // The channels' mean can round a range at the minimum under it.
         let n = self.averaged_for(film);
@@ -296,7 +403,7 @@ impl NegativeConversion {
             return self.clone();
         }
         if !self.levels_measured() {
-            return Self::new(self.film).shifted(base);
+            return Self::unmeasured(self.film, self.decode).shifted(base);
         }
         let frame = self.frame(grey).shifted(base);
         if base == UNPICKED_BASE {
@@ -414,6 +521,59 @@ impl NegativeConversion {
             "Invalid film density range"
         );
         Ok(())
+    }
+}
+
+/// How a recipe saves its conversion (`Recipe::negative`): in `negative`, the fields
+/// 0.10.0 reads, and, for one in a linear scan's linear decode ([`ScanDecode::Linear`]),
+/// a copy of it beside it at the recipe's top level, [`saved::MARK`]. 0.10.0 refuses
+/// a field it doesn't know inside the conversion, but keeps one at the top level as
+/// it keeps any setting from a later release, and writes it back unchanged.
+///
+/// The copy says which conversion it is the mark of: a conversion an earlier release
+/// changed since (its Auto, measured in its own decode) no longer matches it and
+/// reads as [`ScanDecode::SrgbCurve`], as do a copy that doesn't read and a conversion
+/// without one.
+pub mod saved {
+    use super::{NegativeConversion, ScanDecode};
+    use serde::ser::SerializeMap;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    /// The top-level key of the copy of a conversion in a linear scan's linear decode.
+    pub const MARK: &str = "negative_linear_scan";
+
+    pub fn serialize<S: Serializer>(
+        n: &Option<NegativeConversion>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut map = s.serialize_map(None)?;
+        if let Some(n) = n {
+            map.serialize_entry("negative", n)?;
+            if n.decode == ScanDecode::Linear {
+                map.serialize_entry(MARK, n)?;
+            }
+        }
+        map.end()
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<NegativeConversion>, D::Error> {
+        #[derive(Deserialize)]
+        struct Saved {
+            #[serde(default)]
+            negative: Option<NegativeConversion>,
+            #[serde(default, rename = "negative_linear_scan")]
+            mark: Option<serde_json::Value>,
+        }
+        let Saved { negative, mark } = Saved::deserialize(d)?;
+        Ok(negative.map(|mut n| {
+            let mark = mark.and_then(|v| serde_json::from_value::<NegativeConversion>(v).ok());
+            if mark.as_ref() == Some(&n) {
+                n.decode = ScanDecode::Linear;
+            }
+            n
+        }))
     }
 }
 
@@ -593,12 +753,14 @@ mod tests {
     fn a_0_10_conversion_with_a_picked_base_keeps_its_brightness() {
         let cases = [
             NegativeConversion {
+                decode: Default::default(),
                 film: FilmType::BlackWhite,
                 base: [0.5; 3],
                 dmin: [0.3; 3],
                 dmax: [0.6; 3],
             },
             NegativeConversion {
+                decode: Default::default(),
                 film: FilmType::Colour,
                 base: [0.42, 0.3, 0.17],
                 dmin: [0.05, 0.1, 0.15],
@@ -682,6 +844,7 @@ mod tests {
             for (dmin, dmax, base) in cases {
                 for grey in [MID_GREY, grey_before(1.)] {
                     let measured = NegativeConversion {
+                        decode: Default::default(),
                         film,
                         base: UNPICKED_BASE,
                         dmin,
@@ -748,6 +911,7 @@ mod tests {
             ] {
                 for from in [UNPICKED_BASE, [0.5; 3], [0.42, 0.3, 0.17], [1e-5; 3]] {
                     let n = NegativeConversion {
+                        decode: Default::default(),
                         film,
                         base: from,
                         dmin: [lo, lo + 0.01, lo + 0.02],
@@ -785,6 +949,7 @@ mod tests {
         assert!(checked > 100, "{checked}");
         // The review's case exactly.
         let n = NegativeConversion {
+            decode: Default::default(),
             film: FilmType::BlackWhite,
             base: [0.5; 3],
             dmin: [0.1; 3],
@@ -803,6 +968,7 @@ mod tests {
     fn clearing_or_replacing_any_valid_base_gives_a_valid_conversion() {
         for film in [FilmType::BlackWhite, FilmType::Colour] {
             let n = NegativeConversion {
+                decode: Default::default(),
                 film,
                 base: [0.1; 3],
                 dmin: [-0.8; 3],
@@ -819,6 +985,7 @@ mod tests {
         }
         // The review's round-4 case: a range a hair under the minimum near 0.
         let near_zero = NegativeConversion {
+            decode: Default::default(),
             film: FilmType::BlackWhite,
             base: [0.76070476; 3],
             dmin: [-0.042828094; 3],
@@ -845,6 +1012,7 @@ mod tests {
                 for width in [MIN_DENSITY_RANGE, 0.1, 0.4, 2., 19.8] {
                     for from in bases {
                         let n = NegativeConversion {
+                            decode: Default::default(),
                             film,
                             base: from,
                             dmin: [lo, lo + 0.002, lo + 0.004],
@@ -896,6 +1064,7 @@ mod tests {
     #[test]
     fn clearing_a_base_returns_at_once() {
         let n = NegativeConversion {
+            decode: Default::default(),
             film: FilmType::BlackWhite,
             base: [0.76070476; 3],
             dmin: [-0.042828094; 3],
@@ -985,6 +1154,7 @@ mod tests {
     #[test]
     fn a_narrow_channel_beside_wide_ones_picks_clears_and_renders() {
         let picked = NegativeConversion {
+            decode: Default::default(),
             film: FilmType::Colour,
             base: [0.5; 3],
             dmin: [2., -5., -5.],
@@ -1002,6 +1172,7 @@ mod tests {
             "{cleared:?}"
         );
         let unpicked = NegativeConversion {
+            decode: Default::default(),
             film: FilmType::Colour,
             base: UNPICKED_BASE,
             dmin: [3.5, 0., 0.],
@@ -1031,6 +1202,7 @@ mod tests {
         ] {
             let grey = grey_before(exposure);
             let measured = NegativeConversion {
+                decode: Default::default(),
                 film: FilmType::BlackWhite,
                 base: UNPICKED_BASE,
                 dmin: [dmin; 3],
@@ -1069,6 +1241,7 @@ mod tests {
         n.validate().unwrap();
         assert_eq!(n.base, UNPICKED_BASE);
         let colour = NegativeConversion {
+            decode: Default::default(),
             film: FilmType::Colour,
             base: UNPICKED_BASE,
             dmin: [0.1, 0.1, 0.4],
@@ -1076,5 +1249,222 @@ mod tests {
         };
         colour.validate().unwrap();
         colour.with_film(FilmType::BlackWhite).validate().unwrap();
+    }
+
+    /// A photo SilverFast declares linear, as this release decodes it.
+    fn linear_scan() -> Metadata {
+        Metadata {
+            linear_scan: true,
+            ..Default::default()
+        }
+    }
+
+    /// The value film of density `d` above `base` decoded to in earlier releases, as
+    /// the samples it was decoded from decode now: through sRGB's curve and back.
+    fn now(base: [f32; 3], d: [f32; 3]) -> [f32; 3] {
+        linear_decode_of(std::array::from_fn(|c| base[c] * 10f32.powf(-d[c])))
+    }
+
+    /// A conversion saved before on a linear scan keeps what its values mean: its
+    /// thin end renders black and its white at 1, the same film as before, now in the
+    /// linear decode; its base, picked or not, is the same patch of film. Its levels
+    /// are no longer those of the old decode, whose densities sRGB's curve stretched.
+    #[test]
+    fn a_conversion_saved_before_keeps_its_film_in_the_linear_decode() {
+        for (film, base) in [
+            (FilmType::Colour, UNPICKED_BASE),
+            (FilmType::Colour, [0.82, 0.41, 0.2]),
+            (FilmType::BlackWhite, [0.7, 0.65, 0.6]),
+        ] {
+            // An Auto's levels in the old decode: far denser than linear light's.
+            let saved = NegativeConversion {
+                film,
+                base,
+                dmin: [0.92, 1.3, 1.75],
+                dmax: [2.15, 2.35, 2.57],
+                decode: ScanDecode::SrgbCurve,
+            }
+            .with_film(film);
+            let carried = saved.for_photo(&linear_scan());
+            assert_eq!(carried.decode, ScanDecode::Linear);
+            assert_eq!(carried.film, film);
+            assert_eq!(carried.base_picked(), saved.base_picked(), "{film:?}");
+            if saved.base_picked() {
+                let want = linear_decode_of(base);
+                assert!((0..3).all(|c| (carried.base[c] / want[c] - 1.).abs() < 1e-6));
+            }
+            carried.validate().unwrap();
+            let levels = carried.levels();
+            let render = |d: [f32; 3]| {
+                let v = now(saved.base, d);
+                let d = std::array::from_fn(|c| (carried.base[c] / v[c]).log10());
+                let d = match film {
+                    FilmType::Colour => d,
+                    FilmType::BlackWhite => [(d[0] + d[1] + d[2]) / 3.; 3],
+                };
+                levels.render(d)
+            };
+            if !saved.base_picked() {
+                let black = render(saved.dmin);
+                assert!(black.iter().all(|v| v.abs() < 1e-3), "{film:?}: {black:?}");
+            }
+            if film == FilmType::Colour {
+                let white = render(saved.dmax);
+                assert!(
+                    white.iter().all(|v| (v - 1.).abs() < 2e-3),
+                    "{film:?}: {white:?}"
+                );
+            }
+            assert!(
+                (0..3).all(|c| carried.dmax[c] - carried.dmin[c] < saved.dmax[c] - saved.dmin[c]),
+                "{film:?}: {carried:?}"
+            );
+            // Carried once: a conversion in the linear decode is as it is.
+            assert_eq!(carried.for_photo(&linear_scan()), carried);
+        }
+    }
+
+    /// Only a linear scan's conversion is carried: every other photo decodes as it
+    /// did, and its conversion's values mean what they did, whatever it says.
+    #[test]
+    fn other_photos_conversions_are_as_they_are() {
+        let saved = NegativeConversion {
+            base: [0.82, 0.41, 0.2],
+            dmin: [0.1, 0.2, 0.3],
+            dmax: [1.1, 1.2, 1.3],
+            ..NegativeConversion::new(FilmType::Colour)
+        };
+        for m in [
+            Metadata::default(),
+            Metadata {
+                source: crate::camera_data::Source::Rendered,
+                ..Default::default()
+            },
+        ] {
+            assert_eq!(saved.for_photo(&m), saved);
+        }
+    }
+
+    /// Levels nothing measured stay unmeasured in the linear decode, on the same base
+    /// of film; and picking a base on a conversion carried into it, then changing the
+    /// film, keeps it there.
+    #[test]
+    fn unmeasured_levels_stay_unmeasured_and_stay_in_their_decode() {
+        let fresh = NegativeConversion::new(FilmType::Colour);
+        let carried = fresh.for_photo(&linear_scan());
+        assert!(!carried.levels_measured() && !carried.base_picked());
+        assert_eq!(carried.decode, ScanDecode::Linear);
+        let picked = carried.with_base([0.5, 0.3, 0.2], MID_GREY);
+        assert_eq!(picked.base, [0.5, 0.3, 0.2]);
+        assert!(!picked.levels_measured());
+        assert_eq!(picked.decode, ScanDecode::Linear);
+        let bw = picked.with_film(FilmType::BlackWhite);
+        assert_eq!((bw.base, bw.decode), (picked.base, ScanDecode::Linear));
+        assert_eq!(bw.for_photo(&linear_scan()), bw);
+    }
+
+    /// Auto's levels take their base and decode with them onto a conversion saved
+    /// before, keeping its film.
+    #[test]
+    fn measured_levels_bring_their_base_and_decode() {
+        let saved = NegativeConversion {
+            base: [0.82, 0.41, 0.2],
+            dmin: [0.9, 1.3, 1.7],
+            dmax: [2.1, 2.3, 2.6],
+            ..NegativeConversion::new(FilmType::Colour)
+        };
+        let measured = NegativeConversion {
+            dmin: [0.1, 0.2, 0.3],
+            dmax: [0.9, 1., 1.1],
+            ..saved.for_photo(&linear_scan())
+        };
+        assert_eq!(saved.with_levels_of(&measured), measured);
+    }
+
+    fn recipe_with(n: NegativeConversion) -> crate::model::recipe::Recipe {
+        crate::model::recipe::Recipe {
+            negative: Some(n),
+            ..Default::default()
+        }
+    }
+
+    /// A conversion in the linear decode saves its copy beside it, at the recipe's
+    /// top level, and reads back in it; one saved before saves as it did, without.
+    #[test]
+    fn the_linear_decode_is_saved_beside_the_conversion() {
+        let earlier = NegativeConversion {
+            base: [0.82, 0.41, 0.2],
+            dmin: [0.9, 1.3, 1.7],
+            dmax: [2.1, 2.3, 2.6],
+            ..NegativeConversion::new(FilmType::Colour)
+        };
+        let written = serde_json::to_value(recipe_with(earlier.clone())).unwrap();
+        assert!(written.get(saved::MARK).is_none(), "{written}");
+        let back: crate::model::recipe::Recipe = serde_json::from_value(written).unwrap();
+        assert_eq!(back.negative, Some(earlier.clone()));
+
+        let linear = earlier.for_photo(&linear_scan());
+        let written = serde_json::to_value(recipe_with(linear.clone())).unwrap();
+        assert_eq!(written[saved::MARK], written["negative"]);
+        assert!(written["negative"].get("decode").is_none(), "{written}");
+        let back: crate::model::recipe::Recipe = serde_json::from_value(written).unwrap();
+        assert_eq!(back.negative, Some(linear));
+        assert!(back.unknown.is_empty(), "{:?}", back.unknown);
+    }
+
+    /// A conversion an earlier release changed after this one saved it, in that
+    /// release's own decode, no longer matches its mark: it reads as saved before. So
+    /// does one whose mark doesn't read.
+    #[test]
+    fn a_mark_that_no_longer_matches_is_no_mark() {
+        let linear = NegativeConversion {
+            dmin: [0.4, 0.6, 0.9],
+            dmax: [1.2, 1.4, 1.6],
+            decode: ScanDecode::Linear,
+            ..NegativeConversion::new(FilmType::Colour)
+        };
+        let mut written = serde_json::to_value(recipe_with(linear)).unwrap();
+        written["negative"]["dmax"] = serde_json::json!([2.1, 2.3, 2.6]);
+        let back: crate::model::recipe::Recipe = serde_json::from_value(written.clone()).unwrap();
+        assert_eq!(back.negative.unwrap().decode, ScanDecode::SrgbCurve);
+        written[saved::MARK] = serde_json::json!("damaged");
+        let back: crate::model::recipe::Recipe = serde_json::from_value(written).unwrap();
+        assert_eq!(back.negative.unwrap().decode, ScanDecode::SrgbCurve);
+    }
+
+    /// 0.10.0 and 0.11.0, which refuse a field they don't know inside the conversion,
+    /// read a conversion in the linear decode, keep its mark as a setting they don't
+    /// know and write it back unchanged.
+    #[test]
+    fn earlier_releases_read_the_conversion_and_keep_its_mark() {
+        /// The conversion as 0.10.0 and 0.11.0 read it.
+        #[derive(Deserialize, Serialize, PartialEq, Debug)]
+        #[serde(deny_unknown_fields)]
+        struct Then {
+            film: FilmType,
+            base: [f32; 3],
+            dmin: [f32; 3],
+            dmax: [f32; 3],
+        }
+        /// Their `Recipe`, as far as it matters here.
+        #[derive(Deserialize, Serialize)]
+        struct Older {
+            negative: Option<Then>,
+            #[serde(flatten)]
+            unknown: std::collections::BTreeMap<String, serde_json::Value>,
+        }
+        let linear = NegativeConversion {
+            dmin: [0.4, 0.6, 0.9],
+            dmax: [1.2, 1.4, 1.6],
+            decode: ScanDecode::Linear,
+            ..NegativeConversion::new(FilmType::Colour)
+        };
+        let written = serde_json::to_value(recipe_with(linear.clone())).unwrap();
+        let older: Older = serde_json::from_value(written.clone()).unwrap();
+        assert_eq!(older.negative.as_ref().unwrap().dmax, linear.dmax);
+        assert_eq!(older.unknown[saved::MARK], written[saved::MARK]);
+        let rewritten = serde_json::to_value(&older).unwrap();
+        let back: crate::model::recipe::Recipe = serde_json::from_value(rewritten).unwrap();
+        assert_eq!(back.negative, Some(linear));
     }
 }
