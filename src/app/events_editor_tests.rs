@@ -1594,6 +1594,49 @@ fn a_render_of_a_view_left_mid_drag_never_shows() {
     );
 }
 
+/// Alt let go in a frame that also pans (a minimap glide, a zoom animation, a
+/// resize) with the slider still: the pan's render would let the running
+/// threshold view's render finish, and it would show after the view ended.
+#[test]
+fn a_render_of_a_view_left_in_a_panning_frame_never_shows() {
+    use crate::app::develop::{clipping::ClipSide, state::AltView};
+    let ctx = egui::Context::default();
+    let (mut e, _) = editor_with_blue_photo(
+        &ctx,
+        crate::app::preferences::session::Session::default(),
+        true,
+    );
+    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    let (taken_tx, taken) = std::sync::mpsc::channel();
+    let (_release, release) = std::sync::mpsc::channel();
+    e.renderer = worker::holding(taken_tx, release);
+    e.view.viewport = Vec2::new(40., 40.);
+    e.view.zoom.on = true;
+    e.view.zoom.level = 4.;
+    in_edit_frame(&ctx, &mut e, |e| {
+        e.view.alt_view = Some(AltView::Threshold(ClipSide::Highlights));
+    });
+    let threshold = e.preview.task.id();
+    assert!(e.preview.pending.alt_view);
+    assert!(e.region().is_some(), "zoomed in");
+    assert_eq!(
+        taken.recv_timeout(std::time::Duration::from_secs(5)),
+        Ok(threshold)
+    );
+    in_edit_frame(&ctx, &mut e, |e| {
+        e.view.alt_view = None;
+        e.view.zoom.pan = [0.2, 0.2];
+        assert_ne!(e.region(), e.preview.last_region, "panned");
+        e.schedule_pan();
+    });
+    assert!(e.preview.task.id() > threshold);
+    assert!(!e.preview.pending.alt_view);
+    assert!(
+        e.preview.request(threshold).is_none(),
+        "the threshold view's render is dropped"
+    );
+}
+
 /// Leaving Develop while a slider's Alt view shows (E pressed as Alt is let go)
 /// renders the photo again and drops the view's render: the Library's Loupe
 /// draws through the same viewport, and would keep showing the view.

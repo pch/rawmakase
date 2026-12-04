@@ -588,14 +588,20 @@ impl Editor {
                 max_edge,
             };
             let last = self.preview.last_view.as_ref();
-            let let_finish = match change {
-                Change::View => false,
-                Change::Edit => last.is_some_and(|v| v.same(&view)),
-                Change::Pan => {
-                    last.is_some_and(|v| v.panned(&view))
-                        && self.preview.pending.recipe.as_ref() == Some(&recipe)
-                }
-            };
+            let overlay = self.overlay();
+            // A running render of a slider's Alt view is no picture of the photo,
+            // nor the reverse: only one showing the same kind of view may finish,
+            // or Alt let go in a frame that pans would show the view after it ended.
+            let same_kind = self.preview.pending.alt_view == overlay.replaces_photo();
+            let let_finish = same_kind
+                && match change {
+                    Change::View => false,
+                    Change::Edit => last.is_some_and(|v| v.same(&view)),
+                    Change::Pan => {
+                        last.is_some_and(|v| v.panned(&view))
+                            && self.preview.pending.recipe.as_ref() == Some(&recipe)
+                    }
+                };
             self.preview.last_view = Some(view);
             let ai = self.shown_ai_source(&image, &recipe.ai_denoise);
             let rendered_ai = match &ai {
@@ -605,7 +611,6 @@ impl Editor {
                 }
                 Some(_) => crate::app::develop::state::RenderedAi::Partial,
             };
-            let overlay = self.overlay();
             let (id, cancel) = self.preview.start(
                 let_finish,
                 crate::app::develop::state::Pending {
