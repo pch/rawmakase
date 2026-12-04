@@ -369,12 +369,15 @@ Auto refuses a blank or flat frame.
   rendered file is. SilverFast's HDR and HDRi scans are raw scanner RGB with no
   profile, and say so in their XMP (in SilverFast's `LSI/` namespace, `HDRScan` Yes
   and `Gamma` 1): a 16-bit RGB TIFF that SilverFast wrote (its `Software` tag) with
-  that declaration, and no ICC profile, decodes as linear light in sRGB's primaries
+  that declaration, and no ICC profile tag at all (even one whose bytes don't read),
+  decodes as linear light in sRGB's primaries
   (`raster::linear_scan`), not through sRGB's curve. That curve stretched the scan's
   densities differently in each channel, which Auto can't take back: on a scan of a
   bus, the midtone greys came out cyan-blue and the sky a spike of blue. Only the
-  file's own facts count; the snapshot of scan settings SilverFast embeds
-  (`OriginalScanFrame`) contradicts them and is never read. An HDRi file's infrared,
+  file's own facts count, in the packet's top-level `rdf:RDF`; the snapshot of scan
+  settings SilverFast embeds (`OriginalScanFrame`) contradicts them and is never
+  read. A `Software` or XMP tag larger than SilverFast writes (1 KB, 1 MiB) is
+  refused by its size before it is read. An HDRi file's infrared,
   a page of its own or a fourth sample, is ignored. The scanner's own primaries are
   unknown, so sRGB's are assumed: colours can still differ from SilverFast's own
   positive. Every other TIFF, 8-bit scans and greyscale ones included, decodes as
@@ -384,6 +387,11 @@ Auto refuses a blank or flat frame.
   and applying an XMP preset keeps the photo's conversion as it was.
 - Between a RAW and a rendered file, Paste and Sync keep the target's conversion: the
   base is in decoded values, which the two don't share.
+- Between rendered files, Paste, Sync and Auto Sync move a conversion in the light it
+  was measured in (`NegativeConversion::transferred`): one an earlier release saved on
+  a SilverFast linear scan is carried on that scan first, and one measured on an
+  ordinary TIFF reaches a linear scan as it is, marked as of its current decode, not
+  taken for an earlier release's levels and carried again.
 
 ## Limits
 
