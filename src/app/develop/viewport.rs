@@ -4,7 +4,7 @@ use crate::app::develop::before_after::{self, Side};
 use crate::app::develop::sample_points::Shown;
 use crate::app::develop::state::{Orientation, TextureMode, Tool};
 use crate::app::develop::tools::crop_drag::{
-    CropDrag, CropTurn, Grip, Handle, grip_at, grip_cursor,
+    ClickLimits, CropDrag, CropTurn, Grip, Handle, grip_at, grip_cursor,
 };
 use crate::app::develop::tools::crop_tool::{Attention, Guide, MIN_RULER, Ruler};
 use crate::app::develop::tools::overlay;
@@ -952,6 +952,51 @@ impl Editor {
                 self.view.crop_drag = None;
                 self.view.crop_turn = None;
             }
+            // As in Lightroom, a double-click inside the crop applies it, as Enter
+            // does. Not on a handle or a side, nor outside the crop where a drag turns
+            // the photo, nor while the Straighten ruler is ready. The clicks are counted
+            // here (`CropClicks`): a frame clicks when egui says the photo was clicked
+            // with the primary button, by the frame's only release, with no spent press
+            // (`tool_overlay`), let go where nothing is drawn over the photo: egui gives
+            // a click to what is under the pointer as the frame ends, which a move after
+            // the release changes. Another button's release parts two clicks. A busy
+            // frame that brings several releases clicks nothing: which of them was the
+            // photo's, egui does not say.
+            let buttons: Vec<(bool, Pos2)> = ui.input(|i| {
+                i.events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::PointerButton { pos, pressed, .. } => Some((*pressed, *pos)),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            let mut applies = false;
+            // A press alone is counted at its release.
+            if buttons.iter().any(|(pressed, _)| !pressed) {
+                let mut releases = buttons.iter().filter(|(pressed, _)| !pressed);
+                let release = releases.next().filter(|_| releases.next().is_none());
+                let click = release
+                    .filter(|_| {
+                        !tool_overlay
+                            && !ruling
+                            && !ruler_ready
+                            && response.clicked_by(egui::PointerButton::Primary)
+                    })
+                    .map(|&(_, pos)| pos)
+                    .filter(|&pos| {
+                        grip_at(on_screen, pos) == Grip::Move
+                            && ui
+                                .ctx()
+                                .layer_id_at(pos)
+                                .is_none_or(|layer| layer == response.layer_id)
+                    })
+                    .map(|pos| (pos, ui.input(|i| i.time)));
+                applies = self
+                    .view
+                    .crop_clicks
+                    .follow(click, ClickLimits::of(ui.ctx()));
+            }
             // The system has no pointer for turning: it is drawn on an unclipped overlay
             // layer so it stays visible near viewport edges and when a drag sweeps across
             // adjacent panels, unless the ruler's crosshair took its place.
@@ -964,6 +1009,9 @@ impl Editor {
                     egui::Id::new("crop-turn-cursor"),
                 ));
                 overlay::turn_cursor(&painter, p, rect.center());
+            }
+            if applies {
+                self.view.set_tool(Tool::None);
             }
         }
         if self.view.zoom.on && self.region() != self.preview.last_region {

@@ -110,7 +110,7 @@ pub(super) const GENERAL: &[Shortcut] = &[
 ];
 pub(super) const DEVELOP: &[Shortcut] = &[
     ("R", "Crop & Straighten"),
-    ("Return", "Finish the crop"),
+    ("Return / double-click", "Finish the crop"),
     ("X", "Swap the crop's orientation"),
     ("A", "Lock or unlock the crop's aspect"),
     ("O / Shift+O", "Next crop overlay / turn it"),
