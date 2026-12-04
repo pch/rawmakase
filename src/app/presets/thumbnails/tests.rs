@@ -531,7 +531,7 @@ fn quitting_stops_the_worker_within_the_deadline() {
     let cancel = p.batch_cancel();
     let stopping = p.t.stop();
     assert!(cancel.load(Ordering::Relaxed));
-    let waited = crate::app::task_core::wait_for(vec![stopping], Duration::from_secs(5));
+    let waited = crate::app::task::lifecycle::wait_for(vec![stopping], Duration::from_secs(5));
     assert_eq!(waited.detached, 0);
     assert!(
         p.t.inbox.lock().unwrap().is_empty(),

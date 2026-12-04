@@ -648,6 +648,8 @@ impl Editor {
         self.end_peek_not_drawn();
         // As the toolbar's Before button, held.
         self.end_before_peek_not_drawn();
+        // The Profile menu went with the adjustments, its preview showing.
+        self.end_menu_profile_hover_not_drawn();
         if self.chrome.hidden(self.module) {
             title_bar_pad(ui);
         }
@@ -1393,21 +1395,22 @@ impl Editor {
             });
             return;
         }
-        // Develop's tools, Before view, clipping warning, Sharpening view and
+        // Develop's tools, Before view, clipping warning, a slider's Alt view and
         // preset preview stay in Develop.
         if self.view.tool() != Tool::None
             || self.view.compare.shows_before()
             || self.view.compare == crate::app::develop::before_after::Compare::CameraThumbnail
             || self.view.clipping != Default::default()
-            || self.view.sharpening_preview.is_some()
+            || self.view.alt_view.is_some()
             || self.presets.preview.is_some()
         {
             self.view.set_tool(Tool::None);
             self.view.compare = Default::default();
             self.view.clipping.clear();
-            self.view.sharpening_preview = None;
+            self.view.alt_view = None;
             self.presets.preview = None;
             self.looks.hover = None;
+            self.looks.menu_hover = None;
             self.schedule();
         }
         // On the photo's backdrop with Develop's margin, under the toolbar.
@@ -1802,7 +1805,8 @@ impl Editor {
                 if sync {
                     self.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::Sync);
                 }
-                // Quick Develop's Saved Preset and Auto Settings, on the selection.
+                // Quick Develop's Saved Preset, Auto Settings and Auto Negative Levels, on
+                // the selection.
                 let count = self.batch_target_count();
                 let presets = &mut self.presets;
                 let mut quick = None;

@@ -108,7 +108,7 @@ impl StandIns {
         }
     }
     /// Stops both readers at exit; each ends after the read in hand.
-    pub(in crate::app) fn stop(&mut self) -> [crate::app::task_core::Stopping; 2] {
+    pub(in crate::app) fn stop(&mut self) -> [crate::app::task::lifecycle::Stopping; 2] {
         [self.opening.stop(), self.ahead.stop()]
     }
     /// Records the photo opened and its stored preview identity.

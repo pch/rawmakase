@@ -15,7 +15,7 @@ use crate::app::presets::thumbnails::Thumbnails;
 use crate::app::shell::close::CloseGuard;
 use crate::app::shell::host::{DialogRunner, HostState, ScheduleAccumulator, TickSchedule, Wake};
 use crate::app::shell::keymap::file::KeymapFile;
-use crate::app::task_core::Stopping;
+use crate::app::task::lifecycle::Stopping;
 use crate::app::worker::editable_preview::Copies;
 use crate::camera_profiles::LutSpace;
 use crate::catalog::PhotoId;

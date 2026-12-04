@@ -255,7 +255,7 @@ The target layering above the workspace domain crates is:
    `impl` types defined in listed files (preventing future orphan-rule `E0116`
    violations when listed files move into a separate crate). Non-drawing state
    inside the ratchet uses plain value types (`keymap::KeyCode`/`Mods`,
-   `image_buffer::{RgbBuffer, RgbaBuffer, Rect2}`, `view::zoom::Zoom`, and
+   `image_buffer::{RgbBuffer, RgbaBuffer, PackedRgba, Rect2}`, `view::zoom::Zoom`, and
    `display_profile::DisplayProfile`) instead of `egui` input, geometry or
    texture handles.
 4. **Desktop UI frontend**: `egui`/`eframe` panels, dialogs, viewport drawing,
@@ -458,8 +458,19 @@ backend only with its feature (`metal`, `vulkan`, `dx12`, none by default; the
 app turns on all three) and opens a device only as it is told
 (`develop::gpu::Options`, which the desktop's `environment::gpu_options` builds
 from wgpu's variables at startup), so a library build without a backend renders
-on the CPU and reads no GPU variable. Headless UI tests and the
-legacy `worker::renderer` entry point remain CPU-only. Domain color processing
+on the CPU and reads no GPU variable. `develop::gpu::Processor` supports both a
+shared UI device (`Processor::with_device`, which guards submissions and 2 ms
+poll slices with the global `SURFACE` lock for `egui-wgpu` resize safety) and a
+dedicated compute device (`Processor::new`, which bypasses `SURFACE` locking
+and poll slicing). Presented viewport, minimap, and HDR GPU targets are
+returned as ref-counted `gpu::TextureLease` handles (with `gpu::WeakTextureId`
+slot identities) so the pool reclaims a slot only once no frontend holds a
+lease. `app::worker::renderer` emits UI-agnostic `PreviewSurface` frames
+(`CpuRgb8`, `GpuLease`, `ReadbackRgba8`) and `app::develop::hdr_preview`
+produces UI-agnostic `CpuHdrFrame` buffers; `app::shell::presentation` is the
+thin `egui-wgpu` adapter that registers leased textures, uploads CPU HDR
+frames, and garbage-collects expired leases at the start of each frame.
+Headless UI tests and the `RenderBackend::Cpu` entry point remain CPU-only. Domain color processing
 and RAW development keep the CPU pipeline as the authoritative reference: the GPU
 preview port covers recipes resolved with a camera profile, and everything else
 renders on the CPU. For exports, `develop::ExportBackend` provides a separate
@@ -622,8 +633,11 @@ Some features span several owners; each module's docs describe its part:
   with the job, never in a recipe, `ExportOptions` or the catalog.
   `ExportSettings::output_space` is the one check of space and format before
   rendering. Only `develop::render_export` makes an `ExportImage` in a space other
-  than sRGB, on the CPU; the preview, its GPU stages and caches stay sRGB, and
-  `render_base` refuses another space with them.
+  than sRGB, on the CPU. The preview's stages render in their own space
+  (`Stages::space`): sRGB, or ProPhoto for a threshold view
+  (`PreviewRenderer::set_threshold`), whose ProPhoto pixels the renderer turns
+  into the view before they leave it. `render_base` and `render_preview` refuse
+  a space other than their stages'.
 
 ## Boundaries to preserve
 

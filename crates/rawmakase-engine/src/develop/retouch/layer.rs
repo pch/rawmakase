@@ -220,6 +220,9 @@ pub(crate) struct RetouchCache {
         Denoise,
         Arc<CameraImage>,
     )>,
+    /// How many noise-reduced images `denoised` has held, so a caller can tell a new
+    /// one from the one it saw before ([`Self::denoised_count`]).
+    made: u64,
 }
 impl RetouchCache {
     /// `base` with `ops` applied. The previous result is reused where no change
@@ -317,6 +320,11 @@ impl RetouchCache {
     pub(crate) fn has_any_denoised(&self) -> bool {
         self.denoised.is_some()
     }
+    /// Which noise-reduced image is cached here, by the order they were made: the
+    /// same number is the same image. `None` without one.
+    pub(crate) fn denoised_count(&self) -> Option<u64> {
+        self.denoised.as_ref().map(|_| self.made)
+    }
     /// `source` with Color and luminance noise reduction `d`, reused while neither changes;
     /// without one, `source` itself, and the last result is let go. When `backend`'s GPU
     /// already holds a GPU-only denoised buffer for `(source, d)`, reads it back instead
@@ -349,14 +357,16 @@ impl RetouchCache {
         self.change = None;
         if let Some(b) = backend.as_deref_mut() {
             let keep = keep_resident && b.resident_fallback.is_none();
+            let retain = b.keep_denoised;
             if let Some(Some(out)) = b.run_pyramid(cancel, |gpu| {
-                gpu.readback_denoised(source, &d, keep, cancel)
+                gpu.readback_denoised(source, &d, keep, retain, cancel)
             }) {
                 self.denoised = Some((
                     crate::develop::stage_cache::Same::of(source),
                     d,
                     out.clone(),
                 ));
+                self.made += 1;
                 return Ok(out);
             }
         }
@@ -373,6 +383,7 @@ impl RetouchCache {
             d,
             out.clone(),
         ));
+        self.made += 1;
         Ok(out)
     }
     /// The last noise-reduced image, when the next [`Self::denoised_with`] of `source` with

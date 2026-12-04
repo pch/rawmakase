@@ -157,12 +157,12 @@ impl Autosave {
     }
     /// Drops the saver's channels at exit: it ends once the save in flight, if any,
     /// is written, and is then waited for.
-    pub(in crate::app) fn close(&mut self) -> crate::app::task_core::Stopping {
+    pub(in crate::app) fn close(&mut self) -> crate::app::task::lifecycle::Stopping {
         let thread = match std::mem::take(&mut self.saver) {
             Saver::Stopped => None,
             Saver::Idle(worker) | Saver::Saving(worker) => worker.thread,
         };
-        crate::app::task_core::Stopping::new(thread)
+        crate::app::task::lifecycle::Stopping::new(thread)
     }
     /// The finished save, if one finished.
     pub(crate) fn poll(&mut self) -> Option<Completion> {

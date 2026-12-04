@@ -51,7 +51,7 @@ type ScopeFrame = Arc<crate::rendered::Rendered>;
 /// ([`super::hdr_histogram::EDGE`]): enough pixels for a smooth trace over
 /// [`crate::rendered::VECTORSCOPE_CELLS`] cells, few enough to measure in a few
 /// milliseconds.
-pub(in crate::app) const EDGE: u32 = 512;
+pub(in crate::app) const EDGE: u32 = crate::app::worker::renderer::SCOPE_EDGE;
 
 /// The scope's side, in points, until the user drags it to another size.
 pub(in crate::app) const DEFAULT_SIDE: u16 = 180;
@@ -356,7 +356,7 @@ impl Vectorscopes {
     }
     /// Stops the worker; a render under way is cancelled and dropped, and what the
     /// worker kept goes with its thread.
-    pub(in crate::app) fn stop(&mut self) -> crate::app::task_core::Stopping {
+    pub(in crate::app) fn stop(&mut self) -> crate::app::task::lifecycle::Stopping {
         if let Some(cancel) = &self.cancel {
             cancel.store(true, Ordering::Relaxed);
         }

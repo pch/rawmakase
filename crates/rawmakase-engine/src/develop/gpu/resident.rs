@@ -484,7 +484,7 @@ impl Processor {
         );
         dispatch(&mut encoder, pipeline, &[&group], (gx, gy));
         cancel.check("Render superseded")?;
-        super::submit(&self.queue, encoder);
+        super::submit_on(&self.queue, encoder, self.shared_with_surface);
         let samples = Arc::new(samples);
         let resident = self.resident();
         resident.samples.insert(0, (key, samples.clone()));

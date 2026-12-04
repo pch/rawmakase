@@ -14,6 +14,7 @@
 src/app/core.rs
 src/app/develop/autosave.rs
 src/app/develop/clipping.rs
+src/app/develop/hdr_preview.rs
 src/app/develop/stand_in.rs
 src/app/develop/tools/live_brush.rs
 src/app/develop/tools/stroke_outline.rs
@@ -48,7 +49,8 @@ src/app/shell/keymap/file.rs
 src/app/shell/keymap/key.rs
 src/app/shell/keymap/mod.rs
 src/app/shell/keymap/rules.rs
-src/app/task_core.rs
+src/app/task/lifecycle.rs
 src/app/view/zoom.rs
 src/app/worker/editable_preview.rs
 src/app/worker/latest.rs
+src/app/worker/renderer.rs

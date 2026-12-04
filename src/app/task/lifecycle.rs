@@ -1,4 +1,4 @@
-//! Window-free task generation, cancellation and worker shutdown primitives.
+//! Window-free task generation, cancellation and bounded worker shutdown primitives.
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -23,7 +23,6 @@ impl Stopping {
             .is_none_or(std::thread::JoinHandle::is_finished)
     }
 }
-
 /// How waiting for stopping workers ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) struct Waited {
@@ -31,7 +30,6 @@ pub(in crate::app) struct Waited {
     /// Still running at the deadline, and left to end with the process.
     pub detached: usize,
 }
-
 /// Waits until every worker has finished, or `deadline` passes. A worker blocked
 /// on a stalled network share must not hold up quitting, so none is joined
 /// without one.

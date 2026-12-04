@@ -241,6 +241,9 @@ pub(crate) struct PixelParams {
     /// develop pass may keep that color for its samples and reuse it while the stages
     /// after it change (see `gpu::develop::Kept`). `None` computes it every time.
     pub(crate) color: Option<Recipe>,
+    /// The space the develop pass encodes its output in: sRGB but for a preview's
+    /// threshold view, which renders in ProPhoto ([`crate::develop::threshold`]).
+    pub(crate) space: crate::color::OutputSpace,
 }
 impl PixelParams {
     /// Parameters of zeros but for `values`, without tables.
@@ -252,6 +255,7 @@ impl PixelParams {
             weights: Vec::new(),
             grid: None,
             color: None,
+            space: crate::color::OutputSpace::Srgb,
         };
         for (at, v) in values {
             p.set(at.clone(), v);
@@ -559,6 +563,7 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
         weights: Vec::new(),
         grid: None,
         color: None,
+        space: crate::color::OutputSpace::Srgb,
     };
     p.set(slot::CAMERA, camera.matrix.as_flattened());
     p.set(slot::CAMERA_CLIP, &camera.clip);

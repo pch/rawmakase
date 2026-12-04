@@ -301,7 +301,7 @@ impl Thumbnails {
     }
 
     /// Stops the worker; the batch under way is cancelled and reports nothing.
-    pub(in crate::app) fn stop(&mut self) -> crate::app::task_core::Stopping {
+    pub(in crate::app) fn stop(&mut self) -> crate::app::task::lifecycle::Stopping {
         self.cancel_batch();
         self.worker.stop()
     }

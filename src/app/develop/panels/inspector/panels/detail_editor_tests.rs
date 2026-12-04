@@ -7,7 +7,7 @@ use crate::develop::sharpening::SharpeningPreview;
 
 /// The Develop panels in a window tall enough to show the Detail panel, with
 /// `modifiers` held, in a frame that draws Develop.
-fn frame(
+pub(in crate::app) fn frame(
     ctx: &egui::Context,
     e: &mut Editor,
     modifiers: egui::Modifiers,
@@ -41,7 +41,7 @@ fn frame(
 }
 /// A point on the rail of the slider whose value field is `field`: the rail
 /// runs under the label row, which the field ends.
-fn on_rail(field: &egui::accesskit::Node) -> egui::Pos2 {
+pub(in crate::app) fn on_rail(field: &egui::accesskit::Node) -> egui::Pos2 {
     let b = field.bounds().expect("placed");
     let top = b.y1 as f32 - SLIDER_LABEL;
     egui::pos2(
@@ -49,7 +49,11 @@ fn on_rail(field: &egui::accesskit::Node) -> egui::Pos2 {
         top + SLIDER_LABEL + (SLIDER_ROW - SLIDER_LABEL) / 2.,
     )
 }
-fn button(at: egui::Pos2, pressed: bool, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+pub(in crate::app) fn button(
+    at: egui::Pos2,
+    pressed: bool,
+    modifiers: egui::Modifiers,
+) -> Vec<egui::Event> {
     vec![
         egui::Event::PointerMoved(at),
         egui::Event::PointerButton {
@@ -113,7 +117,9 @@ fn the_loupe_never_shows_a_sharpening_view() -> anyhow::Result<()> {
     e.document.catalog_photo = Some(ids[0]);
     e.core.loupe_tried = Some(ids[0]);
     e.module = Module::Library;
-    e.view.sharpening_preview = Some(SharpeningPreview::Masking);
+    e.view.alt_view = Some(crate::app::develop::state::AltView::Sharpening(
+        SharpeningPreview::Masking,
+    ));
     let ctx = e.context.clone();
     let mut output = ctx.run_ui(
         egui::RawInput {
@@ -126,7 +132,7 @@ fn the_loupe_never_shows_a_sharpening_view() -> anyhow::Result<()> {
         |ui| e.draw(ui),
     );
     output.textures_delta.clear();
-    assert_eq!(e.view.sharpening_preview, None);
+    assert_eq!(e.view.alt_view, None);
     assert_eq!(e.overlay(), Overlay::None);
     Ok(())
 }
@@ -184,13 +190,17 @@ fn a_sharpening_view_ends_on_focus_loss_and_ignores_other_buttons() {
 fn leaving_develop_or_changing_document_clears_a_sharpening_view() {
     let ctx = egui::Context::default();
     let mut e = community_editor(&ctx, "X-T20", false);
-    e.view.sharpening_preview = Some(SharpeningPreview::Masking);
+    e.view.alt_view = Some(crate::app::develop::state::AltView::Sharpening(
+        SharpeningPreview::Masking,
+    ));
     e.left_develop();
-    assert_eq!(e.view.sharpening_preview, None);
+    assert_eq!(e.view.alt_view, None);
 
-    e.view.sharpening_preview = Some(SharpeningPreview::Radius);
+    e.view.alt_view = Some(crate::app::develop::state::AltView::Sharpening(
+        SharpeningPreview::Radius,
+    ));
     e.view.clear_document();
-    assert_eq!(e.view.sharpening_preview, None);
+    assert_eq!(e.view.alt_view, None);
 }
 
 /// A Sharpening view's render keeps the live edit's histogram, vectorscope
@@ -215,7 +225,9 @@ fn a_sharpening_view_render_keeps_histogram_scope_and_samples() {
     e.preview.keep_samples(false, Some(sample_pixels.clone()));
     e.preview.samples_recipe = Some(recipe);
 
-    e.view.sharpening_preview = Some(SharpeningPreview::Masking);
+    e.view.alt_view = Some(crate::app::develop::state::AltView::Sharpening(
+        SharpeningPreview::Masking,
+    ));
     e.schedule();
     let id = e.preview.task.id();
     // Simulate the sharpening view's Fit render landing with empty/none
@@ -223,7 +235,7 @@ fn a_sharpening_view_render_keeps_histogram_scope_and_samples() {
     e.tx.send(crate::app::worker::Event::Rendered {
         id,
         pane: crate::app::worker::Pane::After,
-        preview: crate::app::worker::Preview::Pixels {
+        preview: crate::app::worker::PreviewSurface::CpuRgb8 {
             image: crate::rendered::Rendered {
                 width: 4,
                 height: 4,

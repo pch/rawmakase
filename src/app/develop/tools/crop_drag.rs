@@ -2,6 +2,7 @@
 //! makes are [`crate::edit_session::crop`]'s; how near a handle or a side a press must
 //! be is the desktop's, in points (docs/transform.md#crop-and-straighten).
 pub(in crate::app) use crate::edit_session::crop::{CropDrag, CropTurn, Grip, Handle};
+use eframe::egui::Pos2;
 
 /// Farthest from a handle, in points, that a press still takes it rather than the crop.
 pub(in crate::app) const HANDLE_REACH: f32 = 25.;
@@ -32,5 +33,53 @@ pub(in crate::app) fn grip_cursor(grip: Grip, held: bool) -> eframe::egui::Curso
         Grip::Move if held => CursorIcon::Grabbing,
         Grip::Move => CursorIcon::Grab,
         Grip::Turn => CursorIcon::None,
+    }
+}
+
+/// The clicks on the Crop tool's photo, followed a frame at a time to find the
+/// double-click inside the crop that applies it, as in Lightroom. They are counted
+/// here rather than by egui, which counts a click after another button's as a
+/// double-click, and gives one click a frame whichever of its releases made it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(in crate::app) struct CropClicks {
+    /// The last click inside the crop, away from its handles and sides, that the next
+    /// can double: where it was let go, in points, and when, in egui's seconds.
+    last: Option<(Pos2, f64)>,
+}
+
+/// How egui tells a double-click: the longest, in seconds, from one click to the next,
+/// and the farthest, in points, between them.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::app) struct ClickLimits {
+    pub(in crate::app) delay: f64,
+    pub(in crate::app) distance: f32,
+}
+
+impl ClickLimits {
+    pub(in crate::app) fn of(ctx: &eframe::egui::Context) -> Self {
+        ctx.options(|o| Self {
+            delay: o.input_options.max_double_click_delay,
+            distance: o.input_options.max_click_dist,
+        })
+    }
+}
+
+impl CropClicks {
+    /// Follows a frame that let go of a button. `click` is where and when the frame
+    /// clicked inside the crop, away from its handles and sides, if it did; any other
+    /// release parts two clicks. Returns whether the click made the double-click that
+    /// applies the crop.
+    pub(in crate::app) fn follow(
+        &mut self,
+        click: Option<(Pos2, f64)>,
+        limits: ClickLimits,
+    ) -> bool {
+        let doubled = click
+            .zip(self.last)
+            .is_some_and(|((pos, at), (last, then))| {
+                at - then < limits.delay && last.distance(pos) < limits.distance
+            });
+        self.last = if doubled { None } else { click };
+        doubled
     }
 }

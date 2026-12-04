@@ -625,6 +625,67 @@ impl Editor {
         });
     }
 
+    /// The pointer rests on `profile` in Basic's open Profile menu: once it has
+    /// for [`HOVER_PREVIEW`], the photo shows it chosen, as a Looks tile does.
+    ///
+    /// [`HOVER_PREVIEW`]: crate::app::presets::HOVER_PREVIEW
+    pub(in crate::app) fn hover_menu_profile(
+        &mut self,
+        ctx: &egui::Context,
+        profile: Option<Arc<CameraProfile>>,
+    ) {
+        // The photo's own profile previews as the edit already shows it.
+        if same(
+            self.document.edit.recipe().profile.as_ref(),
+            profile.as_ref(),
+        ) {
+            self.end_menu_profile_hover();
+            return;
+        }
+        let moved = self
+            .looks
+            .menu_hover
+            .as_ref()
+            .is_none_or(|(old, _)| !same(old.as_ref(), profile.as_ref()));
+        if moved {
+            if self.presets.preview.take().is_some() {
+                self.schedule();
+            }
+            self.looks.menu_hover = Some((profile, Instant::now()));
+        }
+        let Some((profile, since)) = &self.looks.menu_hover else {
+            return;
+        };
+        match crate::app::presets::HOVER_PREVIEW.checked_sub(since.elapsed()) {
+            // Woken when the hover has lasted long enough to preview.
+            Some(left) => ctx.request_repaint_after(left + Duration::from_millis(10)),
+            None if self.presets.preview.is_none() => {
+                if let Some(m) = &self.document.metadata {
+                    self.presets.preview =
+                        Some(chosen(self.document.edit.recipe(), profile.as_ref(), m));
+                    self.schedule();
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Ends a hover in the Profile menu, rendering the edit again if it was
+    /// previewed.
+    pub(in crate::app) fn end_menu_profile_hover(&mut self) {
+        if self.looks.menu_hover.take().is_some() && self.presets.preview.take().is_some() {
+            self.schedule();
+        }
+    }
+
+    /// After each frame of the window: ends the Profile menu's preview when
+    /// Basic's panel wasn't drawn, since the menu went with it.
+    pub(in crate::app) fn end_menu_profile_hover_not_drawn(&mut self) {
+        if !std::mem::take(&mut self.looks.menu_drawn) {
+            self.end_menu_profile_hover();
+        }
+    }
+
     /// Ends a hover over a look, rendering the edit again if it was previewed.
     pub(in crate::app) fn end_look_hover(&mut self) {
         if self.looks.hover.take().is_some() && self.presets.preview.take().is_some() {

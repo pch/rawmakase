@@ -1,12 +1,14 @@
 //! Generation and cancellation belong to the operation that owns them; [`spawn`]
 //! runs one-off background work so that a panic still reaches the UI.
-pub(in crate::app) use crate::app::task_core::{Stopping, Task, Waited, wait_for};
 use crate::app::worker::{Event, panic_message};
 use eframe::egui;
 use std::{
     panic::{self, AssertUnwindSafe},
     sync::mpsc::Sender,
 };
+
+pub(in crate::app) mod lifecycle;
+pub(in crate::app) use lifecycle::{Stopping, Task, Waited, wait_for};
 
 /// Runs `work` on a thread of its own; it reports through the events it sends.
 /// Should it panic, `failed` sends whatever the UI needs to stop waiting for it,
@@ -60,6 +62,7 @@ mod tests {
             _ => panic!("no failure reported"),
         }
     }
+
     #[test]
     fn spawned_work_that_finishes_reports_nothing_more() {
         let (tx, rx) = std::sync::mpsc::channel();

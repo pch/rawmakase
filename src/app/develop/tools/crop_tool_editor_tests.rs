@@ -1535,6 +1535,266 @@ fn closing_crop_mid_drag_leaves_no_drag_behind() {
     assert!(editor.view.crop_drag.is_none());
 }
 
+/// Double-clicks `at` on the viewport, with `modifiers` held.
+fn double_click(
+    ctx: &egui::Context,
+    editor: &mut Editor,
+    at: egui::Pos2,
+    modifiers: egui::Modifiers,
+) {
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers,
+    };
+    viewport_frame_with(
+        ctx,
+        editor,
+        vec![egui::Event::PointerMoved(at), button(true)],
+        modifiers,
+    );
+    viewport_frame_with(ctx, editor, vec![button(false)], modifiers);
+    viewport_frame_with(ctx, editor, vec![button(true)], modifiers);
+    viewport_frame_with(ctx, editor, vec![button(false)], modifiers);
+}
+
+/// As in Lightroom, a double-click inside the crop applies it, as Enter does: the tool
+/// closes and the crop stays where it was, with nothing added to History.
+#[test]
+fn a_double_click_inside_the_crop_applies_it() {
+    let ctx = egui::Context::default();
+    let crop = [0.2, 0.2, 0.8, 0.8];
+    let mut editor = editor_with_crop(&ctx, "free", crop);
+    let steps = editor.document.edit.history().steps().0.len();
+    let rect = editor.view.shown_rect.expect("the photo is drawn");
+    double_click(&ctx, &mut editor, rect.center(), PLAIN);
+    assert_eq!(
+        editor.view.tool(),
+        crate::app::develop::state::Tool::None,
+        "the double-click applied the crop"
+    );
+    assert_eq!(editor.document.edit.recipe().crop, crop);
+    assert_eq!(editor.document.edit.history().steps().0.len(), steps);
+    // Both clicks in one frame, as a busy frame brings them: egui says the photo was
+    // clicked, not by which release, so nothing is applied; double-click again.
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_crop(&ctx, "free", crop);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: rect.center(),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: PLAIN,
+    };
+    viewport_frame(
+        &ctx,
+        &mut editor,
+        vec![
+            egui::Event::PointerMoved(rect.center()),
+            button(true),
+            button(false),
+            button(true),
+            button(false),
+        ],
+    );
+    assert_eq!(
+        editor.view.tool(),
+        crate::app::develop::state::Tool::Crop,
+        "a double-click in one frame"
+    );
+}
+
+/// Only the inside of the crop applies it. A double-click on a handle, along a side,
+/// outside the crop where a drag turns the photo, on the backdrop, or with Cmd held
+/// for the Straighten ruler leaves the tool open; so does a single click inside.
+#[test]
+fn a_double_click_elsewhere_leaves_the_crop_tool_open() {
+    let crop = [0.2, 0.2, 0.8, 0.8];
+    // Each case on a context of its own, so no click carries over into the next.
+    let rect = editor_with_crop(&egui::Context::default(), "free", crop)
+        .view
+        .shown_rect
+        .expect("the photo is drawn");
+    let at = |x: f32, y: f32| rect.min + egui::vec2(x, y) * rect.size();
+    for (p, modifiers, what) in [
+        (at(0.8, 0.8), PLAIN, "a corner handle"),
+        (at(0.8, 0.5), PLAIN, "the right side's handle"),
+        (at(0.2, 0.35), PLAIN, "along the left side"),
+        (at(0.05, 0.5), PLAIN, "outside the crop"),
+        (
+            rect.center_top() - egui::vec2(0., 10.),
+            PLAIN,
+            "the backdrop",
+        ),
+        (rect.center(), egui::Modifiers::COMMAND, "Cmd for the ruler"),
+    ] {
+        let ctx = egui::Context::default();
+        let mut editor = editor_with_crop(&ctx, "free", crop);
+        double_click(&ctx, &mut editor, p, modifiers);
+        assert_eq!(
+            editor.view.tool(),
+            crate::app::develop::state::Tool::Crop,
+            "{what}"
+        );
+    }
+    // Both clicks outside the crop, with the pointer inside it by the end of the frame
+    // of the second release: where the button was let go counts (Codex review).
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_crop(&ctx, "free", crop);
+    let outside = at(0.05, 0.5);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: outside,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: PLAIN,
+    };
+    viewport_frame(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::PointerMoved(outside), button(true)],
+    );
+    viewport_frame(&ctx, &mut editor, vec![button(false)]);
+    viewport_frame(&ctx, &mut editor, vec![button(true)]);
+    viewport_frame(
+        &ctx,
+        &mut editor,
+        vec![button(false), egui::Event::PointerMoved(rect.center())],
+    );
+    assert_eq!(
+        editor.view.tool(),
+        crate::app::develop::state::Tool::Crop,
+        "released outside, then moved in"
+    );
+    // A right-click then one left-click inside: egui counts them as a double-click
+    // (Codex review); only the primary button's count.
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_crop(&ctx, "free", crop);
+    let click = |button, pressed| egui::Event::PointerButton {
+        pos: rect.center(),
+        button,
+        pressed,
+        modifiers: PLAIN,
+    };
+    let (right, left) = (egui::PointerButton::Secondary, egui::PointerButton::Primary);
+    viewport_frame(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::PointerMoved(rect.center()), click(right, true)],
+    );
+    viewport_frame(&ctx, &mut editor, vec![click(right, false)]);
+    viewport_frame(&ctx, &mut editor, vec![click(left, true)]);
+    viewport_frame(&ctx, &mut editor, vec![click(left, false)]);
+    assert_eq!(
+        editor.view.tool(),
+        crate::app::develop::state::Tool::Crop,
+        "a right-click, then a left-click"
+    );
+    // A right-click between two left-clicks parts them.
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_crop(&ctx, "free", crop);
+    viewport_frame(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::PointerMoved(rect.center()), click(left, true)],
+    );
+    for event in [
+        click(left, false),
+        click(right, true),
+        click(right, false),
+        click(left, true),
+        click(left, false),
+    ] {
+        viewport_frame(&ctx, &mut editor, vec![event]);
+    }
+    assert_eq!(
+        editor.view.tool(),
+        crate::app::develop::state::Tool::Crop,
+        "a left-click, a right-click, then a left-click"
+    );
+    // The release of a press spent by a dropped mask shape is no first click.
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_crop(&ctx, "free", crop);
+    viewport_frame(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::PointerMoved(rect.center()), click(left, true)],
+    );
+    editor.view.masking.spent.spend_held();
+    for event in [click(left, false), click(left, true), click(left, false)] {
+        viewport_frame(&ctx, &mut editor, vec![event]);
+    }
+    assert_eq!(
+        editor.view.tool(),
+        crate::app::develop::state::Tool::Crop,
+        "a spent release, then a click"
+    );
+    // A left-click, then a right-click and a left-click in one frame (Codex review).
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_crop(&ctx, "free", crop);
+    viewport_frame(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::PointerMoved(rect.center()), click(left, true)],
+    );
+    viewport_frame(&ctx, &mut editor, vec![click(left, false)]);
+    viewport_frame(
+        &ctx,
+        &mut editor,
+        vec![
+            click(right, true),
+            click(right, false),
+            click(left, true),
+            click(left, false),
+        ],
+    );
+    assert_eq!(
+        editor.view.tool(),
+        crate::app::develop::state::Tool::Crop,
+        "a right-click between two left-clicks in one frame"
+    );
+    // A drag that comes back where it began, its release batched with one click: the
+    // drag's release is no first click (Codex review).
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_crop(&ctx, "free", crop);
+    viewport_frame(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::PointerMoved(rect.center()), click(left, true)],
+    );
+    for to in [rect.center() + egui::vec2(20., 0.), rect.center()] {
+        viewport_frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(to)]);
+    }
+    viewport_frame(
+        &ctx,
+        &mut editor,
+        vec![click(left, false), click(left, true), click(left, false)],
+    );
+    assert_eq!(
+        editor.view.tool(),
+        crate::app::develop::state::Tool::Crop,
+        "a drag's release, then one click, in one frame"
+    );
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_crop(&ctx, "free", crop);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: rect.center(),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: PLAIN,
+    };
+    viewport_frame(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::PointerMoved(rect.center()), button(true)],
+    );
+    viewport_frame(&ctx, &mut editor, vec![button(false)]);
+    assert_eq!(
+        editor.view.tool(),
+        crate::app::develop::state::Tool::Crop,
+        "a single click"
+    );
+}
+
 /// On a locked crop Shift does nothing: pressed partway through a drag, the crop ends
 /// where the same drag without it leaves it (Codex review: it started a new part of
 /// the drag and lost that frame's movement).
@@ -2113,4 +2373,197 @@ fn remembered_aspect_survives_auto_whole_recipe_change_edit() {
         "remembered 1x1 crop must survive Auto's whole-recipe write: {c:?}"
     );
     assert_eq!(editor.document.edit.recipe().exposure, 0.8);
+}
+
+/// A frame of a strip that takes drags, 60 points wide, beside Develop's viewport.
+fn strip_and_viewport_frame(ctx: &egui::Context, editor: &mut Editor, events: Vec<egui::Event>) {
+    let frame = editor.begin_edit_frame();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::splat(400.),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.allocate_exact_size(egui::vec2(60., 400.), egui::Sense::click_and_drag());
+                editor.viewport_ui(ui);
+            });
+        },
+    );
+    output.textures_delta.clear();
+    editor.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(ctx),
+    );
+}
+
+/// A drag from another widget let go over the crop, batched with a press inside it:
+/// egui gives the photo that press a frame late, and the double-click it begins still
+/// applies the crop (Codex review).
+#[test]
+fn a_double_click_begun_as_another_widgets_drag_ends_applies_the_crop() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_for_crop_drags(&ctx, "free");
+    editor.document.edit.setup_mut().crop = [0.2, 0.2, 0.8, 0.8];
+    editor.view.toggle(crate::app::develop::state::Tool::Crop);
+    strip_and_viewport_frame(&ctx, &mut editor, vec![]);
+    let rect = editor.view.shown_rect.expect("the photo is drawn");
+    assert!(
+        rect.left() >= 60.,
+        "the photo is beside the strip: {rect:?}"
+    );
+    let inside = rect.center();
+    let strip = egui::pos2(30., 200.);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: PLAIN,
+    };
+    let frames = [
+        vec![egui::Event::PointerMoved(strip), button(strip, true)],
+        vec![egui::Event::PointerMoved(strip + egui::vec2(20., 0.))],
+        vec![egui::Event::PointerMoved(inside)],
+        vec![button(inside, false), button(inside, true)],
+        vec![button(inside, false)],
+        vec![button(inside, true)],
+        vec![button(inside, false)],
+    ];
+    for events in frames {
+        strip_and_viewport_frame(&ctx, &mut editor, events);
+    }
+    assert_eq!(editor.view.tool(), crate::app::develop::state::Tool::None);
+}
+
+/// A widget over the crop pressed and let go in the frame that also brings a click on
+/// the photo beside it: the widget's release is no first click (Codex review).
+#[test]
+fn another_widgets_release_batched_with_a_click_does_not_apply_the_crop() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_crop(&ctx, "free", [0.2, 0.2, 0.8, 0.8]);
+    let rect = editor.view.shown_rect.expect("the photo is drawn");
+    let on_widget = rect.center();
+    let beside = on_widget + egui::vec2(4., 0.);
+    let frame = |editor: &mut Editor, events: Vec<egui::Event>| {
+        let frame = editor.begin_edit_frame();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::splat(400.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                editor.viewport_ui(ui);
+                egui::Area::new(egui::Id::new("over-the-crop"))
+                    .fixed_pos(on_widget - egui::vec2(10., 10.))
+                    .order(egui::Order::Foreground)
+                    .show(ui.ctx(), |ui| {
+                        ui.allocate_exact_size(egui::vec2(12., 20.), egui::Sense::click());
+                    });
+            },
+        );
+        output.textures_delta.clear();
+        editor.finish_edit_frame(
+            frame,
+            crate::app::develop::editing::frame_input_from_ctx(&ctx),
+        );
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: PLAIN,
+    };
+    // The widget's place is known from its first frame on.
+    frame(&mut editor, vec![]);
+    frame(
+        &mut editor,
+        vec![
+            egui::Event::PointerMoved(on_widget),
+            button(on_widget, true),
+        ],
+    );
+    frame(
+        &mut editor,
+        vec![
+            button(on_widget, false),
+            egui::Event::PointerMoved(beside),
+            button(beside, true),
+            button(beside, false),
+        ],
+    );
+    assert_eq!(editor.view.tool(), crate::app::develop::state::Tool::Crop);
+    // A whole click on the widget, the pointer then moved onto the photo in the same
+    // frame: egui gives that click to the photo, under the pointer as the frame ends.
+    // Where it was let go is the widget's (Codex review).
+    frame(
+        &mut editor,
+        vec![
+            egui::Event::PointerMoved(on_widget),
+            button(on_widget, true),
+            button(on_widget, false),
+            egui::Event::PointerMoved(beside),
+        ],
+    );
+    frame(&mut editor, vec![button(beside, true)]);
+    frame(&mut editor, vec![button(beside, false)]);
+    assert_eq!(
+        editor.view.tool(),
+        crate::app::develop::state::Tool::Crop,
+        "the widget's click, then one on the photo"
+    );
+}
+
+/// In the whole window, with its panels and bars around the photo, a double-click
+/// inside the crop applies it.
+#[test]
+fn a_double_click_inside_the_crop_applies_it_in_the_window() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_for_crop_drags(&ctx, "free");
+    editor.module = Module::Develop;
+    editor.onboarding.visible = false;
+    editor.document.edit.setup_mut().crop = [0.2, 0.2, 0.8, 0.8];
+    editor.view.toggle(crate::app::develop::state::Tool::Crop);
+    let frame = |editor: &mut Editor, events: Vec<egui::Event>, time: f64| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| editor.draw(ui),
+        );
+        output.textures_delta.clear();
+    };
+    frame(&mut editor, vec![], 0.);
+    frame(&mut editor, vec![], 0.02);
+    let rect = editor.view.shown_rect.expect("the photo is drawn");
+    let at = rect.center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: PLAIN,
+    };
+    frame(&mut editor, vec![egui::Event::PointerMoved(at)], 0.05);
+    for (pressed, time) in [(true, 0.1), (false, 0.15), (true, 0.2), (false, 0.25)] {
+        assert_eq!(
+            editor.view.tool(),
+            crate::app::develop::state::Tool::Crop,
+            "before the second click"
+        );
+        frame(&mut editor, vec![button(pressed)], time);
+    }
+    assert_eq!(editor.view.tool(), crate::app::develop::state::Tool::None);
 }

@@ -68,13 +68,13 @@ impl Editor {
         frame
     }
     /// [`Self::begin_edit_frame`] for a frame that draws Develop: a mask's pin or row
-    /// is found hovered again as it is drawn, and a Sharpening slider held with Alt
-    /// sets its view again, after the frame took the overlay it showed. A command's
+    /// is found hovered again as it is drawn, and a slider held with Alt sets its view
+    /// again, after the frame took the overlay it showed. A command's
     /// frame, which draws nothing, keeps both.
     pub(in crate::app) fn begin_develop_frame(&mut self) -> EditFrame {
         let frame = self.begin_edit_frame();
         self.view.masking.leave();
-        self.view.sharpening_preview = None;
+        self.view.alt_view = None;
         self.settle_mask_selection();
         frame
     }
@@ -210,10 +210,18 @@ impl Editor {
         }
         if edited {
             self.edited();
-            self.reconcile_view_invariants();
+        }
+        self.reconcile_view_invariants();
+        // A render an edit overtook may finish and show, but not one of a view the
+        // frame left too (Alt let go mid-drag ends a slider's Alt view): a change of
+        // view cancels it, whether or not the edit changed. Comparing against
+        // `last_scheduled_view` also catches a render asked for mid-frame, before the
+        // slider set its Alt view again (a shortcut run while it is held).
+        let current = (self.render_modes(), self.overlay());
+        if current != self.view.last_scheduled_view {
+            self.schedule();
+        } else if edited {
             self.schedule_edit();
-        } else {
-            self.reconcile_view();
         }
     }
 }
@@ -284,6 +292,7 @@ impl Editor {
         self.presets.preview = None;
         self.presets.hover = None;
         self.looks.hover = None;
+        self.looks.menu_hover = None;
     }
 }
 

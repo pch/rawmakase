@@ -302,12 +302,12 @@ impl ScreenPreviews {
 impl ScreenPreviews {
     /// Ends the workers, cancelling the renders under way, and drops their results;
     /// the workers are then waited for at exit.
-    pub(super) fn close(&mut self) -> Vec<crate::app::task_core::Stopping> {
+    pub(super) fn close(&mut self) -> Vec<crate::app::task::lifecycle::Stopping> {
         self.shut();
         self.results = channel().1;
         self.threads
             .drain(..)
-            .map(|thread| crate::app::task_core::Stopping::new(Some(thread)))
+            .map(|thread| crate::app::task::lifecycle::Stopping::new(Some(thread)))
             .collect()
     }
     fn shut(&self) {
@@ -697,7 +697,8 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let stopping = screen.close();
-        let waited = crate::app::task_core::wait_for(stopping, std::time::Duration::from_secs(20));
+        let waited =
+            crate::app::task::lifecycle::wait_for(stopping, std::time::Duration::from_secs(20));
         assert_eq!(waited.detached, 0);
     }
 

@@ -346,7 +346,10 @@ static GENERAL: &[Row] = &[
 ];
 static DEVELOP: &[Row] = &[
     row(&[Keys(&b::CROP)], "Crop & Straighten"),
-    row(&[Keys(&b::FINISH_CROP)], "Finish the crop"),
+    row(
+        &[Keys(&b::FINISH_CROP), Text("double-click")],
+        "Finish the crop",
+    ),
     row(
         &[Keys(&b::CROP_SWAP_ORIENTATION)],
         "Swap the crop's orientation",
@@ -561,6 +564,10 @@ static DEVELOP: &[Row] = &[
     row(
         &[Text("Option+drag")],
         "Sharpening slider: grayscale view while held",
+    ),
+    row(
+        &[Text("Option+drag")],
+        "Exposure, Highlights, Shadows, Whites, Blacks: clipping view while held",
     ),
     row(&[Text("Up / Down")], "Nudge the hovered slider (Shift: 10)"),
     row(

@@ -173,14 +173,14 @@ impl PreviewTextures {
     /// Closes the edited previews' queue, which cancels the renders under way,
     /// and drops the thumbnail workers' channels, so neither waits for the grid;
     /// the workers are then waited for at exit.
-    pub(super) fn close(&mut self) -> [crate::app::task_core::Stopping; 2] {
+    pub(super) fn close(&mut self) -> [crate::app::task::lifecycle::Stopping; 2] {
         self.edit_tx.close();
         self.thumb_tx = mpsc::sync_channel(0).0;
         self.thumb_rx = mpsc::sync_channel(0).1;
         self.edit_rx = mpsc::channel().1;
         self.threads
             .each_mut()
-            .map(|thread| crate::app::task_core::Stopping::new(thread.take()))
+            .map(|thread| crate::app::task::lifecycle::Stopping::new(thread.take()))
     }
     /// Monotonic revision incremented whenever cached preview buffers change.
     pub(super) fn revision(&self) -> u64 {

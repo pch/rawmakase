@@ -110,7 +110,6 @@ fn main() -> Result<()> {
         scope: None,
         samples: false,
         pixels: false,
-        drawn: Vec::new(),
     };
     // Opening the photo: pyramid, device copy, caches.
     let t = Instant::now();

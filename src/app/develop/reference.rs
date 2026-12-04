@@ -366,12 +366,16 @@ impl Editor {
         self.preview.reference.clear();
     }
     /// Out of Develop, on each frame another module is shown: the RGB readout
-    /// stops. The reference stays, and its pane open or closed as it was: it
-    /// isn't shown outside Develop ([`Self::reference_view`]), and its render
-    /// is freed until Develop shows it again.
+    /// stops, and a slider's Alt view ends with the photo rendered again, as the
+    /// Library's Loupe draws through the same viewport. The reference stays, and its
+    /// pane open or closed as it was: it isn't shown outside Develop
+    /// ([`Self::reference_view`]), and its render is freed until Develop shows it
+    /// again.
     pub(in crate::app) fn left_develop(&mut self) {
         self.view.readout = Default::default();
-        self.view.sharpening_preview = None;
+        if self.view.alt_view.take().is_some() {
+            self.schedule();
+        }
         if !self.reference.open {
             return;
         }
