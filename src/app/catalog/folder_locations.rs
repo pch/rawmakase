@@ -419,7 +419,7 @@ impl Editor {
         // for it.
         let opened = ctx.clone();
         let libraries = self.core.libraries.clone();
-        let keyword_sets = self.core.keyword_sets.clone();
+        let keyword_sets = self.core.keyword_sets().clone();
         crate::app::task::spawn(
             self.tx.clone(),
             self.core.wake.clone(),

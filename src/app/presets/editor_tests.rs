@@ -98,14 +98,15 @@ fn the_preset_list_is_kept_until_what_it_shows_changes() {
     editor.core.presets.filter.clear();
     editor.core.presets.favorites_only = true;
     assert!(names(&mut editor).is_empty());
-    editor.core.presets.favorites.insert("c".into());
-    editor.core.presets.revision += 1;
+    editor.core.presets.insert_favorite_for_test("c".into());
     assert_eq!(names(&mut editor), [("Mono".into(), vec!["Grain".into()])]);
     // Rebuilt when another photo's compatibility replaces this one's.
     editor.core.presets.favorites_only = false;
     editor.core.presets.compatible_only = true;
-    editor.core.presets.issues = vec![Some("no".into()), None, Some("no".into())];
-    editor.core.presets.revision += 1;
+    editor
+        .core
+        .presets
+        .set_issues_for_test(vec![Some("no".into()), None, Some("no".into())]);
     assert_eq!(names(&mut editor), [("Film".into(), vec!["Cool".into()])]);
     editor.core.presets.clear_document();
     assert_eq!(names(&mut editor).len(), 2);

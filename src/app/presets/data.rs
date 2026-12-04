@@ -152,26 +152,26 @@ pub(in crate::app) fn preset_groups(
 #[derive(Default)]
 pub(in crate::app) struct PresetBrowser {
     pub(in crate::app) library: Arc<crate::presets::Library>,
-    pub(in crate::app) issues: Vec<Option<String>>,
+    issues: Vec<Option<String>>,
     /// Per preset: the profile it names and the one it renders with instead.
-    pub(in crate::app) substitutes: Vec<Option<(String, String)>>,
+    substitutes: Vec<Option<(String, String)>>,
     pub(in crate::app) filter: String,
     /// The search in the Library's Saved Preset chooser.
     pub(in crate::app) chooser_filter: String,
-    pub(in crate::app) favorites: BTreeSet<String>,
+    favorites: BTreeSet<String>,
     /// The groups' order and the hidden presets, from Manage Presets.
-    pub(in crate::app) layout: crate::presets::PresetLayout,
+    layout: crate::presets::PresetLayout,
     pub(in crate::app) compatible_only: bool,
     pub(in crate::app) favorites_only: bool,
     pub(in crate::app) selected: String,
     pub(in crate::app) preview: Option<Recipe>,
     pub(in crate::app) hover: Option<(usize, Instant)>,
     /// The list as last shown, kept until what it is built from changes.
-    pub(in crate::app) list: Option<PresetList>,
+    list: Option<PresetList>,
     /// Counts changes to `favorites`, `layout` and `issues`, which the list depends on.
-    pub(in crate::app) revision: u64,
+    revision: u64,
     /// Numbers library scans, so only the latest one is shown.
-    pub(in crate::app) scans: u64,
+    scans: u64,
     /// Whether a scan has finished since the app started, so `library` lists
     /// every preset rather than none yet.
     pub(in crate::app) scanned: bool,
@@ -182,6 +182,125 @@ pub(in crate::app) struct PresetBrowser {
 }
 
 impl PresetBrowser {
+    /// Builds a preset browser with saved favorites, layout and view mode.
+    pub(in crate::app) fn new(
+        favorites: BTreeSet<String>,
+        layout: crate::presets::PresetLayout,
+        view: PresetView,
+    ) -> Self {
+        Self {
+            favorites,
+            layout,
+            view,
+            ..Default::default()
+        }
+    }
+    /// Per-preset compatibility issues for the open photo.
+    pub(in crate::app) fn issues(&self) -> &[Option<String>] {
+        &self.issues
+    }
+    /// Compatibility issue for preset index `i`, if any.
+    pub(in crate::app) fn issue(&self, i: usize) -> Option<&String> {
+        self.issues.get(i).and_then(Option::as_ref)
+    }
+    /// Substituted profile pair `(named, rendered)` for preset index `i`, if any.
+    pub(in crate::app) fn substitute(&self, i: usize) -> Option<&(String, String)> {
+        self.substitutes.get(i).and_then(Option::as_ref)
+    }
+    /// Saved favorite preset ids.
+    pub(in crate::app) fn favorites(&self) -> &BTreeSet<String> {
+        &self.favorites
+    }
+    /// Saved group ordering and hidden preset ids.
+    pub(in crate::app) fn layout(&self) -> &crate::presets::PresetLayout {
+        &self.layout
+    }
+    /// Cache-invalidation revision bumped on every change to `favorites`, `layout` or `issues`.
+    #[cfg(test)]
+    pub(in crate::app) fn revision(&self) -> u64 {
+        self.revision
+    }
+    /// Replaces per-photo compatibility issues and profile substitutes, bumping `revision`.
+    pub(in crate::app) fn set_support(
+        &mut self,
+        issues: Vec<Option<String>>,
+        substitutes: Vec<Option<(String, String)>>,
+    ) {
+        self.issues = issues;
+        self.substitutes = substitutes;
+        self.revision += 1;
+    }
+    /// Clears per-photo compatibility issues and substitutes, bumping `revision`.
+    pub(in crate::app) fn clear_support(&mut self) {
+        self.issues.clear();
+        self.substitutes.clear();
+        self.revision += 1;
+    }
+    /// Replaces the group ordering and hidden-preset layout, bumping `revision`.
+    pub(in crate::app) fn set_layout(&mut self, layout: crate::presets::PresetLayout) {
+        self.layout = layout;
+        self.revision += 1;
+    }
+    /// Toggles `id` in favorites, bumping `revision`, and returns whether it is now favorited.
+    pub(in crate::app) fn toggle_favorite(&mut self, id: String) -> bool {
+        let added = if self.favorites.remove(&id) {
+            false
+        } else {
+            self.favorites.insert(id);
+            true
+        };
+        self.revision += 1;
+        added
+    }
+    /// Removes `id` from favorites if present, bumping `revision` when removed.
+    pub(in crate::app) fn remove_favorite(&mut self, id: &str) -> bool {
+        if self.favorites.remove(id) {
+            self.revision += 1;
+            true
+        } else {
+            false
+        }
+    }
+    /// Renames `old` to `new` in favorites if present, bumping `revision` when changed.
+    pub(in crate::app) fn rename_favorite(&mut self, old: &str, new: String) -> bool {
+        if self.favorites.remove(old) {
+            self.favorites.insert(new);
+            self.revision += 1;
+            true
+        } else {
+            false
+        }
+    }
+    /// Renames `old` to `new` in `layout.hidden` if present, bumping `revision` when changed.
+    pub(in crate::app) fn rename_hidden(&mut self, old: &str, new: String) -> bool {
+        if self.layout.hidden.remove(old) {
+            self.layout.hidden.insert(new);
+            self.revision += 1;
+            true
+        } else {
+            false
+        }
+    }
+    #[cfg(test)]
+    pub(in crate::app) fn insert_favorite_for_test(&mut self, id: String) {
+        self.favorites.insert(id);
+        self.revision += 1;
+    }
+    #[cfg(test)]
+    pub(in crate::app) fn extend_favorites_for_test(&mut self, ids: impl IntoIterator<Item = String>) {
+        self.favorites.extend(ids);
+        self.revision += 1;
+    }
+    #[cfg(test)]
+    pub(in crate::app) fn set_issues_for_test(&mut self, issues: Vec<Option<String>>) {
+        self.issues = issues;
+        self.revision += 1;
+    }
+    #[cfg(test)]
+    pub(in crate::app) fn set_issue_for_test(&mut self, i: usize, issue: Option<String>) {
+        self.issues[i] = issue;
+        self.revision += 1;
+    }
     /// Starts counting a new library scan.
     pub(in crate::app) fn next_scan(&mut self) -> u64 {
         self.scans += 1;

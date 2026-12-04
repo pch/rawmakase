@@ -957,7 +957,7 @@ impl Editor {
     fn export_queue(&mut self) -> &Queue {
         let (tx, ctx) = (self.tx.clone(), self.context.clone());
         let repaint = self.context.clone();
-        let backend = self.core.export_backend.clone();
+        let backend = self.core.export_backend().clone();
         self.exports.queue.get_or_insert_with(|| {
             let logical = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
             let (each_tx, each_ctx) = (tx.clone(), ctx.clone());

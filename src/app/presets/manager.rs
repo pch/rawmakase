@@ -119,7 +119,7 @@ impl Editor {
             return true;
         }
         let library = self.core.presets.library.clone();
-        let layout = &self.core.presets.layout;
+        let layout = self.core.presets.layout();
         let groups = preset_groups(&library, "", layout, |_, _| true);
         let user = UserPresets::in_data_dir(&crate::environment::data_dir());
         let palette = theme::palette(ctx);
@@ -205,7 +205,7 @@ impl Editor {
         let Some(change) = change else {
             return true;
         };
-        let mut layout = self.core.presets.layout.clone();
+        let mut layout = self.core.presets.layout().clone();
         match change {
             Change::Toggle(key) => {
                 if !manager.open.remove(&key) {
@@ -270,8 +270,7 @@ impl Editor {
                 .messages
                 .fail(format!("Preset order not saved: {e:#}"));
         }
-        self.core.presets.layout = layout;
-        self.core.presets.revision += 1;
+        self.core.presets.set_layout(layout);
     }
     /// Moves the presets at `paths` to `group`, as dropping one on a group or renaming
     /// the group `from` does; favorites, hidden presets, raw defaults and the
@@ -285,7 +284,7 @@ impl Editor {
     ) {
         let library = self.core.presets.library.clone();
         let user = UserPresets::in_data_dir(&crate::environment::data_dir());
-        let mut layout = self.core.presets.layout.clone();
+        let mut layout = self.core.presets.layout().clone();
         let mut defaults = self.core.raw_defaults().settings().clone();
         let (mut moved, mut failed) = (0, Vec::new());
         for p in library.presets.iter().filter(|p| paths.contains(&p.path)) {
@@ -293,9 +292,7 @@ impl Editor {
                 Ok(path) => {
                     moved += 1;
                     let id = path.to_string_lossy().to_string();
-                    if self.core.presets.favorites.remove(&p.id) {
-                        self.core.presets.favorites.insert(id.clone());
-                    }
+                    self.core.presets.rename_favorite(&p.id, id.clone());
                     if layout.hidden.remove(&p.id) {
                         layout.hidden.insert(id.clone());
                     }
@@ -321,7 +318,7 @@ impl Editor {
             .core
             .libraries
             .presets
-            .save_favorites(&self.core.presets.favorites);
+            .save_favorites(self.core.presets.favorites());
         self.set_preset_layout(layout);
         if let Err(e) = self.set_raw_defaults(defaults) {
             failed.push(format!("raw defaults not saved: {e:#}"));
@@ -400,13 +397,13 @@ impl Editor {
     fn delete_presets(&mut self, paths: &[PathBuf], ctx: &egui::Context) {
         let library = self.core.presets.library.clone();
         let user = UserPresets::in_data_dir(&crate::environment::data_dir());
-        let mut layout = self.core.presets.layout.clone();
+        let mut layout = self.core.presets.layout().clone();
         let (mut deleted, mut failed) = (0, Vec::new());
         for p in library.presets.iter().filter(|p| paths.contains(&p.path)) {
             match user.delete(p) {
                 Ok(()) => {
                     deleted += 1;
-                    self.core.presets.favorites.remove(&p.id);
+                    self.core.presets.remove_favorite(&p.id);
                     layout.hidden.remove(&p.id);
                 }
                 Err(e) => failed.push(format!("{}: {e:#}", p.name)),
@@ -416,7 +413,7 @@ impl Editor {
             .core
             .libraries
             .presets
-            .save_favorites(&self.core.presets.favorites);
+            .save_favorites(self.core.presets.favorites());
         self.set_preset_layout(layout);
         if failed.is_empty() {
             self.core

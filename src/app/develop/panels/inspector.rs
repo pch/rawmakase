@@ -222,7 +222,7 @@ impl Editor {
         // After the bars, so the region shows over them; before the triangles,
         // so their clicks stay theirs.
         let triangles = ClipSide::BOTH.map(|side| ClipTriangle::new(rect, side));
-        let mut tone_draft = self.document.edit.recipe().clone();
+        let mut tone_draft = self.begin_draft();
         let mut tone_step = crate::app::develop::step_name::StepName::default();
         let (region, drag) = tone_drag_ui(
             ui,
@@ -460,7 +460,7 @@ impl Editor {
         let mut chosen = None;
         let mut guides = self.view.crop_guides;
         let analysing = self.document.straighten.is_running();
-        let mut draft = self.document.edit.recipe().clone();
+        let mut draft = self.begin_draft();
         let mut step = crate::app::develop::step_name::StepName::default();
         crate::app::ui::widgets::take_peeked(ui);
         let r = &mut draft;
@@ -650,7 +650,7 @@ impl Editor {
         });
         let peeked = crate::app::ui::widgets::take_peeked(ui);
         if peeked {
-            self.report_peek((draft != *self.document.edit.recipe()).then_some(draft));
+            self.report_peek((*draft != *self.document.edit.recipe()).then(|| draft.into_recipe()));
         } else {
             let primary_down = ui.input(|i| i.pointer.primary_down());
             let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
@@ -712,7 +712,7 @@ impl Editor {
             // A JPEG, TIFF or PNG has its Embedded profile only.
             (Some(key), Some(m)) if !m.is_rendered() => self
                 .core
-                .adobe_profiles
+                .adobe_profiles_mut()
                 .entry(key.clone())
                 .or_insert_with(|| profiles.adobe_installed(m))
                 .clone(),
@@ -779,7 +779,7 @@ impl Editor {
                 .is_some_and(|h| h.holds(self.document.load_id(), self.document.edit.recipe())),
         };
         let mut requests = panels::Requests::default();
-        let mut draft = self.document.edit.recipe().clone();
+        let mut draft = self.begin_draft();
         let mut step = crate::app::develop::step_name::StepName::default();
         let mut curve_histogram_drawn = false;
         crate::app::ui::widgets::take_peeked(ui);
@@ -856,7 +856,7 @@ impl Editor {
         let peeked = crate::app::ui::widgets::take_peeked(ui);
         let mut profile_changed = false;
         if peeked {
-            self.report_peek((draft != *self.document.edit.recipe()).then_some(draft));
+            self.report_peek((*draft != *self.document.edit.recipe()).then(|| draft.into_recipe()));
         } else {
             if let Some(old) = requests.profile_changed_from.take() {
                 profile_changed = true;
@@ -1009,8 +1009,8 @@ impl Editor {
         }
         self.core.looks.menu_drawn = true;
         if profile_changed {
-            // A choice ends the preview without rendering: the edit frame
-            // renders the changed edit once it ends.
+            // A choice ends the preview without rendering: the commit above
+            // renders the changed edit.
             if self.core.looks.menu_hover.take().is_some() {
                 self.core.presets.preview = None;
             }
@@ -1035,9 +1035,9 @@ impl Editor {
             if let Some(key) = adobe_key {
                 // Imported or unreadable, none of them is worth offering again.
                 if result.is_ok() {
-                    self.core.adobe_profiles.insert(key, Vec::new());
+                    self.core.adobe_profiles_mut().insert(key, Vec::new());
                 } else {
-                    self.core.adobe_profiles.remove(&key);
+                    self.core.adobe_profiles_mut().remove(&key);
                 }
             }
             match result {

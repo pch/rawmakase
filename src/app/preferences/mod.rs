@@ -1261,9 +1261,9 @@ impl Editor {
             gap(ui);
             group(ui, "AI Denoise");
             form_row(ui, "", |ui| {
-                let mut on = self.core.ai_denoise.neural_engine();
+                let mut on = self.core.ai_denoise().neural_engine();
                 if ui.checkbox(&mut on, "Use the Neural Engine").changed() {
-                    self.core.ai_denoise.set_neural_engine(on);
+                    self.core.ai_denoise().set_neural_engine(on);
                     let _ = self.save_session();
                 }
             });
@@ -2049,7 +2049,7 @@ mod tests {
                         e.preferences.scroll_for_tests = Some(330.);
                     }
                     if name == "preferences-performance-neural-engine" {
-                        e.core.ai_denoise.set_neural_engine(true);
+                        e.core.ai_denoise().set_neural_engine(true);
                     }
                     if tab == Tab::Profiles {
                         e.core.set_raw_defaults(std::sync::Arc::new(

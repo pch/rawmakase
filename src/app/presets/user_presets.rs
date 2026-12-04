@@ -144,13 +144,12 @@ impl Editor {
             PresetAction::Delete(i) => library.presets.get(i).map(|p| {
                 user.delete(p).map(|()| {
                     // A new preset later saved at the same place starts unfavored.
-                    if self.core.presets.favorites.remove(&p.id) {
-                        self.core.presets.revision += 1;
+                    if self.core.presets.remove_favorite(&p.id) {
                         let _ = self
                             .core
                             .libraries
                             .presets
-                            .save_favorites(&self.core.presets.favorites);
+                            .save_favorites(self.core.presets.favorites());
                     }
                     format!("Preset {} deleted", p.name)
                 })
@@ -256,23 +255,19 @@ impl Editor {
             Ok(path) => {
                 let old = preset.id.clone();
                 let new = path.to_string_lossy().to_string();
-                if self.core.presets.favorites.remove(&old) {
-                    self.core.presets.favorites.insert(new.clone());
-                    self.core.presets.revision += 1;
+                if self.core.presets.rename_favorite(&old, new.clone()) {
                     let _ = self
                         .core
                         .libraries
                         .presets
-                        .save_favorites(&self.core.presets.favorites);
+                        .save_favorites(self.core.presets.favorites());
                 }
-                if self.core.presets.layout.hidden.remove(&old) {
-                    self.core.presets.layout.hidden.insert(new.clone());
-                    self.core.presets.revision += 1;
+                if self.core.presets.rename_hidden(&old, new.clone()) {
                     let _ = self
                         .core
                         .libraries
                         .presets
-                        .save_layout(&self.core.presets.layout);
+                        .save_layout(self.core.presets.layout());
                 }
                 let mut defaults = self.core.raw_defaults().settings().clone();
                 defaults.rename_preset(&old, &new, name.trim());

@@ -179,8 +179,11 @@ impl Editor {
             self.view.retouch.drag =
                 match edit_retouch::press(&ops, hit(origin), at, command && !generating) {
                     Press::Place(drag) => {
-                        self.add_spot(at, [0., 0.], true);
-                        Drag::Spot(drag)
+                        if self.add_spot(at, [0., 0.], true) {
+                            Drag::Spot(drag)
+                        } else {
+                            Drag::None
+                        }
                     }
                     Press::Select(i, drag) => {
                         self.view.retouch.select(Some(i));
@@ -241,7 +244,9 @@ impl Editor {
                 Some(Target::Spot(i) | Target::Source(i)) => self.view.retouch.select(Some(i)),
                 // A click in AI Retouch is a stroke of one dab.
                 None if generating => self.add_ai_stroke(vec![to_image(pos)]),
-                None => self.add_spot(to_image(pos), [f32::NAN; 2], false),
+                None => {
+                    self.add_spot(to_image(pos), [f32::NAN; 2], false);
+                }
             }
         }
 
@@ -474,9 +479,9 @@ impl Editor {
     /// A new spot at image position `at` with the tool's brush. A NaN offset asks
     /// for an automatic source. When `as_gesture` is true (Cmd-drag placement),
     /// the new spot opens `RETOUCH_DRAG` so placing and dragging its source
-    /// coalesce into one History step.
-    fn add_spot(&mut self, at: [f32; 2], offset: [f32; 2], as_gesture: bool) {
-        self.push_op(self.view.retouch.brush.spot(at, offset), as_gesture);
+    /// coalesce into one History step. Returns `false` if the spot limit was hit.
+    fn add_spot(&mut self, at: [f32; 2], offset: [f32; 2], as_gesture: bool) -> bool {
+        self.push_op(self.view.retouch.brush.spot(at, offset), as_gesture)
     }
     /// A brushed area along `stroke` with the tool's brush, its source found
     /// automatically.
@@ -486,13 +491,13 @@ impl Editor {
             false,
         );
     }
-    fn push_op(&mut self, op: RetouchOp, as_gesture: bool) {
+    fn push_op(&mut self, op: RetouchOp, as_gesture: bool) -> bool {
         let ops = &self.document.edit.recipe().retouch;
         let op = match edit_retouch::spot_to_add(ops, op, |op| self.automatic_source(op, &[])) {
             Ok(op) => op,
             Err(full) => {
                 self.core.messages.warn(full.message());
-                return;
+                return false;
             }
         };
         if as_gesture {
@@ -507,6 +512,7 @@ impl Editor {
         }
         let i = self.document.edit.recipe().retouch.len() - 1;
         self.view.retouch.select(Some(i));
+        true
     }
     fn automatic_source(&self, op: &RetouchOp, avoid: &[[f32; 2]]) -> Option<[f32; 2]> {
         let im = self.document.full()?;
@@ -769,11 +775,13 @@ impl Editor {
         let primary_down = ui.input(|i| i.pointer.primary_down());
         let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
         if let Some(i) = selected {
-            let mut draft = self.document.edit.recipe().clone();
+            let mut draft = self.begin_draft();
             let mut brush = self.view.retouch.brush;
             brush.set(shown, draft.retouch.get_mut(i), !peeked);
             if peeked {
-                self.report_peek((draft != *self.document.edit.recipe()).then_some(draft));
+                self.report_peek(
+                    (*draft != *self.document.edit.recipe()).then(|| draft.into_recipe()),
+                );
             } else {
                 self.view.retouch.brush = brush;
                 self.commit_pointer_draft(

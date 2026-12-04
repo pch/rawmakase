@@ -61,12 +61,12 @@ impl Editor {
     /// chosen the aspect stays unlocked, whatever the crop.
     ///
     /// [`ViewState::remember_aspect`]: crate::app::develop::state::ViewState::remember_aspect
-    pub(in crate::app) fn read_aspect(&mut self) {
+    pub(in crate::app) fn read_aspect(&mut self) -> bool {
         if !self.view.is(Tool::Crop) || self.view.aspect_read {
-            return;
+            return false;
         }
         let Some(photo) = self.crop_frame() else {
-            return;
+            return false;
         };
         self.view.aspect_read = true;
         let c = self.document.edit.recipe().crop;
@@ -77,18 +77,22 @@ impl Editor {
         if c == [0., 0., 1., 1.] && self.view.remember_aspect && !self.view.aspect_carried && !free
         {
             self.view.aspect = self.view.chosen_aspect;
-            if let Some(crop) = self.fitted_crop() {
+            if let Some(crop) = self.fitted_crop()
+                && crop != c
+            {
                 // A drag still held (R pressed mid-drag) is a step of its own first.
-                self.document.edit.finish_gesture();
+                self.finish_gesture();
                 self.document.edit.change(None, |r| r.crop = crop);
+                return true;
             }
-            return;
+            return false;
         }
         self.view.aspect = if free {
             crop::FREE
         } else {
             crop::aspect_shown(c, photo.into())
         };
+        false
     }
     /// What Develop's minimap shows: the photo, and the part in view, at any
     /// zoom (the 100% region the renderer draws exists only from 100% up).

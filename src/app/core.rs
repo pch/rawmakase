@@ -43,14 +43,14 @@ pub(crate) struct AppCore {
     /// Shared host wake callback handed to background workers.
     pub(in crate::app) wake: Wake,
     /// Last host snapshot delivered to the tick loop.
-    pub(in crate::app) host: HostState,
+    host: HostState,
     /// Active deterministic clock reading while inside a tick or frame pass.
     tick_now: Option<Instant>,
     /// Frame/timer wake requests accumulated during state mutations and
     /// drained at the end of a tick into [`TickSchedule`].
     schedule: ScheduleAccumulator,
     /// Host adapter presenting uniform file/folder/save dialogs.
-    pub(in crate::app) dialog_runner: DialogRunner,
+    dialog_runner: DialogRunner,
     /// The window's close guard: Ask before quitting, pending-work confirmation,
     /// close-after-work, close-anyway and the shared quit deadline.
     pub(in crate::app) close: CloseGuard,
@@ -64,9 +64,9 @@ pub(crate) struct AppCore {
     /// fonts are listed once.
     watermarks: Watermarks,
     /// The keyword sets the Library offers each catalog it opens.
-    pub(in crate::app) keyword_sets: KeywordSets,
+    keyword_sets: KeywordSets,
     /// AI Denoise's queue, worker and cache, shared with exports.
-    pub(in crate::app) ai_denoise: AiDenoiseService,
+    ai_denoise: AiDenoiseService,
     /// Develop's vectorscope, and its worker.
     pub(in crate::app) vectorscope: Vectorscopes,
     /// The Reference View photo's scope, and its worker.
@@ -94,15 +94,15 @@ pub(crate) struct AppCore {
     /// Active Develop gesture holds (pointer drags, key holds, timed wheel/dial holds).
     pub(in crate::app) gestures: GestureLeases,
     /// Gives back to the system what the app's work freed, once it goes quiet.
-    pub(in crate::app) freed: Release,
+    freed: Release,
     /// The headless GPU (or CPU reference) renderer that exports and preview
     /// builds share: one device and one budget of its memory, and a GPU failure
     /// that turns it off for the session turns it off for both. Creating it does
     /// no GPU work; the GPU starts with the first render.
-    pub(in crate::app) export_backend: Arc<ExportBackend>,
+    export_backend: Arc<ExportBackend>,
     /// Reads and writes editable previews' files: for the loader and the
     /// builds; tests stand in for it.
-    pub(in crate::app) copies: Copies,
+    copies: Copies,
     /// Preferences > Raw Defaults, ready to apply; shared with the loader and the
     /// Library's previews.
     raw_defaults: Arc<DevelopDefaults>,
@@ -112,16 +112,16 @@ pub(crate) struct AppCore {
     profile_library: String,
     /// Per-camera cache of installed Adobe camera profile paths so the Basic
     /// panel scans Adobe's profile folders at most once per `(make, model)`.
-    pub(in crate::app) adobe_profiles: HashMap<(String, String), Vec<PathBuf>>,
+    adobe_profiles: HashMap<(String, String), Vec<PathBuf>>,
     /// The RAW the Loupe last started loading, so one that fails is not
     /// loaded again every frame.
-    pub(in crate::app) loupe_tried: Option<PhotoId>,
+    loupe_tried: Option<PhotoId>,
     /// What the status line and the top bar say.
     pub(in crate::app) messages: Messages,
     /// Cmd+Z across Library and Develop.
     pub(in crate::app) undo_log: UndoLog,
     /// What a running catalog import or open is doing.
-    pub(in crate::app) catalog_work: Option<String>,
+    catalog_work: Option<String>,
 }
 
 /// Construction parameters for [`AppCore::new`].
@@ -149,16 +149,15 @@ impl AppCore {
     pub(in crate::app) fn new(init: AppCoreInit) -> Self {
         use crate::app::presets::thumbnails::Kind;
         let wake = init.wake;
-        let presets = PresetBrowser {
-            favorites: init.libraries.presets.load_favorites(),
-            layout: init.libraries.presets.load_layout(),
-            view: if init.preset_list {
+        let presets = PresetBrowser::new(
+            init.libraries.presets.load_favorites(),
+            init.libraries.presets.load_layout(),
+            if init.preset_list {
                 PresetView::List
             } else {
                 PresetView::Grid
             },
-            ..Default::default()
-        };
+        );
         let looks = LookBrowser {
             view: if init.look_list {
                 PresetView::List
@@ -274,6 +273,90 @@ impl AppCore {
         } else {
             self.schedule_after(delay);
         }
+    }
+
+    /// Last host snapshot delivered to the tick loop.
+    pub(in crate::app) fn host(&self) -> HostState {
+        self.host
+    }
+
+    /// Presents a host file/folder/save dialog via the configured runner.
+    pub(in crate::app) fn run_dialog(
+        &self,
+        request: crate::app::shell::host::HostRequest,
+        complete: Box<dyn FnOnce(crate::app::shell::host::HostDialogResult) + Send>,
+    ) {
+        (self.dialog_runner)(request, complete);
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn set_dialog_runner(&mut self, runner: DialogRunner) {
+        self.dialog_runner = runner;
+    }
+
+    /// Polls freed-memory release at `now`, returning how long until the next check.
+    pub(in crate::app) fn poll_freed(&mut self, now: Instant) -> Option<Duration> {
+        self.freed.poll_at(now)
+    }
+
+    /// Shared headless export / preview-build backend.
+    pub(in crate::app) fn export_backend(&self) -> &Arc<ExportBackend> {
+        &self.export_backend
+    }
+
+    /// Editable-preview reader/writer handle.
+    pub(in crate::app) fn copies(&self) -> &Copies {
+        &self.copies
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn set_copies_for_test(&mut self, copies: Copies) {
+        self.copies = copies;
+    }
+
+    /// Keyword sets offered to each open catalog.
+    pub(in crate::app) fn keyword_sets(&self) -> &KeywordSets {
+        &self.keyword_sets
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn set_keyword_sets_for_test(&mut self, sets: KeywordSets) {
+        self.keyword_sets = sets;
+    }
+
+    /// Shared AI Denoise queue, worker and cache.
+    pub(in crate::app) fn ai_denoise(&self) -> &AiDenoiseService {
+        &self.ai_denoise
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn set_ai_denoise_for_test(&mut self, service: AiDenoiseService) {
+        self.ai_denoise = service;
+    }
+
+    /// Per-camera cache of installed Adobe camera profile paths.
+    pub(in crate::app) fn adobe_profiles_mut(&mut self) -> &mut HashMap<(String, String), Vec<PathBuf>> {
+        &mut self.adobe_profiles
+    }
+
+    /// The RAW the Loupe last tried to load.
+    pub(in crate::app) fn loupe_tried(&self) -> Option<PhotoId> {
+        self.loupe_tried
+    }
+
+    /// Records the RAW the Loupe last tried to load.
+    pub(in crate::app) fn set_loupe_tried(&mut self, id: Option<PhotoId>) {
+        self.loupe_tried = id;
+    }
+
+    /// Status text of a running catalog import or open, if any.
+    pub(in crate::app) fn catalog_work(&self) -> Option<&str> {
+        self.catalog_work.as_deref()
+    }
+
+    /// Updates the running catalog import/open status text.
+    pub(in crate::app) fn set_catalog_work(&mut self, work: Option<String>) {
+        self.catalog_work = work;
     }
 
     /// The saved watermarks, the data folder's, and their fonts.

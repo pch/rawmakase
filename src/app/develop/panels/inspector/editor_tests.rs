@@ -829,7 +829,7 @@ fn pasting_the_same_curve_leaves_no_history_step_and_does_not_name_the_next_edit
                 ..Default::default()
             },
             |ui| {
-                let mut draft = e.document.edit.recipe().clone();
+                let mut draft = e.begin_draft();
                 let mut step = crate::app::develop::step_name::StepName::default();
                 super::panels::tone_curve::show(
                     ui,

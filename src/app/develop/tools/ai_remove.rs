@@ -1121,7 +1121,7 @@ impl Editor {
         // A drag still under way is recorded first, so undoing it keeps the spot,
         // and undoing the spot keeps the drag.
         if self.document.edit.history().in_gesture() {
-            self.document.edit.finish_gesture();
+            self.finish_gesture();
         }
         let added = self.change_edit(
             Some(crate::app::history::Step::new(name.clone(), "")),

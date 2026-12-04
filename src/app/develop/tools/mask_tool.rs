@@ -1929,7 +1929,7 @@ impl Editor {
             self.regenerate_ui(ui, m, c, generator, &source, said);
         }
         let percent = Some((100., 0));
-        let mut draft = self.document.edit.recipe().clone();
+        let mut draft = self.begin_draft();
         let mut step = crate::app::develop::step_name::StepName::default();
         crate::app::ui::widgets::take_peeked(ui);
         let component = &mut draft.masks[m].components[c];
@@ -2033,7 +2033,7 @@ impl Editor {
         });
         let peeked = crate::app::ui::widgets::take_peeked(ui);
         if peeked {
-            self.report_peek((draft != *self.document.edit.recipe()).then_some(draft));
+            self.report_peek((*draft != *self.document.edit.recipe()).then(|| draft.into_recipe()));
         } else {
             let primary_down = ui.input(|i| i.pointer.primary_down());
             let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
@@ -2076,7 +2076,7 @@ impl Editor {
         if m >= self.document.edit.recipe().masks.len() {
             return;
         }
-        let mut draft = self.document.edit.recipe().clone();
+        let mut draft = self.begin_draft();
         let mut step = crate::app::develop::step_name::StepName::default();
         crate::app::ui::widgets::take_peeked(ui);
         let mask = &mut draft.masks[m];
@@ -2112,7 +2112,7 @@ impl Editor {
         let changed_adjust = (mask.amount, mask.adjust) != before;
         let peeked = crate::app::ui::widgets::take_peeked(ui);
         if peeked {
-            self.report_peek((draft != *self.document.edit.recipe()).then_some(draft));
+            self.report_peek((*draft != *self.document.edit.recipe()).then(|| draft.into_recipe()));
         } else {
             let primary_down = ui.input(|i| i.pointer.primary_down());
             let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());

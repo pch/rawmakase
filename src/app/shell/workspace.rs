@@ -429,7 +429,7 @@ impl Editor {
         // Files an external editor may save, followed in front or behind.
         self.watch_sent_at(host.now, ctx);
         // Once work has gone quiet, what it freed goes back to the system.
-        if let Some(after) = self.core.freed.poll_at(host.now) {
+        if let Some(after) = self.core.poll_freed(host.now) {
             self.schedule_after(after);
         }
         // Work a request started (a command's output) slows the next photo,
@@ -1418,9 +1418,9 @@ impl Editor {
         let failed = self.document.catalog_photo == Some(id)
             && self.document.full().is_none()
             && !self.document.loading();
-        if (self.document.catalog_photo != Some(id) || failed) && self.core.loupe_tried != Some(id)
+        if (self.document.catalog_photo != Some(id) || failed) && self.core.loupe_tried() != Some(id)
         {
-            self.core.loupe_tried = Some(id);
+            self.core.set_loupe_tried(Some(id));
             let Some(path) = self
                 .library
                 .as_ref()
@@ -1570,8 +1570,8 @@ impl Editor {
             });
         }
         let develops = self.library.as_ref().and_then(|l| l.loupe_develops());
-        if develops != self.core.loupe_tried {
-            self.core.loupe_tried = None;
+        if develops != self.core.loupe_tried() {
+            self.core.set_loupe_tried(None);
         }
         self.loupe_stored_preview();
         if self.panel_shown(WorkspacePanel::Right) {

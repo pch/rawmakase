@@ -118,7 +118,7 @@ impl Editor {
         if another && let Some(settings) = self.current_settings() {
             self.previous_settings = Some(settings);
         }
-        self.core.gestures.clear();
+        self.clear_gesture_holds();
         let (id, cancel) = self.document.open(photo);
         // The reference photo stays on screen from photo to photo, as
         // `clear_document` keeps its render; Before goes.
@@ -147,7 +147,7 @@ impl Editor {
             id,
             path,
             from,
-            copies: self.core.copies.clone(),
+            copies: self.core.copies().clone(),
             cancel,
             defaults: self.core.raw_defaults().clone(),
             demosaic: self.session.demosaic,

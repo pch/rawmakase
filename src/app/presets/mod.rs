@@ -67,15 +67,12 @@ impl Editor {
         if had_preview {
             self.schedule();
         }
-        // The list depends on which presets fit this photo.
-        self.core.presets.revision += 1;
         let Some(m) = &self.document.metadata else {
-            self.core.presets.issues.clear();
-            self.core.presets.substitutes.clear();
+            self.core.presets.clear_support();
             return;
         };
         let base = Recipe::with_profiles(m, &self.document.profiles);
-        self.core.presets.issues = self
+        let issues = self
             .core
             .presets
             .library
@@ -93,7 +90,7 @@ impl Editor {
                 .map(|e| format!("{e:#}"))
             })
             .collect();
-        self.core.presets.substitutes = self
+        let substitutes = self
             .core
             .presets
             .library
@@ -101,6 +98,7 @@ impl Editor {
             .iter()
             .map(|p| p.profile_substitute(m, &self.document.profiles))
             .collect();
+        self.core.presets.set_support(issues, substitutes);
     }
     pub(in crate::app) fn presets_ui(&mut self, ui: &mut egui::Ui) {
         let palette = theme::palette(ui.ctx());
@@ -218,19 +216,19 @@ impl Editor {
                             // Each filter with how many presets it shows: Compatible,
                             // those that fit this camera's photo.
                             let shown = |p: &&crate::xmp::Preset| {
-                                !self.core.presets.layout.hidden.contains(&p.id)
+                                !self.core.presets.layout().hidden.contains(&p.id)
                             };
                             let total = library.presets.iter().filter(shown).count();
                             let favorites = library
                                 .presets
                                 .iter()
                                 .filter(shown)
-                                .filter(|p| self.core.presets.favorites.contains(&p.id))
+                                .filter(|p| self.core.presets.favorites().contains(&p.id))
                                 .count();
                             let fit = library
                                 .presets
                                 .iter()
-                                .zip(&self.core.presets.issues)
+                                .zip(self.core.presets.issues())
                                 .filter(|(p, e)| e.is_none() && shown(p))
                                 .count();
                             let labels = [
@@ -357,19 +355,9 @@ impl Editor {
                                         PresetFacts {
                                             p,
                                             i,
-                                            issue: self
-                                                .core
-                                                .presets
-                                                .issues
-                                                .get(i)
-                                                .and_then(Option::as_ref),
-                                            substitute: self
-                                                .core
-                                                .presets
-                                                .substitutes
-                                                .get(i)
-                                                .and_then(Option::as_ref),
-                                            favorite: self.core.presets.favorites.contains(&p.id),
+                                            issue: self.core.presets.issue(i),
+                                            substitute: self.core.presets.substitute(i),
+                                            favorite: self.core.presets.favorites().contains(&p.id),
                                             enabled,
                                             user: &user,
                                             tile: grid,
@@ -395,12 +383,7 @@ impl Editor {
                                     for (i, name) in presets {
                                         let i = *i;
                                         let p = &library.presets[i];
-                                        let issue = self
-                                            .core
-                                            .presets
-                                            .issues
-                                            .get(i)
-                                            .and_then(Option::as_ref);
+                                        let issue = self.core.presets.issue(i);
                                         let response = list_row(
                                             ui,
                                             name,
@@ -449,12 +432,7 @@ impl Editor {
                                         if !ui.is_rect_visible(rect) {
                                             continue;
                                         }
-                                        let issue = self
-                                            .core
-                                            .presets
-                                            .issues
-                                            .get(i)
-                                            .and_then(Option::as_ref);
+                                        let issue = self.core.presets.issue(i);
                                         let mut shown = self.core.preset_thumbnails.tile(&p.id);
                                         let failed = match &shown {
                                             thumbnails::Tile::Failed(why) => {
@@ -496,15 +474,12 @@ impl Editor {
                             }
                             if let Some(i) = toggled {
                                 let id = library.presets[i].id.clone();
-                                if !self.core.presets.favorites.remove(&id) {
-                                    self.core.presets.favorites.insert(id);
-                                }
-                                self.core.presets.revision += 1;
+                                self.core.presets.toggle_favorite(id);
                                 if let Err(e) = self
                                     .core
                                     .libraries
                                     .presets
-                                    .save_favorites(&self.core.presets.favorites)
+                                    .save_favorites(self.core.presets.favorites())
                                 {
                                     self.core.messages.fail(e.to_string());
                                 }
@@ -1355,10 +1330,8 @@ mod tests {
 
     #[test]
     fn an_empty_preset_list_says_why_and_offers_the_way_back() {
-        let mut browser = crate::app::develop::state::PresetBrowser {
-            favorites_only: true,
-            ..Default::default()
-        };
+        let mut browser = crate::app::develop::state::PresetBrowser::default();
+        browser.favorites_only = true;
         let none_yet = EmptyList::of(&browser, 0);
         assert_eq!(none_yet.title, "No favorites yet");
         assert!(matches!(none_yet.action, EmptyAction::ShowAll));
@@ -1369,10 +1342,8 @@ mod tests {
         assert_eq!(searched.detail, "Searched your favorites only.");
         assert!(matches!(searched.action, EmptyAction::ClearSearch));
         // Compatible with nothing fitting and no search.
-        browser = crate::app::develop::state::PresetBrowser {
-            compatible_only: true,
-            ..Default::default()
-        };
+        browser = crate::app::develop::state::PresetBrowser::default();
+        browser.compatible_only = true;
         let none_fit = EmptyList::of(&browser, 3);
         assert_eq!(none_fit.title, "No presets fit this camera");
         assert!(matches!(none_fit.action, EmptyAction::ShowAll));

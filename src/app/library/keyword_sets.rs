@@ -857,7 +857,7 @@ mod tests {
     fn the_library_lists_the_keyword_sets_it_is_given() -> anyhow::Result<()> {
         let (d, mut e, _) = crate::app::testing::editor_with_catalog(&["a.RAF"])?;
         let data = crate::environment::data_dir();
-        let keyword_sets = e.core.keyword_sets.clone();
+        let keyword_sets = e.core.keyword_sets().clone();
         let library = e.library.as_mut().unwrap();
         // A list read before the catalog's libraries arrive is read again.
         library.keyword_sets.store = KeywordSets::default();

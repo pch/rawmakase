@@ -28,7 +28,7 @@ struct Fixture {
 fn fixture() -> anyhow::Result<Fixture> {
     let (dir, mut e, ids) = testing::editor_with_catalog(&["a.dng"])?;
     let id = ids[0];
-    e.core.copies = StandIn::copies();
+    e.core.set_copies_for_test(StandIn::copies());
     let library = e.library.as_mut().unwrap();
     let path = library.photo(id).unwrap().path.clone();
     // A RAW that decodes, for the tests that open the original.

@@ -470,7 +470,7 @@ impl Editor {
             delete_orphans(library);
         }
         let ctx = self.context.clone();
-        let copies = self.core.copies.clone();
+        let copies = self.core.copies().clone();
         let builds = &mut self.editable_builds;
         if builds.catalog.as_ref() != Some(&location) {
             if let Some(builder) = &builds.builder {

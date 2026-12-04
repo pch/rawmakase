@@ -169,7 +169,7 @@ impl Editor {
     /// task, a catalog opening, an export, a preview build or a folder scan.
     fn background_work(&self) -> bool {
         self.activity.is_busy()
-            || self.core.catalog_work.is_some()
+            || self.core.catalog_work().is_some()
             || self.exporting()
             || self
                 .preview_builds
@@ -631,7 +631,7 @@ mod tests {
         assert!(text(&e).contains("Background task: none\n"));
         e.close_report_issue();
         // A catalog opening, which leaves the window's activity idle.
-        e.core.catalog_work = Some("Opening".into());
+        e.core.set_catalog_work(Some("Opening".into()));
         assert!(!e.activity.is_busy());
         e.open_report_issue();
         assert!(text(&e).contains("Background task: running\n"));

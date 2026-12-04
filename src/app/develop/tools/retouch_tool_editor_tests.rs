@@ -387,3 +387,101 @@ fn cmd_drag_spot_placement_is_one_history_step() {
     assert!(editor.document.edit.undo());
     assert!(editor.document.edit.recipe().retouch.is_empty());
 }
+
+#[test]
+fn cmd_drag_at_spot_limit_does_not_drag_previous_spot() {
+    let ctx = egui::Context::default();
+    let (mut editor, _) = editor_with_blue_photo(&ctx, Default::default(), true);
+    editor.preview.texture = Some(
+        ctx.load_texture(
+            "photo",
+            egui::ColorImage::filled([200, 200], egui::Color32::GRAY),
+            egui::TextureOptions::LINEAR,
+        )
+        .into(),
+    );
+    editor
+        .view
+        .set_tool(crate::app::develop::state::Tool::Remove);
+    // Fill up to the spot limit and select the last spot.
+    let limit = crate::model::retouch::MAX_OPS;
+    for _ in 0..limit {
+        editor
+            .document
+            .edit
+            .setup_mut()
+            .add_retouch(crate::model::retouch::RetouchOp {
+                mode: crate::model::retouch::RetouchMode::Heal,
+                shape: crate::model::retouch::RetouchShape::Spot {
+                    center: [0.1, 0.1],
+                    radius: 0.01,
+                },
+                feather: 0.25,
+                opacity: 1.0,
+                offset: [0.05, 0.0],
+                patch: None,
+            });
+    }
+    let last_idx = limit - 1;
+    let last_before = editor.document.edit.recipe().retouch[last_idx].clone();
+    editor.view.retouch.selected = Some(last_idx);
+
+    let cmd = egui::Modifiers {
+        command: true,
+        ..egui::Modifiers::NONE
+    };
+    let frame = |editor: &mut Editor, events: Vec<egui::Event>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                editor.viewport_ui(ui);
+                editor.reconcile_view();
+            },
+        );
+        output.textures_delta.clear();
+    };
+    let button = |pos, pressed, modifiers| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers,
+    };
+    frame(&mut editor, vec![]);
+    // Cmd-drag on empty space at the spot limit must warn and NOT drag the previously selected spot.
+    let start = Pos2::new(100., 100.);
+    let end = Pos2::new(140., 140.);
+    frame(
+        &mut editor,
+        vec![
+            egui::Event::ModifiersChanged(cmd),
+            egui::Event::PointerMoved(start),
+            button(start, true, cmd),
+        ],
+    );
+    frame(
+        &mut editor,
+        vec![
+            egui::Event::ModifiersChanged(cmd),
+            egui::Event::PointerMoved(end),
+        ],
+    );
+    assert!(
+        !editor.view.retouch.is_dragging(),
+        "failed spot placement at limit must not leave Drag::Spot active"
+    );
+    assert!(
+        editor.core.messages.line().contains("Too many spots"),
+        "expected spot-limit warning, got: {}",
+        editor.core.messages.line()
+    );
+    frame(
+        &mut editor,
+        vec![egui::Event::ModifiersChanged(cmd), button(end, false, cmd)],
+    );
+    assert_eq!(editor.document.edit.recipe().retouch.len(), limit);
+    assert_eq!(editor.document.edit.recipe().retouch[last_idx], last_before);
+}

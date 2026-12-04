@@ -243,7 +243,7 @@ fn a_job_under_way_keeps_the_librarys_previews_in_the_background() {
     let ctx = eframe::egui::Context::default();
     let mut editor = crate::app::testing::community_editor(&ctx, "X-T20", false);
     let f = fixture(Provider::Cpu, Behaviour::default());
-    editor.core.ai_denoise = f.service.clone();
+    editor.core.set_ai_denoise_for_test(f.service.clone());
     editor.module = crate::app::Module::Library;
     assert_eq!(editor.preview_pace(), Pace::Full);
     let plain = f.plain();
@@ -274,7 +274,7 @@ fn a_job_handing_over_its_result_keeps_the_librarys_previews_in_the_background()
     let ctx = eframe::egui::Context::default();
     let mut editor = crate::app::testing::community_editor(&ctx, "X-T20", false);
     let f = fixture(Provider::Cpu, Behaviour::default());
-    editor.core.ai_denoise = f.service.clone();
+    editor.core.set_ai_denoise_for_test(f.service.clone());
     editor.module = crate::app::Module::Library;
     // The final result's sink waits here, inside the hand-over.
     let handing = Arc::new(Mutex::new(()));
@@ -341,7 +341,7 @@ fn the_loupe_loads_a_finished_result_of_any_provider_without_running_the_model()
     let mut editor = crate::app::testing::community_editor(&ctx, "X-T20", false);
     // The service would run on CoreML; the result was made on the CPU.
     let f = fixture(Provider::CoreML, Behaviour::default());
-    editor.core.ai_denoise = f.service.clone();
+    editor.core.set_ai_denoise_for_test(f.service.clone());
     let path = f.photo("a.raw");
     let plain = f.plain();
     editor.document.set_image(plain);

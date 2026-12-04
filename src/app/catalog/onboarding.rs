@@ -534,7 +534,7 @@ impl Editor {
             import: None,
             choose: ChooseWith::File,
         };
-        if let Some(work) = &self.core.catalog_work {
+        if let Some(work) = self.core.catalog_work() {
             row.mark = Mark::Working;
             row.status = format!("{work} A large catalog takes a few minutes.");
         } else if imported.is_some()
@@ -766,8 +766,8 @@ impl Editor {
                 ui.add_space(space::XL);
                 let status = self
                     .core
-                    .catalog_work
-                    .clone()
+                    .catalog_work()
+                    .map(str::to_owned)
                     .unwrap_or_else(|| self.core.messages.line().to_string());
                 ui.horizontal(|ui| {
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.), egui::Sense::hover());

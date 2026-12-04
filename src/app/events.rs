@@ -37,11 +37,11 @@ impl Editor {
                     );
                 }
                 Event::CatalogWorking(message) => {
-                    self.core.catalog_work = Some(message);
+                    self.core.set_catalog_work(Some(message));
                 }
                 Event::FoldersAdded { result, source } => {
                     let added = result.is_ok();
-                    self.core.catalog_work = None;
+                    self.core.set_catalog_work(None);
                     self.catalog_ready(result);
                     if added && let Some(library) = &mut self.library {
                         library.show_added_folders(&source);
@@ -49,12 +49,12 @@ impl Editor {
                     }
                 }
                 Event::CatalogReady(result) => {
-                    self.core.catalog_work = None;
+                    self.core.set_catalog_work(None);
                     self.catalog_ready(result);
                 }
                 Event::FolderSyncScanned(scanned) => self.folder_sync_scanned(*scanned),
                 Event::FolderSyncApplied(result) => {
-                    self.core.catalog_work = None;
+                    self.core.set_catalog_work(None);
                     self.folder_synced(result);
                 }
                 // The dialog's own DialogClosed follows.
@@ -538,7 +538,7 @@ impl Editor {
                     self.preview.magnifier.task.finish(id);
                 }
                 Event::DialogClosed => {
-                    self.core.catalog_work = None;
+                    self.core.set_catalog_work(None);
                     self.activity.finish_dialog();
                 }
                 Event::Extensions(done) => self.extension_done(*done),

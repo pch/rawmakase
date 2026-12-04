@@ -100,7 +100,7 @@ impl crate::app::Editor {
         };
         // A drag still under way is recorded first, so undoing it keeps the swatch.
         if self.document.edit.history().in_gesture() {
-            self.document.edit.finish_gesture();
+            self.finish_gesture();
         }
         let mut swatches = self.document.edit.recipe().point_colors.clone();
         match add_sample(&mut swatches, source) {

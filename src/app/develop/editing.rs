@@ -1,11 +1,44 @@
-//! Out-of-frame editing helpers, gesture lease advancement, and view
-//! reconciliation for [`Editor`].
+//! Explicit Develop edit operations, gesture lease advancement, stale-draft
+//! protection, and view reconciliation for [`Editor`].
 use crate::app::Editor;
 use crate::app::develop::gestures::HoldKind;
 use crate::app::develop::state::RenderModes;
 use crate::app::shell::host::HostState;
 use crate::edit_session::GestureId;
 use crate::model::recipe::Recipe;
+use std::ops::{Deref, DerefMut};
+
+/// A local working copy of the open photo's [`Recipe`] bound to the document
+/// load, History session, and command revision it was forked from.
+///
+/// [`Editor::commit_pointer_draft`] rejects any draft whose binding no longer
+/// matches the live document, preventing a stale draft from overwriting a newer
+/// edit or another photo.
+pub(in crate::app) struct EditDraft {
+    load_id: u64,
+    history_id: u64,
+    revision: u64,
+    recipe: Recipe,
+}
+
+impl EditDraft {
+    pub(in crate::app) fn into_recipe(self) -> Recipe {
+        self.recipe
+    }
+}
+
+impl Deref for EditDraft {
+    type Target = Recipe;
+    fn deref(&self) -> &Recipe {
+        &self.recipe
+    }
+}
+
+impl DerefMut for EditDraft {
+    fn deref_mut(&mut self) -> &mut Recipe {
+        &mut self.recipe
+    }
+}
 
 impl Editor {
     pub(in crate::app) fn render_modes(&self) -> RenderModes {
@@ -21,9 +54,7 @@ impl Editor {
     /// editing operation, advancing the command revision and scheduling a
     /// render if the crop changed the recipe.
     pub(in crate::app) fn ensure_aspect_read(&mut self) {
-        let before = self.document.edit.recipe().clone();
-        self.read_aspect();
-        if *self.document.edit.recipe() != before {
+        if self.read_aspect() {
             self.edited();
             self.schedule_after_edit(true);
         } else {
@@ -91,9 +122,8 @@ impl Editor {
 }
 
 impl Editor {
-    /// Records an edit a test made outside an edit frame as one History step,
-    /// `step` or one named for what changed, with what an edit frame does
-    /// after a slider moves.
+    /// Records a test edit as one History step, `step` or one named for what
+    /// changed, reconciling view invariants and scheduling a render.
     #[cfg(test)]
     pub(in crate::app) fn commit_edit(
         &mut self,
@@ -106,9 +136,15 @@ impl Editor {
         self.reconcile_view_invariants();
         self.schedule();
     }
+    /// Clears all gesture leases and any active control-surface dial turn
+    /// together (for document open/close or catalog switches).
+    pub(in crate::app) fn clear_gesture_holds(&mut self) {
+        self.core.gestures.clear();
+        self.automation.end_turn();
+    }
     /// Clears `automation.turn` if the session's active gesture no longer
     /// matches it (for example because another edit or Undo ended the turn).
-    fn sync_turn_state(&mut self) {
+    pub(in crate::app) fn sync_turn_state(&mut self) {
         if let Some(id) = self.automation.turn_gesture()
             && self.document.edit.current_gesture() != Some(id)
         {
@@ -276,9 +312,22 @@ impl Editor {
         self.schedule_after_edit(changed);
         changed
     }
-    /// Commits a local `draft` recipe edited by a pointer-driven UI control
+    /// Forks a local [`EditDraft`] from the active document after ensuring any
+    /// remembered crop aspect has been read and `automation.revision` is synced.
+    pub(in crate::app) fn begin_draft(&mut self) -> EditDraft {
+        self.ensure_aspect_read();
+        EditDraft {
+            load_id: self.document.load_id(),
+            history_id: self.document.edit.history().id(),
+            revision: self.automation.revision,
+            recipe: self.document.edit.recipe().clone(),
+        }
+    }
+    /// Commits a local `draft` edited by a pointer-driven UI control
     /// (sliders, curves, color grading, tool drawers):
     ///
+    /// - Stale draft (document load, History session, or edit revision changed
+    ///   since [`Self::begin_draft`]): dropped without overwriting live state.
     /// - Escape cancel (`drag_cancelled`): reverts the active `gesture` span.
     /// - Changed while `primary_down`: coalesces into `gesture` (`HoldKind::Pointer`).
     /// - Changed on mouse-up while `gesture` is active: coalesces the final
@@ -293,11 +342,19 @@ impl Editor {
         primary_down: bool,
         drag_cancelled: bool,
         step: Option<crate::app::history::Step>,
-        draft: Recipe,
+        draft: EditDraft,
     ) -> bool {
+        self.sync_command_revision();
+        if draft.load_id != self.document.load_id()
+            || draft.history_id != self.document.edit.history().id()
+            || draft.revision != self.automation.revision
+        {
+            return false;
+        }
         if drag_cancelled {
             return self.cancel_gesture_id(gesture);
         }
+        let draft = draft.into_recipe();
         let changed = draft != *self.document.edit.recipe();
         if changed {
             if primary_down {

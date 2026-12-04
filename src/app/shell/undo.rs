@@ -113,6 +113,7 @@ impl Editor {
     /// its place; the rest of the drag becomes a step of its own.
     pub(in crate::app) fn finish_gesture(&mut self) {
         self.document.edit.finish_gesture();
+        self.sync_turn_state();
         self.sync_undo();
     }
     /// Waits while Sync writes edits, which Undo could otherwise race.

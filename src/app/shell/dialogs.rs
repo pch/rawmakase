@@ -207,7 +207,7 @@ impl Editor {
         let id = self.pending_dialogs.insert(purpose);
         let tx = self.tx.clone();
         let wake = self.core.wake.clone();
-        (self.core.dialog_runner)(
+        self.core.run_dialog(
             request,
             Box::new(move |result| {
                 let _ = tx.send(Event::HostDialog { id, result });
@@ -294,14 +294,14 @@ impl Editor {
             DialogPurpose::CatalogCreate => match paths.into_iter().next() {
                 Some(path) => self.run_catalog_create(path, ctx),
                 None => {
-                    self.core.catalog_work = None;
+                    self.core.set_catalog_work(None);
                     self.activity.finish_dialog();
                 }
             },
             DialogPurpose::CatalogOpen => match paths.into_iter().next() {
                 Some(path) => self.run_catalog_open(path, ctx),
                 None => {
-                    self.core.catalog_work = None;
+                    self.core.set_catalog_work(None);
                     self.activity.finish_dialog();
                 }
             },
@@ -322,7 +322,7 @@ impl Editor {
                     );
                 }
                 None => {
-                    self.core.catalog_work = None;
+                    self.core.set_catalog_work(None);
                     self.activity.finish_dialog();
                 }
             },
@@ -332,7 +332,7 @@ impl Editor {
                         self.run_catalog_import_lightroom(source, destination, ctx)
                     }
                     None => {
-                        self.core.catalog_work = None;
+                        self.core.set_catalog_work(None);
                         self.activity.finish_dialog();
                     }
                 }
@@ -340,7 +340,7 @@ impl Editor {
             DialogPurpose::CatalogImportLightroomHere => match paths.into_iter().next() {
                 Some(source) => self.run_import_lightroom_here(source, ctx),
                 None => {
-                    self.core.catalog_work = None;
+                    self.core.set_catalog_work(None);
                     self.activity.finish_dialog();
                 }
             },
@@ -353,7 +353,7 @@ impl Editor {
             DialogPurpose::CatalogFolder { action, current } => match paths.into_iter().next() {
                 Some(path) => self.run_catalog_folder_action(action, current, path, ctx),
                 None => {
-                    self.core.catalog_work = None;
+                    self.core.set_catalog_work(None);
                     self.activity.finish_dialog();
                 }
             },
@@ -442,7 +442,7 @@ mod tests {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let queue = Arc::new(Mutex::new(replies.into_iter().collect::<VecDeque<_>>()));
         let recorded = Arc::clone(&requests);
-        editor.core.dialog_runner = Arc::new(move |request, complete| {
+        editor.core.set_dialog_runner(Arc::new(move |request, complete| {
             recorded.lock().unwrap().push(request);
             let reply = queue
                 .lock()
@@ -450,7 +450,7 @@ mod tests {
                 .pop_front()
                 .unwrap_or(HostDialogResult::Cancelled);
             complete(reply);
-        });
+        }));
         requests
     }
 
@@ -496,13 +496,13 @@ mod tests {
 
         editor.catalog_dialog(CatalogDialog::ImportLightroom, &ctx);
         assert!(editor.activity.is_busy());
-        assert!(editor.core.catalog_work.is_none());
+        assert!(editor.core.catalog_work().is_none());
 
         // Step 1 completes and issues step 2 (`SaveFile`), which immediately replies `Cancelled`.
         editor.events(&ctx);
 
         assert!(!editor.activity.is_busy());
-        assert!(editor.core.catalog_work.is_none());
+        assert!(editor.core.catalog_work().is_none());
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
         assert!(matches!(
@@ -567,9 +567,9 @@ mod tests {
         type DialogComplete = Box<dyn FnOnce(HostDialogResult) + Send>;
         let held: Arc<Mutex<Option<DialogComplete>>> = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&held);
-        editor.core.dialog_runner = Arc::new(move |_request, complete| {
+        editor.core.set_dialog_runner(Arc::new(move |_request, complete| {
             *slot.lock().unwrap() = Some(complete);
-        });
+        }));
 
         editor.choose_import_folder(ImportPick::Destination);
         // Close and reopen Import Photos while the first dialog is still open.
@@ -599,9 +599,9 @@ mod tests {
         type DialogComplete = Box<dyn FnOnce(HostDialogResult) + Send>;
         let held: Arc<Mutex<Vec<DialogComplete>>> = Arc::new(Mutex::new(Vec::new()));
         let slot = Arc::clone(&held);
-        editor.core.dialog_runner = Arc::new(move |_request, complete| {
+        editor.core.set_dialog_runner(Arc::new(move |_request, complete| {
             slot.lock().unwrap().push(complete);
-        });
+        }));
 
         // Open Watermark Editor #1 and launch picker A.
         editor.open_watermark_editor_for_test();

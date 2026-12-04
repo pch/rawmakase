@@ -297,7 +297,7 @@ impl Editor {
         });
         match selected {
             Some(i) => {
-                let mut draft = self.document.edit.recipe().clone();
+                let mut draft = self.begin_draft();
                 let before = draft.red_eye[i].clone();
                 let mut step = crate::app::develop::step_name::StepName::default();
                 crate::app::ui::widgets::take_peeked(ui);
@@ -343,7 +343,9 @@ impl Editor {
                 }
                 let peeked = crate::app::ui::widgets::take_peeked(ui);
                 if peeked {
-                    self.report_peek((draft != *self.document.edit.recipe()).then_some(draft));
+                    self.report_peek(
+                        (*draft != *self.document.edit.recipe()).then(|| draft.into_recipe()),
+                    );
                 } else {
                     if let Some(named) = edit_red_eye::finish_edit(op, &before) {
                         draft.panels.set(

@@ -678,7 +678,7 @@ impl Editor {
                 ),
                 external_editors: self.edit_in.editors().to_vec(),
                 edit_in_color_space: Some(self.edit_in.space_name()),
-                ai_denoise_neural_engine: self.core.ai_denoise.neural_engine(),
+                ai_denoise_neural_engine: self.core.ai_denoise().neural_engine(),
                 ..Default::default()
             },
             self.session_path(),
@@ -825,7 +825,7 @@ impl eframe::App for Editor {
             if self
                 .view
                 .system_display
-                .update_at(frame, self.core.host.now)
+                .update_at(frame, self.core.host().now)
             {
                 self.schedule();
             }

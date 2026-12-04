@@ -745,7 +745,7 @@ impl Editor {
                 // The issues are the open photo's, and the Library has none open.
                 let develop = self.module == Module::Develop && self.document.metadata.is_some();
                 let issues = if develop {
-                    &self.core.presets.issues[..]
+                    self.core.presets.issues()
                 } else {
                     &[]
                 };

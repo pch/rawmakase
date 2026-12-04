@@ -77,8 +77,8 @@ impl Editor {
         let base = self.document.edit.recipe().clone();
         let input = inputs(kind, &base);
         // An estimate already made for this image and basis is sent back as one just
-        // measured would be, so it is applied outside the edit frame that asked for it,
-        // through the same History step and checks.
+        // measured would be, so it is applied asynchronously through the same History
+        // step and checks.
         let cached = match (kind, &self.document.auto_tone_cache) {
             (AutoKind::Settings | AutoKind::Slider(_), Some((basis, tone))) if *basis == input => {
                 Some(*tone)
@@ -181,7 +181,7 @@ impl Editor {
         }
         // A drag still under way is recorded first, so undoing it keeps Auto.
         if self.document.edit.history().in_gesture() {
-            self.document.edit.finish_gesture();
+            self.finish_gesture();
         }
         // Apply any remembered crop aspect before snapshotting the recipe so
         // Auto's whole-recipe write preserves the crop as its own prior step.

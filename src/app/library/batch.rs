@@ -109,14 +109,14 @@ fn preset_chooser(ui: &mut egui::Ui, presets: &mut PresetBrowser) -> Option<usiz
     let favorites = crate::app::presets::preset_groups(
         &library,
         &presets.chooser_filter,
-        &presets.layout,
-        |_, p| presets.favorites.contains(&p.id) && !presets.layout.hidden.contains(&p.id),
+        presets.layout(),
+        |_, p| presets.favorites().contains(&p.id) && !presets.layout().hidden.contains(&p.id),
     );
     let groups = crate::app::presets::preset_groups(
         &library,
         &presets.chooser_filter,
-        &presets.layout,
-        |_, p| !presets.layout.hidden.contains(&p.id),
+        presets.layout(),
+        |_, p| !presets.layout().hidden.contains(&p.id),
     );
     let favorites: Vec<(usize, String)> = favorites.into_iter().flat_map(|g| g.presets).collect();
     let mut clicked = None;

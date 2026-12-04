@@ -710,7 +710,7 @@ fn profiled(width: u32, height: u32) -> (crate::camera_data::CameraImage, Recipe
 fn builds_and_exports_render_through_one_backend() {
     let (_dir, e, _) = editor_with_catalog(&["a.ARW"]).unwrap();
     assert!(Arc::ptr_eq(
-        &e.core.export_backend,
+        e.core.export_backend(),
         &e.preview_builds.backend
     ));
 }

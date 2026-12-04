@@ -141,8 +141,7 @@ fn a_favorite_toggle_renders_nothing_again() {
     let (ctx, mut editor) = editor();
     frame(&ctx, &mut editor, 0., vec![]);
     let generation = editor.core.preset_thumbnails.generation();
-    editor.core.presets.favorites.insert("b01".into());
-    editor.core.presets.revision += 1;
+    editor.core.presets.insert_favorite_for_test("b01".into());
     frame(&ctx, &mut editor, 0.1, vec![]);
     assert_eq!(editor.core.preset_thumbnails.generation(), generation);
     // An edit does.
@@ -333,7 +332,10 @@ fn imported_looks(e: &mut Editor) {
         .iter()
         .position(|p| p.id == "odd")
         .unwrap();
-    e.core.presets.issues[odd] = Some("The profile Fujifilm Velvia is for another camera".into());
+    e.core.presets.set_issue_for_test(
+        odd,
+        Some("The profile Fujifilm Velvia is for another camera".into()),
+    );
 }
 
 #[test]
@@ -355,10 +357,8 @@ fn shots_of_preset_thumbnails() {
                 .position(|p| p.group == basic.1)
                 .unwrap();
             let _ = e.apply_preset(first);
-            e.core
-                .presets
-                .favorites
-                .insert(e.core.presets.library.presets[first + 1].id.clone());
+            let fav = e.core.presets.library.presets[first + 1].id.clone();
+            e.core.presets.insert_favorite_for_test(fav);
             let groups = [basic, (false, "B&W")];
             rendered(e, ctx, 245., &groups, &[], &[]);
         },
@@ -400,7 +400,7 @@ fn shots_of_preset_thumbnails() {
                 .take(3)
                 .map(|p| p.id.clone())
                 .collect();
-            e.core.presets.favorites.extend(ids);
+            e.core.presets.extend_favorites_for_test(ids);
             e.core.presets.favorites_only = true;
             rendered(e, ctx, 245., &[basic], &[], &[]);
         },

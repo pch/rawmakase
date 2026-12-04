@@ -251,7 +251,7 @@ impl crate::app::Editor {
         };
         // A drag still under way is recorded first, so undoing it keeps the angle.
         if self.document.edit.history().in_gesture() {
-            self.document.edit.finish_gesture();
+            self.finish_gesture();
         }
         self.change_edit(
             Some(crate::app::history::Step::new("Straighten", "Auto")),

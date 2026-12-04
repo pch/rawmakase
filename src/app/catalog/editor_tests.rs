@@ -562,7 +562,7 @@ fn removing_a_copy_still_loading_outside_develop_ends_its_load() -> anyhow::Resu
     let ticket = editor.document.load_id();
     assert!(editor.document.loading());
     editor.view.zoom.on = true;
-    let presets = editor.core.presets.revision;
+    let presets = editor.core.presets.revision();
     editor.remove_virtual_copy(copy);
     assert_eq!(editor.document.catalog_photo, None);
     assert_ne!(
@@ -572,7 +572,7 @@ fn removing_a_copy_still_loading_outside_develop_ends_its_load() -> anyhow::Resu
     );
     assert!(!editor.document.loading());
     assert!(!editor.view.zoom.on);
-    assert!(editor.core.presets.revision > presets);
+    assert!(editor.core.presets.revision() > presets);
     Ok(())
 }
 
@@ -698,10 +698,10 @@ fn the_catalog_status_goes_when_its_result_arrives() -> anyhow::Result<()> {
         e.tx.send(Event::CatalogWorking("Opening the catalog…".into()))
             .unwrap();
         e.events(&ctx);
-        assert_eq!(e.core.catalog_work.as_deref(), Some("Opening the catalog…"));
+        assert_eq!(e.core.catalog_work(), Some("Opening the catalog…"));
         e.tx.send(result).unwrap();
         e.events(&ctx);
-        assert!(e.core.catalog_work.is_none());
+        assert!(e.core.catalog_work().is_none());
     }
     Ok(())
 }

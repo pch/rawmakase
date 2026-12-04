@@ -766,7 +766,7 @@ fn shortcut_opening_crop_in_same_frame_as_panel_edit_keeps_remembered_crop() {
     );
     // A panel draft cloned after `develop_shortcuts` + `ensure_aspect_read`
     // carries `expected_crop` and therefore preserves it when committed.
-    let mut draft = editor.document.edit.recipe().clone();
+    let mut draft = editor.begin_draft();
     draft.exposure = 0.5;
     editor.commit_pointer_draft(
         crate::app::develop::gestures::id::INSPECTOR,
@@ -777,4 +777,38 @@ fn shortcut_opening_crop_in_same_frame_as_panel_edit_keeps_remembered_crop() {
     );
     assert_eq!(editor.document.edit.recipe().crop, expected_crop);
     assert_eq!(editor.document.edit.recipe().exposure, 0.5);
+}
+
+#[test]
+fn stale_draft_cannot_overwrite_newer_edit_or_document() {
+    let ctx = egui::Context::default();
+    let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
+    editor.document.open(None);
+
+    // 1. A draft forked before another edit is rejected rather than overwriting it.
+    let mut stale = editor.begin_draft();
+    editor.change_edit(None, |r| r.contrast = 0.4);
+    stale.exposure = 0.7;
+    assert!(!editor.commit_pointer_draft(
+        crate::app::develop::gestures::id::INSPECTOR,
+        false,
+        false,
+        None,
+        stale,
+    ));
+    assert_eq!(editor.document.edit.recipe().contrast, 0.4);
+    assert_eq!(editor.document.edit.recipe().exposure, 0.0);
+
+    // 2. A draft forked before switching documents is rejected on the next document.
+    let mut from_prev = editor.begin_draft();
+    editor.document.open(None);
+    from_prev.exposure = 1.0;
+    assert!(!editor.commit_pointer_draft(
+        crate::app::develop::gestures::id::INSPECTOR,
+        false,
+        false,
+        None,
+        from_prev,
+    ));
+    assert_eq!(editor.document.edit.recipe().exposure, 0.0);
 }

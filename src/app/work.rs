@@ -361,13 +361,13 @@ const WORK: &[Row] = &[
     // Detail's AI Denoise status line; its model installer is stopped with it.
     Row {
         kind: Kind::AiDenoise,
-        running: Some(|e| e.core.ai_denoise.busy()),
+        running: Some(|e| e.core.ai_denoise().busy()),
         closing: None,
         status: None,
         slows_previews: true,
         pauses_checksums: false,
         stop: Some(|e, _| {
-            let mut stopping = vec![task::Stopping::new(e.core.ai_denoise.stop())];
+            let mut stopping = vec![task::Stopping::new(e.core.ai_denoise().stop())];
             stopping.extend(e.ai_denoise_model.stop());
             stopping
         }),
@@ -474,7 +474,7 @@ const WORK: &[Row] = &[
         closing: None,
         status: Some(|e| {
             e.core
-                .catalog_work
+                .catalog_work()
                 .as_deref()
                 .map(|text| work("catalog", text))
         }),

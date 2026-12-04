@@ -357,7 +357,7 @@ fn open_in_develop(e: &mut Editor, id: crate::catalog::PhotoId) {
     e.document.metadata = Some(image.metadata.clone());
     e.document.catalog_photo = Some(id);
     e.document.set_image(image);
-    e.core.loupe_tried = Some(id);
+    e.core.set_loupe_tried(Some(id));
 }
 
 #[test]
