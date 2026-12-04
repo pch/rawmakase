@@ -308,7 +308,9 @@ impl OpenedLocalFile {
         tmp.as_file_mut().flush()?;
         self.verify_unchanged(offset, &prefix)?;
         Ok(Staged {
-            file: tmp,
+            // Close the write handle once the copy is flushed so readers (and
+            // Windows file operations) never contend with an open write handle.
+            file: tmp.into_temp_path(),
             sha256: sha.finalize().iter().map(|b| format!("{b:02x}")).collect(),
         })
     }
@@ -341,7 +343,7 @@ impl OpenedLocalFile {
 #[derive(Debug)]
 pub struct Staged {
     /// The copy, removed when dropped.
-    pub file: tempfile::NamedTempFile,
+    pub file: tempfile::TempPath,
     /// Lowercase hex SHA-256 of the copied bytes.
     pub sha256: String,
 }
@@ -548,16 +550,19 @@ fn open_regular_nofollow(root: &Path, parts: &[std::ffi::OsString]) -> Result<Fi
         rawmakase_fs::Containment::MountPoint(p) => {
             anyhow!("refusing mount point at {:?}", p.display())
         }
-        rawmakase_fs::Containment::Fs(err) => anyhow!("inspecting {:?}: {err}", path.display()),
+        rawmakase_fs::Containment::Fs(err) => {
+            anyhow!("opening input {:?}: {err}", path.display())
+        }
     })?;
     let entry = rawmakase_fs::entry(&canonical)
-        .map_err(|e| anyhow!("inspecting {:?}: {e}", canonical.display()))?;
+        .map_err(|e| anyhow!("opening input {:?}: {e}", canonical.display()))?;
     ensure!(
         entry.kind == EntryKind::File,
         "input {:?} is not a regular file",
         canonical.display()
     );
-    let file = File::open(&canonical)?;
+    let file = File::open(&canonical)
+        .with_context(|| format!("opening input {:?}", canonical.display()))?;
     if let Ok(opened_id) = rawmakase_fs::handle_id(&file) {
         ensure!(
             opened_id == entry.id,
@@ -686,7 +691,7 @@ mod tests {
         let opened = r.roots.open_input(Path::new("photo.dng")).unwrap();
         let staging = r.dir.path().join("staging");
         let copy = opened.stage_into(&staging, Cancel::NEVER).unwrap();
-        assert_eq!(std::fs::read(copy.file.path()).unwrap(), b"photo");
+        assert_eq!(std::fs::read(&copy.file).unwrap(), b"photo");
         {
             use sha2::Digest;
             let expected: String = sha2::Sha256::digest(b"photo")

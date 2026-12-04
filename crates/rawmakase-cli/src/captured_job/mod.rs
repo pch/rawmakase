@@ -61,7 +61,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -370,7 +370,7 @@ pub enum CapturedSource {
         /// A private copy of the opened file's bytes, made at capture and
         /// checked against `opened.identity`: execution renders this copy, so
         /// a file rewritten after capture cannot change what the job renders.
-        staged: Arc<tempfile::NamedTempFile>,
+        staged: Arc<tempfile::TempPath>,
         /// SHA-256 of `staged`: the source's identity in the digests.
         sha256: String,
         /// Photo dimensions probed before queueing (`width`, `height`, `is_raw`).
@@ -1062,7 +1062,7 @@ fn capture_source(
                     CaptureError::Failed(format!("{e:#}"))
                 }
             })?;
-            let (width, height, is_raw) = probe_dimensions(staged.file.path(), &ctx.assets.lenses)
+            let (width, height, is_raw) = probe_dimensions(&staged.file, &ctx.assets.lenses)
                 .map_err(|e| {
                     CaptureError::InvalidRequest(format!("cannot read photo header: {e:#}"))
                 })?;
@@ -1521,7 +1521,7 @@ pub fn execute_job(job: &CapturedJob, env: &ExecutionEnv, cancel: Cancel<'_>) ->
     // 3. Render phase (strictly using job.assets snapshots, never ambient state).
     let render_res = render_to_staged_file(
         job,
-        staged_source.path(),
+        &staged_source,
         &source_identity,
         &mut reservation,
         env,
@@ -1632,7 +1632,7 @@ pub fn execute_job(job: &CapturedJob, env: &ExecutionEnv, cancel: Cancel<'_>) ->
             let content_type = job.output.settings.mime_type();
             match client.upload_file(
                 key,
-                rendered_stage.file.path(),
+                &rendered_stage.file,
                 content_type,
                 job.output.write_policy,
                 &job.job_digest,
@@ -1709,7 +1709,7 @@ fn stage_source(
     job: &CapturedJob,
     env: &ExecutionEnv,
     cancel: Cancel<'_>,
-) -> Result<(Arc<tempfile::NamedTempFile>, storage::Identity), StageError> {
+) -> Result<(Arc<tempfile::TempPath>, storage::Identity), StageError> {
     match &job.source {
         CapturedSource::Local { opened, staged, .. } => {
             if cancel.is_cancelled() {
@@ -1753,15 +1753,18 @@ fn stage_source(
                     S3Error::StaleSource { .. } => StageError::Stale(e.to_string()),
                     other => StageError::Failed(other.to_string()),
                 })?;
+            tmp.as_file_mut()
+                .flush()
+                .map_err(|e| StageError::Failed(format!("flushing staged S3 source: {e}")))?;
             let identity = storage::Identity::from_file(tmp.as_file_mut())
                 .map_err(|e| StageError::Failed(format!("identifying staged S3 source: {e:#}")))?;
-            Ok((Arc::new(tmp), identity))
+            Ok((Arc::new(tmp.into_temp_path()), identity))
         }
     }
 }
 
 struct RenderedStage {
-    file: tempfile::NamedTempFile,
+    file: tempfile::TempPath,
     width: u32,
     height: u32,
     bytes: u64,
@@ -1984,16 +1987,19 @@ fn render_to_staged_file(
     std::fs::create_dir_all(&env.staging_dir)
         .map_err(|e| RenderPhaseError::Failed(format!("creating staging dir: {e}")))?;
     let ext = job.output.format.extension();
-    let out_tmp = tempfile::Builder::new()
+    // Close the staging file handle before `export_job::run_with_backend`
+    // atomically replaces the path; Windows refuses to rename over an open handle.
+    let out_path = tempfile::Builder::new()
         .prefix("rawmakase-out-")
         .suffix(&format!(".{ext}"))
         .tempfile_in(&env.staging_dir)
-        .map_err(|e| RenderPhaseError::Failed(format!("creating output staging file: {e}")))?;
+        .map_err(|e| RenderPhaseError::Failed(format!("creating output staging file: {e}")))?
+        .into_temp_path();
 
     let noted = export_job::run_with_backend(
         export_photo,
         &job.output.settings,
-        out_tmp.path(),
+        &out_path,
         Replace::Overwrite,
         None,
         &env.backend,
@@ -2005,9 +2011,9 @@ fn render_to_staged_file(
     if let Some(over) = noted.over_limit {
         notices.push(over.to_string());
     }
-    let (bytes, sha256) = hash_file(out_tmp.path(), cancel).map_err(map_err)?;
+    let (bytes, sha256) = hash_file(&out_path, cancel).map_err(map_err)?;
     Ok(RenderedStage {
-        file: out_tmp,
+        file: out_path,
         width: noted.size.0,
         height: noted.size.1,
         bytes,
@@ -2018,7 +2024,7 @@ fn render_to_staged_file(
 }
 
 fn publish_local_file(
-    staged: tempfile::NamedTempFile,
+    staged: tempfile::TempPath,
     target: &ValidatedOutputPath,
     policy: WritePolicy,
 ) -> Result<()> {
@@ -2037,8 +2043,10 @@ fn publish_local_file(
     let mut sibling = tempfile::Builder::new()
         .prefix(".rawmakase-pub-")
         .tempfile_in(parent)?;
-    let mut src = std::fs::File::open(staged.path())?;
-    std::io::copy(&mut src, sibling.as_file_mut())?;
+    {
+        let mut src = std::fs::File::open(&staged)?;
+        std::io::copy(&mut src, sibling.as_file_mut())?;
+    }
     sibling.as_file_mut().sync_all()?;
     rawmakase_model::storage::persist(sibling, target.path(), replace)
         .with_context(|| format!("publishing output to {:?}", target.path().display()))?;
