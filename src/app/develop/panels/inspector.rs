@@ -164,7 +164,9 @@ impl Editor {
         let mut warning = self.view.clipping.overlay();
         for side in ClipSide::BOTH {
             let id = triangle_id(ui, side);
-            if ui.ctx().read_response(id).is_some_and(|r| r.hovered()) {
+            // Its last widget's enabled state, not this one's: a histogram disabled
+            // this frame (Before alone) hovers nothing.
+            if ui.is_enabled() && ui.ctx().read_response(id).is_some_and(|r| r.hovered()) {
                 match side {
                     ClipSide::Shadows => warning.shadows = true,
                     ClipSide::Highlights => warning.highlights = true,

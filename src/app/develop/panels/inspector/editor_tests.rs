@@ -1237,8 +1237,10 @@ fn hovering_the_highlight_triangle_tints_the_hdr_histogram() {
     let [r, g, b] = crate::rendered::HDR_STOP_COLORS[0];
     let first_stop = egui::Color32::from_rgb(r, g, b);
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(280., 200.));
+    let enabled = std::cell::Cell::new(true);
     let tinted = |e: &mut Editor, events: Vec<egui::Event>| {
         let mut hit = Rect::NOTHING;
+        let mut faded = 1.;
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(screen),
@@ -1251,7 +1253,9 @@ fn hovering_the_highlight_triangle_tints_the_hdr_histogram() {
                 let rect =
                     Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 96.));
                 hit = super::ClipTriangle::new(rect, super::ClipSide::Highlights).hit;
-                e.histogram_ui(ui);
+                faded = ui.visuals().disabled_alpha();
+                // As Before alone and a busy activity show the histogram: disabled.
+                ui.add_enabled_ui(enabled.get(), |ui| e.histogram_ui(ui));
                 e.finish_edit_frame(
                     edit,
                     crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
@@ -1259,11 +1263,12 @@ fn hovering_the_highlight_triangle_tints_the_hdr_histogram() {
             },
         );
         output.textures_delta.clear();
+        // A disabled histogram paints faded, as egui fades a disabled Ui.
         let filled = |fill: egui::Color32| {
-            output
-                .shapes
-                .iter()
-                .any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == fill))
+            output.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Rect(r)
+                    if r.fill == fill || r.fill == fill.gamma_multiply(faded))
+            })
         };
         (filled(within), filled(first_stop), hit)
     };
@@ -1298,6 +1303,13 @@ fn hovering_the_highlight_triangle_tints_the_hdr_histogram() {
         let (tint, stops, _) = tinted(&mut e, vec![egui::Event::PointerMoved(hit.center())]);
         assert!(tint, "the hovered triangle's warning tints the histogram");
         assert!(!stops, "and takes Visualize HDR's place");
+    }
+    // The histogram disabled under the resting pointer (Before alone, say): from its
+    // first frame, the triangle isn't hovered, and the photo shows Visualize HDR.
+    enabled.set(false);
+    for _ in 0..2 {
+        let (tint, stops, _) = tinted(&mut e, vec![egui::Event::PointerMoved(hit.center())]);
+        assert!(!tint && stops, "a disabled triangle isn't hovered");
     }
 }
 
