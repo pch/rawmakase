@@ -715,7 +715,8 @@ impl PreviewRenderer {
     }
     /// `out`, or for a threshold view of an HDR master the GPU port doesn't render,
     /// the CPU's master of the 100% region, or of the whole photo within the edge
-    /// (at full size for 0). A render superseded by then starts none.
+    /// (at full size for 0), its corners marked ([`quality::threshold_master`]). A
+    /// render superseded by then starts none.
     fn or_cpu_master(
         &self,
         out: Result<Rendering>,
@@ -729,11 +730,7 @@ impl PreviewRenderer {
                 cancel.check("Render superseded")?;
                 let recipe = recipe.checked()?;
                 let ai = self.ai.as_ref();
-                let master = match part {
-                    Ok(region) => super::render_hdr_region(image, &recipe, ai, region, cancel)?,
-                    Err(0) => super::render_hdr(image, &recipe, ai, 0, cancel)?,
-                    Err(edge) => super::render_hdr_preview(image, &recipe, ai, edge, cancel)?,
-                };
+                let master = quality::threshold_master(image, &recipe, ai, part, cancel)?;
                 Ok(Rendering::Master(Rendered {
                     width: master.width,
                     height: master.height,
@@ -1801,6 +1798,107 @@ mod tests {
                     view.pixels[0]
                 );
             }
+        }
+    }
+    /// An HDR master's threshold view leaves the corners outside the photo unclipped
+    /// too, though grain takes their white above graphics white: black in the
+    /// highlights' view and white in the shadows', at full size, at Fit, at 100% and
+    /// in a region's drag preview.
+    #[test]
+    fn an_hdr_threshold_view_shows_the_corners_outside_the_photo_unclipped() {
+        use crate::camera_profiles::CameraProfile;
+        use crate::rendered::ClipSide;
+        // A dark photo, which grain keeps below white.
+        let mut im = image(64, 48, 0.02);
+        im.metadata.cam_xyz = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let mut recipe = Recipe {
+            profile: CameraProfile::camera_matrix_default(&im.metadata).map(Arc::new),
+            sharpening: 1.,
+            ..Default::default()
+        };
+        recipe.hdr.enabled = true;
+        recipe.transform.rotate = 10.;
+        recipe.transform.scale = 0.8;
+        recipe.effects.grain = 0.8;
+        let valid = recipe.checked().unwrap();
+        super::super::check_hdr_master(&im, &valid).expect("the master renders");
+        let master = super::super::render_hdr(&im, &valid, None, 0, Cancel::NEVER).unwrap();
+        assert!(
+            master.pixels.iter().flatten().any(|v| *v > 1.),
+            "grain takes the corners' white above white"
+        );
+        let mut p = PreviewRenderer::default();
+        p.set_threshold_hdr(Some(super::super::HdrThreshold {
+            headroom: 2.,
+            visualize: false,
+        }));
+        for (side, unclipped) in [(ClipSide::Highlights, 0.), (ClipSide::Shadows, 1.)] {
+            p.set_threshold(Some(side));
+            let views = [
+                p.render(&im, &recipe, 0, None, Cancel::NEVER).unwrap(),
+                p.render(&im, &recipe, 32, None, Cancel::NEVER).unwrap(),
+                p.render(&im, &recipe, 0, Some([0, 0, 24, 20]), Cancel::NEVER)
+                    .unwrap(),
+                p.render_region_preview(&im, &recipe, [0, 0, 24, 20], Cancel::NEVER)
+                    .unwrap(),
+            ];
+            for (i, view) in views.iter().enumerate() {
+                // The dark photo's own channels crush; its corner, outside it, doesn't.
+                let judged = match side {
+                    ClipSide::Highlights => &view.pixels[..],
+                    ClipSide::Shadows => &view.pixels[..1],
+                };
+                let lit = judged.iter().flatten().filter(|v| **v != unclipped).count();
+                assert_eq!(lit, 0, "{side:?}, view {i}: {lit} lit");
+            }
+        }
+    }
+    /// An HDR master's threshold view marks the corners on the grid its master was
+    /// rendered on: a Fit of a photo whose reduced copy rounds to another size than
+    /// the full photo's layout shows. (The GPU's Fit, from a pyramid level, is
+    /// `an_hdr_threshold_view_on_the_gpu_marks_the_corners_on_its_grid`.)
+    #[test]
+    fn an_hdr_threshold_view_marks_the_corners_on_the_grid_it_rendered() {
+        use crate::camera_profiles::CameraProfile;
+        use crate::rendered::ClipSide;
+        let hdr = |w, h, value| {
+            let mut im = image(w, h, value);
+            im.metadata.cam_xyz = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+            let mut recipe = Recipe {
+                profile: CameraProfile::camera_matrix_default(&im.metadata).map(Arc::new),
+                sharpening: 0.,
+                exposure: 3.,
+                ..Default::default()
+            };
+            recipe.hdr.enabled = true;
+            recipe.transform.rotate = 10.;
+            (im, recipe)
+        };
+        let mut p = PreviewRenderer::default();
+        p.set_threshold_hdr(Some(super::super::HdrThreshold {
+            headroom: 2.,
+            visualize: false,
+        }));
+        p.set_threshold(Some(ClipSide::Highlights));
+        for (w, h, edge) in [(66, 34, 32), (128, 65, 48)] {
+            let (im, recipe) = hdr(w, h, 0.3);
+            let view = p.render(&im, &recipe, edge, None, Cancel::NEVER).unwrap();
+            let valid = recipe.checked().unwrap();
+            let master =
+                super::super::render_hdr_preview(&im, &valid, None, edge, Cancel::NEVER).unwrap();
+            assert_eq!((view.width, view.height), (master.width, master.height));
+            // What is lit is light above white, and some is; the resize's overshoot
+            // takes the corners' white above it along the photo's edge, which the
+            // view leaves out.
+            let above: Vec<bool> = master
+                .pixels
+                .iter()
+                .map(|p| p.iter().any(|v| *v > 1.))
+                .collect();
+            let lit: Vec<bool> = view.pixels.iter().map(|p| *p != [0.; 3]).collect();
+            assert!(lit.iter().any(|l| *l), "{w}x{h}: light above white");
+            let stray = (0..lit.len()).filter(|&i| lit[i] && !above[i]).count();
+            assert_eq!(stray, 0, "{w}x{h} at {edge}");
         }
     }
     /// The corners are those of the grid the render sampled: a Fit from a pyramid

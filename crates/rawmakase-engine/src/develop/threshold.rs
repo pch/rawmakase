@@ -49,7 +49,8 @@ pub(crate) fn view(prophoto: Rendered, side: ClipSide) -> Rendered {
 /// [`hdr_highlight`] color for the display's `judge.headroom`, or with Visualize
 /// HDR's color of its stop: Lightroom marks light above white this way, not each
 /// channel at SDR white, and judges the channels in ProPhoto primaries. The shadows' is
-/// [`view`]'s, on the master's channels in Melissa RGB ([`ClipSide::clips`]).
+/// [`view`]'s, on the master's channels in Melissa RGB ([`ClipSide::clips`]). A
+/// pixel [`mark_outside`] marked has no photo and shows unclipped in both.
 pub(crate) fn view_hdr(
     master: Rendered,
     side: ClipSide,
@@ -59,10 +60,13 @@ pub(crate) fn view_hdr(
     let color = |rgb: [u8; 3]| rgb.map(|c| f32::from(c) / 255.);
     let mut out = master;
     for p in &mut out.pixels {
+        let outside = p.iter().all(|v| v.is_nan());
         *p = match side {
+            // NaN is no channel: an outside pixel's brightest is 0.
             ClipSide::Highlights => {
                 hdr_highlight(*p, judge.headroom, peak, judge.visualize).map_or([0.; 3], color)
             }
+            ClipSide::Shadows if outside => [1.; 3],
             ClipSide::Shadows => p.map(|v| {
                 let melissa = crate::color::srgb_encode(v.max(0.));
                 if ClipSide::Shadows.clips(melissa) {

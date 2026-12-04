@@ -22,6 +22,10 @@ struct Params {
 @group(0) @binding(2) var<storage, read> weights: array<f32>;
 @group(0) @binding(3) var<uniform> p: Params;
 @group(0) @binding(4) var shown: texture_storage_2d<rgba16float, write>;
+// The developed samples' positions, as `develop.wgsl` reads them: below `OUTSIDE`
+// where there is no photo.
+@group(0) @binding(5) var<storage, read> positions: array<f32>;
+const OUTSIDE: f32 = -1e38;
 
 fn rgb(i: u32) -> vec3<f32> {
     return vec3(pixels[3u * i], pixels[3u * i + 1u], pixels[3u * i + 2u]);
@@ -112,11 +116,17 @@ fn present(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     c = vec3(roll_off(c.r, p.peak), roll_off(c.g, p.peak), roll_off(c.b, p.peak));
     if p.master != 0u {
-        // Each invocation reads and writes its own pixel only.
-        let i = 3u * ((p.crop_y + id.y) * p.width + p.crop_x + id.x);
-        pixels[i] = c.r;
-        pixels[i + 1u] = c.g;
-        pixels[i + 2u] = c.b;
+        // Each invocation reads and writes its own pixel only. Where the photo leaves
+        // none (a transform's corners), `OUTSIDE` marks it on the grid the develop
+        // pass sampled, which the read-back takes for `threshold::mark_outside`'s NaN
+        // (WGSL has no NaN constant).
+        let k = (p.crop_y + id.y) * p.width + p.crop_x + id.x;
+        if positions[2u * k] <= OUTSIDE {
+            c = vec3(OUTSIDE);
+        }
+        pixels[3u * k] = c.r;
+        pixels[3u * k + 1u] = c.g;
+        pixels[3u * k + 2u] = c.b;
         return;
     }
     let s = vec3(

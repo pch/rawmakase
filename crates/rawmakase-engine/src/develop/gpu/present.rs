@@ -370,6 +370,7 @@ impl Presenter {
                             },
                             count: None,
                         },
+                        storage(5, true),
                     ],
                 });
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -611,7 +612,7 @@ impl Processor {
     ) -> Result<HdrDone> {
         let device = self.device.clone();
         let mut encoder = device.create_command_encoder(&Default::default());
-        let (pixels, _) = self.record_develop(input, params, &mut encoder);
+        let (pixels, positions) = self.record_develop(input, params, &mut encoder);
         let presenter = self
             .presenter
             .get_or_insert_with(|| Presenter::new(&device));
@@ -713,6 +714,10 @@ impl Processor {
             })
             .collect();
         entries.push(wgpu::BindGroupEntry {
+            binding: 5,
+            resource: positions.as_entire_binding(),
+        });
+        entries.push(wgpu::BindGroupEntry {
             binding: 4,
             resource: wgpu::BindingResource::TextureView(&view),
         });
@@ -770,11 +775,15 @@ impl Processor {
         let pixels = {
             let bytes = staging.slice(..).get_mapped_range()?;
             let all = bytemuck::cast_slice::<u8, [f32; 3]>(&bytes);
+            // `present_hdr.wgsl` marks a pixel outside the photo with its finite
+            // `OUTSIDE`: the view's NaN ([`crate::develop::threshold`]).
+            let outside = |p: [f32; 3]| p[0] <= -1e37;
             (cy..cy + ch)
                 .flat_map(|row| {
                     let start = (row * width + cx) as usize;
                     all[start..start + cw as usize].iter().copied()
                 })
+                .map(|p| if outside(p) { [f32::NAN; 3] } else { p })
                 .collect()
         };
         staging.unmap();
