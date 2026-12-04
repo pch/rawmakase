@@ -351,6 +351,53 @@ fn hovering_a_profile_in_the_menu_previews_it() {
     assert_eq!(editor.settings_on_screen().profile, current);
 }
 
+/// Clicking a profile that the Profile menu is already previewing ends the
+/// preview and schedules a single render for the chosen edit, rather than
+/// scheduling once on preview teardown and a second time when the edit frame
+/// finishes.
+#[test]
+fn clicking_a_previewed_menu_profile_renders_once() {
+    use crate::app::testing::{centre, controls_frame, labelled, press_and_release};
+    let (ctx, mut editor) = editor();
+    let layout = crate::app::develop::panels::inspector::profile_menu::layout(
+        &editor.document.profiles,
+        &editor.document.profile_groups,
+        &editor.profile_menu,
+    );
+    let current = editor.document.edit.recipe().profile.clone();
+    let (title, other) = layout
+        .top
+        .iter()
+        .find(|(_, p)| !super::same(Some(p), current.as_ref()))
+        .map(|(t, p)| (t.clone(), (*p).clone()))
+        .expect("a second top-level profile");
+    controls_frame(&ctx, &mut editor, vec![]);
+    let tree = controls_frame(&ctx, &mut editor, vec![]);
+    let [down, up] = press_and_release(centre(&node(&tree, "Profile")));
+    controls_frame(&ctx, &mut editor, down);
+    controls_frame(&ctx, &mut editor, up);
+    let tree = controls_frame(&ctx, &mut editor, vec![]);
+    let at = centre(labelled(&tree, &title).expect("the menu is open"));
+    controls_frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(at)]);
+    std::thread::sleep(crate::app::presets::HOVER_PREVIEW);
+    controls_frame(&ctx, &mut editor, vec![]);
+    assert!(editor.presets.preview.is_some());
+    assert_eq!(editor.settings_on_screen().profile.as_ref(), Some(&other));
+
+    let before = editor.preview.task.id();
+    let [down, up] = press_and_release(at);
+    controls_frame(&ctx, &mut editor, down);
+    controls_frame(&ctx, &mut editor, up);
+    assert_eq!(editor.document.edit.recipe().profile.as_ref(), Some(&other));
+    assert!(editor.presets.preview.is_none());
+    assert!(editor.looks.menu_hover.is_none());
+    assert_eq!(
+        editor.preview.task.id(),
+        before + 1,
+        "choosing a previewed profile schedules one render, not two"
+    );
+}
+
 /// The Presets and Looks tabs end their own hovers in every frame the pointer
 /// is off them; that leaves the Profile menu's preview alone.
 #[test]
