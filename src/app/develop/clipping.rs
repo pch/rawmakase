@@ -3,7 +3,6 @@
 //! while the pointer stays there, and J turns both on or off. View state only,
 //! never saved with the edit.
 use crate::rendered::{ClipOverlay, Histogram};
-use eframe::egui::Color32;
 
 /// One end of the histogram.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,11 +81,11 @@ pub(in crate::app) fn clipped_share(counts: [u32; 3], total: u32) -> [bool; 3] {
     let total = total.max(1) as f32;
     counts.map(|n| n as f32 / total > CLIPPED_SHARE)
 }
-/// The triangle's color: the clipping channels mixed, white when all three
-/// clip, as Lightroom's; `None` when none clips.
-pub(in crate::app) fn indicator_color(channels: [bool; 3]) -> Option<Color32> {
-    let [r, g, b] = channels.map(|on| if on { 235 } else { 60 });
-    channels.contains(&true).then(|| Color32::from_rgb(r, g, b))
+/// The triangle's color as sRGB `[r, g, b]`: the clipping channels mixed, white
+/// when all three clip, as Lightroom's; `None` when none clips.
+pub(in crate::app) fn indicator_color(channels: [bool; 3]) -> Option<[u8; 3]> {
+    let rgb = channels.map(|on| if on { 235 } else { 60 });
+    channels.contains(&true).then_some(rgb)
 }
 
 #[cfg(test)]
@@ -166,17 +165,7 @@ mod tests {
         // 5 of 10,000 is under the visible share.
         assert_eq!(clipped_channels(&h, ClipSide::Shadows), [false; 3]);
         assert_eq!(indicator_color([false; 3]), None);
-        assert_eq!(
-            indicator_color([true, true, false]),
-            Some(Color32::from_rgb(235, 235, 60))
-        );
-        assert_eq!(
-            indicator_color([true; 3]),
-            Some(Color32::from_rgb(235, 235, 235))
-        );
+        assert_eq!(indicator_color([true, true, false]), Some([235, 235, 60]));
+        assert_eq!(indicator_color([true; 3]), Some([235, 235, 235]));
     }
 }
-
-#[cfg(test)]
-#[path = "clipping_editor_tests.rs"]
-mod editor_tests;

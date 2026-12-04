@@ -523,7 +523,7 @@ impl Editor {
     /// The 1:1 region of a photo with geometry `g` that the view shows, as `region`.
     pub(in crate::app) fn region_in(&self, g: &Geometry) -> Option<[u32; 4]> {
         self.render_zoom().render_region(
-            self.view.viewport,
+            [self.view.viewport.x, self.view.viewport.y],
             g.width,
             g.height,
             self.preview.last_region,

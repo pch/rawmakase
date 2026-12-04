@@ -7,6 +7,8 @@ pub(in crate::app) mod before_after;
 pub(in crate::app) mod camera_look;
 pub(in crate::app) mod camera_thumbnail;
 pub(in crate::app) mod clipping;
+#[cfg(test)]
+mod clipping_editor_tests;
 pub(in crate::app) mod curve_histogram;
 pub(in crate::app) mod editing;
 pub(in crate::app) mod hdr_histogram;

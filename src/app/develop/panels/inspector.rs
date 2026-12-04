@@ -269,9 +269,11 @@ impl Editor {
             let lit = match (&hdr, side) {
                 (None, _) => {
                     clipping::indicator_color(clipping::clipped_channels(&histogram, side))
+                        .map(|[r, g, b]| Color32::from_rgb(r, g, b))
                 }
                 (Some(h), ClipSide::Shadows) => {
                     clipping::indicator_color(clipping::clipped_share(h.shadows, h.total()))
+                        .map(|[r, g, b]| Color32::from_rgb(r, g, b))
                 }
                 (Some(h), ClipSide::Highlights) => match HdrHighlights::of(h, headroom) {
                     HdrHighlights::None => None,

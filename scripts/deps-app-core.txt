@@ -11,12 +11,15 @@
 #   orphan-rule E0116 when listed files move into a separate crate).
 # - Only add files here as they become clean; never remove a listed file to bypass
 #   the check.
+src/app/develop/clipping.rs
 src/app/develop/stand_in.rs
 src/app/develop/tools/live_brush.rs
+src/app/develop/tools/stroke_outline.rs
 src/app/develop/vectorscope.rs
 src/app/extensions/devices.rs
 src/app/file_ops/import/settings.rs
 src/app/image_buffer.rs
+src/app/library/availability.rs
 src/app/library/keyword_entry.rs
 src/app/library/map/tiles.rs
 src/app/library/previews/edits.rs
@@ -44,5 +47,6 @@ src/app/shell/keymap/key.rs
 src/app/shell/keymap/mod.rs
 src/app/shell/keymap/rules.rs
 src/app/task_core.rs
+src/app/view/zoom.rs
 src/app/worker/editable_preview.rs
 src/app/worker/latest.rs

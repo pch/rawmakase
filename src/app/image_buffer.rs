@@ -137,6 +137,14 @@ impl Rect2 {
         }
     }
 
+    pub(in crate::app) fn from_center_size(center: [f32; 2], size: [f32; 2]) -> Self {
+        let half = [size[0] * 0.5, size[1] * 0.5];
+        Self {
+            min: [center[0] - half[0], center[1] - half[1]],
+            max: [center[0] + half[0], center[1] + half[1]],
+        }
+    }
+
     pub(in crate::app) fn from_two_pos(a: [f32; 2], b: [f32; 2]) -> Self {
         Self {
             min: [a[0].min(b[0]), a[1].min(b[1])],
@@ -173,6 +181,17 @@ impl Rect2 {
 
     pub(in crate::app) fn height(self) -> f32 {
         self.max[1] - self.min[1]
+    }
+
+    pub(in crate::app) fn size(self) -> [f32; 2] {
+        [self.width(), self.height()]
+    }
+
+    pub(in crate::app) fn center(self) -> [f32; 2] {
+        [
+            (self.min[0] + self.max[0]) * 0.5,
+            (self.min[1] + self.max[1]) * 0.5,
+        ]
     }
 
     pub(in crate::app) fn left_top(self) -> [f32; 2] {
