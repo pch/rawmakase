@@ -1509,6 +1509,11 @@ impl crate::app::Editor {
         }
         let image = self.document.full()?;
         let recipe = self.effective_recipe();
+        // Before validating the whole recipe, its profile's tables included: the
+        // histogram's triangles ask every frame.
+        if !recipe.hdr.is_active() {
+            return None;
+        }
         crate::develop::check_hdr_master(image, &recipe.checked().ok()?).ok()?;
         let stops = (self.view.hdr_display.shown_headroom().log2() * 10.).round() / 10.;
         Some(crate::develop::HdrThreshold {
@@ -1590,11 +1595,14 @@ impl crate::app::Editor {
     /// HDR, which is judged by the display's headroom as the threshold view judges it.
     pub(in crate::app) fn hdr_overlay_due(&self) -> Result<HdrDue, &'static str> {
         let refuse = |no: bool, why| if no { Err(why) } else { Ok(()) };
+        // As [`Self::clipping_judges_master`], judged once.
+        let warning = self.view.clipping.overlay();
+        let judge = warning.any().then(|| self.hdr_threshold()).flatten();
         let marks = crate::app::develop::hdr_preview::Marks {
             visualize: self.view.visualize_hdr,
-            clipping: match self.clipping_judges_master() {
-                true => self.view.clipping.overlay(),
-                false => crate::rendered::ClipOverlay::NONE,
+            clipping: match judge {
+                Some(_) => warning,
+                None => crate::rendered::ClipOverlay::NONE,
             },
         };
         refuse(marks == Default::default(), "Visualize HDR is off")?;
@@ -1613,9 +1621,9 @@ impl crate::app::Editor {
         hdr_master_refused(&recipe, image)?;
         let g = Geometry::new(image, &recipe, 0);
         let max_edge = self.render_edges(&g).max_edge;
-        let headroom = match marks.clipping.highlights && !marks.visualize {
-            true => self.hdr_threshold().map_or(1., |judge| judge.headroom),
-            false => 1.,
+        let headroom = match judge {
+            Some(judge) if marks.clipping.highlights && !marks.visualize => judge.headroom,
+            _ => 1.,
         };
         let due = self.hdr_due_at(image, &recipe, self.region_in(&g), max_edge, headroom)?;
         Ok(HdrDue {
