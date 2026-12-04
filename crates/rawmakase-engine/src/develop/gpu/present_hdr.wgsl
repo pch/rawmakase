@@ -34,6 +34,10 @@ struct Params {
 @group(0) @binding(3) var<uniform> p: Params;
 @group(0) @binding(4) var shown: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(5) var view_out: texture_storage_2d<rgba8unorm, write>;
+// The developed samples' positions, as `develop.wgsl` reads them: below `OUTSIDE`
+// where a transformed photo leaves none, which the threshold view leaves unclipped.
+@group(0) @binding(6) var<storage, read> positions: array<f32>;
+const OUTSIDE: f32 = -1e38;
 
 fn rgb(i: u32) -> vec3<f32> {
     return vec3(pixels[3u * i], pixels[3u * i + 1u], pixels[3u * i + 2u]);
@@ -154,6 +158,10 @@ fn present(@builtin(global_invocation_id) id: vec3<u32>) {
         var judged = hdr_mark(c).rgb;
         if p.view == 2u {
             judged = select(vec3(0.0), vec3(1.0), c > vec3(p.low));
+        }
+        // No photo: black for the highlights, white for the shadows.
+        if !(positions[2u * ((p.crop_y + id.y) * p.width + p.crop_x + id.x)] > OUTSIDE) {
+            judged = vec3(f32(p.view == 2u));
         }
         textureStore(view_out, vec2(id.x, id.y), vec4(judged, 1.0));
         return;

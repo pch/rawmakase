@@ -388,6 +388,7 @@ impl Presenter {
                             },
                             count: None,
                         },
+                        storage(6, true),
                     ],
                 });
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -657,7 +658,7 @@ impl Processor {
     ) -> Result<HdrDone> {
         let device = self.device.clone();
         let mut encoder = device.create_command_encoder(&Default::default());
-        let (pixels, _) = self.record_develop(input, params, &mut encoder);
+        let (pixels, positions) = self.record_develop(input, params, &mut encoder);
         let presenter = self
             .presenter
             .get_or_insert_with(|| Presenter::new(&device));
@@ -804,6 +805,10 @@ impl Processor {
         entries.push(wgpu::BindGroupEntry {
             binding: 5,
             resource: wgpu::BindingResource::TextureView(&view_out),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 6,
+            resource: positions.as_entire_binding(),
         });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("HDR present bindings"),

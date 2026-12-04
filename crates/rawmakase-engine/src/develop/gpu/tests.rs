@@ -6192,8 +6192,8 @@ fn an_hdr_threshold_view_on_the_gpu_judges_the_cpu_master() -> Result<()> {
 /// the threshold view of an HDR master shows what [`view_hdr`] shows of the same GPU
 /// master read back, byte for byte, on every preview path (the whole photo, its Fit,
 /// a 100% region and that region's drag preview), at a headroom of 1, of 2 and past
-/// the limit, with Visualize HDR off and on. Its frame counts no histogram: the
-/// master's is measured apart.
+/// the limit, with Visualize HDR off and on, and with the corners of a turned photo
+/// unclipped. Its frame counts no histogram: the master's is measured apart.
 ///
 /// [`view_hdr`]: crate::develop::threshold::view_hdr
 #[test]
@@ -6217,6 +6217,12 @@ fn an_hdr_threshold_view_presented_on_the_gpu_matches_its_master_judged() -> Res
     };
     let mut recipes = hdr_recipes(&image);
     recipes[1].sharpening = 0.6;
+    // Turned and shrunk by the Transform panel: corners outside the photo, which both
+    // sides leave unclipped.
+    let mut turned = recipes[1].clone();
+    turned.transform.rotate = 10.;
+    turned.transform.scale = 0.8;
+    recipes.push(turned);
     let region = [37, 3, 150, 9];
     let opaque = |c: [u8; 3]| [c[0], c[1], c[2], 255];
     for (i, recipe) in recipes.iter().enumerate() {
