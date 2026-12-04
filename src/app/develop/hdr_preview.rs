@@ -450,6 +450,27 @@ fn render(job: &Job) -> anyhow::Result<Done> {
     let recipe = key.recipe.checked()?;
     let cancel = rawmakase_cancel::Cancel::new(&job.cancel);
     let ai = key.ai.as_ref();
+    // An overlay's master marks the pixels outside the photo, as a threshold view's
+    // does, so they are judged as no light; nothing reads its master back.
+    if job.slot.overlay() {
+        let part = match key.part {
+            Part::Whole(edge) => Err(edge),
+            Part::Region(region) => Ok(region),
+        };
+        let master = crate::develop::threshold_master(&job.image, &recipe, ai, part, cancel)?;
+        return Ok(Done {
+            key: key.clone(),
+            width: master.width,
+            height: master.height,
+            rgba: marks(
+                &master.pixels,
+                key.marks,
+                key.headroom(),
+                key.recipe.hdr.peak(),
+            ),
+            master: Master::default(),
+        });
+    }
     let master = match key.part {
         Part::Whole(edge) => {
             crate::develop::render_hdr_preview(&job.image, &recipe, ai, edge, cancel)?
@@ -458,20 +479,11 @@ fn render(job: &Job) -> anyhow::Result<Done> {
             crate::develop::render_hdr_region(&job.image, &recipe, ai, region, cancel)?
         }
     };
-    let rgba = match job.slot.overlay() {
-        true => marks(
-            &master.pixels,
-            key.marks,
-            key.headroom(),
-            key.recipe.hdr.peak(),
-        ),
-        false => encode(&master.pixels, key.headroom()),
-    };
     Ok(Done {
         key: key.clone(),
         width: master.width,
         height: master.height,
-        rgba,
+        rgba: encode(&master.pixels, key.headroom()),
         master: Master(master.pixels.iter().map(|p| p.map(half)).collect()),
     })
 }
@@ -483,7 +495,8 @@ fn render(job: &Job) -> anyhow::Result<Done> {
 /// view's color ([`crate::rendered::hdr_highlight`]): its stop's with Visualize HDR,
 /// otherwise the warning's for a display with `headroom`. A pixel whose channels are
 /// all crushed takes the shadows' warning color, as in SDR, judged in Melissa RGB.
-/// Each is opaque; the rest are clear, so the photo shows through.
+/// Each is opaque; the rest are clear, so the photo shows through, and so are pixels
+/// outside the photo, which the master marks NaN.
 pub(in crate::app) fn marks(
     pixels: &[[f32; 3]],
     marks: Marks,
@@ -494,7 +507,7 @@ pub(in crate::app) fn marks(
     let light = marks.visualize || marks.clipping.highlights;
     let crushed = |p: &[f32; 3]| {
         p.iter()
-            .all(|v| ClipSide::Shadows.clips(crate::color::srgb_encode(v.max(0.))))
+            .all(|v| !v.is_nan() && ClipSide::Shadows.clips(crate::color::srgb_encode(v.max(0.))))
     };
     pixels
         .iter()
@@ -706,6 +719,41 @@ mod tests {
         preview.request(Slot::OverlayWhole, key, image);
         let shown = finished(&preview, Slot::OverlayWhole).1.expect("J's marks");
         assert_eq!(shown.rgba, marks(&pixels, warned, 2., recipe.hdr.peak()));
+        let _ = preview.stop();
+    }
+
+    /// An overlay leaves the corners outside the photo clear, as the threshold view
+    /// shows them unclipped, though grain takes their white above graphics white:
+    /// the master it judges marks them, on the grid it rendered, at Fit and at 100%.
+    #[test]
+    fn an_overlay_leaves_the_corners_outside_the_photo_clear() {
+        let ctx = egui::Context::default();
+        let (_, image) =
+            crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), false);
+        let mut recipe = hdr_recipe();
+        recipe.transform.rotate = 10.;
+        recipe.transform.scale = 0.8;
+        recipe.effects.grain = 0.8;
+        let all = Marks {
+            visualize: false,
+            clipping: crate::rendered::ClipOverlay {
+                highlights: true,
+                shadows: true,
+            },
+        };
+        let mut preview = HdrPreview::new(ctx);
+        let parts = [
+            (Slot::OverlayWhole, Part::Whole(16)),
+            (Slot::OverlayRegion, Part::Region([0, 0, 6, 4])),
+        ];
+        for (slot, part) in parts {
+            for marks in [all, VISUALIZE] {
+                let key = Key::new(&image, &recipe, None, part, 1.).with_marks(marks);
+                preview.request(slot, key, image.clone());
+                let shown = finished(&preview, slot).1.expect("an overlay");
+                assert_eq!(shown.rgba[..4], [0; 4], "{part:?}, {marks:?}");
+            }
+        }
         let _ = preview.stop();
     }
 
@@ -975,6 +1023,11 @@ mod tests {
             pixel(5),
             [0.; 4],
             "one channel above the shadows' threshold"
+        );
+        assert_eq!(
+            marks(&[[f32::NAN; 3]], both, 2., 8.),
+            [0; 4],
+            "outside the photo"
         );
 
         let highlights = Marks {

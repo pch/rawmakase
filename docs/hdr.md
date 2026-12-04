@@ -338,7 +338,11 @@ master renders, on an SDR display too (all light above white red, as at headroom
 over the photo Develop renders (the edit, or Before alone); a side beside the edit
 shows its SDR rendition's warning (`Editor::hdr_side_refused`). Its key carries the
 display's headroom to a tenth of a stop, as the threshold view's does, while its
-highlights are judged by it. It is rendered on the CPU, so on a 40 MP photo the
+highlights are judged by it. Pixels outside the photo (a Transform or a panorama
+without a crop) are left clear, in Visualize HDR's overlay too, as the threshold view
+leaves them unclipped: the overlay's master marks them where it is made
+(`develop::threshold_master`), so grain or sharpening lifting their white above
+graphics white marks nothing. It is rendered on the CPU, so on a 40 MP photo the
 marks follow a slider about 1.4 s behind at Fit (Apple M1 Ultra, release build),
 and none show until the render for the edit as it is lands. Where Preview for SDR
 display is on, HDR is off or the master is refused (`check_hdr_master`), the warning
