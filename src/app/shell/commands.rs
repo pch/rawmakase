@@ -1213,7 +1213,7 @@ impl Editor {
                             .toggled(crate::app::develop::before_after::Compare::BeforeOnly),
                     ),
                     CameraThumbnail => self.toggle_camera_thumbnail(),
-                    Clipping => self.view.clipping.toggle_both(),
+                    Clipping => self.view.toggle_clipping_both(),
                     Zoom => self.toggle_zoom(),
                     Fit => self.set_zoom(0.),
                     Crop => self.view.toggle(Tool::Crop),

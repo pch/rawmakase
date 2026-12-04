@@ -9,9 +9,10 @@ pub(crate) fn unit_to_u16(v: f32) -> u16 {
     (v.clamp(0., 1.) * 65535. + 0.5) as u16
 }
 /// A channel at or above this clips in the highlights, and at or below
-/// [`SHADOW_CLIP`] in the shadows. Both are rendered output values (encoded
-/// sRGB, 0–1) before any monitor profile, so the display never changes what
-/// counts as clipped. The GPU's `present.wgsl` uses the same values.
+/// [`SHADOW_CLIP`] in the shadows. Both are Melissa RGB values (0–1,
+/// [`crate::color::melissa`]) of the photo's ProPhoto render, as Lightroom judges
+/// its histogram and clipping, before any monitor profile, so the display never
+/// changes what counts as clipped. The GPU's `present.wgsl` uses the same values.
 pub const HIGHLIGHT_CLIP: f32 = 0.999;
 /// See [`HIGHLIGHT_CLIP`].
 pub const SHADOW_CLIP: f32 = 0.001;
@@ -25,6 +26,37 @@ pub enum ClipSide {
 }
 impl ClipSide {
     pub const BOTH: [Self; 2] = [Self::Shadows, Self::Highlights];
+    /// Whether a channel clips at this end: at or above [`HIGHLIGHT_CLIP`], or at or
+    /// below [`SHADOW_CLIP`]. Lightroom judges a channel of Melissa RGB
+    /// ([`crate::color::melissa`]), whose curve is sRGB's, against the same values.
+    pub fn clips(self, channel: f32) -> bool {
+        match self {
+            Self::Highlights => channel >= HIGHLIGHT_CLIP,
+            Self::Shadows => channel <= SHADOW_CLIP,
+        }
+    }
+    /// The cutoff of a Melissa RGB channel at this end, expressed in ROMM-encoded
+    /// ProPhoto: the warnings' value in the sRGB curve, encoded again. Both curves
+    /// rise, so judging a ROMM channel against it ([`Self::clips_romm`]) takes one
+    /// comparison instead of a conversion per channel, and agrees with
+    /// [`Self::clips`] of the channel's Melissa value but within the conversion's
+    /// rounding, a float or so at the cutoff.
+    pub fn romm_cutoff(self) -> f32 {
+        use crate::color::{OutputSpace, srgb_decode};
+        let melissa = match self {
+            Self::Highlights => HIGHLIGHT_CLIP,
+            Self::Shadows => SHADOW_CLIP,
+        };
+        OutputSpace::ProPhoto.encode(srgb_decode(melissa))
+    }
+    /// Whether a ROMM-encoded channel clips at this end, given its
+    /// [`Self::romm_cutoff`].
+    pub fn clips_romm(self, romm: f32, cutoff: f32) -> bool {
+        match self {
+            Self::Highlights => romm >= cutoff,
+            Self::Shadows => romm <= cutoff,
+        }
+    }
 }
 
 /// Per channel, how many pixels clip: at or above [`HIGHLIGHT_CLIP`], at or
@@ -52,6 +84,14 @@ impl Histogram {
     pub fn total(&self) -> u32 {
         self.bins[1].iter().sum()
     }
+    /// Counts one pixel.
+    pub fn add(&mut self, pixel: [f32; 3]) {
+        for (c, v) in pixel.into_iter().enumerate() {
+            self.bins[c][(v.clamp(0., 1.) * 255.) as usize] += 1;
+            self.clipped.highlights[c] += ClipSide::Highlights.clips(v) as u32;
+            self.clipped.shadows[c] += ClipSide::Shadows.clips(v) as u32;
+        }
+    }
 }
 impl Default for Histogram {
     fn default() -> Self {
@@ -77,24 +117,16 @@ impl ClipOverlay {
     pub fn any(self) -> bool {
         self.shadows || self.highlights
     }
-    /// The warning color shown instead of this rendered pixel, if any.
-    pub fn color(self, pixel: [f32; 3]) -> Option<[u8; 3]> {
-        if self.highlights && pixel.iter().any(|v| *v >= HIGHLIGHT_CLIP) {
-            Some(Self::HIGHLIGHT_COLOR)
-        } else if self.shadows && pixel.iter().all(|v| *v <= SHADOW_CLIP) {
-            Some(Self::SHADOW_COLOR)
-        } else {
-            None
-        }
-    }
-    /// Paints the warnings into `rgb`, the display bytes of `pixels`.
-    pub fn paint(self, rgb: &mut [u8], pixels: &[[f32; 3]]) {
+    /// Paints the warnings into `rgb`, the display bytes of the photo `judged` judged.
+    pub fn paint(self, rgb: &mut [u8], judged: &Judged) {
         if !self.any() {
             return;
         }
-        for (p, orig) in rgb.as_chunks_mut::<3>().0.iter_mut().zip(pixels) {
-            if let Some(color) = self.color(*orig) {
-                *p = color;
+        for (p, &clips) in rgb.as_chunks_mut::<3>().0.iter_mut().zip(&judged.clips) {
+            if self.highlights && clips & Judged::HIGHLIGHTS != 0 {
+                *p = Self::HIGHLIGHT_COLOR;
+            } else if self.shadows && clips & Judged::SHADOWS != 0 {
+                *p = Self::SHADOW_COLOR;
             }
         }
     }
@@ -102,6 +134,96 @@ impl ClipOverlay {
     pub fn shader_flags(self) -> u32 {
         self.highlights as u32 | (self.shadows as u32) << 1
     }
+}
+
+/// A channel of an HDR master above graphics white, by whether the display shows
+/// it, as Lightroom's HDR readout marks it: orange where the display's headroom
+/// reaches it, red beyond the headroom or flattened at the HDR limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HdrLight {
+    Within,
+    Beyond,
+}
+impl HdrLight {
+    /// The color light within the display's headroom is marked with, encoded sRGB.
+    pub const WITHIN_COLOR: [u8; 3] = [235, 160, 40];
+    /// The color light beyond the headroom or at the limit is marked with.
+    pub const BEYOND_COLOR: [u8; 3] = [230, 56, 48];
+    /// How `v`, a master's channel (linear, 1 = graphics white) after the HDR limit's
+    /// `peak`, shows on a display with `headroom` (linear, 1 = none); `None` at or
+    /// below white.
+    pub fn of(v: f32, headroom: f32, peak: f32) -> Option<Self> {
+        let beyond = v > headroom || v >= HIGHLIGHT_CLIP * peak;
+        (v > 1.).then_some(if beyond { Self::Beyond } else { Self::Within })
+    }
+    pub fn color(self) -> [u8; 3] {
+        match self {
+            Self::Within => Self::WITHIN_COLOR,
+            Self::Beyond => Self::BEYOND_COLOR,
+        }
+    }
+}
+
+/// Visualize HDR's colors for light 0–1, 1–2, 2–3 and 3 or more stops above SDR
+/// white: cyan, blue, purple and magenta, the order Lightroom's overlay uses (its
+/// values aren't published), encoded sRGB.
+pub const HDR_STOP_COLORS: [[u8; 3]; 4] = [
+    [0, 224, 255],
+    [40, 110, 255],
+    [150, 70, 255],
+    [255, 50, 220],
+];
+/// The [`HDR_STOP_COLORS`] index for light `stops` above SDR white, `None` at or
+/// below it. White itself reaches a few millionths above 1 through a primaries'
+/// matrix, so the first thousandth of a stop counts as white.
+pub fn hdr_stop_color(stops: f32) -> Option<usize> {
+    (stops > 1e-3).then(|| (stops.ceil() as usize).clamp(1, 4) - 1)
+}
+
+/// The color Lightroom marks a pixel of an HDR master with above graphics white, in
+/// a slider's threshold view, the clipping warning (J) and Visualize HDR: by its
+/// brightest channel of `master` (linear ProPhoto, 1 = graphics white, after the HDR
+/// limit's `peak`), in [`HdrLight::color`] for a display with `headroom`, or with
+/// `visualize` its stop's color. `None` at or below white. ProPhoto's channels need no
+/// primaries' tolerance at white, so light just above it takes the first stop.
+pub fn hdr_highlight(
+    master: [f32; 3],
+    headroom: f32,
+    peak: f32,
+    visualize: bool,
+) -> Option<[u8; 3]> {
+    let top = master
+        .into_iter()
+        .filter(|v| v.is_finite())
+        .fold(0f32, f32::max);
+    match visualize {
+        true => (top > 1.).then(|| HDR_STOP_COLORS[hdr_stop_color(top.log2()).unwrap_or(0)]),
+        false => HdrLight::of(top, headroom, peak).map(HdrLight::color),
+    }
+}
+
+/// The color the clipping warning (J) or Visualize HDR's overlay marks a pixel of an
+/// HDR master with (linear ProPhoto, 1 = graphics white, after the limit's `peak`), as
+/// Lightroom draws them while its SDR preview is off: light above white as
+/// [`hdr_highlight`] colors it when `highlights` or `visualize`, otherwise the
+/// shadows' warning color where all three channels are crushed when `shadows`, judged
+/// in Melissa RGB as in SDR. `None` leaves the pixel clear, as it does one outside the
+/// photo, which the master marks NaN.
+pub fn hdr_clipping_mark(
+    master: [f32; 3],
+    highlights: bool,
+    shadows: bool,
+    visualize: bool,
+    headroom: f32,
+    peak: f32,
+) -> Option<[u8; 3]> {
+    let crushed = master
+        .iter()
+        .all(|v| !v.is_nan() && ClipSide::Shadows.clips(crate::color::srgb_encode(v.max(0.))));
+    (highlights || visualize)
+        .then(|| hdr_highlight(master, headroom, peak, visualize))
+        .flatten()
+        .or((shadows && crushed).then_some(ClipOverlay::SHADOW_COLOR))
 }
 
 #[derive(Clone)]
@@ -125,16 +247,78 @@ impl Rendered {
             .map(|v| unit_to_u16(*v))
             .collect()
     }
+    /// Its values counted as they are encoded.
     pub fn histogram(&self) -> Histogram {
         let mut h = Histogram::EMPTY;
         for p in &self.pixels {
-            for (c, &v) in p.iter().enumerate() {
-                h.bins[c][(v.clamp(0., 1.) * 255.) as usize] += 1;
-                h.clipped.highlights[c] += (v >= HIGHLIGHT_CLIP) as u32;
-                h.clipped.shadows[c] += (v <= SHADOW_CLIP) as u32;
-            }
+            h.add(*p);
         }
         h
+    }
+}
+
+/// The photo judged in Melissa RGB, from its render in ProPhoto, as the threshold
+/// view judges it (docs/color-pipeline.md#display): its histogram, and per pixel
+/// which clipping warnings ([`ClipOverlay`]) it gets. A color beyond sRGB is
+/// clipped only by the conversion to sRGB, so neither counts nor paints it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Judged {
+    pub histogram: Box<Histogram>,
+    /// Per pixel, [`Self::HIGHLIGHTS`] and [`Self::SHADOWS`].
+    clips: Vec<u8>,
+}
+impl Judged {
+    /// A channel clips in the highlights.
+    const HIGHLIGHTS: u8 = 1;
+    /// All three channels clip in the shadows.
+    const SHADOWS: u8 = 2;
+    /// `romm`, a render encoded in ProPhoto (ROMM RGB), judged. A pixel outside the
+    /// photo (NaN) is neither counted nor painted.
+    pub fn of(romm: &[[f32; 3]]) -> Self {
+        use crate::color::{OutputSpace, srgb_decode};
+        // ROMM's curve and Melissa's both rise, so a channel's Melissa bin and
+        // clipping follow from where its ROMM value falls among the bins' edges and
+        // the thresholds, re-encoded as ROMM once, rather than from converting every
+        // channel ([`crate::color::melissa`]), which took most of the time.
+        let to_romm = |melissa: f32| OutputSpace::ProPhoto.encode(srgb_decode(melissa));
+        let (high, low) = (
+            ClipSide::Highlights.romm_cutoff(),
+            ClipSide::Shadows.romm_cutoff(),
+        );
+        let clipped = |side: ClipSide, v: f32| match side {
+            ClipSide::Highlights => side.clips_romm(v, high),
+            ClipSide::Shadows => side.clips_romm(v, low),
+        };
+        // A channel's bin by its ROMM value rounded to 16 bits: a value within
+        // 1/65535 of a bin's edge may land in the bin beside it, which no histogram
+        // shows; the clipping thresholds compare the value itself.
+        static BINS: std::sync::OnceLock<Box<[u8; 65536]>> = std::sync::OnceLock::new();
+        let bins = BINS.get_or_init(|| {
+            let edges: [f32; 255] = std::array::from_fn(|k| to_romm((k + 1) as f32 / 255.));
+            let mut bins = Box::new([0; 65536]);
+            for (i, b) in bins.iter_mut().enumerate() {
+                *b = edges.partition_point(|e| *e <= i as f32 / 65535.) as u8;
+            }
+            bins
+        });
+        let mut histogram = Box::new(Histogram::EMPTY);
+        let clips = romm
+            .iter()
+            .map(|p| {
+                // No photo there, as Lightroom leaves out a transformed photo's corners.
+                if p.iter().any(|v| v.is_nan()) {
+                    return 0;
+                }
+                for (c, &v) in p.iter().enumerate() {
+                    histogram.bins[c][bins[unit_to_u16(v) as usize] as usize] += 1;
+                    histogram.clipped.highlights[c] += clipped(ClipSide::Highlights, v) as u32;
+                    histogram.clipped.shadows[c] += clipped(ClipSide::Shadows, v) as u32;
+                }
+                (p.iter().any(|v| clipped(ClipSide::Highlights, *v)) as u8 * Self::HIGHLIGHTS)
+                    | (p.iter().all(|v| clipped(ClipSide::Shadows, *v)) as u8 * Self::SHADOWS)
+            })
+            .collect();
+        Self { histogram, clips }
     }
 }
 
@@ -296,17 +480,21 @@ pub const HDR_BINS_PER_STOP: usize = 32;
 /// How many stops above graphics white an [`HdrHistogram`] holds: the largest HDR
 /// limit ([`crate::model::hdr::LIMIT_RANGE`]).
 pub const HDR_HISTOGRAM_STOPS: usize = 8;
+/// How many stops above graphics white an HDR histogram shows, whatever the HDR
+/// limit, as Lightroom Classic 15.6's does: light past them piles at its right end
+/// and lights its highlight triangle.
+pub const HDR_SHOWN_STOPS: f32 = 4.;
 const HDR_BINS: usize = HDR_BINS_PER_STOP * HDR_HISTOGRAM_STOPS;
 /// The most a channel of graphics white reaches through a primaries conversion's
 /// rounding: values up to it count as white, not as light above it.
-const WHITE_ROUNDING: f32 = 1.001;
+pub const WHITE_ROUNDING: f32 = 1.001;
 
 /// An HDR master's histogram, as Lightroom divides it: channels at or below graphics
 /// white by their sRGB-encoded value, as [`Histogram`] bins the SDR rendition, and
 /// channels above it by stops above white. Channels are the master's in linear sRGB
 /// primaries, as the HDR preview shows them; negative values count as 0. Nothing in
 /// it depends on a display: headroom is applied by whoever draws it
-/// ([`HdrHistogram::above`]).
+/// ([`HdrHistogram::above`], [`HdrHistogram::brightest`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct HdrHistogram {
     /// 256 bins per channel from 0 to graphics white, by sRGB-encoded value.
@@ -322,6 +510,12 @@ pub struct HdrHistogram {
     pub at_limit: [u32; 3],
     /// The master's HDR limit, in stops above graphics white.
     pub limit: f32,
+    /// Per channel, the pixels past [`HDR_SHOWN_STOPS`] above white, beyond the
+    /// rounding a primaries conversion adds to light at it.
+    pub past_shown: [u32; 3],
+    /// The brightest channel counted above [`WHITE_ROUNDING`] (linear, 1 = graphics
+    /// white); 0 when none is.
+    pub brightest: f32,
 }
 impl HdrHistogram {
     /// The number of pixels counted.
@@ -348,7 +542,10 @@ impl HdrImage {
             shadows: [0; 3],
             at_limit: [0; 3],
             limit: self.peak.log2(),
+            past_shown: [0; 3],
+            brightest: 0.,
         };
+        let past_shown = HDR_SHOWN_STOPS.exp2() * WHITE_ROUNDING;
         let top = HIGHLIGHT_CLIP * self.peak;
         for p in &self.pixels {
             for (c, &v) in p.iter().enumerate() {
@@ -365,6 +562,8 @@ impl HdrImage {
                 } else {
                     let bin = (v.log2() * HDR_BINS_PER_STOP as f32) as usize;
                     h.hdr[c][bin.min(HDR_BINS - 1)] += 1;
+                    h.past_shown[c] += (v > past_shown) as u32;
+                    h.brightest = h.brightest.max(v);
                 }
             }
         }
@@ -375,6 +574,105 @@ impl HdrImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Melissa RGB is ProPhoto's primaries with the sRGB curve: ROMM's black, mid
+    /// grey and white land on sRGB's, and a channel clips at the warnings' values.
+    #[test]
+    fn a_melissa_channel_clips_at_the_warnings_values() {
+        use crate::color::{OutputSpace, melissa, srgb_decode};
+        let romm = |v: f32| OutputSpace::ProPhoto.encode(srgb_decode(v));
+        let m = melissa([romm(0.), romm(0.5), romm(1.)]);
+        for (got, want) in m.iter().zip([0., 0.5, 1.]) {
+            assert!((got - want).abs() < 1e-5, "{m:?}");
+        }
+        assert!(ClipSide::Highlights.clips(HIGHLIGHT_CLIP));
+        assert!(!ClipSide::Highlights.clips(0.995));
+        assert!(ClipSide::Shadows.clips(SHADOW_CLIP));
+        assert!(!ClipSide::Shadows.clips(0.004));
+    }
+
+    /// A ROMM channel clips at the cutoff and not one float short of it, and on
+    /// either side of it agrees with its Melissa value judged by [`ClipSide::clips`].
+    #[test]
+    fn a_romm_channel_clips_at_its_cutoff() {
+        use crate::color::melissa;
+        for side in ClipSide::BOTH {
+            let cutoff = side.romm_cutoff();
+            // One float toward unclipped: down from a highlight, up from a shadow.
+            let short = match side {
+                ClipSide::Highlights => f32::from_bits(cutoff.to_bits() - 1),
+                ClipSide::Shadows => f32::from_bits(cutoff.to_bits() + 1),
+            };
+            assert!(side.clips_romm(cutoff, cutoff), "{side:?}");
+            assert!(!side.clips_romm(short, cutoff), "{side:?}");
+            let away = |step: f32| match side {
+                ClipSide::Highlights => cutoff * (1. + step),
+                ClipSide::Shadows => cutoff * (1. - step),
+            };
+            for v in [away(1e-4), away(-1e-4)] {
+                assert_eq!(
+                    side.clips_romm(v, cutoff),
+                    side.clips(melissa([v; 3])[0]),
+                    "{side:?} {v}"
+                );
+            }
+        }
+    }
+
+    /// The photo is judged in Melissa RGB, from its ProPhoto render, as the threshold
+    /// view judges it: a saturated green beyond sRGB, which sRGB crushes in red, clips
+    /// nowhere, while a red blown past ProPhoto's red clips there. A pixel outside
+    /// the photo (NaN) is neither counted nor painted.
+    #[test]
+    fn the_photo_is_judged_in_melissa_rgb() {
+        use crate::color::OutputSpace;
+        let romm = |linear_srgb| OutputSpace::ProPhoto.from_srgb_linear(linear_srgb);
+        let judged = Judged::of(&[
+            romm([-0.05, 0.4, 0.05]),
+            romm([2., 0.1, 0.05]),
+            romm([0.; 3]),
+            [f32::NAN; 3],
+        ]);
+        let h = *judged.histogram;
+        assert_eq!(h.total(), 3, "the pixel outside the photo is left out");
+        assert_eq!(h.clipped.highlights, [1, 0, 0]);
+        assert_eq!(h.clipped.shadows, [1, 1, 1], "black alone");
+        assert_eq!(h.bins[0][0], 1, "the green's red is binned in Melissa");
+        let mut rgb = vec![128; 12];
+        ClipOverlay {
+            shadows: true,
+            highlights: true,
+        }
+        .paint(&mut rgb, &judged);
+        assert_eq!(rgb[..3], [128; 3], "the green");
+        assert_eq!(rgb[3..6], ClipOverlay::HIGHLIGHT_COLOR);
+        assert_eq!(rgb[6..9], ClipOverlay::SHADOW_COLOR);
+        assert_eq!(rgb[9..], [128; 3], "outside the photo");
+    }
+
+    /// Judging the ROMM values against thresholds and bin edges re-encoded as ROMM
+    /// counts as converting every channel to Melissa RGB does: the clipped counts
+    /// exactly, the bins but for the few values within 1/65535 of an edge.
+    #[test]
+    fn judging_romm_values_counts_as_their_melissa_values() {
+        let romm: Vec<[f32; 3]> = (0..=4000)
+            .map(|i| {
+                let v = i as f32 / 4000.;
+                [v, v * v, 1. - v]
+            })
+            .collect();
+        let mut melissa = Histogram::EMPTY;
+        for p in &romm {
+            melissa.add(crate::color::melissa(*p));
+        }
+        let judged = *Judged::of(&romm).histogram;
+        assert_eq!(judged.clipped, melissa.clipped);
+        for (a, b) in judged.bins.iter().zip(&melissa.bins) {
+            let moved: u32 = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).sum();
+            // Each value in another bin counts twice: out of one, into the other.
+            assert!(moved <= 10, "{moved} counts in another bin");
+        }
+    }
 
     fn rendered(pixels: &[[f32; 3]]) -> Rendered {
         Rendered {
@@ -403,11 +701,15 @@ mod tests {
 
     #[test]
     fn each_clipping_overlay_paints_only_its_own_end() {
+        use crate::color::{OutputSpace, srgb_decode};
+        // Melissa values, as the ProPhoto render encodes them.
         let pixels = [[1.0, 0.2, 0.2], [0.0, 0.0, 0.0], [0.0, 0.5, 0.0]];
         let out = rendered(&pixels);
+        let judged =
+            Judged::of(&pixels.map(|p| p.map(|v| OutputSpace::ProPhoto.encode(srgb_decode(v)))));
         let painted = |overlay: ClipOverlay| {
             let mut rgb = out.rgb8();
-            overlay.paint(&mut rgb, &out.pixels);
+            overlay.paint(&mut rgb, &judged);
             rgb
         };
         let plain = out.rgb8();
@@ -465,6 +767,27 @@ mod tests {
         assert_eq!(h.above(0.), [3; 3]);
         assert_eq!(h.above(-1.), [3; 3]);
         assert_eq!(h.above(8.), [0; 3]);
+        // Nothing past the four stops shown, the top at the limit included; the
+        // brightest channel is the one at the limit.
+        assert_eq!(h.past_shown, [0; 3]);
+        assert!((h.brightest - 15.99).abs() < 0.05, "{}", h.brightest);
+        let past = HdrImage {
+            width: 2,
+            height: 1,
+            pixels: vec![[16.; 3], [16.5, 0.5, 0.5]],
+            peak: 256.,
+        }
+        .histogram();
+        // A neutral channel at four stops is no further, through the rounding.
+        assert_eq!(past.past_shown, [1, 0, 0]);
+        let dim = HdrImage {
+            width: 1,
+            height: 1,
+            pixels: vec![[0.5; 3]],
+            peak: 16.,
+        }
+        .histogram();
+        assert_eq!(dim.brightest, 0., "none above white");
         // Light beyond the bins' 8 stops lands in the last; a pixel that isn't a
         // number counts as black.
         let bright = HdrImage {

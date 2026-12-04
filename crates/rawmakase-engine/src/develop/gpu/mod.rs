@@ -139,8 +139,8 @@ pub(crate) use develop::Input;
 pub use export::{
     EXPORT_GPU_ENV, ExportBackend, ExportBackendPolicy, ExportBackendStatus, ExportFallbackKind,
 };
-pub(crate) use present::Finish;
 pub use present::{Display, Frame, HdrFrame, MonitorLut, Slot, TextureLease, WeakTextureId};
+pub(crate) use present::{Finish, READ_BACK};
 pub(crate) use resident::ResidentPhoto;
 
 /// Held by shared-surface previews while they submit work, and exclusively while

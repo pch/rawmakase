@@ -62,7 +62,7 @@ pub(crate) fn render_base(
     space: crate::color::OutputSpace,
 ) -> Result<(Rendered, Option<Arc<MaskWeights>>)> {
     ensure!(
-        stages.as_ref().is_none_or(|s| s.space == space),
+        stages.as_ref().is_none_or(|s| s.space() == space),
         "A preview renders in its stages' space"
     );
     let mut base = r.clone();
@@ -156,7 +156,7 @@ pub(crate) fn render_display(
     cancel: Cancel<'_>,
     stages: &mut crate::develop::preview_renderer::Stages,
 ) -> Result<Option<crate::develop::quality::Rendering>> {
-    use crate::develop::quality::{Output, Rendering};
+    use crate::develop::quality::Rendering;
     let Some(display) = stages.display else {
         return Ok(None);
     };
@@ -174,6 +174,7 @@ pub(crate) fn render_display(
     let Some(mut params) = params else {
         return Ok(None);
     };
+    params.space = stages.space();
     let key = crate::develop::stage_cache::SampleKey::new(toned, &base, g, region, spread);
     let samples = stages.cache.samples.get_or_try(key, Samples::bytes, || {
         sample_region(im, &base, g, region, spread, cancel)
@@ -205,17 +206,46 @@ pub(crate) fn render_display(
         Some(&mut *stages.backend),
         cancel,
     )?;
+    use crate::develop::preview_renderer::MasterView;
     Ok(match stages.hdr {
+        Some(_) if let Some(view) = stages.backend.master => match view {
+            MasterView::ReadBack => stages
+                .backend
+                .master_hdr(&samples, &params, finished, finish, cancel)
+                .map(Rendering::Master),
+            MasterView::Presented(side, judge) => stages
+                .backend
+                .present_hdr_view(
+                    &samples, &params, finished, finish, display, side, judge, cancel,
+                )
+                .map(|f| Rendering::Frame(Box::new(f))),
+        },
         Some(headroom) => stages
             .backend
             .present_hdr(
-                &samples, &params, finished, finish, display, headroom, cancel,
+                &samples,
+                &params,
+                finished,
+                finish,
+                display,
+                headroom,
+                stages.hdr_marks,
+                cancel,
             )
             .map(|f| Rendering::Hdr(Box::new(f))),
         None => stages
             .backend
-            .present(&samples, &params, finished, finish, display, cancel)
-            .map(|f| Rendering::Sdr(Output::Frame(Box::new(f)))),
+            .present(
+                &samples,
+                &params,
+                finished,
+                finish,
+                display,
+                stages.threshold,
+                stages.histogram,
+                cancel,
+            )
+            .map(|f| Rendering::Frame(Box::new(f))),
     })
 }
 /// Weights of the recipe's active masks over `region` of `g`, rendered from `toned`'s
@@ -411,22 +441,19 @@ pub(crate) fn sample_region(
             }
             let x = x0 + i as u32 % w;
             let y = y0 + i as u32 / w;
-            let [sx, sy] = g.source(
+            let Some(([sx, sy], pos)) = photo_position(
+                &im,
+                warp.as_ref(),
+                g,
                 (x as f32 + 0.5) / g.width as f32,
                 (y as f32 + 0.5) / g.height as f32,
-            );
-            if g.outside(sx, sy) {
+            ) else {
                 return ([1.; 3], [f32::NAN; 2]);
-            }
-            let (p, pos) = match &warp {
-                Some(w) => (w.sample(im, sx, sy, spread), w.map.forward(sx, sy)),
-                None => (footprint_sample(im, sx, sy, spread), [sx, sy]),
             };
-            // Where the file has no image (a panorama's empty corners), white,
-            // as outside the photo.
-            if im.empty_at(pos[0], pos[1]) {
-                return ([1.; 3], [f32::NAN; 2]);
-            }
+            let p = match &warp {
+                Some(w) => w.sample(im, sx, sy, spread),
+                None => footprint_sample(im, sx, sy, spread),
+            };
             (p, pos)
         })
         .unzip();
@@ -575,6 +602,52 @@ pub(crate) fn camera_samples(
         pixels,
     })
 }
+/// Where output position (`x`, `y`), 0–1 of `g`'s frame, reads the photo: its
+/// position in the photo as recorded, which a sample is taken around, and the file's
+/// position after lens correction. `None` outside the photo, which renders white: where
+/// a transform or manual distortion leaves no source pixel, or where the file has no
+/// image (a panorama's empty corners).
+fn photo_position(
+    im: &CameraImage,
+    warp: Option<&LensWarp>,
+    g: &Geometry,
+    x: f32,
+    y: f32,
+) -> Option<([f32; 2], [f32; 2])> {
+    let [sx, sy] = g.source(x, y);
+    if g.outside(sx, sy) {
+        return None;
+    }
+    let pos = warp.map_or([sx, sy], |w| w.map.forward(sx, sy));
+    (!im.empty_at(pos[0], pos[1])).then_some(([sx, sy], pos))
+}
+/// Which pixels of `region` of `g`'s output, sampled from `im`, lie outside the photo
+/// ([`photo_position`]), row by row: the pixels [`sample_region`] makes white.
+pub(crate) fn outside_photo(
+    im: &CameraImage,
+    r: &Recipe,
+    g: &Geometry,
+    region: [u32; 4],
+) -> Vec<bool> {
+    let [x0, y0, w, h] = region;
+    let n = w as usize * h as usize;
+    if !g.uncovers() && im.metadata.coverage.is_none() {
+        return vec![false; n];
+    }
+    let warp = LensWarp::new(im, r);
+    (0..n)
+        .into_par_iter()
+        .map(|i| {
+            let x = x0 + i as u32 % w;
+            let y = y0 + i as u32 / w;
+            let (x, y) = (
+                (x as f32 + 0.5) / g.width as f32,
+                (y as f32 + 0.5) / g.height as f32,
+            );
+            photo_position(im, warp.as_ref(), g, x, y).is_none()
+        })
+        .collect()
+}
 #[allow(clippy::too_many_arguments)]
 fn develop_samples_to(
     im: Source,
@@ -641,20 +714,19 @@ pub(super) fn render_region_inner(
     let mut pixels = vec![[0.; 3]; w as usize * h as usize];
     let warp = LensWarp::new(&im, r);
     let at = |x: u32, y: u32| {
-        let [sx, sy] = g.source(
+        let Some(([sx, sy], pos)) = photo_position(
+            &im,
+            warp.as_ref(),
+            g,
             (x as f32 + 0.5) / g.width as f32,
             (y as f32 + 0.5) / g.height as f32,
-        );
-        if g.outside(sx, sy) {
+        ) else {
             return [1.; 3];
-        }
-        let (p, pos) = match &warp {
-            Some(w) => (w.sample(im, sx, sy, spread), w.map.forward(sx, sy)),
-            None => (footprint_sample(im, sx, sy, spread), [sx, sy]),
         };
-        if im.empty_at(pos[0], pos[1]) {
-            return [1.; 3];
-        }
+        let p = match &warp {
+            Some(w) => w.sample(im, sx, sy, spread),
+            None => footprint_sample(im, sx, sy, spread),
+        };
         process_pixel(p, r, &lut, camera, pos, None)
     };
     pixels.par_iter_mut().enumerate().for_each(|(i, p)| {

@@ -484,7 +484,9 @@ impl Editor {
         };
         match self.view.alt_view {
             Some(AltView::Sharpening(view)) => return Overlay::Sharpening(view),
-            Some(AltView::Threshold(side)) => return Overlay::Threshold(side),
+            Some(AltView::Threshold(side)) => {
+                return Overlay::Threshold(side, self.hdr_threshold());
+            }
             None => {}
         }
         match self.view.tool() {
@@ -625,12 +627,15 @@ impl Editor {
                     crop: geometry.crop(),
                     ai: rendered_ai,
                     alt_view: overlay.replaces_photo(),
+                    measures: overlay.measures(),
+                    threshold_hdr: threshold_hdr(overlay),
+                    clipping: self.sdr_clipping(),
                 },
             );
             self.request_ai_denoise(&image, &geometry, region);
             // After the view's edge and region above: what the HDR preview is due
             // for reads them.
-            let hdr = self.hdr_preview_due().ok().map(|due| due.key.headroom());
+            let hdr = self.hdr_job();
             self.preview.last_hdr = hdr;
             let measure_crop = self.measure_crop(&recipe);
             let replaced = self.renderer.submit(RenderJob {
@@ -642,7 +647,7 @@ impl Editor {
                 recipe,
                 region,
                 monitor: self.view.display_profile(),
-                clipping: self.view.clipping.overlay(),
+                clipping: self.sdr_clipping(),
                 navigator: !self.view.zoom.on || self.preview.navigator.is_none(),
                 thumbnail,
                 samples: self.wants_samples(),
@@ -741,7 +746,7 @@ impl Editor {
         let hdr = hdr.and_then(|h| {
             let (id, size) = self.presentation.present_lease(&h.texture)?;
             Some(crate::app::develop::state::PresentedHdr::from_lease(
-                id, size, h.headroom, h.texture,
+                id, size, h.headroom, h.marks, h.texture,
             ))
         });
         let mut picture = Some(Picture::presented_lease(id, size, sdr, hdr));
@@ -843,5 +848,16 @@ mod editable_preview_editor_tests;
 fn oriented(slot: &mut Option<Picture>, orientation: Option<Orientation>) {
     if let Some(picture) = slot {
         picture.orientation = orientation;
+    }
+}
+
+/// The end and judgment of `overlay`, if it is a slider's threshold view of the HDR
+/// master.
+pub(in crate::app) fn threshold_hdr(
+    overlay: crate::app::worker::Overlay,
+) -> Option<(crate::rendered::ClipSide, crate::develop::HdrThreshold)> {
+    match overlay {
+        crate::app::worker::Overlay::Threshold(side, Some(hdr)) => Some((side, hdr)),
+        _ => None,
     }
 }

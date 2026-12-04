@@ -556,7 +556,7 @@ impl Editor {
         let max_edge =
             crate::app::develop::workflow::render_edges(&zoom, viewport, &geometry).max_edge;
         let hdr = self
-            .hdr_refused()
+            .hdr_side_refused()
             .and_then(|()| self.hdr_due_for(&image, &recipe, region, max_edge))
             .ok()
             .map(|due| due.key.headroom());
@@ -594,7 +594,11 @@ impl Editor {
             scope: false,
             overlay: crate::app::worker::Overlay::None,
             ai: job.ai,
-            hdr: job.hdr,
+            // A side's master shows no marks: J beside the edit is its SDR rendition's.
+            hdr: job.hdr.map(|headroom| crate::app::worker::HdrJob {
+                headroom,
+                marks: None,
+            }),
             measure_crop: None,
         });
     }
@@ -631,7 +635,7 @@ impl Editor {
                     let hdr = hdr.and_then(|h| {
                         let (id, size) = self.presentation.present_lease(&h.texture)?;
                         Some(crate::app::develop::state::PresentedHdr::from_lease(
-                            id, size, h.headroom, h.texture,
+                            id, size, h.headroom, h.marks, h.texture,
                         ))
                     });
                     let before = self.preview.side_mut(side);
@@ -742,12 +746,15 @@ impl Editor {
         let hdr = |p: &Picture| {
             crate::app::develop::viewport::gpu_hdr_for(Some(p), due.as_ref().ok()).map(|h| h.id)
         };
+        let job = |p: &Picture| {
+            crate::app::develop::viewport::gpu_hdr_for(Some(p), due.as_ref().ok()).map(|h| h.job())
+        };
         let mut gpu = crate::app::develop::viewport::GpuHdr::default();
         let before = self.preview.side(side);
         match &before.texture {
             Some(texture) => {
                 let hdr = hdr(texture);
-                gpu.whole = hdr.is_some();
+                gpu.whole = job(texture);
                 for id in std::iter::once(texture.id()).chain(hdr) {
                     painter.image(id, rect, uv, Color32::WHITE);
                 }
@@ -761,7 +768,7 @@ impl Editor {
         }
         if let (TextureMode::Region(region), Some(texture)) = (before.mode, &before.region) {
             let hdr = hdr(texture);
-            gpu.region = hdr.is_some();
+            gpu.region = job(texture);
             for id in std::iter::once(texture.id()).chain(hdr) {
                 painter.image(
                     id,

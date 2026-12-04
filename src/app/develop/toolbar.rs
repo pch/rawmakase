@@ -77,7 +77,7 @@ impl Editor {
                         .on_hover_text("Show clipped shadows and highlights · J")
                         .clicked()
                     {
-                        self.view.clipping.toggle_both();
+                        self.view.toggle_clipping_both();
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // The photo's menu: its settings, presets and export.
@@ -357,7 +357,7 @@ impl Editor {
         }
         let clipping = self.view.clipping.both_on();
         if menu_item(ui, "Show Clipping", "J", true, clipping) {
-            self.view.clipping.toggle_both();
+            self.view.toggle_clipping_both();
             ui.close();
         }
     }

@@ -3,6 +3,26 @@
 use super::*;
 use rawmakase_cancel::Cancel;
 
+/// Whether `r`'s HDR master of `im` renders, checked before anything renders: HDR
+/// on, every adjustment measured in HDR (`model::hdr::check_for`), an HDR file's
+/// light decoded, and a profile, as the master resolves it, made for the camera and
+/// whose HDR rendering is measured. The master refuses what this refuses, with the
+/// same reason.
+pub fn check_hdr_master(im: &CameraImage, r: &ValidRecipe) -> Result<()> {
+    use anyhow::Context;
+    ensure!(r.hdr.is_active(), "This edit has HDR off");
+    crate::model::hdr::check_for(r, &im.metadata)?;
+    let mut recipe = r.resolved_hdr(&im.metadata);
+    if im.metadata.hdr_source.is_some() {
+        im.hdr().context("This HDR file's light was not decoded")?;
+        hdr_file_recipe(recipe.to_mut(), &im.metadata);
+    }
+    let profile = (recipe.profile.as_ref())
+        .filter(|p| p.hdr_tone().is_ok())
+        .context("This photo's camera profile does not render in HDR")?;
+    profile.ensure_camera(&im.metadata)
+}
+
 /// The HDR master of an edit with HDR on, on the CPU: the whole photo within
 /// `max_edge`, the reference for every other render of it: its SDR rendition is
 /// `Recipe::resolved`'s, and the GPU's preview of the master
@@ -18,7 +38,7 @@ pub fn render_hdr(
     max_edge: u32,
     cancel: Cancel<'_>,
 ) -> Result<crate::rendered::HdrImage> {
-    master(im, r, ai, Part::Whole(max_edge), cancel)
+    master(im, r, ai, Part::Whole(max_edge), false, cancel)
 }
 
 /// The part `[x, y, w, h]` of the HDR master at 100%, in the pixels of the photo as
@@ -31,7 +51,7 @@ pub fn render_hdr_region(
     region: [u32; 4],
     cancel: Cancel<'_>,
 ) -> Result<crate::rendered::HdrImage> {
-    master(im, r, ai, Part::Region(region), cancel)
+    master(im, r, ai, Part::Region(region), false, cancel)
 }
 
 /// A preview of the whole HDR master within `max_edge`, as Develop shows it before
@@ -45,10 +65,49 @@ pub fn render_hdr_preview(
     max_edge: u32,
     cancel: Cancel<'_>,
 ) -> Result<crate::rendered::HdrImage> {
+    preview_master(im, r, ai, max_edge, false, cancel)
+}
+
+/// [`render_hdr_preview`], marking the pixels outside the photo when `mark`.
+fn preview_master(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    max_edge: u32,
+    mark: bool,
+    cancel: Cancel<'_>,
+) -> Result<crate::rendered::HdrImage> {
     let reduce = max_edge.saturating_mul(2);
     let reduced = crate::develop::preview(im, reduce);
     let ai = ai.filter(|a| a.fits(im)).map(|a| a.reduced(reduce));
-    master(&reduced, r, ai.as_ref(), Part::Whole(max_edge), cancel)
+    master(
+        &reduced,
+        r,
+        ai.as_ref(),
+        Part::Whole(max_edge),
+        mark,
+        cancel,
+    )
+}
+
+/// The master a threshold view judges on the CPU, and Develop's overlays judged on
+/// the master (Visualize HDR, an HDR edit's clipping warning): [`render_hdr_region`]
+/// of a 100% `Ok(region)`, or the whole photo within `Err(edge)` ([`render_hdr`] at
+/// full size for 0, [`render_hdr_preview`] otherwise), with the pixels outside the
+/// photo marked NaN on the grid it rendered
+/// ([`crate::develop::threshold::mark_outside`]).
+pub fn threshold_master(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    part: std::result::Result<[u32; 4], u32>,
+    cancel: Cancel<'_>,
+) -> Result<crate::rendered::HdrImage> {
+    match part {
+        Ok(region) => master(im, r, ai, Part::Region(region), true, cancel),
+        Err(0) => master(im, r, ai, Part::Whole(0), true, cancel),
+        Err(edge) => preview_master(im, r, ai, edge, true, cancel),
+    }
 }
 
 /// Which part of the master to render: the whole photo within a long edge (0 for
@@ -82,16 +141,18 @@ impl Part {
     }
 }
 
+/// The master of `part` of `im`; with `mark`, its pixels outside the photo are NaN,
+/// marked on the grid it rendered (the region, or the whole photo at its output size).
 fn master(
     im: &CameraImage,
     r: &ValidRecipe,
     ai: Option<&crate::develop::AiSource>,
     part: Part,
+    mark: bool,
     cancel: Cancel<'_>,
 ) -> Result<crate::rendered::HdrImage> {
     use crate::color::{srgb_decode, srgb_encode};
-    ensure!(r.hdr.is_active(), "This edit has HDR off");
-    crate::model::hdr::check_for(r, &im.metadata)?;
+    check_hdr_master(im, r)?;
     let max_edge = part.max_edge();
     let mut recipe = r.resolved_hdr(&im.metadata);
     // An HDR file renders through the same stages as a raw, from the pseudo-scene of
@@ -107,13 +168,6 @@ fn master(
     } else {
         (im, ai)
     };
-    ensure!(
-        recipe
-            .profile
-            .as_ref()
-            .is_some_and(|p| p.hdr_tone().is_ok()),
-        "This photo's camera profile does not render in HDR"
-    );
     let geometry = Geometry::new(im, &recipe, 0);
     let [x, y, w, h] = part.region(&geometry)?;
     let resolved = Resolved { recipe, geometry };
@@ -213,7 +267,7 @@ fn master(
         super::render::crop(out, [x - left, y - top, w, h])
     };
     check_cancel(cancel)?;
-    Ok(crate::rendered::HdrImage {
+    let mut out = crate::rendered::Rendered {
         width: resized.width,
         height: resized.height,
         pixels: resized
@@ -221,6 +275,22 @@ fn master(
             .into_iter()
             .map(|p| p.map(|v| crate::model::hdr::roll_off(v, peak)))
             .collect(),
+    };
+    if mark {
+        let (mut on, region) = (g, [x, y, w, h]);
+        let region = match part {
+            Part::Region(_) => region,
+            Part::Whole(_) => {
+                (on.width, on.height) = (out.width, out.height);
+                [0, 0, out.width, out.height]
+            }
+        };
+        crate::develop::threshold::mark_outside(&mut out, im, r, &on, region);
+    }
+    Ok(crate::rendered::HdrImage {
+        width: out.width,
+        height: out.height,
+        pixels: out.pixels,
         peak,
     })
 }
