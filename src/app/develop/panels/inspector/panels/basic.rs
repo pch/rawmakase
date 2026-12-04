@@ -693,7 +693,7 @@ fn presentation_note(shown: &crate::app::develop::hdr_preview::Presentation) -> 
         } => "Showing the master's crushed channels".to_owned(),
         Presentation::Threshold {
             visualize: false, ..
-        } => "Showing the master's light above white: orange where this display shows it, \
+        } => "Showing the master's light above white: yellow where this display shows it, \
               red beyond"
             .to_owned(),
         Presentation::Threshold {

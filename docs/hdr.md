@@ -313,7 +313,7 @@ The RGB readout under the histogram reads the master too: from the HDR preview s
 there (its 100% region, or the whole photo, kept as half floats), otherwise from the
 histogram's master of the edit as it is now; where the GPU's master shows, which
 reads nothing back, from the histogram's. A channel up to graphics white reads as
-its Melissa RGB percentage, one above it as its stops above white (`+1.3`), orange
+its Melissa RGB percentage, one above it as its stops above white (`+1.3`), yellow
 where the display shows it and red beyond its headroom or at the HDR limit.
 
 ### Visualize HDR
@@ -348,8 +348,10 @@ The clipping warning (J, or a histogram triangle clicked or hovered) of an edit 
 HDR on whose master renders, while Preview for SDR display is off, judges the master
 as a slider's threshold view does, as Lightroom Classic 15.6's does: each pixel whose
 brightest channel of the master, in ProPhoto primaries, is above graphics white is
-orange where the display's headroom now shows it and red beyond it or flattened at
-the HDR limit (`rendered::hdr_highlight`), and each pixel crushed in all three
+yellow where the display's headroom now shows it and red beyond it or flattened at
+the HDR limit (`rendered::hdr_highlight`; Lightroom's colors measured on screen on
+DSCF2959 and converted to sRGB: (254, 188, 0) and (255, 1, 2), which the readout and
+the threshold view use too), and each pixel crushed in all three
 channels, judged in Melissa RGB as in SDR, is blue. The warning and Visualize HDR
 never show together, as in Lightroom Classic 15.6 (measured on DSCF2959 both ways):
 turning either on turns the other off (J, the toolbar's button or a triangle's click
@@ -399,7 +401,7 @@ is the SDR rendition's, as before.
 Holding Alt (Option) on Basic's Exposure, Highlights or Whites shows the threshold
 view of an edit with HDR on as Lightroom Classic 15.6 shows it while its SDR preview
 is off: black, and each pixel whose brightest channel of the master is above graphics
-white in the readout's colors, orange where the display's headroom now shows it, red
+white in the readout's colors, yellow where the display's headroom now shows it, red
 beyond it or flattened at the HDR limit (`rendered::HdrLight`). With Visualize HDR
 on, the light takes its stop's color instead, as in Lightroom. Shadows and Blacks take
 the master's channels at or below the Melissa threshold out of white, as in SDR. Each
