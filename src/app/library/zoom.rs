@@ -66,7 +66,6 @@ pub(super) struct Regions {
     worker: Latest<Option<RegionJob>>,
     results: Receiver<Done>,
     ticket: u64,
-    next_buffer_id: u64,
     requested: Option<(PhotoId, [i32; 2], [u32; 2], u32)>,
     cancel: Arc<AtomicBool>,
     pub error: Option<String>,
@@ -107,7 +106,6 @@ impl Regions {
             worker,
             results,
             ticket: 0,
-            next_buffer_id: 0,
             requested: None,
             cancel: Default::default(),
             error: None,
@@ -190,8 +188,7 @@ impl Regions {
             self.pending = false;
             match done.result {
                 Ok(region) => {
-                    self.next_buffer_id += 1;
-                    let buffer = RgbBuffer::from_owned_rgb_image(region.image, self.next_buffer_id);
+                    let buffer = RgbBuffer::from_owned_rgb_image(region.image);
                     self.full = Some(region.full);
                     self.region = Some((buffer, region.rect));
                     self.error = None;

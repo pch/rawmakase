@@ -1,9 +1,20 @@
 //! Plain CPU image buffers and axis-aligned rectangles shared between
 //! window-free desktop-core state and UI texture/geometry adapters.
+use std::sync::atomic::{AtomicU64, Ordering};
 
-/// A plain 8-bit RGB image buffer (3 bytes per pixel), tagged with a monotonic
-/// generation so UI texture adapters can upload on demand and drop stale GPU
-/// handles cleanly.
+/// Process-wide monotonic identifier for [`RgbBuffer`] instances so UI texture
+/// adapters never collide on generations even if a core cache is rebuilt or
+/// replaced.
+static NEXT_RGB_BUFFER_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_rgb_buffer_id() -> u64 {
+    NEXT_RGB_BUFFER_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// A plain 8-bit RGB image buffer (3 bytes per pixel), tagged with a
+/// process-wide monotonic generation so UI texture adapters can upload on
+/// demand, consume the CPU pixel payload once via [`Self::take_pixels`], and
+/// drop stale GPU handles cleanly.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RgbBuffer {
     size: [u32; 2],
@@ -13,8 +24,8 @@ pub(crate) struct RgbBuffer {
 
 impl RgbBuffer {
     /// Creates an RGB buffer of `size` (`[width, height]`) and `pixels`
-    /// (`width * height * 3` bytes), tagged with `generation`.
-    pub(in crate::app) fn new(size: [u32; 2], pixels: Vec<u8>, generation: u64) -> Self {
+    /// (`width * height * 3` bytes) with a fresh process-wide generation.
+    pub(in crate::app) fn new(size: [u32; 2], pixels: Vec<u8>) -> Self {
         debug_assert_eq!(
             pixels.len(),
             size[0] as usize * size[1] as usize * 3,
@@ -23,28 +34,21 @@ impl RgbBuffer {
         Self {
             size,
             pixels,
-            generation,
+            generation: next_rgb_buffer_id(),
         }
     }
 
-    /// Clones an [`image::RgbImage`] into a plain buffer tagged with `generation`.
-    pub(in crate::app) fn from_rgb_image(image: &image::RgbImage, generation: u64) -> Self {
-        Self::new(
-            [image.width(), image.height()],
-            image.as_raw().to_vec(),
-            generation,
-        )
+    /// Clones an [`image::RgbImage`] into a plain buffer with a fresh
+    /// process-wide generation.
+    pub(in crate::app) fn from_rgb_image(image: &image::RgbImage) -> Self {
+        Self::new([image.width(), image.height()], image.as_raw().to_vec())
     }
 
-    /// Takes ownership of an [`image::RgbImage`]'s bytes without copying.
-    pub(in crate::app) fn from_owned_rgb_image(image: image::RgbImage, generation: u64) -> Self {
+    /// Takes ownership of an [`image::RgbImage`]'s bytes without copying, with
+    /// a fresh process-wide generation.
+    pub(in crate::app) fn from_owned_rgb_image(image: image::RgbImage) -> Self {
         let size = [image.width(), image.height()];
-        Self::new(size, image.into_raw(), generation)
-    }
-
-    pub(in crate::app) fn with_generation(mut self, generation: u64) -> Self {
-        self.generation = generation;
-        self
+        Self::new(size, image.into_raw())
     }
 
     #[cfg(test)]
@@ -56,19 +60,25 @@ impl RgbBuffer {
         [self.size[0] as usize, self.size[1] as usize]
     }
 
+    #[cfg(test)]
     pub(in crate::app) fn pixels(&self) -> &[u8] {
         &self.pixels
     }
 
+    #[cfg(test)]
     pub(in crate::app) fn has_pixels(&self) -> bool {
         !self.pixels.is_empty()
     }
 
-    /// Drops the CPU pixel bytes once the UI adapter has uploaded them to a GPU
-    /// texture, keeping `size` and `generation` so layout, cache budgets and
-    /// eviction stay unchanged without holding a duplicate CPU copy.
-    pub(in crate::app) fn release_pixels(&mut self) {
-        self.pixels = Vec::new();
+    /// Consumes and returns the CPU pixel bytes for a single GPU upload,
+    /// keeping `size` and `generation` so layout, cache budgets and eviction
+    /// stay accurate without holding a duplicate CPU copy. Returns `None` if
+    /// the pixels were already taken (or the buffer is empty).
+    pub(in crate::app) fn take_pixels(&mut self) -> Option<Vec<u8>> {
+        if self.pixels.is_empty() {
+            return None;
+        }
+        Some(std::mem::take(&mut self.pixels))
     }
 
     pub(in crate::app) fn generation(&self) -> u64 {

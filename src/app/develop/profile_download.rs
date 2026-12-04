@@ -242,7 +242,7 @@ impl Editor {
     /// Whether the open photo has catalogue profiles: a RAW of a camera the
     /// catalogue covers. Only then does the Profile menu offer them.
     pub(in crate::app) fn has_catalogue_profiles(&mut self) -> bool {
-        let library = self.core.profile_library.clone();
+        let library = self.core.profile_library().to_owned();
         let installed = self.core.libraries.profiles.clone();
         match &self.document.metadata {
             Some(m) => !self
@@ -262,7 +262,7 @@ impl Editor {
     /// it anyway.
     pub(in crate::app) fn profile_offer(&mut self) -> Option<Offer> {
         let m = self.document.metadata.clone()?;
-        let library = self.core.profile_library.clone();
+        let library = self.core.profile_library().to_owned();
         let installed = self.core.libraries.profiles.clone();
         let current = self.document.edit.recipe().profile.clone();
         let camera = camera_key(&m);
@@ -683,7 +683,7 @@ impl Editor {
     ) {
         let m = self.document.metadata.clone().expect("a photo");
         self.profile_download.measured = Some(Measured {
-            key: measure_key(&m, &self.core.profile_library),
+            key: measure_key(&m, self.core.profile_library()),
             profiles: profiles
                 .into_iter()
                 .map(|(e, status)| Listed::measure(e, status, &m))

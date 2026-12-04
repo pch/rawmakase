@@ -1471,7 +1471,7 @@ impl Editor {
         };
         let catalog = library.session.catalog().location().clone();
         let (tx, wake) = (self.tx.clone(), self.core.wake.clone());
-        let defaults = self.core.raw_defaults.clone();
+        let defaults = self.core.raw_defaults().clone();
         let decoding = Decoding {
             demosaic: self.session.demosaic,
             cache: Some(self.core.libraries.decoded.clone()),

@@ -141,3 +141,81 @@ fn shift_and_alt_on_punctuation_are_free_unless_named_or_rejected() {
     assert!(!NEXT_SLIDER.matches(&typed(Key::Period, Key::Period, shift)));
     assert!(!NEXT_SLIDER.matches(&typed(Key::Period, Key::Period, alt)));
 }
+
+#[test]
+fn arbitrate_enforces_precedence_and_conflicts_without_egui() {
+    use super::{Chord, Effective, Guards, Live, Taken, Tool, Verdict, arbitrate, conflict_report};
+    use crate::app::shell::commands::registry::bindings;
+    use std::collections::BTreeMap;
+
+    // Bind Crop's swap (tool level) and Develop's clipping (Develop level) to
+    // the same user key, plus a second Develop-level command (compare) for a
+    // same-level conflict test.
+    let key = Chord::new(Key::F9, Mods::NONE);
+    let mut overrides = BTreeMap::new();
+    overrides.insert(bindings::CROP_SWAP_ORIENTATION.command, vec![key]);
+    overrides.insert(bindings::CLIPPING.command, vec![key]);
+    let map = Effective::new(overrides);
+    let press = typed(Key::F9, Key::F9, Mods::NONE);
+
+    // While Crop is active, Develop's lower-level binding leaves the press and
+    // reserves it for Crop's higher-level binding.
+    let live_crop = Live {
+        contexts: vec![
+            Context::Everywhere,
+            Context::Develop,
+            Context::Tool(Tool::Crop),
+        ],
+        now: Guards::NONE,
+    };
+    let mut state = Taken::default();
+    assert!(matches!(
+        arbitrate(
+            &map,
+            Some(&live_crop),
+            &mut state,
+            &press,
+            &bindings::CLIPPING
+        ),
+        Verdict::Leave
+    ));
+    assert!(matches!(
+        arbitrate(
+            &map,
+            Some(&live_crop),
+            &mut state,
+            &press,
+            &bindings::CROP_SWAP_ORIENTATION
+        ),
+        Verdict::Run
+    ));
+
+    // When two bindings at the same precedence level share a user key, both
+    // conflict and conflict_report names them.
+    let mut conflict_overrides = BTreeMap::new();
+    conflict_overrides.insert(bindings::CLIPPING.command, vec![key]);
+    conflict_overrides.insert(bindings::BEFORE_ONLY.command, vec![key]);
+    let conflict_map = Effective::new(conflict_overrides);
+    let live_develop = Live {
+        contexts: vec![Context::Everywhere, Context::Develop],
+        now: Guards::NONE,
+    };
+    let mut conflict_state = Taken::default();
+    match arbitrate(
+        &conflict_map,
+        Some(&live_develop),
+        &mut conflict_state,
+        &press,
+        &bindings::CLIPPING,
+    ) {
+        Verdict::Conflict(a, b) => {
+            let msg = conflict_report(&conflict_map, &press, &bindings::CLIPPING, a, b);
+            assert!(msg.contains("F9"), "{msg}");
+            assert!(msg.contains("neither ran"), "{msg}");
+        }
+        other => panic!(
+            "expected Conflict, got {:?}",
+            std::mem::discriminant(&other)
+        ),
+    }
+}

@@ -295,7 +295,7 @@ impl Editor {
         let Some(waiting) = self.auto_sync.waiting.pop_front() else {
             return;
         };
-        let defaults = self.core.raw_defaults.clone();
+        let defaults = self.core.raw_defaults().clone();
         let decoding = Decoding {
             demosaic: self.session.demosaic,
             cache: Some(self.core.libraries.decoded.clone()),

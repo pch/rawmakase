@@ -36,34 +36,31 @@ impl ThumbnailTextures {
     }
 
     /// Returns the cached GPU texture for tile `id` / `buffer`, uploading it
-    /// with `TextureOptions::LINEAR` when absent or superseded and immediately
-    /// releasing `buffer`'s CPU pixels so tiles are not held twice in memory.
+    /// with `TextureOptions::LINEAR` when absent or superseded and consuming
+    /// `buffer`'s CPU pixels via [`RgbBuffer::take_pixels`]. Returns `None` if
+    /// `buffer`'s pixels were already consumed by another adapter.
     pub(in crate::app) fn texture(
         &mut self,
         ctx: &egui::Context,
         id: &str,
         buffer: &mut RgbBuffer,
-    ) -> &egui::TextureHandle {
+    ) -> Option<&egui::TextureHandle> {
         let generation = buffer.generation();
         let needs_upload = self
             .textures
             .get(id)
             .is_none_or(|(cached, _)| *cached != generation);
         if needs_upload {
-            debug_assert!(
-                buffer.has_pixels(),
-                "thumbnail tile pixels released before GPU upload"
-            );
-            let color = egui::ColorImage::from_rgb(buffer.usize_size(), buffer.pixels());
+            let pixels = buffer.take_pixels()?;
+            let color = egui::ColorImage::from_rgb(buffer.usize_size(), &pixels);
             let texture = ctx.load_texture(
                 format!("{}-{}", self.kind.texture_prefix(), id),
                 color,
                 egui::TextureOptions::LINEAR,
             );
-            buffer.release_pixels();
             self.textures.insert(id.to_owned(), (generation, texture));
         }
-        &self.textures.get(id).expect("inserted above").1
+        self.textures.get(id).map(|(_, t)| t)
     }
 
     #[cfg(test)]
@@ -110,14 +107,14 @@ mod tests {
             16,
             vec![(
                 "p1".into(),
-                Ok(RgbBuffer::new([16, 16], vec![128; 16 * 16 * 3], 0)),
+                Ok(RgbBuffer::new([16, 16], vec![128; 16 * 16 * 3])),
             )],
         );
         let first_id = match thumbs.tile("p1") {
             Tile::Picture(buf) => {
                 assert!(buf.has_pixels());
-                let id = gpu.texture(&ctx, "p1", buf).id();
-                // CPU pixels are released right after GPU upload while budget
+                let id = gpu.texture(&ctx, "p1", buf).expect("initial upload").id();
+                // CPU pixels are consumed right after GPU upload while budget
                 // size and generation remain intact.
                 assert!(!buf.has_pixels());
                 assert_eq!(buf.rgba_bytes(), 16 * 16 * 4);
@@ -126,11 +123,15 @@ mod tests {
             _ => panic!("expected picture"),
         };
         assert_eq!(gpu.len(), 1);
-        // Same generation reuses the exact TextureHandle without CPU pixels.
+        // Same generation reuses the exact TextureHandle without CPU pixels,
+        // and a fresh adapter seeing an already-consumed tile returns None
+        // instead of panicking.
+        let mut fresh_gpu = ThumbnailTextures::new(Kind::Preset);
         let same_id = match thumbs.tile("p1") {
             Tile::Picture(buf) => {
                 assert!(!buf.has_pixels());
-                gpu.texture(&ctx, "p1", buf).id()
+                assert!(fresh_gpu.texture(&ctx, "p1", buf).is_none());
+                gpu.texture(&ctx, "p1", buf).expect("cached texture").id()
             }
             _ => panic!("expected picture"),
         };
@@ -142,13 +143,16 @@ mod tests {
             16,
             vec![(
                 "p1".into(),
-                Ok(RgbBuffer::new([16, 16], vec![64; 16 * 16 * 3], 0)),
+                Ok(RgbBuffer::new([16, 16], vec![64; 16 * 16 * 3])),
             )],
         );
         gpu.prune(&thumbs);
         assert_eq!(gpu.len(), 0);
         let second_id = match thumbs.tile("p1") {
-            Tile::Picture(buf) => gpu.texture(&ctx, "p1", buf).id(),
+            Tile::Picture(buf) => gpu
+                .texture(&ctx, "p1", buf)
+                .expect("replacement upload")
+                .id(),
             _ => panic!("expected picture"),
         };
         assert_ne!(second_id, first_id);

@@ -395,7 +395,7 @@ impl Editor {
                 deghost: dialog.deghost,
                 software: format!("RAWmakase {}", env!("CARGO_PKG_VERSION")),
             },
-            raw_defaults: self.core.raw_defaults.clone(),
+            raw_defaults: self.core.raw_defaults().clone(),
             libraries: self.core.libraries.clone(),
             sources,
         };

@@ -1,13 +1,12 @@
 //! Every command a key runs, and the keys that run it in each context.
 //!
 //! A command's id names it to the key map, automation and MIDI: the
-//! [`Action`](super::Action) names are kept as they are, and new ids follow
+//! `Action` names are kept as they are, and new ids follow
 //! their style (lower-case snake_case words, `:` before a parameter, never `/`,
 //! which separates an extension's name from its command, as in
 //! `<extension>/<command>`). A [`Binding`] says where a key runs the command
 //! and how its press is matched; the handler that runs it names it
-//! (`bindings::CLIPPING`) and takes its press from
-//! [`FrameKeys`](crate::app::shell::frame_keys::FrameKeys).
+//! (`bindings::CLIPPING`) and takes its press from `FrameKeys`.
 use crate::app::shell::keymap::{Binding, Context, Default, Guards, KeyCode as Key, Mods, Tool};
 
 /// A command: its id and what it does.

@@ -28,9 +28,8 @@ fn editor() -> anyhow::Result<(tempfile::TempDir, Editor, Vec<PhotoId>, egui::Co
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.core.raw_defaults = Arc::new(crate::raw_defaults::DevelopDefaults::with_presets(
-        Default::default(),
-        |_| None,
+    e.core.set_raw_defaults(Arc::new(
+        crate::raw_defaults::DevelopDefaults::with_presets(Default::default(), |_| None),
     ));
     let library = crate::app::library::Library::load(&catalog, ctx.clone())?;
     let ids = library.session.photos().iter().map(|p| p.id).collect();

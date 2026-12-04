@@ -48,7 +48,7 @@ impl Editor {
             self.presets.library = library;
             self.presets.scanned = true;
             // A preset named as a raw default may have been imported or changed.
-            if let Err(e) = self.set_raw_defaults(self.core.raw_defaults.settings().clone()) {
+            if let Err(e) = self.set_raw_defaults(self.core.raw_defaults().settings().clone()) {
                 self.messages.fail(format!("Raw defaults not saved: {e:#}"));
             }
             self.refresh_preset_support();
@@ -1100,10 +1100,13 @@ pub(in crate::app) fn paint_tile(
     let corners = CornerRadius::same(radius::CONTROL as u8);
     match shown {
         thumbnails::Tile::Picture(buffer) => {
-            let texture = textures.texture(ui.ctx(), id, buffer);
-            egui::Image::new((texture.id(), rect.size()))
-                .corner_radius(corners)
-                .paint_at(ui, rect);
+            if let Some(texture) = textures.texture(ui.ctx(), id, buffer) {
+                egui::Image::new((texture.id(), rect.size()))
+                    .corner_radius(corners)
+                    .paint_at(ui, rect);
+            } else {
+                painter.rect_filled(rect, corners, palette.tone(Tone::CARD));
+            }
         }
         thumbnails::Tile::Missing | thumbnails::Tile::Failed(_) => {
             painter.rect_filled(rect, corners, palette.tone(Tone::CARD));

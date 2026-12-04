@@ -459,9 +459,8 @@ fn develop_opens_photos_with_the_edit_the_catalog_resolves() -> anyhow::Result<(
     );
     // Not this machine's own raw defaults. Adobe Default needs no preset, so the
     // preset scan the editor starts leaves them as they are.
-    editor.core.raw_defaults = Arc::new(crate::raw_defaults::DevelopDefaults::with_presets(
-        Default::default(),
-        |_| None,
+    editor.core.set_raw_defaults(Arc::new(
+        crate::raw_defaults::DevelopDefaults::with_presets(Default::default(), |_| None),
     ));
     editor.library = Some(Box::new(library));
     for ((id, path), origin) in ids
@@ -492,7 +491,7 @@ fn develop_opens_photos_with_the_edit_the_catalog_resolves() -> anyhow::Result<(
             path,
             editor.document.metadata.as_ref().unwrap(),
             &editor.document.profiles,
-            &editor.core.raw_defaults,
+            editor.core.raw_defaults(),
         )?;
         assert_eq!(resolved.origin, origin);
         assert_eq!(

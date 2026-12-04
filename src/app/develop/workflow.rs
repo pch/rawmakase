@@ -147,7 +147,7 @@ impl Editor {
             from,
             copies: self.core.copies.clone(),
             cancel,
-            defaults: self.core.raw_defaults.clone(),
+            defaults: self.core.raw_defaults().clone(),
             demosaic: self.session.demosaic,
         });
         // The photo left may be the reference, or its edit may have changed.

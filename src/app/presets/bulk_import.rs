@@ -150,7 +150,7 @@ impl Editor {
     }
     /// Lists the open photo's profiles again once an import has added some.
     pub(in crate::app) fn list_profiles_after_import(&mut self) {
-        self.core.profile_library = self.core.libraries.profiles.fingerprint();
+        self.core.refresh_profile_library();
         let before = self.document.edit.recipe().clone();
         if let Some(m) = &self.document.metadata {
             let listed = self.core.libraries.profiles.listed(m);

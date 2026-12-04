@@ -742,7 +742,7 @@ impl Editor {
                     crate::edits::Start::capture(
                         &r,
                         self.document.original(&p),
-                        self.core.raw_defaults.clone(),
+                        self.core.raw_defaults().clone(),
                     )
                 });
             match start {

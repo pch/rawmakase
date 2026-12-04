@@ -249,9 +249,6 @@ pub(in crate::app) struct Thumbnails {
     /// The tiles' side in pixels this frame.
     edge: u32,
     entries: HashMap<String, Entry>,
-    /// Monotonic id assigned to each collected picture buffer, so UI texture
-    /// adapters distinguish replaced tiles from unchanged ones.
-    next_buffer_id: u64,
     /// Bumped whenever `entries` is inserted into, removed from or cleared, so
     /// UI texture adapters prune evicted or stale handles in O(1) when unchanged.
     revision: u64,
@@ -290,7 +287,6 @@ impl Thumbnails {
             changed: f64::NEG_INFINITY,
             edge: 0,
             entries: HashMap::new(),
-            next_buffer_id: 0,
             revision: 0,
             ticks: 0,
             batch: None,
@@ -543,10 +539,7 @@ impl Thumbnails {
                 batch.outstanding.retain(|id| *id != outcome.id);
             }
             let content = match outcome.result {
-                Ok(image) => {
-                    self.next_buffer_id += 1;
-                    Content::Picture(image.with_generation(self.next_buffer_id))
-                }
+                Ok(image) => Content::Picture(image),
                 Err(why) => {
                     log::warn!(
                         "{} thumbnail {} not rendered: {why}",
@@ -745,7 +738,7 @@ fn square(
     if let Some(monitor) = monitor {
         let _ = crate::color_management::display_transform(monitor, &mut rgb);
     }
-    RgbBuffer::new([side, side], rgb, 0)
+    RgbBuffer::new([side, side], rgb)
 }
 
 #[cfg(test)]

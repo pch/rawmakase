@@ -4,9 +4,9 @@
 //! ([`Default`](struct@Default)s) that run it. A press is a [`Chord`] when its
 //! modifiers are the chord's, except the command's variants and, on a
 //! punctuation key, Shift and Alt ([`Chord::free`]). The bindings themselves are
-//! listed in [`crate::app::shell::commands::registry`], and the `egui` input
-//! adapter [`crate::app::shell::frame_keys::FrameKeys`] delivers each frame's
-//! presses to handlers.
+//! listed in [`crate::app::shell::commands::registry`], and the UI input
+//! adapter (`frame_keys::FrameKeys`) delivers each frame's presses to handlers
+//! while consulting [`arbitrate`] for precedence and conflicts.
 
 pub(in crate::app) use chord::{Chord, Mods};
 pub(in crate::app) use effective::Effective;
@@ -475,4 +475,149 @@ pub(in crate::app) fn chord_of(press: &Press, template: Option<&Default>) -> Cho
         mods = mods.without(Mods::SHIFT.with(Mods::ALT));
     }
     Chord::new(key, mods)
+}
+
+/// The presses taken in one pass, and those reserved for a binding of higher
+/// precedence (by its static address).
+#[derive(Clone, std::default::Default)]
+pub(in crate::app) struct Taken {
+    pub(in crate::app) pass: u64,
+    pub(in crate::app) presses: Vec<Press>,
+    pub(in crate::app) reserved: Vec<(Press, usize)>,
+    /// Preferences is waiting for a key to bind: no binding takes any.
+    pub(in crate::app) capturing: bool,
+    /// The chords the macOS menu takes before the UI sees them.
+    pub(in crate::app) menu: Vec<Chord>,
+}
+
+/// A binding's identity: bindings are statics.
+fn binding_address(binding: &Binding) -> usize {
+    std::ptr::from_ref(binding) as usize
+}
+
+/// What becomes of a press a binding matches.
+#[derive(Clone, Copy)]
+pub(in crate::app) enum Verdict<'b> {
+    Run,
+    /// Left to a binding of higher precedence, which may take it later.
+    Leave,
+    /// Two bindings of the highest precedence that can take it have it: neither
+    /// runs, nor anything below them.
+    Conflict(&'b Binding, &'b Binding),
+}
+
+/// Decides whether `binding`, which matches `press`, runs it under the user's
+/// chords' precedence rules.
+///
+/// Among the bindings that can take `press` now (their context active in `live`
+/// and none of their guards holding), the highest level owns it: a lower
+/// binding leaves it and reserves it in `state` for that owner alone. Two
+/// commands on that level that both match conflict: neither runs and the
+/// caller reports both. On the number row, a binding of the digit comes before
+/// one of the symbol the key types. Only where user-chosen chords are involved:
+/// built-in defaults keep their explicit handler order.
+pub(in crate::app) fn arbitrate<'b>(
+    map: &Effective,
+    live: Option<&Live>,
+    state: &mut Taken,
+    press: &Press,
+    binding: &'b Binding,
+) -> Verdict<'b> {
+    // Taken by a conflict earlier in a handler's walk of the presses.
+    if state.presses.contains(press) {
+        return Verdict::Leave;
+    }
+    if let Some((_, owner)) = state.reserved.iter().find(|(p, _)| p == press) {
+        return if *owner == binding_address(binding) {
+            Verdict::Run
+        } else {
+            Verdict::Leave
+        };
+    }
+    if map.is_default() {
+        return Verdict::Run;
+    }
+    let Some(live) = live else {
+        return Verdict::Run;
+    };
+    let mine_chords = map.defaults_of(binding);
+    let Some(mine) = reading(&mine_chords, press, binding.variants) else {
+        return Verdict::Run;
+    };
+    let mut rivals: Vec<(&'static Binding, Reading)> = map
+        .bindings()
+        .filter(|other| {
+            other.command != binding.command
+                && live.runs(other)
+                && other.context.overlaps(binding.context)
+        })
+        .filter_map(|other| {
+            let chords = map.defaults_of(other);
+            reading(&chords, press, other.variants).map(|r| (other, r))
+        })
+        .collect();
+    let users = map.chosen(binding.command) || rivals.iter().any(|(o, _)| map.chosen(o.command));
+    if !users {
+        return Verdict::Run;
+    }
+    // The number row's digit comes first.
+    let outranked = match mine {
+        Reading::Digit => {
+            rivals.retain(|(_, r)| *r != Reading::Symbol);
+            false
+        }
+        Reading::Symbol if rivals.iter().any(|(_, r)| *r == Reading::Digit) => {
+            rivals.retain(|(_, r)| *r == Reading::Digit);
+            true
+        }
+        _ => false,
+    };
+    let level = rules::level(binding.context);
+    let top = rivals.iter().map(|(o, _)| rules::level(o.context)).max();
+    match top {
+        Some(top) if outranked || top > level => {
+            let owners: Vec<&'static Binding> = rivals
+                .iter()
+                .map(|(o, _)| *o)
+                .filter(|o| rules::level(o.context) == top)
+                .collect();
+            let owner = owners[0];
+            if let Some(other) = owners.iter().find(|o| o.command != owner.command) {
+                return Verdict::Conflict(owner, other);
+            }
+            state.reserved.push((*press, binding_address(owner)));
+            Verdict::Leave
+        }
+        _ => match rivals
+            .iter()
+            .find(|(o, _)| rules::level(o.context) == level)
+        {
+            Some((other, _)) => Verdict::Conflict(binding, other),
+            None => Verdict::Run,
+        },
+    }
+}
+
+/// Formats the user-facing conflict message when `a` and `b` share `press` at
+/// the same precedence level.
+pub(in crate::app) fn conflict_report(
+    map: &Effective,
+    press: &Press,
+    binding: &Binding,
+    a: &Binding,
+    b: &Binding,
+) -> String {
+    let chord = map
+        .defaults_of(binding)
+        .iter()
+        .find(|d| d.matches(press, binding.variants))
+        .map(Default::label)
+        .unwrap_or_default();
+    let title = |b: &Binding| map.command(b.command).map_or(b.command, |c| c.title);
+    format!(
+        "{chord} is the key of both \u{201c}{}\u{201d} and \u{201c}{}\u{201d}, so neither ran. \
+         Change one in Preferences > Shortcuts.",
+        title(a),
+        title(b)
+    )
 }

@@ -284,7 +284,7 @@ impl Editor {
         let library = self.presets.library.clone();
         let user = UserPresets::in_data_dir(&crate::environment::data_dir());
         let mut layout = self.presets.layout.clone();
-        let mut defaults = self.core.raw_defaults.settings().clone();
+        let mut defaults = self.core.raw_defaults().settings().clone();
         let (mut moved, mut failed) = (0, Vec::new());
         for p in library.presets.iter().filter(|p| paths.contains(&p.path)) {
             match user.move_to_group(p, group) {

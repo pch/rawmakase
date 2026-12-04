@@ -35,7 +35,7 @@ fn develop_workspace_drains_library_preview_results() -> Result<()> {
     output.textures_delta.clear();
     let library = editor.library.as_ref().unwrap();
     assert!(library.cache.pending.is_empty());
-    assert_eq!(library.cache.thumbs.len(), 24);
+    assert_eq!(library.cache.thumbs().len(), 24);
     assert!(editor.module == Module::Develop);
     Ok(())
 }
@@ -129,7 +129,7 @@ fn profile_import_keeps_only_the_unchanged_current_thumbnail(import: ProfileImpo
         let current = photos[0].id;
         let original = library.thumbnail(current).unwrap().id();
         let saved = library.thumbnail(photos[2].id).unwrap().id();
-        assert!(!library.cache.thumbs.contains_key(&photos[0].path));
+        assert!(!library.cache.thumbs().contains_key(&photos[0].path));
         editor.document.catalog_photo = Some(current);
         editor.document.opened_at(if wrong_path {
             PathBuf::from("a-replaced-photo.RAF")
@@ -151,8 +151,9 @@ fn profile_import_keeps_only_the_unchanged_current_thumbnail(import: ProfileImpo
             );
         }
         if new_defaults {
-            editor.core.raw_defaults =
-                std::sync::Arc::new(crate::raw_defaults::brighter_defaults());
+            editor
+                .core
+                .set_raw_defaults(std::sync::Arc::new(crate::raw_defaults::brighter_defaults()));
         }
         if missing_metadata {
             editor.document.metadata = None;
@@ -2042,10 +2043,15 @@ fn preview_textures_keep_the_newest_192() -> Result<()> {
         library.cache.edited_requested.insert(PhotoId(n), 1);
         library.cache.insert_edited(PhotoId(n), &image);
     }
-    assert_eq!(library.cache.thumbs.len(), 192);
-    assert!(!library.cache.thumbs.contains_key(&PathBuf::from("0.RAF")));
-    assert!(library.cache.thumbs.contains_key(&PathBuf::from("192.RAF")));
-    assert_eq!(library.cache.edited.len(), 192);
+    assert_eq!(library.cache.thumbs().len(), 192);
+    assert!(!library.cache.thumbs().contains_key(&PathBuf::from("0.RAF")));
+    assert!(
+        library
+            .cache
+            .thumbs()
+            .contains_key(&PathBuf::from("192.RAF"))
+    );
+    assert_eq!(library.cache.edited().len(), 192);
     assert!(!library.has_edited_thumbnail(PhotoId(0)));
     assert!(!library.cache.edited_requested.contains_key(&PhotoId(0)));
     assert!(library.has_edited_thumbnail(PhotoId(192)));
@@ -2073,14 +2079,19 @@ fn preview_textures_keep_every_one_shown_in_a_frame() -> Result<()> {
         library.cache.edited_requested.insert(PhotoId(n), 1);
         library.cache.insert_edited(PhotoId(n), &image);
     }
-    assert_eq!(library.cache.thumbs.len(), 300);
-    assert_eq!(library.cache.edited.len(), 300);
+    assert_eq!(library.cache.thumbs().len(), 300);
+    assert_eq!(library.cache.edited().len(), 300);
     // A frame showing a few: the oldest go again, down to 192.
     library.cache.edit_seen.insert(PhotoId(0));
     library.cache.publish_shown();
     library.cache.insert_thumb(PathBuf::from("300.RAF"), &image);
-    assert_eq!(library.cache.thumbs.len(), 192);
-    assert!(library.cache.thumbs.contains_key(&PathBuf::from("300.RAF")));
+    assert_eq!(library.cache.thumbs().len(), 192);
+    assert!(
+        library
+            .cache
+            .thumbs()
+            .contains_key(&PathBuf::from("300.RAF"))
+    );
     Ok(())
 }
 /// A grid of more cells than [`KEPT`] scrolled down a row and back up: the
@@ -2100,13 +2111,13 @@ fn preview_textures_keep_the_ones_shown_when_scrolling_back() -> Result<()> {
         library.cache.publish_shown();
         // Only those not already kept were asked for, and come back.
         let missing: Vec<usize> = (first * 27..(first + 8) * 27)
-            .filter(|&n| !library.cache.thumbs.contains_key(&path(n)))
+            .filter(|&n| !library.cache.thumbs().contains_key(&path(n)))
             .collect();
         for n in missing {
             library.cache.insert_thumb(path(n), &image);
         }
         let missing: Vec<usize> = (first * 27..(first + 8) * 27)
-            .filter(|&n| !library.cache.edited.contains_key(&PhotoId(n as _)))
+            .filter(|&n| !library.cache.edited().contains_key(&PhotoId(n as _)))
             .collect();
         for n in missing {
             library.cache.edited_requested.insert(PhotoId(n as _), 1);
@@ -2117,9 +2128,9 @@ fn preview_textures_keep_the_ones_shown_when_scrolling_back() -> Result<()> {
     show(&mut library, 1);
     show(&mut library, 0);
     for n in 0..8 * 27 {
-        assert!(library.cache.thumbs.contains_key(&path(n)), "{n} dropped");
+        assert!(library.cache.thumbs().contains_key(&path(n)), "{n} dropped");
         assert!(
-            library.cache.edited.contains_key(&PhotoId(n as _)),
+            library.cache.edited().contains_key(&PhotoId(n as _)),
             "edited {n} dropped"
         );
     }
@@ -2147,17 +2158,17 @@ fn a_thumbnail_back_after_its_cell_left_drops_none_shown() -> Result<()> {
     // Asked for while scrolled down a row, back once scrolled up again.
     library.cache.insert_thumb(path(216), &image);
     for n in 0..216 {
-        assert!(library.cache.thumbs.contains_key(&path(n)), "{n} dropped");
+        assert!(library.cache.thumbs().contains_key(&path(n)), "{n} dropped");
     }
-    assert!(!library.cache.thumbs.contains_key(&path(216)));
+    assert!(!library.cache.thumbs().contains_key(&path(216)));
     library.cache.edited_requested.insert(PhotoId(216), 1);
     for n in 0..216 {
         library.cache.edited_requested.insert(PhotoId(n as _), 1);
         library.cache.insert_edited(PhotoId(n as _), &image);
     }
     library.cache.insert_edited(PhotoId(216), &image);
-    assert_eq!(library.cache.edited.len(), 216);
-    assert!(!library.cache.edited.contains_key(&PhotoId(216)));
+    assert_eq!(library.cache.edited().len(), 216);
+    assert!(!library.cache.edited().contains_key(&PhotoId(216)));
     // Not kept, so asked for again once shown.
     assert!(library.cache.edited_ticket(PhotoId(216)).is_none());
     Ok(())

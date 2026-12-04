@@ -1,4 +1,4 @@
-//! UI-free core state and infrastructure owned by [`crate::app::Editor`].
+//! UI-free core state and infrastructure owned by `Editor`.
 //!
 //! `AppCore` holds the non-drawing state that is independent of `egui`,
 //! `eframe`, `winit`, `rfd` and window-platform code: host clock and schedule
@@ -17,7 +17,6 @@ use crate::app::shell::host::{DialogRunner, HostState, ScheduleAccumulator, Tick
 use crate::app::shell::keymap::file::KeymapFile;
 use crate::app::task::lifecycle::Stopping;
 use crate::app::worker::editable_preview::Copies;
-use crate::camera_profiles::LutSpace;
 use crate::catalog::PhotoId;
 use crate::develop::ExportBackend;
 use crate::keyword_sets::KeywordSets;
@@ -30,7 +29,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// UI-free desktop application core wrapped by [`crate::app::Editor`].
+/// UI-free desktop application core wrapped by `Editor`.
 pub(crate) struct AppCore {
     /// Shared host wake callback handed to background workers.
     pub(in crate::app) wake: Wake,
@@ -54,7 +53,7 @@ pub(crate) struct AppCore {
     pub(in crate::app) libraries: Libraries,
     /// The saved watermarks and the fonts they draw with, made once, so the
     /// fonts are listed once.
-    pub(in crate::app) watermarks: Watermarks,
+    watermarks: Watermarks,
     /// The keyword sets the Library offers each catalog it opens.
     pub(in crate::app) keyword_sets: KeywordSets,
     /// AI Denoise's queue, worker and cache, shared with exports.
@@ -83,16 +82,14 @@ pub(crate) struct AppCore {
     pub(in crate::app) copies: Copies,
     /// Preferences > Raw Defaults, ready to apply; shared with the loader and the
     /// Library's previews.
-    pub(in crate::app) raw_defaults: Arc<DevelopDefaults>,
+    raw_defaults: Arc<DevelopDefaults>,
     /// The profile library as unedited photos' previews were last built from
     /// (`ProfileLibrary::fingerprint` of the editor's libraries): read at start and after every
     /// profile import, rather than scanned for each preview.
-    pub(in crate::app) profile_library: String,
+    profile_library: String,
     /// Per-camera cache of installed Adobe camera profile paths so the Basic
     /// panel scans Adobe's profile folders at most once per `(make, model)`.
     pub(in crate::app) adobe_profiles: HashMap<(String, String), Vec<PathBuf>>,
-    /// The Import LUTs window's color space, while it is open.
-    pub(in crate::app) lut_import: Option<LutSpace>,
     /// The RAW the Loupe last started loading, so one that fails is not
     /// loaded again every frame.
     pub(in crate::app) loupe_tried: Option<PhotoId>,
@@ -146,7 +143,6 @@ impl AppCore {
             raw_defaults: init.raw_defaults,
             profile_library: init.profile_library,
             adobe_profiles: HashMap::new(),
-            lut_import: None,
             loupe_tried: None,
             catalog_work: None,
         }
@@ -197,6 +193,35 @@ impl AppCore {
     /// The saved watermarks, the data folder's, and their fonts.
     pub(in crate::app) fn watermarks(&self) -> Watermarks {
         self.watermarks.clone()
+    }
+
+    /// Active Preferences > Raw Defaults shared with the loader, Library
+    /// previews, exports and sync batches.
+    pub(in crate::app) fn raw_defaults(&self) -> &Arc<DevelopDefaults> {
+        &self.raw_defaults
+    }
+
+    /// Replaces the active Raw Defaults snapshot.
+    pub(in crate::app) fn set_raw_defaults(&mut self, defaults: Arc<DevelopDefaults>) {
+        self.raw_defaults = defaults;
+    }
+
+    /// Cached fingerprint of `self.libraries.profiles` as previews were last
+    /// built from it.
+    pub(in crate::app) fn profile_library(&self) -> &str {
+        &self.profile_library
+    }
+
+    /// Recomputes and caches the fingerprint of `self.libraries.profiles` after
+    /// profile imports, downloads or edits.
+    pub(in crate::app) fn refresh_profile_library(&mut self) -> &str {
+        self.profile_library = self.libraries.profiles.fingerprint();
+        &self.profile_library
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn set_profile_library_for_test(&mut self, fingerprint: String) {
+        self.profile_library = fingerprint;
     }
 
     /// Sweeps frame-driven CPU-buffer workers whose views were not drawn this

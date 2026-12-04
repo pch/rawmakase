@@ -997,7 +997,7 @@ impl Editor {
     /// edit; the Library's previews follow them then, once it is known whether
     /// the open photo's recipe changed.
     pub(in crate::app) fn list_imported_profiles(&mut self, m: &crate::camera_data::Metadata) {
-        self.core.profile_library = self.core.libraries.profiles.fingerprint();
+        self.core.refresh_profile_library();
         let crate::camera_profiles::Listed {
             profiles,
             errors,

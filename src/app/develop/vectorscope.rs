@@ -7,7 +7,7 @@
 //! It is measured on the frames the preview renders, so it moves with a slider
 //! as the photo does: while the card shows, each render of the whole photo, its
 //! reduced drafts during a drag included, also reads back a copy [`EDGE`] pixels
-//! long ([`crate::app::worker::ScopeFrame`]), and at 100% the whole photo's
+//! long ([`ScopeFrame`]), and at 100% the whole photo's
 //! comes with its histogram. So it describes the whole photo whatever the zoom,
 //! as the histogram does. It renders the edit itself only for a range mask in an
 //! HDR edit with SDR rendition sliders set ([`render`]). An HDR edit's scope is
@@ -35,8 +35,9 @@
 //! altogether. The menu's Selected Mask Only turns this off ([`VectorscopeView::mask_only`]).
 //! Clicking the mask's name on the scope pins the scope to it: it stays on that
 //! mask with any tool, the whole photo's controls included, until the name is
-//! clicked again ([`Editor::scope_pin`](crate::app::Editor::scope_pin)). The pin is not saved in the session.
+//! clicked again (`Editor::scope_pin`). The pin is not saved in the session.
 use crate::app::worker::latest::Latest;
+use crate::app::worker::renderer::ScopeFrame;
 use crate::camera_data::CameraImage;
 use crate::model::masks::MaskShape;
 use crate::model::recipe::Recipe;
@@ -44,11 +45,8 @@ use crate::rendered::Vectorscope;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-/// CPU pixels of the whole photo as the vectorscope measures them.
-type ScopeFrame = Arc<crate::rendered::Rendered>;
-
 /// The long edge of the photo the scope is measured on, as the HDR histogram's
-/// ([`super::hdr_histogram::EDGE`]): enough pixels for a smooth trace over
+/// (`hdr_histogram::EDGE`): enough pixels for a smooth trace over
 /// [`crate::rendered::VECTORSCOPE_CELLS`] cells, few enough to measure in a few
 /// milliseconds.
 pub(in crate::app) const EDGE: u32 = crate::app::worker::renderer::SCOPE_EDGE;
@@ -126,7 +124,7 @@ impl Frame {
 }
 
 /// What a scope was measured for: the decoded photo, by its allocation (held
-/// weakly, as [`super::curve_histogram::Key`] holds it), the edit as rendered,
+/// weakly, as `curve_histogram::Key` holds it), the edit as rendered,
 /// the preview's frame of it, or without one the AI Denoise source a render
 /// blends in, and the mask whose selection it shows, if any, by its index in the
 /// edit's masks.

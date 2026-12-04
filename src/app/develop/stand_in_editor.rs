@@ -22,8 +22,8 @@ impl Editor {
             path,
             identity: crate::app::library::preview_build::identity(
                 &record,
-                &self.core.raw_defaults,
-                &self.core.profile_library,
+                self.core.raw_defaults(),
+                self.core.profile_library(),
                 self.session.demosaic,
             ),
             monitor: self.view.display_profile(),

@@ -260,7 +260,7 @@ impl Editor {
                         .presets
                         .save_layout(&self.presets.layout);
                 }
-                let mut defaults = self.core.raw_defaults.settings().clone();
+                let mut defaults = self.core.raw_defaults().settings().clone();
                 defaults.rename_preset(&old, &new, name.trim());
                 match self.set_raw_defaults(defaults) {
                     Ok(()) => self

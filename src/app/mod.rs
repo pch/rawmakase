@@ -78,6 +78,8 @@ pub(crate) struct Editor {
     auto_sync: crate::app::develop::auto_sync::AutoSync,
     /// The Point Curve menu's saved curves and its Save window.
     curves: crate::app::develop::panels::curve_menu::CurveMenu,
+    /// The Import LUTs window's color space, while it is open.
+    lut_import: Option<crate::camera_profiles::LutSpace>,
     /// Manage Profiles, while it is open.
     profile_manager: Option<crate::app::presets::profile_manager::ProfileManager>,
     /// The Manage Profiles change running on the library, if any.
@@ -525,6 +527,7 @@ impl Editor {
             previous_settings: None,
             auto_sync: Default::default(),
             curves: Default::default(),
+            lut_import: None,
             profile_manager: None,
             profile_jobs: Default::default(),
             profile_menu: crate::app::presets::profile_manager::MenuChoices {
@@ -677,7 +680,7 @@ impl Editor {
                     .unwrap_or("original")
                     .into(),
                 crop_remember_aspect: self.view.remember_aspect,
-                raw_defaults: self.core.raw_defaults.settings().clone(),
+                raw_defaults: self.core.raw_defaults().settings().clone(),
                 standard_preview_size: Some(self.preview_builds.standard_size),
                 decoded_cache_size_gib: Some((self.core.libraries.decoded.limit() >> 30) as u32),
                 thumbnail_cache_size_mib: Some(

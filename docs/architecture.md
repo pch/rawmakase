@@ -932,10 +932,10 @@ automation actions first, in their order) and its bindings: one per command and
 context, each with its default chords, its variants and how its presses are
 matched. A command's id names it to the key map, automation and MIDI.
 
-`app::shell::frame_keys::FrameKeys` is the `egui` input adapter and one reader
-of the frame's key presses, translating `egui::Key`/`egui::Modifiers` to plain
-`keymap::KeyCode`/`Mods` before consulting `keymap::KeyBindings` and
-`keymap::Effective`. Each
+`app::shell::frame_keys::FrameKeys` is the thin `egui` input adapter and one
+reader of the frame's key presses, translating `egui::Key`/`egui::Modifiers` to
+plain `keymap::KeyCode`/`Mods` and delegating precedence and conflict
+arbitration to `keymap::arbitrate` over `keymap::{Effective, Live, Binding}`. Each
 handler keeps its place in the frame and its guards, and takes its bindings'
 presses from it; a press runs one command. A chord's modifiers match exactly,
 except a command's variants (Shift to go on to the next photo, extend the selection

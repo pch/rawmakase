@@ -948,14 +948,14 @@ impl Editor {
                 name,
                 identity: identity(
                     &record.edit,
-                    &self.core.raw_defaults,
-                    &self.core.profile_library,
+                    self.core.raw_defaults(),
+                    self.core.profile_library(),
                     self.session.demosaic,
                 ),
                 ticket: edited.then(|| library.edited_ticket(photo)).flatten(),
                 record: record.edit,
                 path,
-                defaults: self.core.raw_defaults.clone(),
+                defaults: self.core.raw_defaults().clone(),
                 demosaic: self.session.demosaic,
                 decode_cache: self.core.libraries.decoded.clone(),
                 libraries: libraries.clone(),
@@ -1152,8 +1152,8 @@ impl Editor {
         };
         if identity(
             &record,
-            &self.core.raw_defaults,
-            &self.core.profile_library,
+            self.core.raw_defaults(),
+            self.core.profile_library(),
             self.session.demosaic,
         ) == item.identity
         {

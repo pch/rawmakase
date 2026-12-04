@@ -44,7 +44,6 @@ impl Render for Stub {
         Ok(RgbBuffer::new(
             [side, side],
             vec![128; side as usize * side as usize * 3],
-            0,
         ))
     }
     fn reset(&mut self) {
@@ -349,7 +348,7 @@ fn an_edit_cancels_the_batch_and_keeps_the_tiles_until_replaced() {
         generation,
         edge: 64,
         id: "block".into(),
-        result: Ok(RgbBuffer::new([64, 64], vec![255; 64 * 64 * 3], 0)),
+        result: Ok(RgbBuffer::new([64, 64], vec![255; 64 * 64 * 3])),
     });
     p.frame(1.3, &photo, &["a", "block"]);
     assert_eq!(p.shows("block"), "missing");

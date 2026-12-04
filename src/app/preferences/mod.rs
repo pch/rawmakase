@@ -2047,16 +2047,18 @@ mod tests {
                         e.core.ai_denoise.set_neural_engine(true);
                     }
                     if tab == Tab::Profiles {
-                        e.core.raw_defaults = std::sync::Arc::new(DevelopDefaults::with_presets(
-                            RawDefaults {
-                                camera_overrides: true,
-                                cameras: vec![CameraDefault {
-                                    camera: "Fujifilm X100F".into(),
-                                    choice: DefaultChoice::Rawmakase,
-                                }],
-                                ..Default::default()
-                            },
-                            |_| None,
+                        e.core.set_raw_defaults(std::sync::Arc::new(
+                            DevelopDefaults::with_presets(
+                                RawDefaults {
+                                    camera_overrides: true,
+                                    cameras: vec![CameraDefault {
+                                        camera: "Fujifilm X100F".into(),
+                                        choice: DefaultChoice::Rawmakase,
+                                    }],
+                                    ..Default::default()
+                                },
+                                |_| None,
+                            ),
                         ));
                         e.measure_raw_defaults();
                     }

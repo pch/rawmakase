@@ -723,8 +723,8 @@ impl Library {
         // The zoomed region over the enlarged Fit preview.
         if let (Some(at), true) = (shown, full.is_some() && own_region)
             && let Some((region, [x, y, w, h])) = &mut regions.region
+            && let Some(region) = gpu.zoom_texture(ui.ctx(), region)
         {
-            let region = gpu.zoom_texture(ui.ctx(), region);
             let place = egui::Rect::from_min_size(
                 at.min + egui::vec2(*x * at.width(), *y * at.height()),
                 egui::vec2(*w * at.width(), *h * at.height()),
@@ -760,9 +760,9 @@ impl Library {
                     .region
                     .as_mut()
                     .filter(|_| regions.photo == Some(photo.id))
-                    .map(|(buf, [rx, ry, rw, rh])| {
-                        let t = gpu.zoom_texture(ui.ctx(), buf);
-                        (t.id(), [*rx * fw, *ry * fh, *rw * fw, *rh * fh])
+                    .and_then(|(buf, [rx, ry, rw, rh])| {
+                        let t = gpu.zoom_texture(ui.ctx(), buf)?;
+                        Some((t.id(), [*rx * fw, *ry * fh, *rw * fw, *rh * fh]))
                     });
                 let preview = texture.as_ref().map(|t| t.id());
                 crate::app::view::magnifier::paint_lens(ui, pos, &aim, level, sharp, preview, size);

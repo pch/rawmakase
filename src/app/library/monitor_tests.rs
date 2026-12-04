@@ -56,7 +56,7 @@ fn red_library(names: &[&str]) -> Result<(tempfile::TempDir, Library)> {
 fn wait_for_thumbnail(library: &mut Library, path: &Path) {
     let ctx = library.ctx.clone();
     let started = std::time::Instant::now();
-    while !library.cache.thumbs.contains_key(path) {
+    while !library.cache.thumbs().contains_key(path) {
         assert!(started.elapsed() < std::time::Duration::from_secs(20));
         std::thread::sleep(std::time::Duration::from_millis(5));
         library.cache.poll();
@@ -122,7 +122,7 @@ fn a_thumbnail_converted_for_the_last_profile_is_asked_for_again() -> Result<()>
         skipped: false,
     })?;
     library.cache.poll();
-    assert!(!library.cache.thumbs.contains_key(&path));
+    assert!(!library.cache.thumbs().contains_key(&path));
     assert!(!library.cache.pending.contains(&path));
     assert!(!library.cache.failed.contains(&path));
     library.cache.request_thumbnail(&path);

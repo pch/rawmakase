@@ -39,7 +39,7 @@ const AHEAD_WINDOW: usize = 500;
 
 pub(super) struct PreviewTextures {
     /// Embedded previews by file. Virtual copies share a file, and so this.
-    pub(super) thumbs: HashMap<PathBuf, RgbBuffer>,
+    thumbs: HashMap<PathBuf, RgbBuffer>,
     pub(super) thumb_order: VecDeque<PathBuf>,
     pub(super) pending: HashSet<PathBuf>,
     pub(super) failed: HashSet<PathBuf>,
@@ -91,10 +91,8 @@ pub(super) struct PreviewTextures {
     /// starts from, and how far past it the photos have been asked about.
     ahead_scan: ((u64, usize), usize),
     /// Previews showing each photo's edit, by photo.
-    pub(super) edited: HashMap<PhotoId, RgbBuffer>,
+    edited: HashMap<PhotoId, RgbBuffer>,
     pub(super) edited_order: VecDeque<PhotoId>,
-    /// Monotonic id assigned to each inserted preview buffer.
-    next_buffer_id: u64,
     /// Bumped whenever `thumbs` or `edited` changes, so UI texture adapters
     /// sync or prune in O(1) when unchanged.
     revision: u64,
@@ -158,7 +156,6 @@ impl PreviewTextures {
             ahead_scan: ((0, 0), 0),
             edited: HashMap::new(),
             edited_order: VecDeque::new(),
-            next_buffer_id: 0,
             revision: 0,
             wake,
             progress: Progress::default(),
@@ -185,6 +182,26 @@ impl PreviewTextures {
     /// Monotonic revision incremented whenever cached preview buffers change.
     pub(super) fn revision(&self) -> u64 {
         self.revision
+    }
+    /// Iterates embedded thumbnail entries for the UI texture adapter to upload
+    /// and consume CPU pixel payloads without allowing structural map edits
+    /// that would bypass `revision`.
+    pub(super) fn iter_thumbs_mut(&mut self) -> impl Iterator<Item = (&PathBuf, &mut RgbBuffer)> {
+        self.thumbs.iter_mut()
+    }
+    /// Iterates edited preview entries for the UI texture adapter to upload
+    /// and consume CPU pixel payloads without allowing structural map edits
+    /// that would bypass `revision`.
+    pub(super) fn iter_edited_mut(&mut self) -> impl Iterator<Item = (PhotoId, &mut RgbBuffer)> {
+        self.edited.iter_mut().map(|(&id, buf)| (id, buf))
+    }
+    #[cfg(test)]
+    pub(super) fn thumbs(&self) -> &HashMap<PathBuf, RgbBuffer> {
+        &self.thumbs
+    }
+    #[cfg(test)]
+    pub(super) fn edited(&self) -> &HashMap<PhotoId, RgbBuffer> {
+        &self.edited
     }
     pub(super) fn has_thumb_gen(&self, path: &Path, generation: u64) -> bool {
         self.thumbs
@@ -329,8 +346,7 @@ impl PreviewTextures {
             }
             self.thumb_order.push_back(path.clone());
         }
-        self.next_buffer_id += 1;
-        let buffer = RgbBuffer::from_rgb_image(im, self.next_buffer_id);
+        let buffer = RgbBuffer::from_rgb_image(im);
         self.thumbs.insert(path, buffer);
         self.revision += 1;
     }
@@ -354,8 +370,7 @@ impl PreviewTextures {
             }
             self.edited_order.push_back(id);
         }
-        self.next_buffer_id += 1;
-        let buffer = RgbBuffer::from_rgb_image(im, self.next_buffer_id);
+        let buffer = RgbBuffer::from_rgb_image(im);
         self.edited.insert(id, buffer);
         self.revision += 1;
     }

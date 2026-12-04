@@ -12,10 +12,10 @@ use eframe::egui::{self, Color32};
 impl Editor {
     /// Opens the Import LUTs window at sRGB.
     pub(in crate::app) fn open_lut_import(&mut self) {
-        self.core.lut_import = Some(LutSpace::Srgb);
+        self.lut_import = Some(LutSpace::Srgb);
     }
     pub(in crate::app) fn lut_import_open(&self) -> bool {
-        self.core.lut_import.is_some()
+        self.lut_import.is_some()
     }
     /// The Import LUTs window, while open; its choice opens the file chooser.
     pub(in crate::app) fn lut_import_window(&mut self, ctx: &egui::Context) {
@@ -27,7 +27,7 @@ impl Editor {
     /// the space chosen, or none, when cancelled or still open.
     pub(in crate::app) fn lut_import_ui(&mut self, ctx: &egui::Context) -> Option<FileDialog> {
         let palette = theme::palette(ctx);
-        let space = self.core.lut_import.as_mut()?;
+        let space = self.lut_import.as_mut()?;
         let mut choice = None;
         let response = egui::Modal::new(egui::Id::new("import-luts"))
             .backdrop_color(Color32::from_black_alpha(140))
@@ -89,7 +89,7 @@ impl Editor {
             choice = Some(None);
         }
         let choice = choice?;
-        self.core.lut_import = None;
+        self.lut_import = None;
         choice
     }
 }

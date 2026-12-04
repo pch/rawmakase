@@ -1,14 +1,15 @@
-//! `egui` input adapter for [`crate::app::shell::keymap`]: translates
+//! Thin `egui` input adapter for [`crate::app::shell::keymap`]: translates
 //! `egui::Key`, `egui::Modifiers` and `egui::Event` into plain keymap types
-//! and arbitrates the frame's key presses through [`FrameKeys`].
+//! and delegates shortcut precedence and conflict arbitration to
+//! [`crate::app::shell::keymap::arbitrate`].
 //!
 //! What stays outside, read in place: held modifiers and gestures, the "any key"
 //! checks that stop a glide or cancel a pending click, dialogs' Enter and Escape,
 //! text fields, popup-local keys, the hovered slider's Up and Down, the curve's
 //! Delete, and the keys the macOS menu injects for a text field.
 use crate::app::shell::keymap::{
-    Binding, Chord, Default, Effective, KeyCode, Live, Mods, PerFrame, Press, Reading, is_modifier,
-    matches_any, reading, rules,
+    self, Binding, Chord, Default, Effective, KeyCode, Live, Mods, PerFrame, Press, Taken, Verdict,
+    is_modifier, matches_any,
 };
 use eframe::egui::{self, Key, Modifiers};
 use std::{borrow::Cow, sync::Arc};
@@ -299,34 +300,6 @@ pub(in crate::app) fn press_from_egui(event: &egui::Event) -> Option<Press> {
     }
 }
 
-/// The presses taken in the pass `pass`, and those left to a binding of
-/// higher precedence (by its address).
-#[derive(Clone, Default)]
-struct Taken {
-    pass: u64,
-    presses: Vec<Press>,
-    reserved: Vec<(Press, usize)>,
-    /// Preferences is waiting for a key to bind: no binding takes any.
-    capturing: bool,
-    /// The chords the macOS menu takes before egui sees them.
-    menu: Vec<Chord>,
-}
-
-/// A binding's identity: bindings are statics.
-fn address(binding: &Binding) -> usize {
-    std::ptr::from_ref(binding) as usize
-}
-
-/// What becomes of a press a binding matches.
-enum Verdict<'b> {
-    Run,
-    /// Left to a binding of higher precedence, which may take it later.
-    Leave,
-    /// Two bindings of the highest precedence that can take it have it: neither
-    /// runs, nor anything below them.
-    Conflict(&'b Binding, &'b Binding),
-}
-
 fn taken_id() -> egui::Id {
     egui::Id::new("keymap-taken-presses")
 }
@@ -508,119 +481,28 @@ impl<'a> FrameKeys<'a> {
         Some((index, press.mods))
     }
 
-    /// Whether `binding`, which matches `press`, runs it, by the user's chords'
-    /// precedence. Among the bindings that can take the press now (their
-    /// context active, none of their guards holding), the highest level
-    /// owns it: a lower binding leaves it, and it is reserved for that owner
-    /// alone. Two commands on that level that both have it conflict: neither
-    /// runs, the press is taken, and it is reported. On the number row, a
-    /// binding of the digit comes before one of the symbol the key types.
-    /// Only where the user's chords are involved: the defaults keep their
-    /// explicit order.
+    /// Whether `binding`, which matches `press`, runs it under
+    /// [`keymap::arbitrate`]'s precedence rules.
     fn runs(&self, press: &Press, binding: &Binding) -> bool {
-        match self.verdict(press, binding) {
+        let mut state = self.state();
+        let reserved_before = state.reserved.len();
+        let live = self.ctx.data(|d| d.get_temp::<Live>(live_id()));
+        let verdict = keymap::arbitrate(&self.map, live.as_ref(), &mut state, press, binding);
+        if state.reserved.len() != reserved_before {
+            self.set_state(state);
+        }
+        match verdict {
             Verdict::Run => true,
             Verdict::Leave => false,
             Verdict::Conflict(a, b) => {
                 self.take_press(press);
-                let chord = self
-                    .chords_of(binding)
-                    .iter()
-                    .find(|d| d.matches(press, binding.variants))
-                    .map(Default::label)
-                    .unwrap_or_default();
-                let title =
-                    |b: &Binding| self.map.command(b.command).map_or(b.command, |c| c.title);
-                let report = format!(
-                    "{chord} is the key of both \u{201c}{}\u{201d} and \u{201c}{}\u{201d}, so neither ran. \
-                     Change one in Preferences > Shortcuts.",
-                    title(a),
-                    title(b)
-                );
+                let report = keymap::conflict_report(&self.map, press, binding, a, b);
                 self.ctx.data_mut(|d| {
                     d.get_temp_mut_or_default::<Vec<String>>(reports_id())
                         .push(report)
                 });
                 false
             }
-        }
-    }
-    fn verdict<'b>(&self, press: &Press, binding: &'b Binding) -> Verdict<'b> {
-        let state = self.state();
-        // Taken by a conflict earlier in a handler's walk of the presses.
-        if state.presses.contains(press) {
-            return Verdict::Leave;
-        }
-        if let Some((_, owner)) = state.reserved.iter().find(|(p, _)| p == press) {
-            return if *owner == address(binding) {
-                Verdict::Run
-            } else {
-                Verdict::Leave
-            };
-        }
-        if self.map.is_default() {
-            return Verdict::Run;
-        }
-        let Some(live) = self.ctx.data(|d| d.get_temp::<Live>(live_id())) else {
-            return Verdict::Run;
-        };
-        let Some(mine) = reading(&self.chords_of(binding), press, binding.variants) else {
-            return Verdict::Run;
-        };
-        let mut rivals: Vec<(&'static Binding, Reading)> = self
-            .map
-            .bindings()
-            .filter(|other| {
-                other.command != binding.command
-                    && live.runs(other)
-                    && other.context.overlaps(binding.context)
-            })
-            .filter_map(|other| {
-                reading(&self.chords_of(other), press, other.variants).map(|r| (other, r))
-            })
-            .collect();
-        let users = self.map.chosen(binding.command)
-            || rivals.iter().any(|(o, _)| self.map.chosen(o.command));
-        if !users {
-            return Verdict::Run;
-        }
-        // The number row's digit comes first.
-        let outranked = match mine {
-            Reading::Digit => {
-                rivals.retain(|(_, r)| *r != Reading::Symbol);
-                false
-            }
-            Reading::Symbol if rivals.iter().any(|(_, r)| *r == Reading::Digit) => {
-                rivals.retain(|(_, r)| *r == Reading::Digit);
-                true
-            }
-            _ => false,
-        };
-        let level = rules::level(binding.context);
-        let top = rivals.iter().map(|(o, _)| rules::level(o.context)).max();
-        match top {
-            Some(top) if outranked || top > level => {
-                let owners: Vec<&'static Binding> = rivals
-                    .iter()
-                    .map(|(o, _)| *o)
-                    .filter(|o| rules::level(o.context) == top)
-                    .collect();
-                let owner = owners[0];
-                if let Some(other) = owners.iter().find(|o| o.command != owner.command) {
-                    return Verdict::Conflict(owner, other);
-                }
-                let mut state = state;
-                state.reserved.push((*press, address(owner)));
-                self.set_state(state);
-                Verdict::Leave
-            }
-            _ => match rivals
-                .iter()
-                .find(|(o, _)| rules::level(o.context) == level)
-            {
-                Some((other, _)) => Verdict::Conflict(binding, other),
-                None => Verdict::Run,
-            },
         }
     }
 
@@ -641,7 +523,7 @@ impl<'a> FrameKeys<'a> {
             .collect()
     }
     /// Whether `press` is a tap of Space alone for the views that read it in
-    /// place ([`rules::FIXED_KEYS`]): its first press, not a repeat, and not
+    /// place ([`keymap::rules::FIXED_KEYS`]): its first press, not a repeat, and not
     /// while a control holds the focus, which Space presses.
     pub(in crate::app) fn is_space(&self, press: &Press) -> bool {
         press.key == KeyCode::Space

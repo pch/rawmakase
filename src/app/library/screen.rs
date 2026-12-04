@@ -106,7 +106,6 @@ pub(super) struct ScreenPreviews {
     to_say: Vec<String>,
     images: HashMap<Key, RgbBuffer>,
     order: VecDeque<Key>,
-    next_buffer_id: u64,
     revision: u64,
     display: DisplayProfile,
 }
@@ -145,7 +144,6 @@ impl ScreenPreviews {
             to_say: Vec::new(),
             images: HashMap::new(),
             order: VecDeque::new(),
-            next_buffer_id: 0,
             revision: 0,
             display: DisplayProfile::default(),
         }
@@ -236,8 +234,7 @@ impl ScreenPreviews {
                         let old = self.order.remove(at).unwrap();
                         self.images.remove(&old);
                     }
-                    self.next_buffer_id += 1;
-                    let buf = RgbBuffer::from_owned_rgb_image(image, self.next_buffer_id);
+                    let buf = RgbBuffer::from_owned_rgb_image(image);
                     self.order.push_back(key.clone());
                     self.images.insert(key, buf);
                     self.revision += 1;

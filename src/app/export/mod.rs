@@ -868,7 +868,7 @@ impl Editor {
             photos: pending.batch,
             plan,
             settings: pending.settings,
-            defaults: self.core.raw_defaults.clone(),
+            defaults: self.core.raw_defaults().clone(),
             watermark: pending.watermark,
             demosaic: self.session.demosaic,
             cache: self.core.libraries.decoded.clone(),

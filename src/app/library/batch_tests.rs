@@ -54,9 +54,8 @@ fn editor_with_scenes(
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.core.raw_defaults = Arc::new(crate::raw_defaults::DevelopDefaults::with_presets(
-        Default::default(),
-        |_| None,
+    e.core.set_raw_defaults(Arc::new(
+        crate::raw_defaults::DevelopDefaults::with_presets(Default::default(), |_| None),
     ));
     let library = crate::app::library::Library::load(&path, ctx)?;
     let ids = scenes

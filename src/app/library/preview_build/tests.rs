@@ -134,8 +134,8 @@ fn identity_of(e: &Editor, id: PhotoId) -> String {
         .unwrap();
     identity(
         &record,
-        &e.core.raw_defaults,
-        &e.core.profile_library,
+        e.core.raw_defaults(),
+        e.core.profile_library(),
         e.session.demosaic,
     )
 }
