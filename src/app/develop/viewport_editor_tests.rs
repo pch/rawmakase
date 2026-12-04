@@ -666,6 +666,30 @@ fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
             ..marks
         })
     );
+    e.view.visualize_hdr = false;
+
+    // J let go: a master that still carries its marks isn't shown as the master, so
+    // no stale marks show; another render presents it without them.
+    e.view.clipping.toggle(ClipSide::Highlights);
+    assert_eq!(e.hdr_job().unwrap().marks, None);
+    use crate::app::develop::hdr_preview::Presentation;
+    assert_eq!(e.hdr_presentation(), Presentation::Rendering, "stale marks");
+    e.preview.texture = presented(None);
+    assert!(matches!(e.hdr_presentation(), Presentation::Hdr { .. }));
+    e.view.clipping.toggle(ClipSide::Highlights);
+
+    // At 100%, only a region presented with the marks where the overlay is due stands
+    // in for it: one rendered before a pan leaves the area it uncovers unmarked.
+    use crate::app::develop::state::TextureMode;
+    e.view.zoom.set(1.);
+    let region = e.region().expect("a 100% region");
+    let due = e.hdr_overlay_due().unwrap();
+    e.preview.texture = presented(None);
+    e.preview.region = presented(Some(marks));
+    e.preview.mode = TextureMode::Region(region);
+    assert!(e.gpu_marks_shown(&due), "the region due");
+    e.preview.mode = TextureMode::Region([region[0] + 1, region[1], region[2], region[3]]);
+    assert!(!e.gpu_marks_shown(&due), "a region rendered before a pan");
 }
 
 /// Whether the master or the SDR rendition judges the clipping warning is a view

@@ -1343,13 +1343,15 @@ pub(in crate::app) fn straightened_image(
 }
 
 /// The GPU's HDR master preview presented with `picture`, when it is the master `due`
-/// shows at the same headroom.
+/// shows at the same headroom, with the marks due drawn into it and no others.
 pub(in crate::app) fn gpu_hdr_for(
     picture: Option<&crate::app::develop::state::Picture>,
     due: Option<&HdrDue>,
 ) -> Option<crate::app::worker::HdrTexture> {
     let due = due?;
-    picture?.hdr().filter(|h| h.headroom == due.key.headroom())
+    picture?
+        .hdr()
+        .filter(|h| h.headroom == due.key.headroom() && h.marks == due.marks)
 }
 
 /// Which parts of a side the GPU's HDR master preview was drawn over: there the CPU's
@@ -1373,6 +1375,9 @@ pub(in crate::app) struct HdrDue {
     /// Under a region, the whole photo the SDR rendition draws there too; shown when
     /// a preview of it is there (from Fit), never asked for while zoomed in.
     pub(in crate::app) under: Option<crate::app::develop::hdr_preview::Key>,
+    /// The clipping warning's and Visualize HDR's marks the GPU's master is to carry
+    /// ([`Editor::hdr_job`]); a master with others isn't this one.
+    pub(in crate::app) marks: Option<crate::develop::HdrMarks>,
 }
 impl std::fmt::Debug for HdrDue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1562,11 +1567,13 @@ impl crate::app::Editor {
                 image: image.clone(),
                 key: Key::new(image, recipe, ai, Part::Region(region), headroom),
                 under: Some(whole),
+                marks: None,
             },
             None => HdrDue {
                 image: image.clone(),
                 key: whole,
                 under: None,
+                marks: None,
             },
         })
     }
@@ -1584,7 +1591,23 @@ impl crate::app::Editor {
         let recipe = self.effective_recipe();
         let g = Geometry::new(image, &recipe, 0);
         let max_edge = self.render_edges(&g).max_edge;
-        self.hdr_due_for(image, &recipe, self.region_in(&g), max_edge)
+        let due = self.hdr_due_for(image, &recipe, self.region_in(&g), max_edge)?;
+        Ok(HdrDue {
+            marks: self.hdr_marks_due(),
+            ..due
+        })
+    }
+    /// The clipping warning's and Visualize HDR's marks due over the photo Develop
+    /// renders ([`Self::hdr_overlay_due`]), as its overlay's key judges them.
+    fn hdr_marks_due(&self) -> Option<crate::develop::HdrMarks> {
+        let overlay = self.hdr_overlay_due().ok()?;
+        let marks = overlay.key.marks();
+        Some(crate::develop::HdrMarks {
+            highlights: marks.clipping.highlights,
+            shadows: marks.clipping.shadows,
+            visualize: marks.visualize,
+            headroom: overlay.key.headroom(),
+        })
     }
     /// The overlay due over the photo Develop's viewport renders (the edit, or Before
     /// alone), at its zoom: Visualize HDR's, and the clipping warning's where the
@@ -1696,34 +1719,29 @@ impl crate::app::Editor {
     /// ([`Self::hdr_overlay_due`]: the clipping warning's and Visualize HDR's marks).
     pub(in crate::app) fn hdr_job(&self) -> Option<crate::app::worker::HdrJob> {
         let due = self.hdr_preview_due().ok()?;
-        let marks = self.hdr_overlay_due().ok().map(|overlay| {
-            let marks = overlay.key.marks();
-            crate::develop::HdrMarks {
-                highlights: marks.clipping.highlights,
-                shadows: marks.clipping.shadows,
-                visualize: marks.visualize,
-                headroom: overlay.key.headroom(),
-            }
-        });
         Some(crate::app::worker::HdrJob {
             headroom: due.key.headroom(),
-            marks,
+            marks: due.marks,
         })
     }
-    /// Whether the GPU's HDR master preview shows the part of the edit the overlay
-    /// `due` names with its marks drawn in: then the CPU's overlay isn't needed.
+    /// Whether the GPU's HDR master preview covers all of the part of the edit the
+    /// overlay `due` names, with its marks drawn in: then the CPU's overlay isn't
+    /// needed. A region rendered before a pan covers only part of the one due.
     pub(in crate::app) fn gpu_marks_shown(&self, due: &HdrDue) -> bool {
-        let Some(job) = self.hdr_job() else {
-            return false;
-        };
+        use crate::app::develop::hdr_preview::Part;
         let Ok(preview) = self.hdr_preview_due() else {
             return false;
         };
-        preview.key.part() == due.key.part()
-            && job.marks.is_some()
-            && self
-                .gpu_hdr_texture(Some(&preview), None)
-                .is_some_and(|h| h.marks == job.marks)
+        let picture = match (due.key.part(), self.preview.mode) {
+            (Part::Region(due), TextureMode::Region(drawn)) if due == drawn => {
+                self.preview.region.as_ref()
+            }
+            (Part::Whole(_), TextureMode::Whole) => self.preview.texture.as_ref(),
+            _ => None,
+        };
+        preview.marks.is_some()
+            && preview.key.part() == due.key.part()
+            && gpu_hdr_for(picture, Some(&preview)).is_some()
     }
     /// Renders the edit again when what its GPU render is to present of the HDR
     /// master changed since it was asked for ([`Self::hdr_job`]): the display's
