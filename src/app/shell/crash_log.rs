@@ -49,7 +49,7 @@ pub(in crate::app) fn run_catching<T>(
     panic::catch_unwind(AssertUnwindSafe(app)).unwrap_or_else(|panic| {
         Err(anyhow::anyhow!(
             "It stopped unexpectedly: {}\n\nDetails are in {}; please attach it to a bug report.",
-            crate::app::worker::panic_message(&*panic),
+            crate::app::worker::latest::panic_message(&*panic),
             path().display()
         ))
     })

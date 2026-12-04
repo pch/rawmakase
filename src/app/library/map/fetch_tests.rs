@@ -134,7 +134,7 @@ fn a_tile_is_kept_used_while_fresh_and_then_asked_for_only_if_it_changed() {
     let folder = template.folder(dir.path());
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
     let image = load(&agent, &template, &folder, TILE, now).unwrap();
-    assert_eq!(image.size, [256, 256]);
+    assert_eq!(image.size(), [256, 256]);
     let first = &server.requests()[0];
     assert_eq!(first.path, "/3/4/5.png");
     assert!(
@@ -167,7 +167,7 @@ fn a_tile_is_kept_used_while_fresh_and_then_asked_for_only_if_it_changed() {
     });
     let later = now + Duration::from_secs(4000);
     assert_eq!(
-        load(&agent, &template, &folder, TILE, later).unwrap().size,
+        load(&agent, &template, &folder, TILE, later).unwrap().size(),
         [256, 256]
     );
     let asked = &server.requests()[1];
@@ -258,7 +258,7 @@ fn closing_ends_the_workers_and_nothing_is_fetched_after() {
     assert_eq!(wait_for_done(&fetcher, 1).len(), 1);
     let stopping = fetcher.close();
     assert_eq!(stopping.len(), WORKERS);
-    let waited = crate::app::task::wait_for(stopping, Duration::from_secs(5));
+    let waited = crate::app::task::lifecycle::wait_for(stopping, Duration::from_secs(5));
     assert_eq!(waited.detached, 0);
     fetcher.want(&template, vec![TileId { z: 3, x: 1, y: 1 }]);
     std::thread::sleep(Duration::from_millis(200));

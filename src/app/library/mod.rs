@@ -2245,6 +2245,8 @@ mod selection;
 mod selection_state;
 mod sidebar;
 pub(in crate::app) mod sidecar_writer;
+#[cfg(test)]
+mod sidecar_writer_tests;
 pub(in crate::app) mod smart;
 pub(in crate::app) mod smart_editor;
 #[cfg(test)]

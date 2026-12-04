@@ -2222,4 +2222,6 @@ mod map;
 pub(in crate::app) mod monitor;
 pub(in crate::app) mod raw_defaults;
 pub(crate) mod session;
+#[cfg(test)]
+mod session_editor_tests;
 mod shortcuts;

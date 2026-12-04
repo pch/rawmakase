@@ -3370,9 +3370,7 @@ pub(in crate::app) fn destructive_choice_with(
     choice
 }
 /// "1 photo", "2 photos": `n` with the word for its number.
-pub(in crate::app) fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
+pub(in crate::app) use crate::app::formatting::plural;
 /// A form row as in Lightroom's dialogs: a right-aligned label in a fixed
 /// column, then the controls.
 pub(in crate::app) fn form_row(

@@ -8,15 +8,7 @@ use crate::{
     develop::{AutoMix, ColorSpread},
 };
 
-/// What converting to black & white does to a mix that was never set: Lightroom's
-/// "Apply auto mix when first converting to black and white" preference, on by
-/// default.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(in crate::app) enum FirstConversion {
-    #[default]
-    AutoMix,
-    KeepMix,
-}
+pub(in crate::app) use crate::app::preferences::session::FirstConversion;
 
 /// What Auto black & white measures for the open photo: its colors and camera.
 pub(in crate::app) struct PhotoColors {

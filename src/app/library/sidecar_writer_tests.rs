@@ -1,12 +1,18 @@
-use super::*;
+use super::sidecar_writer::*;
 use crate::app::testing::*;
-use crate::catalog::{SidecarNaming, SidecarSettings};
+use crate::catalog::{
+    PhotoId, SidecarNaming, SidecarSettings, SidecarWriteOutcome, write_sidecar_file,
+};
 use crate::catalog_session::{DescriptiveEdit, KeywordListEdit};
 use crate::metadata::{LangAlt, TextField, Value};
 use crate::xmp::descriptive;
+use crate::xmp::sidecar::{SidecarFields, SidecarMetadata};
 use anyhow::Result;
 use eframe::egui;
-use std::sync::atomic::AtomicUsize;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 fn wait_until(mut cond: impl FnMut() -> bool, msg: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);

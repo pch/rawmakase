@@ -6,7 +6,7 @@
 //! per command and reset the connection, and a lost worker clears busy state
 //! and respawns on the next request.
 use crate::app::shell::host::Wake;
-use crate::app::ui::widgets::plural;
+use crate::app::formatting::plural;
 use crate::catalog::{
     Catalog, CatalogLocation, PhotoId, SidecarAcquire, SidecarNaming, SidecarWriteOutcome,
     write_sidecar_file,
@@ -45,7 +45,7 @@ pub(in crate::app) struct PauseGate {
     changed: Condvar,
 }
 
-struct InFlightGuard {
+pub(super) struct InFlightGuard {
     gate: Arc<PauseGate>,
 }
 
@@ -75,7 +75,7 @@ impl PauseGate {
     }
 
     /// Atomically checks `!paused` and marks `in_flight = true` under one lock.
-    fn try_begin_file(self: &Arc<Self>) -> Option<InFlightGuard> {
+    pub(super) fn try_begin_file(self: &Arc<Self>) -> Option<InFlightGuard> {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if s.paused {
             return None;
@@ -494,9 +494,10 @@ impl SidecarWriter {
         finished
     }
 
-    /// Stops the worker at exit or catalog switch; returns a [`crate::app::task::Stopping`]
-    /// handle for bounded exit joining without blocking in `Drop`.
-    pub(in crate::app) fn stop(&mut self) -> crate::app::task::Stopping {
+    /// Stops the worker at exit or catalog switch; returns a
+    /// [`crate::app::task::lifecycle::Stopping`] handle for bounded exit joining
+    /// without blocking in `Drop`.
+    pub(in crate::app) fn stop(&mut self) -> crate::app::task::lifecycle::Stopping {
         self.stop_flag.store(true, Ordering::Release);
         self.manual_waiting.store(false, Ordering::Release);
         if let Some(cancel) = &self.manual_cancel {
@@ -507,7 +508,7 @@ impl SidecarWriter {
         self.auto_running = false;
         self.progress = None;
         let thread = self.worker.take().and_then(|w| w.thread);
-        crate::app::task::Stopping::new(thread)
+        crate::app::task::lifecycle::Stopping::new(thread)
     }
 
     fn ensure_worker(&mut self) -> Option<&WorkerHandle> {
@@ -1095,7 +1096,3 @@ fn run_manual_save(
     ctx();
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "sidecar_writer_tests.rs"]
-mod tests;

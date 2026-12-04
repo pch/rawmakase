@@ -4,7 +4,7 @@
 //! first, and the next F gives it to the photo. F again, or Escape, brings the
 //! chrome back. The window itself is left alone: no display is filled and
 //! nothing about it changes, as Lightroom's screen modes do.
-use crate::app::Module;
+use crate::session::Module;
 
 /// What the mode did to the Library's view, for the caller to apply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,7 +84,3 @@ impl Chrome {
         View::Unchanged
     }
 }
-
-#[cfg(test)]
-#[path = "chrome_editor_tests.rs"]
-mod editor_tests;

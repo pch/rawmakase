@@ -715,36 +715,7 @@ impl Editor {
             .or_else(|| self.document.path.clone())
     }
 }
-/// Where the Library was: its folder or collection, the photo selected (or open
-/// in Develop) and the module shown. Saved in the session and restored on launch.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct CatalogPlace {
-    source: String,
-    photo: Option<PhotoId>,
-    module: Module,
-}
-impl Default for CatalogPlace {
-    fn default() -> Self {
-        Self {
-            source: String::new(),
-            photo: None,
-            module: Module::Library,
-        }
-    }
-}
-impl CatalogPlace {
-    fn of(session: &crate::app::preferences::session::Session) -> Self {
-        Self {
-            source: session.library_source.clone(),
-            photo: session.selected_photo,
-            module: if session.develop {
-                Module::Develop
-            } else {
-                Module::Library
-            },
-        }
-    }
-}
+use crate::app::preferences::session::CatalogPlace;
 /// The dialog that blocks the editor, one at a time, kept in `Editor::modal`.
 /// Dialogs owned by a subsystem (Preferences, Export, Shortcuts, onboarding,
 /// Save Curve) keep their state there instead.
@@ -1277,6 +1248,7 @@ use crate::app::develop::state::{Document, PreviewState, ViewState};
 use crate::edit_session::{history, save_state};
 use library::Module;
 
+mod formatting;
 mod image_buffer;
 mod task;
 
