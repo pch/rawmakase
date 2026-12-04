@@ -1252,7 +1252,7 @@ fn an_edit_saved_before_on_a_linear_scan_opens_unchanged_and_renders() {
             .settle_start(crate::model::recipe::Recipe {
                 negative: Some(NegativeConversion {
                     decode: ScanDecode::Linear,
-                    ..saved.clone()
+                    ..saved
                 }),
                 ..Default::default()
             });
@@ -1310,9 +1310,6 @@ fn the_picker_and_auto_carry_an_edit_saved_before_into_the_linear_decode() {
         assert_eq!(last_step(&editor), ("Negative".into(), "Auto".into(), 1));
         assert!(!editor.core.document.auto.is_running());
         editor.undo();
-        assert_eq!(
-            editor.core.document.edit.recipe().negative,
-            Some(saved.clone())
-        );
+        assert_eq!(editor.core.document.edit.recipe().negative, Some(saved));
     }
 }
