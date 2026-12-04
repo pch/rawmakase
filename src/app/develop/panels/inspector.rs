@@ -188,16 +188,21 @@ impl Editor {
                 stop += 1.;
             }
             // Graphics white, and what the display can't show now: dimmed, under a
-            // red bar, as Lightroom marks it.
+            // red bar, as Lightroom marks it, or tinted by the clipping warning.
             painter.line_segment(
                 line(x_at(hdr_x(0.))),
                 Stroke::new(1., palette.tone(Tone::LABEL)),
             );
+            let warned = self.clipping_judges_master() && self.view.clipping.overlay().highlights;
+            if let Some(h) = &hdr {
+                for (from, to, fill) in hdr_sections(h, headroom, warned) {
+                    let (x0, x1) = (x_at(hdr_x(from)), x_at(hdr_x(to)));
+                    painter.rect_filled(Rect::from_x_y_ranges(x0..=x1, rect.y_range()), 0., fill);
+                }
+            }
             let shown = headroom.log2();
             if let Some(from) = hdr.as_ref().and_then(|h| beyond_marked_from(h, headroom)) {
                 let x = x_at(hdr_x(from));
-                let beyond = Rect::from_x_y_ranges(x..=rect.right(), rect.y_range());
-                painter.rect_filled(beyond, 0., Color32::from_black_alpha(110));
                 painter.rect_filled(
                     Rect::from_x_y_ranges(x..=rect.right(), rect.top()..=rect.top() + 3.),
                     0.,
@@ -1476,6 +1481,41 @@ fn beyond_marked_from(h: &crate::rendered::HdrHistogram, headroom: f32) -> Optio
     (shown < HDR_SPAN).then_some(shown)
 }
 
+/// The alpha of the clipping warning's tint over an HDR histogram's sections, about
+/// Lightroom Classic 15.6's (measured on screen: an eighth of the warning's color).
+const HDR_TINT: u8 = 32;
+
+/// How an HDR histogram shades its HDR section, as `(from, to, fill)` in stops above
+/// graphics white, for a display with `headroom` (linear): what the display can't show
+/// dimmed ([`beyond_marked_from`]). While the clipping warning's highlights judge the
+/// master (`warned`), as Lightroom Classic 15.6's: tinted faintly in the warning's
+/// colors instead, [`WITHIN_HEADROOM`] up to the headroom and [`BEYOND_HEADROOM`] from
+/// it to the HDR limit, and dimmed past the limit, where no light lies.
+fn hdr_sections(
+    h: &crate::rendered::HdrHistogram,
+    headroom: f32,
+    warned: bool,
+) -> Vec<(f32, f32, Color32)> {
+    let dim = Color32::from_black_alpha(110);
+    let from = beyond_marked_from(h, headroom);
+    if !warned {
+        return from
+            .map(|from| vec![(from, HDR_SPAN, dim)])
+            .unwrap_or_default();
+    }
+    let tint = |c: Color32| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), HDR_TINT);
+    let limit = h.limit.clamp(0., HDR_SPAN);
+    let edge = from.unwrap_or(HDR_SPAN).clamp(0., limit);
+    [
+        (0., edge, tint(WITHIN_HEADROOM)),
+        (edge, limit, tint(BEYOND_HEADROOM)),
+        (limit, HDR_SPAN, dim),
+    ]
+    .into_iter()
+    .filter(|(from, to, _)| to > from)
+    .collect()
+}
+
 /// Where `stops` above graphics white falls across an HDR histogram:
 /// [`SDR_SHARE`] at white, 1 at [`HDR_SPAN`] and beyond.
 fn hdr_x(stops: f32) -> f32 {
@@ -1693,6 +1733,68 @@ mod editor_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With the clipping warning's highlights on an HDR edit, the HDR section is
+    /// tinted as Lightroom Classic 15.6 tints it: the warning's light color, faintly,
+    /// from white to the display's headroom, and its beyond color from there to the
+    /// HDR limit, in place of the dimming; past the limit it stays dimmed. Without the
+    /// warning only what the display can't show is dimmed, as before.
+    #[test]
+    fn the_clipping_warning_tints_the_hdr_sections() {
+        let master = |pixels: Vec<[f32; 3]>, peak: f32| {
+            crate::rendered::HdrImage {
+                width: pixels.len() as u32,
+                height: 1,
+                pixels,
+                peak,
+            }
+            .histogram()
+        };
+        let tint = |c: Color32| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), HDR_TINT);
+        let (within, beyond, dim) = (
+            tint(WITHIN_HEADROOM),
+            tint(BEYOND_HEADROOM),
+            Color32::from_black_alpha(110),
+        );
+        let limit = 2.3f32;
+        let h = master(vec![[0.5; 3], [3.; 3]], limit.exp2());
+        let close = |got: Vec<(f32, f32, Color32)>, want: &[(f32, f32, Color32)]| {
+            assert_eq!(got.len(), want.len(), "{got:?}");
+            for (g, w) in got.iter().zip(want) {
+                assert!(
+                    (g.0 - w.0).abs() < 1e-4 && (g.1 - w.1).abs() < 1e-4,
+                    "{got:?}"
+                );
+                assert_eq!(g.2, w.2, "{got:?}");
+            }
+        };
+        close(hdr_sections(&h, 2., false), &[(1., HDR_SPAN, dim)]);
+        close(
+            hdr_sections(&h, 2., true),
+            &[
+                (0., 1., within),
+                (1., limit, beyond),
+                (limit, HDR_SPAN, dim),
+            ],
+        );
+        // An SDR display: all of it beyond.
+        close(
+            hdr_sections(&h, 1., true),
+            &[(0., limit, beyond), (limit, HDR_SPAN, dim)],
+        );
+        // A headroom past the limit: all of it shown, past the limit dimmed.
+        close(
+            hdr_sections(&h, 8., true),
+            &[(0., limit, within), (limit, HDR_SPAN, dim)],
+        );
+        close(hdr_sections(&h, 8., false), &[(3., HDR_SPAN, dim)]);
+        // A limit past the histogram's end: the tint ends with it.
+        let far = master(vec![[0.5; 3], [3.; 3]], 8f32.exp2());
+        close(
+            hdr_sections(&far, 2., true),
+            &[(0., 1., within), (1., HDR_SPAN, beyond)],
+        );
+    }
 
     /// Where the master judges the clipping warning, the highlight triangle lights
     /// only for light past the HDR histogram's four stops, by its channels, as

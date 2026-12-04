@@ -1135,12 +1135,47 @@ fn shots_of_the_point_curve_and_its_menu() {
 /// The HDR histogram, laid out as Lightroom Classic 15.6's: SDR over half its width,
 /// then four stops above white whatever the HDR limit. With the limit at 8 and light
 /// past four stops, it piles at the right end and the highlight triangle lights; at
-/// a limit of 2.3 the light is flattened there and the triangle stays unlit.
+/// a limit of 2.3 the light is flattened there and the triangle stays unlit. With
+/// the clipping warning on, the HDR section is tinted yellow up to the display's
+/// headroom and red from it to the limit, as Lightroom's; without it, only what the
+/// display can't show is dimmed; with Visualize HDR, each stop's color at the foot.
 #[test]
 fn shots_of_the_hdr_histogram() {
-    for (name, exposure, limit) in [
-        ("hdr-histogram-light-past-four-stops", 5., 8.),
-        ("hdr-histogram-limit-2-3", 5., 2.3),
+    for (name, exposure, limit, headroom, warned, visualize) in [
+        (
+            "hdr-histogram-light-past-four-stops",
+            5.,
+            8.,
+            4.,
+            true,
+            false,
+        ),
+        ("hdr-histogram-limit-2-3", 5., 2.3, 4., true, false),
+        (
+            "hdr-histogram-warning-one-stop-headroom",
+            1.5,
+            2.3,
+            2.,
+            true,
+            false,
+        ),
+        (
+            "hdr-histogram-no-warning-one-stop-headroom",
+            1.5,
+            2.3,
+            2.,
+            false,
+            false,
+        ),
+        (
+            "hdr-histogram-warning-sdr-display",
+            1.5,
+            2.3,
+            1.,
+            true,
+            false,
+        ),
+        ("hdr-histogram-visualize", 1.5, 8., 2., false, true),
     ] {
         crate::app::ui::shots::shot(
             name,
@@ -1148,7 +1183,7 @@ fn shots_of_the_hdr_histogram() {
             |e, ctx| {
                 *e = crate::app::testing::editor_with_blue_photo(ctx, Default::default(), true).0;
                 e.view.hdr_display = crate::app::shell::display::HdrDisplay {
-                    headroom: 4.,
+                    headroom,
                     potential: 16.,
                     float_surface: true,
                     ..Default::default()
@@ -1157,7 +1192,10 @@ fn shots_of_the_hdr_histogram() {
                 r.hdr.enabled = true;
                 r.hdr.limit = limit;
                 r.exposure = exposure;
-                e.view.toggle_clipping_both();
+                if warned {
+                    e.view.toggle_clipping_both();
+                }
+                e.view.visualize_hdr = visualize;
                 // Measured once, before the frames are drawn.
                 let _ = e.histogram_source();
                 e.hdr_histogram.wait_for_result();

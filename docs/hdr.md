@@ -301,6 +301,13 @@ DSCF2959, and so does the SDR histogram standing in for the HDR one, as
 Lightroom's did, though Adobe's
 documentation says it lights yellow or red. A click or hover still shows its warning
 ([Clipping warning](#clipping-warning)). The shadow triangle works as in SDR.
+While the clipping warning's highlights judge the master, the HDR section is tinted
+as Lightroom Classic 15.6 tints it, faintly in the warning's colors: from white to the
+display's headroom in its color for light the display shows, from the headroom to the
+HDR limit in its color for light beyond it, in place of the dimming, and dimmed past
+the limit, where no light lies (`hdr_sections`). Measured on DSCF2959 at a headroom of
+one stop and none, HDR limit 2.3: about an eighth of the warning's color over the
+histogram's background; clicking the highlight triangle off takes the tint away.
 
 The RGB readout under the histogram reads the master too: from the HDR preview shown
 there (its 100% region, or the whole photo, kept as half floats), otherwise from the
