@@ -867,7 +867,8 @@ impl Editor {
         }
     }
     fn workspace_shortcuts(&mut self, ctx: &egui::Context) {
-        if !self.core.activity.is_busy() && self.keys(ctx).take(&bindings::SAVE_METADATA).is_some() {
+        if !self.core.activity.is_busy() && self.keys(ctx).take(&bindings::SAVE_METADATA).is_some()
+        {
             let ids = self.preview_command_scope();
             if !ids.is_empty() {
                 self.save_metadata_to_files(ids);
@@ -1421,7 +1422,8 @@ impl Editor {
         let failed = self.document.catalog_photo == Some(id)
             && self.document.full().is_none()
             && !self.document.loading();
-        if (self.document.catalog_photo != Some(id) || failed) && self.core.loupe_tried() != Some(id)
+        if (self.document.catalog_photo != Some(id) || failed)
+            && self.core.loupe_tried() != Some(id)
         {
             self.core.set_loupe_tried(Some(id));
             let Some(path) = self
@@ -1952,7 +1954,8 @@ impl Editor {
     }
     pub(in crate::app) fn develop_shortcuts(&mut self, ctx: &egui::Context) {
         self.view.masking.expire_rename(ctx.cumulative_pass_nr());
-        if !self.core.activity.is_busy() && self.keys(ctx).take(&bindings::SAVE_METADATA).is_some() {
+        if !self.core.activity.is_busy() && self.keys(ctx).take(&bindings::SAVE_METADATA).is_some()
+        {
             let ids = self.preview_command_scope();
             if !ids.is_empty() {
                 self.save_metadata_to_files(ids);

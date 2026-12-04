@@ -205,7 +205,9 @@ fn changes_and_imports_never_overlap() {
     let (ctx, mut editor) = open(temp.path(), None);
     let portra = file(&editor, "Portra");
     editor.core.importing = Some(Arc::new(
-        crate::app::presets::bulk_import::ImportProgress::for_test(crate::app::shell::host::noop_wake()),
+        crate::app::presets::bulk_import::ImportProgress::for_test(
+            crate::app::shell::host::noop_wake(),
+        ),
     ));
     editor.manage_profiles(
         Op::Rename {

@@ -373,7 +373,8 @@ fn it_needs_a_photo_in_develop_and_collects_no_brush() {
     }
     // A manifest of API 1 that declares brush loads; its command doesn't run.
     assert!(
-        e.core.extensions
+        e.core
+            .extensions
             .get(ID)
             .unwrap()
             .manifest
@@ -389,7 +390,10 @@ fn it_needs_a_photo_in_develop_and_collects_no_brush() {
     assert!(error.message.contains("brush"), "{}", error.message);
     assert!(e.command_input().is_none());
     nothing_sent(&e);
-    assert!(!e.core.extensions.get(ID).unwrap().running(), "nothing started");
+    assert!(
+        !e.core.extensions.get(ID).unwrap().running(),
+        "nothing started"
+    );
 }
 
 #[test]
@@ -420,14 +424,18 @@ fn the_host_sends_only_valid_input_of_the_declared_kind() {
     ];
     for (command, input) in refused {
         assert!(
-            e.core.extensions
+            e.core
+                .extensions
                 .run_command(ID, command, None, input.clone(), RunBy::Button)
                 .is_err(),
             "{command} {input:?}"
         );
     }
     nothing_sent(&e);
-    assert!(!e.core.extensions.get(ID).unwrap().running(), "nothing started");
+    assert!(
+        !e.core.extensions.get(ID).unwrap().running(),
+        "nothing started"
+    );
 }
 
 #[test]
@@ -445,7 +453,10 @@ fn another_command_running_holds_back_only_a_prompt() {
     begin(&mut e, "pick-point");
     click_at(&mut e, middle, vec![]);
     assert!(e.command_input().is_none());
-    assert_eq!(e.core.extensions.commands_in_flight(ID), ["hang", "pick-point"]);
+    assert_eq!(
+        e.core.extensions.commands_in_flight(ID),
+        ["hang", "pick-point"]
+    );
     // Points, sent at Enter.
     begin(&mut e, "pick-points");
     click_at(&mut e, middle, vec![]);

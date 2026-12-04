@@ -25,8 +25,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const NO_ONLINE_RAW_HINT: &str =
     "Open or connect a RAW photo from this camera to choose one of its profiles.";
 
-pub(in crate::app) use super::raw_defaults_data::{CameraProfiles, ProfileSlotKind};
 pub(crate) use super::raw_defaults_data::ListedCameraProfiles;
+pub(in crate::app) use super::raw_defaults_data::{CameraProfiles, ProfileSlotKind};
 
 #[derive(Clone, Default)]
 enum ProfileState {

@@ -98,7 +98,10 @@ mod tests {
     fn the_default_follows_the_palette() {
         let palette = Palette::DEFAULT;
         assert_eq!(fill(Backdrop::Default, &palette), palette.photo_backdrop());
-        assert_eq!(fill(Backdrop::MediumGray, &palette), Color32::from_gray(128));
+        assert_eq!(
+            fill(Backdrop::MediumGray, &palette),
+            Color32::from_gray(128)
+        );
     }
 
     #[test]

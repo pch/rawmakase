@@ -400,9 +400,9 @@ impl Action {
             Self::Label(n) => {
                 MetadataEdit::Label(LABELS.get(usize::from(n)).copied().unwrap_or("").into())
             }
-            Self::ToggleLabel(n) => MetadataEdit::ToggleLabel(
-                LABELS.get(usize::from(n)).copied().unwrap_or("").into(),
-            ),
+            Self::ToggleLabel(n) => {
+                MetadataEdit::ToggleLabel(LABELS.get(usize::from(n)).copied().unwrap_or("").into())
+            }
             _ => return None,
         })
     }

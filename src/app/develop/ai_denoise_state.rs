@@ -131,4 +131,3 @@ impl Photo {
 /// Why AI Denoise is off for a photo opened from its editable preview: it
 /// needs the RAW's sensor data, which the copy doesn't keep.
 pub(in crate::app) const CONNECT_FOR_AI_DENOISE: &str = "Connect the original to use AI Denoise";
-

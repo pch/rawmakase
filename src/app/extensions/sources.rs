@@ -22,9 +22,9 @@
 //! be saved, the catalog isn't read again, so the text stays, and the new
 //! photos show with the next read. The program is then answered with the
 //! photos its files are.
-pub(in crate::app) use super::types::{OpenCatalog, WriteGate};
-pub(crate) use super::types::ReportDone;
 use super::Answer;
+pub(crate) use super::types::ReportDone;
+pub(in crate::app) use super::types::{OpenCatalog, WriteGate};
 use crate::app::Editor;
 use crate::catalog::FileRefusal as Refusal;
 use rawmakase_extensions::protocol::method::{

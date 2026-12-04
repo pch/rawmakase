@@ -13,12 +13,12 @@ use reply::{
     Capabilities, CurveCapabilities, Curves, MaskState, PhotoIdentity, PhotoSummary, State,
 };
 pub(in crate::app) use reply::{Outcome, Reply};
-use types::{TURN_PAUSE, TurnScope};
-#[cfg(test)]
-use types::{CurveChannel, PresetTarget};
 pub(in crate::app) use types::{
     Action, Command, Error, Operation, PROTOCOL, Param, PhotoTarget, Result, Source, Target, Until,
 };
+#[cfg(test)]
+use types::{CurveChannel, PresetTarget};
+use types::{TURN_PAUSE, TurnScope};
 
 use crate::app::{Editor, develop::state::Tool};
 use crate::catalog::{Photo, PhotoId};
@@ -109,7 +109,8 @@ impl Editor {
             },
             selected_mask: self.selected_mask(),
             exporting: self.exporting(),
-            building_previews: self.core
+            building_previews: self
+                .core
                 .preview_builds
                 .progress()
                 .filter(crate::app::library::preview_build::Progress::running)

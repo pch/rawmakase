@@ -620,8 +620,8 @@ fn a_hidden_histogram_stays_hidden_between_launches() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod compatibility_tests {
-    use crate::app::preferences::session::Session;
     use crate::app::Editor;
+    use crate::app::preferences::session::Session;
     use crate::model::settings_groups::{GroupInclusion, SettingGroup};
     use serde::Deserialize;
     use serde_json::json;

@@ -342,7 +342,10 @@ fn a_failed_render_of_a_photo_opened_from_its_copy_says_so() -> anyhow::Result<(
     let e = &mut f.e;
     assert!(e.document.opened_from_copy());
     // Renders are taken and held, so none lands to clear the failure below.
-    crate::app::task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
+    crate::app::task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
     e.core.renderer = crate::app::worker::holding(taken_tx, release);

@@ -113,7 +113,12 @@ fn settle(e: &mut Editor) {
     let until = Instant::now() + Duration::from_secs(20);
     loop {
         e.poll_preview_builds();
-        if !e.core.preview_builds.progress().is_some_and(|p| p.running()) {
+        if !e
+            .core
+            .preview_builds
+            .progress()
+            .is_some_and(|p| p.running())
+        {
             // The last result may still be on its way.
             std::thread::sleep(Duration::from_millis(5));
             e.poll_preview_builds();

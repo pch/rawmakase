@@ -1,25 +1,25 @@
 //! Build Standard-Sized Previews orchestration and progress bar UI (worker and
 //! queue state live in [`super::preview_build_worker`]).
+#[cfg(test)]
+use super::preview_build_worker::{
+    Builder, Item, JPEG_LIMIT, Outcome, build_one, develop, item_recipe, needs_full, render,
+};
+#[cfg(not(test))]
+use super::preview_build_worker::{Builder, Item, Outcome};
 pub(in crate::app) use super::preview_build_worker::{
     DISCARD_CHOICES, PreviewBuilds, Progress, Queued, STANDARD_SIZES, converts_a_negative,
     has_edit, identity,
 };
-#[cfg(test)]
-use super::preview_build_worker::{
-    Builder, JPEG_LIMIT, Item, Outcome, build_one, develop, item_recipe, needs_full, render,
-};
 use super::preview_build_worker::{Files, Op};
-#[cfg(not(test))]
-use super::preview_build_worker::{Builder, Item, Outcome};
 use crate::app::Editor;
 use crate::app::ui::design::{Tone, radius, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::plural;
 #[cfg(test)]
 use crate::camera_data::{Demosaic, Metadata};
-use crate::catalog::preview_cache::PreviewKind;
 #[cfg(test)]
 use crate::catalog::preview_cache::PreviewCache;
+use crate::catalog::preview_cache::PreviewKind;
 use crate::catalog::{CatalogLocation, PhotoId};
 #[cfg(test)]
 use crate::develop::ExportBackend;
@@ -35,9 +35,9 @@ use eframe::egui::{self, Color32, Sense, Vec2};
 #[cfg(test)]
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
+use std::sync::mpsc::TryRecvError;
 #[cfg(test)]
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
-use std::sync::mpsc::TryRecvError;
 
 impl Editor {
     /// Build Standard-Sized Previews (or 1:1) for `ids`: each available RAW with
@@ -287,14 +287,21 @@ impl Editor {
     /// Automatically Discard 1:1 Previews, as Preferences sets it: run when the
     /// app starts and when the setting changes.
     pub(in crate::app) fn expire_previews(&mut self) {
-        let expire = self.core.preview_builds.discard_one_to_one_after.map(|days| {
-            Op::Expire(
-                PreviewKind::OneToOne,
-                std::time::Duration::from_secs(u64::from(days) * 86_400),
-            )
-        });
+        let expire = self
+            .core
+            .preview_builds
+            .discard_one_to_one_after
+            .map(|days| {
+                Op::Expire(
+                    PreviewKind::OneToOne,
+                    std::time::Duration::from_secs(u64::from(days) * 86_400),
+                )
+            });
         let wake = self.core.wake.clone();
-        self.core.preview_builds.builder(&wake).replace_expiry(expire);
+        self.core
+            .preview_builds
+            .builder(&wake)
+            .replace_expiry(expire);
     }
 
     /// Takes finished builds, every frame. Another catalog cancels the builds of

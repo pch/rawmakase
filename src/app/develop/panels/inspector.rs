@@ -684,7 +684,8 @@ impl Editor {
             db: self.core.lensfun.database(),
             running: self.core.lensfun.running(),
             progress: self.core.lensfun.progress(),
-            failure: self.core
+            failure: self
+                .core
                 .lensfun
                 .failure(crate::app::develop::lensfun::Job::Install)
                 .map(str::to_string),

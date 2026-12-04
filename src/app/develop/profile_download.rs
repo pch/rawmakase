@@ -1,9 +1,9 @@
 //! Community camera profile downloads orchestration on `Editor` (state lives in
 //! [`super::profile_download_state`]).
 pub(in crate::app) use super::profile_download_state::{Downloads, Offer, OfferAction, Offered};
+use super::profile_download_state::{Job, Measured, Origin, camera_key};
 #[cfg(test)]
 use super::profile_download_state::{Listed, measure_key};
-use super::profile_download_state::{Job, Measured, Origin, camera_key};
 use crate::app::{Editor, task, worker::Event};
 #[cfg(test)]
 use crate::camera_data::Metadata;
@@ -33,7 +33,8 @@ impl Editor {
         let library = self.core.profile_library().to_owned();
         let installed = self.core.libraries.profiles.clone();
         match &self.document.metadata {
-            Some(m) => !self.core
+            Some(m) => !self
+                .core
                 .profile_download
                 .measure(m, &installed, &library)
                 .is_empty(),
@@ -71,7 +72,8 @@ impl Editor {
                 self.core.profile_download.cancellable(),
             )
         });
-        let profiles: Vec<Offered> = self.core
+        let profiles: Vec<Offered> = self
+            .core
             .profile_download
             .measure(&m, &installed, &library)
             .iter()
@@ -277,7 +279,9 @@ impl Editor {
 
     pub(in crate::app) fn profile_downloaded(&mut self, id: u64, result: Result<PathBuf, String>) {
         // A cancellation, retry or duplicate completion cannot finish another job.
-        if !self.core.profile_download.task.is_running() || id != self.core.profile_download.task.id() {
+        if !self.core.profile_download.task.is_running()
+            || id != self.core.profile_download.task.id()
+        {
             return;
         }
         self.core.profile_download.task.finish(id);

@@ -3,7 +3,9 @@
 use crate::app::library::requests::FolderRemoval;
 use crate::app::shell::messages_state::Messages;
 use crate::catalog::folder_sync::{Applied, SyncPlan};
-use crate::catalog::{Ambiguity, CatalogExport, CatalogLocation, Choice, Override, PhotoId, RootId};
+use crate::catalog::{
+    Ambiguity, CatalogExport, CatalogLocation, Choice, Override, PhotoId, RootId,
+};
 use crate::catalog_session::Opened;
 use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;

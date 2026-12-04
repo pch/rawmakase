@@ -19,7 +19,10 @@ fn the_loupe_shows_only_a_finished_ai_denoise_result() -> anyhow::Result<()> {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
     e.core.renderer = worker::holding(taken_tx, release);

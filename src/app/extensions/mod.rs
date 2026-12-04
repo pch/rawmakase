@@ -100,18 +100,17 @@ mod sources;
 #[cfg(test)]
 mod sources_tests;
 mod targets;
-pub(in crate::app) mod types;
 #[cfg(test)]
 mod tests;
+pub(in crate::app) mod types;
 pub(in crate::app) mod viewer_input;
 
 pub(in crate::app) use destinations::{Destination, option_values};
 pub(in crate::app) use devices::Devices;
 pub(in crate::app) use host::*;
-pub(crate) use types::{Done, PathTarget};
 #[cfg(test)]
 pub(in crate::app) use page::AVAILABLE;
 pub(in crate::app) use page::Page;
 pub(in crate::app) use page::Section;
 pub(in crate::app) use page::{FormOf, SettingForm, same_value, setting_help, setting_shown};
-
+pub(crate) use types::{Done, PathTarget};

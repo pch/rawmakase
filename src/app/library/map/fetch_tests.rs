@@ -167,7 +167,9 @@ fn a_tile_is_kept_used_while_fresh_and_then_asked_for_only_if_it_changed() {
     });
     let later = now + Duration::from_secs(4000);
     assert_eq!(
-        load(&agent, &template, &folder, TILE, later).unwrap().size(),
+        load(&agent, &template, &folder, TILE, later)
+            .unwrap()
+            .size(),
         [256, 256]
     );
     let asked = &server.requests()[1];

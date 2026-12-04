@@ -120,7 +120,8 @@ fn fixture(level: f32) -> Fixture {
         "the extension is loaded"
     );
     let secrets = Arc::new(MemoryStore::default());
-    editor.core
+    editor
+        .core
         .extensions
         .use_secret_store_for_tests(secrets.clone());
     Fixture {
@@ -156,7 +157,8 @@ fn image(level: f32) -> Arc<CameraImage> {
 
 /// The extension's generator `id`, as the Remove tool offers it.
 fn offer(e: &Editor, id: &str) -> Offer {
-    let (offer, why) = e.core
+    let (offer, why) = e
+        .core
         .extensions
         .retouch_offers()
         .into_iter()
@@ -318,7 +320,8 @@ fn a_generator_s_panel_feeds_its_requests() {
     e.choose_ai_generator(&ask);
     e.core.extensions.open_panel(ID, "ask").unwrap();
     pump(e, "the panel", |e| {
-        e.core.extensions
+        e.core
+            .extensions
             .panel(ID, "ask")
             .is_some_and(|v| !v.controls.is_empty())
     });
@@ -332,7 +335,8 @@ fn a_generator_s_panel_feeds_its_requests() {
     assert!(message.contains("Say what to put there first"), "{message}");
     assert_eq!(e.ai_remove.draft.len(), 1, "painted again");
     // Typed and not committed (the field still has the keyboard): sent first.
-    e.core.extensions
+    e.core
+        .extensions
         .panel_mut(ID, "ask")
         .unwrap()
         .drafts
@@ -874,7 +878,8 @@ fn failures_say_why_and_a_secret_setting_sets_the_extension_up() {
     // written off the UI thread, and the refusal may arrive before or after
     // that write, so both are waited for.
     remove_with(e, "setup");
-    e.core.extensions
+    e.core
+        .extensions
         .set_secret(ID, "key", Some("sk-SENTINEL-other-key".into()))
         .unwrap();
     pump(e, "the request to end and the key to be saved", |e| {
@@ -883,7 +888,8 @@ fn failures_say_why_and_a_secret_setting_sets_the_extension_up() {
     assert!(!e.ai_setup_needed(&offer(e, "setup")));
     e.core.extensions.set_secret(ID, "key", None).unwrap();
     pump(e, "the key to be removed", |e| {
-        e.core.extensions.get(ID).unwrap().secret("key") != Some(&secrets_state("sk-SENTINEL-other-key"))
+        e.core.extensions.get(ID).unwrap().secret("key")
+            != Some(&secrets_state("sk-SENTINEL-other-key"))
     });
     assert!(matches!(
         retouch_generator::failure(RemoteError::new(
@@ -895,7 +901,8 @@ fn failures_say_why_and_a_secret_setting_sets_the_extension_up() {
 
     // The key, typed on the extension's page: kept in the store, recorded as
     // set, and sent to the program, which sets it up.
-    e.core.extensions
+    e.core
+        .extensions
         .set_secret(ID, "key", Some(SENTINEL.into()))
         .unwrap();
     pump(e, "the key to be saved", |e| {
@@ -945,7 +952,8 @@ fn secret_settings_never_reach_extensions_json_or_an_error() {
     let e = &mut f.editor;
     use crate::app::extensions::secrets::{State, Writing};
     // Never through the settings path, whose errors would format the value.
-    let error = e.core
+    let error = e
+        .core
         .extensions
         .set_setting(ID, "key", serde_json::json!(SENTINEL))
         .unwrap_err();
@@ -957,7 +965,8 @@ fn secret_settings_never_reach_extensions_json_or_an_error() {
         SecretError::Locked("the keyring is locked".into()),
     ] {
         f.secrets.unavailable(failure.clone());
-        e.core.extensions
+        e.core
+            .extensions
             .set_secret(ID, "key", Some(SENTINEL.into()))
             .unwrap();
         pump(e, "the write to fail", |e| {
@@ -989,7 +998,8 @@ fn secret_settings_never_reach_extensions_json_or_an_error() {
         (Some("sk-SENTINEL-second"), "replaced"),
         (None, "removed"),
     ] {
-        e.core.extensions
+        e.core
+            .extensions
             .set_secret(ID, "key", value.map(Into::into))
             .unwrap();
         pump(e, said, |e| {
@@ -1283,7 +1293,8 @@ fn a_secret_is_read_again_and_recorded_before_its_first_write() {
     let state = || std::fs::read_to_string(f.data.join("extensions.json")).unwrap_or_default();
     f.secrets
         .unavailable(SecretError::Unavailable("none here".into()));
-    e.core.extensions
+    e.core
+        .extensions
         .set_secret(ID, "key", Some(SENTINEL.into()))
         .unwrap();
     assert!(
@@ -1291,7 +1302,8 @@ fn a_secret_is_read_again_and_recorded_before_its_first_write() {
         "extensions.json doesn't list the key"
     );
     pump(e, "the write to fail", |e| {
-        e.core.extensions
+        e.core
+            .extensions
             .get(ID)
             .unwrap()
             .secret_writes
@@ -1303,7 +1315,8 @@ fn a_secret_is_read_again_and_recorded_before_its_first_write() {
         "extensions.json still lists the key"
     );
     f.secrets.heal();
-    e.core.extensions
+    e.core
+        .extensions
         .set_secret(ID, "key", Some(SENTINEL.into()))
         .unwrap();
     pump(e, "the key to be saved", |e| {
@@ -1318,7 +1331,8 @@ fn a_secret_is_read_again_and_recorded_before_its_first_write() {
         .unwrap();
     e.core.extensions.reload();
     pump(e, "the key to be read again", |e| {
-        e.core.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state("sk-SENTINEL-other"))
+        e.core.extensions.get(ID).unwrap().secret("key")
+            == Some(&secrets_state("sk-SENTINEL-other"))
     });
     f.secrets.delete(&account).unwrap();
     e.core.extensions.reload();
@@ -1387,7 +1401,8 @@ fn stale_reads_never_bring_a_key_back_and_a_failed_write_settles() {
     let e = &mut f.editor;
     let gated = Arc::new(Gated::default());
     e.core.extensions.use_secret_store_for_tests(gated.clone());
-    e.core.extensions
+    e.core
+        .extensions
         .set_secret(ID, "key", Some(SENTINEL.into()))
         .unwrap();
     pump(e, "the key to be saved", |e| {
@@ -1429,7 +1444,8 @@ fn stale_reads_never_bring_a_key_back_and_a_failed_write_settles() {
         Some(&State::Loading)
     );
     gated.fail.store(true, std::sync::atomic::Ordering::SeqCst);
-    e.core.extensions
+    e.core
+        .extensions
         .set_secret(ID, "key", Some("sk-SENTINEL-new".into()))
         .unwrap();
     gated.open();
@@ -1445,7 +1461,8 @@ fn stale_reads_never_bring_a_key_back_and_a_failed_write_settles() {
 fn uninstalling_takes_the_keys_with_it() {
     let mut f = fixture(0.41);
     let e = &mut f.editor;
-    e.core.extensions
+    e.core
+        .extensions
         .set_secret(ID, "key", Some(SENTINEL.into()))
         .unwrap();
     pump(e, "the key to be saved", |e| {
@@ -1480,7 +1497,9 @@ fn uninstalling_takes_the_keys_with_it() {
     })
     .unwrap();
     let e = &mut f.editor;
-    e.core.extensions.use_secret_store_for_tests(f.secrets.clone());
+    e.core
+        .extensions
+        .use_secret_store_for_tests(f.secrets.clone());
     pump(e, "the left key to be deleted", |_| {
         f.secrets.get(&left).unwrap().is_none()
             && Store::new(&f.data).forgotten_keys().unwrap().is_empty()
@@ -1499,7 +1518,8 @@ fn a_save_finishing_never_stands_for_the_delete_after_it() {
     store
         .fail_deletes
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    e.core.extensions
+    e.core
+        .extensions
         .set_secret(ID, "key", Some(SENTINEL.into()))
         .unwrap();
     e.core.extensions.uninstall(ID).unwrap();
@@ -1523,11 +1543,13 @@ fn a_panel_value_that_can_t_be_delivered_stops_the_send() {
     e.choose_ai_generator(&ask);
     e.core.extensions.open_panel(ID, "ask").unwrap();
     pump(e, "the panel", |e| {
-        e.core.extensions
+        e.core
+            .extensions
             .panel(ID, "ask")
             .is_some_and(|v| !v.controls.is_empty())
     });
-    e.core.extensions
+    e.core
+        .extensions
         .panel_mut(ID, "ask")
         .unwrap()
         .drafts

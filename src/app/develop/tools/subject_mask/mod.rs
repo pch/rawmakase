@@ -841,7 +841,8 @@ impl Editor {
             }
         };
         let asked = ready.params.clone();
-        match self.core
+        match self
+            .core
             .extensions
             .generate_mask(&offer, ready.params, ready.buffers)
         {
@@ -944,7 +945,8 @@ impl Editor {
                 },
             ..
         }) = &self.selection.pending
-            && !self.core
+            && !self
+                .core
                 .extensions
                 .mask_in_flight(&request.generator.extension, *ticket)
         {
@@ -1001,7 +1003,8 @@ impl Editor {
     /// The setup card's Download: asks the generator's extension to set it up.
     pub(in crate::app) fn setup_generator(&mut self, offer: &Offer) {
         self.core.wake_now();
-        if let Err(why) = self.core
+        if let Err(why) = self
+            .core
             .extensions
             .setup_mask(&offer.extension, &offer.generator)
         {
@@ -1142,7 +1145,10 @@ impl Editor {
         };
         // An extension disabled, uninstalled or loaded again since: its
         // answer is void, even one that came before.
-        if self.core.extensions.mask_lifecycle(&request.generator.extension)
+        if self
+            .core
+            .extensions
+            .mask_lifecycle(&request.generator.extension)
             != Some(pending.call.lifecycle)
         {
             self.discard_generated(Some(generated));

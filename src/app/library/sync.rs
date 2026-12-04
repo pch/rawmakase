@@ -47,11 +47,11 @@ pub(in crate::app) enum SyncSource {
     Photo(SyncTarget),
 }
 
-pub(in crate::app) use super::undo_commands::{ProposalOutcome, ProposedOutcome, SyncCommand};
 pub(crate) use super::undo_commands::{
     AutoSyncChange, BatchChange, BatchPreset, EditBefore, ProposedSettings, SyncFailure, SyncNote,
     SyncResult, Synced,
 };
+pub(in crate::app) use super::undo_commands::{ProposalOutcome, ProposedOutcome, SyncCommand};
 
 /// How a batch decodes a photo it measures: in full, with the demosaic Develop
 /// uses, from the decode cache when it has the photo (which a batch never fills),

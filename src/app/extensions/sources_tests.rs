@@ -245,7 +245,10 @@ fn a_source_turned_on_for_the_catalog_adds_what_it_reports_in_its_scope() {
     let library = f.editor.library.as_ref().unwrap();
     assert!(library.session.previous_import().contains(&c_id));
     assert!(library.session.previous_import().contains(&d_id));
-    assert!(!f.editor.core.activity.is_busy(), "the catalog is free again");
+    assert!(
+        !f.editor.core.activity.is_busy(),
+        "the catalog is free again"
+    );
     // Reported again, as after a reconnection: nothing is added twice.
     let again = report(&mut f, std::slice::from_ref(&c), false, None);
     assert_eq!(again["added"], json!(0));
@@ -376,7 +379,8 @@ fn a_scope_stops_when_its_source_is_turned_off_or_its_catalog_closes() {
     let mut f = fixture();
     turn_on(&mut f.editor);
     hear(&mut f.editor, "started 1 test");
-    f.editor.core
+    f.editor
+        .core
         .extensions
         .set_source_on(ID, "drop", false)
         .unwrap();
@@ -387,7 +391,11 @@ fn a_scope_stops_when_its_source_is_turned_off_or_its_catalog_closes() {
     assert_eq!(reply, json!({"error": "not_admitted"}));
     assert!(photo_at(&f.editor, &c).is_none());
     // On again: a scope of its own, never one used before.
-    f.editor.core.extensions.set_source_on(ID, "drop", true).unwrap();
+    f.editor
+        .core
+        .extensions
+        .set_source_on(ID, "drop", true)
+        .unwrap();
     hear(&mut f.editor, "started 2 test");
     // The catalog closes: its scope stops, and its reports are refused.
     f.editor.library = None;
@@ -435,14 +443,17 @@ fn a_report_withdrawn_before_its_write_adds_nothing() {
     // Its scope stops while the worker is held, its files read and nothing
     // written yet: the program is answered at once, and the worker, let go,
     // writes nothing.
-    f.editor.core
+    f.editor
+        .core
         .extensions
         .set_source_on(ID, "drop", false)
         .unwrap();
     let reply = answered(&mut f);
     assert_eq!(reply, json!({"error": "not_admitted"}));
     barrier.wait();
-    pump(&mut f.editor, "the worker", |e, _| !e.core.activity.is_busy());
+    pump(&mut f.editor, "the worker", |e, _| {
+        !e.core.activity.is_busy()
+    });
     assert!(photo_at(&f.editor, &c).is_none());
     let catalog =
         crate::catalog::Catalog::open(crate::catalog::CatalogLocation::File(f.catalog.clone()))

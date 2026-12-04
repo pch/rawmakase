@@ -542,13 +542,15 @@ impl Editor {
         let Some(panel) = &offer.panel else {
             return Ok(());
         };
-        let unsent = self.core
+        let unsent = self
+            .core
             .extensions
             .panel(&offer.extension, panel)
             .map(crate::app::extensions::panels::unsent)
             .unwrap_or_default();
         for (control, value) in unsent {
-            self.core.extensions
+            self.core
+                .extensions
                 .panel_changed(&offer.extension, panel, &control, value)?;
         }
         Ok(())
@@ -794,7 +796,8 @@ impl Editor {
             .map(|p| p.offer.clone())
             .expect("checked above");
         let asked = ready.params.clone();
-        match self.core
+        match self
+            .core
             .extensions
             .generate_retouch(&offer, ready.params, ready.buffers)
         {
@@ -903,7 +906,8 @@ impl Editor {
             generation,
             ..
         }) = &self.ai_remove.pending
-            && !self.core
+            && !self
+                .core
                 .extensions
                 .retouch_in_flight(&offer.extension, sent.ticket)
         {
@@ -936,7 +940,10 @@ impl Editor {
         let Some(pending) = &self.ai_remove.pending else {
             return false;
         };
-        let now = self.core.extensions.mask_lifecycle(&pending.offer.extension);
+        let now = self
+            .core
+            .extensions
+            .mask_lifecycle(&pending.offer.extension);
         if now == Some(pending.lifecycle) {
             return false;
         }
@@ -1027,7 +1034,12 @@ impl Editor {
                 return;
             }
         };
-        if self.core.extensions.mask_lifecycle(&pending.offer.extension) != Some(pending.lifecycle) {
+        if self
+            .core
+            .extensions
+            .mask_lifecycle(&pending.offer.extension)
+            != Some(pending.lifecycle)
+        {
             self.discard_generated_patch(Some(generated));
             return;
         }

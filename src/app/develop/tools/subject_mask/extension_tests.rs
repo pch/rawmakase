@@ -140,7 +140,8 @@ fn image(level: f32) -> Arc<CameraImage> {
 
 /// The request tile `name` makes, for a new mask.
 fn tile(e: &Editor, name: &str) -> Request {
-    let (offer, why) = e.core
+    let (offer, why) = e
+        .core
         .extensions
         .mask_tiles()
         .into_iter()
@@ -233,7 +234,8 @@ fn an_extensions_tiles_make_masks_as_select_subject_does() {
     let mut f = fixture(0.12);
     let e = &mut f.editor;
     // Beside the bundled AI masks' tiles, which this host can't run.
-    let names: Vec<String> = e.core
+    let names: Vec<String> = e
+        .core
         .extensions
         .mask_tiles()
         .into_iter()
@@ -659,7 +661,8 @@ fn a_generator_set_up_then_disabled_keeps_its_saved_masks() {
     assert!(settled(e) && !busy_row(e));
     assert!(e.selection.prompting.is_none());
     assert!(
-        e.core.extensions
+        e.core
+            .extensions
             .mask_tiles()
             .iter()
             .all(|(o, _)| o.extension != ID)
@@ -891,7 +894,11 @@ fn a_setup_finished_after_its_mask_moved_doesnt_go_on() {
         e.core.extensions.mask_setup(ID, "setup").is_none() && e.selection.prompt.is_none()
     });
     assert!(settled(e));
-    assert_eq!(e.core.extensions.masks_sent().len(), sent, "not asked again");
+    assert_eq!(
+        e.core.extensions.masks_sent().len(),
+        sent,
+        "not asked again"
+    );
     assert_eq!(e.document.edit.recipe().masks, [flat]);
     assert_eq!(
         e.core.messages.line(),
@@ -1197,7 +1204,9 @@ fn cancelling_selections_a_slow_program_finishes_late_never_fails_it() {
     let mut f = fixture(0.71);
     let folder = f.folder.clone();
     let e = &mut f.editor;
-    e.core.extensions.set_lease_grace(Duration::from_millis(200));
+    e.core
+        .extensions
+        .set_lease_grace(Duration::from_millis(200));
     hold(&folder);
     for _ in 0..crate::app::extensions::CRASHES {
         e.request_selection(tile(e, "Late"));

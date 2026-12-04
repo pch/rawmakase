@@ -40,7 +40,9 @@ impl Editor {
     pub(in crate::app) fn sync_extension_commands(&mut self) {
         if self.core.extensions_told.commands != self.core.extensions.revision() {
             self.core.extensions_told.commands = self.core.extensions.revision();
-            self.core.keymap.set_dynamic(self.core.extensions.commands());
+            self.core
+                .keymap
+                .set_dynamic(self.core.extensions.commands());
         }
     }
 
@@ -164,7 +166,8 @@ impl Editor {
         });
         if catalog != self.core.extensions_told.catalog {
             if self.core.extensions_told.catalog.is_some() {
-                self.core.extensions
+                self.core
+                    .extensions
                     .broadcast(&AppEvent::CatalogClosed(Empty {}));
             }
             self.core.extensions_told.catalog = catalog;
@@ -183,13 +186,15 @@ impl Editor {
             .unwrap_or_default();
         if selection != self.core.extensions_told.selection {
             self.core.extensions_told.selection = selection;
-            self.core.extensions
+            self.core
+                .extensions
                 .broadcast(&AppEvent::SelectionChanged(Empty {}));
         }
         let photo = self.document.catalog_photo;
         if photo != self.core.extensions_told.photo {
             self.core.extensions_told.photo = photo;
-            self.core.extensions
+            self.core
+                .extensions
                 .broadcast(&AppEvent::PhotoOpened(PhotoOpened {
                     photo: photo.map(|p| p.0),
                 }));
@@ -310,7 +315,8 @@ impl Editor {
         if input == Input::None {
             return self.send_extension_command(extension, command, None, by);
         }
-        self.core.extensions
+        self.core
+            .extensions
             .ready(extension)
             .map_err(|why| Error::new("extension", why))?;
         self.target_ids(applies)?;
@@ -320,7 +326,8 @@ impl Editor {
     /// What command `command` of extension `extension` applies to, and the
     /// viewer input it takes.
     fn command_needs(&self, extension: &str, command: &str) -> Option<(AppliesTo, Input)> {
-        self.core.extensions
+        self.core
+            .extensions
             .get(extension)
             .and_then(|e| e.manifest.commands.iter().find(|c| c.id == command))
             .map(|c| (c.applies_to, c.input))
@@ -377,7 +384,8 @@ impl Editor {
             Some(ids) => {
                 let reading = self.begin_read(&ids).map_err(fail)?;
                 if reading.needs_worker() {
-                    let cancel = self.core
+                    let cancel = self
+                        .core
                         .extensions
                         .read_for_command(extension, command, input, by)
                         .map_err(|why| Error::new("extension", why))?;
@@ -391,7 +399,8 @@ impl Editor {
                 )
             }
         };
-        self.core.extensions
+        self.core
+            .extensions
             .run_command(extension, command, target, input, by)
             .map_err(|why| Error::new("extension", why))
     }
@@ -568,7 +577,11 @@ impl Editor {
                 extension, setting, ..
             } => {
                 let value = Value::String(path.display().to_string());
-                if let Err(why) = self.core.extensions.set_setting(&extension, &setting, value) {
+                if let Err(why) = self
+                    .core
+                    .extensions
+                    .set_setting(&extension, &setting, value)
+                {
                     self.core.messages.fail(why);
                 }
             }
@@ -579,7 +592,8 @@ impl Editor {
                 ..
             } => {
                 let value = Value::String(path.display().to_string());
-                if let Err(why) = self.core
+                if let Err(why) = self
+                    .core
                     .extensions
                     .panel_changed(&extension, &panel, &control, value)
                 {

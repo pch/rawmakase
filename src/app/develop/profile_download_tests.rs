@@ -452,13 +452,22 @@ fn publication_cannot_be_cancelled_and_cancellation_cannot_be_published() {
     let dir = tempfile::tempdir().unwrap();
     open(&mut e, x_t20(), dir.path());
     ask(&mut e, entry());
-    e.core.profile_download.publication.store(1, Ordering::SeqCst);
+    e.core
+        .profile_download
+        .publication
+        .store(1, Ordering::SeqCst);
     assert!(!e.core.profile_download.cancellable());
     e.core.profile_download.cancel();
     assert!(e.core.profile_download.task.is_running());
-    e.core.profile_download.publication.store(0, Ordering::SeqCst);
+    e.core
+        .profile_download
+        .publication
+        .store(0, Ordering::SeqCst);
     e.core.profile_download.cancel();
-    assert_eq!(e.core.profile_download.publication.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        e.core.profile_download.publication.load(Ordering::SeqCst),
+        2
+    );
     assert!(!e.core.profile_download.task.is_running());
 }
 
@@ -646,7 +655,8 @@ fn a_dismissal_is_kept_with_the_session() {
     let session: crate::app::preferences::session::Session = serde_json::from_str(&json).unwrap();
     assert_eq!(session.dismissed_community_profiles, kept);
     let mut next = editor();
-    next.core.profile_download = super::Downloads::with_dismissed(session.dismissed_community_profiles);
+    next.core.profile_download =
+        super::Downloads::with_dismissed(session.dismissed_community_profiles);
     open(&mut next, x_t20(), dir.path());
     next.assume_catalogue_profiles_available();
     assert!(next.profile_offer().is_none());

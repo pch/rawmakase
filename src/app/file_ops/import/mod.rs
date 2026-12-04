@@ -20,8 +20,8 @@
 //!
 //! The choices are kept for the next import (`import-copy.json`) once
 //! Import is asked for.
-use super::types::{Drive, Found, FoundSome, ImportPlanned, Pick, Scanned, Thumbnail};
 use super::State;
+use super::types::{Drive, Found, FoundSome, ImportPlanned, Pick, Scanned, Thumbnail};
 use crate::app::Editor;
 use crate::app::export::naming::editor::{NameEditor, Outcome as EditorOutcome};
 use crate::app::export::naming::menu::{self, Choice as NamingChoice};

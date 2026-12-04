@@ -5,8 +5,8 @@
 //! connection, modeled on [`crate::app::develop::autosave`]: panics are caught
 //! per command and reset the connection, and a lost worker clears busy state
 //! and respawns on the next request.
-use crate::app::shell::host::Wake;
 use crate::app::formatting::plural;
+use crate::app::shell::host::Wake;
 use crate::catalog::{
     Catalog, CatalogLocation, PhotoId, SidecarAcquire, SidecarNaming, SidecarWriteOutcome,
     write_sidecar_file,

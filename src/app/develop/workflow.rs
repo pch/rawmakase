@@ -110,7 +110,9 @@ impl Editor {
         // Moving on cancels the previous photo's prefetch; this photo's waits
         // for its first full-size render (`start_neighbour_prefetch`).
         let ahead = photo.and_then(|id| self.prefetch_neighbour(id));
-        self.core.neighbour_prefetch.open(ahead, self.session.demosaic);
+        self.core
+            .neighbour_prefetch
+            .open(ahead, self.session.demosaic);
         // The photo being left is Paste from Previous's source; opening the same photo
         // again (as a new demosaic setting does) leaves Previous as it was.
         let another =

@@ -283,7 +283,8 @@ impl Editor {
             .map(|(key, text)| (key.clone(), text.clone()))
             .collect();
         for ((extension, setting), text) in drafts {
-            let saved = self.core
+            let saved = self
+                .core
                 .extensions
                 .get(&extension)
                 .and_then(|e| e.settings().get(&setting).cloned());
@@ -291,7 +292,9 @@ impl Editor {
             let result = if saved.as_ref() == Some(&value) {
                 Ok(())
             } else {
-                self.core.extensions.set_setting(&extension, &setting, value)
+                self.core
+                    .extensions
+                    .set_setting(&extension, &setting, value)
             };
             match result {
                 Ok(()) => {
@@ -306,7 +309,8 @@ impl Editor {
         let Some(id) = self.extension_page.open.clone() else {
             return;
         };
-        let panels: Vec<String> = self.core
+        let panels: Vec<String> = self
+            .core
             .extensions
             .get(&id)
             .map(|e| e.manifest.panels.iter().map(|p| p.id.clone()).collect())
@@ -314,13 +318,18 @@ impl Editor {
         for panel in panels {
             // Sent drafts stay until the program answers with a new tree, as
             // they do when a field commits on its own.
-            let unsent = self.core
+            let unsent = self
+                .core
                 .extensions
                 .panel(&id, &panel)
                 .map(panels::unsent)
                 .unwrap_or_default();
             for (control, value) in unsent {
-                if let Err(why) = self.core.extensions.panel_changed(&id, &panel, &control, value) {
+                if let Err(why) = self
+                    .core
+                    .extensions
+                    .panel_changed(&id, &panel, &control, value)
+                {
                     self.core.messages.fail(why);
                 }
             }
@@ -419,7 +428,8 @@ impl Editor {
             );
         } else {
             let access = self.local_access();
-            let rows: Vec<Row> = self.core
+            let rows: Vec<Row> = self
+                .core
                 .extensions
                 .extensions()
                 .iter()
@@ -1066,7 +1076,8 @@ impl Editor {
         };
         let errors: Vec<String> = e.errors.iter().cloned().collect();
         let source = source_label(e);
-        let log = self.core
+        let log = self
+            .core
             .extensions
             .store()
             .map(|s| s.extension_data_dir(id).join("log.txt"));
@@ -1363,7 +1374,11 @@ impl Editor {
         panel: &str,
         layout: panels::Layout,
     ) {
-        let opened = self.core.extensions.panel(id, panel).is_some_and(|v| v.opened);
+        let opened = self
+            .core
+            .extensions
+            .panel(id, panel)
+            .is_some_and(|v| v.opened);
         if !opened && let Err(why) = self.core.extensions.open_panel(id, panel) {
             hint(ui, &why);
             return;
@@ -1380,9 +1395,10 @@ impl Editor {
         let actions = panels::draw(ui, &format!("{id}/{panel}"), view, layout);
         for action in actions {
             let result = match action {
-                panels::Action::Changed { control, value } => {
-                    self.core.extensions.panel_changed(id, panel, &control, value)
-                }
+                panels::Action::Changed { control, value } => self
+                    .core
+                    .extensions
+                    .panel_changed(id, panel, &control, value),
                 panels::Action::Clicked { control } => {
                     self.core.extensions.panel_clicked(id, panel, &control)
                 }

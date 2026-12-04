@@ -182,8 +182,8 @@ enum NotFollowed {
     /// It can't: the file is no longer followed.
     Never(String),
 }
-pub(in crate::app) use types::{Look, SETTLE};
 pub(crate) use types::{Added, Launched, Looked};
+pub(in crate::app) use types::{Look, SETTLE};
 
 impl EditIn {
     /// The programs and the color space of `session`'s Preferences.

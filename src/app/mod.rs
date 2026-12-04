@@ -208,7 +208,10 @@ impl Editor {
         editor.start_extensions(&cc.egui_ctx);
         // 1:1 previews left unused past the chosen time go, as in Lightroom.
         editor.expire_previews();
-        editor.core.updates.launched(launch, &mut editor.core.messages);
+        editor
+            .core
+            .updates
+            .launched(launch, &mut editor.core.messages);
         cc.egui_ctx
             .all_styles_mut(|style| text.apply_to_visuals(&mut style.visuals));
         editor.themes.text = text;
@@ -615,7 +618,10 @@ impl Editor {
                 ),
                 decoded_cache_folder: self.core.libraries.decoded.folder(),
                 one_to_one_discard_days: Some(
-                    self.core.preview_builds.discard_one_to_one_after.unwrap_or(0),
+                    self.core
+                        .preview_builds
+                        .discard_one_to_one_after
+                        .unwrap_or(0),
                 ),
                 external_editors: self.edit_in.editors().to_vec(),
                 edit_in_color_space: Some(self.edit_in.space_name()),

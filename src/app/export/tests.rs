@@ -1563,7 +1563,8 @@ fn said(e: &mut Editor, ctx: &egui::Context, start: &str) -> String {
 fn send_to_sends_each_file_as_it_is_written_and_says_how_each_went() -> anyhow::Result<()> {
     let (dir, mut e, ids, ctx) = editor()?;
     load_destinations(&mut e, dir.path());
-    let offered: Vec<_> = e.core
+    let offered: Vec<_> = e
+        .core
         .extensions
         .export_destinations()
         .into_iter()
@@ -1898,7 +1899,8 @@ fn a_delivery_between_its_requests_ends_when_its_extension_is_disabled() {
     // Waiting for its export, nothing in flight: disabling ends it all the
     // same, and its file is no longer held.
     drop(
-        e.core.extensions
+        e.core
+            .extensions
             .set_enabled("dev.rawmakase.destinations", false),
     );
     e.extensions_frame(&ctx);
@@ -2054,17 +2056,24 @@ fn stop_on_the_extensions_page_ends_a_delivery_between_its_requests() {
         count: 1,
         options: serde_json::Map::new(),
     };
-    let (to, begin) = e.core
+    let (to, begin) = e
+        .core
         .extensions
         .prepare_delivery("dev.rawmakase.destinations/index", begin, None)
         .unwrap();
     assert_eq!(to.name, "Index File");
-    e.core.extensions.begin_delivery(&to, begin.clone()).unwrap();
+    e.core
+        .extensions
+        .begin_delivery(&to, begin.clone())
+        .unwrap();
     answered(&mut e, "1", Step::Begin).unwrap();
     // Begun and waiting for its export: nothing in flight, still under way.
     let id = "dev.rawmakase.destinations";
     assert!(e.core.extensions.working(id));
-    assert!(e.core.extensions.status().is_empty(), "the top bar shows it");
+    assert!(
+        e.core.extensions.status().is_empty(),
+        "the top bar shows it"
+    );
     assert!(e.core.extensions.stop_work(id).is_empty());
     assert!(!e.core.extensions.working(id));
     // Nothing more goes once it is stopped.

@@ -1178,7 +1178,8 @@ impl Editor {
             crate::app::develop::panels::inspector::lensfun_terms,
         );
         if let Some(job) = start {
-            self.core.lensfun
+            self.core
+                .lensfun
                 .start(job, self.tx.clone(), self.core.wake.clone());
         }
     }
@@ -1882,7 +1883,8 @@ mod tests {
         use crate::app::extensions::Section;
         for section in [Section::Settings, Section::Commands, Section::About] {
             let shown = cut_off_in(Tab::Extensions, |e| {
-                e.core.extensions = crate::app::extensions::Host::with_example_for_tests(dir.path());
+                e.core.extensions =
+                    crate::app::extensions::Host::with_example_for_tests(dir.path());
                 e.extension_page.select("dev.rawmakase.example");
                 e.extension_page.show(section);
             });

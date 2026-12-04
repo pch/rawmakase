@@ -238,7 +238,8 @@ fn session(e: &Editor) -> Option<u64> {
 }
 /// Whether `device` is connected in `epoch` in the current program start.
 fn connected(e: &Editor, device: &str, epoch: u64) -> bool {
-    e.core.extensions
+    e.core
+        .extensions
         .get(MIDI)
         .and_then(|m| m.run.as_ref())
         .is_some_and(|r| r.devices.current("midi", device, epoch).is_some())
@@ -433,10 +434,13 @@ fn devices_drive_the_editor_through_the_midi_program() {
             ticks: 1,
         }],
     });
-    let Answer::Now(Err(refused)) =
-        e.core.extensions
-            .program_request(index, 0, operate, &mut |_| unreachable!(), &mut Vec::new())
-    else {
+    let Answer::Now(Err(refused)) = e.core.extensions.program_request(
+        index,
+        0,
+        operate,
+        &mut |_| unreachable!(),
+        &mut Vec::new(),
+    ) else {
         panic!("a disabled extension's operation is answered at once, refused");
     };
     assert_eq!(refused.code, ErrorCode::Other("adapter_disabled".into()));
@@ -444,7 +448,9 @@ fn devices_drive_the_editor_through_the_midi_program() {
     e.set_extension_enabled(MIDI, false);
     assert!(session(&e).is_none());
     assert!(!e.core.extensions.device_current(first + 1, 1, 1));
-    e.core.extensions.stop(Instant::now() + Duration::from_secs(2));
+    e.core
+        .extensions
+        .stop(Instant::now() + Duration::from_secs(2));
 }
 
 /// Three starts that each do their handshake and report a device, then
@@ -464,7 +470,9 @@ fn three_starts_that_crash_after_connecting_fail_the_extension() {
         launch("midi_program", INPUTS, &inputs),
         rawmakase_extensions::session::QUEUE,
     );
-    pump(&mut e, "Failed", |e| e.core.extensions.get(MIDI).unwrap().failed);
+    pump(&mut e, "Failed", |e| {
+        e.core.extensions.get(MIDI).unwrap().failed
+    });
     let midi = e.core.extensions.get(MIDI).unwrap();
     assert_eq!(midi.crashes, super::CRASHES);
     assert!(midi.run.is_none());
@@ -573,7 +581,9 @@ fn a_disconnection_overtakes_a_full_queue() {
         assert_eq!(replies[id], "channel_full", "{id}");
     }
     assert_eq!(exposure(&e), 0., "no operation changed the editor");
-    e.core.extensions.stop(Instant::now() + Duration::from_secs(2));
+    e.core
+        .extensions
+        .stop(Instant::now() + Duration::from_secs(2));
 }
 
 /// On its first start the extension takes the core's `midi.json` over: a
@@ -698,7 +708,8 @@ fn the_built_program_runs_its_page() {
     enable_midi(&data);
     e.core.extensions = Host::with_search_dirs_for_tests(&data, vec![target]);
     pump(&mut e, "the program", |e| {
-        e.core.extensions
+        e.core
+            .extensions
             .get(MIDI)
             .unwrap()
             .run
@@ -707,7 +718,8 @@ fn the_built_program_runs_its_page() {
     });
     e.core.extensions.open_panel(MIDI, "devices").unwrap();
     pump(&mut e, "its page", |e| {
-        e.core.extensions
+        e.core
+            .extensions
             .panel(MIDI, "devices")
             .is_some_and(|p| !p.waiting && !p.controls.is_empty())
     });
@@ -719,7 +731,8 @@ fn the_built_program_runs_its_page() {
     if cfg!(not(any(target_os = "macos", target_os = "windows"))) {
         assert!(page.contains("supported on macOS and Windows"), "{page}");
     }
-    e.core.extensions
+    e.core
+        .extensions
         .panel_clicked(MIDI, "devices", "add-loupedeck")
         .unwrap();
     pump(&mut e, "the device", |e| {
@@ -734,7 +747,9 @@ fn the_built_program_runs_its_page() {
     assert_eq!(saved.devices[0].profile, Profile::Loupedeck);
     // Nothing reported a device: Linux lists no inputs, and none is chosen.
     assert!(!e.core.extensions.device_current(1, 1, 1));
-    e.core.extensions.stop(Instant::now() + Duration::from_secs(2));
+    e.core
+        .extensions
+        .stop(Instant::now() + Duration::from_secs(2));
 }
 
 /// Disconnecting a device mid-gesture ends both the automation turn and the

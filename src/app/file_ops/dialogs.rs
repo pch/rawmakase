@@ -622,7 +622,8 @@ impl Editor {
         let State::Unfinished { catalog, items } = std::mem::take(&mut self.file_ops.state) else {
             return;
         };
-        if self.core.activity.is_busy() || !self.flush() || !self.core.activity.begin_file_change() {
+        if self.core.activity.is_busy() || !self.flush() || !self.core.activity.begin_file_change()
+        {
             self.core.messages.warn("Finish what is running first");
             self.file_ops.state = State::Unfinished { catalog, items };
             return;

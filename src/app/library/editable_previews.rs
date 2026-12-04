@@ -19,12 +19,12 @@ use rawmakase_cancel::Cancel;
 use std::path::Path;
 #[cfg(test)]
 use std::path::PathBuf;
+use std::sync::mpsc::TryRecvError;
 #[cfg(test)]
 use std::sync::{
     Arc, Condvar, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use std::sync::mpsc::TryRecvError;
 
 impl Editor {
     /// Build Editable Previews for `ids`: each online RAW's master, once.

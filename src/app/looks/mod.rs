@@ -511,8 +511,7 @@ impl Editor {
     /// Ends a hover in the Profile menu, rendering the edit again if it was
     /// previewed.
     pub(in crate::app) fn end_menu_profile_hover(&mut self) {
-        if self.core.looks.menu_hover.take().is_some()
-            && self.core.presets.preview.take().is_some()
+        if self.core.looks.menu_hover.take().is_some() && self.core.presets.preview.take().is_some()
         {
             self.schedule();
         }

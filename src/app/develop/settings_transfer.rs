@@ -7,7 +7,9 @@ use crate::app::ui::design::{self, Tone, button, inset, space, text};
 use crate::app::ui::widgets::{modal_frame, primary_button};
 use crate::app::{Editor, ui::theme};
 use crate::camera_data::Metadata;
-use crate::model::settings_groups::{self, GroupInclusion, GroupSelection, SettingGroup, Source, Target};
+use crate::model::settings_groups::{
+    self, GroupInclusion, GroupSelection, SettingGroup, Source, Target,
+};
 use eframe::egui::{self, Color32, Vec2};
 
 impl Editor {

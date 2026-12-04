@@ -558,9 +558,7 @@ impl Editor {
     /// Only a preview of the tab's own: the tab ends its hover in every frame
     /// the pointer is off its presets, while the Profile menu may be showing one.
     pub(in crate::app) fn end_preset_hover(&mut self) {
-        if self.core.presets.hover.take().is_some()
-            && self.core.presets.preview.take().is_some()
-        {
+        if self.core.presets.hover.take().is_some() && self.core.presets.preview.take().is_some() {
             self.schedule();
         }
     }

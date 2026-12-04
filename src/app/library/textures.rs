@@ -946,21 +946,30 @@ mod demand_slot_tests {
         let p_cmp = photo(3, "compare.RAF");
 
         cache.begin_slot(PreviewSlot::Grid);
-        cache.request_in(PreviewSlot::Grid, &p_grid, || None, || {
-            EditSource::Defaults(Default::default())
-        });
+        cache.request_in(
+            PreviewSlot::Grid,
+            &p_grid,
+            || None,
+            || EditSource::Defaults(Default::default()),
+        );
         cache.commit_slot(PreviewSlot::Grid, 0);
 
         cache.begin_slot(PreviewSlot::Filmstrip);
-        cache.request_in(PreviewSlot::Filmstrip, &p_strip, || None, || {
-            EditSource::Defaults(Default::default())
-        });
+        cache.request_in(
+            PreviewSlot::Filmstrip,
+            &p_strip,
+            || None,
+            || EditSource::Defaults(Default::default()),
+        );
         cache.commit_slot(PreviewSlot::Filmstrip, 0);
 
         cache.begin_slot(PreviewSlot::Compare);
-        cache.request_in(PreviewSlot::Compare, &p_cmp, || None, || {
-            EditSource::Defaults(Default::default())
-        });
+        cache.request_in(
+            PreviewSlot::Compare,
+            &p_cmp,
+            || None,
+            || EditSource::Defaults(Default::default()),
+        );
         cache.commit_slot(PreviewSlot::Compare, 0);
 
         // Union contains all three consumers.
@@ -1035,9 +1044,12 @@ mod demand_slot_tests {
         );
         // Start a Grid pass and request `fresh` without committing yet.
         cache.begin_slot(PreviewSlot::Grid);
-        cache.request_in(PreviewSlot::Grid, &fresh, || None, || {
-            EditSource::Defaults(Default::default())
-        });
+        cache.request_in(
+            PreviewSlot::Grid,
+            &fresh,
+            || None,
+            || EditSource::Defaults(Default::default()),
+        );
         // Workers immediately see BOTH the committed Filmstrip peer and the
         // newly requested Grid photo before `commit_slot` runs.
         let shown = cache.thumb_shown.lock().unwrap().clone().unwrap();

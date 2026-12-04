@@ -1,10 +1,7 @@
 //! Copy Settings, Paste Settings and Paste from Previous: settings moving from one
 //! photo to another by group (see `model::settings_groups`).
 use crate::model::recipe::Recipe;
-use crate::{
-    camera_data::Metadata,
-    model::settings_groups::GroupSelection,
-};
+use crate::{camera_data::Metadata, model::settings_groups::GroupSelection};
 
 /// A photo's settings with its camera, as Copy or leaving a photo keeps them.
 #[derive(Clone, Debug)]
@@ -75,4 +72,3 @@ pub(in crate::app) enum CopyChoice {
     Confirm,
     Cancel,
 }
-

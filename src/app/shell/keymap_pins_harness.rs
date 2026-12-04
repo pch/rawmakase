@@ -730,7 +730,10 @@ impl Fixture {
                 "closed".into()
             },
         );
-        put("chrome", format!("{:?}", e.core.chrome).replace("Chrome ", ""));
+        put(
+            "chrome",
+            format!("{:?}", e.core.chrome).replace("Chrome ", ""),
+        );
         put("lights", format!("{:?}", e.core.lights));
         put("panels", panels(&e.core.panels));
         put("tab panel", e.develop_tabs_shown().to_string());

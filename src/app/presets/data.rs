@@ -339,7 +339,10 @@ impl PresetBrowser {
         self.revision += 1;
     }
     #[cfg(test)]
-    pub(in crate::app) fn extend_favorites_for_test(&mut self, ids: impl IntoIterator<Item = String>) {
+    pub(in crate::app) fn extend_favorites_for_test(
+        &mut self,
+        ids: impl IntoIterator<Item = String>,
+    ) {
         self.favorites.extend(ids);
         self.revision += 1;
     }

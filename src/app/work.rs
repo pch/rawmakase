@@ -446,7 +446,8 @@ const WORK: &[Row] = &[
         running: None,
         closing: None,
         status: Some(|e| {
-            e.core.lensfun
+            e.core
+                .lensfun
                 .running()
                 .map(|job| work("lensfun", job.running_text()))
         }),
@@ -487,7 +488,8 @@ const WORK: &[Row] = &[
         running: None,
         closing: None,
         status: Some(|e| {
-            e.core.importing
+            e.core
+                .importing
                 .as_ref()
                 .map(|progress| work("import", &progress.text()))
         }),
@@ -501,7 +503,8 @@ const WORK: &[Row] = &[
         running: None,
         closing: None,
         status: Some(|e| {
-            e.core.profile_download
+            e.core
+                .profile_download
                 .downloading()
                 .map(|name| work("profile download", &format!("Downloading {name}…")))
         }),
@@ -640,7 +643,11 @@ impl Editor {
             .filter(|row| row.closing.is_some() && running(self, row))
             .find_map(|row| match row.closing? {
                 Label::Fixed(text) => Some(text.into()),
-                Label::Batch => self.core.activity.batch().map(|b| b.name().to_string().into()),
+                Label::Batch => self
+                    .core
+                    .activity
+                    .batch()
+                    .map(|b| b.name().to_string().into()),
                 Label::ManualSidecarSave => self
                     .library
                     .as_ref()

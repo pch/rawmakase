@@ -209,7 +209,8 @@ impl Editor {
                     job,
                     result,
                 } => {
-                    if let Some((level, said)) = self.core.lensfun.finished(generation, job, result) {
+                    if let Some((level, said)) = self.core.lensfun.finished(generation, job, result)
+                    {
                         self.core.messages.say(level, said);
                     }
                 }

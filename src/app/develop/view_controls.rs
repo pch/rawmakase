@@ -322,20 +322,16 @@ impl Editor {
                 ui.scope(|ui| {
                     ui.set_max_width(room);
                     ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(name)
-                                .size(text::LABEL)
-                                .color(crate::app::view::backdrop::text(backdrop, &palette, Tone::SECONDARY)),
-                        )
+                        egui::Label::new(egui::RichText::new(name).size(text::LABEL).color(
+                            crate::app::view::backdrop::text(backdrop, &palette, Tone::SECONDARY),
+                        ))
                         .truncate(),
                     );
                 });
             }
-            ui.label(
-                egui::RichText::new(title)
-                    .size(text::BODY)
-                    .color(crate::app::view::backdrop::text(backdrop, &palette, Tone::STRONG)),
-            );
+            ui.label(egui::RichText::new(title).size(text::BODY).color(
+                crate::app::view::backdrop::text(backdrop, &palette, Tone::STRONG),
+            ));
         });
     }
     /// The edge of the reference's panel `panel` that faces the photo's view,

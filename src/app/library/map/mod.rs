@@ -182,10 +182,8 @@ impl Map {
             match done.image {
                 Ok(image) => {
                     let name = format!("map-{}-{}-{}", done.tile.z, done.tile.x, done.tile.y);
-                    let color = egui::ColorImage::from_rgba_unmultiplied(
-                        image.size(),
-                        image.pixels(),
-                    );
+                    let color =
+                        egui::ColorImage::from_rgba_unmultiplied(image.size(), image.pixels());
                     let texture = ctx.load_texture(name, color, egui::TextureOptions::LINEAR);
                     self.failed.remove(&done.tile);
                     if self.textures.insert(done.tile, texture).is_none() {

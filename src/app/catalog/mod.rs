@@ -610,7 +610,8 @@ impl Editor {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        self.core.set_catalog_work(Some(format!("Importing {name}…")));
+        self.core
+            .set_catalog_work(Some(format!("Importing {name}…")));
         let tx = self.tx.clone();
         let wake = self.core.wake.clone();
         crate::app::task::spawn(
@@ -685,7 +686,10 @@ impl Editor {
             return;
         };
         // A folder change: closing the window waits for it.
-        if folders.is_empty() || !self.ready_for_catalog() || !self.core.activity.begin_folder_change() {
+        if folders.is_empty()
+            || !self.ready_for_catalog()
+            || !self.core.activity.begin_folder_change()
+        {
             return;
         }
         self.core

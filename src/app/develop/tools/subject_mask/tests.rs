@@ -165,7 +165,10 @@ fn fixture_with(level: f32, setup: Setup<'_>) -> Fixture {
         program(&local, setup.endpoint, setup.report),
         rawmakase_extensions::session::QUEUE,
     );
-    assert!(editor.core.extensions.get(ID).is_some(), "AI masks is bundled");
+    assert!(
+        editor.core.extensions.get(ID).is_some(),
+        "AI masks is bundled"
+    );
     Fixture {
         _dir: dir,
         editor,
@@ -199,7 +202,8 @@ fn image(level: f32) -> Arc<CameraImage> {
 
 /// The tile `name` (Subject, Sky or Background) offers, asking for `target`.
 fn tile(e: &Editor, name: &str, target: Target) -> Request {
-    let (offer, why) = e.core
+    let (offer, why) = e
+        .core
         .extensions
         .mask_tiles()
         .into_iter()
@@ -266,7 +270,8 @@ fn begin_aimed(editor: &mut Editor, request: Request) -> u64 {
 fn start(editor: &mut Editor, request: Request, aimed: bool) -> u64 {
     let (generation, cancel) = editor.selection.task.start();
     let guard = Guard::of(&editor.document.edit, request.target);
-    let lifecycle = editor.core
+    let lifecycle = editor
+        .core
         .extensions
         .mask_lifecycle(&request.generator.extension)
         .unwrap();
@@ -327,7 +332,8 @@ fn settled(e: &Editor) -> bool {
 }
 /// What the extension was asked so far: each request's generator and input.
 fn asked(e: &Editor) -> Vec<(String, Option<ViewerInput>)> {
-    e.core.extensions
+    e.core
+        .extensions
         .masks_sent()
         .iter()
         .map(|m| (m.generator.clone(), m.input.clone()))
@@ -2734,7 +2740,9 @@ fn the_built_program_answers_a_request() {
         e.core.extensions.mask_ledger(ID).unwrap().in_use() == 0
     });
     assert!(e.document.edit.recipe().masks.is_empty());
-    e.core.extensions.stop(Instant::now() + Duration::from_secs(2));
+    e.core
+        .extensions
+        .stop(Instant::now() + Duration::from_secs(2));
 }
 
 /// The real models through the extension: a click on the photo's subject

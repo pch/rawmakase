@@ -186,7 +186,10 @@ fn fixture_with(names: &[&str], deadline: Duration) -> Fixture {
     Store::new(&data).add_developer(&folder).unwrap();
     editor.core.extensions = Host::start_for_tests(&data, example(), deadline);
     editor.sync_extension_commands();
-    assert!(editor.core.extensions.get(ID).is_some(), "the example is loaded");
+    assert!(
+        editor.core.extensions.get(ID).is_some(),
+        "the example is loaded"
+    );
     Fixture {
         dir,
         editor,
@@ -301,7 +304,8 @@ fn propose_now(e: &mut Editor, proposal: ProposeSettings, name: &str) -> Propose
         Ok(Proposing::Done(proposed)) => proposed,
         Ok(Proposing::Started(_)) => {
             settle(e);
-            let (_, reply) = e.core
+            let (_, reply) = e
+                .core
                 .extensions
                 .finished
                 .iter()
@@ -340,7 +344,10 @@ fn a_command_runs_with_its_settings_its_panel_and_what_it_reads() {
         Ok(json!({"step": 0.5}))
     );
     // A setting is written to extensions.json and reaches the running program.
-    e.core.extensions.set_setting(ID, "step", json!(1.0)).unwrap();
+    e.core
+        .extensions
+        .set_setting(ID, "step", json!(1.0))
+        .unwrap();
     let state = State::read(&f.data).unwrap();
     assert_eq!(state.extensions[ID].settings["step"], json!(1.0));
     assert_eq!(
@@ -377,19 +384,23 @@ fn a_command_runs_with_its_settings_its_panel_and_what_it_reads() {
     // its help.
     e.core.extensions.open_panel(ID, "note").unwrap();
     pump(e, "the panel", |e, _| {
-        e.core.extensions
+        e.core
+            .extensions
             .panel(ID, "note")
             .is_some_and(|p| !p.waiting && !p.controls.is_empty())
     });
-    e.core.extensions
+    e.core
+        .extensions
         .panel_changed(ID, "note", "text", json!("far too long a note"))
         .unwrap();
     pump(e, "the refusal", |e, _| {
-        e.core.extensions
+        e.core
+            .extensions
             .panel(ID, "note")
             .is_some_and(|p| !p.waiting && p.controls[0].help.is_some())
     });
-    e.core.extensions
+    e.core
+        .extensions
         .panel_changed(ID, "note", "text", json!("short"))
         .unwrap();
     pump(e, "the note", |e, _| {
@@ -403,15 +414,22 @@ fn a_command_runs_with_its_settings_its_panel_and_what_it_reads() {
     // A change the program refuses counts as unsent again, so leaving the
     // page can send it once more.
     assert!(e.core.extensions.panel(ID, "note").unwrap().sent.is_empty());
-    e.core.extensions
+    e.core
+        .extensions
         .panel_changed(ID, "note", "nothing", json!("x"))
         .unwrap();
     assert_eq!(
-        e.core.extensions.panel(ID, "note").unwrap().sent.get("nothing"),
+        e.core
+            .extensions
+            .panel(ID, "note")
+            .unwrap()
+            .sent
+            .get("nothing"),
         Some(&json!("x"))
     );
     pump(e, "the error", |e, _| {
-        e.core.extensions
+        e.core
+            .extensions
             .panel(ID, "note")
             .is_some_and(|p| !p.waiting && p.error.is_some())
     });
@@ -1229,7 +1247,8 @@ fn a_proposal_the_program_cancels_while_its_worker_runs_changes_no_photo() {
     pump(e, "the cancel", |e, _| !e.core.extensions.proposing());
     assert!(e.core.extensions.working(ID));
     assert!(
-        e.core.activity.batch().unwrap().stage() == crate::app::library::sync::BatchStage::Cancelling
+        e.core.activity.batch().unwrap().stage()
+            == crate::app::library::sync::BatchStage::Cancelling
     );
     barrier.wait();
     settle(e);
@@ -1376,7 +1395,10 @@ fn an_on_demand_program_idles_from_when_its_work_ends() {
         "stopped the moment its long request finished"
     );
     e.extensions_poll(late + super::IDLE_STOP);
-    assert!(!e.core.extensions.get(ID).unwrap().running(), "never idled out");
+    assert!(
+        !e.core.extensions.get(ID).unwrap().running(),
+        "never idled out"
+    );
 }
 
 #[test]
@@ -1466,7 +1488,10 @@ fn the_command_line_and_the_app_change_extensions_json_without_losing_each_other
     let e = &mut f.editor;
     // The command line turns it off while the app changes a setting.
     Store::new(&f.data).set_enabled(ID, false, &[]).unwrap();
-    e.core.extensions.set_setting(ID, "step", json!(1.5)).unwrap();
+    e.core
+        .extensions
+        .set_setting(ID, "step", json!(1.5))
+        .unwrap();
     let state = State::read(&f.data).unwrap();
     assert!(!state.developer[ID].enabled);
     assert_eq!(state.extensions[ID].settings["step"], json!(1.5));
@@ -1475,8 +1500,16 @@ fn the_command_line_and_the_app_change_extensions_json_without_losing_each_other
     assert!(!e.core.extensions.get(ID).unwrap().enabled());
     // A file this RAWmakase won't write: nothing changes, here or there.
     std::fs::write(f.data.join("extensions.json"), r#"{"version": 99}"#).unwrap();
-    assert!(e.core.extensions.set_setting(ID, "step", json!(0.25)).is_err());
-    assert_eq!(e.core.extensions.get(ID).unwrap().settings()["step"], json!(1.5));
+    assert!(
+        e.core
+            .extensions
+            .set_setting(ID, "step", json!(0.25))
+            .is_err()
+    );
+    assert_eq!(
+        e.core.extensions.get(ID).unwrap().settings()["step"],
+        json!(1.5)
+    );
     assert!(e.core.extensions.set_enabled(ID, true).is_err());
     assert!(!e.core.extensions.get(ID).unwrap().enabled());
     assert_eq!(
@@ -1900,7 +1933,10 @@ fn a_restarted_extension_keeps_its_ledger() {
     let e = &mut f.editor;
     e.core.extensions.reload_changed_folders();
     e.sync_extension_commands();
-    assert_eq!(e.core.extensions.get(ID).unwrap().name(), "Example, renamed");
+    assert_eq!(
+        e.core.extensions.get(ID).unwrap().name(),
+        "Example, renamed"
+    );
     assert!(
         !e.core.extensions.get(ID).unwrap().running(),
         "the entry was replaced"
@@ -1971,7 +2007,8 @@ fn a_program_gone_while_a_target_is_read_fails_the_command_once() {
     std::fs::write(f.folder.join("send-handle"), b"").unwrap();
     // Gone, without the host hearing of it yet.
     let until = Instant::now() + Duration::from_secs(20);
-    while !e.core
+    while !e
+        .core
         .extensions
         .get(ID)
         .unwrap()
@@ -2148,7 +2185,11 @@ fn a_panel_opens_after_its_extension_is_turned_off_and_on_from_its_page() {
     click_first(e, &tree, &label);
     assert!(e.core.extensions.get(ID).unwrap().enabled());
     window_frame(e, Vec::new());
-    let error = e.core.extensions.panel(ID, "note").and_then(|v| v.error.clone());
+    let error = e
+        .core
+        .extensions
+        .panel(ID, "note")
+        .and_then(|v| v.error.clone());
     assert!(
         error
             .as_deref()
@@ -2289,7 +2330,8 @@ fn text_typed_then_left_for_another_tab_or_the_list_is_saved() {
     let tree = window_frame(e, Vec::new());
     click_first(e, &tree, "Settings");
     pump(e, "the note panel", |e, _| {
-        e.core.extensions
+        e.core
+            .extensions
             .panel(ID, "note")
             .is_some_and(|p| !p.controls.is_empty())
     });
@@ -2346,11 +2388,17 @@ fn text_whose_save_fails_is_kept_as_typed() {
     let field = page_fields(&tree)[0];
     let (_, node) = tree.nodes.iter().find(|(id, _)| *id == field).unwrap();
     assert_eq!(node.value(), Some("hello"));
-    assert_eq!(e.core.extensions.get(ID).unwrap().settings()["label"], json!(""));
+    assert_eq!(
+        e.core.extensions.get(ID).unwrap().settings()["label"],
+        json!("")
+    );
     // And so does leaving the tab and coming back.
     click_first(e, &tree, "About");
     window_frame(e, Vec::new());
-    assert_eq!(e.core.extensions.get(ID).unwrap().settings()["label"], json!(""));
+    assert_eq!(
+        e.core.extensions.get(ID).unwrap().settings()["label"],
+        json!("")
+    );
     let tree = window_frame(e, Vec::new());
     click_first(e, &tree, "Settings");
     window_frame(e, Vec::new());
@@ -2432,7 +2480,10 @@ fn setting_change_during_handshake_reaches_the_program() {
         "extension should be in Handshake::Waiting right after spawn"
     );
     // Change a non-secret setting while waiting for hello's reply.
-    e.core.extensions.set_setting(ID, "step", json!(1.25)).unwrap();
+    e.core
+        .extensions
+        .set_setting(ID, "step", json!(1.25))
+        .unwrap();
     // Wait for the queued command to complete; the program should have received
     // the setting-changed event queued right after hello.
     let outcomes = pump(e, "settings after handshake", |_, o| {

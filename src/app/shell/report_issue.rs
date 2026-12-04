@@ -171,7 +171,8 @@ impl Editor {
         self.core.activity.is_busy()
             || self.core.catalog_work().is_some()
             || self.exporting()
-            || self.core
+            || self
+                .core
                 .preview_builds
                 .progress()
                 .is_some_and(|progress| progress.running())

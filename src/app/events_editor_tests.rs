@@ -52,7 +52,10 @@ fn a_render_overtaken_by_an_edit_still_shows_with_its_own_settings() {
         true,
     );
     // Only the results sent here arrive: the renderer takes a job and holds it.
-    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
     e.core.renderer = worker::holding(taken_tx, release);
@@ -142,7 +145,10 @@ fn only_the_latest_render_becomes_the_library_thumbnail() -> anyhow::Result<()> 
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
     e.core.renderer = worker::holding(taken_tx, release);
@@ -209,7 +215,10 @@ fn develop_renders_with_ai_denoise_are_kept_apart_from_plain_previews() -> anyho
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
     e.core.renderer = worker::holding(taken_tx, release);
@@ -686,7 +695,10 @@ fn a_region_overtaken_by_a_pan_still_shows_where_it_was_rendered() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
     e.core.renderer = worker::holding(taken_tx, release);
@@ -839,7 +851,10 @@ fn editor_with_a_neighbour_waiting(
     let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/corpus/charts/synthetic-d65.dng");
     let cache = crate::decode_cache::DecodeCache::new(cache.into(), u64::MAX, "test");
-    task::wait_for(e.core.loader.stop().into(), std::time::Duration::from_secs(5));
+    task::wait_for(
+        e.core.loader.stop().into(),
+        std::time::Duration::from_secs(5),
+    );
     e.core.loader = worker::Loader::new(
         e.tx.clone(),
         e.core.wake.clone(),
@@ -849,13 +864,18 @@ fn editor_with_a_neighbour_waiting(
             ..Default::default()
         },
     );
-    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken, _) = std::sync::mpsc::channel();
     let (hold, release) = std::sync::mpsc::channel();
     e.core.renderer = worker::holding(taken, release);
     e.view.viewport = Vec2::new(40., 40.);
     let cached = crate::decode::FullSize::with_cache(&chart, e.session.demosaic, cache);
-    e.core.neighbour_prefetch.open(Some(chart), e.session.demosaic);
+    e.core
+        .neighbour_prefetch
+        .open(Some(chart), e.session.demosaic);
     (e, image, cached, hold)
 }
 
@@ -937,7 +957,8 @@ fn a_render_of_the_photo_left_starts_no_prefetch() {
     // The next photo starts opening, as `load_raw` does it: the last one's
     // renders no longer count, and its neighbour gives way to this one's.
     e.preview.clear_document();
-    e.core.neighbour_prefetch
+    e.core
+        .neighbour_prefetch
         .open(job_of_the_photo_left, e.session.demosaic);
     e.tx.send(after_render(left, worker::RenderStage::Fit))
         .unwrap();
@@ -959,7 +980,10 @@ fn a_turned_photo_shows_its_last_render_turned_until_the_new_one_lands() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
     e.core.renderer = worker::holding(taken_tx, release);
@@ -1034,7 +1058,10 @@ fn a_region_rendered_after_a_turn_shows_at_once() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
     e.core.renderer = worker::holding(taken_tx, release);
@@ -1114,7 +1141,10 @@ fn a_region_alone_is_drawn_turned_until_the_one_for_the_turn_lands() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
     e.core.renderer = worker::holding(taken_tx, release);
@@ -1195,7 +1225,10 @@ fn the_minimap_turns_its_picture_from_before_a_turn() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
     e.core.renderer = worker::holding(taken_tx, release);
@@ -1241,7 +1274,10 @@ fn a_flip_leaves_the_region_drawn() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
     e.core.renderer = worker::holding(taken_tx, release);
@@ -1324,7 +1360,10 @@ fn the_minimap_thumbnail_counts_turns_from_the_edit_opened() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
     e.core.renderer = worker::holding(taken_tx, release);
@@ -1394,7 +1433,10 @@ fn a_turn_with_the_crop_tool_open_renders_the_library_thumbnail() -> anyhow::Res
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
     e.core.renderer = worker::holding(taken_tx, release);
@@ -1459,7 +1501,10 @@ fn the_vectorscope_follows_the_previews_frames() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
     e.core.renderer = worker::holding(taken_tx, release);
@@ -1539,7 +1584,10 @@ fn a_render_of_a_view_left_mid_drag_never_shows() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
     e.core.renderer = worker::holding(taken_tx, release);
@@ -1578,7 +1626,10 @@ fn a_render_of_a_view_left_in_a_panning_frame_never_shows() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
     e.core.renderer = worker::holding(taken_tx, release);
@@ -1621,7 +1672,10 @@ fn leaving_develop_mid_view_renders_the_photo_again() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
     e.core.renderer = worker::holding(taken_tx, release);
@@ -1659,7 +1713,10 @@ fn an_alt_views_whole_frame_goes_under_the_photos_first_region() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
     e.core.renderer = worker::holding(taken_tx, release);
@@ -1738,7 +1795,10 @@ fn a_render_asked_for_mid_frame_follows_the_view_the_frame_ends_with() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
     e.core.renderer = worker::holding(taken_tx, release);
@@ -1767,7 +1827,10 @@ fn a_failed_render_after_an_alt_view_leaves_none_of_its_frames() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.core.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
     e.core.renderer = worker::holding(taken_tx, release);

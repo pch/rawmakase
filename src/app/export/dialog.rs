@@ -802,7 +802,8 @@ impl Editor {
         if !keep {
             return;
         }
-        let Some(destination) = self.core
+        let Some(destination) = self
+            .core
             .extensions
             .export_destinations()
             .into_iter()

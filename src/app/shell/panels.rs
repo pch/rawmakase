@@ -5,9 +5,7 @@
 use crate::app::Editor;
 use crate::app::Module;
 use crate::app::ui::design::{Tone, radius};
-pub(crate) use crate::session::{
-    DevelopTab, PanelChange, PanelLayout, Visibility, WorkspacePanel,
-};
+pub(crate) use crate::session::{DevelopTab, PanelChange, PanelLayout, Visibility, WorkspacePanel};
 use eframe::egui;
 
 impl Editor {
@@ -38,7 +36,8 @@ impl Editor {
     /// Returns whether the panels changed.
     pub(in crate::app) fn change_panels(&mut self, change: PanelChange) -> bool {
         let layout = self.core.panels.of(self.module);
-        let last = self.core
+        let last = self
+            .core
             .tabbed
             .filter(|(module, _)| *module == self.module)
             .map(|(_, tabbed)| tabbed);

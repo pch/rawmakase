@@ -435,15 +435,17 @@ mod tests {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let queue = Arc::new(Mutex::new(replies.into_iter().collect::<VecDeque<_>>()));
         let recorded = Arc::clone(&requests);
-        editor.core.set_dialog_runner(Arc::new(move |request, complete| {
-            recorded.lock().unwrap().push(request);
-            let reply = queue
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or(HostDialogResult::Cancelled);
-            complete(reply);
-        }));
+        editor
+            .core
+            .set_dialog_runner(Arc::new(move |request, complete| {
+                recorded.lock().unwrap().push(request);
+                let reply = queue
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or(HostDialogResult::Cancelled);
+                complete(reply);
+            }));
         requests
     }
 
@@ -560,9 +562,11 @@ mod tests {
         type DialogComplete = Box<dyn FnOnce(HostDialogResult) + Send>;
         let held: Arc<Mutex<Option<DialogComplete>>> = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&held);
-        editor.core.set_dialog_runner(Arc::new(move |_request, complete| {
-            *slot.lock().unwrap() = Some(complete);
-        }));
+        editor
+            .core
+            .set_dialog_runner(Arc::new(move |_request, complete| {
+                *slot.lock().unwrap() = Some(complete);
+            }));
 
         editor.choose_import_folder(ImportPick::Destination);
         // Close and reopen Import Photos while the first dialog is still open.
@@ -592,9 +596,11 @@ mod tests {
         type DialogComplete = Box<dyn FnOnce(HostDialogResult) + Send>;
         let held: Arc<Mutex<Vec<DialogComplete>>> = Arc::new(Mutex::new(Vec::new()));
         let slot = Arc::clone(&held);
-        editor.core.set_dialog_runner(Arc::new(move |_request, complete| {
-            slot.lock().unwrap().push(complete);
-        }));
+        editor
+            .core
+            .set_dialog_runner(Arc::new(move |_request, complete| {
+                slot.lock().unwrap().push(complete);
+            }));
 
         // Open Watermark Editor #1 and launch picker A.
         editor.open_watermark_editor_for_test();

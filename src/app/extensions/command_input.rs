@@ -107,11 +107,13 @@ impl Editor {
         if self.module != Module::Develop || self.document.full().is_none() {
             return Err(Error::new("no_document", "Open a photo in Develop first"));
         }
-        let lifecycle = self.core
+        let lifecycle = self
+            .core
             .extensions
             .lifecycle(extension)
             .ok_or_else(|| Error::new("unknown_action", format!("No extension {extension}")))?;
-        let title = self.core
+        let title = self
+            .core
             .extensions
             .get(extension)
             .and_then(|e| e.manifest.commands.iter().find(|c| c.id == command))

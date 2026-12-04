@@ -486,4 +486,3 @@ mod tests {
         assert!(!builds.settled(), "sent, not taken");
     }
 }
-

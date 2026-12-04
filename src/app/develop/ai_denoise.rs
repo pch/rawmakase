@@ -1,7 +1,7 @@
 //! AI Denoise orchestration on `Editor` (state and cached-result loader live in
 //! [`super::ai_denoise_state`]).
-pub(crate) use super::ai_denoise_state::{CachedLoad, Photo};
 pub(in crate::app) use super::ai_denoise_state::{CONNECT_FOR_AI_DENOISE, cached_loader};
+pub(crate) use super::ai_denoise_state::{CachedLoad, Photo};
 use crate::ai_denoise::{CHANGED_SINCE_OPENED, Request, State, Update, finished};
 use crate::camera_data::CameraImage;
 #[cfg(test)]
@@ -153,7 +153,9 @@ impl crate::app::Editor {
     /// The service as exports reach it, with the installed model (or none, when every
     /// photo with AI Denoise on fails with the reason).
     pub(in crate::app) fn ai_service(&self) -> rawmakase_decode::ai::denoise::AiService {
-        self.core.ai_denoise().set_model(self.core.ai_denoise_model.path());
+        self.core
+            .ai_denoise()
+            .set_model(self.core.ai_denoise_model.path());
         rawmakase_decode::ai::denoise::AiService(Arc::new(self.core.ai_denoise().clone()))
     }
     /// The results' disk cache, which follows the decode cache's folder.

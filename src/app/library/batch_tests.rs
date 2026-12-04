@@ -297,7 +297,10 @@ fn quick_develop_requests_apply_to_the_selection() -> anyhow::Result<()> {
     });
     select(&mut e, &ids);
     e.quick_develop_request(super::QuickRequest::Preset(0));
-    assert_eq!(e.core.activity.batch().unwrap().name(), "Apply Preset: Bright");
+    assert_eq!(
+        e.core.activity.batch().unwrap().name(),
+        "Apply Preset: Bright"
+    );
     // The library changing while it runs does not change what it applies.
     e.core.presets.library = Arc::new(crate::presets::Library::default());
     finish_batch(&mut e);

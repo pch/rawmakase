@@ -188,11 +188,7 @@ pub(in crate::app) fn capture_time(text: &str) -> Option<String> {
 /// Tells `e`'s program that `delivery`, open on it as `open`, stopped, so it
 /// stops what it still sends: only the run it began on, which is the one
 /// that knows it.
-pub(super) fn tell_stopped(
-    e: &mut Extension,
-    delivery: &str,
-    open: &Open,
-) -> Vec<Outcome> {
+pub(super) fn tell_stopped(e: &mut Extension, delivery: &str, open: &Open) -> Vec<Outcome> {
     let Some(run) = e.run.as_mut().filter(|r| r.number == open.run && r.ready()) else {
         return Vec::new();
     };
@@ -368,11 +364,7 @@ impl Host {
     /// Stops `to`'s delivery `delivery`: its requests in flight are
     /// cancelled at the program, and settled as cancelled in the outcomes
     /// returned.
-    pub(in crate::app) fn stop_delivery(
-        &mut self,
-        to: &Begun,
-        delivery: &str,
-    ) -> Vec<Outcome> {
+    pub(in crate::app) fn stop_delivery(&mut self, to: &Begun, delivery: &str) -> Vec<Outcome> {
         let mut outcomes = Vec::new();
         let Some(index) = self.index(&to.extension) else {
             return outcomes;

@@ -446,7 +446,9 @@ impl AppCore {
     }
 
     /// Per-camera cache of installed Adobe camera profile paths.
-    pub(in crate::app) fn adobe_profiles_mut(&mut self) -> &mut HashMap<(String, String), Vec<PathBuf>> {
+    pub(in crate::app) fn adobe_profiles_mut(
+        &mut self,
+    ) -> &mut HashMap<(String, String), Vec<PathBuf>> {
         &mut self.adobe_profiles
     }
 
@@ -595,8 +597,7 @@ mod tests {
             libraries.decoded.clone(),
             libraries.clone(),
         );
-        let ai_loupe =
-            crate::app::develop::ai_denoise_state::cached_loader(tx, wake.clone());
+        let ai_loupe = crate::app::develop::ai_denoise_state::cached_loader(tx, wake.clone());
         let lensfun = Lensfun::suggesting(true, libraries.lensfun.clone());
         let preview_builds = PreviewBuilds::new(
             crate::session::DEFAULT_STANDARD_SIZE,

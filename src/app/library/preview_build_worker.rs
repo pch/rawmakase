@@ -796,9 +796,8 @@ impl PreviewBuilds {
     pub(super) fn builder(&mut self, wake: &Wake) -> &Builder {
         let (path, render, wake) = (self.previews.clone(), self.render, wake.clone());
         let backend = self.backend.clone();
-        self.builder.get_or_insert_with(|| {
-            Builder::start(path, render, backend, move || wake())
-        })
+        self.builder
+            .get_or_insert_with(|| Builder::start(path, render, backend, move || wake()))
     }
     pub(in crate::app) fn progress(&self) -> Option<Progress> {
         self.builder
@@ -871,4 +870,3 @@ mod tests {
         assert_eq!((state.progress.done, state.progress.total), (2, 2));
     }
 }
-

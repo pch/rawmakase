@@ -1912,8 +1912,12 @@ fn a_rewritten_files_thumbnail_stays_until_the_new_one_comes() -> Result<()> {
     library.sync_textures(&ctx);
     library.file_rewritten(&photo.path);
     assert!(library.texture(&photo).is_some(), "the old one stays shown");
-    library.cache.request_thumbnail_in(PreviewSlot::Grid, &photo.path);
-    library.cache.request_thumbnail_in(PreviewSlot::Grid, &photo.path);
+    library
+        .cache
+        .request_thumbnail_in(PreviewSlot::Grid, &photo.path);
+    library
+        .cache
+        .request_thumbnail_in(PreviewSlot::Grid, &photo.path);
     assert_eq!(rx.try_iter().count(), 1, "asked for again, once");
     // The new one comes from the worker: shown, and not asked for again.
     let (results, rx_results) = std::sync::mpsc::sync_channel(1);
@@ -1927,7 +1931,9 @@ fn a_rewritten_files_thumbnail_stays_until_the_new_one_comes() -> Result<()> {
     })?;
     library.cache.poll();
     library.sync_textures(&ctx);
-    library.cache.request_thumbnail_in(PreviewSlot::Grid, &photo.path);
+    library
+        .cache
+        .request_thumbnail_in(PreviewSlot::Grid, &photo.path);
     assert_eq!(rx.try_iter().count(), 0);
     assert!(library.texture(&photo).is_some());
     Ok(())
@@ -1967,7 +1973,9 @@ fn a_thumbnail_asked_for_before_a_save_is_dropped() -> Result<()> {
         old,
         "the old one kept"
     );
-    library.cache.request_thumbnail_in(PreviewSlot::Grid, &photo.path);
+    library
+        .cache
+        .request_thumbnail_in(PreviewSlot::Grid, &photo.path);
     assert_eq!(rx.try_iter().count(), 1, "asked for again");
     results.send(result(4))?;
     library.cache.poll();
@@ -2274,7 +2282,9 @@ fn renders_from_an_editable_preview_are_kept_and_looked_up_under_the_copy() -> R
     let edit = || Some(EditSource::saved(Default::default()));
     library.cache.edited_requested.clear();
     for photo in [&a, &b] {
-        library.cache.request_edited_in(PreviewSlot::Grid, photo, edit);
+        library
+            .cache
+            .request_edited_in(PreviewSlot::Grid, photo, edit);
     }
     let looked: Vec<_> = std::iter::from_fn(|| jobs.try_recv())
         .filter_map(|job| match job {
@@ -2335,7 +2345,9 @@ fn a_stored_ai_denoise_result_asks_for_the_photos_preview_again() -> Result<()> 
         for photo in [&a, &b] {
             library
                 .cache
-                .request_edited_in(PreviewSlot::Grid, photo, || Some(EditSource::saved(Default::default())));
+                .request_edited_in(PreviewSlot::Grid, photo, || {
+                    Some(EditSource::saved(Default::default()))
+                });
         }
         std::iter::from_fn(|| sent.try_recv()).count()
     };

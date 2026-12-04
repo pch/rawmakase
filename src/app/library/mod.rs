@@ -16,10 +16,10 @@ pub(crate) use filmstrip::{DraggedPhoto, Module, Pick};
 pub(crate) use metadata::Metadata;
 pub(crate) use place::Place;
 pub(in crate::app) use previews::{EditSource, Pace, PreviewAi, PreviewDefaults};
+pub(in crate::app) use requests::DeleteKey;
 pub(crate) use requests::{
     Action, CatalogExportRequest, CopyAction, FileRequest, FolderRemoval, PreviewsRequest,
 };
-pub(in crate::app) use requests::DeleteKey;
 pub(in crate::app) use screen::ScreenSlot;
 pub(in crate::app) use stacks::StackAction;
 pub(in crate::app) use textures::{PreviewSlot, SlotDemand};

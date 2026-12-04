@@ -266,7 +266,8 @@ impl Editor {
             Some(Prompt::Setup { setup, .. }) => Some(setup.clone()),
             _ => None,
         };
-        let state = self.core
+        let state = self
+            .core
             .extensions
             .mask_setup(&offer.extension, &offer.generator)
             .cloned();
@@ -342,7 +343,8 @@ impl Editor {
                     }
                 }
                 if ui.button("Cancel download").clicked() {
-                    self.core.extensions
+                    self.core
+                        .extensions
                         .cancel_mask_setup(&offer.extension, &offer.generator);
                 }
                 return;
@@ -392,7 +394,8 @@ impl Editor {
             crate::app::ui::widgets::spinner(ui, 14.);
             // No percentage: the runtime reports none for a run. Where it
             // runs, when the program says (a remote worker).
-            let where_at = self.core
+            let where_at = self
+                .core
                 .extensions
                 .mask_progress(&request.generator.extension)
                 .map(|text| format!(" ({text})"))

@@ -7,8 +7,8 @@ use super::retouch_generator;
 use super::secrets;
 use super::types::{OpenCatalog, WriteGate};
 use crate::app::library::batch_progress::BatchProgress;
-use crate::app::task::lifecycle::Stopping;
 use crate::app::shell::commands::registry::{self, Dynamic};
+use crate::app::task::lifecycle::Stopping;
 use rawmakase_extensions::protocol::manifest::{
     Input, Launch as AdapterLaunch, SettingControl, Start,
 };

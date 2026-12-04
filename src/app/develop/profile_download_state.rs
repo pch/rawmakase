@@ -230,4 +230,3 @@ impl Downloads {
         &self.measured.as_ref().expect("measured above").profiles
     }
 }
-

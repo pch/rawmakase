@@ -90,8 +90,8 @@ pub(in crate::app) struct Review {
     confirming: bool,
 }
 
-pub(crate) use super::types::{Scanned, Synced};
 use super::types::ReadyCatalog;
+pub(crate) use super::types::{Scanned, Synced};
 
 impl Editor {
     /// Starts synchronizing `scope`, named `name`, in the background.
@@ -1077,9 +1077,7 @@ fn synced_message(ready: &mut ReadyCatalog, plan: &SyncPlan, applied: &Applied) 
         if detail.is_empty() {
             ready.messages.done(summary);
         } else {
-            ready
-                .messages
-                .warn_with_detail(summary, detail.join("\n"));
+            ready.messages.warn_with_detail(summary, detail.join("\n"));
         }
         ready.offer_previous_import = false;
         return;

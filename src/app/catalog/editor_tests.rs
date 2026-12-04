@@ -831,13 +831,8 @@ fn opening_a_catalog_again_keeps_only_the_newest_backup() -> anyhow::Result<()> 
     let (tx, _rx) = std::sync::mpsc::channel();
     let wake = crate::app::shell::host::noop_wake();
     let open = |chosen: bool| {
-        let event = super::folder_locations::reopened(
-            &location,
-            chosen,
-            Default::default(),
-            &tx,
-            &wake,
-        );
+        let event =
+            super::folder_locations::reopened(&location, chosen, Default::default(), &tx, &wake);
         let Event::CatalogReady(Ok(_)) = event else {
             panic!("the catalog opens");
         };

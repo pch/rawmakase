@@ -179,7 +179,8 @@ impl Editor {
     }
 
     fn download_update(&mut self, release: Release) {
-        self.core.updates.download_generation = self.core.updates.download_generation.wrapping_add(1);
+        self.core.updates.download_generation =
+            self.core.updates.download_generation.wrapping_add(1);
         let generation = self.core.updates.download_generation;
         self.core.updates.download = Download::Downloading(0, 0);
         self.core.updates.send(Request::Download {
@@ -232,7 +233,10 @@ impl Editor {
                     self.core.updates.dismissed = false;
                     self.core.updates.skipped = None;
                     self.preferences.open = false;
-                    if matches!(self.core.updates.download, Download::Idle | Download::Failed(_)) {
+                    if matches!(
+                        self.core.updates.download,
+                        Download::Idle | Download::Failed(_)
+                    ) {
                         self.download_update(release);
                     }
                 }
