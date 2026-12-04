@@ -158,6 +158,7 @@ impl Editor {
             && !self.extensions.device_current(session, device, epoch)
         {
             self.automation.end_turn();
+            self.finish_gesture();
         }
     }
 
