@@ -21,7 +21,7 @@ fn lensfun_row_stays_inside_a_narrow_panel() -> anyhow::Result<()> {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.lensfun =
+    editor.core.lensfun =
         crate::app::develop::lensfun::Lensfun::in_folder(dir.path().to_path_buf(), archive.clone());
     editor.document.metadata = Some(crate::lens::lensfun::fixture::photo());
     let frame = |editor: &mut Editor| {
@@ -31,12 +31,9 @@ fn lensfun_row_stays_inside_a_narrow_panel() -> anyhow::Result<()> {
                 ..Default::default()
             },
             |ui| {
-                let frame = editor.begin_edit_frame();
+                editor.ensure_aspect_read();
                 egui::CentralPanel::default().show(ui, |ui| editor.controls(ui));
-                editor.finish_edit_frame(
-                    frame,
-                    crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
-                );
+                editor.reconcile_view();
             },
         );
         output.textures_delta.clear();
@@ -121,7 +118,7 @@ fn lensfun_is_offered_downloaded_and_used_in_one_step() -> anyhow::Result<()> {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.lensfun =
+    editor.core.lensfun =
         crate::app::develop::lensfun::Lensfun::in_folder(dir.path().to_path_buf(), archive.clone());
     editor.document.metadata = Some(crate::lens::lensfun::fixture::photo());
     // Tall and wide enough for the whole panel, Lens Corrections being far down.
@@ -133,12 +130,9 @@ fn lensfun_is_offered_downloaded_and_used_in_one_step() -> anyhow::Result<()> {
                 ..Default::default()
             },
             |ui| {
-                let frame = editor.begin_edit_frame();
+                editor.ensure_aspect_read();
                 egui::CentralPanel::default().show(ui, |ui| editor.controls(ui));
-                editor.finish_edit_frame(
-                    frame,
-                    crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
-                );
+                editor.reconcile_view();
             },
         );
         output.textures_delta.clear();

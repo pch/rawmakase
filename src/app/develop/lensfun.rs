@@ -2,12 +2,12 @@
 //! Corrections, or Preferences), checking for and installing a newer one, and removing
 //! it (Preferences). The work is `lensfun_install`'s, on a thread of its own, one job
 //! at a time; this keeps its progress and outcome for the panels.
-use crate::app::shell::messages::Level;
-use crate::app::task::Stopping;
+use crate::app::shell::host::Wake;
+use crate::app::shell::messages_state::Level;
+use crate::app::task::lifecycle::Stopping;
 use crate::app::worker::Event;
 use crate::lens::lensfun::installed::{self, Manifest};
 use crate::lensfun_install::{self as install, Installed, Progress, Source};
-use eframe::egui;
 use std::sync::{Arc, atomic::Ordering, mpsc::Sender};
 use std::time::{Duration, Instant};
 
@@ -148,7 +148,7 @@ impl Lensfun {
             .is_some_and(|l| self.installed().is_some_and(|m| m.version >= l))
     }
     /// Starts `job`; one at a time.
-    pub(crate) fn start(&mut self, job: Job, tx: Sender<Event>, ctx: egui::Context) {
+    pub(crate) fn start(&mut self, job: Job, tx: Sender<Event>, wake: Wake) {
         if self.running.is_some() {
             return;
         }
@@ -189,7 +189,7 @@ impl Lensfun {
                     job,
                     result,
                 });
-                ctx.request_repaint();
+                wake();
             });
         match spawned {
             Ok(thread) => {
@@ -296,7 +296,7 @@ mod tests {
     /// Runs `job` and hands back its event, as the window would receive it.
     fn run(l: &mut Lensfun, job: Job) -> (u64, Job, Result<Done, Failure>) {
         let (tx, rx) = std::sync::mpsc::channel();
-        l.start(job, tx, egui::Context::default());
+        l.start(job, tx, crate::app::shell::host::noop_wake());
         assert_eq!(l.running(), Some(job));
         match rx.recv_timeout(Duration::from_secs(30)).unwrap() {
             Event::Lensfun {
@@ -352,12 +352,8 @@ mod tests {
         assert_eq!(l.finished(g, job, result), None);
         // Stopping hands over the thread of the one running, cancelled.
         let (tx, _rx) = std::sync::mpsc::channel();
-        l.start(Job::Install, tx, egui::Context::default());
+        l.start(Job::Install, tx, crate::app::shell::host::noop_wake());
         let stopping = l.stop();
         assert_eq!(stopping.len(), 1);
     }
 }
-
-#[cfg(test)]
-#[path = "lensfun_editor_tests.rs"]
-mod editor_tests;

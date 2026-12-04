@@ -3,7 +3,7 @@
 //! photo (Lightroom's Attribute and Metadata filters, and the search) is
 //! [`crate::collection_rules::Bar`]'s; this keeps what is set in it.
 //! Cmd+L turns the bar off and on without losing what is set in it.
-use super::facets::{Attribute, Counts, PhotoFacets};
+use super::facets_data::{Attribute, Counts, PhotoFacets};
 use crate::catalog::sort::stacked;
 use crate::catalog::{Photo, PhotoId};
 use crate::catalog_session::entry;

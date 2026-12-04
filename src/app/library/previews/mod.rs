@@ -5,12 +5,11 @@ pub(in crate::app::library) mod edits;
 pub(in crate::app::library) mod progress;
 pub(in crate::app::library) mod progress_ui;
 pub(in crate::app::library) mod render;
-pub(in crate::app::library) mod source;
+pub(in crate::app) mod source;
 pub(in crate::app::library) mod thumbnails;
 pub(in crate::app) use edits::Pace;
 #[cfg(test)]
 pub(in crate::app) use edits::Sent;
-pub(in crate::app::library) use edits::full_threads;
 #[cfg(test)]
 pub(in crate::app::library) use edits::{EditJob, EditQueue, EditResult};
 pub(in crate::app) use source::{EditSource, PreviewAi, PreviewDefaults};

@@ -967,7 +967,6 @@ mod tests {
             egui::Modifiers::NONE,
         );
         for pressed in [true, false, true, false] {
-            history.begin_frame();
             let before = recipe.clone();
             h.time -= 0.45;
             h.frame(
@@ -980,7 +979,17 @@ mod tests {
                 }],
                 egui::Modifiers::NONE,
             );
-            history.observe(before, &recipe, pressed);
+            if before != recipe {
+                if pressed {
+                    history.edit_gesture(before);
+                } else if history.in_gesture() {
+                    history.finish_gesture(&recipe);
+                } else {
+                    history.record(before, &recipe);
+                }
+            } else if !pressed {
+                history.finish_gesture(&recipe);
+            }
         }
         assert_eq!(recipe.grading[0], [0., 0., 0.2]);
         assert_eq!(history.steps().1, 1);
@@ -1006,7 +1015,6 @@ mod tests {
             egui::Modifiers::NONE,
         );
         for pressed in [true, false, true, false] {
-            history.begin_frame();
             let before = recipe.clone();
             h.time -= 0.45;
             h.frame(
@@ -1022,7 +1030,17 @@ mod tests {
             if let Some(step) = h.step.take() {
                 history.label(step);
             }
-            history.observe(before, &recipe, pressed);
+            if before != recipe {
+                if pressed {
+                    history.edit_gesture(before);
+                } else if history.in_gesture() {
+                    history.finish_gesture(&recipe);
+                } else {
+                    history.record(before, &recipe);
+                }
+            } else if !pressed {
+                history.finish_gesture(&recipe);
+            }
         }
         assert_eq!(recipe.grading[0], [0.25, 0.4, 0.]);
         assert_eq!(history.steps().1, 1);

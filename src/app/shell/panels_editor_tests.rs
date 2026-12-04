@@ -111,14 +111,14 @@ fn hiding_the_presets_ends_a_preset_preview() {
         None,
     );
     e.module = Module::Develop;
-    e.presets.preview = Some(Recipe {
+    e.core.presets.preview = Some(Recipe {
         exposure: 1.,
         ..Default::default()
     });
-    e.presets.hover = Some((0, std::time::Instant::now()));
+    e.core.presets.hover = Some((0, std::time::Instant::now()));
     assert!(e.change_panels(PanelChange::Sides));
-    assert!(e.presets.preview.is_none());
-    assert!(e.presets.hover.is_none());
+    assert!(e.core.presets.preview.is_none());
+    assert!(e.core.presets.hover.is_none());
 }
 
 #[test]
@@ -134,7 +134,7 @@ fn the_library_info_panel_stays_while_a_field_in_it_cannot_be_saved() -> anyhow:
     library.set_copy_name_draft(copy, "B&W");
     assert!(!e.change_panels(PanelChange::Toggle(WorkspacePanel::Right)));
     assert!(e.panel_shown(WorkspacePanel::Right));
-    assert!(e.messages.line().starts_with("Not saved"));
+    assert!(e.core.messages.line().starts_with("Not saved"));
     // The left panel holds no field; it hides.
     assert!(e.change_panels(PanelChange::Toggle(WorkspacePanel::Left)));
     e.library.as_mut().unwrap().discard_drafts();

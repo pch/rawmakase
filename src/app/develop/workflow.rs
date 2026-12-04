@@ -48,13 +48,13 @@ impl Editor {
             self.add_to_library(path);
             return;
         }
-        if self.activity.is_busy() {
+        if self.core.activity.is_busy() {
             return;
         }
         if path.extension().is_some_and(|e| e == "rawmakase") {
             self.load_catalog(path, &self.context.clone());
         } else if path.extension().is_some_and(|e| e == "lrcat") {
-            self.messages.warn(
+            self.core.messages.warn(
                 "Use Library → Import Lightroom catalog to select a new RAWmakase catalog destination",
             );
             self.module = Module::Library;
@@ -69,7 +69,7 @@ impl Editor {
     /// the Library's Loupe shows it through the same pipeline as Develop.
     /// False when work in progress or an unsaved edit prevents it.
     pub(in crate::app) fn load_raw(&mut self, path: PathBuf, photo: Option<PhotoId>) -> bool {
-        if self.activity.is_busy() {
+        if self.core.activity.is_busy() {
             return false;
         }
         if !self.flush() {
@@ -90,7 +90,8 @@ impl Editor {
                     Some(Ok(from)) => from,
                     Some(Err(refusal @ crate::app::library::Refusal::Copy(_))) => {
                         let name = path.file_name().unwrap_or_default().to_string_lossy();
-                        self.messages
+                        self.core
+                            .messages
                             .warn(format!("{name} can't be opened: {}", refusal.detail()));
                         return false;
                     }
@@ -109,20 +110,23 @@ impl Editor {
         // Moving on cancels the previous photo's prefetch; this photo's waits
         // for its first full-size render (`start_neighbour_prefetch`).
         let ahead = photo.and_then(|id| self.prefetch_neighbour(id));
-        self.neighbour_prefetch.open(ahead, self.session.demosaic);
+        self.core
+            .neighbour_prefetch
+            .open(ahead, self.session.demosaic);
         // The photo being left is Paste from Previous's source; opening the same photo
         // again (as a new demosaic setting does) leaves Previous as it was.
         let another =
             self.document.catalog_photo != photo || self.document.path.as_ref() != Some(&path);
         if another && let Some(settings) = self.current_settings() {
-            self.previous_settings = Some(settings);
+            self.core.previous_settings = Some(settings);
         }
+        self.clear_gesture_holds();
         let (id, cancel) = self.document.open(photo);
         // The reference photo stays on screen from photo to photo, as
         // `clear_document` keeps its render; Before goes.
         self.preview.clear_document();
-        self.presets.clear_document();
-        self.looks.clear_document();
+        self.core.presets.clear_document();
+        self.core.looks.clear_document();
         self.view.next_document();
         self.selection.clear_document();
         self.ai_remove.clear_document();
@@ -130,8 +134,8 @@ impl Editor {
             self.request_stand_ins(id, photo, neighbour);
         }
         // What failed for the photo left says nothing of this one.
-        self.messages.settle(Topic::Load);
-        self.messages.settle(Topic::Render);
+        self.core.messages.settle(Topic::Load);
+        self.core.messages.settle(Topic::Render);
         let text: String = if from.editable_preview().is_some() {
             "Reading editable preview…"
         } else if crate::storage::is_raw(&path) {
@@ -140,12 +144,12 @@ impl Editor {
             "Reading photo…"
         }
         .into();
-        self.messages.note(text);
-        self.loader.submit(LoadJob {
+        self.core.messages.note(text);
+        self.core.loader.submit(LoadJob {
             id,
             path,
             from,
-            copies: self.core.copies.clone(),
+            copies: self.core.copies().clone(),
             cancel,
             defaults: self.core.raw_defaults().clone(),
             demosaic: self.session.demosaic,
@@ -161,8 +165,8 @@ impl Editor {
     /// find nothing waiting. (Before's own first render, when Before is shown,
     /// may still run beside the prefetch.)
     pub(in crate::app) fn start_neighbour_prefetch(&mut self) {
-        if let Some(job) = self.neighbour_prefetch.take() {
-            self.loader.prefetch(job);
+        if let Some(job) = self.core.neighbour_prefetch.take() {
+            self.core.loader.prefetch(job);
         }
     }
     /// The photo to decode ahead of time while `id` is shown: the next one in
@@ -186,7 +190,7 @@ impl Editor {
         if let Some(library) = &mut self.library
             && let Err(e) = library.commit_drafts()
         {
-            self.messages.fail(format!("Not saved: {e}"));
+            self.core.messages.fail(format!("Not saved: {e}"));
             return false;
         }
         true
@@ -197,7 +201,7 @@ impl Editor {
     pub(in crate::app) fn flush(&mut self) -> bool {
         // A Sync may be writing the open photo: nothing is saved over it until it is
         // done (see `autosave`).
-        if self.activity.holds_catalog_writes() {
+        if self.core.activity.holds_catalog_writes() {
             return false;
         }
         if !self.commit_library_drafts() {
@@ -241,7 +245,8 @@ impl Editor {
         match saved {
             Ok(p) => self.saved_to(&p),
             Err(e) => {
-                self.messages
+                self.core
+                    .messages
                     .fail_on(Topic::Save, format!("Edits not saved: {e}"));
                 return false;
             }
@@ -264,7 +269,7 @@ impl Editor {
         // again once the Sync is done, or saves then if it was not a target.
         if !self.document.edit.autosave_due_at(now)
             || self.core.autosave.busy()
-            || self.activity.holds_catalog_writes()
+            || self.core.activity.holds_catalog_writes()
         {
             return;
         }
@@ -294,7 +299,8 @@ impl Editor {
                 if !self.document.edit.fail_save(error.into()) {
                     return None;
                 }
-                self.messages
+                self.core
+                    .messages
                     .fail_on(Topic::Save, format!("Edits not saved: {error}"));
                 return Some(Err(()));
             }
@@ -308,7 +314,8 @@ impl Editor {
     }
     /// Finishes save `ticket` as failed, for `error`, and says so.
     fn save_failed(&mut self, ticket: crate::edit_session::save_state::SaveTicket, error: String) {
-        self.messages
+        self.core
+            .messages
             .fail_on(Topic::Save, format!("Edits not saved: {error}"));
         self.document.edit.finish_save(ticket, Err(error));
     }
@@ -340,7 +347,7 @@ impl Editor {
     /// closing. A save still running then goes on, and the edit stays unsaved.
     pub(in crate::app) fn flush_by(&mut self, until: Instant) -> Flushed {
         // Saved once a Sync, which may be writing the open photo, is done.
-        if self.activity.holds_catalog_writes() {
+        if self.core.activity.holds_catalog_writes() {
             return Flushed::Late;
         }
         if !self.commit_library_drafts() {
@@ -412,14 +419,15 @@ impl Editor {
         match saved {
             Ok(p) => self.saved_to(&p),
             Err(e) => self
+                .core
                 .messages
                 .fail_on(Topic::Save, format!("Edits not saved: {e}")),
         }
     }
     fn saved_to(&mut self, location: &CatalogLocation) {
-        self.messages.settle(Topic::Save);
+        self.core.messages.settle(Topic::Save);
         let CatalogLocation::File(path) = location;
-        self.messages.note(format!(
+        self.core.messages.note(format!(
             "Saved {}",
             path.file_name().unwrap_or_default().to_string_lossy()
         ));
@@ -633,7 +641,7 @@ impl Editor {
             let hdr = self.hdr_preview_due().ok().map(|due| due.key.headroom());
             self.preview.last_hdr = hdr;
             let measure_crop = self.measure_crop(&recipe);
-            let replaced = self.renderer.submit(RenderJob {
+            let replaced = self.core.renderer.submit(RenderJob {
                 pane: crate::app::worker::Pane::After,
                 max_edge,
                 cancel,

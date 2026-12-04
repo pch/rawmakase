@@ -9,8 +9,8 @@
 //! workers once their current tile is done; [`Fetcher::close`] hands them to
 //! the exit deadline. A tile's request is bounded by [`TIMEOUT`].
 use super::tiles::{self, Meta, Template, TileId};
+use crate::app::image_buffer::RgbaBuffer;
 use crate::app::shell::host::Wake;
-use eframe::egui;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -32,7 +32,7 @@ const KEPT_BYTES: u64 = 256 << 20;
 pub(super) struct Done {
     pub tile: TileId,
     pub template: Arc<Template>,
-    pub image: Result<egui::ColorImage, String>,
+    pub image: Result<RgbaBuffer, String>,
 }
 
 #[derive(Default)]
@@ -147,11 +147,11 @@ impl Fetcher {
     }
     /// Ends the workers once their current tile is done, and hands them to the
     /// exit deadline; nothing more is fetched.
-    pub(super) fn close(&mut self) -> Vec<crate::app::task::Stopping> {
+    pub(super) fn close(&mut self) -> Vec<crate::app::task::lifecycle::Stopping> {
         self.shut();
         self.threads
             .drain(..)
-            .map(|t| crate::app::task::Stopping::new(Some(t)))
+            .map(|t| crate::app::task::lifecycle::Stopping::new(Some(t)))
             .collect()
     }
     fn shut(&self) {
@@ -239,7 +239,7 @@ fn load(
     folder: &Path,
     tile: TileId,
     now: SystemTime,
-) -> Result<egui::ColorImage, String> {
+) -> Result<RgbaBuffer, String> {
     let (file, meta_file) = tiles::paths(folder, tile);
     let kept = std::fs::read(&file).ok();
     let meta: Option<Meta> = std::fs::read(&meta_file)
@@ -322,7 +322,7 @@ fn load(
 
 /// A tile's pixels. Only square tiles of 256 or 512 pixels are taken: a
 /// server the user named could send an image far larger than a texture may be.
-fn decode(bytes: &[u8]) -> Result<egui::ColorImage, String> {
+fn decode(bytes: &[u8]) -> Result<RgbaBuffer, String> {
     let (w, h) = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| e.to_string())?
@@ -335,10 +335,7 @@ fn decode(bytes: &[u8]) -> Result<egui::ColorImage, String> {
         .map_err(|e| format!("the tile is not an image: {e}"))?
         .into_rgba8();
     let size = [image.width() as usize, image.height() as usize];
-    Ok(egui::ColorImage::from_rgba_unmultiplied(
-        size,
-        image.as_raw(),
-    ))
+    Ok(RgbaBuffer::from_rgba(size, image.into_raw()))
 }
 
 /// Writes a tile and its facts, each through a temporary file renamed into

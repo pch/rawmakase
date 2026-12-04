@@ -104,7 +104,7 @@ fn f_typed_on_the_y_key_hides_the_chrome_without_comparing() {
     frame(&mut e, vec![]);
     let compare = e.view.compare;
     tap_typed(&mut e, Key::F, Key::Y, Modifiers::NONE);
-    assert!(e.chrome.hidden(e.module));
+    assert!(e.core.chrome.hidden(e.module));
     assert!(e.view.compare == compare, "F@Y is no Before/After");
 }
 

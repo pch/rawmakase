@@ -142,9 +142,9 @@ impl Editor {
         if self.document.metadata.is_none() || self.document.catalog_photo.is_none() {
             return;
         }
-        self.lights = crate::app::shell::lights::Lights::On;
-        if self.chrome.hidden(self.module) {
-            let view = self.chrome.show();
+        self.core.lights = crate::app::shell::lights::Lights::On;
+        if self.core.chrome.hidden(self.module) {
+            let view = self.core.chrome.show();
             self.chrome_view(view);
         }
         if !self.panel_shown(WorkspacePanel::Right) {
@@ -205,7 +205,9 @@ impl Editor {
             }
         };
         if let Err(e) = result {
-            self.messages.fail(format!("Snapshot not saved: {e:#}"));
+            self.core
+                .messages
+                .fail(format!("Snapshot not saved: {e:#}"));
         }
         self.load_snapshots();
     }
@@ -219,7 +221,7 @@ impl Editor {
         self.document.snapshots.list.iter().find(|s| s.id == id)
     }
     /// Applies a snapshot as one History step, as Lightroom does.
-    fn apply_snapshot(&mut self, id: i64) {
+    pub(in crate::app) fn apply_snapshot(&mut self, id: i64) {
         let Some(name) = self.snapshot(id).map(|s| s.name.clone()) else {
             return;
         };
@@ -227,13 +229,7 @@ impl Editor {
             return;
         };
         // Already the edit: nothing to record.
-        if self
-            .document
-            .edit
-            .replace_as_step(recipe, Some(Step::new(format!("Snapshot: {name}"), "")))
-        {
-            self.ensure_analysis();
-        }
+        self.replace_edit(recipe, Some(Step::new(format!("Snapshot: {name}"), "")));
     }
     /// A snapshot's settings for this photo; one from Lightroom is converted, and
     /// what it could not render is said in the top bar.
@@ -254,13 +250,16 @@ impl Editor {
                 ) {
                     Ok((recipe, skipped)) => {
                         if !skipped.is_empty() {
-                            self.messages
+                            self.core
+                                .messages
                                 .warn(format!("Snapshot · not rendered: {}", skipped.join(", ")));
                         }
                         recipe
                     }
                     Err(e) => {
-                        self.messages.fail(format!("Snapshot not applied: {e:#}"));
+                        self.core
+                            .messages
+                            .fail(format!("Snapshot not applied: {e:#}"));
                         return None;
                     }
                 }

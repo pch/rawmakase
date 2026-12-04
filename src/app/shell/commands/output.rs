@@ -1,6 +1,8 @@
 //! Bounded output jobs capture a recipe and its identity before leaving the UI
 //! thread. Polling a job confirms the file was published, not just queued.
-use super::{Error, Result};
+use super::types::{Error, Result};
+use crate::app::shell::host::Wake;
+use crate::app::task::lifecycle::Stopping;
 use crate::export::{Replace, job};
 use crate::export_settings::{ExportSettings, Format};
 use rawmakase_cancel::Cancel;
@@ -103,11 +105,11 @@ impl Outputs {
         }
     }
     /// Cancels every job still running, to wait for at exit.
-    pub(in crate::app) fn stop(&mut self) -> Vec<crate::app::task::Stopping> {
+    pub(in crate::app) fn stop(&mut self) -> Vec<Stopping> {
         self.cancel_all();
         self.jobs
             .values_mut()
-            .map(|job| crate::app::task::Stopping::new(job.thread.take()))
+            .map(|job| Stopping::new(job.thread.take()))
             .collect()
     }
     pub(crate) fn state(&self, id: u64) -> Result<OutputState> {
@@ -138,7 +140,7 @@ impl Outputs {
         in_flight: crate::export::InFlight,
         generation: u64,
         revision: u64,
-        ctx: eframe::egui::Context,
+        wake: Wake,
     ) -> Result<OutputState> {
         if self.running().count() >= 2 {
             return Err(Error::new("busy", "Two output jobs are already running"));
@@ -243,7 +245,7 @@ impl Outputs {
                         report.error = Some(format!("{e:#}"));
                     }
                 }
-                ctx.request_repaint();
+                wake();
             })
             .map_err(|e| Error::new("start_failed", e.to_string()))?;
         self.jobs.insert(

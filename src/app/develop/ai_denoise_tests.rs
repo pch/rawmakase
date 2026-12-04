@@ -31,12 +31,9 @@ fn the_switch_is_an_edit_and_a_result_is_not() {
                 ..Default::default()
             },
             |ui| {
-                let frame = editor.begin_edit_frame();
+                editor.ensure_aspect_read();
                 egui::CentralPanel::default().show(ui, |ui| editor.controls(ui));
-                editor.finish_edit_frame(
-                    frame,
-                    crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
-                );
+                editor.reconcile_view();
             },
         );
         output.textures_delta.clear();
@@ -246,7 +243,7 @@ fn a_job_under_way_keeps_the_librarys_previews_in_the_background() {
     let ctx = eframe::egui::Context::default();
     let mut editor = crate::app::testing::community_editor(&ctx, "X-T20", false);
     let f = fixture(Provider::Cpu, Behaviour::default());
-    editor.core.ai_denoise = f.service.clone();
+    editor.core.set_ai_denoise_for_test(f.service.clone());
     editor.module = crate::app::Module::Library;
     assert_eq!(editor.preview_pace(), Pace::Full);
     let plain = f.plain();
@@ -277,7 +274,7 @@ fn a_job_handing_over_its_result_keeps_the_librarys_previews_in_the_background()
     let ctx = eframe::egui::Context::default();
     let mut editor = crate::app::testing::community_editor(&ctx, "X-T20", false);
     let f = fixture(Provider::Cpu, Behaviour::default());
-    editor.core.ai_denoise = f.service.clone();
+    editor.core.set_ai_denoise_for_test(f.service.clone());
     editor.module = crate::app::Module::Library;
     // The final result's sink waits here, inside the hand-over.
     let handing = Arc::new(Mutex::new(()));
@@ -344,16 +341,14 @@ fn the_loupe_loads_a_finished_result_of_any_provider_without_running_the_model()
     let mut editor = crate::app::testing::community_editor(&ctx, "X-T20", false);
     // The service would run on CoreML; the result was made on the CPU.
     let f = fixture(Provider::CoreML, Behaviour::default());
-    editor.core.ai_denoise = f.service.clone();
+    editor.core.set_ai_denoise_for_test(f.service.clone());
     let path = f.photo("a.raw");
     let plain = f.plain();
     editor.document.set_image(plain);
     editor.document.opened_at(path.clone());
     editor.document.image_file = editor.document.file.clone();
     editor.module = crate::app::Module::Library;
-    crate::app::testing::in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.recipe_mut().switch_ai_denoise(true)
-    });
+    editor.change_edit(None, |r| r.switch_ai_denoise(true));
     editor.schedule();
     assert!(editor.document.ai.source().is_none(), "none stored: plain");
     let layout = PackedBayer::pack(W, H, &mosaic(), [0, 0]).layout;

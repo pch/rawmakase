@@ -87,7 +87,7 @@ fn profile_import_keeps_only_the_unchanged_current_thumbnail(import: ProfileImpo
         let ctx = library.ctx.clone();
         let photos = library.session.photos().to_vec();
         let mut editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
-        editor.presets.next_scan();
+        editor.core.presets.next_scan();
         editor.document.start_load();
         let metadata = crate::camera_data::Metadata {
             make: "Test".into(),
@@ -262,7 +262,7 @@ fn a_folder_added_with_something_skipped_is_a_warning() -> Result<()> {
         unreadable: vec![("a.xmp".into(), "not XML".into())],
         ignored: Vec::new(),
     };
-    crate::app::catalog::folder_locations::folder_added(&mut library, &report, &[]);
+    crate::app::catalog::folder_locations::folder_added(&mut library.messages, &report, &[]);
     assert_eq!(
         library.messages.level(),
         crate::app::shell::messages::Level::Warning
@@ -296,7 +296,7 @@ fn develop_says_why_it_cannot_open_a_photo() -> Result<()> {
     editor.module = Module::Library;
     editor.develop_catalog_photo(photo.id);
     assert!(editor.module == Module::Develop);
-    assert!(!editor.messages.has_entry_with("can't be opened"));
+    assert!(!editor.core.messages.has_entry_with("can't be opened"));
     assert_eq!(editor.document.catalog_photo, Some(photo.id));
     // Back in the Library, the file goes offline.
     editor.module = Module::Library;
@@ -305,6 +305,7 @@ fn develop_says_why_it_cannot_open_a_photo() -> Result<()> {
     assert!(editor.module == Module::Library);
     assert!(
         editor
+            .core
             .messages
             .has_entry_with("a.jpg can't be opened: The photo is offline")
     );
@@ -346,6 +347,7 @@ fn an_unsupported_jpeg_says_why_in_develop() -> Result<()> {
     assert!(!editor.document.loading());
     assert!(
         editor
+            .core
             .messages
             .has_entry("print.jpg can't be opened: RAWmakase can't edit CMYK images")
     );
@@ -417,7 +419,7 @@ fn a_heic_opens_in_develop_and_so_does_an_hdr_one() -> Result<()> {
     editor.module = Module::Library;
     editor.develop_catalog_photo(heic.id);
     assert!(editor.module == Module::Develop);
-    assert!(!editor.messages.has_entry_with("can't be opened"));
+    assert!(!editor.core.messages.has_entry_with("can't be opened"));
     assert_eq!(editor.document.catalog_photo, Some(heic.id));
     Ok(())
 }
@@ -469,10 +471,10 @@ fn develop_steps_past_a_photo_it_cannot_edit() -> Result<()> {
     editor.navigate(1);
     assert!(editor.module == Module::Develop);
     assert_eq!(editor.document.catalog_photo, Some(c));
-    assert!(!editor.messages.has_entry_with("can't be opened"));
+    assert!(!editor.core.messages.has_entry_with("can't be opened"));
     editor.navigate(-1);
     assert_eq!(editor.document.catalog_photo, Some(a));
-    assert!(!editor.messages.has_entry_with("can't be opened"));
+    assert!(!editor.core.messages.has_entry_with("can't be opened"));
     Ok(())
 }
 
@@ -488,6 +490,7 @@ fn develop_says_why_when_only_photos_it_cannot_edit_follow() -> Result<()> {
     assert_eq!(editor.document.catalog_photo, Some(a));
     assert!(
         editor
+            .core
             .messages
             .has_entry("b.jpg can't be opened: RAWmakase can't edit CMYK images")
     );
@@ -1220,7 +1223,13 @@ fn copy_previews_ignore_stale_results_and_reuse_of_a_removed_id() -> Result<()> 
     library.cache.edit_rx = rx;
     let copy = library.create_virtual_copy(master)?.value;
     library.cache.edited_requested.insert(copy, 7);
-    library.cache.edit_seen.insert(copy);
+    library.cache.set_slot_demand(
+        PreviewSlot::Grid,
+        SlotDemand {
+            photos: HashSet::from([copy]),
+            ..Default::default()
+        },
+    );
     // A result for an older request is dropped.
     tx.send(previews::EditResult::Ready(
         copy,
@@ -1241,7 +1250,7 @@ fn copy_previews_ignore_stale_results_and_reuse_of_a_removed_id() -> Result<()> 
     assert_eq!(library.remove_virtual_copy(copy)?.value, Some(master));
     assert!(!library.cache.edited_requested.contains_key(&copy));
     assert!(!library.cache.edited_order.contains(&copy));
-    assert!(!library.cache.edit_seen.contains(&copy));
+    assert!(!library.cache.slot_contains_photo(copy));
     tx.send(previews::EditResult::Ready(
         copy,
         7,
@@ -1869,19 +1878,19 @@ fn thumbnail_requests_are_not_repeated_while_pending_or_failed() -> Result<()> {
     let (tx, rx) = std::sync::mpsc::sync_channel(8);
     library.cache.thumb_tx = tx;
     let path = library.session.photos()[0].path.clone();
-    library.cache.request_thumbnail(&path);
-    library.cache.request_thumbnail(&path);
+    library.cache.request_thumbnail_in(PreviewSlot::Grid, &path);
+    library.cache.request_thumbnail_in(PreviewSlot::Grid, &path);
     assert_eq!(rx.try_iter().count(), 1);
     assert!(library.cache.pending.contains(&path));
     library.cache.pending.remove(&path);
     library.cache.failed.insert(path.clone());
-    library.cache.request_thumbnail(&path);
+    library.cache.request_thumbnail_in(PreviewSlot::Grid, &path);
     assert_eq!(rx.try_iter().count(), 0);
     library.cache.failed.clear();
     library
         .cache
         .insert_thumb(path.clone(), &image::RgbImage::new(2, 2));
-    library.cache.request_thumbnail(&path);
+    library.cache.request_thumbnail_in(PreviewSlot::Grid, &path);
     library.sync_textures(&ctx);
     assert_eq!(rx.try_iter().count(), 0);
     assert!(library.texture(&library.session.photos()[0]).is_some());
@@ -1903,8 +1912,12 @@ fn a_rewritten_files_thumbnail_stays_until_the_new_one_comes() -> Result<()> {
     library.sync_textures(&ctx);
     library.file_rewritten(&photo.path);
     assert!(library.texture(&photo).is_some(), "the old one stays shown");
-    library.cache.request_thumbnail(&photo.path);
-    library.cache.request_thumbnail(&photo.path);
+    library
+        .cache
+        .request_thumbnail_in(PreviewSlot::Grid, &photo.path);
+    library
+        .cache
+        .request_thumbnail_in(PreviewSlot::Grid, &photo.path);
     assert_eq!(rx.try_iter().count(), 1, "asked for again, once");
     // The new one comes from the worker: shown, and not asked for again.
     let (results, rx_results) = std::sync::mpsc::sync_channel(1);
@@ -1918,7 +1931,9 @@ fn a_rewritten_files_thumbnail_stays_until_the_new_one_comes() -> Result<()> {
     })?;
     library.cache.poll();
     library.sync_textures(&ctx);
-    library.cache.request_thumbnail(&photo.path);
+    library
+        .cache
+        .request_thumbnail_in(PreviewSlot::Grid, &photo.path);
     assert_eq!(rx.try_iter().count(), 0);
     assert!(library.texture(&photo).is_some());
     Ok(())
@@ -1958,7 +1973,9 @@ fn a_thumbnail_asked_for_before_a_save_is_dropped() -> Result<()> {
         old,
         "the old one kept"
     );
-    library.cache.request_thumbnail(&photo.path);
+    library
+        .cache
+        .request_thumbnail_in(PreviewSlot::Grid, &photo.path);
     assert_eq!(rx.try_iter().count(), 1, "asked for again");
     results.send(result(4))?;
     library.cache.poll();
@@ -1977,8 +1994,9 @@ fn a_thumbnail_asked_for_before_a_save_is_dropped() -> Result<()> {
 fn a_thumbnail_asked_for_in_its_first_frame_is_not_skipped() -> Result<()> {
     let (_directory, mut library) = library_of(&["a.RAF"])?;
     let path = library.session.photos()[0].path.clone();
-    library.cache.publish_shown();
-    library.cache.request_thumbnail(&path);
+    library.cache.clear_slot(PreviewSlot::Grid);
+    library.cache.begin_slot(PreviewSlot::Grid);
+    library.cache.request_thumbnail_in(PreviewSlot::Grid, &path);
     let result = library
         .cache
         .thumb_rx
@@ -1995,13 +2013,14 @@ fn a_queued_thumbnail_shown_again_is_not_skipped() -> Result<()> {
     let path = library.session.photos()[0].path.clone();
     let (tx, rx) = std::sync::mpsc::sync_channel(8);
     library.cache.thumb_tx = tx;
-    library.cache.publish_shown();
-    library.cache.request_thumbnail(&path);
+    library.cache.begin_slot(PreviewSlot::Grid);
+    library.cache.request_thumbnail_in(PreviewSlot::Grid, &path);
+    library.cache.commit_slot(PreviewSlot::Grid, 0);
     assert_eq!(rx.try_iter().count(), 1);
     // A frame without it, then one with it again.
-    library.cache.publish_shown();
-    library.cache.publish_shown();
-    library.cache.request_thumbnail(&path);
+    library.cache.clear_slot(PreviewSlot::Grid);
+    library.cache.begin_slot(PreviewSlot::Grid);
+    library.cache.request_thumbnail_in(PreviewSlot::Grid, &path);
     let shown = library.cache.thumb_shown.lock().unwrap();
     assert!(shown.as_ref().is_some_and(|shown| shown.contains(&path)));
     Ok(())
@@ -2016,7 +2035,7 @@ fn a_skipped_thumbnail_is_asked_for_again() -> Result<()> {
     let (result_tx, result_rx) = std::sync::mpsc::sync_channel(8);
     library.cache.thumb_rx = result_rx;
     let path = library.session.photos()[0].path.clone();
-    library.cache.request_thumbnail(&path);
+    library.cache.request_thumbnail_in(PreviewSlot::Grid, &path);
     assert_eq!(rx.try_iter().count(), 1);
     result_tx.try_send(previews::PreviewResult {
         path: path.clone(),
@@ -2028,7 +2047,7 @@ fn a_skipped_thumbnail_is_asked_for_again() -> Result<()> {
     library.cache.poll();
     assert!(!library.cache.pending.contains(&path));
     assert!(!library.cache.failed.contains(&path));
-    library.cache.request_thumbnail(&path);
+    library.cache.request_thumbnail_in(PreviewSlot::Grid, &path);
     assert_eq!(rx.try_iter().count(), 1);
     Ok(())
 }
@@ -2068,10 +2087,13 @@ fn preview_textures_keep_the_newest_192() -> Result<()> {
 fn preview_textures_keep_every_one_shown_in_a_frame() -> Result<()> {
     let (_directory, mut library) = library_of(&["a.RAF"])?;
     let image = image::RgbImage::new(2, 2);
-    for n in 0..300 {
-        library.cache.edit_seen.insert(PhotoId(n));
-    }
-    library.cache.publish_shown();
+    library.cache.set_slot_demand(
+        PreviewSlot::Grid,
+        SlotDemand {
+            photos: (0..300).map(PhotoId).collect(),
+            ..Default::default()
+        },
+    );
     for n in 0..300 {
         library
             .cache
@@ -2082,8 +2104,13 @@ fn preview_textures_keep_every_one_shown_in_a_frame() -> Result<()> {
     assert_eq!(library.cache.thumbs().len(), 300);
     assert_eq!(library.cache.edited().len(), 300);
     // A frame showing a few: the oldest go again, down to 192.
-    library.cache.edit_seen.insert(PhotoId(0));
-    library.cache.publish_shown();
+    library.cache.set_slot_demand(
+        PreviewSlot::Grid,
+        SlotDemand {
+            photos: HashSet::from([PhotoId(0)]),
+            ..Default::default()
+        },
+    );
     library.cache.insert_thumb(PathBuf::from("300.RAF"), &image);
     assert_eq!(library.cache.thumbs().len(), 192);
     assert!(
@@ -2104,11 +2131,12 @@ fn preview_textures_keep_the_ones_shown_when_scrolling_back() -> Result<()> {
     let path = |n: usize| PathBuf::from(format!("{n}.RAF"));
     // 27 columns and 8 rows shown: rows `first` to `first + 7`.
     let show = |library: &mut Library, first: usize| {
+        let mut demand = SlotDemand::default();
         for n in first * 27..(first + 8) * 27 {
-            library.cache.edit_seen.insert(PhotoId(n as _));
-            library.cache.thumb_seen.insert(path(n));
+            demand.photos.insert(PhotoId(n as _));
+            demand.files.insert(path(n));
         }
-        library.cache.publish_shown();
+        library.cache.set_slot_demand(PreviewSlot::Grid, demand);
         // Only those not already kept were asked for, and come back.
         let missing: Vec<usize> = (first * 27..(first + 8) * 27)
             .filter(|&n| !library.cache.thumbs().contains_key(&path(n)))
@@ -2144,11 +2172,12 @@ fn a_thumbnail_back_after_its_cell_left_drops_none_shown() -> Result<()> {
     let image = image::RgbImage::new(2, 2);
     let path = |n: usize| PathBuf::from(format!("{n}.RAF"));
     let show = |library: &mut Library| {
+        let mut demand = SlotDemand::default();
         for n in 0..216 {
-            library.cache.edit_seen.insert(PhotoId(n as _));
-            library.cache.thumb_seen.insert(path(n));
+            demand.photos.insert(PhotoId(n as _));
+            demand.files.insert(path(n));
         }
-        library.cache.publish_shown();
+        library.cache.set_slot_demand(PreviewSlot::Grid, demand);
     };
     show(&mut library);
     for n in 0..216 {
@@ -2253,7 +2282,9 @@ fn renders_from_an_editable_preview_are_kept_and_looked_up_under_the_copy() -> R
     let edit = || Some(EditSource::saved(Default::default()));
     library.cache.edited_requested.clear();
     for photo in [&a, &b] {
-        library.cache.request_edited(photo, edit);
+        library
+            .cache
+            .request_edited_in(PreviewSlot::Grid, photo, edit);
     }
     let looked: Vec<_> = std::iter::from_fn(|| jobs.try_recv())
         .filter_map(|job| match job {
@@ -2285,7 +2316,7 @@ fn a_photo_back_online_is_asked_for_again_from_its_original() -> Result<()> {
     library
         .cache
         .set_copies(std::collections::HashMap::from([(a.id, copy.clone())]));
-    library.cache.request_edited(&a, edit);
+    library.cache.request_edited_in(PreviewSlot::Grid, &a, edit);
     let offline = library.cache.edited_ticket(a.id).expect("asked for");
     match jobs.try_recv() {
         Some(previews::EditJob::Render { copy: found, .. }) => assert_eq!(found, Some(copy)),
@@ -2293,7 +2324,7 @@ fn a_photo_back_online_is_asked_for_again_from_its_original() -> Result<()> {
     }
     // The original is back: the Library finds no copy to look under.
     library.cache.set_copies(std::collections::HashMap::new());
-    library.cache.request_edited(&a, edit);
+    library.cache.request_edited_in(PreviewSlot::Grid, &a, edit);
     match jobs.try_recv() {
         Some(previews::EditJob::Render { ticket, copy, .. }) => {
             assert_eq!(copy, None);
@@ -2314,7 +2345,9 @@ fn a_stored_ai_denoise_result_asks_for_the_photos_preview_again() -> Result<()> 
         for photo in [&a, &b] {
             library
                 .cache
-                .request_edited(photo, || Some(EditSource::saved(Default::default())));
+                .request_edited_in(PreviewSlot::Grid, photo, || {
+                    Some(EditSource::saved(Default::default()))
+                });
         }
         std::iter::from_fn(|| sent.try_recv()).count()
     };
@@ -2336,8 +2369,8 @@ fn an_edited_preview_from_develop_outranks_renders_in_flight() -> Result<()> {
     library.cache.thumb_tx = thumb_tx;
     // A photo without an edit asks the catalog once and sends nothing.
     let photo = library.session.photos()[0].clone();
-    library.request_previews(&photo);
-    library.request_previews(&photo);
+    library.request_previews_in(PreviewSlot::Grid, &photo);
+    library.request_previews_in(PreviewSlot::Grid, &photo);
     assert!(jobs.try_recv().is_none());
     assert_eq!(library.cache.edits_pending, 0);
     let first = library.cache.edited_requested[&id];
@@ -6052,7 +6085,7 @@ fn edited_previews_are_asked_ahead_only_at_full_pace_in_order_from_the_view() ->
     assert!(asked(&jobs).is_empty());
     library
         .cache
-        .request_edited(&photos[3], || edit(photos[3].id));
+        .request_edited_in(PreviewSlot::Grid, &photos[3], || edit(photos[3].id));
     assert!(matches!(
         jobs.try_recv(),
         Some(previews::EditJob::Render { ahead: false, .. })
@@ -6073,6 +6106,67 @@ fn edited_previews_are_asked_ahead_only_at_full_pace_in_order_from_the_view() ->
     ))?;
     library.poll_previews();
     assert!(library.has_edited_thumbnail(photos[0].id));
+    Ok(())
+}
+/// An immediate-mode demand pass unions drawn consumers, clears only un-drawn
+/// consumers at pass end, and triggers `request_ahead` from `grid_shown.end`.
+#[test]
+fn egui_demand_pass_clears_undrawn_consumers_and_drives_request_ahead() -> Result<()> {
+    let (_directory, mut library) = library_of(&["a.RAF", "b.RAF", "c.RAF", "d.RAF"])?;
+    let photos = library.session.photos().to_vec();
+    for p in &photos {
+        let r = crate::model::recipe::Recipe {
+            exposure: 0.5,
+            ..Default::default()
+        };
+        let identity = crate::storage::Identity::read(&p.path)?;
+        library.session.save_edit(
+            p.id,
+            &p.path,
+            &identity,
+            &r,
+            &Default::default(),
+            crate::catalog::HistoryUpdate::Keep,
+        )?;
+    }
+    let (thumb_tx, _thumb_rx) = std::sync::mpsc::sync_channel(16);
+    library.cache.thumb_tx = thumb_tx;
+    let jobs = library.detach_edited_previews();
+    library.set_preview_pace(Pace::Full);
+    library.grid_shown = 0..2;
+
+    // Pass 1: Grid draws photo 0 and Filmstrip draws photo 1.
+    library.begin_egui_demand_pass();
+    library.begin_preview_slot(PreviewSlot::Grid);
+    library.request_previews_in(PreviewSlot::Grid, &photos[0]);
+    library.commit_preview_slot(PreviewSlot::Grid, 0);
+    library.begin_preview_slot(PreviewSlot::Filmstrip);
+    library.request_previews_in(PreviewSlot::Filmstrip, &photos[1]);
+    library.commit_preview_slot(PreviewSlot::Filmstrip, 0);
+    library.cache.pending.clear();
+    library.end_egui_demand_pass();
+
+    assert!(library.cache.slot_contains_photo(photos[0].id));
+    assert!(library.cache.slot_contains_photo(photos[1].id));
+    let queued_ahead: Vec<PhotoId> = std::iter::from_fn(|| jobs.try_recv())
+        .filter_map(|job| match job {
+            previews::EditJob::Render {
+                id, ahead: true, ..
+            } => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(queued_ahead, vec![photos[2].id, photos[3].id]);
+
+    // Pass 2: Filmstrip still draws photo 1, Grid is hidden (e.g. Develop).
+    library.begin_egui_demand_pass();
+    library.begin_preview_slot(PreviewSlot::Filmstrip);
+    library.request_previews_in(PreviewSlot::Filmstrip, &photos[1]);
+    library.commit_preview_slot(PreviewSlot::Filmstrip, 0);
+    library.end_egui_demand_pass();
+
+    assert!(!library.cache.slot_contains_photo(photos[0].id));
+    assert!(library.cache.slot_contains_photo(photos[1].id));
     Ok(())
 }
 /// Page Up and Page Down move the active photo a screen of rows, in its

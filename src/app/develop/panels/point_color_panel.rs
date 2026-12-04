@@ -44,7 +44,7 @@ impl crate::app::Editor {
         let on_panic = sampled.clone();
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = crate::develop::quality::point_color_pick(
                     &im,
@@ -86,20 +86,21 @@ impl crate::app::Editor {
             return;
         }
         if *sampled != *self.document.edit.recipe() {
-            self.messages
+            self.core
+                .messages
                 .warn("The photo changed while sampling; pick the color again");
             return;
         }
         let source = match result {
             Ok(source) => source,
             Err(e) => {
-                self.messages.fail(e);
+                self.core.messages.fail(e);
                 return;
             }
         };
         // A drag still under way is recorded first, so undoing it keeps the swatch.
         if self.document.edit.history().in_gesture() {
-            self.document.edit.finish_gesture();
+            self.finish_gesture();
         }
         let mut swatches = self.document.edit.recipe().point_colors.clone();
         match add_sample(&mut swatches, source) {
@@ -111,7 +112,7 @@ impl crate::app::Editor {
                 let step = crate::app::history::Step::new("Point Color", "Add Swatch");
                 self.change_edit(Some(step), |r| r.point_colors = swatches);
             }
-            Err(refusal) => self.messages.warn(refusal.message()),
+            Err(refusal) => self.core.messages.warn(refusal.message()),
         }
     }
 }

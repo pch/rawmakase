@@ -449,10 +449,8 @@ impl Editor {
         if let Some(before) = out.before {
             self.document.before = Some(before);
         }
-        if let Some((edit, step)) = out.after
-            && self.document.edit.replace_as_step(edit, Some(step))
-        {
-            self.ensure_analysis();
+        if let Some((edit, step)) = out.after {
+            self.replace_edit(edit, Some(step));
         }
         self.schedule();
     }
@@ -578,7 +576,7 @@ impl Editor {
         shown.pending_mode = job.region.map_or(TextureMode::Whole, TextureMode::Region);
         shown.pending_frame = [geometry.width, geometry.height];
         shown.submitted = Some(job.clone());
-        self.renderer.submit(crate::app::worker::RenderJob {
+        self.core.renderer.submit(crate::app::worker::RenderJob {
             id,
             pane: side.pane(),
             image: job.image,
@@ -722,7 +720,7 @@ impl Editor {
     /// A render of `side` failed. The side keeps its failed job, so it is not
     /// retried until its view changes.
     pub(in crate::app) fn side_failed(&mut self, side: Side, id: u64, error: &str) {
-        self.messages.warn(format!("{}: {error}", side.name()));
+        self.core.messages.warn(format!("{}: {error}", side.name()));
         self.preview.side_mut(side).task.finish(id);
     }
     /// Draws `side`, Before or the reference photo, at `rect` in `pane`: the
@@ -829,7 +827,7 @@ pub(in crate::app) fn caption(
     let galley = ui.painter().layout_no_wrap(
         text.to_owned(),
         egui::FontId::proportional(text::LABEL),
-        backdrop.text(&palette, crate::app::ui::design::Tone::LABEL),
+        crate::app::view::backdrop::text(backdrop, &palette, crate::app::ui::design::Tone::LABEL),
     );
     let shown = photo.intersect(pane.clip);
     let left = shown.left().max(pane.clip.left());
@@ -1092,13 +1090,13 @@ mod tests {
         e.transfer(Transfer::AfterToBefore);
         e.transfer(Transfer::BeforeToAfter);
         // A preset only hovered lends Before its framing on screen, not to the edit.
-        e.presets.preview = Some(Recipe {
+        e.core.presets.preview = Some(Recipe {
             crop: [0.3, 0.3, 0.7, 0.7],
             ..Default::default()
         });
         e.transfer(Transfer::Swap);
         assert_eq!(e.document.edit.recipe().crop, edited.crop);
-        e.presets.preview = None;
+        e.core.presets.preview = None;
         e.transfer(Transfer::Swap);
         // Exposure and the swap; the undone copy went with the swap.
         assert_eq!(e.document.edit.history().steps().0.len(), 2);
@@ -1162,12 +1160,12 @@ mod tests {
         assert_eq!(e.preview.before.task.id(), rendered);
         // A crop changes what both sides frame: Before follows it, a hovered
         // preset's too.
-        e.presets.preview = Some(Recipe {
+        e.core.presets.preview = Some(Recipe {
             crop: [0.1, 0.3, 0.6, 0.9],
             ..Default::default()
         });
         assert_eq!(e.before_settings().crop, [0.1, 0.3, 0.6, 0.9]);
-        e.presets.preview = None;
+        e.core.presets.preview = None;
         e.document.edit.setup_mut().crop = [0.2, 0.2, 0.8, 0.8];
         e.schedule();
         assert_eq!(e.before_settings().crop, e.document.edit.recipe().crop);

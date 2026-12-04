@@ -264,7 +264,7 @@ impl Editor {
                     Ok(()) => self.exports.option_form = Default::default(),
                     Err(why) => {
                         self.exports.dialog = true;
-                        self.messages.warn(why);
+                        self.core.messages.warn(why);
                     }
                 }
             }
@@ -277,10 +277,10 @@ impl Editor {
                     .target(&source, &Self::user_folders(self.exports.draft.destination))
                     .is_none() =>
             {
-                self.messages.warn("Choose a folder to export to");
+                self.core.messages.warn("Choose a folder to export to");
             }
             Some(true) if let Err(e) = self.exports.draft.check_output() => {
-                self.messages.warn(e.to_string());
+                self.core.messages.warn(e.to_string());
             }
             Some(true) => {
                 if let Some(key) = self.exports.draft.send_to.clone() {
@@ -720,7 +720,7 @@ impl Editor {
                 form_row(ui, "", |_| {});
             }
         }
-        let destinations = self.extensions.export_destinations();
+        let destinations = self.core.extensions.export_destinations();
         let s = &mut self.exports.draft;
         section(ui, "Post-Processing");
         form_row(ui, "After Export", |ui| {
@@ -803,6 +803,7 @@ impl Editor {
             return;
         }
         let Some(destination) = self
+            .core
             .extensions
             .export_destinations()
             .into_iter()
@@ -884,7 +885,7 @@ impl Editor {
         };
         match choice {
             Some(answer) => self.plan_export(pending, Some(answer)),
-            None => self.messages.note("Export cancelled"),
+            None => self.core.messages.note("Export cancelled"),
         }
     }
 }

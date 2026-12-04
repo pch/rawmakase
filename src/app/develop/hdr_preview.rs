@@ -46,7 +46,7 @@ pub(in crate::app) enum Slot {
     /// Visualize HDR's overlay of the shown photo's whole photo.
     OverlayWhole,
 }
-const SLOTS: usize = 8;
+pub(in crate::app) const SLOTS: usize = 8;
 impl Slot {
     pub(in crate::app) const COUNT: usize = SLOTS;
     pub(in crate::app) const ALL: [Slot; SLOTS] = [
@@ -62,7 +62,7 @@ impl Slot {
     pub(in crate::app) fn index(self) -> usize {
         self as usize
     }
-    fn lane(self) -> usize {
+    pub(in crate::app) fn lane(self) -> usize {
         self as usize
     }
     /// Whether this slot holds Visualize HDR's overlay rather than the master.
@@ -210,8 +210,6 @@ pub(in crate::app) struct HdrPreview {
     worker: Latest<Job>,
     done: Arc<Mutex<[Option<Outcome>; SLOTS]>>,
     slots: [State; SLOTS],
-    /// The slots the frame drawn so far asked for or kept ([`Self::sweep`]).
-    used: [bool; SLOTS],
     next_frame_id: u64,
 }
 
@@ -234,7 +232,6 @@ impl HdrPreview {
             worker,
             done,
             slots: Default::default(),
-            used: [false; SLOTS],
             next_frame_id: 0,
         }
     }
@@ -250,7 +247,6 @@ impl HdrPreview {
     /// Asks `slot` for the preview `key` describes, unless it was asked for already.
     /// A render of its earlier request is cancelled.
     pub(in crate::app) fn request(&mut self, slot: Slot, key: Key, image: Arc<CameraImage>) {
-        self.used[slot.lane()] = true;
         let state = &mut self.slots[slot.lane()];
         if state.requested.as_ref() == Some(&key) {
             return;
@@ -292,22 +288,17 @@ impl HdrPreview {
         let state = &self.slots[slot.lane()];
         state.requested.is_some() || state.shown.is_some()
     }
-    /// Keeps what `slot` holds through this frame's [`Self::sweep`] without asking
-    /// it for anything: the whole photo under a region still rendering.
-    pub(in crate::app) fn keep(&mut self, slot: Slot) {
-        self.used[slot.lane()] = true;
-    }
-    /// Ends a frame: releases each slot the frame neither asked for nor kept, as
-    /// its view is gone, however it went (zoomed out, a comparison closed, a
-    /// reference photo removed, another module). The edit's whole photo stays, to
-    /// show again when Fit returns to the same edit.
-    pub(in crate::app) fn sweep(&mut self) {
+    /// Releases every slot not marked active in `active`, cancelling its render
+    /// and dropping its cached frame (e.g. when zoomed out, a comparison
+    /// closed, a reference photo removed, or another module shown). The edit's
+    /// whole photo ([`Slot::Whole`]) stays pinned to show again when Fit
+    /// returns to the same edit.
+    pub(in crate::app) fn sync_slots(&mut self, active: [bool; SLOTS]) {
         for slot in Slot::ALL {
-            if !self.used[slot.lane()] && slot != Slot::Whole && self.holds(slot) {
+            if !active[slot.lane()] && slot != Slot::Whole && self.holds(slot) {
                 self.release(slot);
             }
         }
-        self.used = [false; SLOTS];
     }
     /// Drains finished worker results across all slots into their shown frames.
     #[allow(dead_code)]
@@ -324,7 +315,7 @@ impl HdrPreview {
         (&shown.key == key).then(|| Arc::clone(&shown.frame))
     }
     /// The frame currently stored in `slot`, regardless of key: used by frontends
-    /// after [`Self::sweep`] to free uploaded textures whose slots were dropped.
+    /// after [`Self::sync_slots`] to free uploaded textures whose slots were dropped.
     pub(in crate::app) fn current_frame(&self, slot: Slot) -> Option<&Arc<CpuHdrFrame>> {
         self.slots[slot.lane()].shown.as_ref().map(|s| &s.frame)
     }
@@ -770,21 +761,22 @@ mod tests {
             .cancel
             .clone()
             .unwrap();
-        preview.sweep();
-        assert!(Slot::ALL.iter().all(|s| preview.holds(*s)), "all used");
-        preview.request(Slot::Region, whole_key, image.clone());
-        preview.keep(Slot::BeforeWhole);
-        preview.sweep();
+        preview.sync_slots([true; SLOTS]);
+        assert!(Slot::ALL.iter().all(|s| preview.holds(*s)), "all active");
+        let mut active = [false; SLOTS];
+        active[Slot::Region.lane()] = true;
+        active[Slot::BeforeWhole.lane()] = true;
+        preview.sync_slots(active);
         assert!(preview.holds(Slot::Region) && preview.holds(Slot::BeforeWhole));
         assert!(preview.holds(Slot::Whole), "the edit's whole photo stays");
         assert!(!preview.holds(Slot::BeforeRegion));
         assert_eq!(
             before_region_weak.strong_count(),
             0,
-            "dropped Arc<CpuHdrFrame> on sweep"
+            "dropped Arc<CpuHdrFrame> on sync_slots"
         );
         assert!(running.load(Ordering::Relaxed), "its render is cancelled");
-        preview.sweep();
+        preview.sync_slots([false; SLOTS]);
         assert!(!preview.holds(Slot::Region) && !preview.holds(Slot::BeforeWhole));
         assert!(preview.holds(Slot::Whole));
         assert_eq!(whole_weak.strong_count(), 1, "Slot::Whole stays pinned");

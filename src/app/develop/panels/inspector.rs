@@ -222,13 +222,24 @@ impl Editor {
         // After the bars, so the region shows over them; before the triangles,
         // so their clicks stay theirs.
         let triangles = ClipSide::BOTH.map(|side| ClipTriangle::new(rect, side));
+        let mut tone_draft = self.begin_draft();
+        let mut tone_step = crate::app::develop::step_name::StepName::default();
         let (region, drag) = tone_drag_ui(
             ui,
-            &mut self.step_name,
+            &mut tone_step,
             rect,
             &triangles.map(|t| t.hit),
             &mut self.view.tone_drag,
-            self.document.edit.recipe_mut(),
+            &mut tone_draft,
+        );
+        let primary_down = ui.input(|i| i.pointer.primary_down());
+        let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
+        self.commit_pointer_draft(
+            crate::app::develop::gestures::id::TONE_DRAG,
+            primary_down,
+            drag_cancelled,
+            tone_step.take(),
+            tone_draft,
         );
         // The histogram's menu shows or hides the scopes. It hangs on the drag's
         // own response: a widget under the drag never sees a right-click.
@@ -250,6 +261,7 @@ impl Editor {
         // Clipping triangles, as Lightroom's: each lit in the colors of the
         // channels clipping at its end; a click toggles its warning, hovering
         // shows it while the pointer stays, and J toggles both.
+        let mut hovered_clip = None;
         for (side, ClipTriangle { corner, dir, hit }) in ClipSide::BOTH.into_iter().zip(triangles) {
             let left = side == ClipSide::Shadows;
             let response = ui
@@ -263,7 +275,7 @@ impl Editor {
                 self.view.clipping.toggle(side);
             }
             if response.hovered() {
-                self.view.clipping.set_hover(Some(side));
+                hovered_clip = Some(side);
             }
             let on = self.view.clipping.is_on(side);
             let lit = match (&hdr, side) {
@@ -302,6 +314,8 @@ impl Editor {
                 },
             ));
         }
+        self.view.clipping.set_hover(hovered_clip);
+        self.egui_views.histogram = true;
         // The region and its value take the EXIF line's place, as in Lightroom.
         let region_text = region.map(|region| {
             format!(
@@ -446,8 +460,11 @@ impl Editor {
         let mut chosen = None;
         let mut guides = self.view.crop_guides;
         let analysing = self.document.straighten.is_running();
-        let r = self.document.edit.recipe_mut();
-        let step = &mut self.step_name;
+        let mut draft = self.begin_draft();
+        let mut step = crate::app::develop::step_name::StepName::default();
+        crate::app::ui::widgets::take_peeked(ui);
+        let r = &mut draft;
+        let step = &mut step;
         drawer_frame().show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::S);
             // Every control one height, centred on its label, at the Develop
@@ -631,6 +648,20 @@ impl Editor {
                 );
             });
         });
+        let peeked = crate::app::ui::widgets::take_peeked(ui);
+        if peeked {
+            self.report_peek((*draft != *self.document.edit.recipe()).then(|| draft.into_recipe()));
+        } else {
+            let primary_down = ui.input(|i| i.pointer.primary_down());
+            let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
+            self.commit_pointer_draft(
+                crate::app::develop::gestures::id::INSPECTOR,
+                primary_down,
+                drag_cancelled,
+                step.take(),
+                draft,
+            );
+        }
         self.set_crop_guides(guides);
         if let Some(aspect) = chosen {
             self.choose_aspect(aspect);
@@ -650,19 +681,20 @@ impl Editor {
         ui.add_space(space::S);
         // Lensfun's database as the Lens Corrections panel shows it this frame.
         let lensfun_view = lensfun::View {
-            db: self.lensfun.database(),
-            running: self.lensfun.running(),
-            progress: self.lensfun.progress(),
+            db: self.core.lensfun.database(),
+            running: self.core.lensfun.running(),
+            progress: self.core.lensfun.progress(),
             failure: self
+                .core
                 .lensfun
                 .failure(crate::app::develop::lensfun::Job::Install)
                 .map(str::to_string),
-            suggest: self.lensfun.suggest,
+            suggest: self.core.lensfun.suggest,
         };
         let ai_view = ai_denoise::View {
-            installed: self.ai_denoise_model.installed(),
-            progress: self.ai_denoise_model.progress(),
-            install_failure: self.ai_denoise_model.failure().map(str::to_string),
+            installed: self.core.ai_denoise_model.installed(),
+            progress: self.core.ai_denoise_model.progress(),
+            install_failure: self.core.ai_denoise_model.failure().map(str::to_string),
             megabytes: crate::ai_denoise::pack::megabytes(),
             status: self.document.ai.status().cloned(),
             unavailable: self
@@ -681,7 +713,7 @@ impl Editor {
             // A JPEG, TIFF or PNG has its Embedded profile only.
             (Some(key), Some(m)) if !m.is_rendered() => self
                 .core
-                .adobe_profiles
+                .adobe_profiles_mut()
                 .entry(key.clone())
                 .or_insert_with(|| profiles.adobe_installed(m))
                 .clone(),
@@ -694,7 +726,7 @@ impl Editor {
         let profiles = self.document.profiles.clone();
         let profile_errors = self.document.profile_errors.clone();
         let profile_groups = self.document.profile_groups.clone();
-        let menu_choices = self.profile_menu.clone();
+        let menu_choices = self.core.profile_menu.clone();
         // The Tone Curve's histogram is of what the curves take in, rendered only
         // while its section is open; until it is, Develop's own.
         let output_histogram = self.preview.histogram.bins;
@@ -748,74 +780,125 @@ impl Editor {
                 .is_some_and(|h| h.holds(self.document.load_id(), self.document.edit.recipe())),
         };
         let mut requests = panels::Requests::default();
-        let view = &mut self.view;
-        let step = &mut self.step_name;
-        let curve_histograms = &mut self.curve_histogram;
-        let (r, photo) = self.document.recipe_and_colors();
-        let metadata = metadata.as_ref();
-        requests.add(panels::basic::show(
-            ui,
-            step,
-            r,
-            view,
-            &basic_view,
-            &palette,
-        ));
-        requests.add(panels::tone_curve::show(
-            ui,
-            step,
-            r,
-            view,
-            || {
-                curve_histogram_due
-                    .and_then(|(key, image)| curve_histograms.shown(key, image).map(|h| h.bins))
-                    .unwrap_or(output_histogram)
-            },
-            targeted,
-            &saved_curves,
-        ));
-        requests.add(panels::mixer::show(
-            ui, step, r, view, &photo, targeted, &palette,
-        ));
-        panels::color_grading::show(ui, step, r, view, grading_document);
-        requests.add(panels::detail::show(ui, step, r, view, &ai_view));
-        requests.add(panels::lens_corrections::show(
-            ui,
-            step,
-            r,
-            view,
-            metadata,
-            &lensfun_view,
-            &palette,
-        ));
-        requests.add(panels::transform::show(
-            ui,
-            step,
-            r,
-            view,
-            metadata,
-            upright_ready,
-            &palette,
-        ));
-        panels::effects::show(ui, step, r, metadata);
-        panels::calibration::show(ui, step, r, metadata);
-        // Kept at the bottom (collapsed by default) so Basic stays first for regular photos.
-        requests.add(panels::negative::show(
-            ui,
-            step,
-            r,
-            view,
-            &negative_view,
-            &palette,
-        ));
+        let mut draft = self.begin_draft();
+        let mut step = crate::app::develop::step_name::StepName::default();
+        let mut curve_histogram_drawn = false;
+        crate::app::ui::widgets::take_peeked(ui);
+        {
+            let view = &mut self.view;
+            view.alt_view = None;
+            let curve_histograms = &mut self.core.curve_histogram;
+            let photo = self.document.colors();
+            let r = &mut draft;
+            let step = &mut step;
+            let metadata = metadata.as_ref();
+            requests.add(panels::basic::show(
+                ui,
+                step,
+                r,
+                view,
+                &basic_view,
+                &palette,
+            ));
+            requests.add(panels::tone_curve::show(
+                ui,
+                step,
+                r,
+                view,
+                || {
+                    curve_histogram_due
+                        .and_then(|(key, image)| {
+                            curve_histogram_drawn = true;
+                            curve_histograms.shown(key, image).map(|h| h.bins)
+                        })
+                        .unwrap_or(output_histogram)
+                },
+                targeted,
+                &saved_curves,
+            ));
+            requests.add(panels::mixer::show(
+                ui, step, r, view, &photo, targeted, &palette,
+            ));
+            panels::color_grading::show(ui, step, r, view, grading_document);
+            requests.add(panels::detail::show(ui, step, r, view, &ai_view));
+            requests.add(panels::lens_corrections::show(
+                ui,
+                step,
+                r,
+                view,
+                metadata,
+                &lensfun_view,
+                &palette,
+            ));
+            requests.add(panels::transform::show(
+                ui,
+                step,
+                r,
+                view,
+                metadata,
+                upright_ready,
+                &palette,
+            ));
+            panels::effects::show(ui, step, r, metadata);
+            panels::calibration::show(ui, step, r, metadata);
+            // Kept at the bottom (collapsed by default) so Basic stays first for regular photos.
+            requests.add(panels::negative::show(
+                ui,
+                step,
+                r,
+                view,
+                &negative_view,
+                &palette,
+            ));
+        }
+        self.egui_views.detail = true;
+        self.egui_views.curve_histogram |= curve_histogram_drawn;
         ui.add_space(space::XXL);
-        self.carry_out(requests, ui, &adobe, adobe_key);
+        let peeked = crate::app::ui::widgets::take_peeked(ui);
+        let mut profile_changed = false;
+        if peeked {
+            self.report_peek((*draft != *self.document.edit.recipe()).then(|| draft.into_recipe()));
+        } else {
+            if let Some(old) = requests.profile_changed_from.take() {
+                profile_changed = true;
+                if self.core.looks.menu_hover.take().is_some() {
+                    self.core.presets.preview = None;
+                }
+                self.apply_profile_treatment(&mut draft, old.as_deref());
+            }
+            let primary_down = ui.input(|i| i.pointer.primary_down());
+            let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
+            self.commit_pointer_draft(
+                crate::app::develop::gestures::id::INSPECTOR,
+                primary_down,
+                drag_cancelled,
+                step.take(),
+                draft,
+            );
+        }
+        self.carry_out(requests, profile_changed, ui, &adobe, adobe_key);
     }
-    /// Carries out what the Develop panels asked for this frame, still during the
-    /// edit frame they were drawn in.
+    /// The Tone Curve histogram due for the edit shown: its key and the decoded
+    /// photo, or `None` while the photo opens.
+    pub(in crate::app) fn curve_histogram_due(
+        &self,
+    ) -> Option<(
+        crate::app::develop::curve_histogram::Key,
+        std::sync::Arc<crate::camera_data::CameraImage>,
+    )> {
+        let image = self.document.full()?;
+        let recipe = self.effective_recipe();
+        let ai = self.shown_ai_source(image, &recipe.ai_denoise);
+        Some((
+            crate::app::develop::curve_histogram::Key::new(image, &recipe, ai.as_ref()),
+            image.clone(),
+        ))
+    }
+    /// Carries out what the Develop panels asked for this frame.
     fn carry_out(
         &mut self,
         requests: panels::Requests,
+        profile_changed: bool,
         ui: &egui::Ui,
         adobe: &[std::path::PathBuf],
         adobe_key: Option<(String, String)>,
@@ -846,10 +929,7 @@ impl Editor {
         if let Some(kind) = auto_request {
             self.start_auto(kind);
         }
-        let profile_changed = profile_changed_from.is_some();
-        if let Some(old) = profile_changed_from {
-            self.follow_profile_treatment(old.as_deref());
-        }
+        let _ = profile_changed_from;
         if let Some(treatment) = treatment_request {
             self.set_treatment(treatment);
         }
@@ -887,7 +967,7 @@ impl Editor {
             self.dialog(FileDialog::CameraProfile, &ui.ctx().clone());
         }
         if show_community_profiles && let Some(m) = self.document.metadata.clone() {
-            self.profile_download.request(&m);
+            self.core.profile_download.request(&m);
         }
         if let Some(action) = offer_action {
             self.profile_offer_action(action, &ui.ctx().clone());
@@ -901,19 +981,19 @@ impl Editor {
             }
             Some(ai_denoise::Action::Remove) => self.remove_ai_denoise_model(),
             Some(ai_denoise::Action::Cancel) => {
-                self.ai_denoise_model.cancel();
+                self.core.ai_denoise_model.cancel();
             }
             None => {}
         }
         match lensfun_action {
             Some(lensfun::Action::Download) => {
-                self.lensfun.start(
+                self.core.lensfun.start(
                     crate::app::develop::lensfun::Job::Install,
                     self.tx.clone(),
-                    ui.ctx().clone(),
+                    self.core.wake.clone(),
                 );
             }
-            Some(lensfun::Action::Cancel) => self.lensfun.cancel(),
+            Some(lensfun::Action::Cancel) => self.core.lensfun.cancel(),
             None => {}
         }
         if let Some(kind) = import_folder {
@@ -928,12 +1008,12 @@ impl Editor {
         if browse_looks {
             self.toggle_browse_looks();
         }
-        self.looks.menu_drawn = true;
+        self.egui_views.look_menu = true;
         if profile_changed {
-            // A choice ends the preview without rendering: the edit frame
-            // renders the changed edit once it ends.
-            if self.looks.menu_hover.take().is_some() {
-                self.presets.preview = None;
+            // A choice ends the preview without rendering: the commit above
+            // renders the changed edit.
+            if self.core.looks.menu_hover.take().is_some() {
+                self.core.presets.preview = None;
             }
         } else {
             match profile_hovered {
@@ -943,7 +1023,7 @@ impl Editor {
         }
         // Manage Profiles may be changing the library the profiles are copied into.
         if import_adobe && self.managing_profiles() {
-            self.messages.warn(
+            self.core.messages.warn(
                 "Not imported: Manage Profiles is changing the profile library. Import again when it finishes.",
             );
         } else if import_adobe && let Some(m) = self.document.metadata.clone() {
@@ -956,9 +1036,9 @@ impl Editor {
             if let Some(key) = adobe_key {
                 // Imported or unreadable, none of them is worth offering again.
                 if result.is_ok() {
-                    self.core.adobe_profiles.insert(key, Vec::new());
+                    self.core.adobe_profiles_mut().insert(key, Vec::new());
                 } else {
-                    self.core.adobe_profiles.remove(&key);
+                    self.core.adobe_profiles_mut().remove(&key);
                 }
             }
             match result {
@@ -973,21 +1053,24 @@ impl Editor {
                     reasons.dedup();
                     let reasons = reasons.join("; ");
                     match (done.imported.len(), done.skipped.len()) {
-                        (0, k) => self.messages.warn(format!(
+                        (0, k) => self.core.messages.warn(format!(
                             "No new Adobe profiles for {} {}; skipped {k} ({reasons}).",
                             m.make, m.model
                         )),
-                        (n, 0) => self.messages.done(format!(
+                        (n, 0) => self.core.messages.done(format!(
                             "Imported {n} Adobe profiles for {} {}. Choose one from the Profile menu.",
                             m.make, m.model
                         )),
-                        (n, k) => self.messages.warn(format!(
+                        (n, k) => self.core.messages.warn(format!(
                             "Imported {n} Adobe profiles for {} {}, skipped {k} ({reasons}). Choose one from the Profile menu.",
                             m.make, m.model
                         )),
                     }
                 }
-                Err(e) => self.messages.fail(format!("Profiles not imported: {e:#}")),
+                Err(e) => self
+                    .core
+                    .messages
+                    .fail(format!("Profiles not imported: {e:#}")),
             }
         }
     }
@@ -1026,9 +1109,7 @@ enum CropAction {
     AutoStraighten,
 }
 
-pub(in crate::app) const BANDS: [&str; 8] = [
-    "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta",
-];
+pub(in crate::app) use crate::app::develop::ops::BANDS;
 fn band_color(i: usize) -> Color32 {
     [
         Color32::from_rgb(208, 69, 61),

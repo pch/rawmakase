@@ -161,7 +161,7 @@ fn shift_escape_dismisses_every_message_before_anything_else_reads_escape() {
     f.tap(Key::Escape, SHIFT);
     let o = tap_in(&mut f, Key::Escape, SHIFT);
     assert!(o.nothing() && !o.taken, "{o:?}");
-    assert_eq!(f.e.messages.entry_count(), 0);
+    assert_eq!(f.e.core.messages.entry_count(), 0);
     // Shift+Escape with Alt is no longer Shift+Escape.
     let o = tap(Place::Grid, Key::Escape, ALT | SHIFT);
     assert!(o.get("messages").is_none() && !o.taken, "{o:?}");
@@ -172,10 +172,10 @@ fn escape_brings_the_hidden_chrome_back_before_it_closes_anything() {
     // The Loupe: the chrome first, then the Loupe.
     let mut f = Fixture::new(Place::Loupe);
     f.tap(Key::F, NONE);
-    assert!(f.e.chrome.hidden(Module::Library));
+    assert!(f.e.core.chrome.hidden(Module::Library));
     let o = tap_in(&mut f, Key::Escape, NONE);
     assert!(o.taken && o.get("chrome").is_some(), "{o:?}");
-    assert!(f.e.chrome.shown(Module::Library));
+    assert!(f.e.core.chrome.shown(Module::Library));
     assert!(
         f.e.library.as_ref().unwrap().loupe_open(),
         "the Loupe stays"
@@ -200,10 +200,10 @@ fn escape_brings_the_hidden_chrome_back_before_it_closes_anything() {
     // A menu closes first: the chrome stays hidden and the Loupe open.
     let mut f = Fixture::new(Place::LoupePopup);
     f.tap(Key::F, NONE);
-    let hidden = f.e.chrome.hidden(Module::Library);
+    let hidden = f.e.core.chrome.hidden(Module::Library);
     let o = tap_in(&mut f, Key::Escape, NONE);
     assert!(o.is("popup", "false"), "{o:?}");
-    assert_eq!(f.e.chrome.hidden(Module::Library), hidden);
+    assert_eq!(f.e.core.chrome.hidden(Module::Library), hidden);
     assert!(f.e.library.as_ref().unwrap().loupe_open());
 }
 
@@ -807,18 +807,18 @@ fn cmd_f_types_into_the_librarys_search() {
     // The whole-window mode ends and the lights come on.
     let mut f = Fixture::new(Place::Grid);
     f.tap(Key::F, NONE);
-    f.e.lights = crate::app::shell::lights::Lights::Dim;
-    assert!(f.e.chrome.hidden(Module::Library));
+    f.e.core.lights = crate::app::shell::lights::Lights::Dim;
+    assert!(f.e.core.chrome.hidden(Module::Library));
     tap_in(&mut f, Key::F, cmd());
-    assert!(f.e.chrome.shown(Module::Library));
-    assert_eq!(f.e.lights, crate::app::shell::lights::Lights::On);
+    assert!(f.e.core.chrome.shown(Module::Library));
+    assert_eq!(f.e.core.lights, crate::app::shell::lights::Lights::On);
     assert_eq!(typed(&mut f).1, "DSC");
     let mut f = Fixture::new(Place::LoupePopup);
     tap_in(&mut f, Key::F, cmd());
     assert_eq!(typed(&mut f), ("loupe".into(), "".into()));
     // Nor while work holds the window, as a system file dialog does.
     let mut f = Fixture::new(Place::Loupe);
-    assert!(f.e.activity.begin_dialog());
+    assert!(f.e.core.activity.begin_dialog());
     tap_in(&mut f, Key::F, cmd());
     assert_eq!(f.library().layout().view, "loupe");
     // Taken after the frame's other keys, which act in the view they were
@@ -840,7 +840,7 @@ fn cmd_f_types_into_the_librarys_search() {
     f.library().find();
     f.frame(Vec::new());
     f.tap(Key::Escape, NONE);
-    assert!(f.e.chrome.shown(Module::Library));
+    assert!(f.e.core.chrome.shown(Module::Library));
     assert_eq!(typed(&mut f).1, "");
 }
 
@@ -1877,7 +1877,7 @@ fn one_press_acts_once_across_a_module_change() {
 #[test]
 fn enter_confirms_copy_settings_unless_a_menu_is_open() {
     let mut f = Fixture::new(Place::Develop);
-    f.e.clipboard = None;
+    f.e.core.clipboard = None;
     f.tap(Key::C, cmd_shift());
     assert!(matches!(f.e.modal, Some(Modal::CopySettings(_))));
     let o = tap_in(&mut f, Key::Enter, NONE);
@@ -1885,7 +1885,7 @@ fn enter_confirms_copy_settings_unless_a_menu_is_open() {
         o.is("dialog", "-") && o.is("message", "Settings copied") && o.taken,
         "{o:?}"
     );
-    assert!(f.e.clipboard.is_some());
+    assert!(f.e.core.clipboard.is_some());
 }
 
 #[test]
@@ -1903,8 +1903,8 @@ fn auto_advance_moves_on_after_every_metadata_key() {
 fn busy_work_holds_the_keyboard_shortcuts() {
     // A system file dialog open is busy work.
     let mut f = Fixture::new(Place::Grid);
-    assert!(f.e.activity.begin_dialog());
-    assert!(f.e.activity.is_busy());
+    assert!(f.e.core.activity.begin_dialog());
+    assert!(f.e.core.activity.is_busy());
     for (key, m) in [
         (Key::Num3, NONE),
         (Key::F, NONE),
@@ -2181,7 +2181,7 @@ fn l_cycles_lights_out_and_escape_turns_the_lights_back_on() {
     // Escape in a field is the field's, and a menu closes first.
     for place in [Place::GridTyping, Place::LoupePopup] {
         let mut f = Fixture::new(place);
-        f.e.lights = crate::app::shell::lights::Lights::Dim;
+        f.e.core.lights = crate::app::shell::lights::Lights::Dim;
         let o = tap_in(&mut f, Key::Escape, NONE);
         assert!(o.get("lights").is_none(), "{place:?} {o:?}");
     }
@@ -2576,7 +2576,7 @@ fn cmd_n_makes_a_snapshot_and_shows_it_to_be_named() {
             .map(|s| s.name.as_str())
             .collect();
     assert_eq!(names, ["Snapshot 1"]);
-    assert_eq!(f.e.panels.develop_tab, DevelopTab::History);
+    assert_eq!(f.e.core.panels.develop_tab, DevelopTab::History);
     assert!(f.e.panel_shown(WorkspacePanel::Presets));
     f.frame(Vec::new());
     let closed = f.e.context.data(|d| {
@@ -2604,19 +2604,19 @@ fn cmd_n_shows_the_hidden_panels_and_waits_for_a_menu() {
     // Return names it, and the keys reach the window again.
     f.tap(Key::Enter, NONE);
     f.tap(Key::F, NONE);
-    assert!(f.e.chrome.hidden(Module::Develop));
+    assert!(f.e.core.chrome.hidden(Module::Develop));
     tap_in(&mut f, Key::N, cmd());
     assert_eq!(f.e.document.snapshots.list.len(), 2);
-    assert!(f.e.chrome.shown(Module::Develop));
+    assert!(f.e.core.chrome.shown(Module::Develop));
     assert!(f.e.panel_shown(WorkspacePanel::Presets));
     // Lights Out comes off.
     f.tap(Key::Enter, NONE);
     f.tap(Key::L, NONE);
     f.tap(Key::L, NONE);
-    assert_ne!(f.e.lights, crate::app::shell::lights::Lights::On);
+    assert_ne!(f.e.core.lights, crate::app::shell::lights::Lights::On);
     tap_in(&mut f, Key::N, cmd());
     assert_eq!(f.e.document.snapshots.list.len(), 3);
-    assert_eq!(f.e.lights, crate::app::shell::lights::Lights::On);
+    assert_eq!(f.e.core.lights, crate::app::shell::lights::Lights::On);
     let mut f = Fixture::new(Place::DevelopPopup);
     tap_in(&mut f, Key::N, cmd());
     assert!(f.e.document.snapshots.list.is_empty());

@@ -838,10 +838,10 @@ fn dragging_in_custom_order_moves_photos_with_undo_either_way_up() -> Result<()>
     assert_eq!(l.shown(), [ids[0], ids[1], ids[3], ids[2]]);
     // Dropped where it is: nothing to undo.
     e.sync_undo();
-    let before = e.undo_log.len();
+    let before = e.core.undo_log.len();
     library(&mut e).reorder_shown(vec![ids[0]], 0)?;
     e.sync_undo();
-    assert_eq!(e.undo_log.len(), before);
+    assert_eq!(e.core.undo_log.len(), before);
     Ok(())
 }
 

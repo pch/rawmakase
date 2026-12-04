@@ -103,7 +103,7 @@ impl Library {
         if listed {
             self.messages.note(summary.clone());
         }
-        self.stack_done.push(StackCommand {
+        self.changes.stack.push(StackCommand {
             sequence: crate::app::shell::undo::sequence(),
             before,
             after,

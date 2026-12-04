@@ -26,6 +26,58 @@ pub(super) enum PreviewBuffer<'a> {
     Thumb(&'a Path, &'a RgbBuffer),
 }
 
+/// Independent thumbnail/edited-preview consumer whose active demand is
+/// unioned with every other active consumer by [`PreviewTextures`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::app) enum PreviewSlot {
+    Grid,
+    Filmstrip,
+    Loupe,
+    Survey,
+    Compare,
+}
+
+impl PreviewSlot {
+    pub(in crate::app) const COUNT: usize = 5;
+    pub(in crate::app) const ALL: [Self; Self::COUNT] = [
+        Self::Grid,
+        Self::Filmstrip,
+        Self::Loupe,
+        Self::Survey,
+        Self::Compare,
+    ];
+    pub(in crate::app) const fn index(self) -> usize {
+        match self {
+            Self::Grid => 0,
+            Self::Filmstrip => 1,
+            Self::Loupe => 2,
+            Self::Survey => 3,
+            Self::Compare => 4,
+        }
+    }
+}
+
+/// Active thumbnail and edited-preview demand owned by one [`PreviewSlot`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) struct SlotDemand {
+    pub(in crate::app) files: HashSet<PathBuf>,
+    pub(in crate::app) photos: HashSet<PhotoId>,
+    /// Minimum cache capacity required while this consumer is visible (e.g.
+    /// Survey showing more than `KEPT` photos at once).
+    pub(in crate::app) shown_at_once: usize,
+}
+
+impl SlotDemand {
+    fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.photos.is_empty() && self.shown_at_once == 0
+    }
+    fn clear(&mut self) {
+        self.files.clear();
+        self.photos.clear();
+        self.shown_at_once = 0;
+    }
+}
+
 /// Textures kept per cache; older ones not shown are dropped first.
 const KEPT: usize = 192;
 /// Photos asked for ahead at once; looked at for it in a frame; whose edit
@@ -71,12 +123,18 @@ pub(super) struct PreviewTextures {
     /// renders of a photo opened from its copy are looked up too.
     copies: HashMap<PhotoId, PathBuf>,
     next_ticket: u64,
-    /// Photos asking for an edited preview this frame, and last frame's
-    /// as the worker sees them.
-    pub(super) edit_seen: HashSet<PhotoId>,
+    /// Active demand per consumer slot, unioned into `shown_files`,
+    /// `shown_photos` and `shown_at_once`.
+    slots: [SlotDemand; PreviewSlot::COUNT],
+    /// In-flight pass accumulators for immediate-mode consumers between
+    /// [`Self::begin_slot`] and [`Self::commit_slot`].
+    staging: [Option<SlotDemand>; PreviewSlot::COUNT],
+    /// Whether any consumer has published or cleared demand yet; until then,
+    /// `thumb_shown` stays `None` so early requests are not skipped.
+    published: bool,
     edit_wanted: Wanted,
-    /// Last frame's [`Self::thumb_seen`] as the thumbnail workers see them:
-    /// a request for a file no longer shown is skipped.
+    /// Current union of demanded files as the thumbnail workers see them:
+    /// a request for a file no longer shown in any slot is skipped.
     pub(super) thumb_shown: ShownFiles,
     /// Edited previews of photos shown queued and not yet back.
     pub(super) edits_pending: usize,
@@ -99,15 +157,12 @@ pub(super) struct PreviewTextures {
     /// Host wake callback invoked when queuing work or finishing frames.
     wake: Wake,
     pub(super) progress: Progress,
-    /// Photos one view shows at once, e.g. a large survey; never fewer
-    /// textures are kept, so none is dropped while it is shown.
-    pub(super) shown_at_once: usize,
-    /// Files whose thumbnail is shown this frame, by every view together.
-    pub(super) thumb_seen: HashSet<PathBuf>,
-    /// The files and photos shown in the last frame, by every view together
-    /// (the grid and the filmstrip below it). Never fewer textures are kept,
-    /// and these are never the ones dropped, so a grid of more cells than
-    /// [`KEPT`] doesn't drop thumbnails it shows.
+    /// Combined minimum cache capacity across active consumer slots (e.g. a
+    /// large survey); never fewer textures are kept.
+    shown_at_once: usize,
+    /// Union of files and photos currently demanded across all consumer slots.
+    /// Never fewer textures are kept, and these are never the ones dropped, so
+    /// a grid of more cells than [`KEPT`] doesn't drop thumbnails it shows.
     shown_files: HashSet<PathBuf>,
     shown_photos: HashSet<PhotoId>,
     /// The two workers, to wait for at exit.
@@ -146,7 +201,9 @@ impl PreviewTextures {
             stand_ins_failed: HashMap::new(),
             copies: HashMap::new(),
             next_ticket: 0,
-            edit_seen: HashSet::new(),
+            slots: std::array::from_fn(|_| SlotDemand::default()),
+            staging: std::array::from_fn(|_| None),
+            published: false,
             edit_wanted,
             thumb_shown,
             edits_pending: 0,
@@ -160,7 +217,6 @@ impl PreviewTextures {
             wake,
             progress: Progress::default(),
             shown_at_once: 0,
-            thumb_seen: HashSet::new(),
             shown_files: HashSet::new(),
             shown_photos: HashSet::new(),
             threads: [Some(thumbs), Some(edits)],
@@ -311,18 +367,75 @@ impl PreviewTextures {
             }
         }
     }
-    /// Hands the worker the photos shown last frame. Call once per frame.
-    pub(super) fn publish_shown(&mut self) {
-        self.shown_files = std::mem::take(&mut self.thumb_seen);
+    /// Begins collecting a fresh pass of demand for `slot` without disturbing
+    /// any other consumer slot (or `slot`'s previously committed demand until
+    /// [`Self::commit_slot`]).
+    pub(super) fn begin_slot(&mut self, slot: PreviewSlot) {
+        self.staging[slot.index()] = Some(SlotDemand::default());
+    }
+    /// Commits the demand collected for `slot` since [`Self::begin_slot`],
+    /// recording its `shown_at_once` floor and recomputing the cross-consumer
+    /// union published to workers.
+    pub(super) fn commit_slot(&mut self, slot: PreviewSlot, shown_at_once: usize) {
+        let mut demand = self.staging[slot.index()].take().unwrap_or_default();
+        demand.shown_at_once = shown_at_once;
+        self.slots[slot.index()] = demand;
+        self.recompute_demand();
+    }
+    /// Replaces `slot`'s active demand directly (for retained-mode frontends
+    /// and deterministic tests) and republishes the union across all slots.
+    pub(super) fn set_slot_demand(&mut self, slot: PreviewSlot, demand: SlotDemand) {
+        self.staging[slot.index()] = None;
+        self.slots[slot.index()] = demand;
+        self.recompute_demand();
+    }
+    /// Clears `slot`'s active and staged demand (when that view is hidden or
+    /// closed) without clobbering any other consumer slot.
+    pub(super) fn clear_slot(&mut self, slot: PreviewSlot) {
+        let idx = slot.index();
+        if self.slots[idx].is_empty() && self.staging[idx].is_none() && self.published {
+            return;
+        }
+        self.slots[idx].clear();
+        self.staging[idx] = None;
+        self.recompute_demand();
+    }
+    /// Recomputes `shown_files`, `shown_photos` and `shown_at_once` as the
+    /// union across every active (and any currently staging) consumer slot,
+    /// then publishes that union to both preview workers.
+    fn recompute_demand(&mut self) {
+        self.published = true;
+        self.shown_files.clear();
+        self.shown_photos.clear();
+        self.shown_at_once = 0;
+        for slot in &self.slots {
+            self.shown_files.extend(slot.files.iter().cloned());
+            self.shown_photos.extend(slot.photos.iter().copied());
+            self.shown_at_once = self.shown_at_once.saturating_add(slot.shown_at_once);
+        }
+        for staging in self.staging.iter().flatten() {
+            self.shown_files.extend(staging.files.iter().cloned());
+            self.shown_photos.extend(staging.photos.iter().copied());
+            self.shown_at_once = self.shown_at_once.saturating_add(staging.shown_at_once);
+        }
         *self
             .thumb_shown
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(self.shown_files.clone());
-        self.shown_photos = std::mem::take(&mut self.edit_seen);
         *self.edit_wanted.lock().unwrap() = self.shown_photos.clone();
     }
+    #[cfg(test)]
+    pub(super) fn slot_contains_photo(&self, id: PhotoId) -> bool {
+        self.slots.iter().any(|s| s.photos.contains(&id))
+            || self
+                .staging
+                .iter()
+                .flatten()
+                .any(|s| s.photos.contains(&id))
+            || self.shown_photos.contains(&id)
+    }
     /// How many textures of each kind are kept: [`KEPT`], or as many as are
-    /// shown at once.
+    /// shown at once across all active consumer slots.
     fn kept(&self) -> usize {
         KEPT.max(self.shown_at_once).max(self.shown_photos.len())
     }
@@ -433,7 +546,15 @@ impl PreviewTextures {
         self.edited_requested.remove(&id);
         self.unedited.remove(&id);
         self.stand_ins_failed.remove(&id);
-        self.edit_seen.remove(&id);
+        for slot in &mut self.slots {
+            slot.photos.remove(&id);
+        }
+        for staging in self.staging.iter_mut().flatten() {
+            staging.photos.remove(&id);
+        }
+        if self.shown_photos.remove(&id) {
+            self.edit_wanted.lock().unwrap().remove(&id);
+        }
         self.kept.remove(&id);
         self.ahead_scan.1 = 0;
     }
@@ -461,8 +582,9 @@ impl PreviewTextures {
     /// edit whose file has no embedded preview to show, such as a film
     /// scanner's DNG, whose previews are not JPEG, is developed with
     /// `defaults` instead, as Develop would open it.
-    pub(super) fn request(
+    pub(super) fn request_in(
         &mut self,
+        slot: PreviewSlot,
         photo: &Photo,
         edit: impl FnOnce() -> Option<EditSource>,
         defaults: impl FnOnce() -> EditSource,
@@ -471,9 +593,9 @@ impl PreviewTextures {
             // Shown, if not from its embedded thumbnail: not unavailable.
             self.progress.shown(&photo.path);
         } else {
-            self.request_thumbnail(&photo.path);
+            self.request_thumbnail_in(slot, &photo.path);
         }
-        self.request_edited(photo, edit);
+        self.request_edited_in(slot, photo, edit);
         // Found without an edit, now or before its thumbnail failed. Only a
         // RAW: a raster file's thumbnail was decoded from the whole file.
         if crate::storage::is_raw(&photo.path)
@@ -535,16 +657,17 @@ impl PreviewTextures {
         self.failed.clear();
         self.ask_stand_ins_again();
     }
-    pub(super) fn request_thumbnail(&mut self, path: &Path) {
-        self.thumb_seen.insert(path.to_path_buf());
-        if (self.thumbs.contains_key(path) && !self.renew.contains_key(path))
-            || self.failed.contains(path)
-        {
-            return;
+    pub(super) fn request_thumbnail_in(&mut self, slot: PreviewSlot, path: &Path) {
+        let idx = slot.index();
+        if let Some(staging) = &mut self.staging[idx] {
+            staging.files.insert(path.to_path_buf());
+        } else {
+            self.slots[idx].files.insert(path.to_path_buf());
         }
-        // The files shown this frame are published only at the next: a
-        // worker taking this one before then, queued now or earlier, makes
-        // it, not skips it.
+        self.shown_files.insert(path.to_path_buf());
+        // Preserve one-frame-lag compensation: a worker taking this file
+        // before the slot commits (whether queued now or earlier) sees it in
+        // `thumb_shown` immediately and never skips it.
         if let Some(shown) = self
             .thumb_shown
             .lock()
@@ -552,6 +675,11 @@ impl PreviewTextures {
             .as_mut()
         {
             shown.insert(path.to_path_buf());
+        }
+        if (self.thumbs.contains_key(path) && !self.renew.contains_key(path))
+            || self.failed.contains(path)
+        {
+            return;
         }
         let job = ThumbJob {
             path: path.to_path_buf(),
@@ -565,13 +693,23 @@ impl PreviewTextures {
     }
     /// Queues an edited preview for a photo with a saved or Lightroom edit.
     /// A photo without one is asked about once, until it is forgotten or (see
-    /// [`Self::request`]) its file's embedded preview fails.
-    pub(super) fn request_edited(
+    /// [`Self::request_in`]) its file's embedded preview fails.
+    pub(super) fn request_edited_in(
         &mut self,
+        slot: PreviewSlot,
         photo: &Photo,
         edit: impl FnOnce() -> Option<EditSource>,
     ) {
-        self.edit_seen.insert(photo.id);
+        let idx = slot.index();
+        if let Some(staging) = &mut self.staging[idx] {
+            staging.photos.insert(photo.id);
+        } else {
+            self.slots[idx].photos.insert(photo.id);
+        }
+        self.shown_photos.insert(photo.id);
+        // Preserve one-frame-lag compensation: a worker taking a newly queued
+        // edited preview before `commit_slot` never skips it.
+        self.edit_wanted.lock().unwrap().insert(photo.id);
         if self.edited_requested.contains_key(&photo.id) {
             return;
         }
@@ -773,4 +911,152 @@ fn oldest_not_shown<K: Eq + std::hash::Hash>(
 ) -> Option<K> {
     let at = order.iter().position(|k| !shown.contains(k))?;
     order.remove(at)
+}
+
+#[cfg(test)]
+mod demand_slot_tests {
+    use super::*;
+    use crate::app::shell::host::noop_wake;
+
+    fn test_textures() -> (tempfile::TempDir, PreviewTextures) {
+        let dir = tempfile::tempdir().unwrap();
+        let cache =
+            crate::catalog::preview_cache::Previews::new(dir.path().join("previews.sqlite3"));
+        let mut textures = PreviewTextures::with_cache(noop_wake(), cache);
+        // Replace thumbnail channel with an unconsumed buffer so workers never race tests.
+        let (tx, _rx) = mpsc::sync_channel(64);
+        textures.thumb_tx = tx;
+        (dir, textures)
+    }
+
+    fn photo(id: i64, name: &str) -> Photo {
+        Photo {
+            id: PhotoId(id),
+            filename: name.into(),
+            path: PathBuf::from(name),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn independent_consumer_slots_union_and_clear_without_clobbering_peers() {
+        let (_dir, mut cache) = test_textures();
+        let p_grid = photo(1, "grid.RAF");
+        let p_strip = photo(2, "strip.RAF");
+        let p_cmp = photo(3, "compare.RAF");
+
+        cache.begin_slot(PreviewSlot::Grid);
+        cache.request_in(
+            PreviewSlot::Grid,
+            &p_grid,
+            || None,
+            || EditSource::Defaults(Default::default()),
+        );
+        cache.commit_slot(PreviewSlot::Grid, 0);
+
+        cache.begin_slot(PreviewSlot::Filmstrip);
+        cache.request_in(
+            PreviewSlot::Filmstrip,
+            &p_strip,
+            || None,
+            || EditSource::Defaults(Default::default()),
+        );
+        cache.commit_slot(PreviewSlot::Filmstrip, 0);
+
+        cache.begin_slot(PreviewSlot::Compare);
+        cache.request_in(
+            PreviewSlot::Compare,
+            &p_cmp,
+            || None,
+            || EditSource::Defaults(Default::default()),
+        );
+        cache.commit_slot(PreviewSlot::Compare, 0);
+
+        // Union contains all three consumers.
+        let shown_files = cache.thumb_shown.lock().unwrap().clone().unwrap();
+        assert!(shown_files.contains(&p_grid.path));
+        assert!(shown_files.contains(&p_strip.path));
+        assert!(shown_files.contains(&p_cmp.path));
+        let wanted = cache.edit_wanted.lock().unwrap().clone();
+        assert!(wanted.contains(&p_grid.id));
+        assert!(wanted.contains(&p_strip.id));
+        assert!(wanted.contains(&p_cmp.id));
+
+        // Clearing Grid leaves Filmstrip and Compare intact.
+        cache.clear_slot(PreviewSlot::Grid);
+        let shown_files = cache.thumb_shown.lock().unwrap().clone().unwrap();
+        assert!(!shown_files.contains(&p_grid.path));
+        assert!(shown_files.contains(&p_strip.path));
+        assert!(shown_files.contains(&p_cmp.path));
+        let wanted = cache.edit_wanted.lock().unwrap().clone();
+        assert!(!wanted.contains(&p_grid.id));
+        assert!(wanted.contains(&p_strip.id));
+        assert!(wanted.contains(&p_cmp.id));
+
+        // Updating Filmstrip to empty via commit leaves Compare intact.
+        cache.begin_slot(PreviewSlot::Filmstrip);
+        cache.commit_slot(PreviewSlot::Filmstrip, 0);
+        let shown_files = cache.thumb_shown.lock().unwrap().clone().unwrap();
+        assert!(!shown_files.contains(&p_strip.path));
+        assert!(shown_files.contains(&p_cmp.path));
+    }
+
+    #[test]
+    fn survey_slot_preserves_shown_at_once_floor_and_contracts_when_cleared() {
+        let (_dir, mut cache) = test_textures();
+        let image = image::RgbImage::new(2, 2);
+        let mut survey = SlotDemand {
+            shown_at_once: 250,
+            ..Default::default()
+        };
+        for n in 0..250 {
+            survey.files.insert(PathBuf::from(format!("{n}.RAF")));
+            survey.photos.insert(PhotoId(n));
+        }
+        cache.set_slot_demand(PreviewSlot::Survey, survey);
+        for n in 0..250 {
+            cache.insert_thumb(PathBuf::from(format!("{n}.RAF")), &image);
+            cache.edited_requested.insert(PhotoId(n), 1);
+            cache.insert_edited(PhotoId(n), &image);
+        }
+        assert_eq!(cache.thumbs().len(), 250);
+        assert_eq!(cache.edited().len(), 250);
+
+        // Clearing Survey restores the normal KEPT (192) cap on the next insert.
+        cache.clear_slot(PreviewSlot::Survey);
+        cache.insert_thumb(PathBuf::from("300.RAF"), &image);
+        assert_eq!(cache.thumbs().len(), KEPT);
+    }
+
+    #[test]
+    fn request_in_compensates_one_frame_lag_before_commit_without_dropping_peers() {
+        let (_dir, mut cache) = test_textures();
+        let peer = photo(1, "peer.RAF");
+        let fresh = photo(2, "fresh.RAF");
+
+        cache.set_slot_demand(
+            PreviewSlot::Filmstrip,
+            SlotDemand {
+                files: HashSet::from([peer.path.clone()]),
+                photos: HashSet::from([peer.id]),
+                shown_at_once: 0,
+            },
+        );
+        // Start a Grid pass and request `fresh` without committing yet.
+        cache.begin_slot(PreviewSlot::Grid);
+        cache.request_in(
+            PreviewSlot::Grid,
+            &fresh,
+            || None,
+            || EditSource::Defaults(Default::default()),
+        );
+        // Workers immediately see BOTH the committed Filmstrip peer and the
+        // newly requested Grid photo before `commit_slot` runs.
+        let shown = cache.thumb_shown.lock().unwrap().clone().unwrap();
+        assert!(shown.contains(&peer.path));
+        assert!(shown.contains(&fresh.path));
+        let wanted = cache.edit_wanted.lock().unwrap().clone();
+        assert!(wanted.contains(&peer.id));
+        assert!(wanted.contains(&fresh.id));
+    }
 }

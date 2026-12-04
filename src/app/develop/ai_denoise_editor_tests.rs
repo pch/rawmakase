@@ -19,17 +19,18 @@ fn the_loupe_shows_only_a_finished_ai_denoise_result() -> anyhow::Result<()> {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.document.opened_at(raw);
     e.document.image_file = e.document.file.clone();
     e.view.viewport = Vec2::new(40., 40.);
     e.module = Module::Library;
-    in_edit_frame(&ctx, &mut e, |e| {
-        e.document.edit.recipe_mut().switch_ai_denoise(true)
-    });
+    e.change_edit(None, |r| r.switch_ai_denoise(true));
     e.schedule();
     assert!(e.document.ai.status().is_none(), "nothing asked for");
     let source = develop::AiSource::recover((*image).clone(), rawmakase_cancel::Cancel::NEVER)?;

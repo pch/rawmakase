@@ -99,7 +99,7 @@ fn wait_started(path: &Path) {
 fn editor(names: &[&str]) -> (tempfile::TempDir, Editor, Vec<PhotoId>, PathBuf) {
     let (dir, mut e, ids) = editor_with_catalog(names).unwrap();
     let cache = dir.path().join("previews.sqlite3");
-    e.preview_builds = PreviewBuilds::for_tests(
+    e.core.preview_builds = PreviewBuilds::for_tests(
         crate::catalog::preview_cache::Previews::new(cache.clone()),
         test_render,
     );
@@ -113,7 +113,12 @@ fn settle(e: &mut Editor) {
     let until = Instant::now() + Duration::from_secs(20);
     loop {
         e.poll_preview_builds();
-        if !e.preview_builds.progress().is_some_and(|p| p.running()) {
+        if !e
+            .core
+            .preview_builds
+            .progress()
+            .is_some_and(|p| p.running())
+        {
             // The last result may still be on its way.
             std::thread::sleep(Duration::from_millis(5));
             e.poll_preview_builds();
@@ -201,7 +206,7 @@ fn only_stale_raws_and_edited_files_of_the_selection_are_built() {
     assert_eq!(renders_of(&path_of(&e, edited)), 1);
     assert!(fresh(&cache, &e, b));
     assert!(fresh(&cache, &e, edited));
-    let progress = e.preview_builds.progress().unwrap();
+    let progress = e.core.preview_builds.progress().unwrap();
     assert_eq!((progress.done, progress.total), (3, 3));
     assert!(progress.failed.is_empty());
 }
@@ -213,7 +218,7 @@ fn a_replaced_raw_with_a_saved_edit_fails_as_protected_and_stores_nothing() {
     std::fs::write(path_of(&e, ids[0]), b"another photo, same name").unwrap();
     e.build_previews(&ids, PreviewKind::Standard).unwrap();
     settle(&mut e);
-    let progress = e.preview_builds.progress().unwrap();
+    let progress = e.core.preview_builds.progress().unwrap();
     assert_eq!(progress.failed.len(), 1);
     assert!(progress.failed[0].1.contains("protected"), "{progress:?}");
     assert!(!fresh(&cache, &e, ids[0]));
@@ -224,7 +229,7 @@ fn a_failure_or_a_panic_fails_one_photo_and_the_next_still_builds() {
     let (_dir, mut e, ids, cache) = editor(&["fail.ARW", "good.ARW", "panic.ARW"]);
     e.build_previews(&ids, PreviewKind::Standard).unwrap();
     settle(&mut e);
-    let progress = e.preview_builds.progress().unwrap();
+    let progress = e.core.preview_builds.progress().unwrap();
     let mut failed: Vec<&str> = progress.failed.iter().map(|(n, _)| n.as_str()).collect();
     failed.sort();
     assert_eq!(failed, ["fail.ARW", "panic.ARW"]);
@@ -242,7 +247,7 @@ fn a_failure_or_a_panic_fails_one_photo_and_the_next_still_builds() {
         .unwrap();
     e.build_previews(&[again], PreviewKind::Standard).unwrap();
     settle(&mut e);
-    assert_eq!(e.preview_builds.progress().unwrap().failed.len(), 1);
+    assert_eq!(e.core.preview_builds.progress().unwrap().failed.len(), 1);
 }
 
 #[test]
@@ -250,11 +255,11 @@ fn cancel_during_a_render_stores_nothing_and_drops_the_rest() {
     let (_dir, mut e, ids, cache) = editor(&["slow-cancel.ARW", "z-after.ARW"]);
     e.build_previews(&ids, PreviewKind::Standard).unwrap();
     wait_started(&path_of(&e, ids[0]));
-    e.preview_builds.builder.as_ref().unwrap().cancel();
+    e.core.preview_builds.builder.as_ref().unwrap().cancel();
     settle(&mut e);
     assert!(!fresh(&cache, &e, ids[0]));
     assert_eq!(renders_of(&path_of(&e, ids[1])), 0);
-    assert!(e.preview_builds.progress().unwrap().failed.is_empty());
+    assert!(e.core.preview_builds.progress().unwrap().failed.is_empty());
 }
 
 #[test]
@@ -710,8 +715,8 @@ fn profiled(width: u32, height: u32) -> (crate::camera_data::CameraImage, Recipe
 fn builds_and_exports_render_through_one_backend() {
     let (_dir, e, _) = editor_with_catalog(&["a.ARW"]).unwrap();
     assert!(Arc::ptr_eq(
-        &e.core.export_backend,
-        &e.preview_builds.backend
+        e.core.export_backend(),
+        e.core.preview_builds.backend()
     ));
 }
 
@@ -989,7 +994,7 @@ fn cancel_drops_refreshes_not_yet_looked_at() {
     // While a builds, b's edit changes; then everything is cancelled.
     save_edit(&mut e, b, 1.);
     e.refresh_previews(&[b]);
-    e.preview_builds.builder.as_ref().unwrap().cancel();
+    e.core.preview_builds.builder.as_ref().unwrap().cancel();
     settle(&mut e);
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(renders_of(&path_of(&e, b)), 1);
@@ -1116,27 +1121,19 @@ fn a_new_discard_setting_replaces_the_expiry_not_run_yet() {
     e.build_previews(&ids, PreviewKind::Standard).unwrap();
     wait_started(&path);
     let expiries = |e: &Editor| {
-        let state = e
+        e.core
             .preview_builds
             .builder
             .as_ref()
             .unwrap()
-            .shared
-            .state
-            .lock()
-            .unwrap();
-        state
-            .ops
-            .iter()
-            .filter(|op| matches!(op, Op::Expire(..)))
-            .count()
+            .expiry_count()
     };
-    e.preview_builds.discard_one_to_one_after = Some(1);
+    e.core.preview_builds.discard_one_to_one_after = Some(1);
     e.expire_previews();
-    e.preview_builds.discard_one_to_one_after = Some(30);
+    e.core.preview_builds.discard_one_to_one_after = Some(30);
     e.expire_previews();
     assert_eq!(expiries(&e), 1);
-    e.preview_builds.discard_one_to_one_after = None;
+    e.core.preview_builds.discard_one_to_one_after = None;
     e.expire_previews();
     assert_eq!(expiries(&e), 0);
     release(&path);
@@ -1222,7 +1219,7 @@ fn quitting_while_space_is_given_back_ends_in_time() {
     // Timed on its own: the rest of quitting (the catalog's save, the other
     // workers) is no faster for it, and slow on a busy Windows runner.
     let started = Instant::now();
-    let worker = crate::app::task::Stopping::new(e.preview_builds.close());
+    let worker = crate::app::task::Stopping::new(e.core.preview_builds.close());
     let stopped = crate::app::task::wait_for(vec![worker], Duration::from_secs(3));
     let worker = started.elapsed();
     let waited = e.exit_within(Duration::from_secs(3));
@@ -1249,7 +1246,7 @@ fn a_build_keeps_its_request_through_an_expiry_while_it_waited() {
         .clone();
     e.build_previews(&ids, PreviewKind::OneToOne).unwrap();
     // As if the setting changed before the build ran: the request is forgotten.
-    e.preview_builds.discard_one_to_one_after = Some(1);
+    e.core.preview_builds.discard_one_to_one_after = Some(1);
     e.expire_previews();
     settle(&mut e);
     let until = Instant::now() + Duration::from_secs(10);
@@ -1341,24 +1338,6 @@ fn the_status_says_what_skipped_photos_were() {
     );
 }
 
-/// A refresh that finds nothing stale (an edit saved on leaving a photo)
-/// starts no build, so a finished build's failures stay listed until
-/// dismissed; a refresh that queues photos starts a new count.
-#[test]
-fn a_refresh_with_nothing_to_build_keeps_the_last_failures() {
-    let mut state = State {
-        progress: Progress {
-            done: 2,
-            total: 2,
-            failed: vec![("a.ARW".into(), "unreadable".into())],
-        },
-        ..Default::default()
-    };
-    assert_eq!(state.enqueue(Vec::new()), 0);
-    assert_eq!(state.progress.failed.len(), 1, "{:?}", state.progress);
-    assert_eq!((state.progress.done, state.progress.total), (2, 2));
-}
-
 /// A refresh that queues photos wakes the interface, which paces other work
 /// by whether builds run and shows their progress, before the first of them
 /// finishes.
@@ -1368,7 +1347,7 @@ fn a_refresh_that_queues_photos_wakes_the_interface() {
     let path = path_of(&e, ids[0]);
     let woken = Arc::new(AtomicUsize::new(0));
     let count = woken.clone();
-    e.preview_builds.builder = Some(Builder::start(
+    e.core.preview_builds.builder = Some(Builder::start(
         crate::catalog::preview_cache::Previews::new(cache),
         test_render,
         Arc::new(ExportBackend::cpu_only()),
@@ -1393,7 +1372,7 @@ fn a_refresh_that_queues_photos_wakes_the_interface() {
     save_edit(&mut e, ids[0], 1.);
     e.refresh_previews(&ids);
     wait_starts(&path, 2);
-    assert!(e.preview_builds.running());
+    assert!(e.core.preview_builds.running());
     // Woken by the refresh while its build is held, not after it.
     wait_woken(2);
     assert_eq!(woken.load(Ordering::SeqCst), 2);

@@ -51,14 +51,14 @@ fn input_of(answer: &Value) -> ViewerInput {
 
 /// That nothing was sent, nor is being read to be sent.
 fn nothing_sent(e: &Editor) {
-    assert!(!e.extensions.working(ID));
-    assert!(!e.extensions.reading());
+    assert!(!e.core.extensions.working(ID));
+    assert!(!e.core.extensions.reading());
 }
 
 /// One Develop frame with `events`, taking its keys.
 fn frame(e: &mut Editor, events: Vec<egui::Event>) {
     let ctx = e.context.clone();
-    let edit = e.begin_develop_frame();
+    e.ensure_aspect_read();
     let mut output = ctx.run_ui(
         egui::RawInput {
             events,
@@ -67,10 +67,7 @@ fn frame(e: &mut Editor, events: Vec<egui::Event>) {
         |ui| e.develop_shortcuts(ui.ctx()),
     );
     output.textures_delta.clear();
-    e.finish_edit_frame(
-        edit,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
+    e.reconcile_view();
 }
 
 /// One Develop frame as the window draws it, in order: the shortcuts, then
@@ -88,7 +85,6 @@ fn photo_frame(e: &mut Editor, events: Vec<egui::Event>) {
             .into(),
         );
     }
-    let edit = e.begin_develop_frame();
     let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -104,10 +100,7 @@ fn photo_frame(e: &mut Editor, events: Vec<egui::Event>) {
         },
     );
     output.textures_delta.clear();
-    e.finish_edit_frame(
-        edit,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
+    e.reconcile_view();
 }
 
 /// A press and a release of the primary button at `at`, each in a frame of
@@ -239,7 +232,7 @@ fn a_prompt_is_sent_at_each_change_one_at_a_time() {
     e.command_input_click([0.5, 0.5], false);
     nothing_sent(&e);
     e.command_input_click([0.25, 0.5], true);
-    assert!(e.extensions.working(ID));
+    assert!(e.core.extensions.working(ID));
     // Ignored while it runs, not queued: neither a click nor a box.
     e.command_input_click([0.75, 0.5], true);
     e.command_input_drag([0.1, 0.1], [0.9, 0.9]);
@@ -351,7 +344,7 @@ fn a_crash_or_disabling_the_extension_ends_it() {
     // Disabled while collecting, before anything was sent.
     begin(&mut e, "pick-points");
     e.command_input_click([0.5, 0.5], true);
-    e.extensions.set_enabled(ID, false).unwrap();
+    e.core.extensions.set_enabled(ID, false).unwrap();
     e.end_command_input_when_stale();
     assert!(e.command_input().is_none());
     e.command_input_done();
@@ -380,7 +373,8 @@ fn it_needs_a_photo_in_develop_and_collects_no_brush() {
     }
     // A manifest of API 1 that declares brush loads; its command doesn't run.
     assert!(
-        e.extensions
+        e.core
+            .extensions
             .get(ID)
             .unwrap()
             .manifest
@@ -396,7 +390,10 @@ fn it_needs_a_photo_in_develop_and_collects_no_brush() {
     assert!(error.message.contains("brush"), "{}", error.message);
     assert!(e.command_input().is_none());
     nothing_sent(&e);
-    assert!(!e.extensions.get(ID).unwrap().running(), "nothing started");
+    assert!(
+        !e.core.extensions.get(ID).unwrap().running(),
+        "nothing started"
+    );
 }
 
 #[test]
@@ -427,14 +424,18 @@ fn the_host_sends_only_valid_input_of_the_declared_kind() {
     ];
     for (command, input) in refused {
         assert!(
-            e.extensions
+            e.core
+                .extensions
                 .run_command(ID, command, None, input.clone(), RunBy::Button)
                 .is_err(),
             "{command} {input:?}"
         );
     }
     nothing_sent(&e);
-    assert!(!e.extensions.get(ID).unwrap().running(), "nothing started");
+    assert!(
+        !e.core.extensions.get(ID).unwrap().running(),
+        "nothing started"
+    );
 }
 
 #[test]
@@ -445,14 +446,17 @@ fn another_command_running_holds_back_only_a_prompt() {
     photo_frame(&mut e, vec![]);
     e.run_extension_command(&format!("{ID}/hang"), RunBy::Button)
         .unwrap();
-    assert_eq!(e.extensions.commands_in_flight(ID), ["hang"]);
+    assert_eq!(e.core.extensions.commands_in_flight(ID), ["hang"]);
     let middle = egui::Pos2::new(100., 100.);
     // A point, through the pointer: sent at once, to wait behind `hang` in
     // the program as any command does.
     begin(&mut e, "pick-point");
     click_at(&mut e, middle, vec![]);
     assert!(e.command_input().is_none());
-    assert_eq!(e.extensions.commands_in_flight(ID), ["hang", "pick-point"]);
+    assert_eq!(
+        e.core.extensions.commands_in_flight(ID),
+        ["hang", "pick-point"]
+    );
     // Points, sent at Enter.
     begin(&mut e, "pick-points");
     click_at(&mut e, middle, vec![]);
@@ -460,7 +464,7 @@ fn another_command_running_holds_back_only_a_prompt() {
     photo_frame(&mut e, vec![key(egui::Key::Enter)]);
     assert!(e.command_input().is_none());
     assert_eq!(
-        e.extensions.commands_in_flight(ID),
+        e.core.extensions.commands_in_flight(ID),
         ["hang", "pick-point", "pick-points"]
     );
     // A box, at the end of its drag.
@@ -472,7 +476,7 @@ fn another_command_running_holds_back_only_a_prompt() {
     );
     assert!(e.command_input().is_none());
     assert_eq!(
-        e.extensions.commands_in_flight(ID),
+        e.core.extensions.commands_in_flight(ID),
         ["hang", "pick-box", "pick-point", "pick-points"]
     );
     // A prompt waits: its clicks are ignored while a command runs.
@@ -480,7 +484,7 @@ fn another_command_running_holds_back_only_a_prompt() {
     click_at(&mut e, middle, vec![]);
     assert_eq!(e.command_input().unwrap().clicks(), 0);
     assert_eq!(
-        e.extensions.commands_in_flight(ID),
+        e.core.extensions.commands_in_flight(ID),
         ["hang", "pick-box", "pick-point", "pick-points"]
     );
 }

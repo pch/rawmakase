@@ -48,21 +48,22 @@ impl Editor {
     fn reload_saved_curves(&mut self, store: &SavedCurves) {
         let list = store.list();
         if let Some(error) = list.errors.first() {
-            self.messages.fail(format!("Point curve not read: {error}"));
+            self.core
+                .messages
+                .fail(format!("Point curve not read: {error}"));
         }
         self.curves.saved = Some(list.curves);
     }
-    /// Carries out a choice from the Point Curve menu.
+    /// Carries out a choice from the Point Curve menu as one History step.
     pub(in crate::app) fn choose_point_curve(&mut self, choice: CurveChoice) {
-        let before = self.document.edit.recipe().clone();
-        let r = self.document.edit.recipe_mut();
+        let mut draft = self.document.edit.recipe().clone();
         let name = match choice {
             CurveChoice::Builtin(curve) => {
-                curve.apply(r);
+                curve.apply(&mut draft);
                 curve.name().to_string()
             }
             CurveChoice::Saved(saved) => {
-                saved.curve.apply(r);
+                saved.curve.apply(&mut draft);
                 saved.name
             }
             CurveChoice::Save => {
@@ -75,12 +76,12 @@ impl Editor {
         };
         // On, as any change to the panel turns it on, even when the curve was already
         // this one.
-        r.panels.set(Panel::ToneCurve, PanelState::On);
-        // A choice that changes nothing is no step, and must not name the next one.
-        // Named through the frame, as a control's step is, so a wheel resize still
-        // pending is recorded under its own name first.
-        if *r != before {
-            self.step_name.name("Point Curve".into(), name);
+        draft.panels.set(Panel::ToneCurve, PanelState::On);
+        if draft != *self.document.edit.recipe() {
+            self.change_edit(
+                Some(crate::app::history::Step::new("Point Curve", name)),
+                |r| *r = draft,
+            );
         }
     }
     /// Whether the Save Point Curve window is open.
@@ -164,18 +165,21 @@ impl Editor {
         match store.save(name, &curve) {
             Ok(_) => {
                 let saved = format!("Point curve {} saved", name.trim());
-                self.messages.clear_line();
+                self.core.messages.clear_line();
                 self.reload_saved_curves(store);
                 // A curve the reload could not read is said too.
-                if self.messages.line().is_empty() {
-                    self.messages.done(saved);
+                if self.core.messages.line().is_empty() {
+                    self.core.messages.done(saved);
                 } else {
                     // The curve not read has its own card.
-                    let line = format!("{saved}. {}", self.messages.line());
-                    self.messages.note(line);
+                    let line = format!("{saved}. {}", self.core.messages.line());
+                    self.core.messages.note(line);
                 }
             }
-            Err(e) => self.messages.fail(format!("Point curve not saved: {e:#}")),
+            Err(e) => self
+                .core
+                .messages
+                .fail(format!("Point curve not saved: {e:#}")),
         }
     }
 }
@@ -199,12 +203,7 @@ mod tests {
             .panels
             .set(Panel::ToneCurve, PanelState::Off);
         let before = e.document.edit.recipe().clone();
-        let frame = e.begin_edit_frame();
         e.choose_point_curve(CurveChoice::Builtin(BuiltinCurve::MediumContrast));
-        e.finish_edit_frame(
-            frame,
-            crate::app::develop::editing::frame_input_from_ctx(&ctx),
-        );
         let r = e.document.edit.recipe();
         assert_eq!(r.curve, BuiltinCurve::MediumContrast.curve());
         assert_eq!(r.panels.state(Panel::ToneCurve), PanelState::On);
@@ -224,31 +223,16 @@ mod tests {
             .setup_mut()
             .panels
             .set(Panel::ToneCurve, PanelState::Off);
-        let frame = e.begin_edit_frame();
         e.choose_point_curve(CurveChoice::Builtin(BuiltinCurve::MediumContrast));
-        e.finish_edit_frame(
-            frame,
-            crate::app::develop::editing::frame_input_from_ctx(&ctx),
-        );
         let r = e.document.edit.recipe();
         assert_eq!(r.panels.state(Panel::ToneCurve), PanelState::On);
         let (steps, applied) = e.document.edit.history().steps();
         assert_eq!((applied, steps[0].name.as_str()), (1, "Point Curve"));
         // Once more, with nothing to change: no step, and the next edit keeps its
         // own name.
-        let frame = e.begin_edit_frame();
         e.choose_point_curve(CurveChoice::Builtin(BuiltinCurve::MediumContrast));
-        e.finish_edit_frame(
-            frame,
-            crate::app::develop::editing::frame_input_from_ctx(&ctx),
-        );
         assert_eq!(e.document.edit.history().steps().1, 1);
-        let frame = e.begin_edit_frame();
-        e.document.edit.setup_mut().exposure = 0.5;
-        e.finish_edit_frame(
-            frame,
-            crate::app::develop::editing::frame_input_from_ctx(&ctx),
-        );
+        e.change_edit(None, |r| r.exposure = 0.5);
         let (steps, applied) = e.document.edit.history().steps();
         assert_eq!(applied, 2);
         assert_ne!(steps[1].name, "Point Curve");
@@ -274,7 +258,7 @@ mod tests {
             vec![[0., 0.], [128. / 255., 153. / 255.], [1., 1.]];
         let saved_recipe = e.document.edit.recipe().clone();
         e.save_point_curve(&store, "Green Lift");
-        assert_eq!(e.messages.line(), "Point curve Green Lift saved");
+        assert_eq!(e.core.messages.line(), "Point curve Green Lift saved");
         let saved = e.saved_curves();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].name, "Green Lift");
@@ -282,33 +266,31 @@ mod tests {
         std::fs::write(store.dir.join("Broken.xmp"), "<not xmp").unwrap();
         e.save_point_curve(&store, "Other");
         assert!(
-            e.messages.line().starts_with("Point curve Other saved"),
+            e.core
+                .messages
+                .line()
+                .starts_with("Point curve Other saved"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
         assert!(
-            e.messages.line().contains("Broken.xmp"),
+            e.core.messages.line().contains("Broken.xmp"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
         std::fs::remove_file(store.dir.join("Broken.xmp")).unwrap();
         // Saving again under the same name keeps the first.
         e.save_point_curve(&store, "Green Lift");
         assert!(
-            e.messages.line().contains("already saved"),
+            e.core.messages.line().contains("already saved"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
 
         e.document
             .edit
             .replace(crate::model::recipe::Recipe::default());
-        let frame = e.begin_edit_frame();
         e.choose_point_curve(CurveChoice::Saved(saved[0].clone()));
-        e.finish_edit_frame(
-            frame,
-            crate::app::develop::editing::frame_input_from_ctx(&ctx),
-        );
         let r = e.document.edit.recipe();
         assert_eq!(r.curve, saved_recipe.curve);
         assert_eq!(r.effects.channels, saved_recipe.effects.channels);

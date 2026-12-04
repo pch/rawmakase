@@ -212,7 +212,7 @@ impl Library {
         let Some(id) = self.compare.id(self.compare.active) else {
             return Ok(());
         };
-        let recorded = self.done.len();
+        let recorded = self.changes.metadata.len();
         self.edit_metadata(id, edit, false)?;
         // The selection the edit left is Compare's own to reconcile, not
         // another command's to follow.
@@ -226,8 +226,8 @@ impl Library {
         self.sync_compare_selection();
         // Redo returns to the pair the edit left.
         let place = self.place();
-        if self.done.len() > recorded
-            && let Some(command) = self.done.last_mut()
+        if self.changes.metadata.len() > recorded
+            && let Some(command) = self.changes.metadata.last_mut()
         {
             command.place_after = place;
         }
@@ -379,9 +379,13 @@ impl Library {
                 Rect::from_min_size(inner.min + Vec2::new(half.x + MARGIN, 0.), half),
             ),
         ];
+        self.begin_preview_slot(super::PreviewSlot::Compare);
+        self.begin_screen_slot(super::ScreenSlot::Compare);
         for (side, rect) in panes {
             self.compare_pane(ui, side, rect);
         }
+        self.commit_preview_slot(super::PreviewSlot::Compare, 0);
+        self.commit_screen_slot(super::ScreenSlot::Compare);
         Action::None
     }
     fn compare_toolbar(&mut self, ui: &mut egui::Ui) {
@@ -439,6 +443,14 @@ impl Library {
             self.activate(side);
         }
         let active = self.compare.active == side;
-        self.stage_photo(ui, rect, &photo, Some(side.name()), active);
+        self.stage_photo(
+            ui,
+            rect,
+            &photo,
+            Some(side.name()),
+            active,
+            super::PreviewSlot::Compare,
+            super::ScreenSlot::Compare,
+        );
     }
 }

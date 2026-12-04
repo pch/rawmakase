@@ -153,27 +153,7 @@ fn nodes(
     out
 }
 
-/// A collection or set as the control protocol lists it
-/// ([`super::Library::listed_collections`]).
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
-pub(in crate::app) struct ListedCollection {
-    pub id: CollectionId,
-    pub name: String,
-    /// `set`, `collection` or `smart`.
-    pub kind: &'static str,
-    /// The set it is in; `None` at the top.
-    pub parent_id: Option<CollectionId>,
-    /// How many photos it shows: a set every photo of the collections in
-    /// it, each once. `None` for a smart collection whose photos aren't
-    /// known yet, or can't be.
-    pub photos: Option<usize>,
-    /// Whether photos can be added to it and taken out of it.
-    pub takes_photos: bool,
-    /// For a smart collection: `ready`, `pending` while its photos are
-    /// worked out, or `unsupported` when its rules can't be evaluated.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub smart: Option<&'static str>,
-}
+pub(in crate::app) use super::place::ListedCollection;
 
 impl super::Library {
     /// The collections and sets as the panel shows them, in its order, each

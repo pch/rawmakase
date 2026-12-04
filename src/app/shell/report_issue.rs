@@ -114,7 +114,7 @@ impl Editor {
             let probe = report.probe.clone();
             crate::app::task::spawn(
                 self.tx.clone(),
-                self.context.clone(),
+                self.core.wake.clone(),
                 move |events| {
                     let system = Box::new(probe());
                     let _ = events.send(Event::SystemProbed { generation, system });
@@ -168,10 +168,11 @@ impl Editor {
     /// Whether anything runs that a report should mention: a foreground
     /// task, a catalog opening, an export, a preview build or a folder scan.
     fn background_work(&self) -> bool {
-        self.activity.is_busy()
-            || self.core.catalog_work.is_some()
+        self.core.activity.is_busy()
+            || self.core.catalog_work().is_some()
             || self.exporting()
             || self
+                .core
                 .preview_builds
                 .progress()
                 .is_some_and(|progress| progress.running())
@@ -571,7 +572,7 @@ mod tests {
         let (_dir, mut e, _) = editor_with_catalog(&["one.ARW"])?;
         e.onboarding.visible = false;
         e.report_issue_test_probe();
-        assert!(e.activity.begin_folder_change());
+        assert!(e.core.activity.begin_folder_change());
         frame(&mut e, vec![]);
         // The shortcuts, beside it, are disabled while the folder changes.
         let shortcuts = format!(
@@ -631,8 +632,8 @@ mod tests {
         assert!(text(&e).contains("Background task: none\n"));
         e.close_report_issue();
         // A catalog opening, which leaves the window's activity idle.
-        e.core.catalog_work = Some("Opening".into());
-        assert!(!e.activity.is_busy());
+        e.core.set_catalog_work(Some("Opening".into()));
+        assert!(!e.core.activity.is_busy());
         e.open_report_issue();
         assert!(text(&e).contains("Background task: running\n"));
         Ok(())

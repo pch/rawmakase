@@ -94,7 +94,7 @@ fn delete_offers_the_trash_and_the_catalog_and_tab_twice_trashes() -> anyhow::Re
     tap(&mut e, Key::Tab, Modifiers::NONE);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(trash.join("a.RAF").is_file() && trash.join("b.RAF").is_file());
     assert!(
         trash.join("a.RAF.xmp").is_file(),
@@ -102,7 +102,7 @@ fn delete_offers_the_trash_and_the_catalog_and_tab_twice_trashes() -> anyhow::Re
     );
     assert!(d.path().join("photos/c.RAF").is_file());
     assert_eq!(ids_left(&e), vec![id(&e, "c.RAF")]);
-    assert_eq!(e.messages.line(), "Moved 2 photos to the Trash");
+    assert_eq!(e.core.messages.line(), "Moved 2 photos to the Trash");
     Ok(())
 }
 
@@ -124,7 +124,7 @@ fn delete_then_tab_once_only_removes_from_the_catalog() -> anyhow::Result<()> {
     assert!(d.path().join("photos/a.RAF").is_file(), "the file stays");
     assert!(!trash.join("a.RAF").exists());
     assert_eq!(ids_left(&e), vec![id(&e, "b.RAF")]);
-    assert_eq!(e.messages.line(), "Removed 1 photo from the catalog");
+    assert_eq!(e.core.messages.line(), "Removed 1 photo from the catalog");
     Ok(())
 }
 
@@ -228,7 +228,7 @@ fn delete_rejected_with_none_rejected_says_so() -> anyhow::Result<()> {
     tap(&mut e, Key::Delete, Modifiers::COMMAND);
     settle(&mut e);
     assert!(!e.file_ops.confirming());
-    assert_eq!(e.messages.line(), "No rejected photos here");
+    assert_eq!(e.core.messages.line(), "No rejected photos here");
     Ok(())
 }
 
@@ -246,17 +246,17 @@ fn a_volume_with_no_trash_keeps_the_file_and_the_photo() -> anyhow::Result<()> {
     tap(&mut e, Key::Tab, Modifiers::NONE);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/a.RAF").is_file());
     assert_eq!(ids_left(&e).len(), 2);
     assert!(
-        e.messages.line().contains("has no Trash")
-            && e.messages.line().contains(&format!(
+        e.core.messages.line().contains("has no Trash")
+            && e.core.messages.line().contains(&format!(
                 "Delete it in {} if you're sure",
                 crate::platform::reveal::MANAGER
             )),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     Ok(())
 }
@@ -424,12 +424,12 @@ fn delete_on_a_drive_without_a_trash_asks_twice_before_deleting_permanently() ->
     tap(&mut e, Key::Tab, Modifiers::NONE);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(!d.path().join("photos/a.RAF").exists());
     assert!(!d.path().join("photos/a.RAF.xmp").exists());
     assert!(d.path().join("photos/b.RAF").is_file());
     assert_eq!(ids_left(&e), vec![b]);
-    assert_eq!(e.messages.line(), "Deleted 1 photo permanently");
+    assert_eq!(e.core.messages.line(), "Deleted 1 photo permanently");
     Ok(())
 }
 
@@ -447,7 +447,7 @@ fn delete_on_a_drive_without_a_trash_can_still_only_remove_from_the_catalog() ->
     settle(&mut e);
     assert!(d.path().join("photos/a.RAF").is_file(), "the file stays");
     assert_eq!(ids_left(&e), vec![id(&e, "b.RAF")]);
-    assert_eq!(e.messages.line(), "Removed 1 photo from the catalog");
+    assert_eq!(e.core.messages.line(), "Removed 1 photo from the catalog");
     Ok(())
 }
 
@@ -468,7 +468,7 @@ fn move_to_trash_on_a_drive_without_a_trash_asks_to_delete_permanently() -> anyh
     assert!(!d.path().join("photos/a.RAF").exists());
     assert!(!d.path().join("photos/b.RAF").exists());
     assert!(ids_left(&e).is_empty());
-    assert_eq!(e.messages.line(), "Deleted 2 photos permanently");
+    assert_eq!(e.core.messages.line(), "Deleted 2 photos permanently");
     Ok(())
 }
 

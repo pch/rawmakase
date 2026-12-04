@@ -92,7 +92,7 @@ impl Library {
             return Ok(());
         };
         let surveyed = self.surveyed();
-        let recorded = self.done.len();
+        let recorded = self.changes.metadata.len();
         self.edit_metadata(id, edit, false)?;
         let shown = |library: &Self, id: &PhotoId| {
             library
@@ -114,8 +114,8 @@ impl Library {
         }
         // Undo and redo return to the survey as the edit left it.
         let place = self.place();
-        if self.done.len() > recorded
-            && let Some(command) = self.done.last_mut()
+        if self.changes.metadata.len() > recorded
+            && let Some(command) = self.changes.metadata.last_mut()
         {
             command.place_after = place;
         }
@@ -172,14 +172,17 @@ impl Library {
         ui.allocate_rect(area, egui::Sense::hover());
         ui.painter().rect_filled(area, 0., palette.photo_backdrop());
         let ids = self.shown_surveyed();
-        // The previews of every photo shown stay while they are shown.
-        self.cache.shown_at_once = ids.len();
+        self.begin_preview_slot(super::PreviewSlot::Survey);
+        self.begin_screen_slot(super::ScreenSlot::Survey);
         for (id, rect) in ids
             .iter()
             .zip(tiles(area.shrink(MARGIN), ids.len(), self.aspect(&ids)))
         {
             self.survey_tile(ui, *id, rect);
         }
+        // The previews of every photo shown stay while they are shown.
+        self.commit_preview_slot(super::PreviewSlot::Survey, ids.len());
+        self.commit_screen_slot(super::ScreenSlot::Survey);
         Action::None
     }
     /// The photos' usual shape, width over height, from their previews; 3:2
@@ -239,7 +242,15 @@ impl Library {
             egui::Sense::click(),
         );
         let active = self.selection.active == Some(id);
-        let shown = self.stage_photo(ui, rect, &photo, None, active);
+        let shown = self.stage_photo(
+            ui,
+            rect,
+            &photo,
+            None,
+            active,
+            super::PreviewSlot::Survey,
+            super::ScreenSlot::Survey,
+        );
         // The × shows on the hovered photo while more than one is surveyed.
         let mut dropped = false;
         if let Some(at) = shown

@@ -55,7 +55,6 @@ fn red_eye_tool_adds_moves_and_deletes_one_history_step_each() {
         .set_tool(crate::app::develop::state::Tool::RedEye);
     editor.view.red_eye.size = 0.06;
     let mut frame = |events: Vec<egui::Event>| {
-        let edit = editor.begin_edit_frame();
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.))),
@@ -67,17 +66,14 @@ fn red_eye_tool_adds_moves_and_deletes_one_history_step_each() {
                 editor.viewport_ui(ui);
             },
         );
-        editor.finish_edit_frame(
-            edit,
-            crate::app::develop::editing::frame_input_from_ctx(&ctx),
-        );
+        editor.reconcile_view();
         output.textures_delta.clear();
         let (steps, applied) = editor.document.edit.history().steps();
         let names: Vec<String> = steps[..applied].iter().map(|s| s.name.clone()).collect();
         (
             editor.document.edit.recipe().red_eye.clone(),
             names,
-            editor.messages.line().to_string(),
+            editor.core.messages.line().to_string(),
         )
     };
     let button = |pos, pressed| egui::Event::PointerButton {
@@ -231,7 +227,13 @@ fn pet_eye_type_finds_a_glowing_pupil_and_adds_a_catchlight() {
     // Red Eye finds nothing red there.
     in_edit_frame(&ctx, &mut editor, |e| e.add_red_eye([0.5, 0.5], 0.15));
     assert!(editor.document.edit.recipe().red_eye.is_empty());
-    assert!(editor.messages.line().contains("Unable to find red eye"));
+    assert!(
+        editor
+            .core
+            .messages
+            .line()
+            .contains("Unable to find red eye")
+    );
     editor.view.red_eye.pet = crate::model::red_eye::EyeType::Pet;
     in_edit_frame(&ctx, &mut editor, |e| e.add_red_eye([0.5, 0.5], 0.15));
     let eyes = &editor.document.edit.recipe().red_eye;
@@ -337,9 +339,13 @@ fn red_eye_tool_refuses_a_red_area_too_large_to_be_a_pupil() {
     in_edit_frame(&ctx, &mut editor, |e| e.add_red_eye([0.5, 0.5], 0.48));
     assert!(editor.document.edit.recipe().red_eye.is_empty());
     assert!(
-        editor.messages.line().contains("Unable to find red eye"),
+        editor
+            .core
+            .messages
+            .line()
+            .contains("Unable to find red eye"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
     editor.document.edit.recipe().validate().unwrap();
 }
@@ -390,12 +396,9 @@ fn the_drawer_leaves_a_fitted_catchlight_and_history_alone() {
         };
         op.fit_catchlight();
         op.validate().unwrap();
-        in_edit_frame(&ctx, &mut editor, |e| {
-            e.document.edit.recipe_mut().red_eye.push(op.clone());
-            e.select_red_eye(Some(0));
-        });
+        editor.change_edit(None, |r| r.red_eye.push(op.clone()));
+        editor.select_red_eye(Some(0));
         let drawer = |editor: &mut Editor| {
-            let edit = editor.begin_edit_frame();
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.))),
@@ -403,10 +406,7 @@ fn the_drawer_leaves_a_fitted_catchlight_and_history_alone() {
                 },
                 |ui| editor.red_eye_panel(ui),
             );
-            editor.finish_edit_frame(
-                edit,
-                crate::app::develop::editing::frame_input_from_ctx(&ctx),
-            );
+            editor.reconcile_view();
             output.textures_delta.clear();
             let (steps, applied) = editor.document.edit.history().steps();
             (
@@ -417,9 +417,7 @@ fn the_drawer_leaves_a_fitted_catchlight_and_history_alone() {
         };
         // Undo a change, as the menu does between frames, back to the catchlight as
         // first fitted: the next frame keeps it and Redo still has the change.
-        in_edit_frame(&ctx, &mut editor, |e| {
-            e.document.edit.recipe_mut().red_eye[0].pupil_size = 0.7;
-        });
+        editor.change_edit(None, |r| r.red_eye[0].pupil_size = 0.7);
         assert_eq!(editor.document.edit.history().steps().0.len(), 2);
         editor.undo();
         assert_eq!(drawer(&mut editor), (op.clone(), 1, 2), "at {correlation}");

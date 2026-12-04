@@ -49,12 +49,8 @@ fn a_mask_brush_paints_live_and_preserves_the_overlay_choice() {
                 ..Default::default()
             },
             |ui| {
-                let frame = editor.begin_edit_frame();
                 editor.viewport_ui(ui);
-                editor.finish_edit_frame(
-                    frame,
-                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
-                );
+                editor.reconcile_view();
             },
         );
         output.textures_delta.clear();
@@ -267,12 +263,8 @@ fn dragging_a_mask_pin_moves_the_mask() {
                 ..Default::default()
             },
             |ui| {
-                let frame = editor.begin_edit_frame();
                 editor.viewport_ui(ui);
-                editor.finish_edit_frame(
-                    frame,
-                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
-                );
+                editor.reconcile_view();
             },
         );
         output.textures_delta.clear();
@@ -294,16 +286,16 @@ fn dragging_a_mask_pin_moves_the_mask() {
         erase: false,
         auto_mask: false,
     };
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.view.set_tool(crate::app::develop::state::Tool::Mask);
-        let mut radial = MaskComponent::new(MaskShape::Radial {
-            center: [0.7, 0.7],
-            radii: [0.1, 0.1],
-            angle: 0.,
-            feather: 0.5,
-        });
-        radial.op = crate::model::masks::MaskOp::Add;
-        e.document.edit.recipe_mut().masks.push(MaskGroup {
+    editor.view.set_tool(crate::app::develop::state::Tool::Mask);
+    let mut radial = MaskComponent::new(MaskShape::Radial {
+        center: [0.7, 0.7],
+        radii: [0.1, 0.1],
+        angle: 0.,
+        feather: 0.5,
+    });
+    radial.op = crate::model::masks::MaskOp::Add;
+    editor.change_edit(None, |r| {
+        r.masks.push(MaskGroup {
             components: vec![
                 MaskComponent::new(MaskShape::Brush {
                     strokes: vec![stroke],
@@ -408,12 +400,10 @@ fn dragging_a_mask_pin_moves_the_mask() {
     for interruption in 0..5 {
         // The mask with its pin at `pin`, and a second like it, which a Delete moves
         // into its place.
-        in_edit_frame(&ctx, &mut editor, |e| {
-            let mut other = base.clone();
-            other.name = "Other".into();
-            e.document.edit.recipe_mut().masks = vec![base.clone(), other];
-            e.select_mask(None, None);
-        });
+        let mut other = base.clone();
+        other.name = "Other".into();
+        editor.change_edit(None, |r| r.masks = vec![base.clone(), other]);
+        editor.select_mask(None, None);
         frame(
             &mut editor,
             vec![egui::Event::PointerMoved(pin), button(pin, true)],
@@ -438,10 +428,10 @@ fn dragging_a_mask_pin_moves_the_mask() {
                 if interruption == 3 {
                     frame(&mut editor, vec![egui::Event::PointerMoved(pin)]);
                 }
-                in_edit_frame(&ctx, &mut editor, |e| {
-                    e.document.edit.recipe_mut().masks.remove(0);
-                    e.select_mask(None, None);
+                editor.change_edit(None, |r| {
+                    r.masks.remove(0);
                 });
+                editor.select_mask(None, None);
             }
             // K starts another mask.
             _ => in_edit_frame(&ctx, &mut editor, |e| {
@@ -502,15 +492,11 @@ fn masking_tool_draws_gradients_paints_brushes_and_edits_handles() {
                 ..Default::default()
             },
             |ui| {
-                let frame = editor.begin_edit_frame();
                 if editor.view.is(crate::app::develop::state::Tool::Mask) {
                     editor.mask_keys(ui.ctx())
                 }
                 editor.viewport_ui(ui);
-                editor.finish_edit_frame(
-                    frame,
-                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
-                );
+                editor.reconcile_view();
             },
         );
         output.textures_delta.clear();
@@ -743,12 +729,8 @@ fn radial_mask_can_be_drawn_and_edited_outside_a_zoomed_out_photo() {
                 ..Default::default()
             },
             |ui| {
-                let frame = editor.begin_edit_frame();
                 editor.viewport_ui(ui);
-                editor.finish_edit_frame(
-                    frame,
-                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
-                );
+                editor.reconcile_view();
             },
         );
         output.textures_delta.clear();
@@ -876,23 +858,18 @@ fn radial_mask_can_be_drawn_and_edited_outside_a_zoomed_out_photo() {
     // vertical radius 2 -> handle at [0.5, 5]) keeps its radius when that handle
     // is dragged slightly instead of jumping to 1.
     let radial_idx = editor.document.edit.recipe().masks.len();
-    in_edit_frame(&ctx, &mut editor, |editor| {
-        editor
-            .document
-            .edit
-            .recipe_mut()
-            .masks
-            .push(crate::model::masks::MaskGroup {
-                components: vec![crate::model::masks::MaskComponent::new(MaskShape::Radial {
-                    center: [0.5, 3.0],
-                    radii: [0.3, 2.0],
-                    angle: 0.,
-                    feather: 0.5,
-                })],
-                ..Default::default()
-            });
-        editor.select_mask(Some(radial_idx), Some(0));
+    editor.change_edit(None, |r| {
+        r.masks.push(crate::model::masks::MaskGroup {
+            components: vec![crate::model::masks::MaskComponent::new(MaskShape::Radial {
+                center: [0.5, 3.0],
+                radii: [0.3, 2.0],
+                angle: 0.,
+                feather: 0.5,
+            })],
+            ..Default::default()
+        });
     });
+    editor.select_mask(Some(radial_idx), Some(0));
     frame(&mut editor, vec![]);
     // At 6.25% on a 400x400 image in a 400x400 viewport, the photo is 25x25
     // snapped to [188..213, 188..213]; [0.5, 5.0] sits at (200.5, 313).
@@ -1021,12 +998,8 @@ fn clicking_the_selected_mask_again_selects_none() {
                     e.view.set_tool(crate::app::develop::state::Tool::Mask);
                     e
                 });
-                let frame = editor.begin_edit_frame();
                 editor.mask_panel(ui);
-                editor.finish_edit_frame(
-                    frame,
-                    crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
-                );
+                editor.reconcile_view();
             },
             None,
         );
@@ -1136,15 +1109,11 @@ fn a_waiting_gradient_with_an_operation_does_not_outlive_undo() {
                 ..Default::default()
             },
             |ui| {
-                let frame = editor.begin_edit_frame();
                 if editor.view.is(crate::app::develop::state::Tool::Mask) {
                     editor.mask_keys(ui.ctx())
                 }
                 editor.viewport_ui(ui);
-                editor.finish_edit_frame(
-                    frame,
-                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
-                );
+                editor.reconcile_view();
             },
         );
         output.textures_delta.clear();
@@ -1175,8 +1144,8 @@ fn a_waiting_gradient_with_an_operation_does_not_outlive_undo() {
             e.create_mask(Kind::Linear, Some(MaskOp::Subtract))
         })
     };
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.recipe_mut().masks = vec![mask("A"), mask("B"), mask("C")]
+    editor.change_edit(None, |r| {
+        r.masks = vec![mask("A"), mask("B"), mask("C")];
     });
     editor.view.set_tool(crate::app::develop::state::Tool::Mask);
     frame(&mut editor, vec![]);
@@ -1242,9 +1211,7 @@ fn masking_on(
         )
         .into(),
     );
-    in_edit_frame(ctx, &mut editor, |e| {
-        e.document.edit.recipe_mut().masks = masks
-    });
+    editor.change_edit(None, |r| r.masks = masks);
     editor.view.set_tool(crate::app::develop::state::Tool::Mask);
     photo_frame(&mut editor, vec![]);
     editor
@@ -1265,15 +1232,11 @@ fn photo_frame_with(editor: &mut Editor, events: Vec<egui::Event>, modifiers: eg
             ..Default::default()
         },
         |ui| {
-            let frame = editor.begin_edit_frame();
             if editor.view.is(crate::app::develop::state::Tool::Mask) {
                 editor.mask_keys(ui.ctx())
             }
             editor.viewport_ui(ui);
-            editor.finish_edit_frame(
-                frame,
-                crate::app::develop::editing::frame_input_from_ctx(&ctx),
-            );
+            editor.reconcile_view();
         },
     );
     output.textures_delta.clear();
@@ -1377,13 +1340,10 @@ fn shortcut_frame(editor: &mut Editor, events: Vec<egui::Event>) {
             ..Default::default()
         },
         |ui| {
-            let frame = editor.begin_develop_frame();
+            editor.view.masking.leave();
             editor.develop_shortcuts(ui.ctx());
             editor.viewport_ui(ui);
-            editor.finish_edit_frame(
-                frame,
-                crate::app::develop::editing::frame_input_from_ctx(&ctx),
-            );
+            editor.reconcile_view();
         },
     );
     output.textures_delta.clear();
@@ -2022,15 +1982,11 @@ fn photo_frame_at(editor: &mut Editor, time: f64, events: Vec<egui::Event>) {
             ..Default::default()
         },
         |ui| {
-            let frame = editor.begin_edit_frame();
             if editor.view.is(crate::app::develop::state::Tool::Mask) {
                 editor.mask_keys(ui.ctx())
             }
             editor.viewport_ui(ui);
-            editor.finish_edit_frame(
-                frame,
-                crate::app::develop::editing::frame_input_from_ctx(&ctx),
-            );
+            editor.reconcile_view();
         },
     );
     output.textures_delta.clear();
@@ -2158,9 +2114,7 @@ fn a_waiting_gradient_without_an_operation_outlives_undo() {
     let mut editor = masking_on_photo(&ctx, vec![brush_mask("A"), brush_mask("B")]);
     editor.select_mask(Some(1), Some(0));
     // An edit of B's own to undo, which brings back other values for it.
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.recipe_mut().masks[1].adjust.exposure = 1.
-    });
+    editor.change_edit(None, |r| r.masks[1].adjust.exposure = 1.);
     in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Linear, None));
     editor.undo();
     photo_frame(&mut editor, vec![]);
@@ -2255,7 +2209,9 @@ fn undoing_a_removed_component_keeps_its_mask_selected() {
     let e = b_stays_selected_through(
         b_with_a_range(),
         |e| {
-            e.document.edit.recipe_mut().masks[1].components.remove(1);
+            e.change_edit(None, |r| {
+                r.masks[1].components.remove(1);
+            });
         },
         undo_key_frame,
     );
@@ -2266,7 +2222,7 @@ fn undoing_a_removed_component_keeps_its_mask_selected() {
 fn undoing_a_rename_keeps_its_mask_selected() {
     let e = b_stays_selected_through(
         brush_mask("B"),
-        |e| e.document.edit.recipe_mut().masks[1].name = "Sky".into(),
+        |e| e.change_edit(None, |r| r.masks[1].name = "Sky".into()),
         undo_key_frame,
     );
     assert_eq!(mask_names(&e), ["A", "B"]);
@@ -2299,8 +2255,21 @@ fn undoing_a_rename_with_a_new_component_keeps_the_mask_selected() {
     let e = b_stays_selected_through(
         brush_mask("B"),
         |e| {
-            subtract_a_range(e);
-            e.document.edit.recipe_mut().masks[1].name = "Sky".into();
+            e.change_edit(None, |r| {
+                r.masks[1]
+                    .components
+                    .push(crate::model::masks::MaskComponent {
+                        op: crate::model::masks::MaskOp::Subtract,
+                        ..crate::model::masks::MaskComponent::new(
+                            crate::model::masks::MaskShape::LuminanceRange {
+                                low: 0.5,
+                                high: 1.,
+                                falloff: [0.15, 0.],
+                            },
+                        )
+                    });
+                r.masks[1].name = "Sky".into();
+            });
         },
         undo_key_frame,
     );
@@ -2315,9 +2284,7 @@ fn a_history_click_back_over_a_rename_and_a_new_component_keeps_the_mask_selecte
     let mut editor = masking_on_photo(&ctx, vec![brush_mask("A"), brush_mask("B")]);
     editor.select_mask(Some(1), Some(0));
     let start = editor.document.edit.history().steps().1;
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.recipe_mut().masks[1].name = "Sky".into()
-    });
+    editor.change_edit(None, |r| r.masks[1].name = "Sky".into());
     in_edit_frame(&ctx, &mut editor, subtract_a_range);
     assert_eq!(editor.document.edit.history().steps().1, start + 2);
     let at = editor.document.edit.history().steps().0[start - 1].at();
@@ -2333,9 +2300,7 @@ fn equal_masks_slider_undone(selected: usize) -> Editor {
     let ctx = egui::Context::default();
     let mut editor = masking_on_photo(&ctx, vec![brush_mask("M"), brush_mask("M")]);
     editor.select_mask(Some(selected), Some(0));
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.recipe_mut().masks[0].adjust.exposure = 1.
-    });
+    editor.change_edit(None, |r| r.masks[0].adjust.exposure = 1.);
     shortcut_frame(&mut editor, undo_keys());
     assert_eq!(
         editor.document.edit.recipe().masks,
@@ -2470,9 +2435,7 @@ fn undoing_another_masks_slider_keeps_the_selection() {
     let ctx = egui::Context::default();
     let mut editor = masking_on_photo(&ctx, vec![brush_mask("A"), brush_mask("B")]);
     editor.select_mask(Some(1), Some(0));
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.recipe_mut().masks[0].adjust.exposure = 1.
-    });
+    editor.change_edit(None, |r| r.masks[0].adjust.exposure = 1.);
     shortcut_frame(&mut editor, undo_keys());
     assert_eq!(editor.document.edit.recipe().masks[0], brush_mask("A"));
     assert_eq!(editor.selected_mask(), Some(1));
@@ -2705,9 +2668,9 @@ fn shift_dragging_a_box_on_a_full_color_range_keeps_its_samples() {
     assert_eq!(color_samples(&editor, 0), full);
     assert_eq!(editor.document.edit.history().steps().0.len(), steps);
     assert!(
-        editor.messages.line().contains("five"),
+        editor.core.messages.line().contains("five"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
 }
 
@@ -3122,12 +3085,8 @@ fn moving_a_gradient_by_its_pin_keeps_the_move_cursor() {
                 ..Default::default()
             },
             |ui| {
-                let frame = editor.begin_edit_frame();
                 editor.viewport_ui(ui);
-                editor.finish_edit_frame(
-                    frame,
-                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
-                );
+                editor.reconcile_view();
             },
         );
         output.textures_delta.clear();

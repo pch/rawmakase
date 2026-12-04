@@ -182,47 +182,8 @@ enum NotFollowed {
     /// It can't: the file is no longer followed.
     Never(String),
 }
-/// How long a changed file must stay as it is before it is read, so one the
-/// editor is still writing is not.
-pub(in crate::app) const SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
-
-/// What the import worker sends back: the file added (for a copy, where it
-/// was published) and whether the catalog added it (false when it had it
-/// already), or why not.
-pub(crate) struct Added {
-    generation: u64,
-    result: Result<(PathBuf, bool), String>,
-}
-
-/// What a look at a file sent out found.
-#[derive(Clone, Debug, PartialEq)]
-pub(in crate::app) enum Look {
-    /// It can't be read: moved or deleted.
-    Gone,
-    /// As it was taken up last.
-    Same,
-    /// Changed, with this size and modification time, and not settled yet.
-    Changing(crate::storage::Stamp),
-    /// Changed and settled: the version it is now.
-    Settled(Identity),
-}
-
-/// What the look worker sends back: each file looked at, what it found and
-/// when the look started.
-pub(crate) struct Looked {
-    /// Each file, the change it was looked at for ([`Sent::announced`]), and
-    /// what the look found.
-    looks: Vec<(PathBuf, u64, Look)>,
-    at: std::time::Instant,
-}
-
-/// What the launching worker sends back for `file`'s launch `launch`.
-pub(crate) struct Launched {
-    file: PathBuf,
-    launch: u64,
-    program: String,
-    result: Result<(), String>,
-}
+pub(crate) use types::{Added, Launched, Looked};
+pub(in crate::app) use types::{Look, SETTLE};
 
 impl EditIn {
     /// The programs and the color space of `session`'s Preferences.
@@ -333,7 +294,7 @@ impl Editor {
             return;
         };
         if !editor.exists() {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "{} is no longer at {}: add it again in Preferences > External Editing",
                 crate::platform::open_with::program_name(&editor),
                 editor.display()
@@ -378,7 +339,8 @@ impl Editor {
     /// the catalog, or at another file now, are left out.
     pub(in crate::app) fn edit_in_as(&mut self, asking: Asking) {
         if !self.asking_here(&asking) {
-            self.messages
+            self.core
+                .messages
                 .warn("Edit In cancelled: another catalog is open now");
             return;
         }
@@ -497,13 +459,13 @@ impl Editor {
             if open.as_ref() != Some(&location) {
                 let next = self.edit_in.waiting.pop_front().expect("checked above");
                 if next.copy {
-                    self.messages.warn(format!(
+                    self.core.messages.warn(format!(
                         "{} was not copied: another catalog is open now",
                         file_name(&next.path)
                     ));
                     continue;
                 }
-                self.messages.warn(format!(
+                self.core.messages.warn(format!(
                     "{} was not added to {}: another catalog is open now",
                     file_name(&next.path),
                     location.name()
@@ -513,7 +475,7 @@ impl Editor {
             }
             // Excludes Add Folder, Synchronize, batch edits, file operations,
             // a merge and a catalog change until the worker reports back.
-            if !self.activity.begin_folder_change() {
+            if !self.core.activity.begin_folder_change() {
                 return;
             }
             let next = self.edit_in.waiting.pop_front().expect("checked above");
@@ -523,7 +485,7 @@ impl Editor {
             self.edit_in.adding = Some((generation, next));
             task::spawn(
                 self.tx.clone(),
-                self.context.clone(),
+                self.core.wake.clone(),
                 move |tx| {
                     let result = import(&location, &path, copy).map_err(|e| format!("{e:#}"));
                     let _ = tx.send(Event::EditIn(Box::new(Added { generation, result })));
@@ -551,17 +513,18 @@ impl Editor {
         if !ours {
             return;
         }
-        self.activity.finish_dialog();
+        self.core.activity.finish_dialog();
         let (_, rendered) = self.edit_in.adding.take().expect("checked above");
         let (path, added) = match added.result {
             Ok(done) => done,
             Err(why) => {
                 let name = file_name(&rendered.path);
                 if rendered.copy {
-                    self.messages
+                    self.core
+                        .messages
                         .warn(format!("Edit In: {name} was not copied: {why}"));
                 } else {
-                    self.messages.warn(format!(
+                    self.core.messages.warn(format!(
                         "Edit In: {name} was not added to the catalog: {why}"
                     ));
                     // The TIFF is Edit In's own, written by its export.
@@ -578,7 +541,7 @@ impl Editor {
         {
             match library.reread_after_added() {
                 Ok(()) => library.start_background_reads(),
-                Err(e) => self.messages.fail(format!(
+                Err(e) => self.core.messages.fail(format!(
                     "Edit In: {name} added, but the catalog could not be read again: {e:#}"
                 )),
             }
@@ -602,10 +565,11 @@ impl Editor {
             if let Err(e) =
                 library.stack_merge(photo, vec![original], "Stacked the edit with its original")
             {
-                self.messages
+                self.core
+                    .messages
                     .fail(format!("Edit In: {name} added, but not stacked: {e:#}"));
             }
-            self.messages.absorb(&mut library.messages);
+            self.core.messages.absorb(&mut library.messages);
             if self.module == Module::Develop && self.document.catalog_photo == Some(original) {
                 self.develop_catalog_photo(photo);
             }
@@ -652,7 +616,7 @@ impl Editor {
                     reopen: false,
                 }),
                 Err(e) => {
-                    self.messages.warn(format!(
+                    self.core.messages.warn(format!(
                         "{} was not opened in {program}: {e:#}",
                         file_name(file)
                     ));
@@ -663,7 +627,8 @@ impl Editor {
         #[cfg(test)]
         if let Some(launched) = &mut self.edit_in.launched {
             launched.push((editor.to_path_buf(), file.to_path_buf()));
-            self.messages
+            self.core
+                .messages
                 .done(format!("Opened {} in {program}", file_name(file)));
             return;
         }
@@ -672,7 +637,7 @@ impl Editor {
         let failed_program = program.clone();
         task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = crate::platform::open_with::open_with(&editor, &file)
                     .map_err(|e| format!("{e:#}"));
@@ -710,7 +675,8 @@ impl Editor {
                     sent.opened = true;
                     sent.launching.retain(|&id| id != launched.launch);
                 }
-                self.messages
+                self.core
+                    .messages
                     .done(format!("Opened {name} in {}", launched.program));
             }
             Err(why) => {
@@ -726,7 +692,7 @@ impl Editor {
                         self.edit_in.sent.remove(index);
                     }
                 }
-                self.messages.warn(format!(
+                self.core.messages.warn(format!(
                     "{name} was saved, but not opened in {}: {why}",
                     launched.program
                 ));
@@ -749,7 +715,7 @@ impl Editor {
     pub(in crate::app) fn watch_sent_at(
         &mut self,
         now: std::time::Instant,
-        ctx: &eframe::egui::Context,
+        _ctx: &eframe::egui::Context,
     ) {
         let library = self.library.as_deref();
         let open = library.map(|l| l.session.catalog().location());
@@ -771,7 +737,9 @@ impl Editor {
             .map(|s| (s.path.clone(), s.identity.stamp()))
             .collect();
         if followed != self.edit_in.watched {
-            self.edit_in.watch.follow(&followed, &self.tx, ctx);
+            self.edit_in
+                .watch
+                .follow(&followed, &self.tx, &self.core.wake);
             self.edit_in.watched = followed;
         }
         if !self.edit_in.sent.iter().any(|s| s.pending) {
@@ -797,7 +765,7 @@ impl Editor {
             .collect();
         task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let looks = files
                     .into_iter()
@@ -834,7 +802,7 @@ impl Editor {
     pub(in crate::app) fn sent_unwatched(&mut self, paths: Vec<PathBuf>) {
         for path in &paths {
             if self.edit_in.sent.iter().any(|s| s.path == *path) {
-                self.messages.warn(format!(
+                self.core.messages.warn(format!(
                     "{}: its folder can't be watched, so saves to it are not followed",
                     file_name(path)
                 ));
@@ -904,7 +872,7 @@ impl Editor {
                         }
                         Err(NotFollowed::Never(why)) => {
                             self.edit_in.sent.remove(index);
-                            self.messages.warn(format!(
+                            self.core.messages.warn(format!(
                                 "{} was saved again, and is no longer followed: {why}",
                                 file_name(&path)
                             ));
@@ -932,7 +900,7 @@ impl Editor {
         }
         let sent = &mut self.edit_in.sent[index];
         (sent.pending, sent.reopen, sent.retries) = (false, false, 0);
-        self.messages.note(format!(
+        self.core.messages.note(format!(
             "{} was saved again, and is updated",
             file_name(&path)
         ));
@@ -952,7 +920,7 @@ impl Editor {
             sent.retries = 0;
         }
         if first {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "{} was saved again, but is not updated yet: {why}",
                 file_name(&self.edit_in.sent[index].path)
             ));
@@ -966,7 +934,7 @@ impl Editor {
     /// and its previews are made again. Whether the photo shown is it, to open
     /// again; why not, otherwise.
     fn follow_save(&mut self, sent: &Sent, now: &Identity) -> Result<bool, NotFollowed> {
-        if self.activity.is_busy() {
+        if self.core.activity.is_busy() {
             return Err(NotFollowed::Later("the catalog is busy".into()));
         }
         let was = &sent.identity;
@@ -1105,4 +1073,5 @@ fn file_name(path: &Path) -> String {
 mod dialog;
 #[cfg(test)]
 mod tests;
+pub(in crate::app) mod types;
 mod watch;

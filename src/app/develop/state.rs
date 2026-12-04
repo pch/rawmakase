@@ -6,7 +6,7 @@ use crate::{
     model::recipe::Recipe,
 };
 use eframe::egui::{self, Vec2};
-use std::{path::PathBuf, sync::Arc, time::Instant};
+use std::{path::PathBuf, sync::Arc};
 
 #[derive(Default)]
 pub(in crate::app) struct Document {
@@ -80,7 +80,9 @@ pub(in crate::app) struct Document {
     /// The last Auto tone estimate computed for the current image and its basis
     /// ([`crate::develop::auto_tone_basis`]), so Auto or a Shift-double-click again
     /// with the same basis skips measuring the photo. The estimate still arrives as
-    /// [`crate::app::worker::Event::Auto`], applied outside the edit frame.
+    /// [`crate::app::worker::Event::Auto`], applied via [`Editor::change_edit`].
+    ///
+    /// [`Editor::change_edit`]: crate::app::Editor::change_edit
     pub(in crate::app) auto_tone_cache: Option<(Recipe, crate::develop::AutoTone)>,
     /// Incremented whenever [`Self::set_image`] installs a new image, and captured when
     /// an Auto job starts, so an estimate from an earlier decode (such as half-size) is
@@ -647,14 +649,10 @@ pub(in crate::app) struct ViewState {
     /// Before shown while the toolbar's Before button is held: what showed
     /// before the press, and when it was pressed, in egui's seconds.
     pub(in crate::app) before_peek: Option<(crate::app::develop::before_after::Compare, f64)>,
-    /// Whether the Before button was drawn this frame, so a peek ends when it
-    /// isn't (`Editor::end_before_peek_not_drawn`).
-    pub(in crate::app) before_peek_drawn: bool,
     /// The histogram's clipping warnings.
     pub(in crate::app) clipping: crate::app::develop::clipping::ClippingView,
     /// The view of the slider held with Alt, shown in place of the photo only
-    /// while it stays held: each frame that draws Develop clears it and the slider
-    /// sets it again.
+    /// while it stays held.
     pub(in crate::app) alt_view: Option<AltView>,
     /// The vectorscope under the histogram: whether it shows, and how.
     pub(in crate::app) vectorscope: crate::app::develop::vectorscope::VectorscopeView,
@@ -712,8 +710,6 @@ pub(in crate::app) struct ViewState {
     pub(in crate::app) retouch: crate::app::develop::tools::retouch_tool::RetouchTool,
     /// Red Eye Correction's selection, last size and drag in progress.
     pub(in crate::app) red_eye: crate::app::develop::tools::red_eye_tool::RedEyeTool,
-    /// A wheel scroll sizing a brush, recorded as one History step when it pauses.
-    pub(in crate::app) wheel: crate::app::develop::tools::brush_scroll::WheelGesture,
     /// Masking panel state.
     pub(in crate::app) masking: crate::app::develop::tools::mask_tool::MaskTool,
     /// The Guided Upright tool's selection, drag and view options.
@@ -789,7 +785,6 @@ impl Default for ViewState {
             histogram_shown: true,
             before_view: crate::app::develop::before_after::Compare::BeforeOnly,
             before_peek: None,
-            before_peek_drawn: false,
             clipping: Default::default(),
             alt_view: None,
             vectorscope: Default::default(),
@@ -812,7 +807,6 @@ impl Default for ViewState {
             ruler: Default::default(),
             retouch: Default::default(),
             red_eye: Default::default(),
-            wheel: Default::default(),
             masking: Default::default(),
             guided: Default::default(),
             monitor: Default::default(),
@@ -847,86 +841,7 @@ impl Default for ViewState {
     }
 }
 
-#[derive(Default)]
-pub(in crate::app) struct PresetBrowser {
-    pub(in crate::app) library: Arc<crate::presets::Library>,
-    pub(in crate::app) issues: Vec<Option<String>>,
-    /// Per preset: the profile it names and the one it renders with instead.
-    pub(in crate::app) substitutes: Vec<Option<(String, String)>>,
-    pub(in crate::app) filter: String,
-    /// The search in the Library's Saved Preset chooser.
-    pub(in crate::app) chooser_filter: String,
-    pub(in crate::app) favorites: std::collections::BTreeSet<String>,
-    /// The groups' order and the hidden presets, from Manage Presets.
-    pub(in crate::app) layout: crate::presets::PresetLayout,
-    pub(in crate::app) compatible_only: bool,
-    pub(in crate::app) favorites_only: bool,
-    pub(in crate::app) selected: String,
-    pub(in crate::app) preview: Option<Recipe>,
-    pub(in crate::app) hover: Option<(usize, Instant)>,
-    /// The list as last shown, kept until what it is built from changes.
-    pub(in crate::app) list: Option<crate::app::presets::PresetList>,
-    /// Counts changes to `favorites`, `layout` and `issues`, which the list depends on.
-    pub(in crate::app) revision: u64,
-    /// Numbers library scans, so only the latest one is shown.
-    pub(in crate::app) scans: u64,
-    /// Whether a scan has finished since the app started, so `library` lists
-    /// every preset rather than none yet.
-    pub(in crate::app) scanned: bool,
-    /// The Amount of the preset just applied, while nothing else has changed.
-    pub(in crate::app) amount: Option<crate::app::presets::AmountSession>,
-    /// Grid or List, as last chosen.
-    pub(in crate::app) view: crate::app::presets::PresetView,
-}
-
-/// The Looks tab's state (`app::looks`).
-#[derive(Default)]
-pub(in crate::app) struct LookBrowser {
-    pub(in crate::app) filter: String,
-    /// Grid or List, as last chosen.
-    pub(in crate::app) view: crate::app::presets::PresetView,
-    /// The tile under the pointer, by its key, and since when. Its preview is
-    /// the Presets tab's: one shows at a time.
-    pub(in crate::app) hover: Option<(String, Instant)>,
-    /// The profile under the pointer in Basic's open Profile menu (`None`: the
-    /// camera matrix), and since when. Kept apart from `hover` because the tab
-    /// ends its own hover in every frame the pointer is off its tiles; the
-    /// preview is still the Presets tab's.
-    pub(in crate::app) menu_hover:
-        Option<(Option<Arc<crate::camera_profiles::CameraProfile>>, Instant)>,
-    /// Whether Basic's panel was drawn this frame, so the menu could report its
-    /// hover. A frame without it (a tool's drawer in its place, the panels
-    /// hidden, the Library) ends the menu's preview.
-    pub(in crate::app) menu_drawn: bool,
-    /// The tile "Browse looks" asked to show, by its section's id and its key:
-    /// that section opens, and the tile is scrolled into view once drawn.
-    pub(in crate::app) reveal: Option<(crate::app::looks::SectionId, String)>,
-    /// The tab's built sections and active tile key, reused while its inputs
-    /// stay unchanged.
-    pub(in crate::app) cache: Option<crate::app::looks::SectionCache>,
-}
-
-impl LookBrowser {
-    /// Forgets the closed photo's hover, reveal target and cached sections.
-    pub(in crate::app) fn clear_document(&mut self) {
-        self.hover = None;
-        self.menu_hover = None;
-        self.reveal = None;
-        self.cache = None;
-    }
-}
-
-impl PresetBrowser {
-    /// Starts counting a new library scan.
-    pub(in crate::app) fn next_scan(&mut self) -> u64 {
-        self.scans += 1;
-        self.scans
-    }
-    /// Whether `scan` is the latest one started.
-    pub(in crate::app) fn is_latest(&self, scan: u64) -> bool {
-        scan == self.scans
-    }
-}
+pub(in crate::app) use crate::app::presets::data::PresetBrowser;
 
 impl Document {
     /// No photo open, with the edit keeping its changes for the editor's one
@@ -1347,17 +1262,6 @@ impl ViewState {
         }
     }
 }
-impl PresetBrowser {
-    pub(crate) fn clear_document(&mut self) {
-        self.revision += 1;
-        self.issues.clear();
-        self.substitutes.clear();
-        self.selected.clear();
-        self.preview = None;
-        self.hover = None;
-        self.amount = None;
-    }
-}
 
 impl Document {
     pub(crate) fn full(&self) -> Option<&Arc<CameraImage>> {
@@ -1403,19 +1307,9 @@ impl Document {
     pub(in crate::app) fn color_spread(&self) -> Option<crate::develop::ColorSpread> {
         self.colors().spread(self.edit.recipe())
     }
-    /// The recipe to edit, and what the photo's colors are measured from, borrowed
-    /// apart so a panel can measure them only when it needs them.
-    pub(in crate::app) fn recipe_and_colors(&mut self) -> (&mut Recipe, PhotoColorSource<'_>) {
-        (
-            self.edit.recipe_mut(),
-            PhotoColorSource {
-                image: self.image.as_ref(),
-                spread: &self.color_spread,
-                metadata: self.metadata.as_ref(),
-            },
-        )
-    }
-    fn colors(&self) -> PhotoColorSource<'_> {
+    /// What the photo's colors are measured from, borrowed so a panel can
+    /// measure them only when it needs them.
+    pub(in crate::app) fn colors(&self) -> PhotoColorSource<'_> {
         PhotoColorSource {
             image: self.image.as_ref(),
             spread: &self.color_spread,

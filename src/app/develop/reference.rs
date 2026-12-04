@@ -208,7 +208,7 @@ impl Editor {
             return;
         };
         if let Err(refusal) = source {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "Can't be the reference photo: {}",
                 refusal.detail()
             ));
@@ -267,7 +267,7 @@ impl Editor {
         let wanted = (id, source.tag);
         let (ticket, cancel) = self.reference.load.start();
         self.reference.pending = Some(wanted);
-        self.reference_loader.submit(ReferenceJob {
+        self.core.reference_loader.submit(ReferenceJob {
             ticket,
             path: source.path,
             edit: source.edit,
@@ -316,7 +316,7 @@ impl Editor {
             Err(error) => {
                 self.reference.load.finish(ticket);
                 self.reference.pending = None;
-                self.messages.fail(format!("Reference photo: {error}"));
+                self.core.messages.fail(format!("Reference photo: {error}"));
                 self.reference.error = Some(error);
             }
         }
@@ -449,7 +449,8 @@ impl Editor {
         if axis == Axis::LeftRight {
             // The edit's side leaves the header's height empty, so the two
             // photos share their top edge.
-            let backdrop = self.view.backdrop.fill(&theme::palette(ui.ctx()));
+            let backdrop =
+                crate::app::view::backdrop::fill(self.view.backdrop, &theme::palette(ui.ctx()));
             egui::Panel::top("develop-reference-beside-header")
                 .resizable(false)
                 .show_separator_line(false)
@@ -509,8 +510,11 @@ impl Editor {
     fn reference_panel_ui(&mut self, ui: &mut egui::Ui) {
         let palette = theme::palette(ui.ctx());
         let whole = ui.max_rect();
-        ui.painter()
-            .rect_filled(whole, 0., self.view.backdrop.fill(&palette));
+        ui.painter().rect_filled(
+            whole,
+            0.,
+            crate::app::view::backdrop::fill(self.view.backdrop, &palette),
+        );
         let margin = crate::app::shell::workspace::PHOTO_MARGIN;
         let header = Rect::from_min_max(
             Pos2::new(whole.left() + margin, whole.top() + margin),
@@ -539,7 +543,7 @@ impl Editor {
                     egui::Align2::CENTER_CENTER,
                     text,
                     egui::FontId::proportional(text::BODY),
-                    self.view.backdrop.text(&palette, Tone::SECONDARY),
+                    crate::app::view::backdrop::text(self.view.backdrop, &palette, Tone::SECONDARY),
                 );
             }
         }
@@ -549,7 +553,7 @@ impl Editor {
                 egui::Align2::CENTER_CENTER,
                 error,
                 egui::FontId::proportional(text::LABEL),
-                self.view.backdrop.text(&palette, Tone::LABEL),
+                crate::app::view::backdrop::text(self.view.backdrop, &palette, Tone::LABEL),
             );
         }
         if std::mem::take(&mut self.reference.away) {
@@ -1065,7 +1069,7 @@ mod tests {
         editor.set_reference(other);
         assert_eq!(editor.reference.photo, None);
         assert_eq!(editor.view.compare, Compare::Off);
-        assert!(editor.messages.line().contains("reference"));
+        assert!(editor.core.messages.line().contains("reference"));
         Ok(())
     }
 

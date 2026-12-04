@@ -4,7 +4,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
 };
-pub(super) fn available_paths(photos: &[Photo]) -> HashSet<PathBuf> {
+pub(in crate::app) fn available_paths(photos: &[Photo]) -> HashSet<PathBuf> {
     use rayon::prelude::*;
     let mut directories: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::new();
     for photo in photos {

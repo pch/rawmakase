@@ -113,6 +113,15 @@ impl RgbaBuffer {
         }
     }
 
+    pub(in crate::app) fn from_rgba(size: [usize; 2], pixels: Vec<u8>) -> Self {
+        debug_assert_eq!(
+            pixels.len(),
+            size[0] * size[1] * 4,
+            "RGBA buffer byte length must match dimensions"
+        );
+        Self { size, pixels }
+    }
+
     pub(in crate::app) fn size(&self) -> [usize; 2] {
         self.size
     }

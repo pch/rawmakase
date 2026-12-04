@@ -6,18 +6,16 @@
 //! its own, keyed by the photo and the edit with its tone curves left out
 //! ([`Key::new`]): moving a curve never renders it again, and another slider (or
 //! Levels, which the curves follow) does. It renders only while the panel shows it;
-//! a frame without it cancels the render and lets go of the photo ([`CurveHistograms::sweep`]).
+//! hiding the panel cancels the render and lets go of the photo ([`CurveHistograms::set_shown`]).
 //! A result for anything but the latest request is dropped. While the edit's next
 //! histogram renders, the last one of the same photo stays; another photo's never
 //! shows. Until one of this photo arrives, or when its render fails, the panel
 //! shows Develop's own histogram.
-use crate::app::worker::Latest;
+use crate::app::worker::latest::Latest;
 use crate::camera_data::CameraImage;
 use crate::model::panels::{Panel, PanelState};
 use crate::model::recipe::Recipe;
 use crate::rendered::Histogram;
-#[cfg(test)]
-use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -88,8 +86,6 @@ pub(in crate::app) struct CurveHistograms {
     attempt: u64,
     cancel: Option<Arc<AtomicBool>>,
     measured: Option<Measured>,
-    /// Whether the frame being drawn asked for a histogram ([`Self::sweep`]).
-    asked: bool,
 }
 
 impl CurveHistograms {
@@ -115,11 +111,10 @@ impl CurveHistograms {
             attempt: 0,
             cancel: None,
             measured: None,
-            asked: false,
         }
     }
     /// Stops the worker; a render under way is cancelled and dropped.
-    pub(in crate::app) fn stop(&mut self) -> crate::app::task::Stopping {
+    pub(in crate::app) fn stop(&mut self) -> crate::app::task::lifecycle::Stopping {
         if let Some(cancel) = &self.cancel {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -175,7 +170,6 @@ impl CurveHistograms {
         key: Key,
         image: Arc<CameraImage>,
     ) -> Option<&Histogram> {
-        self.asked = true;
         self.collect();
         // Another photo's is never shown, so it isn't kept either.
         if self
@@ -188,13 +182,14 @@ impl CurveHistograms {
         self.request(key, image);
         self.measured.as_ref().map(|m| &m.histogram)
     }
-    /// After each frame: when it asked for no histogram (the panel closed, Develop
-    /// left, the photo closed or still opening), cancels the render under way and
-    /// lets go of what was asked for and measured, and of a result that arrives
-    /// late, so no photo or AI Denoise source outlives its use here. Attempts keep
-    /// counting, so a late result is never taken for a later request's.
-    pub(in crate::app) fn sweep(&mut self) {
-        if std::mem::take(&mut self.asked) {
+    /// Sets whether the Tone Curve histogram is currently shown. When hidden
+    /// (`false`: panel closed, Develop left, photo closed or still opening),
+    /// cancels any render under way and drops what was asked for, measured, or
+    /// waiting in `done`, so no photo or AI Denoise source outlives its use
+    /// here. Attempts keep counting, so a late result is never taken for a
+    /// later request's.
+    pub(in crate::app) fn set_shown(&mut self, shown: bool) {
+        if shown {
             return;
         }
         if let Some(cancel) = self.cancel.take() {
@@ -207,11 +202,16 @@ impl CurveHistograms {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
     }
+    /// Whether no request, cancel token, or cached measurement is currently held.
+    #[cfg(test)]
+    pub(in crate::app) fn is_released(&self) -> bool {
+        self.requested.is_none() && self.measured.is_none() && self.cancel.is_none()
+    }
 }
 
-/// Hands `job`'s result over, unless it was cancelled. [`CurveHistograms::sweep`]
+/// Hands `job`'s result over, unless it was cancelled. [`CurveHistograms::set_shown`]
 /// cancels before it empties `done` under the same lock, so a result finished
-/// after a sweep never stays there holding the photo.
+/// after hiding never stays there holding the photo.
 fn publish(done: &Mutex<Option<Outcome>>, job: &Job, result: Result<Measured, String>) {
     let mut done = done
         .lock()
@@ -234,23 +234,31 @@ fn render(job: &Job) -> anyhow::Result<Measured> {
     })
 }
 
-impl crate::app::Editor {
-    /// The Tone Curve histogram due for the edit shown: its key and the decoded
-    /// photo, or `None` while the photo opens.
-    pub(in crate::app) fn curve_histogram_due(&self) -> Option<(Key, Arc<CameraImage>)> {
-        let image = self.document.full()?;
-        let recipe = self.effective_recipe();
-        let ai = self.shown_ai_source(image, &recipe.ai_denoise);
-        Some((Key::new(image, &recipe, ai.as_ref()), image.clone()))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn photo(ctx: &egui::Context) -> Arc<CameraImage> {
-        crate::app::testing::editor_with_blue_photo(ctx, Default::default(), false).1
+    fn photo() -> Arc<CameraImage> {
+        let (width, height) = (16, 12);
+        Arc::new(CameraImage {
+            recovered: Default::default(),
+            width,
+            height,
+            pixels: vec![[0.02, 0.08, 0.35]; (width * height) as usize].into(),
+            metadata: crate::camera_data::Metadata {
+                width,
+                height,
+                wb: [1.; 3],
+                daylight_wb: [1.; 3],
+                matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                ..Default::default()
+            },
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+        })
     }
 
     /// Waits at most ten seconds for the worker's result.
@@ -275,8 +283,7 @@ mod tests {
     /// the other sliders, which change what the curves take in, do not.
     #[test]
     fn only_the_curves_leave_the_key_as_it_was() {
-        let ctx = egui::Context::default();
-        let image = photo(&ctx);
+        let image = photo();
         let plain = Recipe::default();
         let key = Key::new(&image, &plain, None);
         let mut curved = plain.clone();
@@ -301,8 +308,7 @@ mod tests {
     /// photo renders the same histogram, while its output histogram moves.
     #[test]
     fn a_curve_does_not_move_its_input_histogram() {
-        let ctx = egui::Context::default();
-        let image = photo(&ctx);
+        let image = photo();
         use rawmakase_cancel::Cancel;
         let histogram = |r: &Recipe| {
             let r = r.checked().unwrap();
@@ -328,8 +334,7 @@ mod tests {
     /// and another photo never shows this one's.
     #[test]
     fn a_stale_or_other_photos_histogram_never_shows() {
-        let ctx = egui::Context::default();
-        let image = photo(&ctx);
+        let image = photo();
         let mut h = CurveHistograms::new(crate::app::shell::host::noop_wake());
         let a = Key::new(&image, &Recipe::default(), None);
         assert!(h.shown(a.clone(), image.clone()).is_none());
@@ -362,35 +367,33 @@ mod tests {
         // Back to A: B's stays meanwhile.
         assert_eq!(h.shown(a, image).unwrap().bins[0][2], 1);
         // A replaced photo is another photo.
-        let replaced = photo(&ctx);
+        let replaced = photo();
         let other = Key::new(&replaced, &Recipe::default(), None);
         assert!(h.shown(other, replaced).is_none());
     }
 
-    /// A frame that asks for no histogram cancels the render and lets go of the
-    /// photo's key, result and a late completion; the next ask renders again.
+    /// Hiding the panel cancels the render and lets go of the photo's key,
+    /// result and a late completion; the next ask renders again.
     #[test]
     fn a_frame_without_the_panel_lets_go_of_the_histogram() {
-        let ctx = egui::Context::default();
-        let image = photo(&ctx);
+        let image = photo();
         let mut h = CurveHistograms::new(crate::app::shell::host::noop_wake());
         let _ = h.worker.stop();
         let key = Key::new(&image, &Recipe::default(), None);
         h.shown(key.clone(), image.clone());
         *h.done.lock().unwrap() = Some((1, Ok(measured(&key, 1))));
         assert!(h.shown(key.clone(), image.clone()).is_some());
-        h.sweep();
-        assert!(h.measured.is_some(), "kept while the frame asked for it");
+        h.set_shown(true);
+        assert!(h.measured.is_some(), "kept while shown");
         let cancel = h.cancel.clone().unwrap();
-        // A frame without the panel.
-        h.sweep();
+        h.set_shown(false);
         assert!(cancel.load(Ordering::Relaxed), "the render is cancelled");
         assert!(h.requested.is_none() && h.measured.is_none());
-        // A late completion is dropped by the next sweep, not kept.
+        // A late completion is dropped when hidden, not kept.
         *h.done.lock().unwrap() = Some((1, Ok(measured(&key, 1))));
-        h.sweep();
+        h.set_shown(false);
         assert!(h.done.lock().unwrap().is_none());
-        // A render that finishes after the sweep cancelled it publishes nothing.
+        // A render that finishes after hiding cancelled it publishes nothing.
         let job = Job {
             key: key.clone(),
             attempt: 1,
@@ -411,8 +414,7 @@ mod tests {
         fn panics(_: &Job) -> anyhow::Result<Measured> {
             panic!("boom")
         }
-        let ctx = egui::Context::default();
-        let image = photo(&ctx);
+        let image = photo();
         let mut h = CurveHistograms::with_render(crate::app::shell::host::noop_wake(), panics);
         let key = Key::new(&image, &Recipe::default(), None);
         assert!(h.shown(key.clone(), image.clone()).is_none());

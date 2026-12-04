@@ -80,7 +80,7 @@ fn the_question_counts_what_goes_and_return_alone_cancels() -> anyhow::Result<()
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
     assert!(!e.file_ops.confirming());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/trip/a.RAF").is_file());
     assert!(std::fs::read_dir(&trash)?.next().is_none());
     Ok(())
@@ -103,9 +103,9 @@ fn confirmed_the_folder_goes_and_the_library_leaves_it() -> anyhow::Result<()> {
     tap(&mut e, Key::Tab, Modifiers::NONE);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "Moved folder trip to the Trash with 2 photos"
     );
     assert!(trash.join("trip/sub/b.RAF").is_file());
@@ -147,7 +147,7 @@ fn an_empty_folder_and_a_changed_one_say_so() -> anyhow::Result<()> {
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "Folder trip not moved to the Trash: late.RAF was added to it since you were asked."
     );
     assert!(d.path().join("photos/trip/a.RAF").is_file());
@@ -162,11 +162,12 @@ fn a_root_is_refused_and_an_emptied_root_can_be_removed() -> anyhow::Result<()> 
     settle(&mut e);
     assert!(!e.file_ops.confirming());
     assert!(
-        e.messages
+        e.core
+            .messages
             .line()
             .contains("A root folder can't be moved to the Trash"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     if !ids_proven(&d) {
         return Ok(());
@@ -196,11 +197,12 @@ fn a_root_is_refused_and_an_emptied_root_can_be_removed() -> anyhow::Result<()> 
     assert!(e.library.as_ref().unwrap().session.roots().is_empty());
     assert!(d.path().join("photos").is_dir(), "its folder stays");
     assert!(
-        e.messages
+        e.core
+            .messages
             .line()
             .contains("Removed photos from the catalog"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     Ok(())
 }
@@ -247,7 +249,7 @@ fn a_folder_with_no_photos_leaves_the_panel_and_says_so() -> anyhow::Result<()> 
     tap(&mut e, Key::Tab, Modifiers::NONE);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert_eq!(e.messages.line(), "Moved folder trip to the Trash");
+    assert_eq!(e.core.messages.line(), "Moved folder trip to the Trash");
     assert!(trash.join("trip/a.RAF").is_file());
     assert_eq!(folder(&e, "trip"), None, "read again");
     Ok(())

@@ -4,31 +4,11 @@
 //! clears it and Cmd+Option+B saves it as a collection. The Quick
 //! Collection is a collection like any other, the one imported from
 //! Lightroom or made on first use, and each change is one undoable command.
-use super::{Library, Place};
+use super::Library;
+pub(crate) use super::undo_commands::CollectionCommand;
 use crate::app::ui::widgets::plural;
 use crate::catalog::{Member, MembershipChange, PhotoId};
 use anyhow::Result;
-
-/// A change to a collection's photos, for the shared undo log.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct CollectionCommand {
-    /// Orders it among other changes made in the same frame.
-    pub sequence: u64,
-    pub collection: crate::catalog::CollectionId,
-    /// The photos it added and took out, each with its position, so Undo
-    /// and Redo put them back where they were.
-    pub added: Vec<Member>,
-    pub removed: Vec<Member>,
-    /// The other photos the change numbered first (adding after photos
-    /// with no position), before and after, so Undo and Redo keep their
-    /// order exactly.
-    pub renumbered_before: Vec<Member>,
-    pub renumbered_after: Vec<Member>,
-    pub place_before: Place,
-    pub place_after: Place,
-    /// What changed, as the status line said it.
-    pub summary: String,
-}
 
 impl Library {
     /// The Quick Collection, once there is one.
@@ -198,7 +178,7 @@ impl Library {
         let place_before = self.place();
         let change = self.change_collection(collection, &add, &remove)?;
         self.messages.note(summary.clone());
-        self.collection_done.push(CollectionCommand {
+        self.changes.collection.push(CollectionCommand {
             sequence: crate::app::shell::undo::sequence(),
             collection,
             added: change.added,
@@ -256,7 +236,7 @@ impl Library {
     }
     /// The collection changes made since the last call, for the undo log.
     pub(in crate::app) fn take_collection_done(&mut self) -> Vec<CollectionCommand> {
-        std::mem::take(&mut self.collection_done)
+        self.changes.take_collection()
     }
 }
 

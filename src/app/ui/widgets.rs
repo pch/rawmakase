@@ -1549,12 +1549,7 @@ impl Drop for PeekScope {
             .data_mut(|d| d.insert_temp(peek_scope_id(), self.before));
     }
 }
-/// Whether a slider drawn since the last [`take_peeked`] peeked: what it changed
-/// beside the photo's settings is not put back, so its owner leaves that be.
-pub(in crate::app) fn peeked(ui: &egui::Ui) -> bool {
-    ui.ctx().data(|d| d.get_temp(peeked_id())).unwrap_or(false)
-}
-/// [`peeked`], starting over.
+/// Whether a slider drawn since the last [`take_peeked`] peeked, starting over.
 pub(in crate::app) fn take_peeked(ui: &egui::Ui) -> bool {
     ui.ctx()
         .data_mut(|d| d.remove_temp(peeked_id()))
@@ -3375,9 +3370,7 @@ pub(in crate::app) fn destructive_choice_with(
     choice
 }
 /// "1 photo", "2 photos": `n` with the word for its number.
-pub(in crate::app) fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
+pub(in crate::app) use crate::app::formatting::plural;
 /// A form row as in Lightroom's dialogs: a right-aligned label in a fixed
 /// column, then the controls.
 pub(in crate::app) fn form_row(

@@ -178,7 +178,7 @@ fn open_decoded(e: &mut Editor, id: PhotoId) {
     e.document.metadata = Some(image.metadata.clone());
     e.document.catalog_photo = Some(id);
     e.document.set_image(image);
-    e.core.loupe_tried = Some(id);
+    e.core.set_loupe_tried(Some(id));
 }
 
 /// What every editor of one place is built from: a catalog of [`PHOTOS`] small
@@ -363,11 +363,11 @@ impl Fixture {
             },
             metadata: blue_photo().metadata.clone(),
         };
-        f.e.clipboard = Some(crate::app::develop::settings_transfer::Clipboard {
+        f.e.core.clipboard = Some(crate::app::develop::settings_transfer::Clipboard {
             settings: settings(1.),
             groups: Default::default(),
         });
-        f.e.previous_settings = Some(settings(-1.));
+        f.e.core.previous_settings = Some(settings(-1.));
         f.e.view.selected_setting = Some(crate::model::params::ParameterId::Exposure);
         match place {
             Place::Grid | Place::GridTyping | Place::GridButton | Place::GridModal => {}
@@ -383,7 +383,7 @@ impl Fixture {
                 f.set_up_tool(place);
             }
         }
-        f.e.messages.warn(MESSAGE);
+        f.e.core.messages.warn(MESSAGE);
         f.surround = place.surround();
         if f.surround == Surround::Popup {
             egui::Popup::open_id(&f.e.context, popup_id());
@@ -730,9 +730,12 @@ impl Fixture {
                 "closed".into()
             },
         );
-        put("chrome", format!("{:?}", e.chrome).replace("Chrome ", ""));
-        put("lights", format!("{:?}", e.lights));
-        put("panels", panels(&e.panels));
+        put(
+            "chrome",
+            format!("{:?}", e.core.chrome).replace("Chrome ", ""),
+        );
+        put("lights", format!("{:?}", e.core.lights));
+        put("panels", panels(&e.core.panels));
         put("tab panel", e.develop_tabs_shown().to_string());
         put(
             "clipping",
@@ -815,12 +818,12 @@ impl Fixture {
             "busy",
             format!(
                 "{} auto {}",
-                e.activity.is_busy(),
+                e.core.activity.is_busy(),
                 e.document.auto.is_running()
             ),
         );
-        put("message", e.messages.line().to_string());
-        put("messages", e.messages.entry_count().to_string());
+        put("message", e.core.messages.line().to_string());
+        put("messages", e.core.messages.entry_count().to_string());
         if self.surround == Surround::Typing {
             put("field", self.field.clone());
         }
@@ -872,7 +875,7 @@ impl Fixture {
 
 /// Each module's panels, upper case when shown: Left, Right, Filmstrip, the
 /// Presets tab panel and the Adjustments, then Develop's tab.
-fn panels(p: &crate::app::shell::panels::WorkspacePanels) -> String {
+fn panels(p: &crate::session::WorkspacePanels) -> String {
     use crate::app::shell::panels::Visibility;
     let layout = |l: &crate::app::shell::panels::PanelLayout| -> String {
         [

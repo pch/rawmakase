@@ -9,11 +9,11 @@
 //! module drives it, and this sends each request and keeps the delivery
 //! open meanwhile, so an on-demand program isn't stopped while it waits for
 //! the export. Each request's outcome comes back as
-//! [`Outcome::Delivery`](super::Outcome::Delivery). A delivery ends with
+//! [`Outcome::Delivery`]. A delivery ends with
 //! `export.end`'s answer, a failed request, Stop, the extension disabled, or
 //! its program gone: a request after its program's run ended is refused, not
 //! sent to a program started again.
-use super::{Host, Pending};
+use super::host::{Extension, Host, Outcome, Pending};
 use crate::export::batch::BatchPhoto;
 use rawmakase_extensions::protocol::manifest::Setting;
 use rawmakase_extensions::protocol::method::{
@@ -188,11 +188,7 @@ pub(in crate::app) fn capture_time(text: &str) -> Option<String> {
 /// Tells `e`'s program that `delivery`, open on it as `open`, stopped, so it
 /// stops what it still sends: only the run it began on, which is the one
 /// that knows it.
-pub(super) fn tell_stopped(
-    e: &mut super::Extension,
-    delivery: &str,
-    open: &Open,
-) -> Vec<super::Outcome> {
+pub(super) fn tell_stopped(e: &mut Extension, delivery: &str, open: &Open) -> Vec<Outcome> {
     let Some(run) = e.run.as_mut().filter(|r| r.number == open.run && r.ready()) else {
         return Vec::new();
     };
@@ -368,11 +364,7 @@ impl Host {
     /// Stops `to`'s delivery `delivery`: its requests in flight are
     /// cancelled at the program, and settled as cancelled in the outcomes
     /// returned.
-    pub(in crate::app) fn stop_delivery(
-        &mut self,
-        to: &Begun,
-        delivery: &str,
-    ) -> Vec<super::Outcome> {
+    pub(in crate::app) fn stop_delivery(&mut self, to: &Begun, delivery: &str) -> Vec<Outcome> {
         let mut outcomes = Vec::new();
         let Some(index) = self.index(&to.extension) else {
             return outcomes;
@@ -391,7 +383,7 @@ impl Host {
 
     /// Tells `to`'s program that delivery `delivery`, whose end it answered,
     /// stopped after all: the app refused the answer.
-    pub(in crate::app) fn refuse_end(&mut self, to: &Begun, delivery: &str) -> Vec<super::Outcome> {
+    pub(in crate::app) fn refuse_end(&mut self, to: &Begun, delivery: &str) -> Vec<Outcome> {
         let Some(index) = self.index(&to.extension) else {
             return Vec::new();
         };

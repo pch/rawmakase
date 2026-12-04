@@ -39,7 +39,6 @@ fn guided_upright_gestures_are_one_history_step_each() {
     e.view.set_tool(crate::app::develop::state::Tool::Guided);
     let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(600., 400.));
     let mut frame = |e: &mut Editor, events: Vec<egui::Event>| {
-        let edit = e.begin_edit_frame();
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(area),
@@ -53,10 +52,7 @@ fn guided_upright_gestures_are_one_history_step_each() {
             },
         );
         output.textures_delta.clear();
-        e.finish_edit_frame(
-            edit,
-            crate::app::develop::editing::frame_input_from_ctx(&ctx),
-        );
+        e.reconcile_view();
     };
     let button = |p: Pos2, pressed| egui::Event::PointerButton {
         pos: p,
@@ -117,12 +113,7 @@ fn guided_upright_gestures_are_one_history_step_each() {
     drag(&mut e, &mut frame, end, end + Vec2::new(-10., 0.));
     assert_eq!(e.document.edit.recipe().upright.guides.len(), 2);
     // Selected by the drag, and deleted.
-    let edit = e.begin_edit_frame();
     e.delete_guide();
-    e.finish_edit_frame(
-        edit,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
     assert_eq!(e.document.edit.recipe().upright.guides.len(), 1);
     let (steps, applied) = e.document.edit.history().steps();
     let names: Vec<&str> = steps.iter().map(|s| s.name.as_str()).collect();
@@ -134,20 +125,15 @@ fn guided_upright_gestures_are_one_history_step_each() {
     // One guide corrects nothing, and says so.
     assert_eq!(e.document.edit.recipe().upright.correction(), None);
     assert!(
-        e.messages.line().contains("two or more guides"),
+        e.core.messages.line().contains("two or more guides"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     e.undo();
     assert_eq!(e.document.edit.recipe().upright.guides.len(), 2);
     assert!(e.document.edit.recipe().upright.correction().is_some());
     // Leaving Guided by any route closes the tool, so a drag can't switch it back.
     e.view.set_tool(crate::app::develop::state::Tool::Guided);
-    let edit = e.begin_edit_frame();
-    e.document.edit.setup_mut().upright = Default::default();
-    e.finish_edit_frame(
-        edit,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
+    e.change_edit(None, |r| r.upright = Default::default());
     assert!(!e.view.is(crate::app::develop::state::Tool::Guided));
 }

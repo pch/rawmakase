@@ -11,29 +11,23 @@
 //!
 //! Every batch runs off the UI thread, reports its progress and can be cancelled
 //! until it starts saving (see [`BatchProgress`]).
-use crate::app::{
-    Editor,
-    develop::settings_transfer::Settings,
-    history::{History, Step},
-    worker::Event,
-};
+use crate::app::{Editor, develop::settings_transfer::Settings, history::History, worker::Event};
 use crate::model::recipe::Recipe;
+#[cfg(test)]
+use crate::model::settings_groups::GroupSelection;
 use crate::{
     catalog::{
         Catalog, CatalogLocation, EditChange, EditToSave, HistoryUpdate, PhotoId, SavedHistory,
     },
     edits::{self, Origin},
     export_settings::ExportOptions,
-    model::settings_groups::{self, GroupSelection, Source, Target},
+    model::settings_groups::{self, Source, Target},
     raw_defaults::DevelopDefaults,
 };
 use anyhow::{Context, Result};
 use rawmakase_cancel::Cancel;
 use std::path::PathBuf;
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
-};
+use std::sync::Arc;
 
 /// A photo settings are synchronized to.
 #[derive(Clone, Debug)]
@@ -53,180 +47,11 @@ pub(in crate::app) enum SyncSource {
     Photo(SyncTarget),
 }
 
-/// One photo's edit before and after a Sync.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Synced {
-    pub id: PhotoId,
-    pub path: PathBuf,
-    /// The edit before, or none when the photo had no RAWmakase edit yet.
-    pub before: EditBefore,
-    pub after: Recipe,
-    /// The History saved with `after`, which Redo writes back.
-    pub history: SavedHistory,
-    /// The History before the Sync, which Undo writes back (empty when it had none).
-    pub history_before: SavedHistory,
-    /// The file as the Sync read it: Redo refuses a file changed since.
-    pub identity: crate::storage::Identity,
-}
-
-/// A photo's edit before a Sync.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum EditBefore {
-    Saved(Box<Recipe>),
-    /// No RAWmakase edit: Develop started it from `starting`, its Lightroom edit or
-    /// the camera defaults. Undo returns the photo to having none.
-    None {
-        starting: Box<Recipe>,
-    },
-}
-impl EditBefore {
-    fn recipe(&self) -> &Recipe {
-        match self {
-            EditBefore::Saved(r) | EditBefore::None { starting: r } => r,
-        }
-    }
-}
-
-/// A photo a Sync left as it was, and why.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct SyncFailure {
-    pub name: String,
-    pub reason: String,
-}
-
-/// A setting a Sync could not apply as asked on one photo (see `Transferred::notes`).
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct SyncNote {
-    pub name: String,
-    pub note: String,
-}
-
-/// What a Sync did, in which catalog.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct SyncResult {
-    pub change: BatchChange,
-    pub catalog: CatalogLocation,
-    pub synced: Vec<Synced>,
-    pub failed: Vec<SyncFailure>,
-    pub notes: Vec<SyncNote>,
-    /// Cancelled before it saved anything: nothing changed.
-    pub cancelled: bool,
-}
-
-/// A Sync for the shared undo log: every photo's edit before and after it.
-#[derive(Clone, Debug, PartialEq)]
-pub(in crate::app) struct SyncCommand {
-    pub sequence: u64,
-    pub change: BatchChange,
-    pub edits: Vec<Synced>,
-}
-
-/// What a batch change does to each photo it applies to.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) enum BatchChange {
-    /// Sync Settings: the open photo's settings in these groups.
-    Settings(GroupSelection),
-    /// Lightroom's Match Total Exposures: each photo's Exposure set so that its
-    /// aperture, shutter speed and ISO end up as bright as the open photo.
-    #[default]
-    MatchTotalExposures,
-    /// Lightroom's Auto Settings, measured on each photo as Develop's Auto measures
-    /// the open one.
-    AutoSettings,
-    /// The Negative panel's Auto on each photo with a negative conversion, measured
-    /// on that photo through its own conversion and crop; a photo without one is
-    /// left as it is.
-    NegativeLevels,
-    /// Auto Sync's: one or more steps of the open photo.
-    AutoSync(Box<AutoSyncChange>),
-    /// A Develop preset at 100%, as a click in Develop's Presets panel applies it.
-    Preset(Box<BatchPreset>),
-    /// Settings an extension proposed, set as the control socket's `set` sets
-    /// them.
-    Proposed(Box<ProposedSettings>),
-    /// Lightroom's Rotate Left or Rotate Right, as the Crop panel's buttons turn
-    /// the open photo.
-    Turn(crate::model::orientation::QuarterTurn),
-}
-/// What Auto Sync takes from steps of the open photo to each other photo.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct AutoSyncChange {
-    /// The groups whose settings the steps changed, among those Synchronize chose.
-    pub groups: GroupSelection,
-    /// The panels whose switch the steps turned on or off, among those of the
-    /// chosen groups.
-    pub switches: std::collections::BTreeSet<crate::model::panels::Panel>,
-    /// An Auto, measured on each photo, of which each takes only `groups`; without
-    /// one, the open photo's settings in `groups` are taken.
-    pub measure: Option<crate::app::worker::AutoKind>,
-}
-/// An extension's proposal for one photo, as a batch applies it.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ProposedSettings {
-    /// The command that proposed them, which names the History step and Undo.
-    pub name: String,
-    /// The control layer's parameter names (`exposure`, `band3.sat`) and the
-    /// values as their sliders show them.
-    pub settings: Vec<(String, f32)>,
-}
-/// A preset as a batch applies it: read once, when the batch starts.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct BatchPreset {
-    pub preset: crate::xmp::Preset,
-    /// As the Presets panel shows it.
-    pub name: String,
-}
-impl BatchChange {
-    /// The Undo name, and what the status line calls it.
-    pub(crate) fn name(&self) -> String {
-        match self {
-            BatchChange::Settings(_) => "Synchronize Settings".into(),
-            BatchChange::MatchTotalExposures => "Match Total Exposures".into(),
-            BatchChange::AutoSettings => "Auto Settings".into(),
-            BatchChange::NegativeLevels => "Auto Negative Levels".into(),
-            BatchChange::AutoSync(c) => match c.measure {
-                None => "Synchronize Settings".into(),
-                Some(crate::app::worker::AutoKind::Settings) => "Auto Settings".into(),
-                Some(crate::app::worker::AutoKind::WhiteBalance) => "Auto White Balance".into(),
-                Some(crate::app::worker::AutoKind::Negative) => "Auto Negative Levels".into(),
-                Some(crate::app::worker::AutoKind::Slider(slider)) => slider.name(),
-            },
-            BatchChange::Preset(p) => format!("Apply Preset: {}", p.name),
-            BatchChange::Proposed(p) => p.name.clone(),
-            BatchChange::Turn(crate::model::orientation::QuarterTurn::Left) => "Rotate Left".into(),
-            BatchChange::Turn(crate::model::orientation::QuarterTurn::Right) => {
-                "Rotate Right".into()
-            }
-        }
-    }
-    /// Each photo's History step, named as Develop names the same change.
-    fn step(&self) -> Step {
-        match self {
-            BatchChange::Preset(p) => Step::new("Preset", &p.name),
-            BatchChange::AutoSync(c)
-                if c.measure == Some(crate::app::worker::AutoKind::WhiteBalance) =>
-            {
-                Step::new("White Balance", "Auto")
-            }
-            BatchChange::NegativeLevels => Step::new("Negative", "Auto"),
-            BatchChange::AutoSync(c)
-                if c.measure == Some(crate::app::worker::AutoKind::Negative) =>
-            {
-                Step::new("Negative", "Auto")
-            }
-            // Develop names a turn by its panel.
-            BatchChange::Turn(_) => Step::new("Crop", ""),
-            _ => Step::new(self.name(), ""),
-        }
-    }
-    /// Whether it takes settings from a source photo onto the others.
-    pub(crate) fn has_source(&self) -> bool {
-        matches!(
-            self,
-            BatchChange::Settings(_) | BatchChange::MatchTotalExposures | BatchChange::AutoSync(_)
-        )
-    }
-}
+pub(crate) use super::undo_commands::{
+    AutoSyncChange, BatchChange, BatchPreset, EditBefore, ProposedSettings, SyncFailure, SyncNote,
+    SyncResult, Synced,
+};
+pub(in crate::app) use super::undo_commands::{ProposalOutcome, ProposedOutcome, SyncCommand};
 
 /// How a batch decodes a photo it measures: in full, with the demosaic Develop
 /// uses, from the decode cache when it has the photo (which a batch never fills),
@@ -253,107 +78,7 @@ impl Default for Decoding {
     }
 }
 
-/// How far a batch has got, shared by its worker and the window that shows it, and
-/// its Cancel. Cancel is taken until the batch starts saving: from then on the
-/// outcome is whatever the save gives. Either way the batch ends only when its
-/// worker reports back (`Event::Synced`).
-#[derive(Debug)]
-pub(crate) struct BatchProgress {
-    name: String,
-    total: usize,
-    done: AtomicUsize,
-    current: Mutex<String>,
-    state: AtomicU8,
-    /// Set with a cancel, for decodes and Auto to stop mid-photo.
-    stop: AtomicBool,
-    started: std::time::Instant,
-    /// Cancels once this many photos are prepared, for tests to cancel at a known
-    /// point.
-    #[cfg(test)]
-    cancel_after: Option<usize>,
-}
-const RUNNING: u8 = 0;
-const CANCELLED: u8 = 1;
-const SAVING: u8 = 2;
-/// Where a batch is, as its window shows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BatchStage {
-    Preparing,
-    Cancelling,
-    Saving,
-}
-impl BatchProgress {
-    pub(crate) fn new(name: impl Into<String>, total: usize) -> Self {
-        Self {
-            name: name.into(),
-            total,
-            done: AtomicUsize::new(0),
-            current: Mutex::new(String::new()),
-            state: AtomicU8::new(RUNNING),
-            stop: AtomicBool::new(false),
-            started: std::time::Instant::now(),
-            #[cfg(test)]
-            cancel_after: None,
-        }
-    }
-    #[cfg(test)]
-    pub(crate) fn cancelling_after(mut self, prepared: usize) -> Self {
-        self.cancel_after = Some(prepared);
-        self
-    }
-    pub(crate) fn name(&self) -> &str {
-        &self.name
-    }
-    /// Photos prepared, of how many, and the one being prepared.
-    pub(crate) fn counts(&self) -> (usize, usize, String) {
-        let current = self.current.lock().map(|c| c.clone()).unwrap_or_default();
-        (self.done.load(Ordering::Relaxed), self.total, current)
-    }
-    pub(crate) fn stage(&self) -> BatchStage {
-        match self.state.load(Ordering::Acquire) {
-            CANCELLED => BatchStage::Cancelling,
-            SAVING => BatchStage::Saving,
-            _ => BatchStage::Preparing,
-        }
-    }
-    pub(crate) fn elapsed(&self) -> std::time::Duration {
-        self.started.elapsed()
-    }
-    /// Asks the batch to stop and discard what it prepared; false once it has
-    /// started saving, when it can no longer be.
-    pub(crate) fn cancel(&self) -> bool {
-        let cancelled = self
-            .state
-            .compare_exchange(RUNNING, CANCELLED, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok();
-        if cancelled {
-            self.stop.store(true, Ordering::Relaxed);
-        }
-        cancelled || self.state.load(Ordering::Acquire) == CANCELLED
-    }
-    fn cancelled(&self) -> bool {
-        self.state.load(Ordering::Acquire) == CANCELLED
-    }
-    /// From now on Cancel is refused; false if it came first.
-    fn begin_saving(&self) -> bool {
-        self.state
-            .compare_exchange(RUNNING, SAVING, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-    fn preparing(&self, name: &str) {
-        if let Ok(mut current) = self.current.lock() {
-            current.clear();
-            current.push_str(name);
-        }
-    }
-    fn prepared(&self) {
-        let _done = self.done.fetch_add(1, Ordering::Relaxed) + 1;
-        #[cfg(test)]
-        if self.cancel_after == Some(_done) {
-            self.cancel();
-        }
-    }
-}
+pub(crate) use super::batch_progress::{BatchProgress, BatchStage};
 
 /// Which edits an undo or redo of a Sync writes back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -506,28 +231,6 @@ pub(in crate::app) struct ProposedPhoto {
     pub expected: String,
     pub identity: crate::storage::Identity,
     pub change: BatchChange,
-}
-
-/// What [`apply_proposal`] did to one photo.
-#[derive(Debug)]
-pub(in crate::app) enum ProposedOutcome {
-    /// Written as one History step, or (`None`) left as it was because the
-    /// change changes nothing on it.
-    Applied(Option<Box<Synced>>),
-    /// Its edit, metadata or file changed since it was read: not written.
-    Moved,
-    /// It couldn't be prepared or written, and why: not written.
-    Failed(String),
-}
-
-/// What [`apply_proposal`] did.
-#[derive(Debug)]
-pub(in crate::app) struct ProposalOutcome {
-    /// False when it was cancelled, or no longer admitted when it came to
-    /// write: then nothing at all was written and `photos` is empty.
-    pub admitted: bool,
-    /// Each photo by its index in the proposal, in that order.
-    pub photos: Vec<(usize, ProposedOutcome)>,
 }
 
 /// Applies an extension's proposal to `photos`, none of them open in Develop
@@ -1345,12 +1048,13 @@ impl Editor {
                 .and_then(capture_stops)
                 .is_none()
         {
-            self.messages
+            self.core
+                .messages
                 .warn("Match Total Exposures needs this photo's aperture, shutter speed and ISO");
             return;
         }
         let targets = self.sync_targets();
-        if targets.is_empty() || self.activity.is_busy() || !self.flush() {
+        if targets.is_empty() || self.core.activity.is_busy() || !self.flush() {
             return;
         }
         let Some(source) = self.sync_source() else {
@@ -1376,7 +1080,7 @@ impl Editor {
             && (self.document.pending_lightroom.is_some()
                 || self.document.auto.is_running()
                 || self.document.straighten.is_running()))
-            && self.importing.is_none()
+            && self.core.importing.is_none()
             && !library.rereading()
     }
     /// Every selected photo, the active and the open one included, which Auto
@@ -1414,7 +1118,7 @@ impl Editor {
     pub(in crate::app) fn start_batch(&mut self, change: BatchChange) {
         debug_assert!(!change.has_source());
         let targets = self.batch_targets();
-        if targets.is_empty() || self.activity.is_busy() || !self.flush() {
+        if targets.is_empty() || self.core.activity.is_busy() || !self.flush() {
             return;
         }
         self.run_batch(change, None, targets);
@@ -1426,7 +1130,7 @@ impl Editor {
     /// saved first. With none among them, the status line says so and nothing runs.
     pub(in crate::app) fn start_negative_levels(&mut self) {
         let targets = self.batch_targets();
-        if targets.is_empty() || self.activity.is_busy() || !self.flush() {
+        if targets.is_empty() || self.core.activity.is_busy() || !self.flush() {
             return;
         }
         let Some(library) = &self.library else {
@@ -1447,9 +1151,10 @@ impl Editor {
         let name = BatchChange::NegativeLevels.name();
         match converted {
             Err(e) => self
+                .core
                 .messages
                 .fail(format!("{name}: the catalog could not be read: {e:#}")),
-            Ok(converted) if converted.is_empty() => self.messages.warn_with_detail(
+            Ok(converted) if converted.is_empty() => self.core.messages.warn_with_detail(
                 format!("{name}: none of the selected photos has a negative conversion"),
                 "Convert a frame in Develop's Negative panel, then sync its conversion to \
                  the others"
@@ -1480,10 +1185,10 @@ impl Editor {
         let progress = Arc::new(BatchProgress::new(change.name(), targets.len()));
         // Moving to another photo or catalog waits, so neither can see an edit change
         // underneath it.
-        if !self.activity.begin_sync(progress.clone()) {
+        if !self.core.activity.begin_sync(progress.clone()) {
             return;
         }
-        self.messages.note(format!(
+        self.core.messages.note(format!(
             "{} on {}…",
             change.name(),
             crate::app::ui::widgets::plural(targets.len(), "photo", "photos")
@@ -1526,7 +1231,7 @@ impl Editor {
     }
     /// A finished Sync: one command for Undo, and the top bar naming what failed.
     pub(in crate::app) fn synced(&mut self, result: SyncResult) {
-        self.activity.finish_sync();
+        self.core.activity.finish_sync();
         // A result for a catalog no longer open must not reach this one's undo log.
         if self
             .library
@@ -1537,7 +1242,7 @@ impl Editor {
             return;
         }
         if result.cancelled {
-            self.messages.note(format!(
+            self.core.messages.note(format!(
                 "{} cancelled: no photo changed",
                 result.change.name()
             ));
@@ -1554,7 +1259,8 @@ impl Editor {
         // The reference photo may be among them.
         self.load_reference();
         if done > 0 {
-            self.undo_log
+            self.core
+                .undo_log
                 .push(crate::app::shell::undo::Command::Sync(Box::new(
                     SyncCommand {
                         sequence: crate::app::shell::undo::sequence(),
@@ -1578,11 +1284,11 @@ impl Editor {
             status.push_str(&format!(" · {}: {}", note.name, note.note));
         }
         if !result.failed.is_empty() && done == 0 {
-            self.messages.fail(status);
+            self.core.messages.fail(status);
         } else if !result.failed.is_empty() || !result.notes.is_empty() {
-            self.messages.warn(status);
+            self.core.messages.warn(status);
         } else {
-            self.messages.done(status);
+            self.core.messages.done(status);
         }
     }
 }

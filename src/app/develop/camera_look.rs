@@ -26,7 +26,7 @@ impl Editor {
     /// already running for the photo is cancelled for this one.
     pub(in crate::app) fn start_camera_look(&mut self) {
         if let Some(why) = self.camera_look_unavailable() {
-            self.messages.warn(why);
+            self.core.messages.warn(why);
             return;
         }
         let Some(path) = self.document.path.clone() else {
@@ -40,7 +40,7 @@ impl Editor {
         let fits = self.core.libraries.fits.clone();
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let inputs = crate::camera_look::FitInputs::default();
                 // The file as it was when the fit started: one replaced or changed
@@ -90,12 +90,14 @@ impl Editor {
         let profile = match result {
             Ok(profile) => profile,
             Err(why) => {
-                self.messages.fail(format!("No camera look fitted: {why}"));
+                self.core
+                    .messages
+                    .fail(format!("No camera look fitted: {why}"));
                 return;
             }
         };
         if self.document.edit.recipe().profile != fitted_over {
-            self.messages.warn(
+            self.core.messages.warn(
                 "The profile changed while the camera look was fitted; fit it again to use it",
             );
             return;
@@ -109,7 +111,7 @@ impl Editor {
             // Treatment follows the profile in the same step, as a menu choice's does.
             r.follow_profile_treatment(old.as_deref(), None);
         });
-        self.messages.done("Camera Look (fitted) applied");
+        self.core.messages.done("Camera Look (fitted) applied");
     }
 
     /// Why Profile → Fit Camera Look can't run for the open photo, when that is

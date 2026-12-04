@@ -161,7 +161,7 @@ impl Editor {
     /// Basic's Browse looks: opens the Looks tab on the photo's look, or folds
     /// the tab panel when it already shows Looks, as the tab's rail button does.
     pub(in crate::app) fn toggle_browse_looks(&mut self) {
-        if self.develop_tabs_open() && self.panels.develop_tab == DevelopTab::Looks {
+        if self.develop_tabs_open() && self.core.panels.develop_tab == DevelopTab::Looks {
             // Folding refuses only for a Library draft, which Develop has none of.
             self.fold_develop_tabs();
         } else {
@@ -173,11 +173,11 @@ impl Editor {
         // A tab not drawn this frame (folded or too narrow) lets go of what
         // it was doing: Presets and Looks end a preview they were showing,
         // History saves a snapshot name being typed.
-        let drawn = open.then_some(self.panels.develop_tab);
-        if drawn != Some(DevelopTab::Presets) && self.presets.hover.is_some() {
+        let drawn = open.then_some(self.core.panels.develop_tab);
+        if drawn != Some(DevelopTab::Presets) && self.core.presets.hover.is_some() {
             self.end_preset_hover();
         }
-        if drawn != Some(DevelopTab::Looks) && self.looks.hover.is_some() {
+        if drawn != Some(DevelopTab::Looks) && self.core.looks.hover.is_some() {
             self.end_look_hover();
         }
         if drawn != Some(DevelopTab::History) {
@@ -196,7 +196,7 @@ impl Editor {
             .frame(egui::Frame::side_top_panel(ui.style()).fill(fill))
             .show(ui, |ui| {
                 let _side = SectionSide::enter(ui, SectionGroup::DevelopLeft);
-                match self.panels.develop_tab {
+                match self.core.panels.develop_tab {
                     DevelopTab::Presets => self.presets_ui(ui),
                     DevelopTab::Looks => self.looks_ui(ui),
                     DevelopTab::History => self.history_tab(ui),
@@ -330,7 +330,7 @@ impl Editor {
                         // The tabs after a gap, in the panel beside the adjustments.
                         y += 32.;
                         for (tab, icon, name) in TABS {
-                            let active = open && self.panels.develop_tab == tab;
+                            let active = open && self.core.panels.develop_tab == tab;
                             let tip = if active {
                                 format!("Hide {name}")
                             } else {

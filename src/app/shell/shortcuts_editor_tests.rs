@@ -59,7 +59,7 @@ fn catalog_metadata_keys_work_in_both_modules_without_zoom_or_dialog_edits() -> 
         assert_eq!((photo.rating, photo.flag), (expected_rating, expected_flag));
         assert!(!e.view.zoom.on);
     }
-    assert!(e.activity.begin_dialog());
+    assert!(e.core.activity.begin_dialog());
     let mut output = ctx.run_ui(
         egui::RawInput {
             events: vec![egui::Event::Key {
@@ -146,7 +146,7 @@ fn preferences_double_click_does_not_close_the_developed_loupe() -> anyhow::Resu
     // Keep the online RAW on the Develop-backed Loupe path without decoding
     // the fixture or racing a background load.
     e.document.catalog_photo = Some(ids[0]);
-    e.core.loupe_tried = Some(ids[0]);
+    e.core.set_loupe_tried(Some(ids[0]));
     e.preferences.open = true;
     let ctx = e.context.clone();
     let at = Pos2::new(600., 300.);
@@ -196,7 +196,7 @@ fn a_double_click_not_on_the_photo_after_a_spent_release_keeps_the_loupe() -> an
         e.library.as_mut().unwrap().select(Some(ids[0]));
         e.library.as_mut().unwrap().open_loupe();
         e.document.catalog_photo = Some(ids[0]);
-        e.core.loupe_tried = Some(ids[0]);
+        e.core.set_loupe_tried(Some(ids[0]));
         let ctx = e.context.clone();
         // A photo shown, so the viewport follows the spent press.
         e.preview.texture = Some(
@@ -258,7 +258,7 @@ fn developed_loupe() -> anyhow::Result<(tempfile::TempDir, Editor)> {
     e.library.as_mut().unwrap().select(Some(ids[0]));
     e.library.as_mut().unwrap().open_loupe();
     e.document.catalog_photo = Some(ids[0]);
-    e.core.loupe_tried = Some(ids[0]);
+    e.core.set_loupe_tried(Some(ids[0]));
     // The photo's facts without a decoded image: no render runs, so only
     // the textures set here are ever drawn.
     e.document.metadata = Some(Metadata {
@@ -323,7 +323,7 @@ fn a_click_counted_around_a_spent_release_is_that_frames_only() -> anyhow::Resul
     // whole photo nor the zoomed-in region the click before left. It isn't
     // loaded again, which would start the photo's tools afresh.
     e.library.as_mut().unwrap().open_loupe();
-    e.core.loupe_tried = e.document.catalog_photo;
+    e.core.set_loupe_tried(e.document.catalog_photo);
     e.preview.texture = None;
     e.preview.region = None;
     editor_frame_at(&mut e, vec![], 60.0);
@@ -493,7 +493,7 @@ fn shift_cmd_c_and_v_reach_develop_though_winit_reads_them_as_the_clipboard() {
     assert_eq!(editor.document.edit.recipe().exposure, copied + 1.5);
     assert!(!editor.document.edit.recipe().effects.monochrome);
     // Not V: no Black & White, even with nothing copied to paste.
-    editor.clipboard = None;
+    editor.core.clipboard = None;
     frame(&mut editor, egui::Event::Paste("text".into()), shift);
     assert!(!editor.document.edit.recipe().effects.monochrome);
     // Plain Cmd+C stays the clipboard's: no Copy Settings.

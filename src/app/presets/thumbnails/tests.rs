@@ -175,7 +175,6 @@ impl Panel {
         if self.opened_before && self.t.seen.is_none() {
             self.t.begin(now - 1., edge, Some(&inputs));
             let _ = self.t.end(now - 1., idle, Some(&inputs));
-            self.t.sweep();
         }
         self.t.begin(now, edge, Some(&inputs));
         for id in ids {
@@ -183,7 +182,6 @@ impl Panel {
             let _ = self.t.tile(id);
         }
         let _ = self.t.end(now, idle, Some(&inputs));
-        self.t.sweep();
     }
     fn frame(&mut self, now: f64, photo: &Photo, ids: &[&str]) {
         self.frame_at(now, 64, photo, ids, true);
@@ -305,8 +303,8 @@ fn leaving_and_coming_back_renders_the_interrupted_tile_again() {
     p.frame(1., &photo, &["a", "block"]);
     p.started(2);
     let cancel = p.batch_cancel();
-    // A frame without the grid: List view, say. The worker lets go of its copy.
-    p.t.sweep();
+    // Grid hidden (List view, say). The worker lets go of its copy.
+    p.t.set_shown(false);
     assert!(cancel.load(Ordering::Relaxed));
     assert!(p.t.batch.is_none());
     let start = Instant::now();
@@ -607,7 +605,6 @@ fn a_profile_tile_renders_the_edit_with_that_profile() {
         let _ = p.t.tile("look");
         let _ = p.t.tile("matrix");
         let _ = p.t.end(now, true, Some(&inputs));
-        p.t.sweep();
         if !p.t.due("look") && !p.t.due("matrix") {
             break;
         }
@@ -663,7 +660,6 @@ fn a_tile_shown_twice_renders_once() {
         p.t.want_profile(Some(&look), "look");
         let _ = p.t.tile("look");
         let _ = p.t.end(now, true, Some(&inputs));
-        p.t.sweep();
         if !p.t.due("look") {
             break;
         }

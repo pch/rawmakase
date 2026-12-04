@@ -106,14 +106,14 @@ impl Editor {
     /// guides drawn have their correction at once.
     pub(in crate::app) fn choose_guided(&mut self) {
         if self.document.edit.recipe().upright.mode != UprightMode::Guided {
-            self.document.edit.recipe_mut().upright.mode = UprightMode::Guided;
-            self.document
-                .edit
-                .name_next_step(crate::app::history::Step::new("Upright", "Guided"));
+            self.change_edit(
+                Some(crate::app::history::Step::new("Upright", "Guided")),
+                |r| r.upright.mode = UprightMode::Guided,
+            );
         }
         let u = &self.document.edit.recipe().upright;
         if u.guides.is_empty() {
-            self.messages.note(guided::Issue::TooFew.message());
+            self.core.messages.note(guided::Issue::TooFew.message());
         }
         if u.corrections.len() < UprightMode::Guided.code() && !self.document.upright.is_running() {
             self.start_upright();
@@ -123,35 +123,34 @@ impl Editor {
     /// when they correct less than they might.
     pub(in crate::app) fn set_guides(&mut self, guides: Vec<UprightGuide>, step: &str) {
         let im = self.document.full().cloned();
-        let r = self.document.edit.recipe_mut();
-        r.upright.mode = UprightMode::Guided;
-        r.upright.guides = guides;
-        let count = r.upright.guides.len();
-        let issue = match im {
-            Some(im) if r.upright.corrections.len() >= UprightMode::Guided.code() => {
-                guided::store(r, &im.metadata)
-            }
-            // Solved when the analysis lands.
-            _ => {
-                self.ensure_analysis();
-                None
-            }
-        };
-        let issue = issue.or((count < 2).then_some(guided::Issue::TooFew));
-        match issue {
-            Some(issue) => self.messages.note(issue.message()),
-            None if self.messages.line().starts_with("Guided Upright") => {
-                self.messages.clear_line()
-            }
-            None => {}
-        }
+        let count = guides.len();
         let value = match count {
             1 => "1 guide".to_string(),
             n => format!("{n} guides"),
         };
-        self.document
-            .edit
-            .name_next_step(crate::app::history::Step::new(step, value));
+        let (issue, needs_analysis) =
+            self.change_edit(Some(crate::app::history::Step::new(step, value)), |r| {
+                r.upright.mode = UprightMode::Guided;
+                r.upright.guides = guides;
+                match im {
+                    Some(im) if r.upright.corrections.len() >= UprightMode::Guided.code() => {
+                        (guided::store(r, &im.metadata), false)
+                    }
+                    // Solved when the analysis lands.
+                    _ => (None, true),
+                }
+            });
+        if needs_analysis {
+            self.ensure_analysis();
+        }
+        let issue = issue.or((count < 2).then_some(guided::Issue::TooFew));
+        match issue {
+            Some(issue) => self.core.messages.note(issue.message()),
+            None if self.core.messages.line().starts_with("Guided Upright") => {
+                self.core.messages.clear_line()
+            }
+            None => {}
+        }
     }
     /// Deletes the selected guide (Delete).
     pub(in crate::app) fn delete_guide(&mut self) {
@@ -239,7 +238,8 @@ impl Editor {
                     })
                 }
                 _ if guides.len() >= crate::model::transform::MAX_GUIDES => {
-                    self.messages
+                    self.core
+                        .messages
                         .warn("Guided Upright takes four guides; delete one to draw another");
                     None
                 }
@@ -322,29 +322,17 @@ fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 
 /// A guide as Lightroom draws it: a line with a dark outline and its ends marked.
 fn guide_line(painter: &egui::Painter, a: Pos2, b: Pos2, selected: bool) {
-    let color = if selected {
-        Color32::from_rgb(255, 214, 80)
-    } else {
-        Color32::WHITE
-    };
-    painter.line_segment([a, b], Stroke::new(3., Color32::from_black_alpha(140)));
-    painter.line_segment([a, b], Stroke::new(1.2, color));
-    for end in [a, b] {
-        painter.circle_filled(end, 4.5, Color32::from_black_alpha(140));
-        painter.circle_filled(end, 3., color);
-    }
+    let mut scene = crate::app::develop::tools::overlay_scene::OverlayScene::new();
+    scene.push_guide_line([a.x, a.y], [b.x, b.y], selected);
+    crate::app::develop::tools::overlay::paint_scene(painter, &scene);
 }
 
 /// A square grid over `rect`, squares a twelfth of its long edge, as the Crop tool's.
 fn grid_lines(painter: &egui::Painter, rect: Rect) {
     let grid = crate::app::develop::tools::crop_tool::Guide::Grid.lines(0, rect.size().into());
-    for line in grid {
-        let points: Vec<Pos2> = line.iter().map(|&p| rect.min + Vec2::from(p)).collect();
-        painter.add(egui::Shape::line(
-            points,
-            Stroke::new(1., Color32::from_white_alpha(90)),
-        ));
-    }
+    let mut scene = crate::app::develop::tools::overlay_scene::OverlayScene::new();
+    scene.push_guide_grid([rect.min.x, rect.min.y], &grid, 90);
+    crate::app::develop::tools::overlay::paint_scene(painter, &scene);
 }
 
 /// Lightroom's loupe while a guide's end is placed: the photo around `at`, magnified,

@@ -550,7 +550,11 @@ impl Library {
         }
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
-        ui.painter().rect_filled(rect, 0., backdrop.fill(&palette));
+        ui.painter().rect_filled(
+            rect,
+            0.,
+            crate::app::view::backdrop::fill(backdrop, &palette),
+        );
         // A right click anywhere chooses the backdrop, on the photo too, as
         // nothing else takes it there.
         let action = crate::app::view::backdrop::menu(&response, backdrop)
@@ -593,7 +597,9 @@ impl Library {
         if let Some(e) = self.loupe.take_failure() {
             self.messages.warn(format!("Preview unavailable: {e}"));
         }
-        self.request_previews(&photo);
+        self.begin_preview_slot(super::PreviewSlot::Loupe);
+        self.request_previews_in(super::PreviewSlot::Loupe, &photo);
+        self.commit_preview_slot(super::PreviewSlot::Loupe, 0);
         self.sync_textures(ui.ctx());
         let inset = rect.shrink(crate::app::shell::workspace::PHOTO_MARGIN);
         // Until its own preview is in, the grid's stands in, enlarged.
@@ -802,7 +808,11 @@ impl Library {
                 egui::Align2::LEFT_BOTTOM,
                 note,
                 egui::FontId::proportional(text::SMALL),
-                backdrop.text(&palette, crate::app::ui::design::Tone::LABEL),
+                crate::app::view::backdrop::text(
+                    backdrop,
+                    &palette,
+                    crate::app::ui::design::Tone::LABEL,
+                ),
             );
         }
         self.loupe_overlay(ui.painter(), rect);

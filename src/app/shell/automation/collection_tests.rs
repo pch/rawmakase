@@ -32,8 +32,8 @@ pub(super) fn editor() -> (tempfile::TempDir, tempfile::TempDir, Editor, Vec<Pho
     ids.sort();
     let data = tempfile::tempdir().unwrap();
     let (tx, rx) = mpsc::sync_channel(256);
-    e.controls = Hub::new(Settings::default(), rx);
-    e.controls.socket = Some(
+    e.core.controls = Hub::new(Settings::default(), rx);
+    e.core.controls.socket = Some(
         socket::start_at(
             tx,
             e.core.wake.clone(),

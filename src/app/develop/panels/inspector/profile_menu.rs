@@ -3,78 +3,11 @@
 //! Manage Profiles doesn't hide, as Lightroom's profile browser groups them. Where
 //! each profile goes is the listing's answer ([`Groups::entry`]); this only lays
 //! the answers out.
+pub(in crate::app) use crate::app::looks::profile_layout::{Layout, layout};
 use crate::app::presets::profile_manager::MenuChoices;
-use crate::camera_profiles::{CameraProfile, Groups, MenuEntry};
+use crate::camera_profiles::{CameraProfile, Groups};
 use eframe::egui;
 use std::sync::Arc;
-
-/// The menu's layout: the favourites, the top level's profiles, then each group
-/// shown with its sections (the one without a heading first) and their profiles.
-#[derive(Debug, PartialEq)]
-pub(in crate::app) struct Layout<'a> {
-    pub(in crate::app) favorites: Vec<(String, &'a Arc<CameraProfile>)>,
-    pub(in crate::app) top: Vec<(String, &'a Arc<CameraProfile>)>,
-    pub(in crate::app) groups: Vec<Group<'a>>,
-}
-pub(in crate::app) type Section<'a> = (Option<String>, Vec<(String, &'a Arc<CameraProfile>)>);
-pub(in crate::app) type Group<'a> = (String, Vec<Section<'a>>);
-
-/// Groups and sections sort by name, ignoring case; profiles keep the listing's
-/// order, which is by name. A favourite is listed first and in its place too, as
-/// Lightroom's Favorites group does; a favourite in a hidden group is still listed
-/// first. The Looks tab lays its tiles out by it too.
-pub(in crate::app) fn layout<'a>(
-    profiles: &'a [Arc<CameraProfile>],
-    groups: &Groups,
-    choices: &MenuChoices,
-) -> Layout<'a> {
-    let mut favorites = Vec::new();
-    let mut top = Vec::new();
-    let mut grouped: Vec<Group<'a>> = Vec::new();
-    for profile in profiles {
-        let MenuEntry {
-            group,
-            section,
-            title,
-        } = groups.entry(profile);
-        let uuid = profile.enhanced.as_ref().map(|look| look.uuid.as_str());
-        if choices.favorite(&profile.name, uuid) {
-            favorites.push((title.clone(), profile));
-        }
-        if group
-            .as_ref()
-            .is_some_and(|g| choices.hidden_groups.contains(g))
-        {
-            continue;
-        }
-        let Some(group) = group else {
-            top.push((title, profile));
-            continue;
-        };
-        let at = match grouped.iter().position(|(name, _)| *name == group) {
-            Some(at) => at,
-            None => {
-                grouped.push((group, Vec::new()));
-                grouped.len() - 1
-            }
-        };
-        let sections = &mut grouped[at].1;
-        match sections.iter_mut().find(|(name, _)| *name == section) {
-            Some((_, items)) => items.push((title, profile)),
-            None => sections.push((section, vec![(title, profile)])),
-        }
-    }
-    let key = |name: &str| (name.to_lowercase(), name.to_string());
-    grouped.sort_by_key(|(name, _)| key(name));
-    for (_, sections) in &mut grouped {
-        sections.sort_by_key(|(name, _)| name.as_deref().map(key));
-    }
-    Layout {
-        favorites,
-        top,
-        groups: grouped,
-    }
-}
 
 /// The profiles in the Profile menu, choosing into `selected`. A group's submenu
 /// is in bold when the profile chosen is in it. Returns the profile under the

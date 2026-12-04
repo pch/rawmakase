@@ -1065,6 +1065,8 @@ impl Editor {
             }
         }
 
+        self.egui_views.vectorscope = true;
+        self.egui_views.reference_scope = true;
         let due = self.vectorscope_due();
         let due_mask = self.scope_mask();
         let reference = self.reference_scope_due();
@@ -1727,12 +1729,8 @@ mod tests {
             },
             |ui| {
                 crate::app::ui::shots::panel(ui.ctx(), 330., |ui| {
-                    let frame = e.begin_edit_frame();
                     e.scope_cards(ui, enabled);
-                    e.finish_edit_frame(
-                        frame,
-                        crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
-                    );
+                    e.reconcile_view();
                 });
             },
         );
@@ -1749,12 +1747,8 @@ mod tests {
             },
             |ui| {
                 crate::app::ui::shots::panel(ui.ctx(), 330., |ui| {
-                    let frame = e.begin_edit_frame();
                     e.scope_cards(ui, true);
-                    e.finish_edit_frame(
-                        frame,
-                        crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
-                    );
+                    e.reconcile_view();
                 });
             },
         );
@@ -2409,12 +2403,8 @@ mod tests {
                 },
                 |ui| {
                     crate::app::ui::shots::panel(ui.ctx(), 330., |ui| {
-                        let frame = e.begin_edit_frame();
                         e.scope_cards(ui, true);
-                        e.finish_edit_frame(
-                            frame,
-                            crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
-                        );
+                        e.reconcile_view();
                     });
                 },
             );
@@ -2945,12 +2935,8 @@ mod tests {
                             ui,
                             crate::app::ui::widgets::SectionGroup::DevelopRight,
                         );
-                        let frame = e.begin_edit_frame();
                         e.scope_cards(ui, photo);
-                        e.finish_edit_frame(
-                            frame,
-                            crate::app::develop::editing::frame_input_from_ctx(ctx),
-                        );
+                        e.reconcile_view();
                     });
                 },
             );
@@ -3232,12 +3218,8 @@ mod tests {
                                     ui,
                                     crate::app::ui::widgets::SectionGroup::DevelopRight,
                                 );
-                                let frame = e.begin_edit_frame();
                                 e.scope_cards(ui, true);
-                                e.finish_edit_frame(
-                                    frame,
-                                    crate::app::develop::editing::frame_input_from_ctx(ctx),
-                                );
+                                e.reconcile_view();
                             });
                         },
                     );

@@ -16,7 +16,7 @@
 //!
 //! Quitting closes the thread's mailbox and hands it to the shared deadline;
 //! a call blocked in the store (an unlock prompt) is not waited for past it.
-use crate::app::task::Stopping;
+use crate::app::task::lifecycle::Stopping;
 use rawmakase_extensions::secrets::{Secret, SecretError, SecretStore, account};
 
 /// Opens the store the thread uses, at its first call: opening the

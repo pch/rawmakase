@@ -45,10 +45,12 @@ Every recipe field is either in a group, derived for the photo it is applied to
 `Enable*` flags: a panel switched off keeps its settings but renders as if they were
 at their defaults.
 
-**History step, edit frame** (`edit_session`). Develop's History is a list of steps,
-each a recipe and a name. A frame of the editor begins with `EditSession::begin`; a
-change made during it becomes one step, and a drag, wheel scroll or dial turn
-(`Gesture::Held`) becomes one step when it ends.
+**History step, editing gesture** (`edit_session`). Develop's History is a list
+of steps, each a recipe and a name. Discrete edits (`change_edit`,
+`replace_edit`) record one step immediately; continuous interactions — a drag,
+wheel scroll or dial turn (`edit_gesture`, `replace_gesture`,
+`commit_pointer_draft`) — coalesce under a `GestureId` and become one step when
+the gesture ends.
 
 **Treatment**. Lightroom's Color or Black & White switch
 (`develop::black_white`).

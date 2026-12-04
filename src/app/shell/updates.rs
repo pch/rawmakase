@@ -1,218 +1,17 @@
-//! The update notice: a small card under the toolbar when a newer release
-//! is out, and the About rows in Preferences. fastframe-update does the
-//! work on a thread of its own (`crate::updates`); this is what the user sees.
+//! Update notice UI and `Editor` wiring (worker and state live in
+//! [`super::updates_state`]).
+pub(in crate::app) use super::updates_state::Updates;
+use super::updates_state::{Download, Reply, Request};
 use crate::app::Editor;
 use crate::app::ui::design::{self, Tone, radius, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{modal_frame, primary_button};
-use crate::updates::{INTERVAL, Launch, Prepared, Release, Unsupported, Updater};
+use crate::updates::Release;
 use eframe::egui::{self, Color32, Sense, Vec2};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::time::{Duration, Instant};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
 
-/// Launch settles before the first check.
-const FIRST_CHECK: Duration = Duration::from_secs(5);
 const WIDTH: f32 = 300.;
-
-enum Request {
-    Check { manual: bool },
-    Download { generation: u64, release: Release },
-    Install { generation: u64 },
-}
-enum Reply {
-    Checked {
-        found: Result<Option<Release>, String>,
-        installable: Result<(), Unsupported>,
-        manual: bool,
-    },
-    Progress {
-        generation: u64,
-        received: u64,
-        total: u64,
-    },
-    Downloaded {
-        generation: u64,
-        result: Result<(), String>,
-    },
-    Installing {
-        generation: u64,
-        result: Result<(), String>,
-    },
-}
-
-/// Where a release is on its way to being installed.
-#[derive(Default)]
-enum Download {
-    #[default]
-    Idle,
-    Downloading(u64, u64),
-    Ready,
-    Installing,
-    Failed(String),
-}
-
-#[derive(Default)]
-pub(in crate::app) struct Updates {
-    /// None in isolated tests, which never reach the network.
-    requests: Option<Sender<Request>>,
-    replies: Option<Receiver<Reply>>,
-    automatic_flag: Arc<AtomicBool>,
-    pub(in crate::app) automatic: bool,
-    pub(in crate::app) skipped: Option<String>,
-    available: Option<Release>,
-    /// Why this copy cannot replace itself, e.g. a package manager owns it.
-    unsupported: Option<Unsupported>,
-    download: Download,
-    /// Monotonic generation of the active download/install cycle, bumped on
-    /// every new download or available-release change so stale replies from an
-    /// earlier release cannot apply to a newer one.
-    download_generation: u64,
-    /// Closed for this launch; a newer release shows it again.
-    dismissed: bool,
-    /// Check Now: None until pressed, then the check's result.
-    manual: Option<Option<Result<(), String>>>,
-    /// Acknowledged after the first frame, so the helper keeps the update.
-    receipt: Option<fastframe_update::Receipt>,
-}
-impl Updates {
-    pub(in crate::app) fn new(
-        session: &crate::app::preferences::session::Session,
-        ctx: Option<&egui::Context>,
-    ) -> Self {
-        let automatic = !session.no_update_checks;
-        let mut updates = Self {
-            automatic,
-            automatic_flag: Arc::new(AtomicBool::new(automatic)),
-            skipped: session.skipped_version.clone(),
-            ..Default::default()
-        };
-        if let Some(ctx) = ctx {
-            let (requests, incoming) = mpsc::channel();
-            let (outgoing, replies) = mpsc::channel();
-            let enabled = updates.automatic_flag.clone();
-            let ctx = ctx.clone();
-            std::thread::Builder::new()
-                .name("updates".into())
-                .spawn(move || worker(crate::updates::updater(), incoming, outgoing, enabled, ctx))
-                .ok();
-            updates.requests = Some(requests);
-            updates.replies = Some(replies);
-        }
-        updates
-    }
-    /// Takes what the update helper left for this launch: a receipt to
-    /// acknowledge, or why it restored the previous version.
-    pub(in crate::app) fn launched(
-        &mut self,
-        launch: Launch,
-        messages: &mut crate::app::shell::messages::Messages,
-    ) {
-        self.receipt = launch.receipt;
-        if let Some(error) = launch.error {
-            messages.fail(error);
-        }
-    }
-    /// Drops the update checker's channels at exit. It ends after the request it is
-    /// working on; a download cannot be cancelled, so it is not waited for.
-    pub(in crate::app) fn close(&mut self) {
-        self.requests = None;
-        self.replies = None;
-    }
-    /// Asks the checker; with its thread gone, what was asked ends now.
-    fn send(&mut self, request: Request) {
-        if let Some(requests) = &self.requests
-            && requests.send(request).is_err()
-        {
-            self.checker_gone();
-        }
-    }
-    /// The checker's thread ended (a panic, or it never started): a check or
-    /// download waiting on it fails with why, rather than showing as running
-    /// for good.
-    fn checker_gone(&mut self) {
-        const GONE: &str = "the update checker stopped; restart RAWmakase to check again";
-        if matches!(self.manual, Some(None)) {
-            self.manual = Some(Some(Err(GONE.into())));
-        }
-        if matches!(
-            self.download,
-            Download::Downloading(..) | Download::Installing
-        ) {
-            self.download = Download::Failed(GONE.into());
-        }
-    }
-}
-
-/// Checks at launch, hourly while enabled and on request; downloads and
-/// hands off when asked. The prepared update never leaves this thread.
-fn worker(
-    updater: Updater,
-    incoming: Receiver<Request>,
-    outgoing: Sender<Reply>,
-    enabled: Arc<AtomicBool>,
-    ctx: egui::Context,
-) {
-    let reply = |reply| {
-        let sent = outgoing.send(reply).is_ok();
-        ctx.request_repaint();
-        sent
-    };
-    let mut next = Instant::now() + FIRST_CHECK;
-    let mut prepared: Option<(u64, Prepared)> = None;
-    loop {
-        let request = match incoming.recv_timeout(next.saturating_duration_since(Instant::now())) {
-            Ok(request) => request,
-            Err(RecvTimeoutError::Timeout) => {
-                next = Instant::now() + INTERVAL;
-                if !enabled.load(Ordering::Relaxed) {
-                    continue;
-                }
-                Request::Check { manual: false }
-            }
-            Err(RecvTimeoutError::Disconnected) => return,
-        };
-        let sent = match request {
-            Request::Check { manual } => reply(Reply::Checked {
-                found: updater.check().map_err(|e| format!("{e:#}")),
-                installable: updater.installation().map(|_| ()),
-                manual,
-            }),
-            Request::Download {
-                generation,
-                release,
-            } => {
-                prepared = None;
-                let result = updater.download(&release, |received, total| {
-                    reply(Reply::Progress {
-                        generation,
-                        received,
-                        total,
-                    });
-                });
-                let result = result.map(|p| prepared = Some((generation, p)));
-                reply(Reply::Downloaded {
-                    generation,
-                    result: result.map_err(|e| format!("{e:#}")),
-                })
-            }
-            Request::Install { generation } => {
-                let result = match prepared.take().filter(|(g, _)| *g == generation) {
-                    Some((_, p)) => updater.handoff(p, Vec::new()),
-                    None => Err(anyhow::anyhow!("The update is no longer ready")),
-                };
-                reply(Reply::Installing {
-                    generation,
-                    result: result.map_err(|e| format!("{e:#}")),
-                })
-            }
-        };
-        if !sent {
-            return;
-        }
-    }
-}
 
 enum Action {
     Dismiss,
@@ -226,7 +25,7 @@ impl Editor {
     /// Acknowledges a pending update receipt once the window has actually been
     /// drawn; kept strictly view-driven.
     pub(in crate::app) fn acknowledge_update_receipt(&mut self) {
-        if let Some(receipt) = self.updates.receipt.take() {
+        if let Some(receipt) = self.core.updates.receipt.take() {
             // The window is up, so the helper keeps the new version.
             std::thread::spawn(move || {
                 let _ = receipt.acknowledge();
@@ -236,7 +35,7 @@ impl Editor {
 
     /// Polls replies from the background update checker/downloader.
     pub(in crate::app) fn poll_update_replies(&mut self) {
-        let updates = &mut self.updates;
+        let updates = &mut self.core.updates;
         let Some(replies) = &updates.replies else {
             return;
         };
@@ -333,7 +132,7 @@ impl Editor {
     /// setup.
     pub(in crate::app) fn update_notice(&mut self, ctx: &egui::Context, modal: bool) {
         let palette = theme::palette(ctx);
-        let updates = &self.updates;
+        let updates = &self.core.updates;
         let Some(release) = updates.available.clone() else {
             return;
         };
@@ -364,15 +163,15 @@ impl Editor {
                     });
             });
         match action {
-            Some(Action::Dismiss) => self.updates.dismissed = true,
+            Some(Action::Dismiss) => self.core.updates.dismissed = true,
             Some(Action::OpenPage) => {
                 let _ = crate::platform::web::open(&release.url);
-                self.updates.dismissed = true;
+                self.core.updates.dismissed = true;
             }
             Some(Action::Download) => self.download_update(release),
             Some(Action::Install) => self.install_update(),
             Some(Action::Skip) => {
-                self.updates.skipped = Some(release.version);
+                self.core.updates.skipped = Some(release.version);
                 let _ = self.save_session();
             }
             None => {}
@@ -380,10 +179,11 @@ impl Editor {
     }
 
     fn download_update(&mut self, release: Release) {
-        self.updates.download_generation = self.updates.download_generation.wrapping_add(1);
-        let generation = self.updates.download_generation;
-        self.updates.download = Download::Downloading(0, 0);
-        self.updates.send(Request::Download {
+        self.core.updates.download_generation =
+            self.core.updates.download_generation.wrapping_add(1);
+        let generation = self.core.updates.download_generation;
+        self.core.updates.download = Download::Downloading(0, 0);
+        self.core.updates.send(Request::Download {
             generation,
             release,
         });
@@ -391,16 +191,18 @@ impl Editor {
 
     fn install_update(&mut self) {
         if self.exporting() {
-            self.messages.warn("Finish exporting before updating");
+            self.core.messages.warn("Finish exporting before updating");
             return;
         }
-        if self.activity.is_syncing() {
-            self.messages
+        if self.core.activity.is_syncing() {
+            self.core
+                .messages
                 .warn("Wait for Sync Settings to finish before updating");
             return;
         }
-        if self.activity.is_changing_files() {
-            self.messages
+        if self.core.activity.is_changing_files() {
+            self.core
+                .messages
                 .warn("Wait for the file operation to finish before updating");
             return;
         }
@@ -408,37 +210,40 @@ impl Editor {
         if !self.flush() {
             return;
         }
-        let generation = self.updates.download_generation;
-        self.updates.download = Download::Installing;
-        self.updates.send(Request::Install { generation });
+        let generation = self.core.updates.download_generation;
+        self.core.updates.download = Download::Installing;
+        self.core.updates.send(Request::Install { generation });
     }
 
     /// The version row's controls in Preferences > General: Check Now and
     /// what it found, or the update itself.
     pub(in crate::app) fn update_status(&mut self, ui: &mut egui::Ui) {
-        if self.updates.requests.is_none() {
+        if self.core.updates.requests.is_none() {
             return;
         }
-        if let Some(release) = self.updates.available.clone() {
+        if let Some(release) = self.core.updates.available.clone() {
             if ui
                 .button(format!("Update to {}", release.version))
                 .clicked()
             {
-                if self.updates.unsupported.is_some() {
+                if self.core.updates.unsupported.is_some() {
                     let _ = crate::platform::web::open(&release.url);
                 } else {
                     // The notice carries the progress; show it again.
-                    self.updates.dismissed = false;
-                    self.updates.skipped = None;
+                    self.core.updates.dismissed = false;
+                    self.core.updates.skipped = None;
                     self.preferences.open = false;
-                    if matches!(self.updates.download, Download::Idle | Download::Failed(_)) {
+                    if matches!(
+                        self.core.updates.download,
+                        Download::Idle | Download::Failed(_)
+                    ) {
                         self.download_update(release);
                     }
                 }
             }
             return;
         }
-        let updates = &mut self.updates;
+        let updates = &mut self.core.updates;
         let checking = matches!(updates.manual, Some(None));
         if ui
             .add_enabled(!checking, egui::Button::new("Check Now"))
@@ -463,7 +268,7 @@ impl Editor {
     }
 
     pub(in crate::app) fn automatic_updates_checkbox(&mut self, ui: &mut egui::Ui) {
-        let updates = &mut self.updates;
+        let updates = &mut self.core.updates;
         if ui
             .checkbox(&mut updates.automatic, "Check for updates automatically")
             .changed()
@@ -615,20 +420,20 @@ mod tests {
         let (requests, incoming) = mpsc::channel();
         let (outgoing, replies) = mpsc::channel::<Reply>();
         drop((incoming, outgoing));
-        e.updates.requests = Some(requests);
-        e.updates.replies = Some(replies);
-        e.updates.manual = Some(None);
-        e.updates.download = Download::Downloading(10, 100);
+        e.core.updates.requests = Some(requests);
+        e.core.updates.replies = Some(replies);
+        e.core.updates.manual = Some(None);
+        e.core.updates.download = Download::Downloading(10, 100);
         e.poll_updates(&ctx);
         assert!(
-            matches!(e.updates.manual, Some(Some(Err(_)))),
+            matches!(e.core.updates.manual, Some(Some(Err(_)))),
             "still checking"
         );
-        assert!(matches!(e.updates.download, Download::Failed(_)));
-        e.updates.manual = Some(None);
-        e.updates.send(Request::Check { manual: true });
+        assert!(matches!(e.core.updates.download, Download::Failed(_)));
+        e.core.updates.manual = Some(None);
+        e.core.updates.send(Request::Check { manual: true });
         e.poll_updates(&ctx);
-        assert!(matches!(e.updates.manual, Some(Some(Err(_)))));
+        assert!(matches!(e.core.updates.manual, Some(Some(Err(_)))));
     }
 
     #[test]
@@ -645,9 +450,9 @@ mod tests {
         );
         let t0 = Instant::now();
         let (tx, rx) = mpsc::channel();
-        e.updates.replies = Some(rx);
+        e.core.updates.replies = Some(rx);
         tx.send(Reply::Progress {
-            generation: e.updates.download_generation,
+            generation: e.core.updates.download_generation,
             received: 10,
             total: 100,
         })
@@ -655,13 +460,13 @@ mod tests {
 
         e.tick(HostState::occluded(t0));
         assert!(
-            matches!(e.updates.download, Download::Idle),
+            matches!(e.core.updates.download, Download::Idle),
             "occluded tick must not run visible-only update reply polling"
         );
 
         e.tick(HostState::visible_at(t0));
         assert!(
-            matches!(e.updates.download, Download::Downloading(10, 100)),
+            matches!(e.core.updates.download, Download::Downloading(10, 100)),
             "visible tick must drain update replies"
         );
     }
@@ -677,8 +482,8 @@ mod tests {
         );
         let (requests, incoming) = mpsc::channel();
         let (outgoing, replies) = mpsc::channel();
-        e.updates.requests = Some(requests);
-        e.updates.replies = Some(replies);
+        e.core.updates.requests = Some(requests);
+        e.core.updates.replies = Some(replies);
 
         let v2 = Release {
             version: "0.12.0".into(),
@@ -691,7 +496,7 @@ mod tests {
             published_at: None,
         };
 
-        e.updates.available = Some(v2.clone());
+        e.core.updates.available = Some(v2.clone());
         e.download_update(v2);
         let Request::Download {
             generation: v2_gen, ..
@@ -724,14 +529,14 @@ mod tests {
             .unwrap();
 
         e.poll_updates(&ctx);
-        assert_eq!(e.updates.available, Some(v3));
+        assert_eq!(e.core.updates.available, Some(v3));
         assert!(
-            matches!(e.updates.download, Download::Idle),
+            matches!(e.core.updates.download, Download::Idle),
             "stale replies from v2 must not mark v3 Ready"
         );
 
         // Checking and finding no update clears any pending download state too.
-        e.download_update(e.updates.available.clone().unwrap());
+        e.download_update(e.core.updates.available.clone().unwrap());
         let Request::Download {
             generation: v3_gen, ..
         } = incoming.try_recv().unwrap()
@@ -752,8 +557,8 @@ mod tests {
             })
             .unwrap();
         e.poll_updates(&ctx);
-        assert!(e.updates.available.is_none());
-        assert!(matches!(e.updates.download, Download::Idle));
+        assert!(e.core.updates.available.is_none());
+        assert!(matches!(e.core.updates.download, Download::Idle));
     }
 
     #[test]
@@ -767,8 +572,8 @@ mod tests {
         );
         let (requests, incoming) = mpsc::channel();
         let (outgoing, replies) = mpsc::channel();
-        e.updates.requests = Some(requests);
-        e.updates.replies = Some(replies);
+        e.core.updates.requests = Some(requests);
+        e.core.updates.replies = Some(replies);
 
         let v2 = Release {
             version: "0.12.0".into(),
@@ -781,7 +586,7 @@ mod tests {
             published_at: None,
         };
 
-        e.updates.available = Some(v2.clone());
+        e.core.updates.available = Some(v2.clone());
         e.download_update(v2);
         let Request::Download {
             generation: v2_gen, ..
@@ -796,7 +601,7 @@ mod tests {
             })
             .unwrap();
         e.poll_updates(&ctx);
-        assert!(matches!(e.updates.download, Download::Ready));
+        assert!(matches!(e.core.updates.download, Download::Ready));
 
         e.install_update();
         let Request::Install {

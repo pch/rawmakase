@@ -85,10 +85,16 @@ impl crate::app::Editor {
         let Some(photo) = self.crop_frame() else {
             return;
         };
-        let r = self.document.edit.recipe_mut();
-        r.crop = crop::swap_orientation(r.crop, photo.into());
         self.view.aspect = crop::swapped_aspect(self.view.aspect, photo.into());
-        self.fit_aspect();
+        let ratio = self.crop_constraint();
+        self.change_edit(None, |r| {
+            r.crop = crop::swap_orientation(r.crop, photo.into());
+            if let Some(ratio) = ratio
+                && let Some(fitted) = crop::fit(r.crop, ratio)
+            {
+                r.crop = fitted;
+            }
+        });
     }
     /// The Crop tool's keys: X swaps the crop's orientation, A locks or unlocks its
     /// aspect, O cycles the guide overlay
@@ -177,7 +183,7 @@ impl crate::app::Editor {
         let analysed = base.clone();
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = Ok(crate::develop::upright::straighten_angle(&im, &base));
                 let _ = tx.send(crate::app::worker::Event::Straighten {
@@ -233,18 +239,19 @@ impl crate::app::Editor {
         let angle = match result {
             Ok(Some(angle)) => angle,
             Ok(None) => {
-                self.messages
+                self.core
+                    .messages
                     .warn("Auto straighten found no horizon or verticals to level");
                 return;
             }
             Err(e) => {
-                self.messages.fail(e);
+                self.core.messages.fail(e);
                 return;
             }
         };
         // A drag still under way is recorded first, so undoing it keeps the angle.
         if self.document.edit.history().in_gesture() {
-            self.document.edit.finish_gesture();
+            self.finish_gesture();
         }
         self.change_edit(
             Some(crate::app::history::Step::new("Straighten", "Auto")),
@@ -287,7 +294,7 @@ impl crate::app::Editor {
         }
         // Only the photo as shown speaks in the top bar.
         if shown && measured.is_none() {
-            self.messages.warn(failure.unwrap_or_else(|| {
+            self.core.messages.warn(failure.unwrap_or_else(|| {
                 "Auto straighten found no horizon or verticals to level".into()
             }));
         }

@@ -5,7 +5,7 @@
 //! at full size at once.
 use super::{Event, Latest, send};
 use crate::{
-    app::library::EditSource,
+    app::library::previews::source::EditSource,
     camera_data,
     decode::{DecodePolicy, FullSize},
     decode_cache::DecodeCache,

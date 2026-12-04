@@ -37,11 +37,12 @@ impl Editor {
                     );
                 }
                 Event::CatalogWorking(message) => {
-                    self.core.catalog_work = Some(message);
+                    self.core.set_catalog_work(Some(message));
                 }
                 Event::FoldersAdded { result, source } => {
                     let added = result.is_ok();
-                    self.core.catalog_work = None;
+                    self.core.set_catalog_work(None);
+                    let result = result.map(|ready| self.install_ready_catalog(*ready));
                     self.catalog_ready(result);
                     if added && let Some(library) = &mut self.library {
                         library.show_added_folders(&source);
@@ -49,12 +50,13 @@ impl Editor {
                     }
                 }
                 Event::CatalogReady(result) => {
-                    self.core.catalog_work = None;
+                    self.core.set_catalog_work(None);
+                    let result = result.map(|ready| self.install_ready_catalog(*ready));
                     self.catalog_ready(result);
                 }
                 Event::FolderSyncScanned(scanned) => self.folder_sync_scanned(*scanned),
                 Event::FolderSyncApplied(result) => {
-                    self.core.catalog_work = None;
+                    self.core.set_catalog_work(None);
                     self.folder_synced(result);
                 }
                 // The dialog's own DialogClosed follows.
@@ -96,21 +98,21 @@ impl Editor {
                     self.system_probed(generation, *system)
                 }
                 Event::Monitor(p) => {
-                    self.activity.finish_dialog();
+                    self.core.activity.finish_dialog();
                     self.view.monitor = crate::app::preferences::monitor::MonitorProfile::Custom(p);
                     let _ = self.save_session();
                     self.schedule();
                 }
                 Event::DecodeCacheFolder(folder) => {
-                    self.activity.finish_dialog();
+                    self.core.activity.finish_dialog();
                     self.move_decode_cache(Some(folder));
                 }
                 Event::ExternalEditor(program) => {
-                    self.activity.finish_dialog();
+                    self.core.activity.finish_dialog();
                     self.add_external_editor(program);
                 }
                 Event::PresetLoad(p) => {
-                    self.activity.finish_dialog();
+                    self.core.activity.finish_dialog();
                     self.ensure_aspect_read();
                     let loaded = crate::presets::load_preset(&p).and_then(|preset| {
                         let m =
@@ -126,7 +128,7 @@ impl Editor {
                     });
                     match loaded {
                         Ok(r) => self.replace_edit(r, None),
-                        Err(e) => self.messages.fail(e.to_string()),
+                        Err(e) => self.core.messages.fail(e.to_string()),
                     }
                 }
                 Event::Auto {
@@ -195,9 +197,9 @@ impl Editor {
                 Event::AiDenoise(update) => self.ai_denoise_update(*update),
                 Event::AiDenoiseStored(path) => self.ai_result_stored(&path),
                 Event::ModelInstalled(result) => {
-                    self.ai_denoise_model.finished(&result);
+                    self.core.ai_denoise_model.finished(&result);
                     if matches!(result, Err(crate::model_install::InstallError::Cancelled)) {
-                        self.messages.note("Model download cancelled");
+                        self.core.messages.note("Model download cancelled");
                     } else {
                         self.model_installed(result);
                     }
@@ -207,15 +209,16 @@ impl Editor {
                     job,
                     result,
                 } => {
-                    if let Some((level, said)) = self.lensfun.finished(generation, job, result) {
-                        self.messages.say(level, said);
+                    if let Some((level, said)) = self.core.lensfun.finished(generation, job, result)
+                    {
+                        self.core.messages.say(level, said);
                     }
                 }
                 Event::ModelRemoved(result) => {
-                    self.ai_denoise_model.removed();
+                    self.core.ai_denoise_model.removed();
                     match result {
-                        Ok(()) => self.messages.done("AI Denoise model removed"),
-                        Err(e) => self.messages.fail(format!("Model not removed: {e}")),
+                        Ok(()) => self.core.messages.done("AI Denoise model removed"),
+                        Err(e) => self.core.messages.fail(format!("Model not removed: {e}")),
                     }
                 }
                 Event::XmpLibrary { scan, library } => self.presets_scanned(scan, library),
@@ -244,7 +247,7 @@ impl Editor {
                 // Profiles imported for a photo no longer open: none keeps its preview.
                 Event::Profiles { imported: true, .. } => self.refresh_library_defaults(),
                 Event::Import(kind, paths) => {
-                    self.activity.finish_dialog();
+                    self.core.activity.finish_dialog();
                     self.import(kind, paths, ctx);
                 }
                 Event::OnboardingScanned { generation, found } => {
@@ -255,18 +258,18 @@ impl Editor {
                 Event::RawDefaultProfiles(listed) => self.raw_default_profiles_ready(*listed),
                 Event::Synced(result) => self.synced(*result),
                 Event::PresetsExported(result) => {
-                    self.activity.finish_dialog();
+                    self.core.activity.finish_dialog();
                     match result {
-                        Ok(done) => self.messages.done(done),
-                        Err(e) => self.messages.fail(e),
+                        Ok(done) => self.core.messages.done(done),
+                        Err(e) => self.core.messages.fail(e),
                     }
                 }
                 Event::PresetSave(p) => {
-                    self.activity.finish_dialog();
+                    self.core.activity.finish_dialog();
                     let m = self.document.metadata.clone().unwrap_or_default();
                     match crate::presets::save_preset(&p, self.document.edit.recipe(), &m) {
-                        Ok(()) => self.messages.done("Preset saved"),
-                        Err(e) => self.messages.fail(e.to_string()),
+                        Ok(()) => self.core.messages.done("Preset saved"),
+                        Err(e) => self.core.messages.fail(e.to_string()),
                     }
                 }
                 Event::Header(header) if header.id == self.document.load_id() => {
@@ -330,7 +333,7 @@ impl Editor {
                             Some(note) => format!("{status} · {note}"),
                             None => status,
                         };
-                        self.messages.note(text);
+                        self.core.messages.note(text);
                     }
                     self.schedule();
                 }
@@ -464,7 +467,7 @@ impl Editor {
                         }
                     }
                     self.preview.status = status;
-                    self.messages.settle(Topic::Render);
+                    self.core.messages.settle(Topic::Render);
                 }
                 Event::Histogram {
                     id,
@@ -484,7 +487,7 @@ impl Editor {
                     error,
                 } if id == self.document.load_id() => {
                     self.document.failed = Some(error.clone());
-                    self.messages.fail_on(Topic::Load, error);
+                    self.core.messages.fail_on(Topic::Load, error);
                     self.document.finish_load(id);
                     // No render is coming to take over from the stored preview,
                     // or from the camera's: the photo shows it couldn't be opened.
@@ -501,7 +504,7 @@ impl Editor {
                     task: TaskKind::Render(Pane::After),
                     error,
                 } if id == self.preview.task.id() => {
-                    self.messages.fail_on(Topic::Render, error);
+                    self.core.messages.fail_on(Topic::Render, error);
                     self.preview.failed = true;
                     // The photo's render that was to replace a slider's Alt view
                     // failed: the view's frames go rather than stay as the photo.
@@ -534,12 +537,12 @@ impl Editor {
                     task: TaskKind::Render(Pane::Magnifier),
                     error,
                 } if id == self.preview.magnifier.task.id() => {
-                    self.messages.warn(format!("Magnifier: {error}"));
+                    self.core.messages.warn(format!("Magnifier: {error}"));
                     self.preview.magnifier.task.finish(id);
                 }
                 Event::DialogClosed => {
-                    self.core.catalog_work = None;
-                    self.activity.finish_dialog();
+                    self.core.set_catalog_work(None);
+                    self.core.activity.finish_dialog();
                 }
                 Event::Extensions(done) => self.extension_done(*done),
                 Event::MergeHdr(done) => self.merge_hdr_done(*done),
@@ -559,6 +562,18 @@ impl Editor {
             }
         }
     }
+    /// Builds a `Library` on the UI thread from a catalog opened on a worker.
+    pub(in crate::app) fn install_ready_catalog(
+        &self,
+        ready: crate::app::catalog::types::ReadyCatalog,
+    ) -> Box<crate::app::library::Library> {
+        Box::new(crate::app::library::Library::from_ready(
+            ready,
+            self.context.clone(),
+            &self.core.libraries,
+            self.core.keyword_sets(),
+        ))
+    }
     /// A catalog arrived (opened, or read again after adding or relinking a folder), or
     /// failed to.
     pub(in crate::app) fn catalog_ready(
@@ -575,7 +590,7 @@ impl Editor {
         result: Result<Box<crate::app::library::Library>, String>,
         follow: Option<crate::app::catalog::Follow>,
     ) {
-        self.activity.finish_dialog();
+        self.core.activity.finish_dialog();
         // Folder locations may have changed with it.
         self.save_computer_name();
         self.preferences.locations = None;
@@ -598,7 +613,7 @@ impl Editor {
                     self.document.relink(path);
                 }
                 self.onboarding.catalog_error = None;
-                self.messages.absorb(&mut l.messages);
+                self.core.messages.absorb(&mut l.messages);
                 l.set_defaults(self.preview_defaults());
                 let selected = self.document.catalog_photo;
                 if self
@@ -606,7 +621,9 @@ impl Editor {
                     .as_ref()
                     .is_some_and(|old| old.sidecar_manual_running())
                 {
-                    self.messages.warn("Save Metadata to Files was interrupted");
+                    self.core
+                        .messages
+                        .warn("Save Metadata to Files was interrupted");
                 }
                 self.library = Some(l);
                 if let (Some(library), Some(id)) = (&mut self.library, selected) {
@@ -619,18 +636,19 @@ impl Editor {
                 self.onboarding.catalog_error = None;
                 // The photo being left is Previous, as when moving between photos.
                 if let Some(settings) = self.current_settings() {
-                    self.previous_settings = Some(settings);
+                    self.core.previous_settings = Some(settings);
                 }
                 self.close_document();
                 self.selection.clear_catalog();
                 self.ai_remove.clear_document();
                 if !l.messages.line().is_empty() {
-                    self.messages.absorb(&mut l.messages);
+                    self.core.messages.absorb(&mut l.messages);
                 } else if l.session.photos().is_empty() {
-                    self.messages
+                    self.core
+                        .messages
                         .note("Catalog ready. Add a folder of photos to begin.");
                 } else {
-                    self.messages.note("Catalog ready. Offline photos remain in the library; locate their folders to develop them.");
+                    self.core.messages.note("Catalog ready. Offline photos remain in the library; locate their folders to develop them.");
                 }
                 // Commands never cross catalogs; reloading this one (after
                 // adding or relinking a folder) keeps them.
@@ -642,7 +660,7 @@ impl Editor {
                     if matches!(self.modal, Some(crate::app::Modal::RemoveFolder(_))) {
                         self.modal = None;
                     }
-                    self.undo_log.clear();
+                    self.core.undo_log.clear();
                     // Photo ids belong to their catalog, and so does the reference.
                     self.clear_reference();
                 }
@@ -657,7 +675,9 @@ impl Editor {
                     .as_ref()
                     .is_some_and(|old| old.sidecar_manual_running())
                 {
-                    self.messages.warn("Save Metadata to Files was interrupted");
+                    self.core
+                        .messages
+                        .warn("Save Metadata to Files was interrupted");
                 }
                 self.library = Some(l);
                 self.module = Module::Library;
@@ -693,7 +713,9 @@ impl Editor {
             Err(e) => {
                 self.waiting.failed();
                 self.onboarding.catalog_error = Some(e.clone());
-                self.messages.fail(format!("Catalog operation failed: {e}"));
+                self.core
+                    .messages
+                    .fail(format!("Catalog operation failed: {e}"));
             }
         }
     }
@@ -720,8 +742,8 @@ impl Editor {
         self.document.file = file;
         self.document.from = from;
         self.document.metadata = Some(m);
-        self.messages.settle(Topic::Save);
-        self.messages.note(status);
+        self.core.messages.settle(Topic::Save);
+        self.core.messages.note(status);
         self.document.export = ex;
         use crate::edit_session::{Opening, Stored};
         let opening = if let (Some(l), Some(photo)) = (&self.library, self.document.catalog_photo) {
@@ -810,7 +832,7 @@ impl Editor {
             && self.document.path.is_some()
             && !self.view.zoom.on
             && !self.view.compare.shows_before()
-            && self.presets.preview.is_none()
+            && self.core.presets.preview.is_none()
             && !self.preview.peek.is_peeking()
     }
     /// After a finished whole-photo render of the current edit, shows it as
@@ -861,7 +883,7 @@ impl Editor {
             || self.document.catalog_photo.is_none()
             || self.document.path.is_none()
             || self.view.compare.shows_before()
-            || self.presets.preview.is_some()
+            || self.core.presets.preview.is_some()
             || self.preview.peek.is_peeking()
             || self.preview.library_thumbnail.as_ref() == Some(self.document.edit.recipe())
         {

@@ -354,8 +354,8 @@ impl Editor {
     /// Move Folder… for `folders`, each by its root and logical path (Move
     /// Folders… for several): asks where they go.
     pub(in crate::app) fn choose_parents_for(&mut self, folders: Vec<(RootId, String)>) {
-        if self.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
-            self.messages.warn("Finish what is running first");
+        if self.core.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
+            self.core.messages.warn("Finish what is running first");
             return;
         }
         let Some((catalog, title)) = self.library.as_ref().map(|l| {

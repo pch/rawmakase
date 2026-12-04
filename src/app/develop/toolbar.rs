@@ -114,7 +114,7 @@ impl Editor {
                                 ui,
                                 "Paste Settings",
                                 &paste,
-                                self.clipboard.is_some(),
+                                self.core.clipboard.is_some(),
                                 false,
                             ) {
                                 self.paste_settings();
@@ -132,7 +132,7 @@ impl Editor {
                                 ui,
                                 "Paste Settings from Previous",
                                 &previous,
-                                self.previous_settings.is_some(),
+                                self.core.previous_settings.is_some(),
                                 false,
                             ) {
                                 self.paste_previous();
@@ -144,7 +144,7 @@ impl Editor {
                                 ui,
                                 "Sync Settings…",
                                 &sync,
-                                targets > 0 && !self.activity.is_busy(),
+                                targets > 0 && !self.core.activity.is_busy(),
                                 false,
                             ) {
                                 self.open_copy_dialog(
@@ -168,7 +168,7 @@ impl Editor {
                             // Lightroom's Match Total Exposures, for the photos selected
                             // with this one, from their aperture, shutter speed and ISO.
                             let matchable = targets > 0
-                                && !self.activity.is_busy()
+                                && !self.core.activity.is_busy()
                                 && self
                                     .document
                                     .metadata
@@ -365,17 +365,13 @@ impl Editor {
     pub(in crate::app) fn reset_settings(&mut self) {
         let step = crate::app::history::Step::new("Reset Settings", "");
         let Some(defaults) = self.photo_defaults() else {
-            self.document
-                .edit
-                .replace_as_step(Recipe::default(), Some(step));
+            self.replace_edit(Recipe::default(), Some(step));
             return;
         };
         if let Some(note) = defaults.note {
-            self.messages.note(note);
+            self.core.messages.note(note);
         }
-        self.document
-            .edit
-            .replace_as_step(defaults.recipe, Some(step));
+        self.replace_edit(defaults.recipe, Some(step));
     }
 }
 
@@ -526,6 +522,7 @@ mod view_tests {
         /// A frame given `events`, a tenth of a second after the last.
         fn frame(&mut self, events: Vec<egui::Event>) -> accesskit::TreeUpdate {
             self.time += 0.1;
+            self.editor.egui_views.before_peek = false;
             let mut output = self.ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(
@@ -539,7 +536,9 @@ mod view_tests {
                 |ui| self.editor.toolbar(ui),
             );
             // As the window does after the toolbar.
-            self.editor.end_before_peek_not_drawn();
+            if !self.editor.egui_views.before_peek {
+                self.editor.end_before_peek();
+            }
             output.textures_delta.clear();
             output
                 .platform_output
@@ -743,7 +742,7 @@ mod view_tests {
             |_| {},
         );
         t.time += 0.1;
-        t.editor.end_before_peek_not_drawn();
+        t.editor.end_before_peek();
         assert_eq!(t.editor.view.compare, Compare::Off, "the peek ended");
         t.editor.set_compare(Compare::BeforeOnly);
         t.frame(vec![]);
@@ -793,8 +792,7 @@ mod view_tests {
             Some(0.),
             "the Before render was scheduled"
         );
-        // A frame without the toolbar (Tab / Library) ends the peek after
-        // finish_edit_frame would have run.
+        // A frame without the toolbar (Tab / Library) ends the peek.
         t.time += 0.1;
         let mut output = t.ctx.run_ui(
             egui::RawInput {
@@ -804,7 +802,7 @@ mod view_tests {
             |_| {},
         );
         output.textures_delta.clear();
-        t.editor.end_before_peek_not_drawn();
+        t.editor.end_before_peek();
         assert_eq!(t.editor.view.compare, Compare::Off);
         assert!(
             t.editor.preview.task.id() > before_render,

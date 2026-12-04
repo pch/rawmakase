@@ -9,7 +9,7 @@ use crate::app::ui::theme;
 use crate::app::ui::widgets::{self, DROPDOWN_HEIGHT, dropdown_row, dropdown_text_edit, form_row};
 use crate::app::worker::Event;
 use crate::camera_data::{Metadata, Source};
-use crate::camera_profiles::{CameraProfile, Groups, ProfileLibrary};
+use crate::camera_profiles::{CameraProfile, ProfileLibrary};
 use crate::photo::LensProfiles;
 use crate::raw_defaults::{
     DefaultChoice, DevelopDefaults, RawDefaults, Resolved, camera_name, same_camera, same_name,
@@ -25,32 +25,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const NO_ONLINE_RAW_HINT: &str =
     "Open or connect a RAW photo from this camera to choose one of its profiles.";
 
-/// Which camera picker in Preferences > Raw Defaults a profile listing belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum ProfileSlotKind {
-    CameraOverride,
-    PictureStyle,
-}
-
-/// Compatible camera profiles discovered on a worker thread for one camera.
-#[derive(Clone)]
-pub(in crate::app) struct CameraProfiles {
-    /// Normalized camera make (e.g. `"Nikon"`), used for curated picture style suggestions.
-    pub(in crate::app) make: String,
-    /// Deduplicated profiles compatible with the camera, excluding `Camera Look (fitted)`.
-    pub(in crate::app) profiles: Vec<Arc<CameraProfile>>,
-    /// Profile menu grouping and titles returned by [`ProfileLibrary::listed`].
-    pub(in crate::app) groups: Groups,
-}
-
-/// Worker result for [`Event::RawDefaultProfiles`].
-pub(crate) struct ListedCameraProfiles {
-    pub(in crate::app) slot: ProfileSlotKind,
-    pub(in crate::app) generation: u64,
-    pub(in crate::app) camera: String,
-    pub(in crate::app) fingerprint: String,
-    pub(in crate::app) result: Option<CameraProfiles>,
-}
+pub(crate) use super::raw_defaults_data::ListedCameraProfiles;
+pub(in crate::app) use super::raw_defaults_data::{CameraProfiles, ProfileSlotKind};
 
 #[derive(Clone, Default)]
 enum ProfileState {
@@ -166,7 +142,7 @@ impl Editor {
         let mut changed = before_changed && self.view.compare.shows_before();
         if self.follows_defaults() {
             if let Some(note) = &resolved.note {
-                self.messages.note(note.clone());
+                self.core.messages.note(note.clone());
             }
             if *self.document.edit.recipe() != resolved.recipe {
                 // The photo's starting point moved: no change of the user's.
@@ -278,7 +254,7 @@ impl Editor {
     }
     /// Starts an off-UI-thread camera profile listing for `kind` when the
     /// selected camera, open RAW photo or profile library fingerprint has changed.
-    fn ensure_camera_profiles(&mut self, kind: ProfileSlotKind, ctx: &egui::Context) {
+    fn ensure_camera_profiles(&mut self, kind: ProfileSlotKind, _ctx: &egui::Context) {
         let camera = match kind {
             ProfileSlotKind::CameraOverride => self.preferences.raw_defaults.camera.clone(),
             ProfileSlotKind::PictureStyle => self.preferences.raw_defaults.style_camera.clone(),
@@ -363,7 +339,7 @@ impl Editor {
         let fp_fail = fingerprint.clone();
         crate::app::task::spawn(
             self.tx.clone(),
-            ctx.clone(),
+            self.core.wake.clone(),
             move |events| {
                 let candidates = if open_meta.is_none() && !cancel.load(Ordering::Relaxed) {
                     catalog_info
@@ -484,7 +460,7 @@ impl Editor {
     pub(in crate::app) fn raw_defaults_block(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let mut settings = self.core.raw_defaults().settings().clone();
-        let presets = self.presets.library.clone();
+        let presets = self.core.presets.library.clone();
         let presets = &presets.presets;
 
         if settings.camera_overrides {
@@ -819,10 +795,13 @@ impl Editor {
         if settings != *self.core.raw_defaults().settings() {
             // Replaces any earlier choice's note.
             match self.set_raw_defaults(settings) {
-                Err(e) => self.messages.fail(format!("Raw defaults not saved: {e:#}")),
+                Err(e) => self
+                    .core
+                    .messages
+                    .fail(format!("Raw defaults not saved: {e:#}")),
                 Ok(()) => match self.photo_defaults().and_then(|d| d.note) {
-                    Some(note) => self.messages.warn(note),
-                    None => self.messages.done("Raw defaults saved"),
+                    Some(note) => self.core.messages.warn(note),
+                    None => self.core.messages.done("Raw defaults saved"),
                 },
             }
         }
@@ -1500,11 +1479,17 @@ mod tests {
             })
             .unwrap();
         editor.events(&ctx);
-        assert!(editor.messages.line().starts_with("Developed in 0.20s · "));
         assert!(
-            editor.messages.line().contains("‘Gone’ is missing"),
+            editor
+                .core
+                .messages
+                .line()
+                .starts_with("Developed in 0.20s · ")
+        );
+        assert!(
+            editor.core.messages.line().contains("‘Gone’ is missing"),
             "{}",
-            editor.messages.line()
+            editor.core.messages.line()
         );
     }
 

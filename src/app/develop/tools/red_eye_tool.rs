@@ -14,7 +14,7 @@ use crate::edit_session::red_eye::{self as edit_red_eye, Click, CorrectionDrag, 
 use crate::edit_session::steps::Steps;
 use crate::model::image_frame::LongEdge;
 use crate::model::red_eye::{self as red_eye_model, EyeKind, EyeType, RedEyeOp};
-use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
+use eframe::egui::{self, Pos2, Rect, Vec2};
 
 pub(in crate::app) struct RedEyeTool {
     /// The Type menu: what a new correction corrects.
@@ -108,17 +108,26 @@ impl Editor {
         }
         if response.dragged()
             && let Some(pos) = response.interact_pointer_pos()
-            && let Some(drag) = &self.view.red_eye.drag
+            && let Some(drag) = self.view.red_eye.drag.clone()
             && drag.placing().is_none()
             && let Some(i) = self.view.red_eye.selected
             && i < self.document.edit.recipe().red_eye.len()
         {
-            drag.update(
-                to_image(pos),
-                units,
-                &mut self.document.edit.recipe_mut().red_eye[i],
+            let at = to_image(pos);
+            self.edit_gesture(
+                crate::app::develop::gestures::id::RED_EYE_DRAG,
+                crate::app::develop::gestures::HoldKind::Pointer,
+                None,
+                |r| {
+                    if let Some(op) = r.red_eye.get_mut(i) {
+                        drag.update(at, units, op);
+                        r.panels.set(
+                            crate::model::panels::Panel::RedEye,
+                            crate::model::panels::PanelState::On,
+                        );
+                    }
+                },
             );
-            self.show_red_eye();
         }
         // The circle's size comes from the wheel or `[` `]`, not the drag.
         if response.drag_stopped() {
@@ -127,6 +136,7 @@ impl Editor {
                 self.add_red_eye(center, size);
             }
             self.view.red_eye.drag = None;
+            self.release_gesture(crate::app::develop::gestures::id::RED_EYE_DRAG);
         }
         if response.clicked()
             && let Some(pos) = response.interact_pointer_pos()
@@ -156,8 +166,9 @@ impl Editor {
                 crosshair(&painter, to_screen(op.center));
                 if let Some(c) = op.catchlight_at(units) {
                     let c = to_screen(c);
-                    painter.circle_stroke(c, 4., Stroke::new(2.5, Color32::from_black_alpha(110)));
-                    painter.circle_stroke(c, 4., Stroke::new(1., Color32::WHITE));
+                    let mut scene = crate::app::develop::tools::overlay_scene::OverlayScene::new();
+                    scene.push_catchlight([c.x, c.y]);
+                    crate::app::develop::tools::overlay::paint_scene(&painter, &scene);
                 }
             }
         }
@@ -186,7 +197,7 @@ impl Editor {
         let search = match Search::new(ops, tool.selected, tool.pet, center, size) {
             Ok(search) => search,
             Err(full) => {
-                self.messages.warn(full.message());
+                self.core.messages.warn(full.message());
                 return;
             }
         };
@@ -198,15 +209,20 @@ impl Editor {
                 let op = match search.correction(pupil.center, pupil.radius, pupil.correlation) {
                     Ok(op) => op,
                     Err(why) => {
-                        self.messages.fail(why.message());
+                        self.core.messages.fail(why.message());
                         return;
                     }
                 };
-                self.document.edit.recipe_mut().red_eye.push(op);
-                self.show_red_eye();
+                self.change_edit(None, |r| {
+                    r.red_eye.push(op);
+                    r.panels.set(
+                        crate::model::panels::Panel::RedEye,
+                        crate::model::panels::PanelState::On,
+                    );
+                });
                 self.select_red_eye(Some(self.document.edit.recipe().red_eye.len() - 1));
             }
-            Err(_) => self.messages.warn(search.not_found()),
+            Err(_) => self.core.messages.warn(search.not_found()),
         }
     }
     /// Selects correction `i`; its type becomes the one new corrections get, as the
@@ -216,16 +232,6 @@ impl Editor {
         if let Some(op) = i.and_then(|i| self.document.edit.recipe().red_eye.get(i)) {
             self.view.red_eye.pet = EyeType::of(op.kind);
         }
-    }
-    /// Turns the Red Eye switch on, so a correction just made or changed shows, as
-    /// Lightroom does.
-    fn show_red_eye(&mut self) {
-        use crate::model::panels::{Panel, PanelState};
-        self.document
-            .edit
-            .recipe_mut()
-            .panels
-            .set(Panel::RedEye, PanelState::On);
     }
     /// The Red Eye tool's keys: Delete removes the selected correction; `[` and `]`
     /// resize the circle a click corrects within, as they size the Remove brush.
@@ -247,7 +253,11 @@ impl Editor {
         if let Some(i) = self.view.red_eye.selected.take()
             && i < self.document.edit.recipe().red_eye.len()
         {
-            self.document.edit.recipe_mut().red_eye.remove(i);
+            self.change_edit(None, |r| {
+                if i < r.red_eye.len() {
+                    r.red_eye.remove(i);
+                }
+            });
         }
     }
     /// The Red Eye drawer below the tool strip.
@@ -273,18 +283,28 @@ impl Editor {
             ) {
                 self.view.red_eye.pet = pet;
                 if let Some(i) = selected {
-                    edit_red_eye::set_type(&mut self.document.edit.recipe_mut().red_eye[i], pet);
-                    self.show_red_eye();
+                    self.change_edit(None, |r| {
+                        if let Some(op) = r.red_eye.get_mut(i) {
+                            edit_red_eye::set_type(op, pet);
+                            r.panels.set(
+                                crate::model::panels::Panel::RedEye,
+                                crate::model::panels::PanelState::On,
+                            );
+                        }
+                    });
                 }
             }
         });
         match selected {
             Some(i) => {
-                let op = &mut self.document.edit.recipe_mut().red_eye[i];
-                let before = op.clone();
+                let mut draft = self.begin_draft();
+                let before = draft.red_eye[i].clone();
+                let mut step = crate::app::develop::step_name::StepName::default();
+                crate::app::ui::widgets::take_peeked(ui);
+                let op = &mut draft.red_eye[i];
                 slider_with(
                     ui,
-                    &mut self.step_name,
+                    &mut step,
                     "Pupil Size",
                     &mut op.pupil_size,
                     0. ..=1.,
@@ -298,7 +318,7 @@ impl Editor {
                     EyeKind::Red => {
                         slider_with(
                             ui,
-                            &mut self.step_name,
+                            &mut step,
                             "Darken",
                             &mut op.darken,
                             0. ..=1.,
@@ -321,9 +341,28 @@ impl Editor {
                 if let Some(on) = switched {
                     edit_red_eye::switch_catchlight(op, on);
                 }
-                if let Some(step) = edit_red_eye::finish_edit(op, &before) {
-                    self.show_red_eye();
-                    self.step_name.name(step.name, step.value);
+                let peeked = crate::app::ui::widgets::take_peeked(ui);
+                if peeked {
+                    self.report_peek(
+                        (*draft != *self.document.edit.recipe()).then(|| draft.into_recipe()),
+                    );
+                } else {
+                    if let Some(named) = edit_red_eye::finish_edit(op, &before) {
+                        draft.panels.set(
+                            crate::model::panels::Panel::RedEye,
+                            crate::model::panels::PanelState::On,
+                        );
+                        step.name(named.name, named.value);
+                    }
+                    let primary_down = ui.input(|i| i.pointer.primary_down());
+                    let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
+                    self.commit_pointer_draft(
+                        crate::app::develop::gestures::id::RED_EYE_DRAG,
+                        primary_down,
+                        drag_cancelled,
+                        step.take(),
+                        draft,
+                    );
                 }
             }
             None => hint(ui, "Select a correction to change it"),
@@ -343,7 +382,7 @@ impl Editor {
                 .on_hover_text("Remove every red eye correction")
                 .clicked()
             {
-                self.document.edit.recipe_mut().red_eye.clear();
+                self.change_edit(None, |r| r.red_eye.clear());
                 self.view.red_eye.selected = None;
             }
             if ui
@@ -373,26 +412,14 @@ fn circle_points(center: [f32; 2], radius: f32, units: LongEdge) -> Vec<[f32; 2]
     .outline(units, 72)
 }
 fn outline(painter: &egui::Painter, points: Vec<Pos2>, width: f32) {
-    painter.add(egui::Shape::closed_line(
-        points.clone(),
-        Stroke::new(width + 1.5, Color32::from_black_alpha(110)),
-    ));
-    painter.add(egui::Shape::closed_line(
-        points,
-        Stroke::new(width, Color32::from_white_alpha(230)),
-    ));
+    let mut scene = crate::app::develop::tools::overlay_scene::OverlayScene::new();
+    scene.push_closed_outline(points.into_iter().map(|p| [p.x, p.y]).collect(), width);
+    crate::app::develop::tools::overlay::paint_scene(painter, &scene);
 }
 fn crosshair(painter: &egui::Painter, at: Pos2) {
-    for (a, b) in [
-        (Vec2::new(-5., 0.), Vec2::new(5., 0.)),
-        (Vec2::new(0., -5.), Vec2::new(0., 5.)),
-    ] {
-        painter.line_segment(
-            [at + a, at + b],
-            Stroke::new(2.5, Color32::from_black_alpha(110)),
-        );
-        painter.line_segment([at + a, at + b], Stroke::new(1., Color32::WHITE));
-    }
+    let mut scene = crate::app::develop::tools::overlay_scene::OverlayScene::new();
+    scene.push_crosshair([at.x, at.y]);
+    crate::app::develop::tools::overlay::paint_scene(painter, &scene);
 }
 
 #[cfg(test)]

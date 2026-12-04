@@ -12,20 +12,25 @@
 //! [`viewer_input`](crate::app::extensions::viewer_input). Saved masks, their
 //! rasters and their labels are the core's, and render whether or not the
 //! extension that made them is there.
+pub(in crate::app) mod types;
 mod ui;
-mod worker;
+pub(in crate::app) mod worker;
 
+pub(crate) use types::{Done, Failure, Generated};
+pub(in crate::app) use types::{Feature, Target, feature_of};
 pub(in crate::app) use ui::{Said, paint_feature_icon};
-pub(in crate::app) use worker::{Worker, keep, render_input};
+pub(in crate::app) use worker::Worker;
 
 use crate::app::Editor;
 use crate::app::extensions::mask_generator::{self, Offer};
 use crate::app::extensions::viewer_input::Collector;
 use crate::app::task::{Stopping, Task};
 use crate::edit_session::EditSession;
+#[cfg(test)]
+use crate::model::masks::BitmapSource;
 use crate::model::masks::{
-    BITMAP_SAMPLING, BitmapMask, BitmapSource, FEATURE_SKY, FEATURE_SUBJECT, MaskComponent,
-    MaskGroup, MaskId, MaskOp, MaskShape,
+    BITMAP_SAMPLING, BitmapMask, FEATURE_SKY, FEATURE_SUBJECT, MaskComponent, MaskGroup, MaskId,
+    MaskOp, MaskShape,
 };
 use crate::model::recipe::Recipe;
 use rawmakase_extensions::protocol::RemoteError;
@@ -38,104 +43,12 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-/// The selections that came before extensions, as their saved masks name them:
-/// Subject, Sky, and Background, the same coverage as Subject with the
-/// component inverted, so adding a brush to it still adds coverage.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum Feature {
-    Subject,
-    Sky,
-    Background,
-}
-/// Which selection a generated component is, from where it came from and whether it
-/// is inverted (Background is an inverted subject).
-pub(in crate::app) fn feature_of(b: &BitmapMask, invert: bool) -> Feature {
-    match b.source.as_ref().map(|s| s.feature.as_str()) {
-        Some(FEATURE_SKY) => Feature::Sky,
-        _ if invert => Feature::Background,
-        _ => Feature::Subject,
-    }
-}
-
-/// What a finished selection does to the edit. A mask is named by its
-/// identity in the edit session, so a request kept for later (on a card,
-/// while aiming, during a setup) joins the mask it was made for wherever
-/// that mask is then, or none once it is gone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum Target {
-    /// A new mask holding the selection.
-    NewMask,
-    /// A component of the selected mask, combined with `op`.
-    Component { mask: MaskId, op: MaskOp },
-    /// Replace the raster of one generated component, keeping everything
-    /// else. The component is named by its place in its mask.
-    Regenerate { mask: MaskId, component: usize },
-}
-impl Target {
-    /// The mask it names, if it names one.
-    fn mask(self) -> Option<MaskId> {
-        match self {
-            Self::NewMask => None,
-            Self::Component { mask, .. } | Self::Regenerate { mask, .. } => Some(mask),
-        }
-    }
-}
-
 /// A request, as it was made: the generator it asks, through one of its
 /// tiles or as the one a saved raster names, and what its result does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::app) struct Request {
     pub(in crate::app) generator: Offer,
     pub(in crate::app) target: Target,
-}
-
-/// Why a selection did not make a mask; the drawer says so with a way to try again.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Failure {
-    Cancelled,
-    /// The model found nothing; no mask is made.
-    NoSubject,
-    NoSky,
-    /// Nothing at the clicked place.
-    NothingThere,
-    /// An extension's generator found nothing by itself.
-    NothingFound,
-    /// The generator has to be set up (its model downloaded) first.
-    NeedsSetup(NeedsSetup),
-    /// The inference runtime could not be loaded or has no support here.
-    RuntimeUnavailable(String),
-    Failed(String),
-}
-impl Failure {
-    fn message(&self) -> String {
-        match self {
-            Self::Cancelled => "Cancelled".into(),
-            Self::NoSubject => "No person or animal found".into(),
-            Self::NoSky => "No sky found".into(),
-            Self::NothingThere => "Nothing selected there; click on the subject itself".into(),
-            Self::NothingFound => "Nothing found".into(),
-            Self::NeedsSetup(setup) => format!("{} has to be downloaded first", setup.what),
-            Self::RuntimeUnavailable(why) => format!("Selection is unavailable here: {why}"),
-            Self::Failed(why) => format!("Selection failed: {why}"),
-        }
-    }
-}
-
-/// A raster a selection produced, registered in the mask asset store.
-#[derive(Debug)]
-pub(crate) struct Generated {
-    pub(crate) id: String,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) source: BitmapSource,
-}
-
-/// A selection's outcome, tagged with what it was started for.
-pub(crate) struct Done {
-    /// The photo's load, and the task generation, it was started under.
-    pub(crate) load: u64,
-    pub(crate) generation: u64,
-    pub(crate) result: Result<Generated, Failure>,
 }
 
 /// A selection that failed, for the drawer's card to show and try again.
@@ -500,7 +413,7 @@ impl Editor {
     /// run. What its generator needs set up it says when asked.
     pub(in crate::app) fn request_selection(&mut self, request: Request) {
         // The frame that shows what a click did comes after it: ask for one.
-        self.context.request_repaint();
+        self.core.wake_now();
         if self.refused(&request) {
             return;
         }
@@ -527,12 +440,12 @@ impl Editor {
             Some(why) => Some(why.to_owned()),
             None => self
                 .room_for(request)
-                .and_then(|()| self.extensions.mask_ready(&request.generator))
+                .and_then(|()| self.core.extensions.mask_ready(&request.generator))
                 .err(),
         };
         match why {
             Some(why) => {
-                self.messages.warn(why);
+                self.core.messages.warn(why);
                 true
             }
             None => false,
@@ -581,7 +494,7 @@ impl Editor {
                 self.selection.end_prompting();
             }
             self.selection.failure = None;
-            self.messages.warn(why);
+            self.core.messages.warn(why);
             return None;
         }
         Some(request.clone())
@@ -602,7 +515,7 @@ impl Editor {
         match input {
             None => self.request_selection(request),
             Some(input) => {
-                self.context.request_repaint();
+                self.core.wake_now();
                 if !self.refused(&request) {
                     let aimed = aimed && self.selection.prompting.is_some();
                     self.start_selection(request, Some(input), aimed);
@@ -613,7 +526,7 @@ impl Editor {
     /// Whether `generator` can be aimed with now: it takes clicks, and its
     /// extension can run. What its models need it says at the first click.
     fn can_aim(&self, generator: &Offer) -> bool {
-        generator.takes_prompt() && self.extensions.mask_ready(generator).is_ok()
+        generator.takes_prompt() && self.core.extensions.mask_ready(generator).is_ok()
     }
     /// Aims at the subject by hand, for what the models do not know (a sign, a car, a
     /// rocket): the clicks make the mask, a new one or the one `request` names.
@@ -628,7 +541,7 @@ impl Editor {
     /// [`Self::request_selection`] sends here only a generator that can't
     /// run by itself, so neither sends a request back to the other.
     pub(in crate::app) fn begin_aiming(&mut self, request: Request) {
-        self.context.request_repaint();
+        self.core.wake_now();
         if self.selection_unavailable().is_some() || !self.can_aim(&request.generator) {
             if request.generator.takes_none() {
                 self.request_selection(request);
@@ -638,7 +551,7 @@ impl Editor {
             return;
         }
         if let Err(why) = self.room_for(&request) {
-            self.messages.warn(why);
+            self.core.messages.warn(why);
             return;
         }
         self.selection.failure = None;
@@ -653,13 +566,13 @@ impl Editor {
         let prompting = Prompting::new(request, applied, &self.document.edit);
         self.selection.begin_prompting(prompting);
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
-        self.messages.note(hint);
+        self.core.messages.note(hint);
     }
     /// Aims at a generated component: clicks on the photo add to it and leave things
     /// out of it, each one refining the same mask. Only a generator that takes
     /// clicks refines; one that can't run now says why.
     pub(in crate::app) fn begin_refining(&mut self, mask: usize, component: usize) {
-        self.context.request_repaint();
+        self.core.wake_now();
         let Some(c) = self
             .document
             .edit
@@ -676,7 +589,7 @@ impl Editor {
         let generator = match self.raster_generator(b, c.invert) {
             Ok(generator) => generator,
             Err(why) => {
-                self.messages.warn(why);
+                self.core.messages.warn(why);
                 return;
             }
         };
@@ -702,7 +615,8 @@ impl Editor {
         let prompting = Prompting::new(request, Some((id, component)), &self.document.edit);
         self.selection.begin_prompting(prompting);
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
-        self.messages
+        self.core
+            .messages
             .note("Click the part of the photo to add, Alt-click to leave out");
     }
     /// Aiming belongs to one stay in Masking: once Develop switches to
@@ -751,7 +665,7 @@ impl Editor {
             .source
             .as_ref()
             .map_or(FEATURE_SUBJECT, |s| s.feature.as_str());
-        self.extensions.mask_generator(provenance, invert)
+        self.core.extensions.mask_generator(provenance, invert)
     }
     /// Where a mask's raster came from, for the component settings: Subject's
     /// and Sky's as [`source_text`] says, from their saved provenance alone,
@@ -759,13 +673,13 @@ impl Editor {
     pub(in crate::app) fn raster_source_text(&self, b: &BitmapMask) -> String {
         match b.source.as_ref().map(|s| s.feature.as_str()) {
             None | Some(FEATURE_SUBJECT | FEATURE_SKY) => source_text(b),
-            Some(provenance) => self.extensions.mask_source_text(provenance),
+            Some(provenance) => self.core.extensions.mask_source_text(provenance),
         }
     }
     /// A click on the photo while aiming: a point on the object (or, with `positive`
     /// false, on something to leave out). Starts or refines the selection.
     pub(in crate::app) fn prompt_click(&mut self, at: [f32; 2], positive: bool) {
-        self.context.request_repaint();
+        self.core.wake_now();
         if self.selection.pending.is_some() {
             return;
         }
@@ -823,7 +737,7 @@ impl Editor {
         if !p.guard.still_names(&self.document.edit, request.target) {
             self.selection.end_prompting();
             self.selection.failure = None;
-            self.messages.warn(masks_changed(&request.generator));
+            self.core.messages.warn(masks_changed(&request.generator));
             return;
         }
         let input = p.input.input();
@@ -838,7 +752,7 @@ impl Editor {
     /// here ([`Guard`]).
     fn start_selection(&mut self, request: Request, input: Option<ViewerInput>, aimed: bool) {
         if let Err(why) = self.room_for(&request) {
-            self.messages.warn(why);
+            self.core.messages.warn(why);
             return;
         }
         let Some(image) = self.document.full().cloned() else {
@@ -847,19 +761,20 @@ impl Editor {
         let load = self.document.load_id();
         let offer = request.generator.clone();
         let (Some(ledger), Some(lifecycle)) = (
-            self.extensions.mask_ledger(&offer.extension),
-            self.extensions.mask_lifecycle(&offer.extension),
+            self.core.extensions.mask_ledger(&offer.extension),
+            self.core.extensions.mask_lifecycle(&offer.extension),
         ) else {
-            self.messages
+            self.core
+                .messages
                 .warn(format!("{} isn't installed", offer.extension));
             return;
         };
-        self.context.request_repaint();
+        self.core.wake_now();
         let text: String = match &input {
             None => format!("Finding the {}…", request.generator.name().to_lowercase()),
             Some(_) => "Selecting…".into(),
         };
-        self.messages.note(text);
+        self.core.messages.note(text);
         let (generation, cancel) = self.selection.task.start();
         let recipe = self.document.edit.recipe().clone();
         self.selection.pending = Some(Pending {
@@ -875,7 +790,7 @@ impl Editor {
                 phase: Phase::Preparing,
             },
         });
-        let (tx, ctx) = (self.tx.clone(), self.context.clone());
+        let tx = self.tx.clone();
         let job = mask_generator::Prepare {
             load,
             generation,
@@ -890,7 +805,7 @@ impl Editor {
             move || mask_generator::prepare(job),
             move || mask_generator::done(load, generation, Err(stopped())),
             tx,
-            ctx,
+            self.core.wake.clone(),
         );
     }
     /// A request has its input rendered: it is sent, unless it was given up
@@ -927,6 +842,7 @@ impl Editor {
         };
         let asked = ready.params.clone();
         match self
+            .core
             .extensions
             .generate_mask(&offer, ready.params, ready.buffers)
         {
@@ -1000,12 +916,12 @@ impl Editor {
             buffers,
             provenance,
         };
-        let (tx, ctx) = (self.tx.clone(), self.context.clone());
+        let (tx, wake) = (self.tx.clone(), self.core.wake.clone());
         self.selection.worker.call(
             move || mask_generator::finish(job),
             move || mask_generator::done(load, generation, Err(stopped())),
             tx,
-            ctx,
+            wake,
         );
     }
     /// After the host's outcomes: a request whose extension moved on in its
@@ -1030,6 +946,7 @@ impl Editor {
             ..
         }) = &self.selection.pending
             && !self
+                .core
                 .extensions
                 .mask_in_flight(&request.generator.extension, *ticket)
         {
@@ -1045,10 +962,10 @@ impl Editor {
             self.selection_done(done);
         }
         if let Some(Prompting { request, .. }) = &self.selection.prompting
-            && let Err(why) = self.extensions.mask_ready(&request.generator)
+            && let Err(why) = self.core.extensions.mask_ready(&request.generator)
         {
             self.selection.end_prompting();
-            self.messages.note(why);
+            self.core.messages.note(why);
         }
         self.settle_deferred();
     }
@@ -1062,13 +979,14 @@ impl Editor {
             return false;
         };
         let offer = &request.generator;
-        let now = self.extensions.mask_lifecycle(&offer.extension);
+        let now = self.core.extensions.mask_lifecycle(&offer.extension);
         if now == Some(call.lifecycle) {
             return false;
         }
         let name = offer.extension.clone();
         self.selection.cancel();
-        self.messages
+        self.core
+            .messages
             .note(format!("Selection stopped: {name} was stopped"));
         self.settle_deferred();
         true
@@ -1084,12 +1002,13 @@ impl Editor {
     }
     /// The setup card's Download: asks the generator's extension to set it up.
     pub(in crate::app) fn setup_generator(&mut self, offer: &Offer) {
-        self.context.request_repaint();
+        self.core.wake_now();
         if let Err(why) = self
+            .core
             .extensions
             .setup_mask(&offer.extension, &offer.generator)
         {
-            self.messages.fail(why);
+            self.core.messages.fail(why);
         }
     }
     /// A generator's setup finished: the request that asked for it goes on,
@@ -1118,11 +1037,11 @@ impl Editor {
                 let what = waiting
                     .as_ref()
                     .map_or_else(|| "The model".to_owned(), |(_, what, ..)| what.clone());
-                self.messages.done(format!("{what} installed"));
+                self.core.messages.done(format!("{what} installed"));
                 if let Some((request, _, guard, then)) = waiting {
                     self.selection.prompt = None;
                     if !guard.still_names(&self.document.edit, request.target) {
-                        self.messages.warn(format!(
+                        self.core.messages.warn(format!(
                             "The masks changed while setting up. Start {} again from the mask you want.",
                             request.generator.name()
                         ));
@@ -1140,7 +1059,7 @@ impl Editor {
                             && request.generator.takes_none()
                             && self.selection.pending.is_some()
                         {
-                            self.messages.warn(format!(
+                            self.core.messages.warn(format!(
                                 "{what} installed; choose Select {} again once the running \
                                  selection finishes",
                                 request.generator.name()
@@ -1160,16 +1079,19 @@ impl Editor {
                 }
             }
             Err(e) if e.code == rawmakase_extensions::protocol::ErrorCode::Cancelled => {
-                self.messages.note("Download cancelled");
+                self.core.messages.note("Download cancelled");
             }
-            Err(e) => self.messages.fail(format!("Not set up: {}", e.message)),
+            Err(e) => self
+                .core
+                .messages
+                .fail(format!("Not set up: {}", e.message)),
         }
     }
     pub(in crate::app) fn cancel_selection(&mut self) {
-        self.context.request_repaint();
+        self.core.wake_now();
         self.selection.cancel();
         self.settle_deferred();
-        self.messages.note("Selection cancelled");
+        self.core.messages.note("Selection cancelled");
     }
     /// A selection finished: apply it if it is still the one wanted and the edit it
     /// was made for still stands, else drop it.
@@ -1210,7 +1132,7 @@ impl Editor {
                 return;
             }
             Err(failure) => {
-                self.messages.fail(failure.message());
+                self.core.messages.fail(failure.message());
                 self.selection.failure = Some(Failed {
                     request,
                     failure,
@@ -1223,14 +1145,18 @@ impl Editor {
         };
         // An extension disabled, uninstalled or loaded again since: its
         // answer is void, even one that came before.
-        if self.extensions.mask_lifecycle(&request.generator.extension)
+        if self
+            .core
+            .extensions
+            .mask_lifecycle(&request.generator.extension)
             != Some(pending.call.lifecycle)
         {
             self.discard_generated(Some(generated));
             return;
         }
         if !pending.guard.holds(&self.document.edit, request.target) {
-            self.messages
+            self.core
+                .messages
                 .warn("The masks changed while selecting; nothing was added");
             self.discard_generated(Some(generated));
             return;
@@ -1247,7 +1173,8 @@ impl Editor {
             .collect();
         let bytes = crate::storage::mask_assets::decoded_bytes(ids);
         if bytes > crate::storage::mask_assets::EDIT_BYTES {
-            self.messages
+            self.core
+                .messages
                 .warn("This photo's masks use too much memory for another selection");
             self.discard_generated(Some(generated));
             return;
@@ -1313,7 +1240,7 @@ impl Editor {
             Ok(at) => Some(at),
             Err(why) => {
                 if let Some(why) = why {
-                    self.messages.warn(why);
+                    self.core.messages.warn(why);
                 }
                 None
             }
@@ -1336,7 +1263,7 @@ impl Editor {
             // selected, so it draws no overlay; with neutral sliders nothing else would
             // show the mask until some later change. Render again, now with it.
             self.schedule();
-            self.messages.note(format!("{name} selected"));
+            self.core.messages.note(format!("{name} selected"));
         }
     }
     /// Forgets the raster of a result the edit did not take, so results the user never
@@ -1378,18 +1305,21 @@ impl Editor {
     ) {
         match result {
             Ok(()) => {
-                self.messages.done("AI Denoise model installed");
+                self.core.messages.done("AI Denoise model installed");
                 self.document.ai = Default::default();
                 self.schedule();
             }
-            Err(why) => self.messages.fail(format!("Model not installed: {why}")),
+            Err(why) => self
+                .core
+                .messages
+                .fail(format!("Model not installed: {why}")),
         }
     }
     /// Asks the installer to download AI Denoise's model.
     pub(in crate::app) fn install_model(&mut self) {
-        self.context.request_repaint();
-        let (tx, ctx) = (self.tx.clone(), self.context.clone());
-        self.ai_denoise_model.install(None, tx, ctx);
+        self.core.wake_now();
+        let (tx, wake) = (self.tx.clone(), self.core.wake.clone());
+        self.core.ai_denoise_model.install(None, tx, wake);
     }
 }
 

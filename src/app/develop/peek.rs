@@ -17,8 +17,9 @@ use eframe::egui;
 #[derive(Default)]
 pub(in crate::app) struct Peek {
     recipe: Option<Recipe>,
-    /// The sliders were drawn this frame, and said whether one is held.
-    drawn: bool,
+    /// Clone-based peek recipe reported by a slider panel inside the current
+    /// [`Editor::with_peek`] scope.
+    reported: Option<Recipe>,
 }
 impl Peek {
     pub(in crate::app) fn is_peeking(&self) -> bool {
@@ -34,8 +35,15 @@ impl Editor {
             .peek
             .recipe
             .as_ref()
-            .or(self.presets.preview.as_ref())
+            .or(self.core.presets.preview.as_ref())
             .unwrap_or(self.document.edit.recipe())
+    }
+    /// Reports a clone-based peek recipe produced by a slider panel whose label
+    /// is held, without mutating [`EditSession`](crate::edit_session::EditSession).
+    pub(in crate::app) fn report_peek(&mut self, recipe: Option<Recipe>) {
+        if let Some(recipe) = recipe {
+            self.preview.peek.reported = Some(recipe);
+        }
     }
     /// Draws the edit's sliders with `add`, whose labels peek while held.
     pub(in crate::app) fn with_peek<T>(
@@ -43,37 +51,25 @@ impl Editor {
         ui: &mut egui::Ui,
         add: impl FnOnce(&mut Self, &mut egui::Ui) -> T,
     ) -> T {
-        // Only a held button peeks: other frames copy no settings.
-        let before = ui
-            .input(|i| i.pointer.primary_down())
-            .then(|| (self.document.load_id(), self.document.edit.recipe().clone()));
-        let (out, peeked) = {
+        self.preview.peek.reported = None;
+        let out = {
             let _scope = PeekScope::allow(ui);
             take_peeked(ui);
             let out = add(self, ui);
-            (out, take_peeked(ui))
+            take_peeked(ui);
+            out
         };
-        if peeked {
-            // A peek is no edit: its name would go to the next one.
-            self.step_name.discard();
-        }
-        let recipe = match before {
-            Some((document, before)) if peeked && document == self.document.load_id() => {
-                self.document.edit.take_peek(before)
-            }
-            _ => None,
-        };
-        self.preview.peek.drawn = true;
+        let recipe = self.preview.peek.reported.take();
+        self.egui_views.peek = true;
         self.show_peek(recipe);
         out
     }
-    /// Ends a peek whose sliders this frame did not draw.
-    pub(in crate::app) fn end_peek_not_drawn(&mut self) {
-        if !std::mem::take(&mut self.preview.peek.drawn) {
-            self.show_peek(None);
-        }
+    /// Explicitly ends any active slider-label peek (e.g. when the slider panel
+    /// is hidden or Develop is left).
+    pub(in crate::app) fn end_peek(&mut self) {
+        self.show_peek(None);
     }
-    fn show_peek(&mut self, recipe: Option<Recipe>) {
+    pub(in crate::app) fn show_peek(&mut self, recipe: Option<Recipe>) {
         if self.preview.peek.recipe != recipe {
             self.preview.peek.recipe = recipe;
             self.schedule();

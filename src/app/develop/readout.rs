@@ -180,7 +180,7 @@ impl Editor {
                     (pos.x - at.left()) / at.width(),
                     (pos.y - at.top()) / at.height(),
                 ];
-                if let Some(m) = self.hdr_preview.master_at_uv(slot, &key, uv) {
+                if let Some(m) = self.core.hdr_preview.master_at_uv(slot, &key, uv) {
                     return Some(master(m, peak));
                 }
             }
@@ -214,7 +214,7 @@ impl Editor {
             hdr_drawn_at(rect, &g, due.key.part()),
         )];
         if let Some(under) = due.under
-            && self.hdr_preview.shows(slot, &due.key)
+            && self.core.hdr_preview.shows(slot, &due.key)
         {
             reads.push((other, under, rect));
         }
@@ -242,7 +242,7 @@ impl Editor {
             self.view.readout.values = values;
             self.view.readout.at = at;
             // The histogram is drawn before the photo: show the new values now.
-            self.context.request_repaint();
+            self.core.wake_now();
         }
     }
 }

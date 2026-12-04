@@ -8,7 +8,7 @@ fn editor() -> Editor {
     let ctx = egui::Context::default();
     let mut e = Editor::with_context(&ctx, None, Default::default(), None);
     // This fixture supplies its own defaults; ignore the startup preset scan.
-    e.presets.next_scan();
+    e.core.presets.next_scan();
     e
 }
 
@@ -141,8 +141,8 @@ pub(super) fn waits(_: &Entry, cancel: Cancel<'_>, _: &AtomicUsize) -> Result<Ve
 fn ask(e: &mut Editor, entry: &'static Entry) -> u64 {
     let ctx = e.context.clone();
     e.download_profile_using(entry, &ctx, waits);
-    assert!(e.profile_download.task.is_running());
-    e.profile_download.task.id()
+    assert!(e.core.profile_download.task.is_running());
+    e.core.profile_download.task.id()
 }
 
 fn steps(e: &Editor) -> usize {
@@ -163,7 +163,7 @@ fn a_finished_download_applies_to_the_photo_it_was_asked_for_as_one_history_step
         let job = ask(&mut e, reviewed);
         let path = write(dir.path(), "installed.dcp", &bytes);
         e.profile_downloaded(job, Ok(path.clone()));
-        assert!(!e.profile_download.task.is_running());
+        assert!(!e.core.profile_download.task.is_running());
         let r = e.document.edit.recipe();
         assert_eq!(r.profile.as_ref().unwrap().name, reviewed.profile.name);
         assert_eq!(r.profile_amount, 1.);
@@ -232,11 +232,11 @@ fn a_download_finishing_after_the_user_moved_on_only_installs() {
         let saving = e.document.edit.save_state().needs_save();
         let path = write(dir.path(), "installed.dcp", &bytes);
         e.profile_downloaded(job, Ok(path));
-        assert!(!e.profile_download.task.is_running(), "{what}");
+        assert!(!e.core.profile_download.task.is_running(), "{what}");
         assert_eq!(*e.document.edit.recipe(), recipe, "{what}");
         assert_eq!(steps(&e), before, "{what}");
         assert_eq!(e.document.edit.save_state().needs_save(), saving, "{what}");
-        assert!(e.messages.line().contains("installed"), "{what}");
+        assert!(e.core.messages.line().contains("installed"), "{what}");
     }
 }
 
@@ -264,11 +264,11 @@ fn a_download_asked_for_a_file_no_longer_as_opened_only_installs() {
         let recipe = e.document.edit.recipe().clone();
         let path = write(dir.path(), "installed.dcp", &bytes);
         e.profile_downloaded(job, Ok(path));
-        assert!(!e.profile_download.task.is_running(), "{what}");
+        assert!(!e.core.profile_download.task.is_running(), "{what}");
         assert_eq!(*e.document.edit.recipe(), recipe, "{what}");
         assert_eq!(steps(&e), 0, "{what}");
         assert!(!e.document.edit.save_state().needs_save(), "{what}");
-        assert!(e.messages.line().contains("installed"), "{what}");
+        assert!(e.core.messages.line().contains("installed"), "{what}");
     }
 }
 
@@ -290,17 +290,17 @@ fn a_profile_file_replaced_after_installation_is_not_applied() {
             .is_ok()
     );
     e.profile_downloaded(job, Ok(swapped));
-    assert!(!e.profile_download.task.is_running());
+    assert!(!e.core.profile_download.task.is_running());
     assert_eq!(*e.document.edit.recipe(), recipe);
     assert_eq!(steps(&e), 0);
     assert!(!e.document.edit.save_state().needs_save());
-    let line = e.messages.line();
+    let line = e.core.messages.line();
     assert!(
         line.contains("changed") && !line.contains("applied, from"),
         "{line}"
     );
     // Not a failed download: no Retry.
-    assert!(e.profile_download.failure.is_none());
+    assert!(e.core.profile_download.failure.is_none());
 }
 
 /// Apply in the offer, clicked in Develop's own edit frame: one History step, as
@@ -372,7 +372,7 @@ fn a_profile_sharing_another_sources_name_and_camera_is_not_taken_for_it() {
         e.assume_catalogue_profiles(measured.clone());
         // The photo uses one: the offer stays quiet until asked for again.
         assert!(e.profile_offer().is_none());
-        e.profile_download.request(&m);
+        e.core.profile_download.request(&m);
         // Request rechecks the real catalogue; supply this test's two-source
         // measurement again instead of this computer's installed profiles.
         e.assume_catalogue_profiles(measured);
@@ -416,7 +416,7 @@ fn failures_cancellation_and_stale_completions_clear_busy_state_and_leave_a_retr
     let ctx = e.context.clone();
     let old = ask(&mut e, entry());
     e.profile_offer_action(OfferAction::Cancel, &ctx);
-    assert!(!e.profile_download.task.is_running());
+    assert!(!e.core.profile_download.task.is_running());
     let current = ask(&mut e, entry());
     let downloading = |e: &Editor| e.running_work().iter().any(|w| w.key == "profile download");
     // Shown as running work wherever the user goes, not only in its offer.
@@ -425,12 +425,12 @@ fn failures_cancellation_and_stale_completions_clear_busy_state_and_leave_a_retr
     let (_, bytes) = reviewed();
     e.profile_downloaded(old, Ok(write(dir.path(), "installed.dcp", &bytes)));
     e.profile_downloaded(old, Err("stale failure".into()));
-    assert!(e.profile_download.task.is_running());
+    assert!(e.core.profile_download.task.is_running());
     assert_eq!(*e.document.edit.recipe(), recipe);
     e.profile_downloaded(current, Err("connection lost".into()));
-    assert!(!e.profile_download.task.is_running());
+    assert!(!e.core.profile_download.task.is_running());
     assert!(!downloading(&e));
-    assert!(e.messages.line().contains("connection lost"));
+    assert!(e.core.messages.line().contains("connection lost"));
     assert_eq!(*e.document.edit.recipe(), recipe);
     e.assume_catalogue_profiles_available();
     let offer = e.profile_offer().expect("the failed download's offer");
@@ -443,7 +443,7 @@ fn failures_cancellation_and_stale_completions_clear_busy_state_and_leave_a_retr
     assert!(offer.running.is_none());
     // The retry is an ordinary new download.
     ask(&mut e, entry());
-    assert!(e.profile_download.failure.is_none());
+    assert!(e.core.profile_download.failure.is_none());
 }
 
 #[test]
@@ -452,14 +452,23 @@ fn publication_cannot_be_cancelled_and_cancellation_cannot_be_published() {
     let dir = tempfile::tempdir().unwrap();
     open(&mut e, x_t20(), dir.path());
     ask(&mut e, entry());
-    e.profile_download.publication.store(1, Ordering::SeqCst);
-    assert!(!e.profile_download.cancellable());
-    e.profile_download.cancel();
-    assert!(e.profile_download.task.is_running());
-    e.profile_download.publication.store(0, Ordering::SeqCst);
-    e.profile_download.cancel();
-    assert_eq!(e.profile_download.publication.load(Ordering::SeqCst), 2);
-    assert!(!e.profile_download.task.is_running());
+    e.core
+        .profile_download
+        .publication
+        .store(1, Ordering::SeqCst);
+    assert!(!e.core.profile_download.cancellable());
+    e.core.profile_download.cancel();
+    assert!(e.core.profile_download.task.is_running());
+    e.core
+        .profile_download
+        .publication
+        .store(0, Ordering::SeqCst);
+    e.core.profile_download.cancel();
+    assert_eq!(
+        e.core.profile_download.publication.load(Ordering::SeqCst),
+        2
+    );
+    assert!(!e.core.profile_download.task.is_running());
 }
 
 #[test]
@@ -477,8 +486,8 @@ fn a_panicking_profile_worker_reports_failure_and_clears_busy_state() {
         drop(GATE.lock().unwrap_or_else(PoisonError::into_inner));
         panic!("lost profile worker")
     });
-    let id = e.profile_download.task.id();
-    assert!(e.profile_download.task.is_running());
+    let id = e.core.profile_download.task.id();
+    assert!(e.core.profile_download.task.is_running());
     // An earlier job's failure, before and after the worker is let go: neither
     // finishes this one.
     let stale = || Event::ProfileDownloaded {
@@ -487,8 +496,8 @@ fn a_panicking_profile_worker_reports_failure_and_clears_busy_state() {
     };
     e.tx.send(stale()).unwrap();
     e.events(&ctx);
-    assert!(e.profile_download.task.is_running());
-    assert!(!e.messages.line().contains("an earlier job's failure"));
+    assert!(e.core.profile_download.task.is_running());
+    assert!(!e.core.messages.line().contains("an earlier job's failure"));
     e.tx.send(stale()).unwrap();
     drop(held);
     // Waits for this job's completion alone; whatever arrives first is passed on
@@ -517,8 +526,8 @@ fn a_panicking_profile_worker_reports_failure_and_clears_busy_state() {
         e.tx.send(event).unwrap();
     }
     e.events(&ctx);
-    assert!(!e.profile_download.task.is_running());
-    assert!(e.messages.line().contains("lost profile worker"));
+    assert!(!e.core.profile_download.task.is_running());
+    assert!(e.core.messages.line().contains("lost profile worker"));
 }
 
 #[test]
@@ -536,7 +545,7 @@ fn rendered_unmatched_or_unidentified_photos_never_start_a_download_or_show_an_o
         e.document.metadata = m;
         let ctx = e.context.clone();
         e.download_profile_using(entry(), &ctx, waits);
-        assert!(!e.profile_download.task.is_running());
+        assert!(!e.core.profile_download.task.is_running());
         assert!(!e.has_catalogue_profiles());
         assert!(e.profile_offer().is_none());
     }
@@ -582,7 +591,7 @@ fn a_dismissed_offer_stays_away_for_its_camera_only_until_asked_for() {
     open(&mut e, x_t20(), dir.path());
     assert!(e.has_catalogue_profiles());
     let m = e.document.metadata.clone().unwrap();
-    e.profile_download.request(&m);
+    e.core.profile_download.request(&m);
     assert!(e.profile_offer().is_some());
 }
 
@@ -600,7 +609,7 @@ fn imported_adobe_profiles_take_precedence_unless_the_offer_is_asked_for() {
     e.document.profiles.push(Arc::new(standard));
     assert!(e.profile_offer().is_none());
     let m = e.document.metadata.clone().unwrap();
-    e.profile_download.request(&m);
+    e.core.profile_download.request(&m);
     assert!(e.profile_offer().is_some());
 }
 
@@ -623,7 +632,7 @@ fn the_offer_shows_by_default_only_while_the_photo_keeps_its_default_profile() {
     assert!(e.profile_offer().is_none());
     // …unless asked for from the Profile menu.
     let m = e.document.metadata.clone().unwrap();
-    e.profile_download.request(&m);
+    e.core.profile_download.request(&m);
     assert!(e.profile_offer().is_some());
 }
 
@@ -635,7 +644,7 @@ fn a_dismissal_is_kept_with_the_session() {
     open(&mut e, x_t20(), dir.path());
     e.assume_catalogue_profiles_available();
     e.profile_offer_action(OfferAction::Dismiss, &ctx);
-    let kept = e.profile_download.dismissed().clone();
+    let kept = e.core.profile_download.dismissed().clone();
     assert_eq!(kept.len(), 1);
     // The next launch reads it back from the session.
     let json = serde_json::to_string(&crate::app::preferences::session::Session {
@@ -646,7 +655,8 @@ fn a_dismissal_is_kept_with_the_session() {
     let session: crate::app::preferences::session::Session = serde_json::from_str(&json).unwrap();
     assert_eq!(session.dismissed_community_profiles, kept);
     let mut next = editor();
-    next.profile_download = super::Downloads::with_dismissed(session.dismissed_community_profiles);
+    next.core.profile_download =
+        super::Downloads::with_dismissed(session.dismissed_community_profiles);
     open(&mut next, x_t20(), dir.path());
     next.assume_catalogue_profiles_available();
     assert!(next.profile_offer().is_none());
@@ -673,10 +683,10 @@ fn an_installed_profile_is_checked_again_before_it_applies_without_a_download() 
     crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
         e.profile_offer_action(OfferAction::Apply(&reviewed.profile.id), &ctx);
     });
-    assert!(!e.profile_download.task.is_running(), "no download");
+    assert!(!e.core.profile_download.task.is_running(), "no download");
     assert_eq!(steps(&e), 0);
     assert_eq!(*e.document.edit.recipe(), recipe);
-    assert!(e.messages.line().contains("no longer installed"));
+    assert!(e.core.messages.line().contains("no longer installed"));
 }
 
 #[test]
@@ -792,8 +802,8 @@ fn reopening_the_offer_rechecks_a_resolved_file_conflict() {
     let fingerprint = e.core.profile_library().to_owned();
     std::fs::rename(&conflict, library.join("moved-aside.dcp")).unwrap();
     let m = e.document.metadata.clone().unwrap();
-    e.profile_download.dismiss(&m);
-    e.profile_download.request(&m);
+    e.core.profile_download.dismiss(&m);
+    e.core.profile_download.request(&m);
     let refreshed = e.profile_offer().unwrap();
     assert_eq!(refreshed.profiles[0].status, Status::Available);
     assert_eq!(
@@ -820,13 +830,16 @@ fn manual_imports_during_a_download_wait_or_proceed_and_are_never_dropped_silent
         (ImportKind::CameraProfiles, "picked.dcp"),
         (ImportKind::Presets, "picked.xmp"),
     ] {
-        e.messages.clear_line();
+        e.core.messages.clear_line();
         e.import(kind, vec![dir.path().join(file)], &ctx);
-        assert!(e.importing.is_none(), "{file}");
+        assert!(e.core.importing.is_none(), "{file}");
         assert!(
-            e.messages.line().contains("Import again when it finishes"),
+            e.core
+                .messages
+                .line()
+                .contains("Import again when it finishes"),
             "{file}: {}",
-            e.messages.line()
+            e.core.messages.line()
         );
     }
     // A lens profile import doesn't touch the profile library: it starts.
@@ -835,11 +848,11 @@ fn manual_imports_during_a_download_wait_or_proceed_and_are_never_dropped_silent
         vec![dir.path().join("picked.lcp")],
         &ctx,
     );
-    assert!(e.importing.is_some());
+    assert!(e.core.importing.is_some());
     // The download finishing refreshes profiles without ending that import.
     e.profile_downloaded(job, Ok(write(dir.path(), "installed.dcp", &bytes)));
     assert!(
-        e.importing.is_some(),
+        e.core.importing.is_some(),
         "the running import keeps its progress"
     );
     assert_eq!(
@@ -860,9 +873,14 @@ fn a_download_asked_for_during_an_import_says_why_it_did_not_start() {
         vec![dir.path().join("picked.xmp")],
         &ctx,
     );
-    assert!(e.importing.is_some());
+    assert!(e.core.importing.is_some());
     let (reviewed, _) = reviewed();
     e.download_profile_using(reviewed, &ctx, waits);
-    assert!(!e.profile_download.task.is_running());
-    assert!(e.messages.line().contains("wait for the import to finish"));
+    assert!(!e.core.profile_download.task.is_running());
+    assert!(
+        e.core
+            .messages
+            .line()
+            .contains("wait for the import to finish")
+    );
 }

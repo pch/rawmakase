@@ -6,183 +6,24 @@ use anyhow::Result;
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
 
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Action {
-    None,
-    Develop(PhotoId),
-    RelinkRoot(RootId),
-    /// The folder of a root at a logical path.
-    RelinkFolder(RootId, String),
-    AddFolder,
-    /// Import Photos…: copies from a card or folder.
-    ImportPhotos,
-    /// The backdrop chosen from the Loupe's menu, for the editor to keep.
-    Backdrop(crate::app::view::backdrop::Backdrop),
-}
-impl Action {
-    /// Combines the actions of panels drawn in turn: a later panel's action
-    /// replaces an earlier one, and none keeps it.
-    pub(crate) fn then(&mut self, later: Action) {
-        if later != Action::None {
-            *self = later;
-        }
-    }
-}
-/// A folder of the Folders panel, with its subfolders, to remove from the
-/// catalog.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct FolderRemoval {
-    /// The catalog it was chosen in; its folder ids name nothing elsewhere.
-    pub(crate) catalog: crate::catalog::CatalogLocation,
-    pub(crate) name: String,
-    pub(crate) folders: HashSet<FolderId>,
-    /// Photos in it and its subfolders, as the panel counts them.
-    pub(crate) photos: usize,
-    /// A root with no folder left in the catalog, removed on its own.
-    pub(crate) empty_root: Option<RootId>,
-    /// The folders as Export as Catalog wrote them: removed only while they
-    /// are still that.
-    pub(crate) exported: Option<crate::catalog::ExportedFolders>,
-}
-/// Export as Catalog chosen in the Folders panel or a photo's menu, for the
-/// editor to run.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct CatalogExportRequest {
-    /// What to name the new catalog, unless the user names it otherwise.
-    pub(crate) name: String,
-    pub(crate) scope: crate::catalog::ExportScope,
-    /// For a folder, removing it from the catalog, to offer once it is
-    /// exported.
-    pub(crate) removal: Option<FolderRemoval>,
-}
-/// Where the Library was: its source, filter bar and selection, for undo to
-/// return to.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Place {
-    filters: filter::Filters,
-    folders: folder_selection::FolderSelection,
-    selection: selection::Selection,
-}
-impl Place {
-    /// Leaves a photo now removed out of the selection to return to.
-    pub(in crate::app) fn forget_photo(&mut self, id: PhotoId) {
-        self.selection.forget_photo(id);
-    }
-}
 pub(in crate::app) use cell::{
     EDIT_IN_SHORTCUT, EXPORT_SHORTCUTS, PhotoAction, copy_suffix, edit_in_submenu,
 };
-pub(crate) use collection_edit::CollectionTreeCommand;
 pub(in crate::app) use collection_edit::NewCollection;
 pub(in crate::app) use collections::ListedCollection;
-pub(crate) use descriptive::DescriptiveCommand;
 pub(in crate::app) use descriptive::parse_keywords;
 pub(crate) use filmstrip::{DraggedPhoto, Module, Pick};
-pub(crate) use keyword_list::KeywordCommand;
-pub(crate) use metadata::{Metadata, MetadataCommand};
+pub(crate) use metadata::Metadata;
+pub(crate) use place::Place;
 pub(in crate::app) use previews::{EditSource, Pace, PreviewAi, PreviewDefaults};
-pub(crate) use quick::CollectionCommand;
+pub(in crate::app) use requests::DeleteKey;
+pub(crate) use requests::{
+    Action, CatalogExportRequest, CopyAction, FileRequest, FolderRemoval, PreviewsRequest,
+};
+pub(in crate::app) use screen::ScreenSlot;
 pub(in crate::app) use stacks::StackAction;
-pub(crate) use stacks::StackCommand;
+pub(in crate::app) use textures::{PreviewSlot, SlotDemand};
 pub(in crate::app) use thumbnails::thumbnail_of;
-/// Lightroom's virtual copy commands, carried out by the editor so the open
-/// edit is saved first.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum CopyAction {
-    Create(PhotoId),
-    SetMaster(PhotoId),
-    /// Asks first, as Lightroom does.
-    Remove(PhotoId),
-}
-/// What a delete key does (see [`Library::delete_command`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum DeleteKey {
-    /// Move to Trash, or Remove from Catalog, as [`Library::delete_key`] decides.
-    Delete,
-    /// Remove from Catalog.
-    Remove,
-    DeleteRejected,
-    /// Move to Trash.
-    Trash,
-}
-/// A file operation the Library asked for, for the editor to plan and
-/// confirm.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum FileRequest {
-    /// Remove from Catalog.
-    Remove(Vec<PhotoId>),
-    /// Delete: Move to Trash, or Remove from Catalog.
-    Delete(Vec<PhotoId>),
-    /// Move to Trash alone.
-    Trash(Vec<PhotoId>),
-    /// Delete Rejected Photos, of the source shown.
-    DeleteRejected,
-    /// Rename Photo… (one) or Rename Photos… (several).
-    Rename(Vec<PhotoId>),
-    /// Move Folder…: where the folder of `root` at logical path `from`
-    /// goes is to be chosen.
-    ChooseParent {
-        root: crate::catalog::RootId,
-        from: String,
-    },
-    /// Moves the folder of `root` at logical path `from` into logical
-    /// folder `to` of `to_root` (a drop).
-    MoveFolder {
-        root: crate::catalog::RootId,
-        from: String,
-        to_root: crate::catalog::RootId,
-        to: String,
-    },
-    /// Move Folders…: where several folders, by root and logical path, go
-    /// is to be chosen.
-    ChooseParents {
-        folders: Vec<(crate::catalog::RootId, String)>,
-    },
-    /// Moves several folders, by root and logical path, into logical
-    /// folder `to` of `to_root` (a drop).
-    MoveFolders {
-        folders: Vec<(crate::catalog::RootId, String)>,
-        to_root: crate::catalog::RootId,
-        to: String,
-    },
-    /// Moves folders, by root and logical path, out of their roots into
-    /// folder `dir` beside the root folders of drive `drive`, each a root of
-    /// its own (dropped on the drive's row).
-    MoveBeside {
-        folders: Vec<(crate::catalog::RootId, String)>,
-        dir: std::path::PathBuf,
-        drive: String,
-    },
-    /// Rename Folder… for the folder of `root` at logical path `logical`.
-    RenameFolder {
-        root: crate::catalog::RootId,
-        logical: String,
-    },
-    /// Move to Trash… for the folder of `root` at logical path `logical`.
-    TrashFolder {
-        root: crate::catalog::RootId,
-        logical: String,
-    },
-    /// Move photos into the folder of `root` at logical path `to`, named
-    /// `name` (a drop on it).
-    Move {
-        photos: Vec<PhotoId>,
-        root: RootId,
-        to: String,
-        name: String,
-    },
-    /// Move to Folder…: photos to move, once a folder is chosen.
-    ChooseFolder(Vec<PhotoId>),
-    /// New Folder Inside… logical folder `parent` of `root`, named `name`;
-    /// the selection, and whether it is all in that folder.
-    NewFolder {
-        root: crate::catalog::RootId,
-        parent: String,
-        name: String,
-        photos: Vec<PhotoId>,
-        inside: bool,
-    },
-}
 /// Folders being dragged in the Folders panel, by root and logical path
 /// ("" for a root itself): one, or several chosen together; named `name`
 /// as the pointer shows them.
@@ -206,19 +47,6 @@ pub(crate) struct DraggedCollection {
 /// when it isn't in it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DraggedPhotos(pub Vec<PhotoId>);
-/// The thumbnail menu's preview commands, for the photos chosen.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum PreviewsRequest {
-    Build(Vec<PhotoId>, crate::catalog::preview_cache::PreviewKind),
-    Discard(
-        Vec<PhotoId>,
-        Vec<crate::catalog::preview_cache::PreviewKind>,
-    ),
-    /// Build Editable Previews.
-    BuildEditable(Vec<PhotoId>),
-    /// Discard Editable Previews.
-    DiscardEditable(Vec<PhotoId>),
-}
 pub(crate) struct Library {
     /// The open catalog and the photos, folders and collections read from it.
     pub session: CatalogSession,
@@ -285,8 +113,8 @@ pub(crate) struct Library {
     smart: smart::Smart,
     /// Create or Edit Smart Collection, while open.
     smart_editor: Option<smart_editor::SmartEditor>,
-    /// Smart collection rule changes not yet handed to the undo log.
-    smart_done: Vec<smart_editor::SmartRulesCommand>,
+    /// Undoable Library changes queued until drained into `AppCore::undo_log`.
+    changes: undo_commands::LibraryChanges,
     strip: filmstrip::State,
     /// Counts changes to the photos shown, their order or their metadata,
     /// so the filmstrip notices a change made after it was drawn.
@@ -317,24 +145,11 @@ pub(crate) struct Library {
     stamps: stage::Stamps,
     /// Which way the Loupe last moved, so the photo after is prepared ahead.
     loupe_direction: i32,
-    /// Metadata changes not yet handed to the shared undo log.
-    done: Vec<MetadataCommand>,
-    /// Collection changes not yet handed to the shared undo log.
-    collection_done: Vec<quick::CollectionCommand>,
-    /// Collections and sets made, renamed, moved or deleted since the undo
-    /// log last took them.
-    collection_tree_done: Vec<collection_edit::CollectionTreeCommand>,
     /// Create Collection…, Rename… or Delete's question, while open.
     collection_dialog: Option<collection_edit::CollectionDialog>,
     /// The folders' sort and direction while a collection with its own is
     /// shown; they come back when it is left. `None` when no collection is.
     folder_sort: Option<(sort::Sort, bool)>,
-    /// Descriptive metadata changes not yet handed to the shared undo log.
-    descriptive_done: Vec<DescriptiveCommand>,
-    /// Stack changes not yet handed to the shared undo log.
-    stack_done: Vec<StackCommand>,
-    /// Keyword List changes made since the undo log last took them.
-    keyword_done: Vec<KeywordCommand>,
     /// Auto-Stack by Capture Time's window, while it is open.
     auto_stack: Option<stacks::AutoStack>,
     /// Edit Capture Time's window, while it is open.
@@ -359,6 +174,11 @@ pub(crate) struct Library {
     grid_kinetic: kinetic::Kinetic,
     /// Positions in `visible` the grid drew last frame; all until it is drawn.
     grid_shown: std::ops::Range<usize>,
+    /// Immediate-mode `egui` frame tracking: which consumer slots committed
+    /// during the current draw pass so un-drawn consumers are explicitly cleared
+    /// at pass end without disturbing retained-mode callers.
+    frame_preview_slots: [bool; PreviewSlot::COUNT],
+    frame_screen_slots: [bool; ScreenSlot::COUNT],
     /// External volumes attached at the last check, to notice one returning;
     /// None before the first check.
     attached: Option<HashSet<crate::platform::volume::Volume>>,
@@ -395,11 +215,21 @@ impl Library {
     /// previews open and resolve photos with `libraries`, whose photo info
     /// is read with its lens profiles and whose map keeps its tiles in its
     /// cache folder, offering `keyword_sets`.
+    #[cfg(test)]
     pub(crate) fn new(
         opened: Opened,
         ctx: egui::Context,
         libraries: &crate::libraries::Libraries,
         keyword_sets: &crate::keyword_sets::KeywordSets,
+    ) -> Self {
+        Self::new_inner(opened, ctx, libraries, keyword_sets, None)
+    }
+    fn new_inner(
+        opened: Opened,
+        ctx: egui::Context,
+        libraries: &crate::libraries::Libraries,
+        keyword_sets: &crate::keyword_sets::KeywordSets,
+        prechecked_availability: Option<HashSet<std::path::PathBuf>>,
     ) -> Self {
         let Opened {
             mut session,
@@ -451,7 +281,7 @@ impl Library {
             metadata_bar: Default::default(),
             smart: Default::default(),
             smart_editor: None,
-            smart_done: Vec::new(),
+            changes: Default::default(),
             strip: filmstrip::State::default(),
             shown_version: 0,
             visible: Vec::new(),
@@ -465,14 +295,8 @@ impl Library {
             map,
             keyword_list: Default::default(),
             keyword_sets: sets,
-            done: Vec::new(),
-            collection_done: Vec::new(),
-            collection_tree_done: Vec::new(),
             collection_dialog: None,
             folder_sort: None,
-            descriptive_done: Vec::new(),
-            stack_done: Vec::new(),
-            keyword_done: Vec::new(),
             auto_stack: None,
             capture_time: None,
             import_bursts: None,
@@ -491,6 +315,8 @@ impl Library {
             grid_offset: 0.,
             grid_kinetic: Default::default(),
             grid_shown: 0..usize::MAX,
+            frame_preview_slots: [false; PreviewSlot::COUNT],
+            frame_screen_slots: [false; ScreenSlot::COUNT],
             attached: None,
             outbox: Default::default(),
             messages: Default::default(),
@@ -503,7 +329,13 @@ impl Library {
             sidecar_writer,
         };
         s.reloaded();
-        s.check_files();
+        if let Some(available) = prechecked_availability {
+            s.availability.set_available(available);
+            s.cache.retry_failed();
+            s.availability_known();
+        } else {
+            s.check_files();
+        }
         if let Ok(pending) = s.session.pending_sidecar_count()
             && pending > 0
             && s.session.sidecar_settings().auto_write
@@ -521,6 +353,23 @@ impl Library {
         }
         // Start with a selection, as Lightroom does, so the side panels are filled.
         s.select(s.visible.first().map(|i| s.session.photos()[*i].id));
+        s
+    }
+    /// Builds a `Library` from a catalog opened on a worker thread, preserving
+    /// any worker-produced status messages, flags and prechecked availability.
+    pub(in crate::app) fn from_ready(
+        mut ready: crate::app::catalog::types::ReadyCatalog,
+        ctx: egui::Context,
+        libraries: &crate::libraries::Libraries,
+        keyword_sets: &crate::keyword_sets::KeywordSets,
+    ) -> Self {
+        let prechecked = ready.prechecked_availability.take();
+        let mut s = Self::new_inner(ready.opened, ctx, libraries, keyword_sets, prechecked);
+        s.messages.absorb(&mut ready.messages);
+        s.offer_previous_import = ready.offer_previous_import;
+        if ready.note_unsupported_smart {
+            s.note_unsupported_smart();
+        }
         s
     }
     /// Opens the catalog at `path` with no imported libraries or caches, for
@@ -650,6 +499,7 @@ impl Library {
         self.filter();
     }
     /// Waits for the online check, for callers that report on it.
+    #[cfg(test)]
     pub(crate) fn wait_for_availability(&mut self) {
         if self.availability.poll(true, self.session.photos()) {
             self.availability_known();
@@ -894,7 +744,7 @@ impl Library {
         }
     }
     pub(crate) fn photo(&self, id: PhotoId) -> Option<&Photo> {
-        self.session.photos().iter().find(|p| p.id == id)
+        place::find_photo(self.session.photos(), id)
     }
     /// What photo `id` is developed from, as Develop would open it: its saved edit
     /// (checked as Develop checks it), else its Lightroom edit, else the defaults;
@@ -931,12 +781,7 @@ impl Library {
         }))
     }
     pub(crate) fn navigate(&self, id: PhotoId, delta: i32) -> Option<PhotoId> {
-        let at = self
-            .visible
-            .iter()
-            .position(|i| self.session.photos()[*i].id == id)?;
-        let n = (at as i32 + delta).clamp(0, self.visible.len().saturating_sub(1) as i32) as usize;
-        self.visible.get(n).map(|i| self.session.photos()[*i].id)
+        place::navigate_visible(self.session.photos(), &self.visible, id, delta)
     }
     fn labels(&self) -> Vec<String> {
         let mut labels: Vec<String> = crate::app::library::photo_metadata::LABELS
@@ -1860,11 +1705,73 @@ impl Library {
         self.gpu.prune_screen(&self.screen);
         self.gpu.prune_zoom(&self.loupe.regions);
     }
-    /// Hands the worker the photos shown last frame, and at full pace asks
-    /// for the edited previews of the ones after them. Call once per frame.
-    pub(in crate::app) fn publish_shown(&mut self) {
-        self.cache.publish_shown();
-        self.screen.publish_shown();
+    /// Starts an immediate-mode `egui` draw pass for tracking which preview
+    /// consumer slots draw this frame without disturbing previously committed
+    /// demand until each slot commits or [`Self::end_egui_demand_pass`] clears
+    /// un-drawn consumers.
+    pub(in crate::app) fn begin_egui_demand_pass(&mut self) {
+        self.frame_preview_slots = [false; PreviewSlot::COUNT];
+        self.frame_screen_slots = [false; ScreenSlot::COUNT];
+    }
+    /// Ends an immediate-mode `egui` draw pass: clears any consumer slot that
+    /// was not drawn this frame without clobbering active consumers, and at
+    /// full pace asks for edited previews ahead of the grid's visible range.
+    pub(in crate::app) fn end_egui_demand_pass(&mut self) {
+        for slot in PreviewSlot::ALL {
+            if !self.frame_preview_slots[slot.index()] {
+                self.cache.clear_slot(slot);
+            }
+        }
+        for slot in ScreenSlot::ALL {
+            if !self.frame_screen_slots[slot.index()] {
+                self.screen.clear_slot(slot);
+            }
+        }
+        self.request_ahead();
+    }
+    /// Begins collecting a fresh pass of thumbnail/edited-preview demand for
+    /// `slot`.
+    pub(in crate::app) fn begin_preview_slot(&mut self, slot: PreviewSlot) {
+        self.cache.begin_slot(slot);
+    }
+    /// Commits `slot`'s demand collected since [`Self::begin_preview_slot`]
+    /// with its `shown_at_once` cache floor, marking it drawn in the current
+    /// `egui` pass.
+    pub(in crate::app) fn commit_preview_slot(&mut self, slot: PreviewSlot, shown_at_once: usize) {
+        self.frame_preview_slots[slot.index()] = true;
+        self.cache.commit_slot(slot, shown_at_once);
+    }
+    /// Replaces `slot`'s demand directly (for retained-mode frontends and
+    /// tests) and republishes the cross-consumer union.
+    #[allow(dead_code)]
+    pub(in crate::app) fn set_preview_demand(&mut self, slot: PreviewSlot, demand: SlotDemand) {
+        self.frame_preview_slots[slot.index()] = true;
+        self.cache.set_slot_demand(slot, demand);
+    }
+    /// Clears `slot`'s thumbnail/edited-preview demand without disturbing any
+    /// other consumer slot.
+    #[allow(dead_code)]
+    pub(in crate::app) fn clear_preview_slot(&mut self, slot: PreviewSlot) {
+        self.cache.clear_slot(slot);
+    }
+    /// Begins collecting a fresh pass of screen-preview demand for `slot`.
+    pub(in crate::app) fn begin_screen_slot(&mut self, slot: ScreenSlot) {
+        self.screen.begin_slot(slot);
+    }
+    /// Commits `slot`'s screen-preview demand collected since
+    /// [`Self::begin_screen_slot`], marking it drawn in the current `egui` pass.
+    pub(in crate::app) fn commit_screen_slot(&mut self, slot: ScreenSlot) {
+        self.frame_screen_slots[slot.index()] = true;
+        self.screen.commit_slot(slot);
+    }
+    /// Clears `slot`'s screen-preview demand without disturbing any other slot.
+    #[allow(dead_code)]
+    pub(in crate::app) fn clear_screen_slot(&mut self, slot: ScreenSlot) {
+        self.screen.clear_slot(slot);
+    }
+    /// At full pace, asks for the edited previews of photos just ahead of the
+    /// grid's visible range.
+    pub(in crate::app) fn request_ahead(&mut self) {
         let catalog = self.session.catalog();
         self.cache.request_ahead(
             self.session.photos(),
@@ -1882,12 +1789,13 @@ impl Library {
     fn texture(&self, photo: &Photo) -> Option<&egui::TextureHandle> {
         self.gpu.preview_texture(photo, &self.cache)
     }
-    /// Queues the previews a shown photo needs; its edit comes from the catalog,
-    /// and without one, should its file have no embedded preview to show, it is
-    /// developed with the defaults.
-    fn request_previews(&mut self, photo: &Photo) {
+    /// Queues the previews a shown photo needs under consumer `slot`; its edit
+    /// comes from the catalog, and without one, should its file have no
+    /// embedded preview to show, it is developed with the defaults.
+    fn request_previews_in(&mut self, slot: PreviewSlot, photo: &Photo) {
         let (catalog, defaults) = (self.session.catalog(), &self.defaults);
-        self.cache.request(
+        self.cache.request_in(
+            slot,
             photo,
             || edit_source(catalog, photo.id),
             || EditSource::Defaults(defaults.clone()),
@@ -2098,116 +2006,9 @@ impl Library {
     }
 }
 /// Why Develop cannot open a photo: it edits RAW, JPEG, PNG, TIFF, WebP, AVIF,
-/// HEIF and JPEG XL files that are online and whose pixels it can read.
-#[derive(Clone, Debug, PartialEq)]
-pub(in crate::app) enum Refusal {
-    /// Offline, without an editable preview.
-    Offline,
-    /// Offline, with an editable preview that can't stand in for it.
-    Copy(Unusable),
-    /// A JPEG, PNG, TIFF, WebP, AVIF, HEIF or JPEG XL of a kind Develop can't edit: its `format` (e.g. "JPG")
-    /// and the `reason` (e.g. "CMYK").
-    Unsupported { format: String, reason: String },
-}
-impl Refusal {
-    /// What opening `path` failed with, when it is a refusal rather than an error:
-    /// a JPEG, PNG, TIFF, WebP, AVIF, HEIF or JPEG XL of a kind Develop can't edit.
-    pub(in crate::app) fn opening(path: &std::path::Path, error: &anyhow::Error) -> Option<Self> {
-        error
-            .downcast_ref::<crate::raster::Unsupported>()
-            .map(|unsupported| Self::unsupported(path, unsupported))
-    }
-    fn unsupported(path: &std::path::Path, unsupported: &crate::raster::Unsupported) -> Self {
-        Self::Unsupported {
-            format: path
-                .extension()
-                .map(|e| e.to_string_lossy().to_ascii_uppercase())
-                .unwrap_or_default(),
-            reason: unsupported.0.clone(),
-        }
-    }
-    /// A word or two, shown beside a greyed-out Open in Develop.
-    pub(in crate::app) fn label(&self) -> String {
-        match self {
-            Self::Offline | Self::Copy(_) => "Offline".into(),
-            Self::Unsupported { format, .. } => format!("{format} file"),
-        }
-    }
-    /// The reason in full, with what to do about it.
-    pub(in crate::app) fn detail(&self) -> String {
-        match self {
-            Self::Offline => {
-                "The photo is offline. Right-click it and choose Find on Disk… to pick its file, or relink its folder with Locate root folder or Locate this folder."
-                    .into()
-            }
-            Self::Copy(Unusable::OutOfDate) => {
-                "The photo is offline, and its editable preview is out of date. Build it again while the original is online, or right-click the photo and choose Find on Disk… to pick its file."
-                    .into()
-            }
-            Self::Copy(Unusable::NotAbsent) => {
-                "The photo's file is there but can't be read, so its editable preview can't stand in for it. Check that its drive or folder can be read."
-                    .into()
-            }
-            Self::Copy(Unusable::Unreadable(why)) => format!(
-                "The photo is offline, and its editable preview can't be read from the catalog: {why}"
-            ),
-            Self::Unsupported { reason, .. } => format!("RAWmakase can't edit {reason} images"),
-        }
-    }
-}
-/// The file a render of a photo in Develop was decoded from, as read before it
-/// was decoded: the photo's original, or its editable preview's file.
-#[derive(Clone, Copy, Debug)]
-pub(in crate::app) enum RenderedFrom<'a> {
-    Original(&'a crate::storage::Identity),
-    Copy(&'a std::path::Path, &'a crate::storage::Identity),
-}
-/// Why an offline photo's editable preview can't stand in for its original.
-#[derive(Clone, Debug, PartialEq)]
-pub(in crate::app) enum Unusable {
-    /// The catalog marks it out of date (the original came back as another
-    /// file), or its file is missing: it is built again while the original is
-    /// online.
-    OutOfDate,
-    /// Something is at the original's path that can't be read (a folder
-    /// without permission, a share that stopped answering): a copy stands in
-    /// only for a file that is certainly not there.
-    NotAbsent,
-    /// The catalog's record of it can't be read.
-    Unreadable(String),
-}
-/// A catalog photo as Develop would open it, from `Library::develop_source`.
-#[derive(Clone)]
-pub(in crate::app) struct DevelopSource {
-    pub path: std::path::PathBuf,
-    pub edit: EditSource,
-    /// Identifies `edit` (the defaults included), the file and the demosaic: it
-    /// changes whenever any of them does.
-    pub tag: String,
-}
-/// Why Develop cannot open a photo whose file is `available` or not, by what is
-/// known without reading the file: for work over many photos (export, preview
-/// builds), where reading every file's header first would hold the app up. Such
-/// work meets a file Develop can't edit when it opens it, as that photo's failure.
-pub(in crate::app) fn availability_refusal(available: bool) -> Option<Refusal> {
-    (!available).then_some(Refusal::Offline)
-}
-/// Why Develop cannot open `photo`, if it cannot, given whether its file is
-/// `available`: [`availability_refusal`], or a JPEG, PNG, TIFF, WebP, AVIF, HEIF or JPEG XL whose header
-/// says Develop can't edit its pixels (`raster::probe`). It reads the file (a
-/// whole JPEG), so it is for one photo at a time: opening it, or showing why it
-/// can't be. A RAW's file is not read.
-pub(in crate::app) fn develop_refusal(photo: &Photo, available: bool) -> Option<Refusal> {
-    if let Some(refusal) = availability_refusal(available) {
-        return Some(refusal);
-    }
-    if crate::storage::is_raw(&photo.path) {
-        return None;
-    }
-    crate::raster::probe(&photo.path)
-        .err()
-        .map(|unsupported| Refusal::unsupported(&photo.path, &unsupported))
-}
+pub(in crate::app) use refusal::{
+    DevelopSource, Refusal, RenderedFrom, Unusable, availability_refusal, develop_refusal,
+};
 /// What the Library says after the catalog it opened was upgraded.
 fn upgrade_note(upgraded: &crate::catalog::Upgraded) -> String {
     let mut note = format!(
@@ -2253,7 +2054,9 @@ mod compare;
 mod copy_name;
 mod descriptive;
 pub(in crate::app) mod editable_previews;
+pub(in crate::app) mod editable_previews_worker;
 mod facets;
+mod facets_data;
 pub(crate) mod filmstrip;
 mod filter;
 mod filter_bar;
@@ -2276,14 +2079,20 @@ mod metadata;
 mod metadata_bar;
 mod metadata_fields;
 pub(in crate::app) mod outbox;
+#[cfg(test)]
+mod outbox_tests;
 mod photo_info;
-mod previews;
+pub(in crate::app) mod place;
+pub(in crate::app) mod previews;
 mod quick;
 mod rows;
 mod screen;
 mod selection;
-mod sidebar;
+mod selection_state;
+pub(in crate::app) mod sidebar;
 pub(in crate::app) mod sidecar_writer;
+#[cfg(test)]
+mod sidecar_writer_tests;
 pub(in crate::app) mod smart;
 pub(in crate::app) mod smart_editor;
 #[cfg(test)]
@@ -2295,8 +2104,9 @@ mod stage;
 mod survey;
 mod texture_cache;
 mod textures;
-mod thumbnails;
+pub(in crate::app) mod thumbnails;
 mod tree;
+pub(in crate::app) mod undo_commands;
 mod views;
 mod volumes;
 pub(crate) use volumes::remember_drives_in;
@@ -2322,10 +2132,14 @@ fn wake(ctx: &egui::Context) -> crate::catalog_session::Wake {
 mod editor_tests;
 
 pub(in crate::app) mod batch;
+pub(in crate::app) mod batch_progress;
 #[cfg(test)]
 mod collections_tests;
 pub(in crate::app) mod photo_metadata;
 pub(in crate::app) mod preview_build;
+pub(in crate::app) mod preview_build_worker;
+pub(in crate::app) mod refusal;
+pub(in crate::app) mod requests;
 #[cfg(test)]
 pub(in crate::app) mod stacks_tests;
 pub(in crate::app) mod sync;

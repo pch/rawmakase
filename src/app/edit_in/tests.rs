@@ -126,11 +126,11 @@ fn a_save_that_cant_be_followed_yet_is_tried_again() -> anyhow::Result<()> {
     e.launch_editor(dir.path(), &path, Some(&catalog), Some(ids[0]));
     let was = e.edit_in.sent[0].identity.clone();
     std::fs::write(&path, b"saved again by the editor")?;
-    assert!(e.activity.begin_folder_change());
+    assert!(e.core.activity.begin_folder_change());
     follow(&mut e);
     assert_eq!(e.edit_in.sent[0].identity, was, "still the version before");
     assert!(e.edit_in.sent[0].seen.is_some(), "still pending");
-    e.activity.finish_dialog();
+    e.core.activity.finish_dialog();
     follow(&mut e);
     assert_eq!(e.edit_in.sent[0].identity, Identity::read(&path)?);
     assert!(e.edit_in.sent[0].seen.is_none());
@@ -186,7 +186,7 @@ fn settle(e: &mut Editor) {
         e.add_edits();
     }
     assert!(e.edit_in.adding.is_none() && e.edit_in.waiting.is_empty());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
 }
 
 #[test]
@@ -233,7 +233,7 @@ fn a_tiff_is_added_stacked_on_its_original_and_opened_then_followed() -> anyhow:
     settle(&mut e);
     let photo = e
         .catalog_photo_at(&tiff)
-        .unwrap_or_else(|| panic!("the TIFF is in the Library: {}", e.messages.line()));
+        .unwrap_or_else(|| panic!("the TIFF is in the Library: {}", e.core.messages.line()));
     let library = e.library.as_ref().unwrap();
     let stack = library.photo(photo).unwrap().stack.expect("stacked");
     assert!(stack.is_top());
@@ -243,7 +243,7 @@ fn a_tiff_is_added_stacked_on_its_original_and_opened_then_followed() -> anyhow:
         Some(stack.id)
     );
     assert_eq!(e.edit_in.launched, Some(vec![(editor, tiff)]));
-    assert_eq!(e.messages.line(), "Opened IMG_1-Edit.tif in Editor");
+    assert_eq!(e.core.messages.line(), "Opened IMG_1-Edit.tif in Editor");
 
     Ok(())
 }
@@ -327,7 +327,7 @@ fn without_a_catalog_the_tiff_opens_at_once() -> anyhow::Result<()> {
             size: (0, 0),
         }],
     );
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(e.edit_in.launched, Some(vec![(editor, tiff)]));
     Ok(())
 }
@@ -347,9 +347,9 @@ fn a_program_gone_is_said_and_nothing_rendered() -> anyhow::Result<()> {
     e.edit_in.set_editors(vec![dir.path().join("Gone.app")]);
     e.edit_in(ids, 0);
     assert!(
-        e.messages.line().contains("Gone is no longer at"),
+        e.core.messages.line().contains("Gone is no longer at"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     assert!(!e.exporting());
     Ok(())
@@ -720,7 +720,7 @@ fn edit_a_copy_adds_the_file_as_it_is_stacked_on_top() -> anyhow::Result<()> {
         assert_eq!(std::fs::read(&copy)?, b"fixture", "copied as it is");
         let photo = e
             .catalog_photo_at(&copy)
-            .unwrap_or_else(|| panic!("{name} is in the Library: {}", e.messages.line()));
+            .unwrap_or_else(|| panic!("{name} is in the Library: {}", e.core.messages.line()));
         let library = e.library.as_ref().unwrap();
         assert!(
             library
@@ -908,7 +908,7 @@ fn the_question_ends_with_its_catalog() -> anyhow::Result<()> {
     let mut output = ctx.run_ui(Default::default(), |ui| e.edit_in_window(ui.ctx()));
     output.textures_delta.clear();
     assert!(e.edit_in.asking.is_none());
-    assert!(e.messages.line().contains("another catalog"));
+    assert!(e.core.messages.line().contains("another catalog"));
     assert_eq!(e.edit_in.launched, Some(Vec::new()));
     Ok(())
 }

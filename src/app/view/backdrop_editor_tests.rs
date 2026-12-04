@@ -31,15 +31,12 @@ fn develop_frame(
             ..Default::default()
         },
         |ui| {
-            let frame = editor.begin_edit_frame();
+            editor.ensure_aspect_read();
             let area = editor.backdrop_stage(ui, ui.max_rect());
             ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
                 editor.viewport_ui(ui)
             });
-            editor.finish_edit_frame(
-                frame,
-                crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
-            );
+            editor.reconcile_view();
         },
     );
     output.textures_delta.clear();

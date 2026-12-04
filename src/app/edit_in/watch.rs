@@ -7,9 +7,9 @@
 //! changing and dropping it (which on macOS waits for its run loop) never
 //! holds up the window. Either wakes the window only for a followed file that
 //! changed: with nothing changing, nothing runs and nothing is redrawn.
+use crate::app::shell::host::Wake;
 use crate::app::worker::Event;
 use crate::storage::Stamp;
-use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
@@ -42,7 +42,7 @@ impl Watch {
         &mut self,
         files: &[(PathBuf, Stamp)],
         tx: &mpsc::Sender<Event>,
-        ctx: &egui::Context,
+        wake: &Wake,
     ) {
         *self
             .files
@@ -65,7 +65,7 @@ impl Watch {
                 Aliases::default(),
                 receive,
                 tx.clone(),
-                ctx.clone(),
+                wake.clone(),
             ));
             self.folders = Some(send);
         }
@@ -90,7 +90,7 @@ fn watching(
     aliases: Aliases,
     wanted: mpsc::Receiver<HashSet<PathBuf>>,
     tx: mpsc::Sender<Event>,
-    ctx: egui::Context,
+    wake: Wake,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         use notify::Watcher;
@@ -98,7 +98,7 @@ fn watching(
             files.clone(),
             aliases.clone(),
             tx.clone(),
-            ctx.clone(),
+            wake.clone(),
         ))
         .ok();
         let mut folders: HashSet<PathBuf> = HashSet::new();
@@ -165,7 +165,7 @@ fn watching(
                         if tx.send(Event::EditInUnwatched(unwatched)).is_err() {
                             break;
                         }
-                        ctx.request_repaint();
+                        wake();
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -181,7 +181,7 @@ fn watching(
                         if tx.send(Event::EditInChanged(changed)).is_err() {
                             break;
                         }
-                        ctx.request_repaint();
+                        wake();
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -204,7 +204,7 @@ fn handler(
     files: Followed,
     aliases: Aliases,
     tx: mpsc::Sender<Event>,
-    ctx: egui::Context,
+    wake: Wake,
 ) -> impl notify::EventHandler {
     move |event: notify::Result<notify::Event>| {
         let Ok(event) = event else {
@@ -233,7 +233,7 @@ fn handler(
             .collect();
         drop((followed, aliases));
         if !changed.is_empty() && tx.send(Event::EditInChanged(changed)).is_ok() {
-            ctx.request_repaint();
+            wake();
         }
     }
 }

@@ -6,7 +6,7 @@ use crate::app::develop::state::Tool;
 pub(in crate::app) use crate::edit_session::steps::Adjust;
 use crate::edit_session::steps::Steps;
 use eframe::egui;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Points of scrolling that count as one wheel notch, one `[` or `]` press.
 const POINTS_PER_LINE: f32 = 40.;
@@ -89,87 +89,11 @@ impl Scroll {
     }
 }
 
-/// Whether a frame changed the edit.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::app) enum Edit {
-    Unchanged,
-    Changed,
-}
-
-/// When the wheel last changed a size, so a scroll is recorded as one History step.
-#[derive(Default)]
-pub(in crate::app) struct WheelGesture {
-    last: Option<Instant>,
-    /// Whether the wheel changed a size this frame; another edit ends the gesture.
-    this_frame: bool,
-}
-impl WheelGesture {
-    fn scrolled(&mut self) {
-        self.scrolled_at(Instant::now());
-    }
-    pub(in crate::app) fn scrolled_at(&mut self, now: Instant) {
-        self.last = Some(now);
-        self.this_frame = true;
-    }
-    /// Called before a frame's edits are recorded. Returns whether a scroll ends here,
-    /// to be recorded as its own step first: it paused, or this frame's edit came
-    /// from something else (a slider, a click, a press that starts a drag).
-    #[allow(dead_code)]
-    pub(in crate::app) fn ends_before(&mut self, edit: Edit) -> bool {
-        self.ends_before_at(edit, Instant::now())
-    }
-    /// [`Self::ends_before`] evaluated at `now`.
-    pub(in crate::app) fn ends_before_at(&mut self, edit: Edit, now: Instant) -> bool {
-        let ends = self.last.is_some()
-            && !self.this_frame
-            && (edit == Edit::Changed || !self.active_at(now));
-        if ends {
-            self.last = None;
-        }
-        self.this_frame = false;
-        ends
-    }
-    /// Whether a scroll is still going on, and so not yet a History step.
-    #[allow(dead_code)]
-    pub(in crate::app) fn active(&self) -> bool {
-        self.active_at(Instant::now())
-    }
-    /// [`Self::active`] evaluated at `now`.
-    pub(in crate::app) fn active_at(&self, now: Instant) -> bool {
-        self.last
-            .is_some_and(|at| now.saturating_duration_since(at) < GESTURE_PAUSE)
-    }
-    /// Stands in for the wheel changing a size, for a test.
-    #[cfg(test)]
-    pub(in crate::app) fn scrolled_for_tests(&mut self) {
-        self.scrolled();
-    }
-    /// Whether a scroll's change may still be waiting to be recorded.
-    pub(in crate::app) fn pending(&self) -> bool {
-        self.last.is_some()
-    }
-    /// How long until the scroll counts as finished.
-    #[allow(dead_code)]
-    pub(in crate::app) fn remaining(&self) -> Option<Duration> {
-        self.remaining_at(Instant::now())
-    }
-    /// [`Self::remaining`] evaluated at `now`.
-    pub(in crate::app) fn remaining_at(&self, now: Instant) -> Option<Duration> {
-        self.last
-            .map(|at| GESTURE_PAUSE.saturating_sub(now.saturating_duration_since(at)))
-            .filter(|d| !d.is_zero())
-    }
-}
-
 impl Editor {
     /// Records a scroll still being grouped as its own History step and hands it to
     /// Undo, before something that isn't an edit (a rating, a flag) is logged after it.
     pub(in crate::app) fn finish_wheel_gesture(&mut self) {
-        if self.view.wheel.pending() {
-            self.view.wheel = WheelGesture::default();
-            self.document.edit.finish_gesture();
-            self.sync_undo();
-        }
+        self.release_gesture(crate::app::develop::gestures::id::WHEEL);
     }
     /// Whether the open tool has a size, which the wheel over the photo and `[` `]`
     /// change.
@@ -186,16 +110,32 @@ impl Editor {
                 return;
             }
             self.fit_retouch_selection();
-            let tool = &mut self.view.retouch;
-            let op = tool
+            let selected = self
+                .view
+                .retouch
                 .selected
-                .and_then(|i| self.document.edit.recipe_mut().retouch.get_mut(i));
-            // Only a selected spot's change is an edit, grouped as one History step;
-            // the brush for new spots is a tool setting.
-            if op.is_some() {
-                self.view.wheel.scrolled();
+                .filter(|&i| i < self.document.edit.recipe().retouch.len());
+            if let Some(i) = selected {
+                let mut brush = self.view.retouch.brush;
+                let deadline = self.now() + GESTURE_PAUSE;
+                self.edit_gesture(
+                    crate::app::develop::gestures::id::WHEEL,
+                    crate::app::develop::gestures::HoldKind::Timed { deadline },
+                    None,
+                    |r| {
+                        let op = r.retouch.get_mut(i);
+                        brush.step(scroll.adjust, scroll.steps(), op);
+                    },
+                );
+                self.view.retouch.brush = brush;
+            } else {
+                // Only a selected spot's change is an edit; the brush for new
+                // spots is a tool setting.
+                self.view
+                    .retouch
+                    .brush
+                    .step(scroll.adjust, scroll.steps(), None);
             }
-            tool.brush.step(scroll.adjust, scroll.steps(), op);
         } else if self.view.is(Tool::Mask) && self.mask_brush_shown() {
             let t = &mut self.view.masking;
             let brush = match scroll.brush {

@@ -41,21 +41,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+pub(in crate::app) mod types;
+pub(in crate::app) use types::Pick as ImportPick;
+pub(crate) use types::Planned;
+
 mod dialogs;
 use dialogs::{Choosing, Naming};
 mod rename;
-pub(crate) use rename::RenamePlanned;
 use rename::{Renaming, RenamingFolder};
 mod folders;
 use folders::ChoosingParent;
 mod merge;
 use merge::Merged;
 mod import;
-pub(in crate::app) use import::Pick as ImportPick;
-pub(crate) use import::{
-    Drive, FoundSome as ImportFound, ImportPlanned, Scanned as ImportScanned,
-    Thumbnail as ImportThumbnail,
-};
 
 /// A Trash that takes nothing, for tests whose operations have no file to
 /// trash.
@@ -67,15 +65,6 @@ impl Trash for Unavailable {
     fn trash(&self, _: &Path) -> Result<TrashReceipt, TrashError> {
         Err(TrashError::Unsupported)
     }
-}
-
-/// What a worker planned for a file operation's question: the plan asked
-/// about, Delete's Move to Trash beside it, and Delete Permanently… for
-/// photos on a drive with no Trash.
-pub(crate) struct Planned {
-    plan: Plan,
-    trash: Option<Plan>,
-    permanent: Option<Plan>,
 }
 
 /// What an operation does, for what is said about it.
@@ -1937,7 +1926,7 @@ impl Editor {
         // Saved before the photos are chosen: saving the open edit or a
         // metadata draft can change which photos a smart collection shows.
         if !self.flush() {
-            self.messages.fail(format!(
+            self.core.messages.fail(format!(
                 "The open photo's edit could not be saved; {}",
                 Verb::Delete { rejected: true }.nothing()
             ));
@@ -1947,13 +1936,14 @@ impl Editor {
             return;
         };
         if !library.source_settled() {
-            self.messages
+            self.core
+                .messages
                 .warn("This smart collection is still updating; try again in a moment");
             return;
         }
         let rejected = library.rejected_in_source();
         if rejected.is_empty() {
-            self.messages.warn("No rejected photos here");
+            self.core.messages.warn("No rejected photos here");
         } else {
             self.request_photo_delete(rejected, true);
         }
@@ -2003,8 +1993,8 @@ impl Editor {
         ) {
             self.file_ops.state = State::Idle;
         }
-        if self.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
-            self.messages.warn("Finish what is running first");
+        if self.core.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
+            self.core.messages.warn("Finish what is running first");
             return;
         }
         let Some(location) = self
@@ -2017,13 +2007,13 @@ impl Editor {
         // Saved first, with nothing processed in between: a failed save
         // stops here.
         if !self.flush() {
-            self.messages.fail(format!(
+            self.core.messages.fail(format!(
                 "The open photo's edit could not be saved; {}",
                 verb.nothing()
             ));
             return;
         }
-        if !self.activity.begin_file_change() {
+        if !self.core.activity.begin_file_change() {
             return;
         }
         let pause_gate = self.library.as_ref().map(|l| l.sidecar_pause_gate());
@@ -2041,11 +2031,10 @@ impl Editor {
             cancel: cancel.clone(),
             hashing: hashing.clone(),
         };
-        let ctx = self.context.clone();
         let system_trash = self.file_ops.trash.clone();
         crate::app::task::spawn(
             self.tx.clone(),
-            ctx,
+            self.core.wake.clone(),
             move |tx| {
                 let planned = wait_for_sidecar_idle(pause_gate.as_deref())
                     .and_then(|()| {
@@ -2180,7 +2169,7 @@ impl Editor {
                     Some(s) => format!("{}: {}", verb.nothing_to(), s.reason),
                     None => verb.nothing_to().into(),
                 };
-                self.messages.warn(text);
+                self.core.messages.warn(text);
                 self.release_files();
             }
             Ok(Planned {
@@ -2208,7 +2197,7 @@ impl Editor {
                 }
             }
             Err(e) => {
-                self.messages.fail(format!("{}: {e}", verb.failed()));
+                self.core.messages.fail(format!("{}: {e}", verb.failed()));
                 self.release_files();
             }
         }
@@ -2347,7 +2336,7 @@ impl Editor {
         // Still the catalog it was planned for, not read again since.
         let current = self.library.as_ref().map(|l| l.session.generation());
         if !self.showing_catalog(&catalog) || current != Some(generation) {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "The catalog changed; {}. Try again.",
                 verb.nothing()
             ));
@@ -2377,7 +2366,7 @@ impl Editor {
         let pause_gate = self.library.as_ref().map(|l| l.sidecar_pause_gate());
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let done = wait_for_sidecar_idle(pause_gate.as_deref())
                     .and_then(|()| {
@@ -2451,7 +2440,7 @@ impl Editor {
             // the photos may be gone or moved, so all are forgotten as if
             // they were, and the catalog's own lists say where they are.
             (_, Err(e)) => {
-                self.messages.fail(format!(
+                self.core.messages.fail(format!(
                     "The file operation stopped ({e}); the catalog was read again"
                 ));
                 self.forget_removed_photos(&photos);
@@ -2462,9 +2451,9 @@ impl Editor {
         };
         let summary = summary_of(&outcome, &verb);
         match outcome_level(&outcome) {
-            Level::Failure => self.messages.fail(summary),
-            Level::Warning => self.messages.warn(summary),
-            _ => self.messages.done(summary),
+            Level::Failure => self.core.messages.fail(summary),
+            Level::Warning => self.core.messages.warn(summary),
+            _ => self.core.messages.done(summary),
         }
         // The tree's selection and unfolded folders follow a folder renamed
         // or moved (a merged one's folders moving whole don't move it).
@@ -2632,7 +2621,7 @@ impl Editor {
     fn forget_removed_photos(&mut self, removed: &[PhotoId]) {
         for &id in removed {
             self.forget_preview_intent(id);
-            self.undo_log.forget_photo(id);
+            self.core.undo_log.forget_photo(id);
         }
         if self.reference.photo.is_some_and(|id| removed.contains(&id)) {
             self.clear_reference();
@@ -2654,7 +2643,7 @@ impl Editor {
             return;
         };
         if let Err(e) = library.reread_after(removed, moved) {
-            self.messages.fail(format!(
+            self.core.messages.fail(format!(
                 "Done, but the catalog could not be read again: {e:#}"
             ));
             return;
@@ -2792,7 +2781,7 @@ impl Editor {
     /// Lets the catalog go: what waited may write again, and the
     /// background reads go on.
     fn release_files(&mut self) {
-        self.activity.finish_file_change();
+        self.core.activity.finish_file_change();
         if let Some(library) = &mut self.library {
             library.resume_background_reads();
         }
@@ -2800,9 +2789,9 @@ impl Editor {
             && self.document.catalog_photo == Some(id)
         {
             // What the operation did stays on the top bar.
-            let line = self.messages.saved_line();
+            let line = self.core.messages.saved_line();
             self.load_raw(path, Some(id));
-            self.messages.restore_line(line);
+            self.core.messages.restore_line(line);
         }
     }
 }

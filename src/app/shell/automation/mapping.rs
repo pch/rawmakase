@@ -1,5 +1,8 @@
 //! Device button notation resolves to shared application actions.
-use super::*;
+use super::hub::DeviceOp;
+use crate::app::shell::commands::types as commands;
+use crate::app::shell::keymap::{KeyCode as Key, Mods};
+use crate::session::{PanelChange, WorkspacePanel};
 /// What a button does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Action {
@@ -143,7 +146,6 @@ pub(super) fn press(held: &mut Mods, action: Action, down: bool) -> Option<Devic
     })
 }
 pub(super) fn shortcut_action(key: Key, m: Mods) -> Option<commands::Action> {
-    use crate::app::shell::panels::{PanelChange, WorkspacePanel};
     use commands::Action as A;
     Some(
         match (

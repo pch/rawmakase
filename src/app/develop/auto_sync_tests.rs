@@ -94,8 +94,7 @@ fn open(e: &mut Editor, photo: &Photo) {
 /// An edit of the open photo as a panel makes it, then a frame of the window, which
 /// records it as a History step and starts Auto Sync's batch.
 fn edit(e: &mut Editor, change: impl FnOnce(&mut Recipe)) {
-    let ctx = e.context.clone();
-    crate::app::testing::in_edit_frame(&ctx, e, |e| change(e.document.edit.recipe_mut()));
+    e.change_edit(None, change);
     panel_frame(e, Vec::new(), FocusedButton::No);
 }
 
@@ -117,7 +116,7 @@ fn hold_batches(e: &mut Editor) -> mpsc::Sender<()> {
 }
 
 fn finish_batch(e: &mut Editor) {
-    wait(e, "the batch", |e| !e.activity.is_syncing());
+    wait(e, "the batch", |e| !e.core.activity.is_syncing());
 }
 
 fn saved(e: &Editor, photo: &Photo) -> Recipe {
@@ -141,7 +140,7 @@ fn three_selected() -> anyhow::Result<(tempfile::TempDir, Editor, Vec<Photo>)> {
     let (d, mut e, photos) = editor()?;
     open(&mut e, &photos[1]);
     edit(&mut e, |r| r.contrast = 0.3);
-    assert!(e.flush(), "{}", e.messages.line());
+    assert!(e.flush(), "{}", e.core.messages.line());
     open(&mut e, &photos[0]);
     select(&mut e, &photos[0], &photos[2]);
     assert_eq!(e.sync_target_count(), 2);
@@ -160,7 +159,7 @@ fn auto_syncing() -> anyhow::Result<(tempfile::TempDir, Editor, Vec<Photo>)> {
 }
 
 fn undo_entries(e: &Editor) -> usize {
-    e.undo_log.len().0
+    e.core.undo_log.len().0
 }
 
 #[test]
@@ -168,7 +167,7 @@ fn with_auto_sync_off_an_edit_changes_only_the_open_photo() -> anyhow::Result<()
     let (_d, mut e, photos) = three_selected()?;
     assert!(!e.session.auto_sync);
     edit(&mut e, |r| r.exposure = 0.5);
-    assert!(!e.auto_sync_busy() && !e.activity.is_syncing());
+    assert!(!e.auto_sync_busy() && !e.core.activity.is_syncing());
     assert_eq!(saved(&e, &photos[1]).exposure, 0.);
     assert_eq!(saved(&e, &photos[2]).exposure, 0.);
     Ok(())
@@ -202,7 +201,7 @@ fn auto_sync_takes_the_changed_groups_synchronize_chose() -> anyhow::Result<()> 
     assert!(e.session.auto_sync);
 
     edit(&mut e, |r| r.exposure = 0.5);
-    assert!(e.auto_sync_busy(), "{}", e.messages.line());
+    assert!(e.auto_sync_busy(), "{}", e.core.messages.line());
     settle(&mut e);
     for target in &photos[1..] {
         assert_eq!(saved(&e, target).exposure, 0.5);
@@ -263,17 +262,27 @@ fn one_undo_takes_back_the_step_on_every_photo() -> anyhow::Result<()> {
 fn a_batch_runs_without_blocking_the_window() -> anyhow::Result<()> {
     let (_d, mut e, photos) = auto_syncing()?;
     let release = hold_batches(&mut e);
-    let messages = e.messages.entry_count();
+    let messages = e.core.messages.entry_count();
     edit(&mut e, |r| r.exposure = 0.5);
     assert!(e.auto_sync_busy());
-    assert!(!e.activity.is_busy(), "the window is not disabled");
+    assert!(!e.core.activity.is_busy(), "the window is not disabled");
     assert!(e.modal.is_none());
     edit(&mut e, |r| r.contrast = 0.4);
     assert_eq!(e.document.edit.recipe().contrast, 0.4);
-    assert_eq!(e.messages.entry_count(), messages, "{}", e.messages.line());
+    assert_eq!(
+        e.core.messages.entry_count(),
+        messages,
+        "{}",
+        e.core.messages.line()
+    );
     release.send(())?;
     settle(&mut e);
-    assert_eq!(e.messages.entry_count(), messages, "{}", e.messages.line());
+    assert_eq!(
+        e.core.messages.entry_count(),
+        messages,
+        "{}",
+        e.core.messages.line()
+    );
     assert_eq!(saved(&e, &photos[2]).exposure, 0.5);
     Ok(())
 }
@@ -439,7 +448,7 @@ fn auto_for_one_slider_is_measured_on_each_photo_and_takes_only_it() -> anyhow::
             spot(RetouchMode::Heal, None),
         ]
     });
-    assert!(e.flush(), "{}", e.messages.line());
+    assert!(e.flush(), "{}", e.core.messages.line());
     open(&mut e, &photos[0]);
     select(&mut e, &photos[0], &photos[2]);
     let b_before = saved(&e, &photos[1]);
@@ -725,7 +734,7 @@ fn a_colour_conversion_syncs_to_raws_keeping_their_white_balance() -> anyhow::Re
                 r.set_negative_film(Some(crate::model::negative::FilmType::Colour));
             }
         });
-        assert!(e.flush(), "{}", e.messages.line());
+        assert!(e.flush(), "{}", e.core.messages.line());
     }
     let other = saved(&e, &photos[1]);
     let converted = saved(&e, &photos[2]);
@@ -791,11 +800,8 @@ fn a_colour_conversion_syncs_to_raws_keeping_their_white_balance() -> anyhow::Re
 #[test]
 fn leaving_the_photo_writes_the_step_of_the_same_frame() -> anyhow::Result<()> {
     let (_d, mut e, photos) = auto_syncing()?;
-    let ctx = e.context.clone();
-    crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
-        e.document.edit.recipe_mut().exposure = 0.4
-    });
-    assert!(e.flush(), "{}", e.messages.line());
+    e.change_edit(None, |r| r.exposure = 0.4);
+    assert!(e.flush(), "{}", e.core.messages.line());
     assert!(!e.auto_sync_busy());
     assert_eq!(saved(&e, &photos[1]).exposure, 0.4);
     assert_eq!(saved(&e, &photos[2]).exposure, 0.4);
@@ -807,10 +813,7 @@ fn leaving_the_photo_writes_the_step_of_the_same_frame() -> anyhow::Result<()> {
 #[test]
 fn undo_in_the_frame_of_an_edit_takes_it_back_on_every_photo() -> anyhow::Result<()> {
     let (_d, mut e, photos) = auto_syncing()?;
-    let ctx = e.context.clone();
-    crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
-        e.document.edit.recipe_mut().exposure = 0.4
-    });
+    e.change_edit(None, |r| r.exposure = 0.4);
     e.undo();
     settle(&mut e);
     assert_eq!(e.document.edit.recipe().exposure, 0.);
@@ -856,7 +859,7 @@ fn removing_the_source_photo_keeps_the_others_undo() -> anyhow::Result<()> {
     let (_d, mut e, photos) = auto_syncing()?;
     edit(&mut e, |r| r.exposure = 0.5);
     settle(&mut e);
-    e.undo_log.forget_photo(photos[0].0);
+    e.core.undo_log.forget_photo(photos[0].0);
     e.undo();
     assert_eq!(saved(&e, &photos[1]).exposure, 0.);
     assert_eq!(saved(&e, &photos[2]).exposure, 0.);
@@ -878,9 +881,12 @@ fn closing_and_leaving_wait_for_auto_sync() -> anyhow::Result<()> {
     assert!(e.quitting_would_cut_off_work());
     assert!(!e.flush(), "the batch is still held");
     assert!(
-        e.messages.line().contains("Auto Sync is still writing"),
+        e.core
+            .messages
+            .line()
+            .contains("Auto Sync is still writing"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     release.send(())?;
     settle(&mut e);
@@ -939,11 +945,12 @@ fn copies_are_targets_and_a_missing_file_is_skipped() -> anyhow::Result<()> {
     assert_eq!(saved(&e, &photos[1]).exposure, 0.5);
     assert_eq!(saved_id(&e, copy, &photos[1].1).exposure, 0.5);
     assert!(
-        e.messages
+        e.core
+            .messages
             .line()
             .starts_with("Auto Sync: 002.png not changed"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     Ok(())
 }
@@ -1040,7 +1047,7 @@ fn the_filmstrip_bar_copies_pastes_syncs_and_turns_auto_sync() -> anyhow::Result
     let button = labelled(&tree, "Auto Sync, sync now").expect("the Sync button");
     assert!(!button.is_disabled());
     click(&mut e, "Auto Sync, sync now");
-    assert!(e.activity.is_syncing() && e.modal.is_none());
+    assert!(e.core.activity.is_syncing() && e.modal.is_none());
     finish_batch(&mut e);
     click(&mut e, "Auto Sync");
     assert!(!e.session.auto_sync);

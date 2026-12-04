@@ -149,7 +149,7 @@ fn dropping_a_relocated_folders_parent_does_not_select_its_logical_siblings() ->
         library.source_key(),
         library.session.roots(),
         library.session.folders(),
-        editor.messages.line()
+        editor.core.messages.line()
     );
     Ok(())
 }
@@ -239,7 +239,7 @@ fn dropping_several_folders_adds_each_of_them() -> anyhow::Result<()> {
 
     editor.dropped(vec![trip, home]);
     // Writing the catalog: closing the window waits for it.
-    assert!(editor.activity.is_changing_folder());
+    assert!(editor.core.activity.is_changing_folder());
     settle_catalog(&mut editor, &ctx);
     assert_eq!(names(&editor), ["h.ARW", "t.ARW"]);
 
@@ -299,9 +299,9 @@ fn a_dropped_folder_that_fails_leaves_the_others_added() -> anyhow::Result<()> {
         .collect();
     assert_eq!(names, ["g.ARW"]);
     assert!(
-        editor.messages.line().contains("Not added: locked"),
+        editor.core.messages.line().contains("Not added: locked"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
     Ok(())
 }
@@ -358,9 +358,9 @@ fn removing_a_folder_closes_its_photo_and_leaves_the_files() -> anyhow::Result<(
     editor.remove_folders(&removal(other));
     assert_eq!(editor.library.as_ref().unwrap().session.photos().len(), 2);
     assert!(
-        editor.messages.line().contains("another catalog"),
+        editor.core.messages.line().contains("another catalog"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
 
     editor.remove_folders(&removal(crate::catalog::CatalogLocation::File(path)));
@@ -377,9 +377,9 @@ fn removing_a_folder_closes_its_photo_and_leaves_the_files() -> anyhow::Result<(
     assert_eq!(editor.document.catalog_photo, None);
     assert!(editor.module == Module::Library);
     assert!(
-        editor.messages.line().contains("still on disk"),
+        editor.core.messages.line().contains("still on disk"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
     // The load's late results are no longer its.
     assert!(!editor.document.loading());
@@ -562,7 +562,7 @@ fn removing_a_copy_still_loading_outside_develop_ends_its_load() -> anyhow::Resu
     let ticket = editor.document.load_id();
     assert!(editor.document.loading());
     editor.view.zoom.on = true;
-    let presets = editor.presets.revision;
+    let presets = editor.core.presets.revision();
     editor.remove_virtual_copy(copy);
     assert_eq!(editor.document.catalog_photo, None);
     assert_ne!(
@@ -572,7 +572,7 @@ fn removing_a_copy_still_loading_outside_develop_ends_its_load() -> anyhow::Resu
     );
     assert!(!editor.document.loading());
     assert!(!editor.view.zoom.on);
-    assert!(editor.presets.revision > presets);
+    assert!(editor.core.presets.revision() > presets);
     Ok(())
 }
 
@@ -688,7 +688,9 @@ fn the_catalog_status_goes_when_its_result_arrives() -> anyhow::Result<()> {
     let ctx = e.context.clone();
     for result in [
         Event::CatalogReady(Err("broken".into())),
-        Event::CatalogReady(Ok(reread(&d))),
+        Event::CatalogReady(Ok(Box::new(super::types::ReadyCatalog::new(
+            crate::catalog_session::CatalogSession::open(&d.path().join("test.rawmakase").into())?,
+        )))),
         Event::FoldersAdded {
             result: Err("broken".into()),
             source: Vec::new(),
@@ -698,10 +700,10 @@ fn the_catalog_status_goes_when_its_result_arrives() -> anyhow::Result<()> {
         e.tx.send(Event::CatalogWorking("Opening the catalog…".into()))
             .unwrap();
         e.events(&ctx);
-        assert_eq!(e.core.catalog_work.as_deref(), Some("Opening the catalog…"));
+        assert_eq!(e.core.catalog_work(), Some("Opening the catalog…"));
         e.tx.send(result).unwrap();
         e.events(&ctx);
-        assert!(e.core.catalog_work.is_none());
+        assert!(e.core.catalog_work().is_none());
     }
     Ok(())
 }
@@ -725,7 +727,7 @@ fn a_photo_opened_while_the_catalog_opens_waits_then_is_added_and_opened() -> an
         None,
     );
     // The catalog is opening (its dialog), and the photo comes meanwhile.
-    assert!(editor.activity.begin_dialog());
+    assert!(editor.core.activity.begin_dialog());
     editor.open(raw.clone());
     assert!(editor.waiting.photo_waits());
     editor.catalog_ready(Ok(Box::new(library::Library::load(&path, ctx.clone())?)));
@@ -754,11 +756,11 @@ fn a_photo_still_missing_once_its_folder_is_added_is_given_up() -> anyhow::Resul
         .open_once_added(d.path().join("photos/missing.RAF"));
     e.catalog_ready(Ok(reread(&d)));
     assert!(!e.waiting.photo_waits());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(
-        e.messages.line().contains("could not be added"),
+        e.core.messages.line().contains("could not be added"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     Ok(())
 }
@@ -788,17 +790,15 @@ fn reopening_an_earlier_catalog_reports_its_upgrade() -> anyhow::Result<()> {
     earlier.set_edit(0, &crate::model::recipe::Recipe::default())?;
     earlier.close();
     let (tx, rx) = std::sync::mpsc::channel();
-    let ctx = egui::Context::default();
+    let wake = crate::app::shell::host::noop_wake();
     let event = super::folder_locations::reopened(
         &crate::catalog::CatalogLocation::File(earlier.path.clone()),
-        &crate::libraries::Libraries::default(),
-        &Default::default(),
         true,
         Default::default(),
         &tx,
-        &ctx,
+        &wake,
     );
-    let Event::CatalogReady(Ok(library)) = event else {
+    let Event::CatalogReady(Ok(ready)) = event else {
         panic!("the catalog opens");
     };
     let said: Vec<String> = rx
@@ -816,7 +816,7 @@ fn reopening_an_earlier_catalog_reports_its_upgrade() -> anyhow::Result<()> {
         said.last().map(String::as_str),
         Some("Upgrading catalog: 1 / 1 edits")
     );
-    assert_eq!(library.session.photos().len(), 2);
+    assert_eq!(ready.opened.session.photos().len(), 2);
     Ok(())
 }
 
@@ -829,17 +829,10 @@ fn opening_a_catalog_again_keeps_only_the_newest_backup() -> anyhow::Result<()> 
     let (f, earlier) = crate::catalog_session::upgrade_tests::with_earlier_backup()?;
     let location = crate::catalog::CatalogLocation::from(f.path.as_path());
     let (tx, _rx) = std::sync::mpsc::channel();
-    let ctx = egui::Context::default();
+    let wake = crate::app::shell::host::noop_wake();
     let open = |chosen: bool| {
-        let event = super::folder_locations::reopened(
-            &location,
-            &crate::libraries::Libraries::default(),
-            &Default::default(),
-            chosen,
-            Default::default(),
-            &tx,
-            &ctx,
-        );
+        let event =
+            super::folder_locations::reopened(&location, chosen, Default::default(), &tx, &wake);
         let Event::CatalogReady(Ok(_)) = event else {
             panic!("the catalog opens");
         };
@@ -859,6 +852,62 @@ fn opening_a_catalog_again_keeps_only_the_newest_backup() -> anyhow::Result<()> 
                 .contains("before-upgrade-backup"))
             .count(),
         1
+    );
+    Ok(())
+}
+
+/// Reopening a catalog after relinking a folder prechecks availability on the
+/// worker, and building the Library from that result must still start its
+/// background reads (capture times and photo info) for the newly online photos.
+#[test]
+fn relinked_ready_catalog_starts_background_reads() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let catalog_path = dir.path().join("photos.rawmakase");
+    let photos = dir.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    std::fs::write(photos.join("one.ARW"), b"relinked photo fixture")?;
+    {
+        let mut catalog = crate::catalog::Catalog::create(&catalog_path)?;
+        catalog.add_folder(&photos)?;
+    }
+    let location = crate::catalog::CatalogLocation::File(catalog_path);
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let wake = crate::app::shell::host::noop_wake();
+    let event = super::folder_locations::reopened(
+        &location,
+        false,
+        super::folder_locations::FolderChange {
+            relinked: true,
+            ..Default::default()
+        },
+        &tx,
+        &wake,
+    );
+    let Event::CatalogReady(Ok(ready)) = event else {
+        panic!("the relinked catalog opens");
+    };
+    assert!(
+        ready.prechecked_availability.is_some(),
+        "relink prechecks file availability on the worker"
+    );
+    let ctx = egui::Context::default();
+    let library =
+        library::Library::from_ready(*ready, ctx, &Default::default(), &Default::default());
+    assert!(
+        library.session.reading_capture_times(),
+        "relinked online photos must start capture-time reads"
+    );
+    assert!(
+        library.session.reading_photo_info(),
+        "relinked online photos must start photo-info reads"
+    );
+    assert!(
+        library
+            .messages
+            .line()
+            .contains("1 of 1 photos are available"),
+        "the relink summary message is preserved: {:?}",
+        library.messages.line()
     );
     Ok(())
 }

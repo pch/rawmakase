@@ -16,7 +16,7 @@ fn editor() -> (egui::Context, Editor) {
     let listed = crate::camera_profiles::listed_from(&[], &image.metadata);
     editor.document.profiles = listed.profiles;
     editor.document.profile_groups = listed.groups;
-    editor.panels.develop_tab = crate::app::shell::panels::DevelopTab::Looks;
+    editor.core.panels.develop_tab = crate::app::shell::panels::DevelopTab::Looks;
     (ctx, editor)
 }
 
@@ -39,16 +39,12 @@ fn frame(
             ..Default::default()
         },
         |ui| {
-            let edit = editor.begin_develop_frame();
+            editor.ensure_aspect_read();
             ui.allocate_ui(egui::vec2(245., 600.), |ui| editor.looks_ui(ui));
-            editor.finish_edit_frame(
-                edit,
-                crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
-            );
+            editor.reconcile_view();
         },
     );
     output.textures_delta.clear();
-    editor.core.look_thumbnails.sweep();
     output
         .platform_output
         .accesskit_update
@@ -75,7 +71,7 @@ fn fuji(editor: &Editor) -> Vec<(String, Arc<CameraProfile>)> {
     let layout = crate::app::develop::panels::inspector::profile_menu::layout(
         &editor.document.profiles,
         &editor.document.profile_groups,
-        &editor.profile_menu,
+        &editor.core.profile_menu,
     );
     let (_, sections) = layout
         .groups
@@ -172,7 +168,12 @@ fn starring_a_look_saves_it_as_a_favorite() {
         look.enhanced.as_ref().map(|l| l.uuid.as_str()),
     );
     assert_eq!(
-        editor.profile_menu.favorites.iter().collect::<Vec<_>>(),
+        editor
+            .core
+            .profile_menu
+            .favorites
+            .iter()
+            .collect::<Vec<_>>(),
         [&key]
     );
     assert!(
@@ -197,11 +198,11 @@ fn a_rendered_photo_has_no_camera_matrix_tile() {
 #[test]
 fn a_search_shows_only_the_matching_looks() {
     let (ctx, mut editor) = editor();
-    editor.looks.filter = "velvia".into();
+    editor.core.looks.filter = "velvia".into();
     let tree = frame(&ctx, &mut editor, 0., vec![]);
     assert!(crate::app::testing::labelled(&tree, "Velvia-ish").is_some());
     assert!(crate::app::testing::labelled(&tree, "Provia-ish").is_none());
-    editor.looks.filter = "no such look".into();
+    editor.core.looks.filter = "no such look".into();
     let tree = frame(&ctx, &mut editor, 0.1, vec![]);
     assert!(crate::app::testing::labelled(&tree, "Clear Search").is_some());
 }
@@ -210,13 +211,13 @@ fn a_search_shows_only_the_matching_looks() {
 #[test]
 fn leaving_the_tab_ends_a_look_preview() {
     let (ctx, mut editor) = editor();
-    editor.looks.hover = Some(("look".into(), std::time::Instant::now()));
-    editor.presets.preview = Some(editor.document.edit.recipe().clone());
+    editor.core.looks.hover = Some(("look".into(), std::time::Instant::now()));
+    editor.core.presets.preview = Some(editor.document.edit.recipe().clone());
     ctx.run_ui(Default::default(), |ui| editor.develop_tab_panel(ui, false))
         .textures_delta
         .clear();
-    assert!(editor.presets.preview.is_none());
-    assert!(editor.looks.hover.is_none());
+    assert!(editor.core.presets.preview.is_none());
+    assert!(editor.core.looks.hover.is_none());
 }
 
 /// The tab is saved by name, and a name this version doesn't know reads as
@@ -254,7 +255,7 @@ fn browse_looks_opens_the_tab_on_the_current_group() {
     use crate::app::shell::panels::DevelopTab;
     use crate::app::testing::{centre, controls_frame, labelled, press_and_release};
     let (ctx, mut editor) = editor();
-    editor.panels.develop_tab = DevelopTab::Presets;
+    editor.core.panels.develop_tab = DevelopTab::Presets;
     let (title, look) = fuji(&editor).remove(3);
     editor.document.edit.setup_mut().profile = Some(look);
     ctx.data_mut(|d| {
@@ -270,7 +271,7 @@ fn browse_looks_opens_the_tab_on_the_current_group() {
     let [down, up] = press_and_release(centre(&node(&tree, "Browse looks")));
     controls_frame(&ctx, &mut editor, down);
     controls_frame(&ctx, &mut editor, up);
-    assert_eq!(editor.panels.develop_tab, DevelopTab::Looks);
+    assert_eq!(editor.core.panels.develop_tab, DevelopTab::Looks);
     #[cfg(not(target_os = "windows"))]
     assert!(editor.develop_tabs_shown());
     let tree = frame(&ctx, &mut editor, 1., vec![]);
@@ -297,14 +298,14 @@ fn browse_looks_switches_from_another_open_tab() {
     use crate::app::shell::panels::DevelopTab;
     use crate::app::testing::{centre, controls_frame, press_and_release};
     let (ctx, mut editor) = editor();
-    editor.panels.develop_tab = DevelopTab::Presets;
+    editor.core.panels.develop_tab = DevelopTab::Presets;
     assert!(editor.open_develop_tabs());
     controls_frame(&ctx, &mut editor, vec![]);
     let tree = controls_frame(&ctx, &mut editor, vec![]);
     let [down, up] = press_and_release(centre(&node(&tree, "Browse looks")));
     controls_frame(&ctx, &mut editor, down);
     controls_frame(&ctx, &mut editor, up);
-    assert_eq!(editor.panels.develop_tab, DevelopTab::Looks);
+    assert_eq!(editor.core.panels.develop_tab, DevelopTab::Looks);
     assert!(editor.develop_tabs_shown());
 }
 
@@ -317,7 +318,7 @@ fn hovering_a_profile_in_the_menu_previews_it() {
     let layout = crate::app::develop::panels::inspector::profile_menu::layout(
         &editor.document.profiles,
         &editor.document.profile_groups,
-        &editor.profile_menu,
+        &editor.core.profile_menu,
     );
     let current = editor.document.edit.recipe().profile.clone();
     let (title, other) = layout
@@ -362,7 +363,7 @@ fn clicking_a_previewed_menu_profile_renders_once() {
     let layout = crate::app::develop::panels::inspector::profile_menu::layout(
         &editor.document.profiles,
         &editor.document.profile_groups,
-        &editor.profile_menu,
+        &editor.core.profile_menu,
     );
     let current = editor.document.edit.recipe().profile.clone();
     let (title, other) = layout
@@ -381,7 +382,7 @@ fn clicking_a_previewed_menu_profile_renders_once() {
     controls_frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(at)]);
     std::thread::sleep(crate::app::presets::HOVER_PREVIEW);
     controls_frame(&ctx, &mut editor, vec![]);
-    assert!(editor.presets.preview.is_some());
+    assert!(editor.core.presets.preview.is_some());
     assert_eq!(editor.settings_on_screen().profile.as_ref(), Some(&other));
 
     let before = editor.preview.task.id();
@@ -389,8 +390,8 @@ fn clicking_a_previewed_menu_profile_renders_once() {
     controls_frame(&ctx, &mut editor, down);
     controls_frame(&ctx, &mut editor, up);
     assert_eq!(editor.document.edit.recipe().profile.as_ref(), Some(&other));
-    assert!(editor.presets.preview.is_none());
-    assert!(editor.looks.menu_hover.is_none());
+    assert!(editor.core.presets.preview.is_none());
+    assert!(editor.core.looks.menu_hover.is_none());
     assert_eq!(
         editor.preview.task.id(),
         before + 1,
@@ -406,21 +407,25 @@ fn the_tabs_leave_the_profile_menus_preview_alone() {
     let (_, look) = fuji(&editor).remove(0);
     let m = editor.document.metadata.clone().unwrap();
     let preview = super::chosen(editor.document.edit.recipe(), Some(&look), &m);
-    editor.looks.menu_hover = Some((Some(look), std::time::Instant::now()));
-    editor.presets.preview = Some(preview.clone());
+    editor.core.looks.menu_hover = Some((Some(look), std::time::Instant::now()));
+    editor.core.presets.preview = Some(preview.clone());
     for tab in [
         crate::app::shell::panels::DevelopTab::Presets,
         crate::app::shell::panels::DevelopTab::Looks,
     ] {
-        editor.panels.develop_tab = tab;
+        editor.core.panels.develop_tab = tab;
         frame(&ctx, &mut editor, 0., vec![]);
         ctx.run_ui(Default::default(), |ui| editor.develop_tab_panel(ui, true))
             .textures_delta
             .clear();
-        assert_eq!(editor.presets.preview.as_ref(), Some(&preview), "{tab:?}");
+        assert_eq!(
+            editor.core.presets.preview.as_ref(),
+            Some(&preview),
+            "{tab:?}"
+        );
     }
     editor.end_menu_profile_hover();
-    assert!(editor.presets.preview.is_none());
+    assert!(editor.core.presets.preview.is_none());
 }
 
 /// A frame of the window without Basic's panel (a tool's drawer in its place,
@@ -449,19 +454,19 @@ fn the_menus_preview_ends_when_its_panel_is_not_drawn() {
         window(&mut editor);
         let (_, look) = fuji(&editor).remove(0);
         let m = editor.document.metadata.clone().unwrap();
-        editor.presets.preview = Some(super::chosen(
+        editor.core.presets.preview = Some(super::chosen(
             editor.document.edit.recipe(),
             Some(&look),
             &m,
         ));
-        editor.looks.menu_hover = Some((Some(look), std::time::Instant::now()));
+        editor.core.looks.menu_hover = Some((Some(look), std::time::Instant::now()));
         match away {
             "drawer" => editor.view.set_tool(Tool::Crop),
             _ => editor.module = Module::Library,
         }
         window(&mut editor);
-        assert!(editor.presets.preview.is_none(), "{away}");
-        assert!(editor.looks.menu_hover.is_none(), "{away}");
+        assert!(editor.core.presets.preview.is_none(), "{away}");
+        assert!(editor.core.looks.menu_hover.is_none(), "{away}");
     }
 }
 
@@ -516,7 +521,7 @@ fn with_scene(e: &mut Editor, photo: bool) {
         e.document.set_image(image);
         e.document.path = Some("scene.dng".into());
     }
-    e.panels.develop_tab = crate::app::shell::panels::DevelopTab::Looks;
+    e.core.panels.develop_tab = crate::app::shell::panels::DevelopTab::Looks;
 }
 
 /// Renders the tiles of every open section as the worker does, except those
@@ -538,10 +543,10 @@ fn rendered(e: &mut Editor, ctx: &egui::Context, width: f32, failed: &[&str], mi
     let sections = super::sections(
         &e.document.profiles,
         &e.document.profile_groups,
-        &e.profile_menu,
+        &e.core.profile_menu,
         !rendered,
         current.as_ref(),
-        &e.looks.filter,
+        &e.core.looks.filter,
     );
     let mut renderer = Renderer::default();
     let job = JobView {
@@ -554,7 +559,7 @@ fn rendered(e: &mut Editor, ctx: &egui::Context, width: f32, failed: &[&str], mi
         edge,
     };
     let open = |s: &super::Section| {
-        !e.looks.filter.trim().is_empty()
+        !e.core.looks.filter.trim().is_empty()
             || ctx
                 .data(|d| d.get_temp::<bool>(super::group_open_id(&s.id)))
                 .unwrap_or(s.open)
@@ -588,12 +593,9 @@ fn rendered(e: &mut Editor, ctx: &egui::Context, width: f32, failed: &[&str], mi
 fn tab(e: &mut Editor, ctx: &egui::Context, width: f32, height: f32) {
     crate::app::ui::shots::panel(ctx, width, |ui| {
         ui.allocate_ui(egui::vec2(width, height), |ui| {
-            let edit = e.begin_develop_frame();
+            e.ensure_aspect_read();
             e.looks_ui(ui);
-            e.finish_edit_frame(
-                edit,
-                crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
-            );
+            e.reconcile_view();
         });
     });
 }
@@ -615,7 +617,8 @@ fn shots_of_the_looks_tab() {
         with_scene(e, true);
         e.document.edit.setup_mut().profile = Some(look_named(e, "Classic Chrome-ish"));
         let velvia = look_named(e, "Velvia-ish");
-        e.profile_menu
+        e.core
+            .profile_menu
             .favorites
             .insert(super::favorite_key(&velvia));
     };
@@ -642,7 +645,7 @@ fn shots_of_the_looks_tab() {
         egui::vec2(261., 520.),
         |e, ctx| {
             typical(e);
-            e.looks.filter = "acros".into();
+            e.core.looks.filter = "acros".into();
             rendered(e, ctx, 245., &[], &[]);
         },
         |e, ctx| tab(e, ctx, 245., 500.),
@@ -652,7 +655,7 @@ fn shots_of_the_looks_tab() {
         egui::vec2(261., 360.),
         |e, _| {
             typical(e);
-            e.looks.filter = "kodachrome".into();
+            e.core.looks.filter = "kodachrome".into();
         },
         |e, ctx| tab(e, ctx, 245., 340.),
     );
@@ -661,7 +664,7 @@ fn shots_of_the_looks_tab() {
         size,
         |e, _| {
             typical(e);
-            e.looks.view = crate::app::presets::PresetView::List;
+            e.core.looks.view = crate::app::presets::PresetView::List;
         },
         |e, ctx| tab(e, ctx, 245., 880.),
     );
@@ -683,12 +686,9 @@ fn shots_of_the_looks_tab() {
     );
     let basic = |e: &mut Editor, ctx: &egui::Context| {
         crate::app::ui::shots::panel(ctx, 324., |ui| {
-            let frame = e.begin_edit_frame();
+            e.ensure_aspect_read();
             e.controls(ui);
-            e.finish_edit_frame(
-                frame,
-                crate::app::develop::editing::frame_input_from_ctx(ctx),
-            );
+            e.reconcile_view();
         });
     };
     shot(
@@ -729,7 +729,7 @@ fn clicking_a_black_and_white_look_converts_the_photo_in_one_step() {
     assert_eq!(editor.document.edit.recipe().treatment(), Treatment::Color);
     // Searched for, so its tile is on screen; unlike the title, so the search
     // field isn't found for it.
-    editor.looks.filter = "monochrom".into();
+    editor.core.looks.filter = "monochrom".into();
     click(&ctx, &mut editor, 0.1, "Test Monochrome");
     assert_eq!(
         editor
@@ -761,7 +761,7 @@ fn clicking_the_photos_own_look_keeps_its_amount() {
     r.profile_amount = 0.4;
     // Searched for, so its tile is on screen; unlike the title, so the search
     // field isn't found for it.
-    editor.looks.filter = title.to_lowercase().replace("-ish", "");
+    editor.core.looks.filter = title.to_lowercase().replace("-ish", "");
     click(&ctx, &mut editor, 0.1, &title);
     assert_eq!(editor.document.edit.recipe().profile_amount, 0.4);
     assert!(editor.document.edit.history().steps().0.is_empty());
@@ -791,14 +791,14 @@ fn browse_looks_finds_a_favorite_in_its_group_or_in_favorites() {
     let (_, look) = fuji(&editor).remove(3);
     let key = super::favorite_key(&look);
     editor.document.edit.setup_mut().profile = Some(look);
-    editor.profile_menu.favorites.insert(key);
-    let section = |e: &Editor| e.looks.reveal.as_ref().map(|(s, _)| s.clone());
+    editor.core.profile_menu.favorites.insert(key);
+    let section = |e: &Editor| e.core.looks.reveal.as_ref().map(|(s, _)| s.clone());
     editor.browse_looks();
     assert_eq!(
         section(&editor),
         Some(super::SectionId::Group(GROUP.into()))
     );
-    editor.profile_menu.hidden_groups.insert(GROUP.into());
+    editor.core.profile_menu.hidden_groups.insert(GROUP.into());
     editor.browse_looks();
     assert_eq!(section(&editor), Some(super::SectionId::Favorites));
 }
@@ -827,22 +827,22 @@ fn hovering_the_photos_own_look_sets_no_preview() {
     );
     std::thread::sleep(crate::app::presets::HOVER_PREVIEW);
     frame(&ctx, &mut editor, 0.6, vec![]);
-    assert!(editor.presets.preview.is_some());
+    assert!(editor.core.presets.preview.is_some());
 
     // Click the target look and leave the pointer resting on it past HOVER_PREVIEW.
     click(&ctx, &mut editor, 0.7, &title);
     assert_eq!(editor.document.edit.recipe().profile.as_ref(), Some(&look));
-    assert!(editor.presets.preview.is_none());
+    assert!(editor.core.presets.preview.is_none());
     let tree = frame(&ctx, &mut editor, 0.8, vec![]);
     let at = crate::app::testing::centre(&node(&tree, &title));
     frame(&ctx, &mut editor, 0.9, vec![egui::Event::PointerMoved(at)]);
     std::thread::sleep(crate::app::presets::HOVER_PREVIEW);
     frame(&ctx, &mut editor, 1.3, vec![]);
     assert!(
-        editor.presets.preview.is_none(),
+        editor.core.presets.preview.is_none(),
         "active look should not set a hover preview"
     );
-    assert!(editor.looks.hover.is_none());
+    assert!(editor.core.looks.hover.is_none());
 }
 
 /// A user profile group named "Favorites" keeps its own open state, widget ids
@@ -876,6 +876,7 @@ fn a_group_named_favorites_stays_separate_from_the_favorites_section() {
     editor.document.profiles = listed.profiles;
     editor.document.profile_groups = listed.groups;
     editor
+        .core
         .profile_menu
         .favorites
         .insert(super::favorite_key(&warm));
@@ -890,16 +891,20 @@ fn a_group_named_favorites_stays_separate_from_the_favorites_section() {
     // Favorites section, until that group is hidden.
     editor.browse_looks();
     assert_eq!(
-        editor.looks.reveal.as_ref().map(|(id, _)| id.clone()),
+        editor.core.looks.reveal.as_ref().map(|(id, _)| id.clone()),
         Some(super::SectionId::Group("Favorites".into()))
     );
-    editor.profile_menu.hidden_groups.insert("Favorites".into());
+    editor
+        .core
+        .profile_menu
+        .hidden_groups
+        .insert("Favorites".into());
     editor.browse_looks();
     assert_eq!(
-        editor.looks.reveal.as_ref().map(|(id, _)| id.clone()),
+        editor.core.looks.reveal.as_ref().map(|(id, _)| id.clone()),
         Some(super::SectionId::Favorites)
     );
-    editor.profile_menu.hidden_groups.clear();
+    editor.core.profile_menu.hidden_groups.clear();
 
     // Closing the built-in Favorites section leaves the user's "Favorites"
     // group open, and both render cleanly with distinct widget ids.
@@ -932,7 +937,7 @@ fn a_group_named_favorites_stays_separate_from_the_favorites_section() {
 fn no_photo_open_lists_no_camera_matrix_tile() {
     let (ctx, mut editor) = editor();
     editor.document.close();
-    editor.looks.clear_document();
+    editor.core.looks.clear_document();
     let tree = frame(&ctx, &mut editor, 0., vec![]);
     assert!(crate::app::testing::labelled(&tree, super::MATRIX).is_none());
 }
@@ -958,8 +963,8 @@ fn editing_while_hovering_a_look_ends_the_preview() {
 
     // Edit via change_edit (same path as shortcuts / commands) without moving pointer.
     editor.change_edit(None, |r| r.exposure = 1.0);
-    assert!(editor.presets.preview.is_none());
-    assert!(editor.looks.hover.is_none());
+    assert!(editor.core.presets.preview.is_none());
+    assert!(editor.core.looks.hover.is_none());
     assert_eq!(editor.settings_on_screen().exposure, 1.0);
 }
 
@@ -976,20 +981,27 @@ fn section_cache_reuses_sections_and_invalidates_on_changes() {
     editor.document.edit.setup_mut().profile = Some(deserialized);
 
     frame(&ctx, &mut editor, 0., vec![]);
-    let first_ptr = Arc::as_ptr(&editor.looks.cache.as_ref().unwrap().sections);
+    let first_ptr = Arc::as_ptr(&editor.core.looks.cache.as_ref().unwrap().sections);
     assert_eq!(
-        editor.looks.cache.as_ref().unwrap().selected_key.as_deref(),
+        editor
+            .core
+            .looks
+            .cache
+            .as_ref()
+            .unwrap()
+            .selected_key
+            .as_deref(),
         Some(super::tile_key(Some(&look), &title).as_str())
     );
 
     // Next frame with unchanged inputs reuses the exact same Arc<Vec<Section>>.
     frame(&ctx, &mut editor, 0.1, vec![]);
-    let second_ptr = Arc::as_ptr(&editor.looks.cache.as_ref().unwrap().sections);
+    let second_ptr = Arc::as_ptr(&editor.core.looks.cache.as_ref().unwrap().sections);
     assert_eq!(first_ptr, second_ptr);
 
     // Changing the filter invalidates the cache.
-    editor.looks.filter = "velvia".into();
+    editor.core.looks.filter = "velvia".into();
     frame(&ctx, &mut editor, 0.2, vec![]);
-    let third_ptr = Arc::as_ptr(&editor.looks.cache.as_ref().unwrap().sections);
+    let third_ptr = Arc::as_ptr(&editor.core.looks.cache.as_ref().unwrap().sections);
     assert_ne!(first_ptr, third_ptr);
 }

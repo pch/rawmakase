@@ -95,7 +95,7 @@ fn merge(e: &mut Editor, stack: bool, open: bool, stub: Stub) {
     dialog.stack = stack;
     dialog.open = open;
     e.start_merge_pano(dialog);
-    assert!(e.merge_pano.running.is_some(), "{}", e.messages.line());
+    assert!(e.merge_pano.running.is_some(), "{}", e.core.messages.line());
 }
 
 /// Delivers events until the stitch has ended, and checks it left nothing
@@ -104,7 +104,7 @@ fn settle(e: &mut Editor) {
     pump(e, "the end of the stitch", |e| {
         e.merge_pano.running.is_none()
     });
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(e.closing_waits_for(), None);
 }
 
@@ -167,7 +167,7 @@ fn a_panorama_is_added_stacked_on_its_photos_and_selected() -> Result<()> {
     let stack = library.photo(photo).unwrap().stack.expect("stacked");
     assert!(stack.is_top());
     assert_eq!(stack.count, 5);
-    assert_eq!(e.messages.line(), "Merged to Panorama: IMG_1-Pano.dng");
+    assert_eq!(e.core.messages.line(), "Merged to Panorama: IMG_1-Pano.dng");
     Ok(())
 }
 
@@ -216,18 +216,18 @@ fn a_merge_refused_before_it_starts_keeps_the_window_and_its_solve() -> Result<(
         }),
     );
     // A file operation holds the catalog's writes, so nothing can be saved.
-    assert!(e.activity.begin_file_change());
+    assert!(e.core.activity.begin_file_change());
     let dialog = e.merge_pano.dialog.take().expect("the window is open");
     e.start_merge_pano(dialog);
     assert!(e.merge_pano.running.is_none());
     assert!(
-        e.messages.line().contains("couldn't be saved first"),
+        e.core.messages.line().contains("couldn't be saved first"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     assert!(e.merge_pano.dialog_open(), "the window stays open");
     assert!(e.merge_pano.can_merge(), "with its solve");
-    e.activity.finish_file_change();
+    e.core.activity.finish_file_change();
     merge(&mut e, false, false, publishing(|_| Ok(())));
     settle(&mut e);
     assert_eq!(solves.load(Ordering::SeqCst), 1);
@@ -488,13 +488,13 @@ fn a_cancelled_stitch_publishes_and_adds_nothing() -> Result<()> {
     );
     e.cancel_merge_pano();
     assert!(e.merge_pano.running.is_none());
-    assert_eq!(e.messages.line(), "Merge to Panorama cancelled");
+    assert_eq!(e.core.messages.line(), "Merge to Panorama cancelled");
     e.merge_pano.thread.take().unwrap().join().unwrap();
     assert!(seen.load(Ordering::SeqCst));
     let ctx = e.context.clone();
     e.events(&ctx);
     assert_eq!(listed(&e, "IMG_1-Pano.dng"), None);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     Ok(())
 }
 
@@ -509,7 +509,10 @@ fn a_failed_stitch_adds_nothing_and_says_why() -> Result<()> {
         Arc::new(|_, _| anyhow::bail!("the disk is full")),
     );
     settle(&mut e);
-    assert_eq!(e.messages.line(), "Merge to Panorama: the disk is full");
+    assert_eq!(
+        e.core.messages.line(),
+        "Merge to Panorama: the disk is full"
+    );
     assert_eq!(listed(&e, "IMG_1-Pano.dng"), None);
     Ok(())
 }
@@ -521,9 +524,9 @@ fn a_stitch_that_panics_ends_and_clears_busy() -> Result<()> {
     merge(&mut e, false, false, Arc::new(|_, _| panic!("a bug")));
     settle(&mut e);
     assert!(
-        e.messages.line().starts_with("Merge to Panorama:"),
+        e.core.messages.line().starts_with("Merge to Panorama:"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     Ok(())
 }
@@ -592,9 +595,12 @@ fn the_window_merges_nothing_once_another_catalog_is_open() -> Result<()> {
     e.start_merge_pano(dialog);
     assert!(e.merge_pano.running.is_none());
     assert!(
-        e.messages.line().contains("another catalog is open now"),
+        e.core
+            .messages
+            .line()
+            .contains("another catalog is open now"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     Ok(())
 }
@@ -649,7 +655,7 @@ fn a_photo_changed_since_the_solve_stops_merge_before_stitching() -> Result<()> 
     settle(&mut e);
     assert!(!stitched.load(Ordering::SeqCst), "nothing was stitched");
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "Merge to Panorama: IMG_1.CR3 changed since the window solved it. Open Merge to \
          Panorama again."
     );
@@ -921,7 +927,7 @@ fn real_photos_solve_stitch_and_stack() -> Result<()> {
     eprintln!(
         "Stitched in {:.0?}: {}",
         stitch.elapsed(),
-        e.messages.line()
+        e.core.messages.line()
     );
     let first = e
         .library

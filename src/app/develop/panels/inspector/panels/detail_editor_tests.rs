@@ -25,12 +25,9 @@ pub(in crate::app) fn frame(
             ..Default::default()
         },
         |ui| {
-            let frame = e.begin_develop_frame();
+            e.ensure_aspect_read();
             egui::CentralPanel::default().show(ui, |ui| e.controls(ui));
-            e.finish_edit_frame(
-                frame,
-                crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
-            );
+            e.reconcile_view();
         },
     );
     output.textures_delta.clear();
@@ -85,8 +82,8 @@ fn a_sharpening_slider_held_with_alt_shows_its_view_while_held() {
     assert_eq!(e.overlay(), Overlay::Sharpening(SharpeningPreview::Masking));
     // A command between frames (a MIDI dial, a script's save) draws no slider
     // and keeps it.
-    crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
-        e.document.edit.recipe_mut().exposure = 0.3;
+    e.change_edit(None, |r| {
+        r.exposure = 0.3;
     });
     assert_eq!(e.overlay(), Overlay::Sharpening(SharpeningPreview::Masking));
     frame(&ctx, &mut e, alt, vec![]);
@@ -115,7 +112,7 @@ fn the_loupe_never_shows_a_sharpening_view() -> anyhow::Result<()> {
     e.library.as_mut().unwrap().select(Some(ids[0]));
     e.library.as_mut().unwrap().open_loupe();
     e.document.catalog_photo = Some(ids[0]);
-    e.core.loupe_tried = Some(ids[0]);
+    e.core.set_loupe_tried(Some(ids[0]));
     e.module = Module::Library;
     e.view.alt_view = Some(crate::app::develop::state::AltView::Sharpening(
         SharpeningPreview::Masking,

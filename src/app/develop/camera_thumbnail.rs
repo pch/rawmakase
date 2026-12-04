@@ -118,7 +118,7 @@ impl Editor {
         let lenses = self.core.libraries.lenses.clone();
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = crate::camera_look::preview_srgb(&path, &lenses)
                     .map(|mut preview| {

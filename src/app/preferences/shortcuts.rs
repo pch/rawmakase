@@ -489,12 +489,12 @@ impl Editor {
             Ok(Saved::Durably) => self.preferences.shortcuts.refused = None,
             Ok(Saved::MaybeNotDurably(error)) => {
                 self.preferences.shortcuts.refused = None;
-                self.messages.warn(format!(
+                self.core.messages.warn(format!(
                     "The shortcuts were saved, but may not survive a crash: {error}"
                 ));
             }
             Err(why) => {
-                self.messages.fail(why.clone());
+                self.core.messages.fail(why.clone());
                 self.preferences.shortcuts.refused = Some((id, why));
             }
         }

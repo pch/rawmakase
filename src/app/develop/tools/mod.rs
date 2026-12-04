@@ -1,5 +1,6 @@
 //! Develop's tools that work on the photo itself: crop, masks, retouching, the targeted adjustment.
 pub(in crate::app) mod ai_remove;
+pub(in crate::app) mod ai_remove_types;
 pub(in crate::app) mod brush_scroll;
 pub(in crate::app) mod crop_drag;
 pub(in crate::app) mod crop_tool;
@@ -11,6 +12,7 @@ mod live_brush_textures;
 pub(in crate::app) mod mask_gradient;
 pub(in crate::app) mod mask_tool;
 pub(in crate::app) mod overlay;
+pub(in crate::app) mod overlay_scene;
 pub(in crate::app) mod red_eye_tool;
 pub(in crate::app) mod retouch_tool;
 pub(in crate::app) mod spent_press;

@@ -47,6 +47,7 @@
 //! Cancel) before the worker begins its write leaves every photo unchanged;
 //! once the write has begun, it is the write's outcome that stands, with its
 //! Undo, and the program is answered if it is still there.
+pub(crate) use super::types::{Finished, ReadDone};
 use crate::app::Editor;
 use crate::app::library::sync::{
     BatchChange, BatchProgress, Decoding, ProposalOutcome, ProposedOutcome, ProposedPhoto,
@@ -92,23 +93,6 @@ struct TokenPhoto {
     clean: bool,
 }
 
-/// What a proposal's worker reports, as [`super::Done::Proposed`].
-pub(crate) struct Finished {
-    ticket: u64,
-    catalog: CatalogLocation,
-    name: String,
-    /// The photos in the proposal's order, for the reply's.
-    order: Vec<i64>,
-    /// Refused before the worker started.
-    refused: Vec<Refused>,
-    /// The ids of the photos the worker had, in the order its outcomes'
-    /// indices refer to.
-    ids: Vec<i64>,
-    /// None when the worker panicked or the catalog didn't open: then
-    /// nothing was written.
-    outcome: Result<ProposalOutcome, String>,
-}
-
 /// How [`Editor::propose`] went.
 pub(super) enum Proposing {
     Done(Proposed),
@@ -142,13 +126,6 @@ enum Entry {
     Open(Photo, TokenPhoto),
     /// Not open: read from the catalog and its file.
     Closed(SyncTarget),
-}
-
-/// What a read's worker reports, as [`super::Done::Read`].
-pub(crate) struct ReadDone {
-    ticket: u64,
-    key: (String, u64),
-    result: Result<Snapshot, RemoteError>,
 }
 
 impl Reading {
@@ -328,7 +305,7 @@ impl Editor {
                 photos.push(Entry::Closed(sync_target(photo)));
                 continue;
             }
-            let open = Some((self.document.load_id(), self.automation.revision));
+            let open = Some((self.document.load_id(), self.core.automation.revision));
             // Without its facts, the open photo's load failed: Develop never
             // installed its edit (`header_ready` installs both), so it has no
             // settings to give. Reading its file here would hold up the UI. It
@@ -429,7 +406,7 @@ impl Editor {
         let hook = self.read_hook.clone();
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 #[cfg(test)]
                 if let Some(hook) = hook {
@@ -475,7 +452,7 @@ impl Editor {
                 "The catalog the photos were read from is closed or was read again",
             ))
         };
-        let outcomes = self.extensions.finish_read(ticket, result);
+        let outcomes = self.core.extensions.finish_read(ticket, result);
         self.extension_outcomes(outcomes);
         self.sync_extension_commands();
     }
@@ -552,7 +529,7 @@ impl Editor {
         }
         // From here on it is a batch, and the batch holds the catalog's
         // photos while it runs.
-        if self.activity.is_busy() {
+        if self.core.activity.is_busy() {
             refused.extend(closed.iter().map(|p| Refused {
                 photo: p.target.id.0,
                 code: ErrorCode::Busy,
@@ -607,7 +584,7 @@ impl Editor {
         let same = match read.open {
             Some((load, revision)) => {
                 self.sync_command_revision();
-                (load == self.document.load_id() && revision == self.automation.revision)
+                (load == self.document.load_id() && revision == self.core.automation.revision)
                     || (read.clean && as_catalog(self))
             }
             None => as_catalog(self),
@@ -717,7 +694,7 @@ impl Editor {
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
             .expect("a proposal's catalog is open");
-        let started = self.activity.begin_sync(progress.clone());
+        let started = self.core.activity.begin_sync(progress.clone());
         debug_assert!(started, "checked idle by the caller");
         let defaults = self.core.raw_defaults().clone();
         let decoding = Decoding {
@@ -741,7 +718,7 @@ impl Editor {
         let hook = self.proposal_hook.clone();
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 #[cfg(test)]
                 if let Some(hook) = hook {
@@ -779,7 +756,7 @@ impl Editor {
     /// its previews and one Undo, the open photo opens again if it was
     /// written, and the program is answered.
     pub(super) fn proposal_finished(&mut self, finished: Finished) {
-        self.activity.finish_sync();
+        self.core.activity.finish_sync();
         let Finished {
             ticket,
             catalog,
@@ -797,14 +774,16 @@ impl Editor {
         let reply = match outcome {
             _ if open != Some(&catalog) => Err(stale("The catalog was closed")),
             Err(why) => {
-                self.messages
+                self.core
+                    .messages
                     .fail(format!("{name}: no photo changed: {why}"));
                 Err(RemoteError::new(ErrorCode::Other("failed".into()), why))
             }
             Ok(ProposalOutcome {
                 admitted: false, ..
             }) => {
-                self.messages
+                self.core
+                    .messages
                     .note(format!("{name} stopped: no photo changed"));
                 Err(RemoteError::new(
                     ErrorCode::Cancelled,
@@ -835,7 +814,8 @@ impl Editor {
                                 .and_then(|l| l.photo(PhotoId(photo)))
                                 .map(|p| p.filename.clone())
                                 .unwrap_or_default();
-                            self.messages
+                            self.core
+                                .messages
                                 .warn(format!("{name}: {file} not changed: {why}"));
                             proposed.refused.push(Refused {
                                 photo,
@@ -851,7 +831,7 @@ impl Editor {
                 Ok(serde_json::to_value(proposed).expect("a reply is JSON"))
             }
         };
-        self.extensions.finish_proposal(ticket, reply);
+        self.core.extensions.finish_proposal(ticket, reply);
     }
 
     /// Photos a proposal wrote: their previews, the open photo opened again
@@ -864,7 +844,8 @@ impl Editor {
         self.refresh_previews(&ids);
         self.reopen_synced(&ids);
         self.load_reference();
-        self.undo_log
+        self.core
+            .undo_log
             .push(crate::app::shell::undo::Command::Sync(Box::new(
                 crate::app::library::sync::SyncCommand {
                     sequence: crate::app::shell::undo::sequence(),

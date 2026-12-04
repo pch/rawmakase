@@ -37,7 +37,7 @@ impl Gate {
 /// An editor whose catalog holds `names`, building through `copies`.
 fn editor(names: &[&str], copies: Copies) -> (tempfile::TempDir, Editor, Vec<PhotoId>) {
     let (dir, mut e, ids) = editor_with_catalog(names).unwrap();
-    e.core.copies = copies;
+    e.core.set_copies_for_test(copies);
     (dir, e, ids)
 }
 
@@ -60,7 +60,7 @@ fn settle(e: &mut Editor) {
     let until = Instant::now() + Duration::from_secs(10);
     // Until every file built is recorded too: the worker counts a photo done
     // before its result arrives.
-    while e.editable_builds.running() || !e.editable_builds.settled() {
+    while e.core.editable_builds.running() || !e.core.editable_builds.settled() {
         assert!(Instant::now() < until, "the builds never finished");
         std::thread::sleep(Duration::from_millis(2));
         e.poll_editable_builds();
@@ -129,7 +129,7 @@ fn a_build_records_each_masters_copy_once() {
     e.build_editable_previews(&ids).unwrap();
     settle(&mut e);
     assert_eq!(files(&e).len(), 2);
-    assert!(e.editable_builds.progress().unwrap().failed.is_empty());
+    assert!(e.core.editable_builds.progress().unwrap().failed.is_empty());
 }
 
 /// A photo built again after its original changed gets a new copy, and the
@@ -168,68 +168,11 @@ fn a_copy_that_does_not_open_is_built_again() {
     e.build_editable_previews(&ids).unwrap();
     settle(&mut e);
     assert!(
-        e.core.copies.open(&path, Cancel::NEVER).is_ok(),
+        e.core.copies().open(&path, Cancel::NEVER).is_ok(),
         "the damaged copy was replaced"
     );
     assert_eq!(recorded(&e, ids[0]).unwrap().file, copy.file);
-    assert!(e.editable_builds.progress().unwrap().failed.is_empty());
-}
-
-/// A build that has finished, its file written, is counted in the step that
-/// ends it, before its result is sent: until the UI takes it, Build's and
-/// Discard's cleanup waits, so the file isn't deleted as an orphan in the
-/// moment between the worker finishing and the result arriving.
-#[test]
-fn a_finished_build_not_yet_taken_keeps_cleanup_waiting() {
-    let (tx, results) = mpsc::channel();
-    let shared = Arc::new(Shared {
-        state: Mutex::new(State::default()),
-        wake: Condvar::new(),
-    });
-    let builds = EditableBuilds {
-        builder: Some(Builder {
-            shared: shared.clone(),
-            results,
-            thread: None,
-        }),
-        catalog: None,
-        discards: 0,
-        discarded: HashMap::new(),
-        swept: None,
-        pace: Pace::Background,
-    };
-    assert!(builds.settled());
-    let item = Item {
-        catalog: CatalogLocation::File(PathBuf::from("a.rawmakase")),
-        photo: PhotoId(1),
-        name: "a.ARW".into(),
-        path: PathBuf::from("a.ARW"),
-        demosaic: Demosaic::default(),
-        decode_cache: crate::decode_cache::DecodeCache::none(),
-        folder: PathBuf::from("copies"),
-        recorded: None,
-        discards: 0,
-    };
-    shared.lock().enqueue(vec![item]);
-    let (item, _cancel, _pace) = shared.next().unwrap();
-    assert!(!builds.settled(), "under way");
-    let finished = Finished {
-        item,
-        outcome: Outcome::Built {
-            file: "1-a.dng".into(),
-            original: Identity {
-                size: 1,
-                modified_ns: 0,
-                prefix_hash: String::new(),
-            },
-        },
-    };
-    shared.finish(&finished);
-    // Ended, and not sent yet: the worker is between the two.
-    assert!(!builds.running(), "no longer running");
-    assert!(!builds.settled(), "its file is not an orphan yet");
-    tx.send(finished).unwrap();
-    assert!(!builds.settled(), "sent, not taken");
+    assert!(e.core.editable_builds.progress().unwrap().failed.is_empty());
 }
 
 #[test]
@@ -244,9 +187,9 @@ fn a_failing_or_panicking_build_clears_the_busy_state() {
     );
     e.build_editable_previews(&ids).unwrap();
     settle(&mut e);
-    assert!(!e.editable_builds.running());
+    assert!(!e.core.editable_builds.running());
     assert!(!e.work_pauses_checksums());
-    let progress = e.editable_builds.progress().unwrap();
+    let progress = e.core.editable_builds.progress().unwrap();
     assert_eq!(progress.failed.len(), 2, "{:?}", progress.failed);
     assert!(progress.failed[1].1.contains("stopped unexpectedly"));
     // The worker outlived the panic and built the last one.
@@ -261,12 +204,12 @@ fn a_cancelled_build_records_nothing_and_clears_the_busy_state() {
     let (_dir, mut e, ids, gate) = gated(&["a.ARW", "b.ARW"]);
     e.build_editable_previews(&ids).unwrap();
     gate.reached(1);
-    assert!(e.editable_builds.running());
+    assert!(e.core.editable_builds.running());
     assert!(e.work_pauses_checksums());
-    e.editable_builds.builder.as_ref().unwrap().cancel();
+    e.core.editable_builds.builder.as_ref().unwrap().cancel();
     gate.open();
     settle(&mut e);
-    assert!(!e.editable_builds.running());
+    assert!(!e.core.editable_builds.running());
     assert!(!e.work_pauses_checksums());
     assert!(recorded(&e, ids[0]).is_none());
     assert!(recorded(&e, ids[1]).is_none());
@@ -371,7 +314,7 @@ fn switching_catalogs_mid_build_drops_its_results() {
     e.poll_editable_builds();
     gate.open();
     settle(&mut e);
-    assert!(!e.editable_builds.running());
+    assert!(!e.core.editable_builds.running());
     let crate::catalog::CatalogLocation::File(first) = first;
     let first = crate::catalog::Catalog::open(&first).unwrap();
     assert!(first.editable_previews().unwrap().is_empty());
@@ -441,9 +384,9 @@ fn discard_deletes_the_files_after_the_catalog_forgets_them() {
     let kept = recorded(&e, ids[1]).unwrap();
     assert_eq!(files(&e), vec![kept.file]);
     assert!(
-        e.messages.line().starts_with("Discarded"),
+        e.core.messages.line().starts_with("Discarded"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
 }
 
@@ -460,7 +403,7 @@ fn remove_all_folders(e: &mut Editor) {
         exported: None,
     };
     e.remove_folders(&removal);
-    assert!(library_photos(e).is_empty(), "{}", e.messages.line());
+    assert!(library_photos(e).is_empty(), "{}", e.core.messages.line());
 }
 
 fn library_photos(e: &Editor) -> Vec<PhotoId> {
@@ -520,7 +463,7 @@ fn closing_stops_the_worker() {
     let (_dir, mut e, ids, gate) = gated(&["a.ARW"]);
     e.build_editable_previews(&ids).unwrap();
     gate.reached(1);
-    let thread = e.editable_builds.close().expect("a worker");
+    let thread = e.core.editable_builds.close().expect("a worker");
     gate.open();
     let until = Instant::now() + Duration::from_secs(10);
     while !thread.is_finished() {

@@ -143,7 +143,7 @@ fn a_synced_photo_open_in_develop_opens_again() -> anyhow::Result<()> {
     };
     let ctx = e.context.clone();
     // Another photo synced: the open one stays as it is, and saves once it is done.
-    assert!(e.activity.begin_sync(std::sync::Arc::new(
+    assert!(e.core.activity.begin_sync(std::sync::Arc::new(
         crate::app::library::sync::BatchProgress::new("Sync", 1)
     )));
     e.document.edit.setup_mut().exposure = 0.4;
@@ -155,7 +155,7 @@ fn a_synced_photo_open_in_develop_opens_again() -> anyhow::Result<()> {
     assert!(e.document.edit.save_state().needs_save());
     // The open photo synced: what an analysis landing during the Sync changed on it
     // (as Upright's would) is not saved over the Sync, and it opens again.
-    assert!(e.activity.begin_sync(std::sync::Arc::new(
+    assert!(e.core.activity.begin_sync(std::sync::Arc::new(
         crate::app::library::sync::BatchProgress::new("Sync", 1)
     )));
     e.document.edit.setup_mut().exposure = 0.9;

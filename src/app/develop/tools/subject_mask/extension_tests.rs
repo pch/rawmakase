@@ -102,9 +102,9 @@ fn fixture(level: f32) -> Fixture {
     .unwrap();
     let data = dir.path().join("data");
     Store::new(&data).add_developer(&folder).unwrap();
-    editor.extensions = Host::start_for_tests(&data, program(), Duration::from_secs(30));
+    editor.core.extensions = Host::start_for_tests(&data, program(), Duration::from_secs(30));
     assert!(
-        editor.extensions.get(ID).is_some(),
+        editor.core.extensions.get(ID).is_some(),
         "the extension is loaded"
     );
     Fixture {
@@ -141,6 +141,7 @@ fn image(level: f32) -> Arc<CameraImage> {
 /// The request tile `name` makes, for a new mask.
 fn tile(e: &Editor, name: &str) -> Request {
     let (offer, why) = e
+        .core
         .extensions
         .mask_tiles()
         .into_iter()
@@ -166,7 +167,7 @@ fn pump(e: &mut Editor, what: &str, done: impl Fn(&Editor) -> bool) {
         assert!(
             Instant::now() < until,
             "timed out waiting for {what}: {}",
-            e.messages.line()
+            e.core.messages.line()
         );
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -180,15 +181,15 @@ fn settled(e: &Editor) -> bool {
 /// the worker has rendered its input.
 fn sent(e: &mut Editor, n: usize) -> Option<ViewerInput> {
     pump(e, "the request to be sent", |e| sent_count(e) > n);
-    e.extensions.masks_sent()[n].input.clone()
+    e.core.extensions.masks_sent()[n].input.clone()
 }
 fn sent_count(e: &Editor) -> usize {
-    e.extensions.masks_sent().len()
+    e.core.extensions.masks_sent().len()
 }
 
 /// The bytes the extension's requests hold in shared memory.
 fn leased(e: &Editor) -> u64 {
-    e.extensions.mask_ledger(ID).unwrap().in_use()
+    e.core.extensions.mask_ledger(ID).unwrap().in_use()
 }
 
 /// Whether the status line shows a selection running.
@@ -234,6 +235,7 @@ fn an_extensions_tiles_make_masks_as_select_subject_does() {
     let e = &mut f.editor;
     // Beside the bundled AI masks' tiles, which this host can't run.
     let names: Vec<String> = e
+        .core
         .extensions
         .mask_tiles()
         .into_iter()
@@ -253,7 +255,7 @@ fn an_extensions_tiles_make_masks_as_select_subject_does() {
     pump(e, "Blob", settled);
     assert!(!busy_row(e));
     let masks = &e.document.edit.recipe().masks;
-    assert_eq!(masks.len(), 1, "{}", e.messages.line());
+    assert_eq!(masks.len(), 1, "{}", e.core.messages.line());
     assert_eq!(masks[0].name, "Blob");
     assert!(!masks[0].components[0].invert);
     let b = raster(e, 0, 0);
@@ -262,7 +264,7 @@ fn an_extensions_tiles_make_masks_as_select_subject_does() {
         (source.feature.as_str(), source.model.as_str()),
         ("dev.rawmakase.masks/blob", "example-blob@1")
     );
-    let asked = &e.extensions.masks_sent()[0];
+    let asked = &e.core.extensions.masks_sent()[0];
     assert_eq!((b.width, b.height), (asked.image.width, asked.image.height));
     assert_eq!(
         source.input,
@@ -341,7 +343,10 @@ fn aiming_an_extensions_generator_sends_what_the_gestures_made() {
     let e = &mut f.editor;
     e.begin_aiming(tile(e, "Blob"));
     assert!(e.selection.prompting.is_some());
-    assert_eq!(e.messages.line(), "Click the blob, or drag a box around it");
+    assert_eq!(
+        e.core.messages.line(),
+        "Click the blob, or drag a box around it"
+    );
     // A box, then clicks: one prompt carrying the box and every click.
     e.prompt_box([0.8, 0.9], [0.2, 0.1]);
     // Clicks and boxes while it runs are ignored, not queued.
@@ -453,7 +458,7 @@ fn an_input_a_mask_generator_doesnt_take_is_refused_before_it_is_sent() {
         "{:?}",
         e.selection.failure
     );
-    assert!(e.extensions.masks_sent().is_empty());
+    assert!(e.core.extensions.masks_sent().is_empty());
     assert!(e.document.edit.recipe().masks.is_empty() && !busy_row(e));
     pump(e, "the buffers", |e| leased(e) == 0);
 }
@@ -474,7 +479,7 @@ fn a_generator_taking_neither_input_starts_nothing() {
     e.request_selection(request.clone());
     e.begin_aiming(request);
     assert!(e.selection.prompting.is_none() && settled(e));
-    assert!(e.extensions.masks_sent().is_empty());
+    assert!(e.core.extensions.masks_sent().is_empty());
     assert!(e.document.edit.recipe().masks.is_empty());
 }
 
@@ -548,7 +553,7 @@ fn an_extensions_failures_and_stale_answers_record_nothing() {
     pump(e, "the answer after Undo", settled);
     assert!(e.document.edit.recipe().masks.is_empty());
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "The masks changed while selecting; nothing was added"
     );
 
@@ -622,20 +627,20 @@ fn a_generator_set_up_then_disabled_keeps_its_saved_masks() {
     // Download sends `mask.setup`; its progress shows, and Cancel stops it.
     e.setup_generator(&offer);
     pump(e, "the setup's progress", |e| {
-        e.extensions.mask_setup(ID, "setup")
+        e.core.extensions.mask_setup(ID, "setup")
             == Some(&mask_generator::Setup::Running {
                 done: Some(0.5),
                 text: Some("Halfway".into()),
             })
     });
     draw_masking_panel(e);
-    e.extensions.cancel_mask_setup(ID, "setup");
-    assert_eq!(e.extensions.mask_setup(ID, "setup"), None);
+    e.core.extensions.cancel_mask_setup(ID, "setup");
+    assert_eq!(e.core.extensions.mask_setup(ID, "setup"), None);
     // Download again, and once it is done the selection goes on by itself.
     e.setup_generator(&offer);
     pump(e, "the setup to start", |e| {
         matches!(
-            e.extensions.mask_setup(ID, "setup"),
+            e.core.extensions.mask_setup(ID, "setup"),
             Some(mask_generator::Setup::Running { done: Some(_), .. })
         )
     });
@@ -656,7 +661,8 @@ fn a_generator_set_up_then_disabled_keeps_its_saved_masks() {
     assert!(settled(e) && !busy_row(e));
     assert!(e.selection.prompting.is_none());
     assert!(
-        e.extensions
+        e.core
+            .extensions
             .mask_tiles()
             .iter()
             .all(|(o, _)| o.extension != ID)
@@ -706,7 +712,6 @@ fn a_generator_set_up_then_disabled_keeps_its_saved_masks() {
 
 fn draw_masking_panel(e: &mut Editor) {
     let ctx = e.context.clone();
-    let frame = e.begin_edit_frame();
     let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -718,10 +723,7 @@ fn draw_masking_panel(e: &mut Editor) {
         |ui| e.mask_panel(ui),
     );
     output.textures_delta.clear();
-    e.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
+    e.reconcile_view();
 }
 
 /// An event of the selection thread's own test jobs, which nothing applies:
@@ -734,7 +736,7 @@ fn nothing() -> crate::app::worker::Event {
 /// returned sender is dropped: what is queued after waits.
 fn hold_worker(e: &mut Editor) -> std::sync::mpsc::Sender<()> {
     let (release, held) = std::sync::mpsc::channel::<()>();
-    let (tx, ctx) = (e.tx.clone(), e.context.clone());
+    let (tx, wake) = (e.tx.clone(), e.core.wake.clone());
     e.selection.worker.call(
         move || {
             let _ = held.recv_timeout(Duration::from_secs(20));
@@ -742,7 +744,7 @@ fn hold_worker(e: &mut Editor) -> std::sync::mpsc::Sender<()> {
         },
         nothing,
         tx,
-        ctx,
+        wake,
     );
     release
 }
@@ -751,7 +753,7 @@ fn hold_worker(e: &mut Editor) -> std::sync::mpsc::Sender<()> {
 /// handles what they sent and runs a frame.
 fn drain_worker(e: &mut Editor) {
     let (done, ran) = std::sync::mpsc::channel();
-    let (tx, ctx) = (e.tx.clone(), e.context.clone());
+    let (tx, ctx, wake) = (e.tx.clone(), e.context.clone(), e.core.wake.clone());
     e.selection.worker.call(
         move || {
             let _ = done.send(());
@@ -759,7 +761,7 @@ fn drain_worker(e: &mut Editor) {
         },
         nothing,
         tx,
-        ctx.clone(),
+        wake,
     );
     ran.recv_timeout(Duration::from_secs(20))
         .expect("the selection thread ran its jobs");
@@ -787,7 +789,7 @@ fn an_extension_stopped_in_any_phase_of_a_request_voids_it() {
     let (folder, data) = (f.folder.clone(), f.data.clone());
     let e = &mut f.editor;
     // The extension's ledger, by its id, whatever entry it has.
-    let ledger = e.extensions.mask_ledger(ID).unwrap();
+    let ledger = e.core.extensions.mask_ledger(ID).unwrap();
     // Disabled while its input is being prepared: idle at once, and enabled
     // again before the preparation ends, nothing is sent or applied.
     let release = hold_worker(e);
@@ -798,7 +800,7 @@ fn an_extension_stopped_in_any_phase_of_a_request_voids_it() {
     e.set_extension_enabled(ID, true);
     drop(release);
     drain_worker(e);
-    assert!(e.extensions.masks_sent().is_empty());
+    assert!(e.core.extensions.masks_sent().is_empty());
     assert!(e.document.edit.recipe().masks.is_empty() && settled(e));
     assert_eq!(ledger.in_use(), 0);
 
@@ -806,10 +808,10 @@ fn an_extension_stopped_in_any_phase_of_a_request_voids_it() {
     // its raster is being kept: nothing is recorded.
     let manifest = folder.join(rawmakase_extensions::protocol::manifest::FILE);
     for change in ["disable", "uninstall", "reload"] {
-        let sent = e.extensions.masks_sent().len();
+        let sent = e.core.extensions.masks_sent().len();
         e.request_selection(tile(e, "Blob"));
         pump(e, "the request to be sent", |e| {
-            e.extensions.masks_sent().len() > sent
+            e.core.extensions.masks_sent().len() > sent
         });
         let release = hold_worker(e);
         pump(e, "the reply", answered);
@@ -840,7 +842,7 @@ fn an_extension_stopped_in_any_phase_of_a_request_voids_it() {
             _ => {}
         }
         assert!(
-            e.extensions.mask_ready(&offer(e, "Blob")).is_ok(),
+            e.core.extensions.mask_ready(&offer(e, "Blob")).is_ok(),
             "{change}"
         );
     }
@@ -875,7 +877,7 @@ fn a_setup_finished_after_its_mask_moved_doesnt_go_on() {
     e.setup_generator(&offer(e, "Setup"));
     pump(e, "the setup to start", |e| {
         matches!(
-            e.extensions.mask_setup(ID, "setup"),
+            e.core.extensions.mask_setup(ID, "setup"),
             Some(mask_generator::Setup::Running { done: Some(_), .. })
         )
     });
@@ -886,16 +888,20 @@ fn a_setup_finished_after_its_mask_moved_doesnt_go_on() {
         },
     );
     let flat = e.document.edit.recipe().masks[0].clone();
-    let sent = e.extensions.masks_sent().len();
+    let sent = e.core.extensions.masks_sent().len();
     std::fs::write(folder.join("finish-setup"), b"").unwrap();
     pump(e, "the setup to finish", |e| {
-        e.extensions.mask_setup(ID, "setup").is_none() && e.selection.prompt.is_none()
+        e.core.extensions.mask_setup(ID, "setup").is_none() && e.selection.prompt.is_none()
     });
     assert!(settled(e));
-    assert_eq!(e.extensions.masks_sent().len(), sent, "not asked again");
+    assert_eq!(
+        e.core.extensions.masks_sent().len(),
+        sent,
+        "not asked again"
+    );
     assert_eq!(e.document.edit.recipe().masks, [flat]);
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "The masks changed while setting up. Start Setup again from the mask you want."
     );
 }
@@ -921,7 +927,7 @@ fn a_setup_finished_after_a_spot_was_added_goes_on() {
     e.setup_generator(&offer(e, "Setup"));
     pump(e, "the setup to start", |e| {
         matches!(
-            e.extensions.mask_setup(ID, "setup"),
+            e.core.extensions.mask_setup(ID, "setup"),
             Some(mask_generator::Setup::Running { done: Some(_), .. })
         )
     });
@@ -940,10 +946,10 @@ fn a_setup_finished_after_a_spot_was_added_goes_on() {
     });
     std::fs::write(folder.join("finish-setup"), b"").unwrap();
     pump(e, "the setup to finish", |e| {
-        e.extensions.mask_setup(ID, "setup").is_none() && e.selection.prompt.is_none()
+        e.core.extensions.mask_setup(ID, "setup").is_none() && e.selection.prompt.is_none()
     });
     assert_ne!(
-        e.messages.line(),
+        e.core.messages.line(),
         "The masks changed while setting up. Start Setup again from the mask you want."
     );
     pump(e, "the selection", settled);
@@ -1069,7 +1075,7 @@ fn switching_tools_while_a_setup_runs_drops_the_aiming_it_would_resume() {
     e.setup_generator(&offer(e, "Setup"));
     pump(e, "the setup to start", |e| {
         matches!(
-            e.extensions.mask_setup(ID, "setup"),
+            e.core.extensions.mask_setup(ID, "setup"),
             Some(mask_generator::Setup::Running { done: Some(_), .. })
         )
     });
@@ -1086,17 +1092,17 @@ fn switching_tools_while_a_setup_runs_drops_the_aiming_it_would_resume() {
         })
     ));
     // The download finishes, and nothing takes Crop away.
-    let sent = e.extensions.masks_sent().len();
+    let sent = e.core.extensions.masks_sent().len();
     std::fs::write(folder.join("finish-setup"), b"").unwrap();
     pump(e, "the setup to finish", |e| {
-        e.extensions.mask_setup(ID, "setup").is_none() && e.selection.prompt.is_none()
+        e.core.extensions.mask_setup(ID, "setup").is_none() && e.selection.prompt.is_none()
     });
     e.background(&ctx);
     assert_eq!(e.view.tool(), tool);
     assert!(e.selection.prompting.is_none());
-    assert_eq!(e.extensions.masks_sent().len(), sent, "nothing sent");
+    assert_eq!(e.core.extensions.masks_sent().len(), sent, "nothing sent");
     assert_eq!(mask(e), saved);
-    assert_eq!(e.messages.line(), "the Example model installed");
+    assert_eq!(e.core.messages.line(), "the Example model installed");
     // Set up, it aims at once the next time.
     e.begin_refining(0, 0);
     assert!(e.selection.prompting.is_some());
@@ -1121,7 +1127,7 @@ fn a_setup_finishing_before_the_pass_that_would_drop_its_aiming_leaves_the_tool(
     e.setup_generator(&offer(e, "Setup"));
     pump(e, "the setup to start", |e| {
         matches!(
-            e.extensions.mask_setup(ID, "setup"),
+            e.core.extensions.mask_setup(ID, "setup"),
             Some(mask_generator::Setup::Running { done: Some(_), .. })
         )
     });
@@ -1129,10 +1135,10 @@ fn a_setup_finishing_before_the_pass_that_would_drop_its_aiming_leaves_the_tool(
     // pass's cleanup has seen the switch.
     let tool = crate::app::develop::state::Tool::Crop;
     e.view.toggle(tool);
-    let sent = e.extensions.masks_sent().len();
+    let sent = e.core.extensions.masks_sent().len();
     std::fs::write(folder.join("finish-setup"), b"").unwrap();
     pump(e, "the setup to finish", |e| {
-        e.extensions.mask_setup(ID, "setup").is_none() && e.selection.prompt.is_none()
+        e.core.extensions.mask_setup(ID, "setup").is_none() && e.selection.prompt.is_none()
     });
     assert_eq!(e.view.tool(), tool);
     assert!(e.selection.prompting.is_none());
@@ -1141,9 +1147,9 @@ fn a_setup_finishing_before_the_pass_that_would_drop_its_aiming_leaves_the_tool(
     e.background(&ctx);
     assert_eq!(e.view.tool(), tool);
     assert!(e.selection.prompting.is_none());
-    assert_eq!(e.extensions.masks_sent().len(), sent, "nothing sent");
+    assert_eq!(e.core.extensions.masks_sent().len(), sent, "nothing sent");
     assert!(e.document.edit.recipe().masks.is_empty());
-    assert_eq!(e.messages.line(), "the Example model installed");
+    assert_eq!(e.core.messages.line(), "the Example model installed");
 }
 
 /// A setup asked for by an aimed click doesn't aim again once done when
@@ -1168,23 +1174,23 @@ fn a_setup_finished_after_masking_was_left_and_opened_again_doesnt_aim() {
     e.setup_generator(&offer(e, "Setup"));
     pump(e, "the setup to start", |e| {
         matches!(
-            e.extensions.mask_setup(ID, "setup"),
+            e.core.extensions.mask_setup(ID, "setup"),
             Some(mask_generator::Setup::Running { done: Some(_), .. })
         )
     });
     // Crop and back to Masking, before any pass's cleanup has run.
     e.view.toggle(Tool::Crop);
     e.view.toggle(Tool::Mask);
-    let sent = e.extensions.masks_sent().len();
+    let sent = e.core.extensions.masks_sent().len();
     std::fs::write(folder.join("finish-setup"), b"").unwrap();
     pump(e, "the setup to finish", |e| {
-        e.extensions.mask_setup(ID, "setup").is_none() && e.selection.prompt.is_none()
+        e.core.extensions.mask_setup(ID, "setup").is_none() && e.selection.prompt.is_none()
     });
     let ctx = e.context.clone();
     e.background(&ctx);
     assert!(e.view.is(Tool::Mask));
     assert!(e.selection.prompting.is_none(), "aiming began again");
-    assert_eq!(e.extensions.masks_sent().len(), sent, "nothing sent");
+    assert_eq!(e.core.extensions.masks_sent().len(), sent, "nothing sent");
 }
 
 /// A program that keeps working on selections the user cancelled, past the
@@ -1198,16 +1204,18 @@ fn cancelling_selections_a_slow_program_finishes_late_never_fails_it() {
     let mut f = fixture(0.71);
     let folder = f.folder.clone();
     let e = &mut f.editor;
-    e.extensions.set_lease_grace(Duration::from_millis(200));
+    e.core
+        .extensions
+        .set_lease_grace(Duration::from_millis(200));
     hold(&folder);
     for _ in 0..crate::app::extensions::CRASHES {
         e.request_selection(tile(e, "Late"));
         started(e, &folder);
         e.cancel_selection();
         pump(e, "the program to be ended", |e| {
-            !e.extensions.get(ID).unwrap().running()
+            !e.core.extensions.get(ID).unwrap().running()
         });
-        let x = e.extensions.get(ID).unwrap();
+        let x = e.core.extensions.get(ID).unwrap();
         assert!(!x.failed, "{:?}", x.errors);
     }
     assert_eq!(leased_after_end(e), 0);

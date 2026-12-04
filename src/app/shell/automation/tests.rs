@@ -386,7 +386,7 @@ mod integration_tests {
         );
         e.onboarding.visible = false;
         let (tx, rx) = mpsc::sync_channel(4);
-        e.controls = Hub::new(Settings::default(), rx);
+        e.core.controls = Hub::new(Settings::default(), rx);
         let (first, r1) = socket::test_request(vec![Msg::Command(Command::new(
             commands::Operation::Set(Param::Setting(ParameterId::Exposure), 1.),
         ))]);
@@ -411,7 +411,7 @@ mod integration_tests {
             None,
         );
         let (tx, rx) = mpsc::sync_channel(4);
-        e.controls = Hub::new(Settings::default(), rx);
+        e.core.controls = Hub::new(Settings::default(), rx);
         let (state, reply) =
             socket::test_request(vec![Msg::Command(Command::new(commands::Operation::State))]);
         tx.send(Msg::Request(state)).unwrap();
@@ -421,7 +421,7 @@ mod integration_tests {
             eframe::App::logic(&mut e, ctx, &mut eframe::Frame::_new_kittest());
         });
         assert!(reply.try_recv().unwrap().is_ok());
-        assert_eq!(e.core.catalog_work.as_deref(), Some("Reading"));
+        assert_eq!(e.core.catalog_work(), Some("Reading"));
     }
     #[test]
     fn a_wait_is_answered_when_it_holds_or_when_its_time_is_up() {
@@ -434,7 +434,7 @@ mod integration_tests {
             None,
         );
         let (tx, rx) = mpsc::sync_channel(4);
-        e.controls = Hub::new(Settings::default(), rx);
+        e.core.controls = Hub::new(Settings::default(), rx);
         let wait = |until, millis| {
             socket::test_request(vec![Msg::Command(Command::new(commands::Operation::Wait(
                 until,
@@ -476,13 +476,13 @@ mod integration_tests {
             env: Vec::new(),
             log: std::path::PathBuf::new(),
         };
-        e.extensions = crate::app::extensions::Host::start_for_tests(
+        e.core.extensions = crate::app::extensions::Host::start_for_tests(
             dir.path(),
             never,
             Duration::from_secs(30),
         );
         let (tx, rx) = mpsc::sync_channel(8);
-        e.controls = Hub::new(Settings::default(), rx);
+        e.core.controls = Hub::new(Settings::default(), rx);
         let send = |adapter: Option<&str>, operation| {
             let (request, reply) =
                 socket::test_request_from(vec![Msg::Command(Command::new(operation))], adapter);
@@ -534,7 +534,7 @@ mod integration_tests {
             None,
         );
         let (tx, rx) = mpsc::sync_channel(4);
-        e.controls = Hub::new(Settings::default(), rx);
+        e.core.controls = Hub::new(Settings::default(), rx);
         e.module = Module::Develop;
         let photo = crate::catalog::PhotoId(1);
         e.document.reset(Some(photo));
@@ -559,7 +559,7 @@ mod integration_tests {
         assert_eq!(reply.state.open_failed, Some(photo));
         assert!(!reply.state.loaded);
         // The reason stays the failure's when the status line moves on.
-        e.messages.note("Previews built");
+        e.core.messages.note("Previews built");
         assert_eq!(
             e.command_state().open_error.as_deref(),
             Some("Could not read the AVIF file")
@@ -581,7 +581,7 @@ mod integration_tests {
             None,
         );
         let (tx, rx) = mpsc::sync_channel(4);
-        e.controls = Hub::new(Settings { socket: true }, rx);
+        e.core.controls = Hub::new(Settings { socket: true }, rx);
         let (pending, answer) =
             socket::test_request(vec![Msg::Command(Command::new(commands::Operation::Wait(
                 commands::Until::Loaded(crate::catalog::PhotoId(1)),
@@ -725,9 +725,9 @@ fn device_operations_run_only_in_their_current_epoch() {
         .unwrap();
     assert_eq!(ran.applied, 1);
     assert!(
-        e.messages.line().starts_with("MIDI: "),
+        e.core.messages.line().starts_with("MIDI: "),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     // A new connection refuses the old one's.
     devices

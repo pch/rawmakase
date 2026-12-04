@@ -133,13 +133,13 @@ impl Editor {
                 format!("No catalog photo has ID {}", missing.0),
             ));
         }
-        if self.activity.is_busy() || self.command_modal() {
+        if self.core.activity.is_busy() || self.command_modal() {
             return Err(Error::new(
                 "busy",
                 "Close the dialog or wait for the current operation",
             ));
         }
-        self.automation.end_turn();
+        self.end_command_turn();
         self.finish_gesture();
         Ok(photos)
     }

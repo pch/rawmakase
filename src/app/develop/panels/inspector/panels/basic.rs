@@ -486,8 +486,9 @@ pub(in crate::app::develop::panels::inspector) fn show(
             if let Some(slider) = auto {
                 actions.push(Action::Auto(AutoKind::Slider(slider)));
             }
-            // Lightroom's threshold view while the slider is held with Alt; each
-            // frame that draws Develop clears it (`Editor::begin_develop_frame`).
+            // Lightroom's threshold view while the slider is held with Alt; when
+            // Develop's detail pass stops drawing it, `Editor::draw` clears
+            // `view.alt_view` (`src/app/shell/workspace.rs`).
             if event == SliderEvent::AltHeld
                 && let Some(side) = clipping::threshold_side(id)
             {

@@ -43,7 +43,7 @@ impl Editor {
     /// Constrains the crop to [`Self::crop_constraint`]; a Free crop is left as it is.
     pub(in crate::app) fn fit_aspect(&mut self) {
         if let Some(crop) = self.fitted_crop() {
-            self.document.edit.recipe_mut().crop = crop;
+            self.change_edit(None, |r| r.crop = crop);
         }
     }
     /// The crop [`Self::fit_aspect`] makes, when it changes it.
@@ -61,12 +61,12 @@ impl Editor {
     /// chosen the aspect stays unlocked, whatever the crop.
     ///
     /// [`ViewState::remember_aspect`]: crate::app::develop::state::ViewState::remember_aspect
-    pub(in crate::app) fn read_aspect(&mut self) {
+    pub(in crate::app) fn read_aspect(&mut self) -> bool {
         if !self.view.is(Tool::Crop) || self.view.aspect_read {
-            return;
+            return false;
         }
         let Some(photo) = self.crop_frame() else {
-            return;
+            return false;
         };
         self.view.aspect_read = true;
         let c = self.document.edit.recipe().crop;
@@ -77,18 +77,22 @@ impl Editor {
         if c == [0., 0., 1., 1.] && self.view.remember_aspect && !self.view.aspect_carried && !free
         {
             self.view.aspect = self.view.chosen_aspect;
-            if let Some(crop) = self.fitted_crop() {
+            if let Some(crop) = self.fitted_crop()
+                && crop != c
+            {
                 // A drag still held (R pressed mid-drag) is a step of its own first.
-                self.document.edit.finish_gesture();
+                self.finish_gesture();
                 self.document.edit.change(None, |r| r.crop = crop);
+                return true;
             }
-            return;
+            return false;
         }
         self.view.aspect = if free {
             crop::FREE
         } else {
             crop::aspect_shown(c, photo.into())
         };
+        false
     }
     /// What Develop's minimap shows: the photo, and the part in view, at any
     /// zoom (the 100% region the renderer draws exists only from 100% up).
@@ -175,7 +179,7 @@ impl Editor {
                     "Pick a photo in the Library to edit it"
                 },
                 egui::FontId::proportional(text::TITLE),
-                self.view.backdrop.text(&palette, Tone::FAINT),
+                crate::app::view::backdrop::text(self.view.backdrop, &palette, Tone::FAINT),
             );
             return;
         }
@@ -352,7 +356,7 @@ impl Editor {
         ui.painter().rect_filled(
             whole,
             0.,
-            self.view.backdrop.fill(&theme::palette(ui.ctx())),
+            crate::app::view::backdrop::fill(self.view.backdrop, &theme::palette(ui.ctx())),
         );
         // As in Lightroom, a right click around the photo chooses the backdrop.
         // On the photo too while no tool is open: nothing else takes it there,
@@ -785,9 +789,10 @@ impl Editor {
             let u = (pos.x - rect.left()) / rect.width();
             let v = (pos.y - rect.top()) / rect.height();
             let gains = develop::neutral_pick(&im, self.document.edit.recipe(), u, v);
-            let recipe = self.document.edit.recipe_mut();
-            recipe.pick_white_balance(gains, &im.metadata);
-            recipe.auto_white_balance = None;
+            self.change_edit(None, |recipe| {
+                recipe.pick_white_balance(gains, &im.metadata);
+                recipe.auto_white_balance = None;
+            });
             self.view.set_tool(Tool::None);
         }
         // The film base picker reads the decoded scan, which every photo shown has.
@@ -818,7 +823,8 @@ impl Editor {
                 let v = (pos.y - rect.top()) / rect.height();
                 self.start_point_color_sample(u, v);
             } else {
-                self.messages
+                self.core
+                    .messages
                     .warn("Wait for the preview to update, then pick again");
             }
         }
@@ -836,14 +842,19 @@ impl Editor {
                 .shown_color(pos, rect, region_rect, fit)
                 .filter(|_| current)
             {
-                Some(rgb) => match develop::pick_fringe(self.document.edit.recipe_mut(), rgb) {
-                    Some(_) => self.view.set_tool(Tool::None),
-                    None => {
-                        self.messages
-                            .warn("Cannot set the fringe color: click a purple or green fringe");
+                Some(rgb) => {
+                    let picked = self.change_edit(None, |r| develop::pick_fringe(r, rgb));
+                    match picked {
+                        Some(_) => self.view.set_tool(Tool::None),
+                        None => {
+                            self.core.messages.warn(
+                                "Cannot set the fringe color: click a purple or green fringe",
+                            );
+                        }
                     }
-                },
+                }
                 None => self
+                    .core
                     .messages
                     .warn("Wait for the preview to update, then pick again"),
             }
@@ -860,34 +871,18 @@ impl Editor {
                     rect.top() + c[3] * rect.height(),
                 ),
             );
-            for shade in [
-                Rect::from_min_max(rect.min, Pos2::new(rect.right(), cr.top())),
-                Rect::from_min_max(Pos2::new(rect.left(), cr.bottom()), rect.max),
-                Rect::from_min_max(
-                    Pos2::new(rect.left(), cr.top()),
-                    Pos2::new(cr.left(), cr.bottom()),
+            let mut crop_scene = crate::app::develop::tools::overlay_scene::OverlayScene::new();
+            crop_scene.push_crop_frame(
+                crate::app::develop::tools::overlay_scene::Rect2::from_min_max(
+                    [rect.min.x, rect.min.y],
+                    [rect.max.x, rect.max.y],
                 ),
-                Rect::from_min_max(
-                    Pos2::new(cr.right(), cr.top()),
-                    Pos2::new(rect.right(), cr.bottom()),
+                crate::app::develop::tools::overlay_scene::Rect2::from_min_max(
+                    [cr.min.x, cr.min.y],
+                    [cr.max.x, cr.max.y],
                 ),
-            ] {
-                ui.painter()
-                    .rect_filled(shade, 0., Color32::from_black_alpha(140));
-            }
-            // A dark edge outside the white one, so the frame shows on a bright photo.
-            ui.painter().rect_stroke(
-                cr,
-                0.,
-                Stroke::new(1., Color32::from_black_alpha(110)),
-                egui::StrokeKind::Outside,
             );
-            ui.painter().rect_stroke(
-                cr,
-                0.,
-                Stroke::new(1., Color32::WHITE),
-                egui::StrokeKind::Inside,
-            );
+            overlay::paint_scene(ui.painter(), &crop_scene);
             self.crop_guides_ui(ui, cr, rect);
             let on_screen = [cr.left(), cr.top(), cr.right(), cr.bottom()];
             // What a press takes, or what the drag holds: before the drag starts, what is
@@ -948,27 +943,37 @@ impl Editor {
                     && let Some(p) = pointer
                 {
                     let (angle, crop) = turn.follow(p.into(), rect.size().into());
-                    let r = self.document.edit.recipe_mut();
-                    if angle != r.straighten || crop != r.crop {
-                        crate::model::edit::change_setting(
-                            r,
-                            crate::model::params::ParameterId::Straighten,
-                            None,
+                    let cur = self.document.edit.recipe();
+                    if angle != cur.straighten || crop != cur.crop {
+                        let step = straighten::ruler_step(angle);
+                        self.edit_gesture(
+                            crate::app::develop::gestures::id::CROP_DRAG,
+                            crate::app::develop::gestures::HoldKind::Pointer,
+                            Some(step),
                             |r| {
-                                r.straighten = angle;
-                                r.crop = crop;
+                                crate::model::edit::change_setting(
+                                    r,
+                                    crate::model::params::ParameterId::Straighten,
+                                    None,
+                                    |r| {
+                                        r.straighten = angle;
+                                        r.crop = crop;
+                                    },
+                                );
                             },
                         );
-                        self.document
-                            .edit
-                            .name_next_step(straighten::ruler_step(angle));
                     }
                 } else if let Some(drag) = self.view.crop_drag.as_mut() {
                     let moved = response.total_drag_delta().unwrap_or_default();
                     drag.follow_modifiers(alt, shift, c, moved.into());
                     let drag = *drag;
-                    self.document.edit.recipe_mut().crop =
-                        drag.crop(moved.into(), rect.size().into(), ratio);
+                    let next_crop = drag.crop(moved.into(), rect.size().into(), ratio);
+                    self.edit_gesture(
+                        crate::app::develop::gestures::id::CROP_DRAG,
+                        crate::app::develop::gestures::HoldKind::Pointer,
+                        None,
+                        |r| r.crop = next_crop,
+                    );
                 }
             }
             if held
@@ -981,6 +986,7 @@ impl Editor {
             if response.drag_stopped() {
                 self.view.crop_drag = None;
                 self.view.crop_turn = None;
+                self.release_gesture(crate::app::develop::gestures::id::CROP_DRAG);
             }
             // As in Lightroom, a double-click inside the crop applies it, as Enter
             // does. Not on a handle or a side, nor outside the crop where a drag turns
@@ -1071,13 +1077,10 @@ impl Editor {
             return;
         }
         let painter = ui.painter().with_clip_rect(crop);
-        for line in self.crop_guide_lines(crop.size().into()) {
-            let points: Vec<Pos2> = line.iter().map(|&p| crop.min + Vec2::from(p)).collect();
-            painter.add(egui::Shape::line(
-                points,
-                Stroke::new(1., Color32::from_white_alpha(110)),
-            ));
-        }
+        let lines = self.crop_guide_lines(crop.size().into());
+        let mut scene = crate::app::develop::tools::overlay_scene::OverlayScene::new();
+        scene.push_guide_grid([crop.min.x, crop.min.y], &lines, 110);
+        overlay::paint_scene(&painter, &scene);
     }
     /// The lines the crop guides draw over a crop `size` across, from its top-left corner:
     /// a grid while the Straighten ruler is drawn or the photo is turned, as in
@@ -1130,15 +1133,15 @@ impl Editor {
             if let Some(angle) = straighten::ruler_angle(from.into(), to.into(), current, MIN_RULER)
                 && angle != current
             {
-                crate::model::edit::change_setting(
-                    self.document.edit.recipe_mut(),
-                    crate::model::params::ParameterId::Straighten,
-                    None,
-                    |r| r.straighten = angle,
-                );
-                self.document
-                    .edit
-                    .name_next_step(straighten::ruler_step(angle));
+                let step = straighten::ruler_step(angle);
+                self.change_edit(Some(step), |r| {
+                    crate::model::edit::change_setting(
+                        r,
+                        crate::model::params::ParameterId::Straighten,
+                        None,
+                        |r| r.straighten = angle,
+                    );
+                });
             }
         }
         true
@@ -1637,10 +1640,13 @@ impl crate::app::Editor {
             Part::Region(_) => (Slot::OverlayRegion, Slot::OverlayWhole),
             Part::Whole(_) => (Slot::OverlayWhole, Slot::OverlayRegion),
         };
-        self.hdr_preview
+        self.egui_views.hdr_slots[slot.lane()] = true;
+        self.core
+            .hdr_preview
             .request(slot, due.key.clone(), due.image.clone());
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
         let shown = self
+            .core
             .hdr_preview
             .frame(slot, &due.key)
             .and_then(|frame| self.presentation.hdr_texture(slot, &frame));
@@ -1648,9 +1654,10 @@ impl crate::app::Editor {
         // coarser, rather than none. Not under the region's own: its clear pixels
         // would show the coarser colors through.
         if let Some(under) = &due.under {
-            self.hdr_preview.keep(other);
+            self.egui_views.hdr_slots[other.lane()] = true;
             if shown.is_none()
                 && let Some(id) = self
+                    .core
                     .hdr_preview
                     .frame(other, under)
                     .and_then(|frame| self.presentation.hdr_texture(other, &frame))
@@ -1755,9 +1762,9 @@ impl crate::app::Editor {
             },
             Ok(due) => {
                 let (slot, _) = due.slots(side);
-                match self.hdr_preview.failure(slot, &due.key) {
+                match self.core.hdr_preview.failure(slot, &due.key) {
                     Some(e) => Presentation::Failed(e.to_owned()),
-                    None if self.hdr_preview.shows(slot, &due.key) => Presentation::Hdr {
+                    None if self.core.hdr_preview.shows(slot, &due.key) => Presentation::Hdr {
                         stops: self.view.hdr_display.headroom.log2(),
                     },
                     None => Presentation::Rendering,
@@ -1768,8 +1775,8 @@ impl crate::app::Editor {
     /// Draws the HDR master of one side of the viewport over its SDR rendition when
     /// it is `due`: the photo drawn at `rect` with geometry `g`, and, over it, its
     /// 100% region. Each draws once its preview for exactly this edit, part and
-    /// headroom is there; the SDR rendition shows until then. What a side leaves
-    /// unused is released when the frame ends ([`crate::app::develop::hdr_preview::HdrPreview::sweep`]). Asks for EDR (`ViewState::hdr_shown`) whenever a master is due and
+    /// headroom is there; the SDR rendition shows until then. Unused slots are
+    /// released via [`crate::app::develop::hdr_preview::HdrPreview::sync_slots`]. Asks for EDR (`ViewState::hdr_shown`) whenever a master is due and
     /// hasn't failed.
     pub(in crate::app) fn hdr_preview_ui(
         &mut self,
@@ -1794,21 +1801,25 @@ impl crate::app::Editor {
             return;
         }
         let (slot, other) = due.slots(side);
-        self.hdr_preview
+        self.egui_views.hdr_slots[slot.lane()] = true;
+        self.core
+            .hdr_preview
             .request(slot, due.key.clone(), due.image.clone());
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
         // The SDR rendition's own region is drawn over its whole photo; an HDR one
         // under it would hide it. So the whole photo's preview shows under a region
         // only with the region's.
         let shown = self
+            .core
             .hdr_preview
             .frame(slot, &due.key)
             .and_then(|frame| self.presentation.hdr_texture(slot, &frame));
         // Under a region the GPU's whole photo may already show; then not the CPU's.
         if let Some(under) = due.under.as_ref().filter(|_| !gpu.whole) {
-            self.hdr_preview.keep(other);
+            self.egui_views.hdr_slots[other.lane()] = true;
             if shown.is_some()
                 && let Some(id) = self
+                    .core
                     .hdr_preview
                     .frame(other, under)
                     .and_then(|frame| self.presentation.hdr_texture(other, &frame))
@@ -1826,7 +1837,7 @@ impl crate::app::Editor {
         }
         // EDR stays on while an edit's preview is re-rendered: macOS ramps the
         // display's headroom when it is switched, and the next preview needs it.
-        if self.hdr_preview.failure(slot, &due.key).is_none() {
+        if self.core.hdr_preview.failure(slot, &due.key).is_none() {
             self.view.hdr_shown = true;
         }
     }

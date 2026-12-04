@@ -70,10 +70,8 @@ fn v_converts_to_black_and_white_with_the_auto_mix_as_one_step() {
 
     // The B&W panel's Auto brings back the Auto mix after a slider moved, as one step.
     editor.redo();
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.setup_mut().effects.gray_mix[3] = 0.6
-    });
-    in_edit_frame(&ctx, &mut editor, Editor::auto_black_white_mix);
+    editor.change_edit(None, |r| r.effects.gray_mix[3] = 0.6);
+    editor.auto_black_white_mix();
     assert_eq!(editor.document.edit.recipe().effects.gray_mix, auto);
     let (steps, applied) = editor.document.edit.history().steps();
     assert_eq!(applied, 3);
@@ -134,9 +132,7 @@ fn converting_while_the_photo_decodes_waits_for_its_auto_mix() {
     );
     in_edit_frame(&ctx, &mut editor, Editor::toggle_treatment);
     editor.document.set_image(image);
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.setup_mut().exposure = 0.3
-    });
+    editor.change_edit(None, |r| r.exposure = 0.3);
     assert!(!editor.document.edit.recipe().effects.monochrome);
     editor.finish_pending_treatment();
     assert!(!editor.document.edit.recipe().effects.monochrome);
@@ -148,11 +144,9 @@ fn converting_while_the_photo_decodes_waits_for_its_auto_mix() {
     );
     let before_exposure = editor.document.edit.recipe().exposure;
     in_edit_frame(&ctx, &mut editor, Editor::toggle_treatment);
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.setup_mut().exposure = 0.5
-    });
+    editor.change_edit(None, |r| r.exposure = 0.5);
     // Undone again before it decodes: the request still lapsed.
-    in_edit_frame(&ctx, &mut editor, Editor::undo);
+    editor.undo();
     assert_eq!(editor.document.edit.recipe().exposure, before_exposure);
     editor.document.set_image(image);
     editor.finish_pending_treatment();

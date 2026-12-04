@@ -5,10 +5,10 @@
 //! or removes it when all have it. The arrow shows the photos with it. Its
 //! menus create, rename and delete keywords and purge the unused ones, each
 //! one step of the shared undo log.
+use super::Library;
 use super::descriptive::DescriptiveEdit;
 use super::facets::Attribute;
 use super::rows::{ROW, VALUE_GRAY, filled_edit, paint_truncated};
-use super::{Library, Place};
 use crate::app::ui::design::text;
 use crate::app::ui::design::{self, Tone, button, inset, size, space};
 use crate::app::ui::theme;
@@ -56,24 +56,7 @@ enum ListDialog {
     },
 }
 
-/// A change to the Keyword List, for the shared undo log.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct KeywordCommand {
-    /// Orders it among other changes made in the same frame.
-    pub sequence: u64,
-    pub change: crate::catalog::KeywordChange,
-    pub place: Place,
-    /// What changed, as the status line said it.
-    pub summary: String,
-}
-impl KeywordCommand {
-    /// Takes photo `id` out of the command; it always keeps the keywords.
-    pub(in crate::app) fn forget_photo(&mut self, id: crate::catalog::PhotoId) {
-        self.change.before.forget_photo(id);
-        self.change.after.forget_photo(id);
-        self.place.forget_photo(id);
-    }
-}
+pub(crate) use super::undo_commands::KeywordCommand;
 
 /// One row of the tree as drawn.
 #[derive(Debug, PartialEq)]
@@ -403,7 +386,7 @@ impl Library {
                 self.fields.reload();
                 if committed.value.before != committed.value.after {
                     self.messages.note(summary.to_string());
-                    self.keyword_done.push(KeywordCommand {
+                    self.changes.keyword.push(KeywordCommand {
                         sequence: crate::app::shell::undo::sequence(),
                         change: committed.value,
                         place: self.place(),
@@ -431,7 +414,7 @@ impl Library {
     }
     /// The Keyword List changes made since the last call, for the undo log.
     pub(in crate::app) fn take_keyword_done(&mut self) -> Vec<KeywordCommand> {
-        std::mem::take(&mut self.keyword_done)
+        self.changes.take_keyword()
     }
     /// Whether one of the panel's windows is open.
     pub(in crate::app) fn keyword_list_dialog_open(&self) -> bool {

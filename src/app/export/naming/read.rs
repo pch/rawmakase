@@ -14,7 +14,6 @@
 use crate::app::worker::Event;
 use crate::export_settings::{CameraNames, FileFacts, NameFields, Needs};
 use crate::metadata::PhotoInfo;
-use eframe::egui;
 use std::path::PathBuf;
 use std::sync::{
     Arc,
@@ -134,7 +133,12 @@ impl NameRead {
 
     /// Reads `photos` on a worker, which sends [`Event::NamesRead`] with this
     /// read's request id; any read under way is cancelled.
-    pub(crate) fn start(&mut self, photos: Vec<ToRead>, events: Sender<Event>, ctx: egui::Context) {
+    pub(crate) fn start(
+        &mut self,
+        photos: Vec<ToRead>,
+        events: Sender<Event>,
+        wake: crate::app::shell::host::Wake,
+    ) {
         self.cancel();
         let request = READS.fetch_add(1, Ordering::Relaxed);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -146,10 +150,10 @@ impl NameRead {
             total: photos.len(),
         };
         let reader = self.reader.clone();
-        let repaint = ctx.clone();
+        let repaint = wake.clone();
         crate::app::task::spawn(
             events,
-            ctx,
+            wake,
             move |events| {
                 let mut read = Vec::with_capacity(photos.len());
                 for photo in &photos {
@@ -159,7 +163,7 @@ impl NameRead {
                     }
                     read.push(reader(photo));
                     done.fetch_add(1, Ordering::Relaxed);
-                    repaint.request_repaint();
+                    repaint();
                 }
                 let _ = events.send(Event::NamesRead {
                     request,
@@ -490,7 +494,7 @@ mod tests {
     #[test]
     fn a_completion_is_only_its_own_readers() {
         let (tx, events) = mpsc::channel();
-        let ctx = egui::Context::default();
+        let wake = crate::app::shell::host::noop_wake();
         let photo = || ToRead {
             path: PathBuf::from("a.ARW"),
             standalone: false,
@@ -499,12 +503,12 @@ mod tests {
         };
         let mut first = NameRead::default();
         first.set_reader(Arc::new(|_: &ToRead| Ok(FileFields::default())));
-        first.start(vec![photo()], tx.clone(), ctx.clone());
+        first.start(vec![photo()], tx.clone(), wake.clone());
         let (request, read) = completion(&events);
         first.cancel();
         let mut second = NameRead::default();
         second.set_reader(Arc::new(|_: &ToRead| Ok(FileFields::default())));
-        second.start(vec![photo()], tx, ctx);
+        second.start(vec![photo()], tx, wake);
         assert_eq!(second.finished(request, read), None);
         assert!(matches!(second.status(), Status::Reading { .. }));
         let (request, read) = completion(&events);

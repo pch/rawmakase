@@ -52,10 +52,13 @@ fn a_render_overtaken_by_an_edit_still_shows_with_its_own_settings() {
         true,
     );
     // Only the results sent here arrive: the renderer takes a job and holds it.
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(40., 40.);
     e.schedule();
     let first = e.preview.task.id();
@@ -67,11 +70,9 @@ fn a_render_overtaken_by_an_edit_still_shows_with_its_own_settings() {
     // Many changes while the first still renders, as on a slow GPU:
     // those replaced before the renderer took them are forgotten, not the first.
     for i in 0..30 {
-        in_edit_frame(&ctx, &mut e, |e| {
-            e.document.edit.recipe_mut().exposure = 0.5 + i as f32 / 100.
-        });
+        e.change_edit(None, |r| r.exposure = 0.5 + i as f32 / 100.);
     }
-    in_edit_frame(&ctx, &mut e, |e| e.document.edit.recipe_mut().exposure = 1.);
+    e.change_edit(None, |r| r.exposure = 1.);
     let second = e.preview.task.id();
     assert!(second > first);
     assert_eq!(e.preview.overtaken.len(), 1);
@@ -120,7 +121,7 @@ fn a_render_overtaken_by_an_edit_still_shows_with_its_own_settings() {
     // So does an edit of another document of the same decoded photo.
     let running = e.preview.task.id();
     e.document.catalog_photo = Some(PhotoId(7));
-    in_edit_frame(&ctx, &mut e, |e| e.document.edit.recipe_mut().exposure = 2.);
+    e.change_edit(None, |r| r.exposure = 2.);
     e.tx.send(rendered(running, "another document")).unwrap();
     e.events(&ctx);
     assert_eq!(e.preview.status, "second");
@@ -144,10 +145,13 @@ fn only_the_latest_render_becomes_the_library_thumbnail() -> anyhow::Result<()> 
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     let library = library::Library::load(&path, ctx.clone())?;
     let photo = library.session.photos()[0].id;
     e.library = Some(Box::new(library));
@@ -160,7 +164,7 @@ fn only_the_latest_render_becomes_the_library_thumbnail() -> anyhow::Result<()> 
         taken.recv_timeout(std::time::Duration::from_secs(5)),
         Ok(first)
     );
-    in_edit_frame(&ctx, &mut e, |e| e.document.edit.recipe_mut().exposure = 1.);
+    e.change_edit(None, |r| r.exposure = 1.);
     let second = e.preview.task.id();
     let rendered = |id, status: &str| Event::Rendered {
         id,
@@ -211,10 +215,13 @@ fn develop_renders_with_ai_denoise_are_kept_apart_from_plain_previews() -> anyho
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     let mut library = library::Library::load(&path, ctx.clone())?;
     let sent = library.detach_edited_previews();
     let photo = library.session.photos()[0].id;
@@ -223,9 +230,7 @@ fn develop_renders_with_ai_denoise_are_kept_apart_from_plain_previews() -> anyho
     e.document.opened_at(photos.join("a.RAF"));
     e.document.image_file = e.document.file.clone();
     e.view.viewport = Vec2::new(40., 40.);
-    in_edit_frame(&ctx, &mut e, |e| {
-        e.document.edit.recipe_mut().switch_ai_denoise(true)
-    });
+    e.change_edit(None, |r| r.switch_ai_denoise(true));
     let source = develop::AiSource::recover((*image).clone(), rawmakase_cancel::Cancel::NEVER)?;
     let render = |e: &mut Editor| {
         e.schedule();
@@ -690,10 +695,13 @@ fn a_region_overtaken_by_a_pan_still_shows_where_it_was_rendered() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.preview.texture = Some(
         ctx.load_texture(
             "photo",
@@ -794,10 +802,10 @@ fn ai_denoise_model_events_reach_its_own_installer() {
     ))))
     .unwrap();
     e.events(&ctx);
-    assert_eq!(e.ai_denoise_model.failure(), Some("timed out"));
+    assert_eq!(e.core.ai_denoise_model.failure(), Some("timed out"));
     e.tx.send(Event::ModelRemoved(Ok(()))).unwrap();
     e.events(&ctx);
-    assert_eq!(e.messages.line(), "AI Denoise model removed");
+    assert_eq!(e.core.messages.line(), "AI Denoise model removed");
 }
 
 /// An After render's result, of the whole photo.
@@ -843,8 +851,11 @@ fn editor_with_a_neighbour_waiting(
     let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/corpus/charts/synthetic-d65.dng");
     let cache = crate::decode_cache::DecodeCache::new(cache.into(), u64::MAX, "test");
-    task::wait_for(e.loader.stop().into(), std::time::Duration::from_secs(5));
-    e.loader = worker::Loader::new(
+    task::wait_for(
+        e.core.loader.stop().into(),
+        std::time::Duration::from_secs(5),
+    );
+    e.core.loader = worker::Loader::new(
         e.tx.clone(),
         e.core.wake.clone(),
         cache.clone(),
@@ -853,13 +864,18 @@ fn editor_with_a_neighbour_waiting(
             ..Default::default()
         },
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken, _) = std::sync::mpsc::channel();
     let (hold, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken, release);
+    e.core.renderer = worker::holding(taken, release);
     e.view.viewport = Vec2::new(40., 40.);
     let cached = crate::decode::FullSize::with_cache(&chart, e.session.demosaic, cache);
-    e.neighbour_prefetch.open(Some(chart), e.session.demosaic);
+    e.core
+        .neighbour_prefetch
+        .open(Some(chart), e.session.demosaic);
     (e, image, cached, hold)
 }
 
@@ -890,7 +906,7 @@ fn the_neighbour_is_decoded_ahead_after_the_first_full_size_render() {
     e.tx.send(after_render(e.preview.task.id(), worker::RenderStage::Fit))
         .unwrap();
     e.events(&ctx);
-    assert!(e.neighbour_prefetch.waiting().is_some());
+    assert!(e.core.neighbour_prefetch.waiting().is_some());
     // Nor is a reduced render of the full-size image that comes before its
     // own: the image's noise reduction is still to run.
     e.document.set_image(image);
@@ -899,13 +915,13 @@ fn the_neighbour_is_decoded_ahead_after_the_first_full_size_render() {
     e.tx.send(after_render(full, worker::RenderStage::Draft))
         .unwrap();
     e.events(&ctx);
-    assert!(e.neighbour_prefetch.waiting().is_some());
+    assert!(e.core.neighbour_prefetch.waiting().is_some());
     assert!(!cached.is_cached());
     // The full-size image's own render starts it, once.
     e.tx.send(after_render(full, worker::RenderStage::Fit))
         .unwrap();
     e.events(&ctx);
-    assert!(e.neighbour_prefetch.waiting().is_none());
+    assert!(e.core.neighbour_prefetch.waiting().is_none());
     assert!(decoded_ahead(&cached));
 }
 
@@ -924,7 +940,7 @@ fn the_neighbour_is_decoded_ahead_when_the_first_full_size_render_fails() {
     })
     .unwrap();
     e.events(&ctx);
-    assert!(e.neighbour_prefetch.waiting().is_none());
+    assert!(e.core.neighbour_prefetch.waiting().is_none());
     assert!(decoded_ahead(&cached));
 }
 
@@ -937,16 +953,17 @@ fn a_render_of_the_photo_left_starts_no_prefetch() {
     let (mut e, _, cached, _hold) = editor_with_a_neighbour_waiting(&ctx, dir.path());
     e.schedule();
     let left = e.preview.task.id();
-    let job_of_the_photo_left = e.neighbour_prefetch.waiting().map(|p| p.to_path_buf());
+    let job_of_the_photo_left = e.core.neighbour_prefetch.waiting().map(|p| p.to_path_buf());
     // The next photo starts opening, as `load_raw` does it: the last one's
     // renders no longer count, and its neighbour gives way to this one's.
     e.preview.clear_document();
-    e.neighbour_prefetch
+    e.core
+        .neighbour_prefetch
         .open(job_of_the_photo_left, e.session.demosaic);
     e.tx.send(after_render(left, worker::RenderStage::Fit))
         .unwrap();
     e.events(&ctx);
-    assert!(e.neighbour_prefetch.waiting().is_some());
+    assert!(e.core.neighbour_prefetch.waiting().is_some());
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(!cached.is_cached());
 }
@@ -963,10 +980,13 @@ fn a_turned_photo_shows_its_last_render_turned_until_the_new_one_lands() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(400., 400.);
     e.schedule();
     e.tx.send(Event::Rendered {
@@ -992,11 +1012,8 @@ fn a_turned_photo_shows_its_last_render_turned_until_the_new_one_lands() {
     e.events(&ctx);
     let texture = e.preview.texture.as_ref().expect("rendered").id();
     // The render for the turn is held: the landscape render is all there is.
-    in_edit_frame(&ctx, &mut e, |e| {
-        crate::model::orientation::turn(
-            e.document.edit.recipe_mut(),
-            crate::model::orientation::QuarterTurn::Right,
-        )
+    e.change_edit(None, |r| {
+        crate::model::orientation::turn(r, crate::model::orientation::QuarterTurn::Right)
     });
     let mut output = ctx.run_ui(
         egui::RawInput {
@@ -1041,10 +1058,13 @@ fn a_region_rendered_after_a_turn_shows_at_once() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     let rendered = |id, width: usize, height: usize| Event::Rendered {
         id,
         pane: worker::Pane::After,
@@ -1087,11 +1107,8 @@ fn a_region_rendered_after_a_turn_shows_at_once() {
     };
     e.set_zoom(1.);
     frame(&mut e);
-    in_edit_frame(&ctx, &mut e, |e| {
-        crate::model::orientation::turn(
-            e.document.edit.recipe_mut(),
-            crate::model::orientation::QuarterTurn::Right,
-        )
+    e.change_edit(None, |r| {
+        crate::model::orientation::turn(r, crate::model::orientation::QuarterTurn::Right)
     });
     assert!(
         matches!(
@@ -1124,10 +1141,13 @@ fn a_region_alone_is_drawn_turned_until_the_one_for_the_turn_lands() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     let frame = |e: &mut Editor| {
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -1171,11 +1191,8 @@ fn a_region_alone_is_drawn_turned_until_the_one_for_the_turn_lands() {
     e.events(&ctx);
     let region = e.preview.region.as_ref().expect("the region landed").id();
     assert!(e.preview.texture.is_none(), "no whole render");
-    in_edit_frame(&ctx, &mut e, |e| {
-        crate::model::orientation::turn(
-            e.document.edit.recipe_mut(),
-            crate::model::orientation::QuarterTurn::Right,
-        )
+    e.change_edit(None, |r| {
+        crate::model::orientation::turn(r, crate::model::orientation::QuarterTurn::Right)
     });
     // The pixels kept for the readout were sampled before the turn.
     e.preview.samples_recipe = None;
@@ -1208,10 +1225,13 @@ fn the_minimap_turns_its_picture_from_before_a_turn() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(400., 400.);
     e.schedule();
     e.tx.send(Event::Rendered {
@@ -1236,11 +1256,8 @@ fn the_minimap_turns_its_picture_from_before_a_turn() {
     .unwrap();
     e.events(&ctx);
     e.set_zoom(2.);
-    in_edit_frame(&ctx, &mut e, |e| {
-        crate::model::orientation::turn(
-            e.document.edit.recipe_mut(),
-            crate::model::orientation::QuarterTurn::Right,
-        )
+    e.change_edit(None, |r| {
+        crate::model::orientation::turn(r, crate::model::orientation::QuarterTurn::Right)
     });
     let crate::app::view::navigator::Photo { size, turns, .. } =
         e.navigator_view().0.expect("a minimap picture");
@@ -1257,10 +1274,13 @@ fn a_flip_leaves_the_region_drawn() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     let rendered = |id, width: usize, height: usize| Event::Rendered {
         id,
         pane: worker::Pane::After,
@@ -1305,11 +1325,8 @@ fn a_flip_leaves_the_region_drawn() {
     e.tx.send(rendered(e.preview.task.id(), 16, 16)).unwrap();
     e.events(&ctx);
     let region = e.preview.region.as_ref().expect("the region landed").id();
-    in_edit_frame(&ctx, &mut e, |e| {
-        crate::model::orientation::mirror(
-            e.document.edit.recipe_mut(),
-            crate::model::orientation::Mirror::Horizontal,
-        )
+    e.change_edit(None, |r| {
+        crate::model::orientation::mirror(r, crate::model::orientation::Mirror::Horizontal)
     });
     let output = frame(&mut e);
     assert!(
@@ -1319,11 +1336,8 @@ fn a_flip_leaves_the_region_drawn() {
             .any(|s| matches!(&s.shape, egui::epaint::Shape::Mesh(m) if m.texture_id == region)),
         "the region from before the flip is still drawn"
     );
-    in_edit_frame(&ctx, &mut e, |e| {
-        crate::model::orientation::turn(
-            e.document.edit.recipe_mut(),
-            crate::model::orientation::QuarterTurn::Right,
-        )
+    e.change_edit(None, |r| {
+        crate::model::orientation::turn(r, crate::model::orientation::QuarterTurn::Right)
     });
     let output = frame(&mut e);
     assert!(
@@ -1346,10 +1360,13 @@ fn the_minimap_thumbnail_counts_turns_from_the_edit_opened() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     let (generation, _) = e.document.start_load();
     let opened = Recipe {
         rotation: 1,
@@ -1367,11 +1384,8 @@ fn the_minimap_thumbnail_counts_turns_from_the_edit_opened() {
     })))
     .unwrap();
     e.events(&ctx);
-    in_edit_frame(&ctx, &mut e, |e| {
-        crate::model::orientation::turn(
-            e.document.edit.recipe_mut(),
-            crate::model::orientation::QuarterTurn::Right,
-        )
+    e.change_edit(None, |r| {
+        crate::model::orientation::turn(r, crate::model::orientation::QuarterTurn::Right)
     });
     e.view.viewport = Vec2::new(400., 400.);
     e.schedule();
@@ -1419,10 +1433,13 @@ fn a_turn_with_the_crop_tool_open_renders_the_library_thumbnail() -> anyhow::Res
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     let mut library = library::Library::load(&path, ctx.clone())?;
     let sent = library.detach_edited_previews();
     let photo = library.session.photos()[0].id;
@@ -1461,11 +1478,8 @@ fn a_turn_with_the_crop_tool_open_renders_the_library_thumbnail() -> anyhow::Res
     };
     render(&mut e);
     assert!(sent.render_tags().is_empty(), "the edit opened is shown");
-    in_edit_frame(&ctx, &mut e, |e| {
-        crate::model::orientation::turn(
-            e.document.edit.recipe_mut(),
-            crate::model::orientation::QuarterTurn::Right,
-        )
+    e.change_edit(None, |r| {
+        crate::model::orientation::turn(r, crate::model::orientation::QuarterTurn::Right)
     });
     render(&mut e);
     let turned = library::EditSource::saved(e.document.edit.recipe().clone());
@@ -1487,10 +1501,13 @@ fn the_vectorscope_follows_the_previews_frames() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(40., 40.);
     let before = e.preview.task.id();
     e.toggle_vectorscope();
@@ -1567,15 +1584,18 @@ fn a_render_of_a_view_left_mid_drag_never_shows() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(40., 40.);
     // Whites held with Alt: its threshold view's render is taken and runs.
     in_edit_frame(&ctx, &mut e, |e| {
         e.view.alt_view = Some(AltView::Threshold(ClipSide::Highlights));
-        e.document.edit.recipe_mut().whites = 0.2;
+        e.change_edit(None, |r| r.whites = 0.2);
     });
     let threshold = e.preview.task.id();
     assert_eq!(
@@ -1585,7 +1605,7 @@ fn a_render_of_a_view_left_mid_drag_never_shows() {
     // Alt let go while the slider moves on, in one frame.
     in_edit_frame(&ctx, &mut e, |e| {
         e.view.alt_view = None;
-        e.document.edit.recipe_mut().whites = 0.3;
+        e.change_edit(None, |r| r.whites = 0.3);
     });
     assert!(e.preview.task.id() > threshold);
     assert!(
@@ -1606,10 +1626,13 @@ fn a_render_of_a_view_left_in_a_panning_frame_never_shows() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(40., 40.);
     e.view.zoom.on = true;
     e.view.zoom.level = 4.;
@@ -1649,10 +1672,13 @@ fn leaving_develop_mid_view_renders_the_photo_again() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(40., 40.);
     in_edit_frame(&ctx, &mut e, |e| {
         e.view.alt_view = Some(AltView::Threshold(ClipSide::Highlights));
@@ -1687,10 +1713,13 @@ fn an_alt_views_whole_frame_goes_under_the_photos_first_region() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(40., 40.);
     let rendered = |id, stage| Event::Rendered {
         id,
@@ -1766,10 +1795,13 @@ fn a_render_asked_for_mid_frame_follows_the_view_the_frame_ends_with() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(40., 40.);
     let held = Some(AltView::Threshold(ClipSide::Highlights));
     in_edit_frame(&ctx, &mut e, |e| e.view.alt_view = held);
@@ -1795,10 +1827,13 @@ fn a_failed_render_after_an_alt_view_leaves_none_of_its_frames() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = worker::holding(taken_tx, release);
+    e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(40., 40.);
     let land = |e: &mut Editor, stage| {
         e.tx.send(Event::Rendered {
@@ -1864,7 +1899,8 @@ fn a_failed_render_after_an_alt_view_leaves_none_of_its_frames() {
             "the canvas says so, not that it is loading"
         );
         // Dismissing the top bar's error leaves the canvas saying it.
-        e.messages
+        e.core
+            .messages
             .settle(crate::app::shell::messages::Topic::Render);
         assert_eq!(e.placeholder_failure(), Some("Couldn't show this photo"));
     }
@@ -1875,9 +1911,7 @@ fn a_failed_render_after_an_alt_view_leaves_none_of_its_frames() {
         ..(*crate::app::testing::blue_image()).clone()
     });
     e.document.set_image(fast);
-    in_edit_frame(&ctx, &mut e, |e| {
-        e.document.edit.recipe_mut().exposure = 0.5
-    });
+    e.change_edit(None, |r| r.exposure = 0.5);
     fail(&mut e);
     assert_eq!(
         e.placeholder_failure(),
@@ -1886,9 +1920,7 @@ fn a_failed_render_after_an_alt_view_leaves_none_of_its_frames() {
     );
     // A frame of the photo ends it.
     e.document.set_image(crate::app::testing::blue_image());
-    in_edit_frame(&ctx, &mut e, |e| {
-        e.document.edit.recipe_mut().exposure = 0.6
-    });
+    e.change_edit(None, |r| r.exposure = 0.6);
     fail(&mut e);
     assert!(e.placeholder_failure().is_some());
     land(&mut e, worker::RenderStage::Fit);

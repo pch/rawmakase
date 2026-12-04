@@ -122,7 +122,7 @@ impl Editor {
     }
 
     pub(in crate::app) fn menu_state(&self, action: Action, ctx: &egui::Context) -> (bool, bool) {
-        let free = !self.activity.is_busy()
+        let free = !self.core.activity.is_busy()
             && !self.workspace_modal()
             && !self.core.close.is_confirming_work();
         let text = ctx.text_edit_focused();
@@ -133,9 +133,9 @@ impl Editor {
             Action::Close | Action::Fullscreen => true,
             // Like the sidebar's button, while a background task runs too.
             Action::ReportIssue => !self.workspace_modal() && !self.core.close.is_confirming_work(),
-            Action::Cut | Action::Copy | Action::Paste => text && !self.activity.is_busy(),
-            Action::Undo | Action::Redo if text => !self.activity.is_busy(),
-            Action::SelectAll if text => !self.activity.is_busy(),
+            Action::Cut | Action::Copy | Action::Paste => text && !self.core.activity.is_busy(),
+            Action::Undo | Action::Redo if text => !self.core.activity.is_busy(),
+            Action::SelectAll if text => !self.core.activity.is_busy(),
             Action::Undo => free && self.can_undo(),
             Action::Redo => free && self.can_redo(),
             Action::Preferences | Action::NewCatalog | Action::OpenCatalog | Action::Shortcuts => {
@@ -199,7 +199,7 @@ impl Editor {
             Action::Filmstrip => self.panel_shown(WorkspacePanel::Filmstrip),
             Action::Histogram => self.view.histogram_shown,
             Action::Vectorscope => self.view.vectorscope.shown,
-            Action::LightsOut => self.lights != crate::app::shell::lights::Lights::On,
+            Action::LightsOut => self.core.lights != crate::app::shell::lights::Lights::On,
             Action::Fullscreen => ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
             _ => false,
         };
@@ -297,7 +297,7 @@ impl Editor {
             }
             Action::Histogram => self.toggle_histogram(),
             Action::Vectorscope => self.toggle_vectorscope(),
-            Action::LightsOut => self.lights = self.lights.next(),
+            Action::LightsOut => self.core.lights = self.core.lights.next(),
             Action::Fullscreen => crate::app::shell::workspace::toggle_fullscreen(ctx),
             Action::Shortcuts => self.view.shortcuts = true,
             Action::ReportIssue => self.open_report_issue(),
@@ -782,7 +782,7 @@ mod tests {
         let (_dir, mut editor, _) = editor_with_catalog(&["one.ARW"])?;
         let ctx = editor.context.clone();
         editor.onboarding.visible = false;
-        assert!(editor.activity.begin_folder_change());
+        assert!(editor.core.activity.begin_folder_change());
         for action in [
             Action::NewCatalog,
             Action::OpenCatalog,
@@ -821,8 +821,8 @@ mod tests {
         editor.close_report_issue();
         assert!(!editor.preferences.open);
         assert!(!editor.view.shortcuts);
-        assert!(editor.activity.is_changing_folder());
-        editor.activity.finish_dialog();
+        assert!(editor.core.activity.is_changing_folder());
+        editor.core.activity.finish_dialog();
         editor.view.shortcuts = true;
         assert!(!editor.menu_state(Action::OpenCatalog, &ctx).0);
         assert!(

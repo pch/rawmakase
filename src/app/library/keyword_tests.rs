@@ -77,12 +77,12 @@ fn deleting_a_keyword_and_its_children_is_one_step_undo_puts_back() -> Result<()
     assert!(listed(library).is_empty());
     assert!(names(library, ids[0]).is_empty());
     e.sync_undo();
-    assert_eq!(e.undo_log.len(), (2, 0));
+    assert_eq!(e.core.undo_log.len(), (2, 0));
     e.undo();
     let library = e.library.as_ref().unwrap();
     assert_eq!(listed(library), ["Places", "Paris"]);
     assert_eq!(names(library, ids[1]), ["Paris < Places"]);
-    assert!(e.messages.line().starts_with("Undo Delete Keyword"));
+    assert!(e.core.messages.line().starts_with("Undo Delete Keyword"));
     e.redo();
     let library = e.library.as_ref().unwrap();
     assert!(listed(library).is_empty());

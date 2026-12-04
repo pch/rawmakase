@@ -1116,10 +1116,13 @@ fn a_draft_region_stays_in_place_when_the_full_size_image_arrives() -> anyhow::R
     let (_dir, ctx, mut e, [a, _]) = crate::app::testing::two_photo_editor()?;
     e.module = Module::Develop;
     // Only the results sent here arrive: the renderer takes a job and holds it.
-    crate::app::task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    crate::app::task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = crate::app::worker::holding(taken_tx, release);
+    e.core.renderer = crate::app::worker::holding(taken_tx, release);
     e.develop_catalog_photo(a);
     e.document.invalidate_load();
     let (metadata, draft) = photo_of(1600, 1200, true);
@@ -1616,13 +1619,11 @@ fn in_reference_view_a_click_places_the_references_sample_point() {
     assert!(!e.view.zoom.on);
 }
 
-/// [`viewport_frame`] inside an editor frame, as the app draws it, so tools can edit.
+/// [`viewport_frame`] followed by view reconciliation, as the app draws it.
 fn editing_frame(ctx: &egui::Context, e: &mut Editor, size: Vec2, events: Vec<egui::Event>) {
-    let frame = e.document.edit.begin();
+    e.ensure_aspect_read();
     viewport_frame(ctx, e, size, events);
-    e.document
-        .edit
-        .finish(frame, crate::edit_session::Gesture::Released);
+    e.reconcile_view();
 }
 fn edit_click(ctx: &egui::Context, e: &mut Editor, size: Vec2, at: Pos2) {
     editing_frame(

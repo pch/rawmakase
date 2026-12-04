@@ -81,6 +81,25 @@ struct Shared {
     libraries: Mutex<crate::libraries::Libraries>,
 }
 
+/// Independent screen-preview consumer whose active demand is unioned with
+/// every other active consumer by [`ScreenPreviews`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::app) enum ScreenSlot {
+    Compare,
+    Survey,
+}
+
+impl ScreenSlot {
+    pub(in crate::app) const COUNT: usize = 2;
+    pub(in crate::app) const ALL: [Self; Self::COUNT] = [Self::Compare, Self::Survey];
+    pub(in crate::app) const fn index(self) -> usize {
+        match self {
+            Self::Compare => 0,
+            Self::Survey => 1,
+        }
+    }
+}
+
 /// What a view can draw for a photo.
 pub(super) enum Shown<'a> {
     Ready(Key, &'a mut RgbBuffer),
@@ -93,9 +112,14 @@ pub(super) struct ScreenPreviews {
     shared: Arc<Shared>,
     threads: Vec<JoinHandle<()>>,
     results: Receiver<Done>,
-    /// Previews shown this frame and last; the workers skip the rest.
+    /// Union of previews demanded across all active consumer slots; workers
+    /// skip anything outside it.
     wanted: Arc<Mutex<HashSet<Key>>>,
-    seen: HashSet<Key>,
+    /// Committed demand per consumer slot.
+    slots: [HashSet<Key>; ScreenSlot::COUNT],
+    /// In-flight pass accumulators between [`Self::begin_slot`] and
+    /// [`Self::commit_slot`].
+    staging: [Option<HashSet<Key>>; ScreenSlot::COUNT],
     /// Requests on their way, by the ticket of the latest.
     pending: HashMap<Key, u64>,
     next_ticket: u64,
@@ -137,7 +161,8 @@ impl ScreenPreviews {
             threads,
             results,
             wanted,
-            seen: HashSet::new(),
+            slots: std::array::from_fn(|_| HashSet::new()),
+            staging: std::array::from_fn(|_| None),
             pending: HashMap::new(),
             next_ticket: 0,
             failed: HashMap::new(),
@@ -157,10 +182,12 @@ impl ScreenPreviews {
             .is_some_and(|b| b.generation() == generation)
     }
     /// `photo` at `edge` pixels with the edit `stamp` identifies (see
-    /// `Catalog::edit_stamp`), asked for unless it is ready, failed or on its
-    /// way; `edit` is looked up only when it is asked for.
-    pub(super) fn get(
+    /// `Catalog::edit_stamp`), asked for under consumer `slot` unless it is
+    /// ready, failed or on its way; `edit` is looked up only when it is asked
+    /// for.
+    pub(super) fn get_in(
         &mut self,
+        slot: ScreenSlot,
         photo: &Photo,
         edge: u32,
         stamp: u64,
@@ -172,14 +199,22 @@ impl ScreenPreviews {
             edge.div_ceil(EDGE_STEP).max(1) * EDGE_STEP,
             stamp,
         );
-        self.seen.insert(key.clone());
+        let idx = slot.index();
+        if let Some(staging) = &mut self.staging[idx] {
+            staging.insert(key.clone());
+        } else {
+            self.slots[idx].insert(key.clone());
+        }
+        // Preserve one-frame-lag compensation: keep the key live in `wanted`
+        // immediately so a worker picking it up before `commit_slot` never
+        // skips it.
+        self.wanted.lock().unwrap().insert(key.clone());
         if !self.images.contains_key(&key)
             && !self.failed.contains_key(&key)
             && !self.pending.contains_key(&key)
         {
             self.next_ticket += 1;
             self.pending.insert(key.clone(), self.next_ticket);
-            self.wanted.lock().unwrap().insert(key.clone());
             self.shared.queue.lock().unwrap().jobs.push(Job {
                 key: key.clone(),
                 ticket: self.next_ticket,
@@ -227,7 +262,7 @@ impl ScreenPreviews {
                         let Some(at) = self
                             .order
                             .iter()
-                            .position(|k| !shown.contains(k) && !self.seen.contains(k))
+                            .position(|k| !shown.contains(k) && !self.is_demanded(k))
                         else {
                             break;
                         };
@@ -246,9 +281,38 @@ impl ScreenPreviews {
             }
         }
     }
-    /// Hands the workers the previews shown this frame. Call once per frame.
-    pub(super) fn publish_shown(&mut self) {
-        *self.wanted.lock().unwrap() = std::mem::take(&mut self.seen);
+    fn is_demanded(&self, key: &Key) -> bool {
+        self.slots.iter().any(|s| s.contains(key))
+            || self.staging.iter().flatten().any(|s| s.contains(key))
+    }
+    /// Begins collecting a fresh pass of screen-preview demand for `slot`.
+    pub(super) fn begin_slot(&mut self, slot: ScreenSlot) {
+        self.staging[slot.index()] = Some(HashSet::new());
+    }
+    /// Commits `slot`'s staged demand and republishes the union across slots.
+    pub(super) fn commit_slot(&mut self, slot: ScreenSlot) {
+        self.slots[slot.index()] = self.staging[slot.index()].take().unwrap_or_default();
+        self.recompute_wanted();
+    }
+    /// Clears `slot`'s active and staged demand without disturbing other slots.
+    pub(super) fn clear_slot(&mut self, slot: ScreenSlot) {
+        let idx = slot.index();
+        if self.slots[idx].is_empty() && self.staging[idx].is_none() {
+            return;
+        }
+        self.slots[idx].clear();
+        self.staging[idx] = None;
+        self.recompute_wanted();
+    }
+    fn recompute_wanted(&self) {
+        let mut union = HashSet::new();
+        for slot in &self.slots {
+            union.extend(slot.iter().cloned());
+        }
+        for staging in self.staging.iter().flatten() {
+            union.extend(staging.iter().cloned());
+        }
+        *self.wanted.lock().unwrap() = union;
     }
     /// Lets previews that failed be asked for again, e.g. once their
     /// originals are back online.
@@ -286,6 +350,30 @@ impl ScreenPreviews {
         self.order.retain(|key| key.0 != id);
         self.failed.retain(|key, _| key.0 != id);
         self.pending.retain(|key, _| key.0 != id);
+        let mut removed = false;
+        for slot in &mut self.slots {
+            let n = slot.len();
+            slot.retain(|key| key.0 != id);
+            removed |= slot.len() != n;
+        }
+        for staging in self.staging.iter_mut().flatten() {
+            let n = staging.len();
+            staging.retain(|key| key.0 != id);
+            removed |= staging.len() != n;
+        }
+        if removed {
+            self.recompute_wanted();
+        }
+    }
+    #[cfg(test)]
+    fn get(
+        &mut self,
+        photo: &Photo,
+        edge: u32,
+        stamp: u64,
+        edit: impl FnOnce() -> Option<EditSource>,
+    ) -> Shown<'_> {
+        self.get_in(ScreenSlot::Compare, photo, edge, stamp, edit)
     }
     #[cfg(test)]
     pub(super) fn wait(&mut self) {
@@ -736,5 +824,41 @@ mod tests {
         let _ = screen.get(&a, 100, 0, || None);
         screen.set_display(DisplayProfile::default());
         assert_eq!(first_pixel(&mut screen), RED);
+    }
+
+    #[test]
+    fn screen_slots_union_and_clear_independently() {
+        let mut screen =
+            ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, _, _, _| {
+                Ok(image::RgbImage::new(4, 4))
+            });
+        let a = photo(PhotoId(1), Path::new("a.png"));
+        let b = photo(PhotoId(2), Path::new("b.png"));
+        let key_a = (PhotoId(1), PathBuf::from("a.png"), EDGE_STEP, 0);
+        let key_b = (PhotoId(2), PathBuf::from("b.png"), EDGE_STEP, 0);
+
+        screen.begin_slot(ScreenSlot::Compare);
+        let _ = screen.get_in(ScreenSlot::Compare, &a, 100, 0, || None);
+        screen.commit_slot(ScreenSlot::Compare);
+
+        screen.begin_slot(ScreenSlot::Survey);
+        let _ = screen.get_in(ScreenSlot::Survey, &b, 100, 0, || None);
+        // Even before Survey commits, one-frame-lag compensation keeps both live.
+        {
+            let wanted = screen.wanted.lock().unwrap();
+            assert!(wanted.contains(&key_a));
+            assert!(wanted.contains(&key_b));
+        }
+        screen.commit_slot(ScreenSlot::Survey);
+
+        // Clearing Compare leaves Survey's demand intact.
+        screen.clear_slot(ScreenSlot::Compare);
+        {
+            let wanted = screen.wanted.lock().unwrap();
+            assert!(!wanted.contains(&key_a));
+            assert!(wanted.contains(&key_b));
+        }
+        screen.clear_slot(ScreenSlot::Survey);
+        assert!(screen.wanted.lock().unwrap().is_empty());
     }
 }

@@ -55,7 +55,7 @@ impl Editor {
                 Target::BlackWhite => "The B&W mix adjusts black & white photos".into(),
                 _ => "The Color Mixer adjusts color photos; this one is black & white".into(),
             };
-            self.messages.warn(text);
+            self.core.messages.warn(text);
             return;
         }
         self.view.toggle(Tool::Targeted(target));
@@ -182,7 +182,7 @@ impl Editor {
         let on_panic = sampled.clone();
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let [u, v] = at;
                 let result = crate::develop::quality::targeted_sample(
@@ -224,19 +224,22 @@ impl Editor {
         }
         drag.travel += up;
         if let Some(weights) = drag.weights.filter(|w| !w.is_empty()) {
-            let before = self.document.edit.recipe().clone();
-            weights.apply(
-                &drag.start,
-                drag.travel * DRAG_RATE,
-                self.document.edit.recipe_mut(),
-            );
-            // Named through the frame, as a slider's drag is; only when it moved, so
-            // the name never lands on another edit.
-            if *self.document.edit.recipe() != before {
-                let (name, value) = weights.step(self.document.edit.recipe());
-                self.step_name.name(name, value);
+            let start = drag.start.clone();
+            let amount = drag.travel * DRAG_RATE;
+            let mut draft = self.document.edit.recipe().clone();
+            weights.apply(&start, amount, &mut draft);
+            if draft != *self.document.edit.recipe() {
+                let (name, value) = weights.step(&draft);
+                self.edit_gesture(
+                    crate::app::develop::gestures::id::TARGETED_DRAG,
+                    crate::app::develop::gestures::HoldKind::Pointer,
+                    Some(crate::app::history::Step::new(name, value)),
+                    |r| *r = draft,
+                );
             }
-            drag.last = self.document.edit.recipe().clone();
+            if let Some(drag) = &mut self.view.targeted {
+                drag.last = self.document.edit.recipe().clone();
+            }
         }
     }
     /// Ends a drag whose button came up elsewhere (Space or Before took over).
@@ -249,7 +252,10 @@ impl Editor {
     fn release_targeted(&mut self) {
         match &mut self.view.targeted {
             Some(drag) if drag.weights.is_none() => drag.pointer = Pointer::Released,
-            _ => self.view.targeted = None,
+            _ => {
+                self.view.targeted = None;
+                self.release_gesture(crate::app::develop::gestures::id::TARGETED_DRAG);
+            }
         }
     }
     /// The sample for the drag under way: it now moves the sliders, or, when the
@@ -277,14 +283,15 @@ impl Editor {
         let sample = match result {
             Ok(sample) => sample,
             Err(e) => {
-                self.messages.fail(e);
+                self.core.messages.fail(e);
                 self.view.targeted = None;
                 return;
             }
         };
         let weights = TargetWeights::new(drag.target, &sample, sampled);
         if weights.is_empty() {
-            self.messages
+            self.core
+                .messages
                 .warn("Nothing to adjust there: drag over a colored area");
         }
         drag.weights = Some(weights);
@@ -432,12 +439,8 @@ mod tests {
             },
             |ui| {
                 editor.events(ui.ctx());
-                let edit = editor.begin_edit_frame();
                 editor.viewport_ui(ui);
-                editor.finish_edit_frame(
-                    edit,
-                    crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
-                );
+                editor.reconcile_view();
             },
         );
         output.textures_delta.clear();
@@ -637,9 +640,9 @@ mod tests {
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.drag_targeted(40.));
         assert_eq!(*e.document.edit.recipe(), before);
         assert!(
-            e.messages.line().contains("Nothing to adjust"),
+            e.core.messages.line().contains("Nothing to adjust"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
         // B&W's tool is for black & white photos only; converting puts the Color
         // Mixer's away.

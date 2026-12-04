@@ -108,10 +108,12 @@ impl Editor {
             return Err(Error::new("no_document", "Open a photo in Develop first"));
         }
         let lifecycle = self
+            .core
             .extensions
             .lifecycle(extension)
             .ok_or_else(|| Error::new("unknown_action", format!("No extension {extension}")))?;
         let title = self
+            .core
             .extensions
             .get(extension)
             .and_then(|e| e.manifest.commands.iter().find(|c| c.id == command))
@@ -131,13 +133,13 @@ impl Editor {
             tools: self.view.tools_taken(),
             input: Collector::default(),
         };
-        self.messages.note(format!(
+        self.core.messages.note(format!(
             "{}: {}",
             collecting.title,
             collecting.instruction()
         ));
         self.command_input = Some(collecting);
-        self.context.request_repaint();
+        self.core.wake_now();
         Ok(())
     }
 
@@ -150,7 +152,7 @@ impl Editor {
     /// Stops collecting, sending nothing more.
     pub(in crate::app) fn end_command_input(&mut self) {
         if self.command_input.take().is_some() {
-            self.context.request_repaint();
+            self.core.wake_now();
         }
     }
 
@@ -168,8 +170,8 @@ impl Editor {
             || self.view.tools_taken() != c.tools
             || self.document.load_id() != c.load
             || self.document.full().is_none()
-            || self.extensions.lifecycle(&c.extension) != Some(c.lifecycle)
-            || self.extensions.ready(&c.extension).is_err();
+            || self.core.extensions.lifecycle(&c.extension) != Some(c.lifecycle)
+            || self.core.extensions.ready(&c.extension).is_err();
         if stale {
             self.end_command_input();
         }
@@ -181,7 +183,7 @@ impl Editor {
     /// does.
     fn command_input_busy(&self) -> bool {
         self.command_input.as_ref().is_some_and(|c| {
-            c.kind == Input::Prompt && self.extensions.command_running(&c.extension)
+            c.kind == Input::Prompt && self.core.extensions.command_running(&c.extension)
         })
     }
 
@@ -296,7 +298,7 @@ impl Editor {
             c.by,
         );
         if let Err(e) = self.send_extension_command(&extension, &command, Some(input), by) {
-            self.messages.fail(format!("{title}: {}", e.message));
+            self.core.messages.fail(format!("{title}: {}", e.message));
         }
     }
 

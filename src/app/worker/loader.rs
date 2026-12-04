@@ -28,7 +28,8 @@ struct FullJob {
 }
 /// What a failed load says: why Develop refuses the file, or the error.
 fn load_error(path: &std::path::Path, e: &anyhow::Error) -> String {
-    crate::app::library::Refusal::opening(path, e).map_or_else(|| format!("{e:#}"), |r| r.detail())
+    crate::app::library::refusal::Refusal::opening(path, e)
+        .map_or_else(|| format!("{e:#}"), |r| r.detail())
 }
 /// Errs when the file at `path` is no longer `file`, the version read before it
 /// was opened: what was read or decoded since may be of another file. Without

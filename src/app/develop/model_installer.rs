@@ -3,10 +3,10 @@
 //! and which files the pack holds [`crate::ai_denoise::pack`]'s. The
 //! [`Installer`] is kept on the editor beside the AI Denoise service. Subject's
 //! and Sky's models are the AI masks extension's to install.
-use crate::app::task::Stopping;
+use crate::app::shell::host::Wake;
+use crate::app::task::lifecycle::Stopping;
 use crate::app::worker::Event;
 use crate::model_install::{InstallError, Progress};
-use eframe::egui;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc::Sender};
 use std::time::Duration;
@@ -92,7 +92,7 @@ impl Installer {
         &mut self,
         import: Option<PathBuf>,
         tx: Sender<Event>,
-        ctx: egui::Context,
+        wake: Wake,
     ) {
         if self.busy() || self.installed() {
             return;
@@ -118,7 +118,7 @@ impl Installer {
                     ))
                 });
                 let _ = tx.send(Event::ModelInstalled(result));
-                ctx.request_repaint();
+                wake();
             });
         match spawned {
             Ok(handle) => self.thread = Some(handle),
@@ -146,7 +146,7 @@ impl Installer {
         &mut self,
         unload: impl FnOnce() + Send + 'static,
         tx: Sender<Event>,
-        ctx: egui::Context,
+        wake: crate::app::shell::host::Wake,
     ) {
         if self.busy() || !self.installed() {
             return;
@@ -155,7 +155,7 @@ impl Installer {
         let dir = self.dir.clone();
         crate::app::task::spawn(
             tx,
-            ctx,
+            wake,
             move |tx| {
                 unload();
                 let result = std::fs::remove_dir_all(&dir)
@@ -236,7 +236,11 @@ mod tests {
         let mut installer = Installer::new(dir.path().to_path_buf());
         assert!(installer.installed());
         let (tx, rx) = std::sync::mpsc::channel();
-        installer.remove(|| panic!("unload exploded"), tx, egui::Context::default());
+        installer.remove(
+            || panic!("unload exploded"),
+            tx,
+            crate::app::shell::host::noop_wake(),
+        );
         assert!(installer.busy());
 
         let event = rx

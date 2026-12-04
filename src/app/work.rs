@@ -126,7 +126,7 @@ const WORK: &[Row] = &[
         status: None,
         slows_previews: true,
         pauses_checksums: true,
-        stop: Some(|e, _| Vec::from(e.loader.stop())),
+        stop: Some(|e, _| Vec::from(e.core.loader.stop())),
     },
     // The Develop toolbar's spinner, shared with the loader.
     Row {
@@ -136,7 +136,7 @@ const WORK: &[Row] = &[
         status: None,
         slows_previews: false,
         pauses_checksums: false,
-        stop: Some(|e, _| vec![e.renderer.stop()]),
+        stop: Some(|e, _| vec![e.core.renderer.stop()]),
     },
     // Reference View's own pane.
     Row {
@@ -146,7 +146,7 @@ const WORK: &[Row] = &[
         status: None,
         slows_previews: false,
         pauses_checksums: false,
-        stop: Some(|e, _| vec![e.reference_loader.stop()]),
+        stop: Some(|e, _| vec![e.core.reference_loader.stop()]),
     },
     // Develop's HDR preview, on a worker of its own.
     Row {
@@ -156,7 +156,7 @@ const WORK: &[Row] = &[
         status: None,
         slows_previews: false,
         pauses_checksums: false,
-        stop: Some(|e, _| vec![e.hdr_preview.stop()]),
+        stop: Some(|e, _| vec![e.core.hdr_preview.stop()]),
     },
     // Develop's HDR histogram, on a worker of its own.
     Row {
@@ -166,7 +166,7 @@ const WORK: &[Row] = &[
         status: None,
         slows_previews: false,
         pauses_checksums: false,
-        stop: Some(|e, _| vec![e.hdr_histogram.stop()]),
+        stop: Some(|e, _| vec![e.core.hdr_histogram.stop()]),
     },
     // The Tone Curve panel's histogram, on a worker of its own.
     Row {
@@ -176,7 +176,7 @@ const WORK: &[Row] = &[
         status: None,
         slows_previews: false,
         pauses_checksums: false,
-        stop: Some(|e, _| vec![e.curve_histogram.stop()]),
+        stop: Some(|e, _| vec![e.core.curve_histogram.stop()]),
     },
     // Develop's vectorscope and its Reference View ghost, each on a worker of its
     // own.
@@ -225,7 +225,7 @@ const WORK: &[Row] = &[
     // Its window, with its progress and Cancel.
     Row {
         kind: Kind::Batch,
-        running: Some(|e| e.activity.batch().is_some()),
+        running: Some(|e| e.core.activity.batch().is_some()),
         closing: Some(Label::Batch),
         status: None,
         slows_previews: false,
@@ -246,7 +246,7 @@ const WORK: &[Row] = &[
     // Its dialog, until the catalog has opened again.
     Row {
         kind: Kind::FolderChange,
-        running: Some(|e| e.activity.is_changing_folder()),
+        running: Some(|e| e.core.activity.is_changing_folder()),
         closing: Some(Label::Fixed(FOLDER_CHANGE)),
         status: None,
         slows_previews: false,
@@ -256,7 +256,7 @@ const WORK: &[Row] = &[
     // Its progress in the bar, from planning and confirming to the outcome.
     Row {
         kind: Kind::FileChange,
-        running: Some(|e| e.activity.is_changing_files()),
+        running: Some(|e| e.core.activity.is_changing_files()),
         closing: Some(Label::Fixed(FILE_CHANGE)),
         status: None,
         slows_previews: false,
@@ -291,12 +291,12 @@ const WORK: &[Row] = &[
     // Its progress in the bar; a finished build's report is not running.
     Row {
         kind: Kind::PreviewBuilds,
-        running: Some(|e| e.preview_builds.running()),
+        running: Some(|e| e.core.preview_builds.running()),
         closing: None,
         status: None,
         slows_previews: true,
         pauses_checksums: true,
-        stop: Some(|e, _| vec![task::Stopping::new(e.preview_builds.close())]),
+        stop: Some(|e, _| vec![task::Stopping::new(e.core.preview_builds.close())]),
     },
     // Its progress and Cancel in the bar; a finished build's report is not
     // running. Quitting cancels it: the originals are still there to build
@@ -306,12 +306,12 @@ const WORK: &[Row] = &[
     // faster than one on two threads with no build (#1351).
     Row {
         kind: Kind::EditableBuilds,
-        running: Some(|e| e.editable_builds.running()),
+        running: Some(|e| e.core.editable_builds.running()),
         closing: None,
         status: None,
         slows_previews: false,
         pauses_checksums: true,
-        stop: Some(|e, _| vec![task::Stopping::new(e.editable_builds.close())]),
+        stop: Some(|e, _| vec![task::Stopping::new(e.core.editable_builds.close())]),
     },
     // Stand-ins replace a preview where it shows.
     Row {
@@ -361,14 +361,14 @@ const WORK: &[Row] = &[
     // Detail's AI Denoise status line; its model installer is stopped with it.
     Row {
         kind: Kind::AiDenoise,
-        running: Some(|e| e.core.ai_denoise.busy()),
+        running: Some(|e| e.core.ai_denoise().busy()),
         closing: None,
         status: None,
         slows_previews: true,
         pauses_checksums: false,
         stop: Some(|e, _| {
-            let mut stopping = vec![task::Stopping::new(e.core.ai_denoise.stop())];
-            stopping.extend(e.ai_denoise_model.stop());
+            let mut stopping = vec![task::Stopping::new(e.core.ai_denoise().stop())];
+            stopping.extend(e.core.ai_denoise_model.stop());
             stopping
         }),
     },
@@ -381,7 +381,7 @@ const WORK: &[Row] = &[
         status: None,
         slows_previews: false,
         pauses_checksums: false,
-        stop: Some(|e, _| vec![e.ai_loupe.stop()]),
+        stop: Some(|e, _| vec![e.core.ai_loupe.stop()]),
     },
     Row {
         kind: Kind::Auto,
@@ -446,13 +446,14 @@ const WORK: &[Row] = &[
         running: None,
         closing: None,
         status: Some(|e| {
-            e.lensfun
+            e.core
+                .lensfun
                 .running()
                 .map(|job| work("lensfun", job.running_text()))
         }),
         slows_previews: false,
         pauses_checksums: false,
-        stop: Some(|e, _| e.lensfun.stop()),
+        stop: Some(|e, _| e.core.lensfun.stop()),
     },
     Row {
         kind: Kind::MetadataReread,
@@ -472,12 +473,7 @@ const WORK: &[Row] = &[
         kind: Kind::CatalogWork,
         running: None,
         closing: None,
-        status: Some(|e| {
-            e.core
-                .catalog_work
-                .as_deref()
-                .map(|text| work("catalog", text))
-        }),
+        status: Some(|e| e.core.catalog_work().map(|text| work("catalog", text))),
         slows_previews: false,
         pauses_checksums: false,
         stop: None,
@@ -487,7 +483,8 @@ const WORK: &[Row] = &[
         running: None,
         closing: None,
         status: Some(|e| {
-            e.importing
+            e.core
+                .importing
                 .as_ref()
                 .map(|progress| work("import", &progress.text()))
         }),
@@ -501,7 +498,8 @@ const WORK: &[Row] = &[
         running: None,
         closing: None,
         status: Some(|e| {
-            e.profile_download
+            e.core
+                .profile_download
                 .downloading()
                 .map(|name| work("profile download", &format!("Downloading {name}…")))
         }),
@@ -513,12 +511,12 @@ const WORK: &[Row] = &[
     // and not cancelled.
     Row {
         kind: Kind::Outputs,
-        running: Some(|e| e.automation.outputs_running()),
+        running: Some(|e| e.core.automation.outputs_running()),
         closing: Some(Label::Fixed(OUTPUT)),
         status: None,
         slows_previews: true,
         pauses_checksums: false,
-        stop: Some(|e, _| e.automation.stop_outputs()),
+        stop: Some(|e, _| e.core.automation.stop_outputs()),
     },
     // The MIDI listeners and the control socket (their requests close earlier,
     // with the other channels).
@@ -529,7 +527,7 @@ const WORK: &[Row] = &[
         status: None,
         slows_previews: false,
         pauses_checksums: false,
-        stop: Some(|e, _| e.controls.stop()),
+        stop: Some(|e, _| e.core.controls.stop()),
     },
     // Extensions' programs: a program's own `status`, or the command it runs.
     // Their requests were cancelled and their channels closed earlier; each
@@ -540,12 +538,12 @@ const WORK: &[Row] = &[
         running: None,
         closing: None,
         status: Some(|e| {
-            let entries = e.extensions.status();
+            let entries = e.core.extensions.status();
             (!entries.is_empty()).then(|| work("extensions", &entries.join(" · ")))
         }),
         slows_previews: false,
         pauses_checksums: false,
-        stop: Some(|e, deadline| e.extensions.stop(deadline)),
+        stop: Some(|e, deadline| e.core.extensions.stop(deadline)),
     },
     // Its own progress in the folder's row.
     Row {
@@ -640,7 +638,11 @@ impl Editor {
             .filter(|row| row.closing.is_some() && running(self, row))
             .find_map(|row| match row.closing? {
                 Label::Fixed(text) => Some(text.into()),
-                Label::Batch => self.activity.batch().map(|b| b.name().to_string().into()),
+                Label::Batch => self
+                    .core
+                    .activity
+                    .batch()
+                    .map(|b| b.name().to_string().into()),
                 Label::ManualSidecarSave => self
                     .library
                     .as_ref()

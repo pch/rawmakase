@@ -13,9 +13,9 @@ fn edited_previews_take_the_computer_only_with_the_library_in_front_and_nothing_
     assert_eq!(editor.preview_pace(), Pace::Background);
     // An output a command started, still running in the Library.
     editor.module = Module::Library;
-    editor.automation.hold_running_output();
+    editor.core.automation.hold_running_output();
     assert_eq!(editor.preview_pace(), Pace::Background);
-    editor.automation.cancel_outputs();
+    editor.core.automation.cancel_outputs();
     assert_eq!(editor.preview_pace(), Pace::Full);
     Ok(())
 }

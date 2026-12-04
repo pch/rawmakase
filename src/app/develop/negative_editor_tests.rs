@@ -221,7 +221,7 @@ fn each_negative_panel_action_is_one_named_step() {
 /// the Profile menu chooses it (one History step); returns RAWmakase Color and
 /// RAWmakase Standard as listed.
 fn with_rawmakase_color(
-    ctx: &egui::Context,
+    _ctx: &egui::Context,
     editor: &mut Editor,
 ) -> (Arc<CameraProfile>, Arc<CameraProfile>) {
     let m = editor.document.metadata.clone().unwrap();
@@ -236,11 +236,8 @@ fn with_rawmakase_color(
             .unwrap_or_else(|| panic!("{name} is listed"))
     };
     let (color, standard) = (listed(open::COLOR), listed(open::STANDARD));
-    in_edit_frame(ctx, editor, |e| {
-        e.document
-            .edit
-            .recipe_mut()
-            .choose_profile(Some(color.clone()), Some(&m));
+    editor.change_edit(None, |r| {
+        r.choose_profile(Some(color.clone()), Some(&m));
     });
     (color, standard)
 }
@@ -308,12 +305,9 @@ fn rawmakase_color_chosen_again_stays_until_a_colour_conversion_is_turned_on_aga
     let mut editor = editor_with_scan(&ctx, false, true);
     let (color, standard) = with_rawmakase_color(&ctx, &mut editor);
     let m = editor.document.metadata.clone().unwrap();
-    let choose_color = |ctx: &egui::Context, editor: &mut Editor| {
-        in_edit_frame(ctx, editor, |e| {
-            e.document
-                .edit
-                .recipe_mut()
-                .choose_profile(Some(color.clone()), Some(&m));
+    let choose_color = |_ctx: &egui::Context, editor: &mut Editor| {
+        editor.change_edit(None, |r| {
+            r.choose_profile(Some(color.clone()), Some(&m));
         });
     };
     let profile = |editor: &Editor| editor.document.edit.recipe().profile.clone();
@@ -388,9 +382,7 @@ fn picking_the_base_after_auto_keeps_the_frame_and_the_order_doesnt_matter() {
     // Auto, then the base.
     let mut after = editor_with_scan(&ctx, false, true);
     click(&ctx, &mut after, "Color");
-    in_edit_frame(&ctx, &mut after, |e| {
-        e.document.edit.recipe_mut().crop = crop
-    });
+    after.change_edit(None, |r| r.crop = crop);
     click(&ctx, &mut after, "Auto levels");
     finish_auto(&ctx, &mut after);
     let auto = after.document.edit.recipe().negative.clone().unwrap();
@@ -398,13 +390,9 @@ fn picking_the_base_after_auto_keeps_the_frame_and_the_order_doesnt_matter() {
     let before_pick = mean_brightness(&after);
     // The picker reads the photo as shown: the edge, outside the crop, is shown
     // while the crop is off, as the panel says to pick before cropping.
-    in_edit_frame(&ctx, &mut after, |e| {
-        e.document.edit.recipe_mut().crop = [0., 0., 1., 1.]
-    });
-    in_edit_frame(&ctx, &mut after, |e| e.pick_film_base(8. / 64., 0.6));
-    in_edit_frame(&ctx, &mut after, |e| {
-        e.document.edit.recipe_mut().crop = crop
-    });
+    after.change_edit(None, |r| r.crop = [0., 0., 1., 1.]);
+    after.pick_film_base(8. / 64., 0.6);
+    after.change_edit(None, |r| r.crop = crop);
     let picked = after.document.edit.recipe().negative.clone().unwrap();
     assert!(picked.base_picked());
     let after_pick = mean_brightness(&after);
@@ -417,10 +405,8 @@ fn picking_the_base_after_auto_keeps_the_frame_and_the_order_doesnt_matter() {
     // The base, then Auto.
     let mut first = editor_with_scan(&ctx, false, true);
     click(&ctx, &mut first, "Color");
-    in_edit_frame(&ctx, &mut first, |e| e.pick_film_base(8. / 64., 0.6));
-    in_edit_frame(&ctx, &mut first, |e| {
-        e.document.edit.recipe_mut().crop = crop
-    });
+    first.pick_film_base(8. / 64., 0.6);
+    first.change_edit(None, |r| r.crop = crop);
     click(&ctx, &mut first, "Auto levels");
     finish_auto(&ctx, &mut first);
     assert_eq!(first.document.edit.recipe().negative, Some(picked.clone()));
@@ -453,9 +439,9 @@ fn the_film_base_picker_refuses_a_clipped_patch_and_goes_with_the_conversion() {
     assert_eq!(last_step(&editor).2, 1);
     assert!(editor.view.is(crate::app::develop::state::Tool::FilmBase));
     assert!(
-        editor.messages.line().contains("clipped"),
+        editor.core.messages.line().contains("clipped"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
     let shown = controls_frame(&ctx, &mut editor, vec![]);
     let text =
@@ -498,9 +484,9 @@ fn the_film_base_picker_refuses_dense_film() {
     assert_eq!(last_step(&editor).2, steps);
     assert!(editor.view.is(crate::app::develop::state::Tool::FilmBase));
     assert!(
-        editor.messages.line().contains("denser than the film"),
+        editor.core.messages.line().contains("denser than the film"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
     in_edit_frame(&ctx, &mut editor, |e| e.pick_film_base(8. / 64., 0.6));
     let picked = editor.document.edit.recipe().negative.clone().unwrap();
@@ -517,8 +503,8 @@ fn negative_auto_clears_its_busy_state_whatever_its_end() {
     let ctx = egui::Context::default();
     // Not decoded yet: off, and said so.
     let mut editor = editor_with_scan(&ctx, false, false);
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.recipe_mut().negative = Some(NegativeConversion::new(FilmType::Colour))
+    editor.change_edit(None, |r| {
+        r.negative = Some(NegativeConversion::new(FilmType::Colour));
     });
     let shown = controls_frame(&ctx, &mut editor, vec![]);
     assert!(
@@ -534,8 +520,8 @@ fn negative_auto_clears_its_busy_state_whatever_its_end() {
 
     // A flat frame: the error, and nothing left running or changed.
     let mut editor = editor_with_scan(&ctx, true, true);
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.recipe_mut().negative = Some(NegativeConversion::new(FilmType::Colour))
+    editor.change_edit(None, |r| {
+        r.negative = Some(NegativeConversion::new(FilmType::Colour));
     });
     let before = editor.document.edit.recipe().clone();
     editor.start_auto(worker::AutoKind::Negative);
@@ -543,16 +529,16 @@ fn negative_auto_clears_its_busy_state_whatever_its_end() {
     finish_auto(&ctx, &mut editor);
     assert_eq!(*editor.document.edit.recipe(), before);
     assert!(
-        editor.messages.line().contains("too flat"),
+        editor.core.messages.line().contains("too flat"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
 
     // The base changed while it ran: measured again with it, then applied, with an
     // edit made meanwhile kept.
     let mut editor = editor_with_scan(&ctx, false, true);
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.recipe_mut().negative = Some(NegativeConversion::new(FilmType::Colour))
+    editor.change_edit(None, |r| {
+        r.negative = Some(NegativeConversion::new(FilmType::Colour));
     });
     editor.start_auto(worker::AutoKind::Negative);
     in_edit_frame(&ctx, &mut editor, |e| e.pick_film_base(8. / 64., 0.6));
@@ -599,9 +585,7 @@ fn the_auto_mix_colors_follow_the_conversion() {
             base: BASE,
             ..NegativeConversion::new(film)
         };
-        in_edit_frame(&ctx, &mut editor, |e| {
-            e.document.edit.recipe_mut().negative = Some(n.clone())
-        });
+        editor.change_edit(None, |r| r.negative = Some(n.clone()));
         let converted = editor.document.color_spread().unwrap();
         assert_eq!(
             converted,
@@ -609,22 +593,16 @@ fn the_auto_mix_colors_follow_the_conversion() {
         );
         assert_ne!(converted, plain);
         // Changing the crop re-measures the spread for a converted negative.
-        in_edit_frame(&ctx, &mut editor, |e| {
-            e.document.edit.recipe_mut().crop = [0.25, 0.2, 0.9, 0.9];
-        });
+        editor.change_edit(None, |r| r.crop = [0.25, 0.2, 0.9, 0.9]);
         let cropped = editor.document.color_spread().unwrap();
         assert_eq!(
             cropped,
             crate::develop::ColorSpread::for_recipe(&image, editor.document.edit.recipe())
         );
         assert_ne!(cropped, converted);
-        in_edit_frame(&ctx, &mut editor, |e| {
-            e.document.edit.recipe_mut().crop = [0., 0., 1., 1.];
-        });
+        editor.change_edit(None, |r| r.crop = [0., 0., 1., 1.]);
     }
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.recipe_mut().negative = None
-    });
+    editor.change_edit(None, |r| r.negative = None);
     assert_eq!(editor.document.color_spread().unwrap(), plain);
 }
 
@@ -644,15 +622,12 @@ fn the_auto_mix_colors_hold_across_a_change_of_baseline_exposure() {
         dmin: [0.02, 0.1, 0.3],
         dmax: [0.52, 0.7, 1.0],
     };
-    in_edit_frame(&ctx, &mut editor, |e| {
-        let r = e.document.edit.recipe_mut();
+    editor.change_edit(None, |r| {
         r.negative = Some(n.clone());
         r.camera_exposure = 0.;
     });
     let before = editor.document.color_spread().unwrap();
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.recipe_mut().camera_exposure = 1.;
-    });
+    editor.change_edit(None, |r| r.camera_exposure = 1.);
     let after = editor.document.color_spread().unwrap();
     let fresh = crate::develop::ColorSpread::for_recipe(&image, editor.document.edit.recipe());
     assert_eq!(after, fresh, "kept {before:?}");
@@ -673,8 +648,7 @@ fn the_negative_panel_says_an_hdr_master_has_no_conversion() {
                 peak: 4.,
             });
         }
-        in_edit_frame(&ctx, &mut editor, |e| {
-            let r = e.document.edit.recipe_mut();
+        editor.change_edit(None, |r| {
             r.negative = Some(NegativeConversion::new(FilmType::BlackWhite));
             r.hdr.enabled = true;
         });
@@ -689,9 +663,7 @@ fn the_negative_panel_says_an_hdr_master_has_no_conversion() {
             says(&controls_frame(&ctx, &mut editor, vec![])),
             "{hdr_file}"
         );
-        in_edit_frame(&ctx, &mut editor, |e| {
-            e.document.edit.recipe_mut().hdr.enabled = false
-        });
+        editor.change_edit(None, |r| r.hdr.enabled = false);
         assert!(
             !says(&controls_frame(&ctx, &mut editor, vec![])),
             "{hdr_file}"
@@ -734,11 +706,11 @@ fn negative_auto_says_when_the_crop_holds_the_holder() {
         }
     }
     editor.document.set_image(Arc::new(image));
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.recipe_mut().negative = Some(NegativeConversion {
+    editor.change_edit(None, |r| {
+        r.negative = Some(NegativeConversion {
             base: BASE,
             ..NegativeConversion::new(FilmType::BlackWhite)
-        })
+        });
     });
     assert!(!says(
         &controls_frame(&ctx, &mut editor, vec![]),
@@ -762,9 +734,7 @@ fn negative_auto_says_when_the_crop_holds_the_holder() {
     ));
     let steps = editor.document.edit.history().steps().1;
     // Another crop: gone, with no step of its own.
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.recipe_mut().crop = [0.2, 0., 1., 1.]
-    });
+    editor.change_edit(None, |r| r.crop = [0.2, 0., 1., 1.]);
     assert!(!says(
         &controls_frame(&ctx, &mut editor, vec![]),
         HOLDER_NOTE
@@ -777,9 +747,7 @@ fn negative_auto_says_when_the_crop_holds_the_holder() {
         HOLDER_NOTE
     ));
     // The holder back in: the note again, until the conversion is turned off.
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.recipe_mut().crop = [0., 0., 1., 1.]
-    });
+    editor.change_edit(None, |r| r.crop = [0., 0., 1., 1.]);
     run_negative_auto(&ctx, &mut editor);
     assert!(says(
         &controls_frame(&ctx, &mut editor, vec![]),
@@ -826,11 +794,11 @@ fn the_holder_note_goes_with_the_conversion_auto_measured() {
         }
     }
     editor.document.set_image(Arc::new(image));
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.recipe_mut().negative = Some(NegativeConversion {
+    editor.change_edit(None, |r| {
+        r.negative = Some(NegativeConversion {
             base: BASE,
             ..NegativeConversion::new(FilmType::BlackWhite)
-        })
+        });
     });
     let shown = |editor: &mut Editor| says(&controls_frame(&ctx, editor, vec![]), HOLDER_NOTE);
     run_negative_auto(&ctx, &mut editor);
@@ -844,8 +812,8 @@ fn the_holder_note_goes_with_the_conversion_auto_measured() {
     run_negative_auto(&ctx, &mut editor);
     assert!(shown(&mut editor));
     // Another film base, as the picker sets it.
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.recipe_mut().negative.as_mut().unwrap().base = [0.5, 0.4, 0.3]
+    editor.change_edit(None, |r| {
+        r.negative.as_mut().unwrap().base = [0.5, 0.4, 0.3];
     });
     assert!(!shown(&mut editor));
 }
@@ -872,18 +840,18 @@ fn geometry_and_lens_edits_clear_the_holder_note() {
             }
         }
         editor.document.set_image(Arc::new(image));
-        in_edit_frame(&ctx, &mut editor, |e| {
-            e.document.edit.recipe_mut().negative = Some(NegativeConversion {
+        editor.change_edit(None, |r| {
+            r.negative = Some(NegativeConversion {
                 base: BASE,
                 ..NegativeConversion::new(FilmType::BlackWhite)
-            })
+            });
         });
         run_negative_auto(&ctx, &mut editor);
         assert!(
             says(&controls_frame(&ctx, &mut editor, vec![]), HOLDER_NOTE),
             "{name}: note shown after Auto"
         );
-        in_edit_frame(&ctx, &mut editor, |e| edit(e.document.edit.recipe_mut()));
+        editor.change_edit(None, edit);
         assert!(
             !says(&controls_frame(&ctx, &mut editor, vec![]), HOLDER_NOTE),
             "{name}: note cleared after geometry/lens edit"
@@ -943,8 +911,8 @@ fn the_picker_and_auto_tell_screen_readers_their_state() {
         })
     };
     let mut editor = editor_with_scan(&ctx, false, false);
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.recipe_mut().negative = Some(NegativeConversion::new(FilmType::Colour))
+    editor.change_edit(None, |r| {
+        r.negative = Some(NegativeConversion::new(FilmType::Colour));
     });
     assert_eq!(state(&mut editor), [(true, false), (true, false)]);
     let mut editor = editor_with_scan(&ctx, false, true);
@@ -1084,12 +1052,8 @@ fn shots_of_the_negative_panel() {
             egui::ScrollArea::vertical()
                 .max_height(244.)
                 .show(ui, |ui| {
-                    let frame = e.begin_edit_frame();
                     e.controls(ui);
-                    e.finish_edit_frame(
-                        frame,
-                        crate::app::develop::editing::frame_input_from_ctx(ctx),
-                    );
+                    e.reconcile_view();
                     ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                 });
         });
@@ -1105,7 +1069,7 @@ fn shots_of_the_negative_panel() {
                 if decoded {
                     e.document.set_image(image);
                 }
-                in_edit_frame(ctx, e, |e| e.document.edit.recipe_mut().negative = negative);
+                e.change_edit(None, |r| r.negative = negative);
                 setup(e);
                 expand_negative(ctx);
             },
@@ -1133,8 +1097,7 @@ fn measure_crop_respects_transform_panel_off_for_constrain_crop() {
     use crate::model::panels::{Panel, PanelState};
     let ctx = egui::Context::default();
     let mut editor = editor_with_scan(&ctx, false, true);
-    in_edit_frame(&ctx, &mut editor, |e| {
-        let r = e.document.edit.recipe_mut();
+    editor.change_edit(None, |r| {
         r.negative = Some(NegativeConversion::new(FilmType::Colour));
         r.crop = [0.1, 0.1, 0.9, 0.9];
         r.constrain_crop = true;
@@ -1153,12 +1116,8 @@ fn measure_crop_respects_transform_panel_off_for_constrain_crop() {
 
     // Switching the Transform panel off bypasses `constrain_crop` in normal renders,
     // so `measure_crop` must mirror `as_rendered()` and clear `constrain_crop` too.
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document
-            .edit
-            .recipe_mut()
-            .panels
-            .set(Panel::Transform, PanelState::Off);
+    editor.change_edit(None, |r| {
+        r.panels.set(Panel::Transform, PanelState::Off);
     });
     let effective = editor.effective_recipe();
     assert_eq!(
@@ -1170,9 +1129,7 @@ fn measure_crop_respects_transform_panel_off_for_constrain_crop() {
     );
 
     // Without a crop, Transform off leaves `constrain_crop` false so no override is needed.
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.recipe_mut().crop = [0., 0., 1., 1.];
-    });
+    editor.change_edit(None, |r| r.crop = [0., 0., 1., 1.]);
     let effective = editor.effective_recipe();
     assert_eq!(editor.measure_crop(&effective), None);
 }

@@ -98,11 +98,7 @@ impl Editor {
             self.before_from_history(at);
         }
         if let Some(at) = go_to {
-            // A resize still being grouped is a step before the jump, so it isn't lost.
-            self.finish_wheel_gesture();
-            if self.document.edit.jump(at) {
-                self.ensure_analysis();
-            }
+            self.jump_history(at);
         }
         if let Some((i, use_step)) = lightroom
             && let Some(m) = &self.document.metadata
@@ -119,7 +115,8 @@ impl Editor {
             ) {
                 Ok((recipe, skipped)) if use_step == LightroomStep::ToBefore => {
                     if !skipped.is_empty() {
-                        self.messages
+                        self.core
+                            .messages
                             .note(format!("Before · not rendered: {}", skipped.join(", ")));
                     }
                     self.set_before(recipe);
@@ -127,16 +124,16 @@ impl Editor {
                 Ok((recipe, skipped)) => {
                     let name = format!("Lightroom: {}", step.name);
                     if skipped.is_empty() {
-                        self.messages.note(name.clone());
+                        self.core.messages.note(name.clone());
                     } else {
-                        self.messages
+                        self.core
+                            .messages
                             .warn(format!("{name} · not rendered: {}", skipped.join(", ")));
                     }
-                    self.document
-                        .edit
-                        .replace_as_step(recipe, Some(crate::app::history::Step::new(name, "")));
+                    self.replace_edit(recipe, Some(crate::app::history::Step::new(name, "")));
                 }
                 Err(e) => self
+                    .core
                     .messages
                     .fail(format!("History step not applied: {e:#}")),
             }
@@ -230,7 +227,7 @@ fn formats_lightroom_history_dates() {
 #[cfg(test)]
 mod tests {
     use crate::app::testing::{centre, community_editor, labelled, press_and_release};
-    use crate::edit_session::{Gesture, history::Step};
+    use crate::edit_session::history::Step;
     use eframe::egui;
 
     /// The History panel alone, in a frame given `events`; its accessibility tree.
@@ -274,10 +271,14 @@ mod tests {
                     r.exposure = i as f32 / 100.;
                 });
         }
-        let held = e.document.edit.begin();
-        e.document.edit.recipe_mut().contrast = 10.;
-        e.document.edit.finish(held, Gesture::Held);
-        e.view.wheel.scrolled_for_tests();
+        e.edit_gesture(
+            crate::app::develop::gestures::id::WHEEL,
+            crate::app::develop::gestures::HoldKind::Timed {
+                deadline: e.now() + std::time::Duration::from_millis(400),
+            },
+            None,
+            |r| r.contrast = 10.,
+        );
         let tree = frame(&ctx, &mut e, Vec::new());
         let row = centre(labelled(&tree, "Step 50").expect("row 50 drawn"));
         let [down, up] = press_and_release(row);

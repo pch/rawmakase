@@ -1,3 +1,4 @@
+use super::outbox::{Outbox, Request};
 use super::*;
 use crate::app::library::cell::PhotoAction;
 use crate::app::testing::editor_with_catalog;
@@ -49,11 +50,12 @@ fn a_second_dialog_asked_for_in_a_frame_leaves_the_first_open() -> anyhow::Resul
     carry_out(&mut e);
     assert!(matches!(e.modal, Some(Modal::RemoveCopy(id)) if id == ids[1]));
     assert!(
-        e.messages
+        e.core
+            .messages
             .line()
             .contains("Finish what the open window asks"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     Ok(())
 }
@@ -69,7 +71,8 @@ fn a_file_operation_asked_for_after_a_dialog_is_refused() -> anyhow::Result<()> 
     assert!(matches!(e.modal, Some(Modal::ReadMetadata(_))));
     assert!(!e.file_ops.dialog_open());
     assert!(
-        e.messages
+        e.core
+            .messages
             .line()
             .contains("Finish what the open window asks")
     );
@@ -86,7 +89,8 @@ fn a_dialog_is_not_opened_over_another_window() -> anyhow::Result<()> {
     carry_out(&mut e);
     assert!(e.modal.is_none());
     assert!(
-        e.messages
+        e.core
+            .messages
             .line()
             .contains("Finish what the open window asks")
     );
@@ -155,7 +159,7 @@ fn a_new_folder_whose_photos_are_gone_is_still_asked_for() {
 #[test]
 fn a_virtual_copy_refused_while_work_is_in_progress_says_why() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    assert!(e.activity.begin_dialog());
+    assert!(e.core.activity.begin_dialog());
     choose(
         &mut e,
         ids[0],
@@ -164,9 +168,9 @@ fn a_virtual_copy_refused_while_work_is_in_progress_says_why() -> anyhow::Result
     carry_out(&mut e);
     assert_eq!(e.library.as_ref().unwrap().session.photos().len(), 1);
     assert!(
-        e.messages.line().contains("Virtual copy not made"),
+        e.core.messages.line().contains("Virtual copy not made"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     Ok(())
 }
@@ -175,13 +179,13 @@ fn a_virtual_copy_refused_while_work_is_in_progress_says_why() -> anyhow::Result
 #[test]
 fn find_on_disk_while_a_file_dialog_is_open_says_why() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    assert!(e.activity.begin_dialog());
+    assert!(e.core.activity.begin_dialog());
     choose(&mut e, ids[0], PhotoAction::FindOnDisk);
     carry_out(&mut e);
     assert!(
-        e.messages.line().contains("Find on Disk waits"),
+        e.core.messages.line().contains("Find on Disk waits"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     Ok(())
 }
@@ -212,7 +216,7 @@ fn the_filmstrip_merges_the_selection_its_photo_is_in() -> anyhow::Result<()> {
         e.merge_hdr.dialog_photos(),
         Some(&ids[..2]),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     Ok(())
 }
@@ -231,7 +235,7 @@ fn export_in_the_grid_menu_exports_the_selection() -> anyhow::Result<()> {
         e.export_dialog_photos().as_deref(),
         Some(&ids[..2]),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     Ok(())
 }
@@ -265,7 +269,7 @@ fn export_in_the_filmstrip_menu_exports_the_selection_its_photo_is_in() -> anyho
             e.export_dialog_photos().as_deref(),
             Some(&ids[exported]),
             "photo {clicked}: {}",
-            e.messages.line()
+            e.core.messages.line()
         );
     }
     Ok(())
@@ -289,7 +293,7 @@ fn export_in_develop_exports_the_filmstrip_selection() -> anyhow::Result<()> {
         e.export_dialog_photos().as_deref(),
         Some(&[ids[0], ids[2]][..]),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     Ok(())
 }
@@ -303,7 +307,8 @@ fn export_from_a_menu_is_not_opened_over_another_window() -> anyhow::Result<()> 
     carry_out(&mut e);
     assert_eq!(e.export_dialog_photos(), None);
     assert!(
-        e.messages
+        e.core
+            .messages
             .line()
             .contains("Finish what the open window asks")
     );

@@ -1,25 +1,11 @@
 //! Rating, flag and label changes made through the Library: one photo from
 //! Develop and the filmstrip, every selected photo from the grid. Each is one
 //! transaction and is handed to the shared undo log once saved.
-use super::{Library, Place};
+use super::Library;
+pub(crate) use super::undo_commands::{Metadata, MetadataCommand};
 use crate::app::library::photo_metadata::Edit;
 use crate::catalog::{Photo, PhotoId};
 use anyhow::Result;
-
-/// Rating, flag and label of a photo.
-pub(crate) type Metadata = (PhotoId, i32, i32, String);
-/// A metadata change made through the Library, for the shared undo log.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct MetadataCommand {
-    /// Orders it among Develop steps made in the same frame.
-    pub sequence: u64,
-    pub before: Vec<Metadata>,
-    pub after: Vec<Metadata>,
-    pub place_before: Place,
-    pub place_after: Place,
-    /// What changed, as the status line said it.
-    pub summary: String,
-}
 
 impl Library {
     /// Sets the rating, flag or label of one photo, as Develop and the
@@ -136,7 +122,7 @@ impl Library {
         if before == changes {
             return Ok(if advance { next } else { moved });
         }
-        self.done.push(MetadataCommand {
+        self.changes.metadata.push(MetadataCommand {
             sequence: crate::app::shell::undo::sequence(),
             before,
             after: changes,
@@ -148,7 +134,7 @@ impl Library {
     }
     /// The metadata changes made since the last call, for the shared undo log.
     pub(in crate::app) fn take_done(&mut self) -> Vec<MetadataCommand> {
-        std::mem::take(&mut self.done)
+        self.changes.take_metadata()
     }
     /// Sets rating, flag and label for undo and redo, in one transaction,
     /// without recording a change of its own.

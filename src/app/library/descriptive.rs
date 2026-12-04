@@ -33,52 +33,7 @@ pub(super) struct Reread {
     generation: u64,
 }
 
-/// A descriptive metadata change, for the shared undo log.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct DescriptiveCommand {
-    /// Orders it among other changes made in the same frame.
-    pub sequence: u64,
-    pub before: Vec<MetadataSnapshot>,
-    pub after: Vec<MetadataSnapshot>,
-    pub place_before: Place,
-    pub place_after: Place,
-    /// Rating, flag and label, for a change that set them too (Read
-    /// Metadata from Files); empty otherwise.
-    pub ratings_before: Vec<super::Metadata>,
-    pub ratings_after: Vec<super::Metadata>,
-    /// What changed, as the status line said it.
-    pub summary: String,
-}
-
-impl DescriptiveCommand {
-    /// A change made now, from `before` to `after`, that sets no ratings.
-    fn new(
-        before: Vec<MetadataSnapshot>,
-        after: Vec<MetadataSnapshot>,
-        place_before: Place,
-        place_after: Place,
-        summary: String,
-    ) -> Self {
-        Self {
-            sequence: crate::app::shell::undo::sequence(),
-            before,
-            after,
-            place_before,
-            place_after,
-            ratings_before: Vec::new(),
-            ratings_after: Vec::new(),
-            summary,
-        }
-    }
-    /// The change, setting rating, flag and label too.
-    fn with_ratings(self, before: Vec<super::Metadata>, after: Vec<super::Metadata>) -> Self {
-        Self {
-            ratings_before: before,
-            ratings_after: after,
-            ..self
-        }
-    }
-}
+pub(crate) use super::undo_commands::DescriptiveCommand;
 
 pub(crate) use crate::catalog_session::DescriptiveEdit;
 
@@ -178,7 +133,8 @@ impl Library {
             n => format!("{n} photos · {what}"),
         };
         self.messages.note(summary.clone());
-        self.descriptive_done.push(DescriptiveCommand::new(
+        self.changes.descriptive.push(DescriptiveCommand::new(
+            crate::app::shell::undo_log::sequence(),
             before,
             after,
             place_before,
@@ -382,9 +338,16 @@ impl Library {
         }
         self.fields.reload();
         if before != after || ratings_before != ratings_after {
-            self.descriptive_done.push(
-                DescriptiveCommand::new(before, after, reread.place.clone(), reread.place, summary)
-                    .with_ratings(ratings_before, ratings_after),
+            self.changes.descriptive.push(
+                DescriptiveCommand::new(
+                    crate::app::shell::undo_log::sequence(),
+                    before,
+                    after,
+                    reread.place.clone(),
+                    reread.place,
+                    summary,
+                )
+                .with_ratings(ratings_before, ratings_after),
             );
         }
         Ok(())
@@ -402,6 +365,6 @@ impl Library {
     }
     /// The descriptive changes made since the last call, for the undo log.
     pub(in crate::app) fn take_descriptive_done(&mut self) -> Vec<DescriptiveCommand> {
-        std::mem::take(&mut self.descriptive_done)
+        self.changes.take_descriptive()
     }
 }

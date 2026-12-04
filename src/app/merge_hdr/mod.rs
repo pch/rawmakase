@@ -126,19 +126,7 @@ enum Phase {
     Adding(Published),
 }
 
-/// What the merge's and the import's workers send back.
-pub(crate) enum Done {
-    Merged {
-        generation: u64,
-        result: Result<Box<Published>, String>,
-        cancelled: bool,
-    },
-    Added {
-        generation: u64,
-        /// False when the catalog had the DNG already.
-        result: Result<bool, String>,
-    },
-}
+pub(crate) use types::Done;
 
 impl MergeHdr {
     pub(in crate::app) fn dialog_open(&self) -> bool {
@@ -182,7 +170,8 @@ impl Editor {
     /// Opens Merge to HDR's window for `ids`, the Library's selection.
     pub(in crate::app) fn open_merge_hdr(&mut self, ids: Vec<PhotoId>) {
         if self.merge_hdr.running.is_some() {
-            self.messages
+            self.core
+                .messages
                 .warn("A merge is already running: wait for it, or cancel it, first.");
             return;
         }
@@ -193,7 +182,8 @@ impl Editor {
             .as_ref()
             .is_some_and(|thread| !thread.is_finished())
         {
-            self.messages
+            self.core
+                .messages
                 .warn("The merge cancelled is still stopping: try again in a moment.");
             return;
         }
@@ -353,7 +343,8 @@ impl Editor {
     /// active photo's edit is read from the catalog.
     fn start_merge_hdr(&mut self, dialog: Dialog) {
         if !self.flush() {
-            self.messages
+            self.core
+                .messages
                 .warn("Merge to HDR didn't start: the open edit couldn't be saved first.");
             return;
         }
@@ -361,7 +352,7 @@ impl Editor {
             return;
         };
         if *library.session.catalog().location() != dialog.catalog {
-            self.messages.warn(
+            self.core.messages.warn(
                 "Merge to HDR didn't start: another catalog is open now. Choose the photos again.",
             );
             return;
@@ -373,14 +364,15 @@ impl Editor {
             .collect();
         let active = dialog.photos.iter().position(|id| *id == dialog.active);
         let (Some(active), true) = (active, sources.len() == dialog.photos.len()) else {
-            self.messages
+            self.core
+                .messages
                 .warn("Merge to HDR didn't start: its photos are no longer in the catalog.");
             return;
         };
         let record = match library.session.catalog().edit_record(dialog.active) {
             Ok(record) => record,
             Err(e) => {
-                self.messages.fail(format!(
+                self.core.messages.fail(format!(
                     "Merge to HDR didn't start: the active photo's edit couldn't be read: {e:#}"
                 ));
                 return;
@@ -415,7 +407,7 @@ impl Editor {
         let stub = self.merge_hdr.stub.clone();
         let thread = task::spawn_joinable(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let cancel_now = Cancel::new(&cancel);
                 #[cfg(test)]
@@ -488,11 +480,11 @@ impl Editor {
     pub(in crate::app) fn cancel_merge_hdr(&mut self) {
         let running = self.merge_hdr.running();
         match self.merge_hdr.cancel() {
-            Some(path) => self.messages.warn(format!(
+            Some(path) => self.core.messages.warn(format!(
                 "Merge to HDR: saved at {}, not added to the catalog",
                 path.display()
             )),
-            None if running => self.messages.note("Merge to HDR cancelled"),
+            None if running => self.core.messages.note("Merge to HDR cancelled"),
             None => {}
         }
     }
@@ -518,7 +510,7 @@ impl Editor {
         if !current {
             // Cancelled, but done just before it saw that.
             if let Ok(published) = result {
-                self.messages.warn(format!(
+                self.core.messages.warn(format!(
                     "Merge to HDR: saved at {}, not added to the catalog",
                     published.path.display()
                 ));
@@ -531,15 +523,15 @@ impl Editor {
             Err(why) => {
                 self.merge_hdr.running = None;
                 if cancelled {
-                    self.messages.note("Merge to HDR cancelled");
+                    self.core.messages.note("Merge to HDR cancelled");
                 } else {
-                    self.messages.fail(format!("Merge to HDR: {why}"));
+                    self.core.messages.fail(format!("Merge to HDR: {why}"));
                 }
                 return;
             }
         };
         for note in &published.notes {
-            self.messages.warn(format!("Merge to HDR: {note}"));
+            self.core.messages.warn(format!("Merge to HDR: {note}"));
         }
         if !self.merging_into_open_catalog() {
             let name = self
@@ -548,7 +540,7 @@ impl Editor {
                 .take()
                 .map(|r| r.catalog.name())
                 .unwrap_or_default();
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "Merge to HDR: saved at {}, but not added to {name}: another catalog is open now",
                 published.path.display()
             ));
@@ -573,7 +565,7 @@ impl Editor {
         if !self.merging_into_open_catalog() {
             if let Some(Phase::Waiting(published)) = self.merge_hdr.running.take().map(|r| r.phase)
             {
-                self.messages.warn(format!(
+                self.core.messages.warn(format!(
                     "Merge to HDR: saved at {}, but not added: another catalog is open now",
                     published.path.display()
                 ));
@@ -582,7 +574,7 @@ impl Editor {
         }
         // Excludes Add Folder, Synchronize, batch edits, file operations, a
         // source's report and a catalog change until the worker reports back.
-        if !self.activity.begin_folder_change() {
+        if !self.core.activity.begin_folder_change() {
             return;
         }
         let running = self.merge_hdr.running.as_mut().expect("checked above");
@@ -600,7 +592,7 @@ impl Editor {
         running.phase = Phase::Adding(published);
         task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = crate::catalog_environment::catalogs()
                     .open(&location)
@@ -655,7 +647,7 @@ impl Editor {
         if !ours {
             return;
         }
-        self.activity.finish_dialog();
+        self.core.activity.finish_dialog();
         let running = self.merge_hdr.running.take().expect("checked above");
         let Phase::Adding(published) = running.phase else {
             unreachable!("checked above");
@@ -664,7 +656,7 @@ impl Editor {
         let added = match result {
             Ok(added) => added,
             Err(why) => {
-                self.messages.fail(format!("Merge to HDR: {why}"));
+                self.core.messages.fail(format!("Merge to HDR: {why}"));
                 return;
             }
         };
@@ -673,7 +665,7 @@ impl Editor {
             .as_ref()
             .is_some_and(|l| *l.session.catalog().location() == running.catalog);
         if !same {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "Merge to HDR: {} was added to {}, which is no longer open",
                 path.display(),
                 running.catalog.name()
@@ -689,13 +681,13 @@ impl Editor {
         {
             match library.reread_after_added() {
                 Ok(()) => library.start_background_reads(),
-                Err(e) => self.messages.fail(format!(
+                Err(e) => self.core.messages.fail(format!(
                     "Merge to HDR: added, but the catalog could not be read again: {e:#}"
                 )),
             }
         }
         let Some(photo) = self.catalog_photo_at(&path) else {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "Merge to HDR: {} added, but not stacked or shown: it shows once the catalog \
                  is read again",
                 file_name(&path)
@@ -707,24 +699,25 @@ impl Editor {
         {
             match library.stack_merge(photo, running.photos, "Stacked the merge with its photos") {
                 Ok(true) => {}
-                Ok(false) => self.messages.warn(format!(
+                Ok(false) => self.core.messages.warn(format!(
                     "Merge to HDR: {} wasn't stacked: none of its photos is in its folder",
                     file_name(&path)
                 )),
-                Err(e) => self.messages.fail(format!(
+                Err(e) => self.core.messages.fail(format!(
                     "Merge to HDR: {} added, but not stacked: {e:#}",
                     file_name(&path)
                 )),
             }
-            self.messages.absorb(&mut library.messages);
+            self.core.messages.absorb(&mut library.messages);
         }
         if !added {
-            self.messages.note(format!(
+            self.core.messages.note(format!(
                 "Merge to HDR: {} was in the catalog already, which keeps its edit there",
                 file_name(&path)
             ));
         } else {
-            self.messages
+            self.core
+                .messages
                 .done(format!("Merged to HDR: {}", file_name(&path)));
         }
         if running.open {
@@ -855,3 +848,4 @@ fn file_name(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests;
+pub(in crate::app) mod types;

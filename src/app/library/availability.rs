@@ -76,4 +76,10 @@ impl Availability {
     pub(super) fn forget_count(&self) {
         self.counted.set(None);
     }
+    /// Installs an availability set already computed off the UI thread.
+    pub(super) fn set_available(&mut self, available: HashSet<PathBuf>) {
+        self.checking = None;
+        self.available = available;
+        self.forget_count();
+    }
 }

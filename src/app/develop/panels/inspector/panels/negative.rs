@@ -194,7 +194,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
         r.negative = None;
     }
     // Turned off, reset or undone, the conversion takes its picker with it
-    // (`Editor::finish_edit_frame` puts it away too, for undo).
+    // (`Editor::reconcile_view` puts it away too, for undo).
     if r.negative.is_none() && view.is(Tool::FilmBase) {
         view.set_tool(Tool::None);
     }

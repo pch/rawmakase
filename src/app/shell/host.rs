@@ -12,6 +12,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Which catalog folder action a folder dialog or starting-directory lookup is for.
+#[derive(Clone)]
+pub(crate) enum FolderAction {
+    Add,
+    RelinkRoot(crate::catalog::RootId),
+    /// The folder of a root at a logical path, with or without a catalog
+    /// folder of its own.
+    RelinkFolder(crate::catalog::RootId, String),
+}
+
 /// File extension filter passed with a [`HostRequest`] file dialog.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::app) struct FileFilter {
@@ -85,18 +95,6 @@ pub(in crate::app) fn noop_wake() -> Wake {
     Arc::new(|| {})
 }
 
-/// Pointer and drag state observed by the host for one edit frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(in crate::app) struct FrameInput {
-    /// Whether the primary pointer button is currently held down.
-    pub(in crate::app) primary_down: bool,
-    /// Whether a pointer button event occurred during this frame (ends wheel/turn
-    /// gestures even when the recipe did not change).
-    pub(in crate::app) clicked: bool,
-    /// Whether a slider drag was cancelled with Escape during this frame.
-    pub(in crate::app) drag_cancelled: bool,
-}
-
 /// Snapshot of host-owned window and input state passed into each
 /// [`crate::app::Editor::tick`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,9 +106,16 @@ pub(in crate::app) struct HostState {
     /// minimized). Ungated background work always runs; visible-only polls run
     /// only when `visible` is `true`.
     pub(in crate::app) visible: bool,
-    /// Whether the window currently has keyboard/application focus.
+    /// Whether the window currently has keyboard/application focus, reflecting
+    /// input already delivered to the editor for this pass. Losing focus ends
+    /// pointer and key gesture leases (timed holds still expire on deadline).
     pub(in crate::app) focused: bool,
-    /// Whether the primary pointer button is currently held down.
+    /// Whether the primary pointer button is still held down with respect to
+    /// input already delivered to the editor's widgets. Immediate-mode hosts
+    /// that tick before drawing defer reporting pointer-up until after widgets
+    /// process the release (and any same-frame Escape or final drag delta),
+    /// then tick gestures again at the end of the pass with the actual button
+    /// state so stranded pointer leases still close promptly.
     pub(in crate::app) pointer_down: bool,
     /// Whether a text-editing control currently has keyboard focus.
     pub(in crate::app) text_focused: bool,

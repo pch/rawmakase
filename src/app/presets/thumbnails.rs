@@ -254,10 +254,8 @@ pub(in crate::app) struct Thumbnails {
     revision: u64,
     ticks: u64,
     batch: Option<Batch>,
-    /// The tiles the frame being drawn shows, in display order.
+    /// The tiles the grid currently shows, in display order.
     wanted: Vec<(Source, String)>,
-    /// Whether the frame being drawn showed the grid ([`Self::sweep`]).
-    asked: bool,
     /// Whether the worker was asked to let go since the grid last showed.
     released: bool,
 }
@@ -291,7 +289,6 @@ impl Thumbnails {
             ticks: 0,
             batch: None,
             wanted: Vec::new(),
-            asked: false,
             released: true,
         }
     }
@@ -320,7 +317,6 @@ impl Thumbnails {
     /// Takes the tiles the worker finished, and starts a new generation when the
     /// inputs changed.
     pub(in crate::app) fn begin(&mut self, now: f64, edge: u32, inputs: Option<&Inputs>) {
-        self.asked = true;
         self.released = false;
         self.wanted.clear();
         self.collect();
@@ -451,12 +447,12 @@ impl Thumbnails {
         None
     }
 
-    /// After each frame: when it showed no grid (List view, the panel hidden,
-    /// another tab or module), cancels the batch under way and has the worker let
-    /// go of its copy of the photo. The tiles kept stay for when the grid shows
-    /// again.
-    pub(in crate::app) fn sweep(&mut self) {
-        if std::mem::take(&mut self.asked) {
+    /// Sets whether the thumbnail grid is currently shown. When hidden (`false`:
+    /// List view, panel hidden, another tab or module), cancels the batch under
+    /// way and asks the worker to let go of its copy of the photo. Cached tiles
+    /// stay for when the grid shows again.
+    pub(in crate::app) fn set_shown(&mut self, shown: bool) {
+        if shown {
             return;
         }
         self.wanted.clear();

@@ -9,12 +9,12 @@ use std::sync::Arc;
 /// Delivers worker events until no catalog work is under way.
 pub(in crate::app) fn settle_catalog(editor: &mut Editor, ctx: &egui::Context) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while editor.activity.is_busy() && std::time::Instant::now() < deadline {
+    while editor.core.activity.is_busy() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(20));
         editor.events(ctx);
     }
     assert!(
-        !editor.activity.is_busy(),
+        !editor.core.activity.is_busy(),
         "the catalog work never finished"
     );
 }
@@ -115,18 +115,16 @@ pub(in crate::app) fn blue_image() -> Arc<CameraImage> {
     })
 }
 
-/// Runs `action` in an edit frame, as the panels and shortcuts do.
+/// Runs `action` with the same pre/post Develop view hooks as a frame (aspect
+/// read, hover clears, view reconciliation), without an outer edit frame.
 pub(in crate::app) fn in_edit_frame(
-    ctx: &egui::Context,
+    _ctx: &egui::Context,
     editor: &mut Editor,
     action: impl FnOnce(&mut Editor),
 ) {
-    let frame = editor.begin_edit_frame();
+    editor.ensure_aspect_read();
     action(editor);
-    editor.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(ctx),
-    );
+    editor.reconcile_view();
 }
 
 /// A catalog of two photos, A and B, the latter rated 2, in an editor.
@@ -221,12 +219,9 @@ pub(in crate::app) fn controls_frame(
             ..Default::default()
         },
         |ui| {
-            let frame = editor.begin_edit_frame();
+            editor.ensure_aspect_read();
             egui::CentralPanel::default().show(ui, |ui| editor.controls(ui));
-            editor.finish_edit_frame(
-                frame,
-                crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
-            );
+            editor.reconcile_view();
         },
     );
     output.textures_delta.clear();
@@ -273,7 +268,7 @@ pub(in crate::app) fn community_editor(ctx: &egui::Context, model: &str, rendere
     });
     editor
         .core
-        .adobe_profiles
+        .adobe_profiles_mut()
         .insert(("Fujifilm".into(), model.into()), Vec::new());
     // Nor on the profile library's files.
     editor.assume_catalogue_profiles_available();

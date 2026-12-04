@@ -15,7 +15,9 @@
 //! The editor refuses, with a message, a request that opens a window (Remove Copy,
 //! Remove Folder, Read Metadata, a file operation) while another window is open
 //! (`Editor::library_requests`).
-use super::{CatalogExportRequest, CopyAction, FileRequest, FolderRemoval, PreviewsRequest};
+use super::requests::{
+    CatalogExportRequest, CopyAction, FileRequest, FolderRemoval, PreviewsRequest,
+};
 use crate::catalog::PhotoId;
 use std::collections::VecDeque;
 
@@ -160,7 +162,3 @@ impl Outbox {
         self.0.len()
     }
 }
-
-#[cfg(test)]
-#[path = "outbox_tests.rs"]
-mod tests;

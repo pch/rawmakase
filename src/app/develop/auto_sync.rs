@@ -92,7 +92,7 @@ impl Editor {
     pub(in crate::app) fn toggle_auto_sync(&mut self) {
         self.session.auto_sync = !self.session.auto_sync;
         let _ = self.save_session();
-        self.messages.note(if self.session.auto_sync {
+        self.core.messages.note(if self.session.auto_sync {
             "Auto Sync on: edits go to the selected photos too"
         } else {
             "Auto Sync off"
@@ -219,8 +219,8 @@ impl Editor {
     /// mean, so no batch starts: a Sync or file operation, profiles being
     /// imported, Read Metadata from Files.
     fn auto_sync_held(&self) -> bool {
-        self.activity.holds_catalog_writes()
-            || self.importing.is_some()
+        self.core.activity.holds_catalog_writes()
+            || self.core.importing.is_some()
             || self.library.as_ref().is_none_or(|l| l.rereading())
     }
     /// Whether a batch has been writing for longer than [`SLOW`].
@@ -256,7 +256,8 @@ impl Editor {
                 self.start_auto_sync();
             }
         }
-        self.messages
+        self.core
+            .messages
             .note("Auto Sync is still writing the other selected photos: try again in a moment");
         false
     }
@@ -375,13 +376,14 @@ impl Editor {
                 change: result.change.clone(),
                 edits: result.synced,
             };
-            if let Err(command) = self.undo_log.attach_synced(&running.steps, command) {
-                self.undo_log
+            if let Err(command) = self.core.undo_log.attach_synced(&running.steps, command) {
+                self.core
+                    .undo_log
                     .push(crate::app::shell::undo::Command::Sync(Box::new(command)));
             }
         }
         for failure in &result.failed {
-            self.messages.note(format!(
+            self.core.messages.note(format!(
                 "Auto Sync: {} not changed: {}",
                 failure.name, failure.reason
             ));

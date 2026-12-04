@@ -91,7 +91,7 @@ the app, runs them, and `scripts/deps-crates.txt` keeps them out.)
 | --- | --- | --- |
 | `rawmakase-model` | What an edit is, as values: the recipe and its settings, camera and lens profiles, color primitives, DNG hints, output buffers, file identity and storage helpers given their folders; whether a photo matches the filter bar or a smart collection's rules, and Lightroom's rule text (`collection_rules`, over a plain `Entry` the catalog session builds) | The RAW decoders, the renderer, wgpu, the GUI, the control protocol (where the desktop keeps its data is the app's `environment`) |
 | `rawmakase-interop` | The file formats and presets over the model: XMP (including non-destructive, diff-aware sidecar writing and XML merging in `xmp::sidecar`), Lightroom's Develop settings, presets, raw defaults, EXIF and JPEG, export settings, which edit a photo develops with (`edits`), and importing profiles and presets from the files a user chooses into the libraries a caller names (`import`) | The same |
-| `rawmakase-editing` | Editing a photo apart from any window (re-exported as `edit_session`): the edit session, its bounded History (named steps, one per gesture, saved with the edit), its frames, gestures and save state, and the operations that keep them consistent: opening a stored edit with its protections, the two-phase save and what it does to the stored History, autosave's readiness, the settings set as a whole as a step, Clear History, and what was analysed stored without one; the identity of each mask while the photo is edited (`mask_id`, `mask_index`), which History keeps with every state and no saved format holds; and what the tools do with a pointer, a key or a command, one module per tool (`before_after`, `color_grading`, `crop`, `crop_guides`, `red_eye`, `retouch`, `straighten`) with `steps` for how `[`, `]` and the wheel step a size or feather, in plain types | The RAW decoders, the renderer, the catalog, inference, wgpu, the GUI |
+| `rawmakase-editing` | Editing a photo apart from any window (re-exported as `edit_session`): the edit session, its bounded History (named steps, one per gesture, saved with the edit), its gesture coalescing (`GestureId`, `edit_gesture`, `finish_gesture`) and save state, and the operations that keep them consistent: opening a stored edit with its protections, the two-phase save and what it does to the stored History, autosave's readiness, the settings set as a whole as a step, Clear History, and what was analysed stored without one; the identity of each mask while the photo is edited (`mask_id`, `mask_index`), which History keeps with every state and no saved format holds; and what the tools do with a pointer, a key or a command, one module per tool (`before_after`, `color_grading`, `crop`, `crop_guides`, `red_eye`, `retouch`, `straighten`) with `steps` for how `[`, `]` and the wheel step a size or feather, in plain types | The RAW decoders, the renderer, the catalog, inference, wgpu, the GUI |
 | `rawmakase-catalog` | The SQLite catalog, Lightroom catalog import, file operations, and the stored edit records `edits` resolves | The same |
 | `rawmakase-engine` | The renderer (`develop`): the CPU pipeline, which is the reference, the GPU preview port, and the headless GPU export core (`ExportBackend`, whose devices and buffers stay inside the crate; a caller gives only how its device is opened, `develop::gpu::Options`) | The RAW decoders, the catalog, the GUI |
 | `rawmakase-raw` | RAWmakase's own RAW decoders ([RAW decoding](raw-decoding.md)) | Everything but `rawmakase-tiff` and `rawmakase-cancel` |
@@ -249,22 +249,115 @@ The target layering above the workspace domain crates is:
    `merge_command`, and `pano_command`.
 3. **Window-free desktop core** inside `src/app/`, anchored by `AppCore`
    (`src/app/core.rs`, wrapped by `Editor { core: AppCore, ... }`) and ratcheted
-   by `scripts/deps-app-core.txt` and `scripts/deps.py check`. Listed files —
-   including all of their `#[cfg(test)]` items (inline spans and out-of-line
-   test files resolved through `#[path]`) — may only import from and `impl`
-   types defined in listed files and layers below `app`, and must never reach
-   `egui`, `eframe`, `winit`, `rfd`, GUI `fastframe-*` crates (`fastframe-update`
-   stays allowed), or window-bound platform adapters. Unlisted files may not
-   `impl` types defined in listed files (preventing future orphan-rule `E0116`
-   violations when listed files move into a separate crate). Non-drawing state
-   inside the ratchet uses plain value types (`keymap::KeyCode`/`Mods`,
-   `image_buffer::{RgbBuffer, RgbaBuffer, PackedRgba, Rect2}`, `view::zoom::Zoom`, and
-   `display_profile::DisplayProfile`) instead of `egui` input, geometry or
-   texture handles.
-4. **Desktop UI frontend**: `egui`/`eframe` panels, dialogs, viewport drawing,
-   thin input/texture adapters (`shell::frame_keys`, `library::texture_cache`,
-   `presets::thumbnail_textures`, `develop::tools::live_brush_textures`) and
-   `window_platform` adapters driving the desktop core.
+   by `scripts/deps-app-core.txt` (116 files) and `scripts/deps.py check`. Listed
+   files — including all of their `#[cfg(test)]` items (inline spans and
+   out-of-line test files resolved through `#[path]`) — may only import from and
+   `impl` types defined in listed files and layers below `app`, and must never
+   reach `egui`, `eframe`, `winit`, `rfd`, GUI `fastframe-*` crates
+   (`fastframe-update` stays allowed), or window-bound platform adapters.
+   Unlisted files may not `impl` types defined in listed files (preventing
+   future orphan-rule `E0116` violations when listed files move into a separate
+   crate). Non-drawing state types, data models and worker/runtime structs
+   inside the ratchet include:
+   - host clock/scheduling and `Wake` routing (`shell::host`), close guard
+     (`shell::close`), dialog runner, keymap, state types for chrome, lights
+     and workspace panel layout (`shell::chrome`, `shell::lights_state`,
+     `crate::session::{PanelLayout, Tabbed}`), messages state
+     (`shell::messages_state`), undo log (`shell::undo_log`), foreground
+     activity (`activity`), update checker (`shell::updates_state`), and
+     command/automation payload types and hub state (`shell::commands::types`,
+     `shell::automation::hub`);
+   - environment services, preset/look/profile-menu data and bulk import
+     progress (`presets::data`, `presets::menu_choices`, `presets::bulk_import_state`,
+     `looks::data`), community profile downloads (`develop::profile_download_state`),
+     settings transfer data (`develop::settings_transfer_state`), gesture leases
+     (`develop::gestures`), and shared parameter helpers (`develop::ops`);
+   - background workers and typed event/task infrastructure (`worker::{mod,
+     loader, renderer, reference, latest, editable_preview}`, `task::{mod,
+     lifecycle}`, `develop::{autosave, vectorscope, hdr_preview, hdr_histogram,
+     curve_histogram, stand_in, lensfun, model_installer, ai_denoise_state}`,
+     `develop::tools::subject_mask::worker`, `presets::thumbnails`,
+     `library::{preview_build_worker, editable_previews_worker, sidecar_writer,
+     availability, textures, screen, outbox, refusal}`, `edit_in::watch`,
+     `export::naming::read`, `file_ops::import::scan`), plus window-free worker
+     payload modules (`catalog::types`, `edit_in::types`, `file_ops::types`,
+     `merge_hdr::types`, `merge_pano::types`, `extensions::types`,
+     `develop::tools::{ai_remove_types, subject_mask::types}`);
+   - the full extensions host runtime (`extensions::{host, destinations,
+     devices, mask_generator, retouch_generator, secrets, types}`);
+   - plain CPU-buffer and geometry value types (`keymap::KeyCode`/`Mods`,
+     `image_buffer::{RgbBuffer, RgbaBuffer, PackedRgba, Rect2}`,
+     `view::{zoom::Zoom, backdrop_choice::Backdrop}`,
+     `display_profile::DisplayProfile`, and
+     `develop::tools::overlay_scene::OverlayScene`) instead of `egui` input,
+     geometry, painter or texture handles;
+   - per-consumer Library preview and screen demand slots
+     (`library::textures::PreviewSlot::{Grid, Filmstrip, Loupe, Survey,
+     Compare}`, `library::screen::ScreenSlot::{Compare, Survey}`), unioned
+     inside `PreviewTextures` and `ScreenPreviews` so independent UI views
+     update or clear their own visible sets without clobbering peer consumers,
+     while preserving `shown_at_once`, `request_ahead` and one-frame-lag
+     compensation.
+4. **Desktop UI frontend**: `egui`/`eframe` panels, dialogs, viewport and
+   Library drawing, thin input/texture/painter adapters (`shell::frame_keys`,
+   `library::texture_cache`, `presets::thumbnail_textures`,
+   `develop::tools::live_brush_textures`, `develop::tools::overlay::paint_scene`),
+   `Editor` orchestration adapters, and `window_platform` adapters driving the
+   desktop core.
+
+#### Phase 6 mechanical-extraction handoff
+
+The 116-file `scripts/deps-app-core.txt` closure is bidirectionally closed
+(including all `#[cfg(test)]` modules and orphan-rule `impl` checks) so its
+files do not reach any GUI crate or unlisted `src/app/` file. Extracting a
+standalone `crates/rawmakase-app` crate in Phase 6 has three explicit remaining
+prerequisites:
+
+1. **Root-crate window-free dependencies:** listed files directly import
+   window-free modules that still live in the root `rawmakase` crate rather
+   than a workspace crate below `app` — specifically `platform` (`clock`,
+   `credentials`, `memory`, `menu`, `volume`), `session`,
+   `catalog_environment`, `catalog_session`, `merge_hdr`, `merge_pano`,
+   `diagnostics`, and `updates`, which in turn transitively reference
+   `platform::network` (from `catalog_session`) and `wayland_in` (from
+   `diagnostics`). Phase 6 must either extract these shared window-free modules
+   into workspace crate(s) below `rawmakase-app` or move them with it.
+2. **Core orchestration still on `Editor` and `Library`:** extracting the
+   current 116-file closure alone would yield a state-and-workers crate rather
+   than the full headless `&mut` + `tick(HostState)` desktop core crate. Core
+   non-drawing orchestration still lives in unlisted `impl Editor` modules and
+   on `Library`:
+   - `Editor::tick` and both tick tiers (`src/app/shell/workspace.rs`),
+   - worker event dispatch (`src/app/events.rs`),
+   - `Document` including its `EditSession` (`src/app/develop/state.rs`),
+   - Develop edit entry points (`src/app/develop/editing.rs`),
+   - undo/redo dispatch (`src/app/shell/undo.rs`),
+   - command execution (`src/app/shell/commands.rs`),
+   - the work and shutdown policy table (`src/app/work.rs`),
+   - batch sync (`src/app/library/sync.rs`), and
+   - `Library` itself (`src/app/library/mod.rs`), which owns `CatalogSession`,
+     selection, and both demand-slot owners while still holding `egui::Context`,
+   alongside `egui`-side view state (`ViewState`, `PreviewState`, Develop
+   adjustment panels, and modal/dialog workflows in `catalog`, `export`,
+   `file_ops`, `edit_in`, `merge_hdr`, `merge_pano`, `preferences`, and
+   `extensions::page`). Moving these remaining orchestration modules onto
+   `AppCore` (and dropping `egui::Context` from `Library`) can proceed
+   incrementally under the existing `deps-app-core.txt` ratchet without
+   changing the boundary rules.
+3. **Package version, bundled manifests, and test-fixture paths:** workspace
+   crates carry `version = "0.1.0"` while the root desktop binary is `0.11.0`.
+   Moving files that call `env!("CARGO_PKG_VERSION")` into a lower crate would
+   silently change the reported app version at `src/app/extensions/host.rs`
+   (`app_version()` extension manifest compatibility checks),
+   `src/app/library/sidecar_writer.rs` (XMP `CreatorTool`),
+   `src/app/library/map/fetch.rs` (tile User-Agent),
+   `src/app/shell/crash_log.rs`, `src/updates.rs`, `src/merge_hdr.rs`,
+   `src/merge_pano.rs`, and `src/diagnostics.rs`. Phase 6 must supply the
+   desktop release version from the binary crate (and pin it with a regression
+   test like `exports_name_this_release` in `src/lib.rs`), and update relative
+   `include_str!("../../../extensions/...")` paths in
+   `src/app/extensions/host.rs` as well as `CARGO_MANIFEST_DIR` test-fixture
+   paths (such as `src/app/worker/loader.rs`).
 
 ## Module ownership
 
@@ -531,10 +624,13 @@ operation step by step; in terms of the crates:
   `rawmakase-decode` (`photo::open_source`, then the embedded preview, the half-size
   and the full-size decode through the decode cache) and the renderer develops it
   with `rawmakase-engine`.
-- **Editing.** A panel changes the recipe inside the editor's frame
-  (`edit_session`): the frame records one History step and marks the edit for
-  saving. The renderer gets the captured recipe and view; autosave writes the edit
-  through `catalog::edit_rows` on its own thread.
+- **Editing.** Panels edit a local recipe draft committed through
+  `Editor::commit_pointer_draft`, and discrete edits or tool gestures enter
+  explicitly through `change_edit`, `replace_edit`, `jump_history`,
+  `edit_gesture` or `replace_gesture` (`edit_session`), recording one History
+  step per discrete edit or gesture and marking the edit for saving. The
+  renderer gets the captured recipe and view; autosave writes the edit through
+  `catalog::edit_rows` on its own thread.
 - **Exporting.** The export job captures each photo's recipe and options, decodes
   with `DecodePolicy::Export`, renders SDR outputs through `develop::ExportBackend`
   (dedicated headless GPU compute with zero-copy `Rgb8`/`Rgb16` readback for
@@ -583,15 +679,27 @@ same rule from the photo's edit record.
 ## Desktop composition
 
 `app/mod.rs` owns the `Editor`, initialization and lifecycle, wrapping the
-UI-free `AppCore` (`app/core.rs`) for host clock/scheduling, close guard, dialog
-runner, keymap, environment services and plain CPU-buffer workers while keeping
-`egui` texture caches and view state on the `Editor` side. Its fields remain
-private. UI and workflow methods have visibility limited to the app module, one
-file per tool, workflow or policy. Each Develop adjustment panel has its own file
-in `inspector/panels/`: it takes the recipe, the view state and a read-only view
-of what it shows, edits the recipe during the edit frame and returns the actions
-it can't carry out itself (Auto, imports, dialogs), which `Editor::controls`
-carries out after every panel is drawn. The [code map](code-map.md#desktop-application) lists them.
+UI-free `AppCore` (`app/core.rs`) for host clock/scheduling and `Wake` routing,
+close guard, dialog runner, keymap, environment services, messages state, undo
+log, foreground activity, chrome/lights/workspace panels, commands/automation
+hub, extensions runtime (`Host`), update checker, Lensfun and AI Denoise model
+installers, preview/editable preview builders, loader/renderer/reference
+workers, preset/look/profile-menu data, community profile downloads, settings
+transfer state, gesture leases (`GestureLeases`), and plain CPU-buffer workers
+while keeping `egui` texture caches, modal/dialog flows and view state on the
+`Editor` side. `Editor` and `AppCore` fields stay private to `crate::app`. UI
+and workflow methods have visibility limited to the app module, one file per
+tool, workflow or policy. `EditSession` has no outer frame wrapper: every
+mutation enters explicitly through `change_edit`, `replace_edit`, `jump_history`,
+`edit_gesture`, `replace_gesture`, `commit_pointer_draft`, or
+`ensure_aspect_read` (with keyboard and control-command parameter edits sharing
+`develop::ops` free functions over `&mut Recipe`), with gesture leases and tick-driven expiry tracked separately on `AppCore::gestures`
+and slider/Before peeks cloned without mutating the session recipe. Each Develop
+adjustment panel has its own file in `inspector/panels/`: it edits a local
+recipe draft alongside a stack-local `StepName` and returns the actions it can't
+carry out itself (Auto, imports, dialogs), which `Editor::controls` commits via
+`commit_pointer_draft` and carries out after every panel is drawn. The
+[code map](code-map.md#desktop-application) lists them.
 
 The `Editor` takes what photos are opened with (`libraries::Libraries`: the
 lens, camera profile and preset libraries, Lensfun's database, Camera Look's
@@ -626,9 +734,9 @@ Some features span several owners; each module's docs describe its part:
   (`session.json`) and hands the Library its source each frame, as the monitor
   profile. Its workers stop at exit as `work::Kind::MapTiles`.
 - Shortcuts: see [Commands and keys](#commands-and-keys).
-- `app::shell::messages` owns what the app says to the user, and the running-work line
-  is read each frame from the state that owns the work, so nothing starts or ends it
-  by hand.
+- `app::shell::messages_state` (on `AppCore`) owns what the app says to the user,
+  `app::shell::messages` renders the bar, and the running-work line is read each
+  frame from the state that owns the work, so nothing starts or ends it by hand.
 - `app::preferences::monitor` resolves the Monitor profile into the profile each render job
   captures; `window_platform::display` owns the OS queries. No choice changes the
   renderer's output color space or export profiles.

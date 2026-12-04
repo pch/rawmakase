@@ -2,6 +2,7 @@
 //! answering the programs' reads and proposals, running commands, telling
 //! programs what changed, and the file dialogs and background work of
 //! Preferences > Extensions.
+pub(crate) use super::types::{Done, PathTarget};
 use super::{Answer, Call, Host, Outcome, RunBy};
 use crate::app::Editor;
 use crate::app::worker::Event;
@@ -23,76 +24,25 @@ fn value<T: serde::Serialize>(v: Result<T, RemoteError>) -> Result<Value, Remote
     v.map(|v| serde_json::to_value(v).expect("a reply is JSON"))
 }
 
-/// What a file dialog of Preferences > Extensions chooses for.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum PathTarget {
-    /// A `.rmext` package to install.
-    Package,
-    /// An unpacked extension's folder, in developer mode.
-    Folder,
-    /// A `file` or `folder` setting.
-    Setting {
-        extension: String,
-        setting: String,
-        folder: bool,
-    },
-    /// A panel's `file` or `folder` control.
-    Control {
-        extension: String,
-        panel: String,
-        control: String,
-        folder: bool,
-        extensions: Vec<String>,
-    },
-}
-
-/// Background work of Preferences > Extensions, reported as
-/// [`Event::Extensions`].
-pub(crate) enum Done {
-    /// A file dialog closed, with the path chosen or none.
-    Chosen(PathTarget, Option<PathBuf>),
-    /// A package was installed, or why not.
-    Installed(Result<String, String>),
-    /// A repository's newest package was downloaded for the user to review.
-    Offered(Result<Box<rawmakase_extensions::github::Offer>, String>),
-    /// A package file was read for the user to review.
-    Inspected(PathBuf, Result<Box<rawmakase_extensions::Manifest>, String>),
-    /// Check for Updates finished.
-    Checked(Result<Box<rawmakase_extensions::github::Checked>, String>),
-    /// A proposal's worker finished, or panicked.
-    Proposed(Box<super::targets::Finished>),
-    /// A read's worker finished, or panicked.
-    Read(Box<super::targets::ReadDone>),
-    /// A source's report was added to the catalog, or not.
-    Reported(Box<super::ReportDone>),
-}
-
-/// What the editor last told programs, to tell them only of changes.
-#[derive(Default)]
-pub(in crate::app) struct Told {
-    selection: Vec<PhotoId>,
-    photo: Option<PhotoId>,
-    catalog: Option<(PathBuf, u64)>,
-    commands: u64,
-}
-
 impl Editor {
     /// Starts the extension host on the user's data folder, with the key map
     /// taking up the enabled extensions' commands. Only `Editor::new` calls
     /// it: a test editor's host stays inert.
     pub(in crate::app) fn start_extensions(&mut self, _ctx: &eframe::egui::Context) {
-        self.extensions = Host::start(&crate::environment::data_dir(), self.core.wake.clone());
+        self.core.extensions = Host::start(&crate::environment::data_dir(), self.core.wake.clone());
         self.sync_extension_commands();
-        for error in self.extensions.take_errors() {
-            self.messages.warn(format!("Extensions: {error}"));
+        for error in self.core.extensions.take_errors() {
+            self.core.messages.warn(format!("Extensions: {error}"));
         }
     }
 
     /// Makes the key map's extension commands the enabled extensions'.
     pub(in crate::app) fn sync_extension_commands(&mut self) {
-        if self.extensions_told.commands != self.extensions.revision() {
-            self.extensions_told.commands = self.extensions.revision();
-            self.core.keymap.set_dynamic(self.extensions.commands());
+        if self.core.extensions_told.commands != self.core.extensions.revision() {
+            self.core.extensions_told.commands = self.core.extensions.revision();
+            self.core
+                .keymap
+                .set_dynamic(self.core.extensions.commands());
         }
     }
 
@@ -106,9 +56,9 @@ impl Editor {
     /// [`Self::extensions_frame`] evaluated at `now`, recording any next poll
     /// deadline into the editor's schedule accumulator.
     pub(in crate::app) fn extensions_frame_at(&mut self, now: Instant) {
-        let lost = self.extensions.take_lost_deliveries();
+        let lost = self.core.extensions.take_lost_deliveries();
         self.extension_outcomes(lost);
-        if !self.extensions.active() {
+        if !self.core.extensions.active() {
             return;
         }
         let (outcomes, next) = self.extensions_poll(now);
@@ -126,20 +76,20 @@ impl Editor {
     ) -> (Vec<Outcome>, Option<Instant>) {
         self.tell_extensions();
         for (extension, ticket) in self.selection.take_withdrawn() {
-            self.extensions.cancel_mask(&extension, ticket);
+            self.core.extensions.cancel_mask(&extension, ticket);
         }
         for (extension, ticket) in self.ai_remove.take_withdrawn() {
-            self.extensions.cancel_retouch(&extension, ticket);
+            self.core.extensions.cancel_retouch(&extension, ticket);
         }
         // The host answers through the editor, which then can't reach it: it
         // is taken out for the poll, and an inert one stands in.
-        let mut host = std::mem::take(&mut self.extensions);
+        let mut host = std::mem::take(&mut self.core.extensions);
         let mut outcomes = Vec::new();
         let next = host.poll(now, &mut |call| self.answer_extension(call), &mut outcomes);
         // Deliveries a program's end cut off during the poll end in it too,
         // not on a later frame that may not come soon.
         outcomes.extend(host.take_lost_deliveries());
-        self.extensions = host;
+        self.core.extensions = host;
         self.sync_extension_commands();
         self.end_device_gesture();
         (outcomes, next)
@@ -154,10 +104,10 @@ impl Editor {
             session,
             device,
             epoch,
-        }) = self.automation.turn_source()
-            && !self.extensions.device_current(session, device, epoch)
+        }) = self.core.automation.turn_source()
+            && !self.core.extensions.device_current(session, device, epoch)
         {
-            self.automation.end_turn();
+            self.end_command_turn();
             self.finish_gesture();
         }
     }
@@ -167,16 +117,16 @@ impl Editor {
         for outcome in outcomes {
             match outcome {
                 Outcome::Message { level, text } => match level {
-                    Level::Info => self.messages.note(text),
-                    Level::Warning => self.messages.warn(text),
-                    Level::Error => self.messages.fail(text),
+                    Level::Info => self.core.messages.note(text),
+                    Level::Warning => self.core.messages.warn(text),
+                    Level::Error => self.core.messages.fail(text),
                 },
                 Outcome::Command { title, result, .. } => match result {
-                    Ok(_) => self.messages.note(format!("{title}: done")),
+                    Ok(_) => self.core.messages.note(format!("{title}: done")),
                     Err(e) if e.code == ErrorCode::Cancelled || e.code == ErrorCode::Disabled => {
-                        self.messages.note(format!("{title}: stopped"));
+                        self.core.messages.note(format!("{title}: stopped"));
                     }
-                    Err(e) => self.messages.fail(format!("{title}: {e}")),
+                    Err(e) => self.core.messages.fail(format!("{title}: {e}")),
                 },
                 Outcome::Mask {
                     extension,
@@ -214,12 +164,13 @@ impl Editor {
             let crate::catalog::CatalogLocation::File(path) = l.session.catalog().location();
             (path.clone(), l.session.generation())
         });
-        if catalog != self.extensions_told.catalog {
-            if self.extensions_told.catalog.is_some() {
-                self.extensions
+        if catalog != self.core.extensions_told.catalog {
+            if self.core.extensions_told.catalog.is_some() {
+                self.core
+                    .extensions
                     .broadcast(&AppEvent::CatalogClosed(Empty {}));
             }
-            self.extensions_told.catalog = catalog;
+            self.core.extensions_told.catalog = catalog;
         }
         // After `catalog-closed`, so a program hears the catalog close before
         // its sources' scopes of it stop.
@@ -227,21 +178,23 @@ impl Editor {
             .library
             .as_ref()
             .map(|l| super::sources::OpenCatalog::of(l.session.catalog().location()));
-        self.extensions.set_catalog(open);
+        self.core.extensions.set_catalog(open);
         let selection = self
             .library
             .as_ref()
             .map(|l| l.selected_photos())
             .unwrap_or_default();
-        if selection != self.extensions_told.selection {
-            self.extensions_told.selection = selection;
-            self.extensions
+        if selection != self.core.extensions_told.selection {
+            self.core.extensions_told.selection = selection;
+            self.core
+                .extensions
                 .broadcast(&AppEvent::SelectionChanged(Empty {}));
         }
         let photo = self.document.catalog_photo;
-        if photo != self.extensions_told.photo {
-            self.extensions_told.photo = photo;
-            self.extensions
+        if photo != self.core.extensions_told.photo {
+            self.core.extensions_told.photo = photo;
+            self.core
+                .extensions
                 .broadcast(&AppEvent::PhotoOpened(PhotoOpened {
                     photo: photo.map(|p| p.0),
                 }));
@@ -362,7 +315,8 @@ impl Editor {
         if input == Input::None {
             return self.send_extension_command(extension, command, None, by);
         }
-        self.extensions
+        self.core
+            .extensions
             .ready(extension)
             .map_err(|why| Error::new("extension", why))?;
         self.target_ids(applies)?;
@@ -372,7 +326,8 @@ impl Editor {
     /// What command `command` of extension `extension` applies to, and the
     /// viewer input it takes.
     fn command_needs(&self, extension: &str, command: &str) -> Option<(AppliesTo, Input)> {
-        self.extensions
+        self.core
+            .extensions
             .get(extension)
             .and_then(|e| e.manifest.commands.iter().find(|c| c.id == command))
             .map(|c| (c.applies_to, c.input))
@@ -430,6 +385,7 @@ impl Editor {
                 let reading = self.begin_read(&ids).map_err(fail)?;
                 if reading.needs_worker() {
                     let cancel = self
+                        .core
                         .extensions
                         .read_for_command(extension, command, input, by)
                         .map_err(|why| Error::new("extension", why))?;
@@ -443,7 +399,8 @@ impl Editor {
                 )
             }
         };
-        self.extensions
+        self.core
+            .extensions
             .run_command(extension, command, target, input, by)
             .map_err(|why| Error::new("extension", why))
     }
@@ -456,7 +413,8 @@ impl Editor {
             if keys.take(&dynamic.binding).is_some()
                 && let Err(e) = self.run_extension_command(dynamic.command.id, RunBy::Key)
             {
-                self.messages
+                self.core
+                    .messages
                     .fail(format!("{}: {}", dynamic.command.title, e.message));
             }
         }
@@ -464,7 +422,7 @@ impl Editor {
 
     /// Opens a file dialog for `target`, off the UI thread.
     pub(in crate::app) fn extension_dialog(&mut self, target: PathTarget) {
-        if !self.activity.begin_dialog() {
+        if !self.core.activity.begin_dialog() {
             return;
         }
         use crate::app::shell::host::{FileFilter, HostRequest};
@@ -512,7 +470,7 @@ impl Editor {
         self.extension_page.busy = true;
         crate::app::task::spawn(
             self.tx.clone(),
-            self.context.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let _ = tx.send(Event::Extensions(Box::new(work())));
             },
@@ -526,7 +484,7 @@ impl Editor {
     pub(in crate::app) fn extension_done(&mut self, done: Done) {
         match done {
             Done::Chosen(target, path) => {
-                self.activity.finish_dialog();
+                self.core.activity.finish_dialog();
                 if let Some(path) = path {
                     self.extension_path_chosen(target, path);
                 }
@@ -534,8 +492,8 @@ impl Editor {
             Done::Installed(result) => {
                 self.extension_page.busy = false;
                 match result {
-                    Ok(name) => self.messages.done(format!("Installed {name}")),
-                    Err(why) => self.messages.fail(format!("Not installed: {why}")),
+                    Ok(name) => self.core.messages.done(format!("Installed {name}")),
+                    Err(why) => self.core.messages.fail(format!("Not installed: {why}")),
                 }
                 self.extension_page.offer = None;
                 self.reload_extensions();
@@ -546,7 +504,7 @@ impl Editor {
                     Ok(offer) => {
                         self.extension_page.offer = Some(super::page::Offered::Github(offer))
                     }
-                    Err(why) => self.messages.fail(format!("Not installed: {why}")),
+                    Err(why) => self.core.messages.fail(format!("Not installed: {why}")),
                 }
             }
             Done::Inspected(path, result) => {
@@ -556,7 +514,7 @@ impl Editor {
                         self.extension_page.offer =
                             Some(super::page::Offered::File { path, manifest });
                     }
-                    Err(why) => self.messages.fail(format!("Not installed: {why}")),
+                    Err(why) => self.core.messages.fail(format!("Not installed: {why}")),
                 }
             }
             Done::Proposed(finished) => self.proposal_finished(*finished),
@@ -567,15 +525,19 @@ impl Editor {
                 match result {
                     Ok(checked) => {
                         for (id, e) in &checked.failed {
-                            self.messages
+                            self.core
+                                .messages
                                 .warn(format!("{id}: updates not checked: {e}"));
                         }
                         if checked.updates.is_empty() {
-                            self.messages.note("Every extension is up to date");
+                            self.core.messages.note("Every extension is up to date");
                         }
                         self.extension_page.updates = checked.updates;
                     }
-                    Err(why) => self.messages.fail(format!("Updates not checked: {why}")),
+                    Err(why) => self
+                        .core
+                        .messages
+                        .fail(format!("Updates not checked: {why}")),
                 }
             }
         }
@@ -586,10 +548,10 @@ impl Editor {
             // Read first and shown for review, as a package from GitHub is;
             // installed once the user confirms.
             PathTarget::Package => {
-                let Some(store) = self.extensions.store().cloned() else {
+                let Some(store) = self.core.extensions.store().cloned() else {
                     return;
                 };
-                let app = self.extensions.app_version().clone();
+                let app = self.core.extensions.app_version().clone();
                 let failed = path.clone();
                 self.extension_work(
                     move || {
@@ -602,19 +564,25 @@ impl Editor {
                     move |why| Done::Inspected(failed, Err(why)),
                 );
             }
-            PathTarget::Folder => match self.extensions.load_folder(&path) {
+            PathTarget::Folder => match self.core.extensions.load_folder(&path) {
                 Ok(name) => {
-                    self.messages.done(format!("Loaded {name} from its folder"));
+                    self.core
+                        .messages
+                        .done(format!("Loaded {name} from its folder"));
                     self.sync_extension_commands();
                 }
-                Err(why) => self.messages.fail(format!("Not loaded: {why}")),
+                Err(why) => self.core.messages.fail(format!("Not loaded: {why}")),
             },
             PathTarget::Setting {
                 extension, setting, ..
             } => {
                 let value = Value::String(path.display().to_string());
-                if let Err(why) = self.extensions.set_setting(&extension, &setting, value) {
-                    self.messages.fail(why);
+                if let Err(why) = self
+                    .core
+                    .extensions
+                    .set_setting(&extension, &setting, value)
+                {
+                    self.core.messages.fail(why);
                 }
             }
             PathTarget::Control {
@@ -625,10 +593,11 @@ impl Editor {
             } => {
                 let value = Value::String(path.display().to_string());
                 if let Err(why) = self
+                    .core
                     .extensions
                     .panel_changed(&extension, &panel, &control, value)
                 {
-                    self.messages.fail(why);
+                    self.core.messages.fail(why);
                 }
             }
         }
@@ -636,30 +605,30 @@ impl Editor {
 
     /// Reads `extensions.json` and the installed extensions again.
     pub(in crate::app) fn reload_extensions(&mut self) {
-        self.extensions.reload();
+        self.core.extensions.reload();
         self.sync_extension_commands();
-        for error in self.extensions.take_errors() {
-            self.messages.warn(format!("Extensions: {error}"));
+        for error in self.core.extensions.take_errors() {
+            self.core.messages.warn(format!("Extensions: {error}"));
         }
     }
 
     /// Turns an extension on or off.
     pub(in crate::app) fn set_extension_enabled(&mut self, id: &str, enabled: bool) {
-        match self.extensions.set_enabled(id, enabled) {
+        match self.core.extensions.set_enabled(id, enabled) {
             Ok(outcomes) => self.extension_outcomes(outcomes),
-            Err(why) => self.messages.fail(why),
+            Err(why) => self.core.messages.fail(why),
         }
         self.sync_extension_commands();
     }
 
     /// Uninstalls an extension.
     pub(in crate::app) fn uninstall_extension(&mut self, id: &str) {
-        match self.extensions.uninstall(id) {
+        match self.core.extensions.uninstall(id) {
             Ok(outcomes) => {
                 self.extension_outcomes(outcomes);
-                self.messages.done("Extension uninstalled");
+                self.core.messages.done("Extension uninstalled");
             }
-            Err(why) => self.messages.fail(why),
+            Err(why) => self.core.messages.fail(why),
         }
         self.sync_extension_commands();
     }

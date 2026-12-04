@@ -187,25 +187,25 @@ fn auto_arriving_mid_drag_lands_between_the_two_halves_of_the_drag() {
     let start = editor.document.edit.recipe().clone();
     // A Shadows drag is under way when the estimate arrives. Auto sets Shadows too,
     // so the drag does not make the estimate stale.
-    editor.document.edit.setup_mut().shadows = 0.1;
+    editor.edit_gesture(
+        crate::app::develop::gestures::id::INSPECTOR,
+        crate::app::develop::gestures::HoldKind::Pointer,
+        None,
+        |r| r.shadows = 0.1,
+    );
     let mid = editor.document.edit.recipe().clone();
-    editor
-        .document
-        .edit
-        .history_mut()
-        .observe(start.clone(), &mid, true);
     let mut auto = start.clone();
     auto.exposure = 1.;
     editor.auto_ready(worker::AutoKind::Settings, Ok(Box::new(auto)), false);
     let with_auto = editor.document.edit.recipe().clone();
     assert_eq!(with_auto.exposure, 1.);
-    editor.document.edit.setup_mut().shadows = 0.2;
-    let end = editor.document.edit.recipe().clone();
-    editor
-        .document
-        .edit
-        .history_mut()
-        .observe(with_auto.clone(), &end, false);
+    editor.edit_gesture(
+        crate::app::develop::gestures::id::INSPECTOR,
+        crate::app::develop::gestures::HoldKind::Pointer,
+        None,
+        |r| r.shadows = 0.2,
+    );
+    editor.release_gesture(crate::app::develop::gestures::id::INSPECTOR);
     let names: Vec<_> = editor
         .document
         .edit
@@ -302,9 +302,9 @@ fn auto_runs_again_when_it_failed_on_settings_changed_since() {
         false,
     );
     assert!(
-        !editor.messages.line().contains("usable"),
+        !editor.core.messages.line().contains("usable"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
     assert!(
         editor.document.auto.is_running(),
