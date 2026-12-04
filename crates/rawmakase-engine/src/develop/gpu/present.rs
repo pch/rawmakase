@@ -123,7 +123,12 @@ pub(crate) static READ_BACK: Display = Display {
 #[derive(Clone, Copy)]
 enum HdrTo<'a> {
     /// Presented for the window, held to the display's headroom.
-    Window { display: &'a Display, headroom: f32 },
+    Window {
+        display: &'a Display,
+        headroom: f32,
+        /// The clipping warning and Visualize HDR, drawn into the master.
+        marks: Option<crate::develop::HdrMarks>,
+    },
     /// Read back, after the limit, for a threshold view.
     Master,
     /// `side`'s threshold view of the master after the limit, judged as `judge`
@@ -544,8 +549,10 @@ impl Processor {
     /// Develops `samples` with an HDR master's parameters (`pixel_params_hdr`) and
     /// finishes them into a half-float texture of `display.slot`'s HDR view: extended
     /// sRGB for the window, held to `headroom`, after the limit of `recipe`. Nothing is
-    /// read back; overlays, the monitor profile and reduced copies are the SDR
-    /// rendition's. Fails without side effects on the CPU.
+    /// read back; the monitor profile and reduced copies are the SDR rendition's.
+    /// `marks`, the clipping warning's and Visualize HDR's, are drawn into it as
+    /// [`crate::rendered::hdr_clipping_mark`] marks each pixel of the master after the
+    /// limit, but outside the photo. Fails without side effects on the CPU.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn present_hdr(
         &mut self,
@@ -555,13 +562,19 @@ impl Processor {
         finish: &Finish,
         display: &Display,
         headroom: f32,
+        marks: Option<crate::develop::HdrMarks>,
         cancel: Cancel<'_>,
     ) -> Result<HdrFrame> {
+        let judged = marks.map_or(1., |m| m.headroom);
         ensure!(
-            headroom.is_finite() && headroom >= 1.,
+            [headroom, judged].iter().all(|h| h.is_finite() && *h >= 1.),
             "Invalid display headroom"
         );
-        let to = HdrTo::Window { display, headroom };
+        let to = HdrTo::Window {
+            display,
+            headroom,
+            marks,
+        };
         self.hdr_to(input, params, recipe, finish, to, cancel)
             .map(|done| match done {
                 HdrDone::Frame(frame) => frame,
@@ -717,7 +730,24 @@ impl Processor {
             },
             beyond_at: crate::rendered::HIGHLIGHT_CLIP * recipe.hdr.peak(),
             low: crate::color::srgb_decode(crate::rendered::SHADOW_CLIP),
-            visualize: matches!(to, HdrTo::View { judge, .. } if judge.visualize) as u32,
+            visualize: match to {
+                HdrTo::View { judge, .. } => judge.visualize,
+                HdrTo::Window { marks, .. } => marks.is_some_and(|m| m.visualize),
+                HdrTo::Master => false,
+            } as u32,
+            judge: match to {
+                HdrTo::View { judge, .. } => judge.headroom,
+                HdrTo::Window { marks, .. } => marks.map_or(1., |m| m.headroom),
+                HdrTo::Master => 1.,
+            },
+            marks: match to {
+                HdrTo::Window { marks: Some(m), .. } => {
+                    m.highlights as u32 | (m.shadows as u32) << 1
+                }
+                _ => 0,
+            },
+            crushed_at: crushed_at(),
+            shadow: super::uniforms::pack_color(crate::rendered::ClipOverlay::SHADOW_COLOR),
             within: super::uniforms::pack_color(crate::rendered::HdrLight::WITHIN_COLOR),
             beyond: super::uniforms::pack_color(crate::rendered::HdrLight::BEYOND_COLOR),
             stop0: super::uniforms::pack_color(crate::rendered::HDR_STOP_COLORS[0]),
@@ -1357,6 +1387,25 @@ impl Processor {
             released: std::mem::take(&mut presenter.released),
         })
     }
+}
+/// The largest channel value the clipping warning counts as crushed, as
+/// [`crate::rendered::hdr_clipping_mark`] judges it in Melissa RGB: found on the
+/// bits, so a channel at or below it is crushed there exactly when it is here.
+fn crushed_at() -> f32 {
+    use crate::rendered::ClipSide;
+    let crushed =
+        |bits: u32| ClipSide::Shadows.clips(crate::color::srgb_encode(f32::from_bits(bits)));
+    // Non-negative floats order as their bits; 0 is crushed, 1 is not.
+    let (mut lo, mut hi) = (0u32, 1f32.to_bits());
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if crushed(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    f32::from_bits(lo)
 }
 /// The RGBA rows of a [`readback`] of an 8-bit texture, mapped: width, height and
 /// bytes.

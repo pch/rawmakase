@@ -161,6 +161,16 @@ uniform! {
         stop1: u32,
         stop2: u32,
         stop3: u32,
+        /// The display headroom the view and the marks judge light by
+        /// ([`crate::develop::HdrThreshold`], [`crate::develop::HdrMarks`]).
+        judge: f32,
+        /// The clipping warning drawn into the window's master: 1 its light, 2 its
+        /// shadows ([`crate::rendered::hdr_clipping_mark`]).
+        marks: u32,
+        /// The largest value of a channel the warning counts as crushed.
+        crushed_at: f32,
+        /// [`crate::rendered::ClipOverlay::SHADOW_COLOR`], packed.
+        shadow: u32,
         pad5: u32,
         pad6: u32,
         pad7: u32,

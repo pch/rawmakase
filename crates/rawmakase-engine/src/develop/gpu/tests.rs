@@ -3026,6 +3026,121 @@ fn read_hdr_texture(gpu: &Processor, texture: &wgpu::Texture) -> Result<Vec<[f32
         .collect())
 }
 
+/// The clipping warning (J) and Visualize HDR's overlay of an edit with HDR on,
+/// drawn by the GPU into its HDR master's preview for the window
+/// (`PreviewRenderer::set_hdr_marks`): each pixel [`hdr_clipping_mark`] marks on the
+/// same master read back takes that color, opaque, as the CPU overlay draws it over
+/// the photo; every other pixel, those outside a turned photo included, is the
+/// preview presented without marks. At full size, Fit and a 100% region, for the
+/// warning's light and shadows, Visualize HDR, and the warning judged at a headroom
+/// of 1, 2 and past the limit.
+///
+/// [`hdr_clipping_mark`]: crate::rendered::hdr_clipping_mark
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn hdr_clipping_marks_presented_on_the_gpu_follow_the_cpus_rule() -> Result<()> {
+    use crate::develop::{HdrMarks, PreviewRenderer};
+    use crate::rendered::hdr_clipping_mark;
+    let (image, _) = hdr_fixture();
+    let mut renderer = PreviewRenderer::with_gpu(&Default::default());
+    assert!(renderer.gpu().is_some(), "{:?}", renderer.fallback_reason());
+    let display = |slot| super::Display {
+        slot,
+        clipping: Default::default(),
+        monitor: None,
+        navigator: None,
+        thumbnail: None,
+        scope: None,
+        samples: false,
+        pixels: false,
+        drawn: Vec::new(),
+    };
+    let mut recipes = hdr_recipes(&image);
+    recipes[1].sharpening = 0.6;
+    let mut turned = recipes[1].clone();
+    turned.transform.rotate = 10.;
+    turned.transform.scale = 0.8;
+    recipes.push(turned);
+    // The display's headroom the preview is held to.
+    let held = 4.;
+    for (i, recipe) in recipes.iter().enumerate() {
+        let peak = recipe.hdr.peak();
+        let marks = |highlights, shadows, visualize, headroom| HdrMarks {
+            highlights,
+            shadows,
+            visualize,
+            headroom,
+        };
+        for (what, max_edge, region) in [
+            ("whole", 0, None),
+            ("fit", 64, None),
+            ("region", 0, Some([37, 3, 150, 9])),
+        ] {
+            let slot = match region {
+                Some(_) => super::Slot::Region,
+                None => super::Slot::Whole,
+            };
+            let present = |renderer: &mut PreviewRenderer, marks| -> Result<Vec<[f32; 3]>> {
+                renderer.set_hdr_marks(marks);
+                let frame = renderer
+                    .render_hdr_to(
+                        &image,
+                        recipe,
+                        max_edge,
+                        region,
+                        held,
+                        Cancel::NEVER,
+                        &display(slot),
+                    )?
+                    .unwrap_or_else(|| panic!("recipe {i}: {:?}", renderer.fallback_reason()));
+                read_hdr_texture(renderer.gpu().unwrap(), &frame.texture)
+            };
+            let plain = present(&mut renderer, None)?;
+            let master = renderer.read_master(&image, recipe, max_edge, region, Cancel::NEVER)?;
+            assert_eq!(master.pixels.len(), plain.len(), "recipe {i} {what}");
+            for marks in [
+                marks(true, false, false, 2.),
+                marks(false, true, false, 1.),
+                marks(true, true, false, 1.),
+                marks(true, true, false, 2. * peak),
+                marks(false, false, true, 1.),
+                marks(false, true, true, 1.),
+            ] {
+                let case = format!("recipe {i} {what} {marks:?}");
+                let shown = present(&mut renderer, Some(marks))?;
+                let mut marked = 0;
+                for (k, ((s, p), m)) in shown.iter().zip(&plain).zip(&master.pixels).enumerate() {
+                    let rule = hdr_clipping_mark(
+                        *m,
+                        marks.highlights,
+                        marks.shadows,
+                        marks.visualize,
+                        marks.headroom,
+                        peak,
+                    );
+                    match rule {
+                        Some(c) => {
+                            marked += 1;
+                            let want = c.map(|v| f32::from(v) / 255.);
+                            let off = (0..3).map(|c| (s[c] - want[c]).abs()).fold(0., f32::max);
+                            assert!(off <= 1e-3, "{case}: pixel {k} {s:?}, marked {want:?}");
+                        }
+                        None => assert_eq!(s, p, "{case}: pixel {k} unmarked"),
+                    }
+                }
+                if i == 1 && region.is_none() {
+                    assert!(
+                        marked > 0 && marked < shown.len(),
+                        "{case}: {marked} marked"
+                    );
+                }
+            }
+        }
+    }
+    renderer.set_hdr_marks(None);
+    Ok(())
+}
+
 /// An HDR master's preview presented on the GPU is the CPU master, sharpened and
 /// limited, as extended sRGB held to the display's headroom: at full size and in a
 /// 100% region, against `render_hdr` and `render_hdr_region`. A Fit from the pyramid

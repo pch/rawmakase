@@ -20,6 +20,21 @@ pub struct HdrThreshold {
     pub visualize: bool,
 }
 
+/// What the clipping warning (J) and Visualize HDR mark over an edit's HDR master
+/// presented for the window, drawn into it on the GPU as
+/// [`crate::rendered::hdr_clipping_mark`] marks each pixel
+/// ([`super::PreviewRenderer::set_hdr_marks`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HdrMarks {
+    /// The warning's light above white, and its crushed shadows.
+    pub highlights: bool,
+    pub shadows: bool,
+    /// Light above white by its stop, as Visualize HDR colors it.
+    pub visualize: bool,
+    /// The display headroom the warning's light is judged by (linear, 1 = none).
+    pub headroom: f32,
+}
+
 /// The view of `side` for `prophoto`, a render encoded in ProPhoto (ROMM RGB), as
 /// encoded sRGB. The highlights' is black, with each pixel's clipping channels at full
 /// strength, so a pixel clipping in red alone is red and one clipping in all three

@@ -33,6 +33,8 @@ pub struct PreviewRenderer {
     /// does while its SDR preview is off, or its SDR rendition when `None`
     /// ([`Self::set_threshold_hdr`]).
     threshold_hdr: Option<super::HdrThreshold>,
+    /// The marks an HDR master presented for the window draws ([`Self::set_hdr_marks`]).
+    hdr_marks: Option<super::HdrMarks>,
     /// Whether a threshold view's render made the CPU noise-reduced copy `retouch`
     /// holds: a view rendered without a display, or one the GPU can't present, reads
     /// the photo back where a presented render keeps it on the GPU alone, and the copy
@@ -157,6 +159,8 @@ pub(crate) struct Stages<'a> {
     /// Present the HDR master, held to this display headroom, in place of the SDR
     /// rendition: only on the GPU (`quality::HdrNotOnGpu` otherwise).
     pub(crate) hdr: Option<f32>,
+    /// The marks that HDR master draws ([`PreviewRenderer::set_hdr_marks`]).
+    pub(crate) hdr_marks: Option<super::HdrMarks>,
     /// Crop override for negative measurements while displaying the uncropped frame.
     pub(crate) measure_crop: Option<super::MeasureCrop>,
     /// The threshold view the render shows in place of the photo
@@ -439,6 +443,39 @@ impl PreviewRenderer {
     /// (`render_hdr_preview`, `render_hdr_region`).
     pub fn set_threshold_hdr(&mut self, hdr: Option<super::HdrThreshold>) {
         self.threshold_hdr = hdr;
+    }
+    /// Draws `marks`, the clipping warning's and Visualize HDR's, into the HDR master
+    /// the next renders present for the window ([`Self::render_hdr_to`]) on the GPU,
+    /// as [`crate::rendered::hdr_clipping_mark`] marks each pixel; none when `None`.
+    /// Pixels outside the photo are left unmarked.
+    pub fn set_hdr_marks(&mut self, marks: Option<super::HdrMarks>) {
+        self.hdr_marks = marks;
+    }
+    /// The HDR master of the view [`Self::render_hdr_to`] presents, read back on the GPU
+    /// after its limit, pixels outside the photo NaN.
+    #[cfg(test)]
+    pub(crate) fn read_master(
+        &mut self,
+        image: &CameraImage,
+        recipe: &Recipe,
+        max_edge: u32,
+        region: Option<[u32; 4]>,
+        cancel: Cancel<'_>,
+    ) -> Result<Rendered> {
+        let judge = super::HdrThreshold {
+            headroom: 1.,
+            visualize: false,
+        };
+        let threshold = self
+            .threshold
+            .replace(crate::rendered::ClipSide::Highlights);
+        let threshold_hdr = self.threshold_hdr.replace(judge);
+        let out = self.render_in(image, recipe, max_edge, region, cancel, None, None);
+        (self.threshold, self.threshold_hdr) = (threshold, threshold_hdr);
+        match out? {
+            Rendering::Master(master) => Ok(master),
+            _ => anyhow::bail!("No master read back"),
+        }
     }
     /// The HDR master's judgment of the threshold view the next renders show.
     fn hdr_threshold(&self) -> Option<super::HdrThreshold> {
@@ -871,6 +908,7 @@ impl PreviewRenderer {
             backend: &mut self.backend,
             display,
             hdr: None,
+            hdr_marks: self.hdr_marks,
             measure_crop: self.measure_crop,
             // An HDR master's threshold view renders the master, judged after.
             threshold: self.threshold.filter(|_| self.threshold_hdr.is_none()),
@@ -1118,6 +1156,7 @@ impl PreviewRenderer {
             backend: &mut self.backend,
             display,
             hdr: Some(headroom),
+            hdr_marks: self.hdr_marks,
             measure_crop: None,
             threshold: None,
             judging: false,
@@ -1402,7 +1441,8 @@ impl Backend {
             )
         })
     }
-    /// As [`Self::present`] for an HDR master's parameters, held to `headroom`.
+    /// As [`Self::present`] for an HDR master's parameters, held to `headroom`, with
+    /// `marks` drawn into it.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn present_hdr(
         &mut self,
@@ -1412,6 +1452,7 @@ impl Backend {
         finish: &gpu::Finish,
         display: &gpu::Display,
         headroom: f32,
+        marks: Option<super::HdrMarks>,
         cancel: Cancel<'_>,
     ) -> Option<gpu::HdrFrame> {
         if !self.fits_frame(samples, params, finish) {
@@ -1425,6 +1466,7 @@ impl Backend {
                 finish,
                 display,
                 headroom,
+                marks,
                 cancel,
             )
         })

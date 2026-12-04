@@ -2,7 +2,8 @@
 // pixels still on the device (linear ProPhoto, 1 = graphics white): sharpening on
 // their sRGB-curve-encoded values, unclipped, with ProPhoto luminance; the HDR limit;
 // then extended sRGB for the window, each channel held to the display's headroom,
-// into a half-float texture; or a threshold view of the master after the limit, into
+// into a half-float texture, with the clipping warning and Visualize HDR drawn into
+// it where asked; or a threshold view of the master after the limit, into
 // the 8-bit texture the viewport draws in place of the photo. Ports of
 // `quality::hdr::master` after `render_base`, of `color::hdr_output::extended_srgb` and
 // of `threshold::view_hdr`; the CPU versions are the reference.
@@ -26,7 +27,11 @@ struct Params {
     // and, with `visualize`, `HDR_STOP_COLORS` from 0 to 3.
     beyond_at: f32, low: f32, visualize: u32, within: u32,
     beyond: u32, stop0: u32, stop1: u32, stop2: u32,
-    stop3: u32, pad5: u32, pad6: u32, pad7: u32,
+    // `judge`: the headroom the view and the marks judge light by. `marks` draws the
+    // clipping warning into the window's master: 1 its light (as the view's), 2 its
+    // shadows, where all three channels are at or below `crushed_at`, in `shadow`.
+    stop3: u32, judge: f32, marks: u32, crushed_at: f32,
+    shadow: u32, pad5: u32, pad6: u32, pad7: u32,
 };
 @group(0) @binding(0) var<storage, read_write> pixels: array<f32>;
 @group(0) @binding(1) var<storage, read_write> scratch: array<f32>;
@@ -84,7 +89,7 @@ fn hdr_mark(master: vec3<f32>) -> vec4<f32> {
         // where the GPU's `log2` isn't exact.
         let stop = u32(top > 2.0) + u32(top > 4.0) + u32(top > 8.0);
         color = select(select(select(p.stop0, p.stop1, stop == 1u), p.stop2, stop == 2u), p.stop3, stop == 3u);
-    } else if top > p.headroom || top >= p.beyond_at {
+    } else if top > p.judge || top >= p.beyond_at {
         color = p.beyond;
     }
     return vec4(unpack4x8unorm(color).rgb, 1.0);
@@ -172,6 +177,21 @@ fn present(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         textureStore(view_out, vec2(id.x, id.y), vec4(judged, 1.0));
         return;
+    }
+    // The clipping warning and Visualize HDR, as `rendered::hdr_clipping_mark` marks
+    // a pixel: opaque, in place of the photo, as the CPU's overlay is drawn over it.
+    if (p.marks != 0u || p.visualize != 0u) && !outside {
+        var mark = vec4(0.0);
+        if (p.marks & 1u) != 0u || p.visualize != 0u {
+            mark = hdr_mark(c);
+        }
+        if mark.a == 0.0 && (p.marks & 2u) != 0u && all(c <= vec3(p.crushed_at)) {
+            mark = vec4(unpack4x8unorm(p.shadow).rgb, 1.0);
+        }
+        if mark.a != 0.0 {
+            textureStore(shown, vec2(id.x, id.y), vec4(mark.rgb, 1.0));
+            return;
+        }
     }
     let s = vec3(
         p.m00 * c.r + p.m01 * c.g + p.m02 * c.b,

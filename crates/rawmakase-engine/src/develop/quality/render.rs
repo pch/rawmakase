@@ -243,7 +243,7 @@ fn render_resident(
         return Ok(None);
     };
     let input = develop::gpu::Input::Device(&samples);
-    let (threshold, histogram) = (stages.threshold, stages.histogram);
+    let (threshold, histogram, marks) = (stages.threshold, stages.histogram, stages.hdr_marks);
     use crate::develop::preview_renderer::MasterView;
     Ok(match stages.hdr {
         Some(_) if let Some(view) = backend.master => match view {
@@ -260,7 +260,7 @@ fn render_resident(
         },
         Some(headroom) => backend
             .run(cancel, |gpu| {
-                gpu.present_hdr(input, &params, r, finish, display, headroom, cancel)
+                gpu.present_hdr(input, &params, r, finish, display, headroom, marks, cancel)
             })
             .map(|f| Rendering::Hdr(Box::new(f))),
         None => backend

@@ -223,7 +223,14 @@ pub(crate) fn render_display(
         Some(headroom) => stages
             .backend
             .present_hdr(
-                &samples, &params, finished, finish, display, headroom, cancel,
+                &samples,
+                &params,
+                finished,
+                finish,
+                display,
+                headroom,
+                stages.hdr_marks,
+                cancel,
             )
             .map(|f| Rendering::Hdr(Box::new(f))),
         None => stages
