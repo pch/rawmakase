@@ -525,19 +525,20 @@ fn the_clipping_warning_of_an_hdr_edit_judges_its_master() {
     );
     assert_eq!(due.key.headroom(), 4.);
 
-    // With Visualize HDR on, the light takes its stop's colors, which the display
-    // changes nothing of.
-    e.view.visualize_hdr = true;
+    // Visualize HDR turns the warning off, as in Lightroom: its stop colors alone,
+    // which the display changes nothing of.
+    e.view.set_visualize_hdr(true);
     let due = e.hdr_overlay_due().unwrap();
     assert_eq!(
         due.key.marks(),
         Marks {
             visualize: true,
-            clipping: highlights,
+            clipping: ClipOverlay::NONE,
         }
     );
     assert_eq!(due.key.headroom(), 1.);
-    e.view.visualize_hdr = false;
+    e.view.set_visualize_hdr(false);
+    e.view.clipping.toggle(ClipSide::Highlights);
 
     // The shadows' warning alone needs no headroom.
     e.view.clipping.toggle(ClipSide::Highlights);
@@ -676,9 +677,9 @@ fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
     assert!(!e.gpu_marks_shown(&due, whole(&e)));
     e.preview.texture = presented(Some(marks));
 
-    // Visualize HDR changes the marks: the edit renders again, and until it lands the
-    // master carrying the old ones isn't drawn.
-    e.view.visualize_hdr = true;
+    // Visualize HDR, which turns J off, changes the marks: the edit renders again,
+    // and until it lands the master carrying the old ones isn't drawn.
+    e.view.set_visualize_hdr(true);
     let due = e.hdr_overlay_due().unwrap();
     assert_eq!(whole(&e).whole, None, "other marks");
     assert!(!e.gpu_marks_shown(&due, whole(&e)));
@@ -687,12 +688,14 @@ fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
     assert_eq!(
         e.preview.last_hdr.unwrap().marks,
         Some(HdrMarks {
+            highlights: false,
+            shadows: false,
             visualize: true,
             headroom: 1.,
-            ..marks
         })
     );
-    e.view.visualize_hdr = false;
+    e.view.set_visualize_hdr(false);
+    e.view.toggle_clipping(ClipSide::Highlights);
 
     // J let go: a master that still carries its marks isn't shown as the master, so
     // no stale marks show; another render presents it without them.
@@ -924,6 +927,50 @@ fn a_toggle_of_hdr_marks_waits_for_the_gpus_render() {
         "the master comes"
     );
     assert!(!e.cpu_overlay_needed(&due, gpu(&e)), "the marks come");
+}
+
+/// The clipping warning (J) and Visualize HDR never show together, as in Lightroom
+/// Classic 15.6: turning either on turns the other off, J's keys, its toolbar button
+/// and a triangle's click alike; a hovered triangle shows its warning alone. The
+/// marks an overlay or the GPU draws never hold both.
+#[test]
+fn the_clipping_warning_and_visualize_hdr_exclude_each_other() {
+    use crate::app::develop::clipping::ClipSide;
+    use crate::app::shell::display::HdrDisplay;
+    let ctx = egui::Context::default();
+    let (mut e, _) = crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+    e.preview.last_fit_edge = 64;
+    e.view.viewport = egui::Vec2::new(16., 12.);
+    e.view.hdr_display = HdrDisplay {
+        headroom: 4.,
+        potential: 16.,
+        float_surface: true,
+        ..HdrDisplay::default()
+    };
+    e.document.edit.setup_mut().hdr.enabled = true;
+
+    // J with Visualize HDR on: Visualize HDR goes off.
+    e.view.set_visualize_hdr(true);
+    e.view.toggle_clipping_both();
+    assert!(e.view.clipping.both_on());
+    assert!(!e.view.visualize_hdr, "J");
+    // Visualize HDR with J on: J goes off.
+    e.view.set_visualize_hdr(true);
+    assert!(e.view.visualize_hdr);
+    assert!(!e.view.clipping.overlay().any(), "Visualize HDR");
+    // A triangle's click, likewise.
+    e.view.toggle_clipping(ClipSide::Highlights);
+    assert!(e.view.clipping.is_on(ClipSide::Highlights));
+    assert!(!e.view.visualize_hdr, "a triangle's click");
+    e.view.toggle_clipping(ClipSide::Highlights);
+    // Hovering a triangle with Visualize HDR on shows the warning alone.
+    e.view.set_visualize_hdr(true);
+    e.view.clipping.set_hover(Some(ClipSide::Shadows));
+    let marks = e.hdr_overlay_due().unwrap().key.marks();
+    assert!(marks.clipping.shadows && !marks.visualize, "{marks:?}");
+    assert_eq!(e.hdr_job().unwrap().marks.map(|m| m.visualize), Some(false));
+    e.view.clipping.set_hover(None);
+    assert!(e.hdr_overlay_due().unwrap().key.marks().visualize);
 }
 
 /// Whether the master or the SDR rendition judges the clipping warning is a view

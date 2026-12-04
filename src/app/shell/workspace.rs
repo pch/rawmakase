@@ -1968,7 +1968,7 @@ impl Editor {
             }
             // Shift+J makes a color range mask, below.
             if self.keys(ctx).take(&b::CLIPPING).is_some() {
-                self.view.clipping.toggle_both();
+                self.view.toggle_clipping_both();
             }
             if self.keys(ctx).take(&b::SLIDER_KEYS).is_some() {
                 self.view.slider_keys.on ^= true;

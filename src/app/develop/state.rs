@@ -1144,6 +1144,28 @@ impl PreviewState {
     }
 }
 impl ViewState {
+    /// A triangle's click: its clipping warning on or off. A warning turned on turns
+    /// Visualize HDR off: Lightroom Classic 15.6 never shows the two together.
+    pub(in crate::app) fn toggle_clipping(
+        &mut self,
+        side: crate::app::develop::clipping::ClipSide,
+    ) {
+        self.clipping.toggle(side);
+        self.visualize_hdr &= !self.clipping.is_on(side);
+    }
+    /// J, the toolbar's Clipping button and its menu item: both warnings on or off,
+    /// Visualize HDR off when they come on ([`Self::toggle_clipping`]).
+    pub(in crate::app) fn toggle_clipping_both(&mut self) {
+        self.clipping.toggle_both();
+        self.visualize_hdr &= !self.clipping.both_on();
+    }
+    /// Visualize HDR on or off; on turns the clipping warnings off, as in Lightroom.
+    pub(in crate::app) fn set_visualize_hdr(&mut self, on: bool) {
+        if on && !self.visualize_hdr {
+            self.clipping.clear();
+        }
+        self.visualize_hdr = on;
+    }
     /// Moves the view on to where the minimap points, once a frame before the
     /// photo is drawn; see [`Glide`](crate::app::view::navigator::Glide).
     pub(in crate::app) fn glide_pan(&mut self, ctx: &egui::Context, photo: Option<PhotoId>) {

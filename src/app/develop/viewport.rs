@@ -1632,8 +1632,10 @@ impl crate::app::Editor {
         // As [`Self::clipping_judges_master`], judged once.
         let warning = self.view.clipping.overlay();
         let judge = warning.any().then(|| self.hdr_threshold()).flatten();
+        // A hovered triangle shows its warning alone: Lightroom never shows the
+        // warning and Visualize HDR together.
         let marks = crate::app::develop::hdr_preview::Marks {
-            visualize: self.view.visualize_hdr,
+            visualize: self.view.visualize_hdr && !warning.any(),
             clipping: match judge {
                 Some(_) => warning,
                 None => crate::rendered::ClipOverlay::NONE,

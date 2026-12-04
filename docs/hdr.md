@@ -329,8 +329,12 @@ as a slider's threshold view does, as Lightroom Classic 15.6's does: each pixel 
 brightest channel of the master, in ProPhoto primaries, is above graphics white is
 orange where the display's headroom now shows it and red beyond it or flattened at
 the HDR limit (`rendered::hdr_highlight`), and each pixel crushed in all three
-channels, judged in Melissa RGB as in SDR, is blue. With Visualize HDR on, the light
-takes its stop's color, as the view's does. The rest is left clear, and the master
+channels, judged in Melissa RGB as in SDR, is blue. The warning and Visualize HDR
+never show together, as in Lightroom Classic 15.6 (measured on DSCF2959 both ways):
+turning either on turns the other off (J, the toolbar's button or a triangle's click
+turns Visualize HDR off; Visualize HDR turns the warning off), and a triangle hovered
+with Visualize HDR on shows its warning alone (`ViewState::toggle_clipping`,
+`ViewState::set_visualize_hdr`). The rest is left clear, and the master
 shows through: J no longer turns an HDR edit into its SDR rendition, whose render
 then draws no warning of its own (`Editor::sdr_clipping`).
 

@@ -261,7 +261,7 @@ impl Editor {
                     "Show highlight clipping · J shows both"
                 });
             if response.clicked() {
-                self.view.clipping.toggle(side);
+                self.view.toggle_clipping(side);
             }
             if response.hovered() {
                 self.view.clipping.set_hover(Some(side));
