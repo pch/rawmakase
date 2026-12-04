@@ -42,7 +42,7 @@ env:
 jobs:
   rust:
     name: Swift example's Rust side
-    runs-on: ubuntu-latest
+    runs-on: groundbox-4vcpu
     timeout-minutes: 45
     defaults:
       run:
@@ -66,7 +66,7 @@ jobs:
 
   ios:
     name: Swift example on iOS
-    runs-on: macos-15
+    runs-on: groundbox-macos
     timeout-minutes: 60
     defaults:
       run:

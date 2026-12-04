@@ -42,7 +42,7 @@ concurrency:
 jobs:
   validate:
     if: inputs.version == ''
-    runs-on: ubuntu-24.04
+    runs-on: groundbox-4vcpu
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -76,7 +76,7 @@ jobs:
 
   doctor-macos:
     if: inputs.version == ''
-    runs-on: macos-15
+    runs-on: groundbox-macos
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -102,7 +102,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: windows-2025
+          - runner: groundbox-windows-4vcpu
             arch: x86_64
             target: windows-amd64
             ruby: '3.3'
@@ -181,7 +181,7 @@ jobs:
       fail-fast: false
       matrix:
         image: [ubuntu:24.04, debian:13-slim, fedora:43, fedora:44]
-        platform: ${{ fromJSON(inputs.version != '' && '[{"runner":"ubuntu-24.04","target":"linux-amd64"},{"runner":"ubuntu-24.04-arm","target":"linux-arm64"}]' || '[{"runner":"ubuntu-24.04","target":"linux-amd64"}]') }}
+        platform: ${{ fromJSON(inputs.version != '' && '[{"runner":"groundbox-4vcpu","target":"linux-amd64"},{"runner":"groundbox-2vcpu-arm","target":"linux-arm64"}]' || '[{"runner":"groundbox-4vcpu","target":"linux-amd64"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -210,7 +210,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(inputs.version != '' && '[{"runner":"ubuntu-24.04","target":"linux-amd64","arch":"x86_64"},{"runner":"ubuntu-24.04-arm","target":"linux-arm64","arch":"aarch64"}]' || '[{"runner":"ubuntu-24.04","target":"linux-amd64","arch":"x86_64"}]') }}
+        platform: ${{ fromJSON(inputs.version != '' && '[{"runner":"groundbox-4vcpu","target":"linux-amd64","arch":"x86_64"},{"runner":"groundbox-2vcpu-arm","target":"linux-arm64","arch":"aarch64"}]' || '[{"runner":"groundbox-4vcpu","target":"linux-amd64","arch":"x86_64"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

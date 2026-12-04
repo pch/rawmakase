@@ -28,7 +28,7 @@ jobs:
     if: github.event.sender.type != 'Bot' && !github.event.issue.pull_request
     # Persist muted threads and prior replies on issue and comment events.
     cache-mode: write
-    runs-on: ubuntu-latest
+    runs-on: groundbox-4vcpu
     timeout-minutes: 5
     steps:
       - name: Authenticate as RAWmakase Sous Chef

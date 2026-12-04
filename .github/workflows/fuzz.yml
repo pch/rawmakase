@@ -29,7 +29,7 @@ concurrency:
 jobs:
   fuzz:
     name: Fuzz ${{ matrix.target }}
-    runs-on: ubuntu-latest
+    runs-on: groundbox-4vcpu
     timeout-minutes: 45
     strategy:
       fail-fast: false

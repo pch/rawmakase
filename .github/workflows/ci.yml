@@ -46,7 +46,7 @@ env:
 jobs:
   check:
     name: Lint and test
-    runs-on: ubuntu-latest
+    runs-on: groundbox-4vcpu
     container: archlinux:base-devel
     # The MSRV is compiled in this job as well, which is a second full
     # dependency build, so 45 minutes no longer covers it.
@@ -141,7 +141,7 @@ jobs:
     name: Test on aarch64
     # Arch Linux has no arm64 container image, so this runs on Ubuntu, as the
     # aarch64 release builds.
-    runs-on: ubuntu-24.04-arm
+    runs-on: groundbox-2vcpu-arm
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -169,7 +169,7 @@ jobs:
   check-windows:
     name: Test on Windows
     # MSVC, with the C runtime linked statically (.cargo/config.toml).
-    runs-on: windows-2025
+    runs-on: groundbox-windows-4vcpu
     timeout-minutes: 60
     steps:
       # Fixtures and blessed outputs are compared byte for byte.
@@ -226,7 +226,7 @@ jobs:
   # platform-independent and runs in the lint job.
   check-macos:
     name: Test on macOS
-    runs-on: macos-15
+    runs-on: groundbox-macos
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -268,7 +268,7 @@ jobs:
 
   package:
     name: Build, install and run Arch package
-    runs-on: ubuntu-latest
+    runs-on: groundbox-4vcpu
     container: archlinux:base-devel
     timeout-minutes: 45
     steps:
@@ -342,7 +342,7 @@ jobs:
     # documented, so a public item's link to a private one resolves and is
     # allowed. Linux with every feature: items only built for Windows or macOS
     # are not documented here (`make check` documents the macOS ones).
-    runs-on: ubuntu-latest
+    runs-on: groundbox-4vcpu
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -370,7 +370,7 @@ jobs:
     # one an app can name from the library (scripts/public-api.py). rustdoc's
     # JSON is a nightly's: the one the script names, which the pinned
     # cargo-public-api reads.
-    runs-on: ubuntu-latest
+    runs-on: groundbox-4vcpu
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -393,7 +393,7 @@ jobs:
     # a new one, a listed one the code no longer has, a cycle, or a chain that
     # scripts/deps-closures.txt forbids fails this job, as does a workspace crate
     # depending on one scripts/deps-crates.txt forbids.
-    runs-on: ubuntu-latest
+    runs-on: groundbox-4vcpu
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -418,7 +418,7 @@ jobs:
     # library or Little CMS (scripts/crate-closures.sh). They build and test on
     # a machine with no LibRaw or Little CMS installed, and so does the decoding
     # crate. The catalog's bundled SQLite is the one C library they build.
-    runs-on: ubuntu-latest
+    runs-on: groundbox-4vcpu
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -466,7 +466,7 @@ jobs:
     # `rawmakase render`, which is built first. The two apps with an interface
     # are checked by workflows of their own, on the pull requests that change
     # them or the library crate (electron-example.yml, swift-example.yml).
-    runs-on: ubuntu-latest
+    runs-on: groundbox-4vcpu
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -501,7 +501,7 @@ jobs:
     # backend could be added behind catalog::db (issue #341). Every portable
     # statement must prepare against schema.postgres.sql: Postgres parses and
     # type-checks it, with no data and no backend code in the app.
-    runs-on: ubuntu-latest
+    runs-on: groundbox-4vcpu
     timeout-minutes: 30
     services:
       postgres:
@@ -533,7 +533,7 @@ jobs:
 
   audit:
     name: Dependency licenses and advisories
-    runs-on: ubuntu-latest
+    runs-on: groundbox-4vcpu
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

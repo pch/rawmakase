@@ -27,7 +27,7 @@ concurrency:
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
-    runs-on: ubuntu-24.04
+    runs-on: groundbox-4vcpu
     timeout-minutes: 30
     permissions:
       security-events: write
