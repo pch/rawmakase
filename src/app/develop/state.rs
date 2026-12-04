@@ -647,6 +647,8 @@ pub(in crate::app) struct ViewState {
     pub(in crate::app) crop_drag: Option<crate::app::develop::tools::crop_drag::CropDrag>,
     /// A drag outside the crop that turns the photo, from the press to the release.
     pub(in crate::app) crop_turn: Option<crate::app::develop::tools::crop_drag::CropTurn>,
+    /// The clicks on the crop, counted to find the double-click that applies it.
+    pub(in crate::app) crop_clicks: crate::app::develop::tools::crop_drag::CropClicks,
     /// The aspect this photo's crop is locked to, in the Crop menu's values: the
     /// photo's own ratio (negative), a preset or Custom ratio (positive; its
     /// reciprocal after X), or 0 for unlocked (Free). It is 0 exactly when Free is
@@ -767,6 +769,7 @@ impl Default for ViewState {
             negative_holder: None,
             crop_drag: None,
             crop_turn: None,
+            crop_clicks: Default::default(),
             aspect: crate::edit_session::crop::ORIGINAL,
             aspect_read: false,
             aspect_carried: false,
@@ -1175,6 +1178,7 @@ impl ViewState {
         if tool != Tool::Crop {
             self.crop_drag = None;
             self.crop_turn = None;
+            self.crop_clicks = Default::default();
         }
         if tool != Tool::None {
             self.tool_slot.taken += 1;
@@ -1265,6 +1269,7 @@ impl ViewState {
         self.targeted = None;
         self.crop_drag = None;
         self.crop_turn = None;
+        self.crop_clicks = Default::default();
         self.ruler = Default::default();
         // Ends a histogram drag: the next photo starts from its own values.
         self.tone_drag = None;
