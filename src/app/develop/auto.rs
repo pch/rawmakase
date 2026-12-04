@@ -125,10 +125,22 @@ impl Editor {
         if kind == AutoKind::Negative && self.document.edit.recipe().negative.is_none() {
             return;
         }
+        if matches!(kind, AutoKind::Settings | AutoKind::Slider(_)) {
+            let basis = inputs(kind, self.document.edit.recipe());
+            if let Some((cached_basis, tone)) = &self.document.auto_tone_cache
+                && *cached_basis == basis
+            {
+                let mut auto = self.document.edit.recipe().clone();
+                tone.apply(&mut auto);
+                self.apply_auto(kind, &auto, false);
+                return;
+            }
+        }
         let (_, cancel) = self.document.auto.start();
         let id = self.document.load_id();
         let base = self.document.edit.recipe().clone();
         self.document.auto_input = Some(inputs(kind, &base));
+        self.document.auto_started_image = Some(self.document.image_generation);
         crate::app::task::spawn(
             self.tx.clone(),
             self.context.clone(),
@@ -187,6 +199,7 @@ impl Editor {
         holder_in_crop: bool,
     ) {
         self.document.auto.invalidate();
+        let started_image = self.document.auto_started_image.take();
         // The estimate was fitted to the photo as it was when Auto started. If any other
         // setting changed since, it no longer fits, and neither does an error it hit:
         // run again with the edit kept.
@@ -195,7 +208,8 @@ impl Editor {
             .auto_input
             .take()
             .or_else(|| result.as_deref().ok().map(|r| inputs(kind, r)));
-        if fitted.is_some_and(|f| f != inputs(kind, self.document.edit.recipe())) {
+        let current_inputs = inputs(kind, self.document.edit.recipe());
+        if fitted.is_some_and(|f| f != current_inputs) {
             self.start_auto(kind);
             return;
         }
@@ -209,6 +223,15 @@ impl Editor {
                 return;
             }
         };
+        if matches!(kind, AutoKind::Settings | AutoKind::Slider(_))
+            && started_image == Some(self.document.image_generation)
+        {
+            self.document.auto_tone_cache = Some((current_inputs, AutoTone::of(&auto)));
+        }
+        self.apply_auto(kind, &auto, holder_in_crop);
+    }
+
+    fn apply_auto(&mut self, kind: AutoKind, auto: &Recipe, holder_in_crop: bool) {
         // A drag still under way is recorded first, so undoing it keeps Auto.
         if self.document.edit.history().in_gesture() {
             self.document.edit.finish_gesture();
@@ -220,19 +243,19 @@ impl Editor {
             AutoKind::Settings => Step::new("Auto Settings", ""),
             AutoKind::WhiteBalance => Step::new("White Balance", "Auto"),
             AutoKind::Negative => Step::new("Negative", "Auto"),
-            AutoKind::Slider(slider) => slider.step(&auto),
+            AutoKind::Slider(slider) => slider.step(auto),
         };
         let mut applied = self.document.edit.recipe().clone();
         match kind {
             AutoKind::Settings => {
-                AutoTone::of(&auto).apply(&mut applied);
+                AutoTone::of(auto).apply(&mut applied);
                 self.document.auto_applied = Some(applied.clone());
                 self.document.auto_effect.take();
             }
-            AutoKind::Slider(slider) => slider.apply(&auto, &mut applied),
-            AutoKind::WhiteBalance => apply_white_balance(&auto, &mut applied),
+            AutoKind::Slider(slider) => slider.apply(auto, &mut applied),
+            AutoKind::WhiteBalance => apply_white_balance(auto, &mut applied),
             AutoKind::Negative => {
-                apply_negative_levels(&auto, &mut applied);
+                apply_negative_levels(auto, &mut applied);
                 self.view.negative_holder = holder_in_crop
                     .then(|| applied.negative.clone())
                     .flatten()
