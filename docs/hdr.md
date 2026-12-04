@@ -355,8 +355,8 @@ when a master shown with marks no longer due waits for its render without them),
 nor over a photo drawn with marks of its own (a kept whole frame under a 100%
 region not drawn yet, unless the CPU's master of the region covers it), whose marks
 stand with the photo they mark until the region lands
-(`Editor::cpu_overlay_needed`). Likewise the overlay is drawn around a region the
-GPU marked that a failed render left where it was (`Editor::gpu_marked_region`). A master carrying
+(`Editor::cpu_overlay_needed`); likewise over a region the GPU marked that a failed
+render left where it was. A master carrying
 other marks, stale ones after J is let go, isn't drawn as the master at all. The GPU
 replaces marked pixels before the viewport resamples them, as the SDR warning is
 drawn into its render, where the CPU's overlay is blended after: at a zoom between
