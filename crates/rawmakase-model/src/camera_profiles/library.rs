@@ -84,6 +84,12 @@ impl ProfileLibrary {
     pub fn fingerprint(&self) -> String {
         fingerprint_of(&self.0.dirs)
     }
+    /// Captures every readable DCP and XMP look profile currently in this
+    /// library into an immutable, content-hashed in-memory snapshot detached
+    /// from disk.
+    pub fn snapshot(&self) -> ProfileSnapshot {
+        ProfileSnapshot::from_dirs(&self.0.dirs)
+    }
     /// The profile file at `path` for the photo `m`: a DCP, or an XMP look
     /// composed over its base among this library's profiles.
     pub fn load(&self, path: &Path, m: &Metadata) -> Result<Arc<CameraProfile>> {
@@ -96,6 +102,269 @@ impl ProfileLibrary {
     /// imported profiles.
     pub fn adobe_installed(&self, m: &Metadata) -> Vec<PathBuf> {
         adobe_installed_beside(m, self.destination())
+    }
+}
+
+/// An immutable, content-addressed in-memory snapshot of installed camera
+/// profiles (DCPs and XMP look files), detached from the file system.
+#[derive(Clone)]
+pub struct ProfileSnapshot {
+    inner: Arc<ProfileSnapshotIn>,
+}
+
+struct ProfileSnapshotIn {
+    dcps: Vec<SnapshottedDcp>,
+    looks: Vec<SnapshottedLook>,
+    errors: Vec<String>,
+    digest: String,
+}
+
+struct SnapshottedDcp {
+    rel_label: String,
+    profile: Arc<CameraProfile>,
+}
+
+struct SnapshottedLook {
+    path: PathBuf,
+    look: Arc<LookFile>,
+}
+
+impl std::fmt::Debug for ProfileSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProfileSnapshot")
+            .field("dcps", &self.inner.dcps.len())
+            .field("looks", &self.inner.looks.len())
+            .field("digest", &self.inner.digest)
+            .finish()
+    }
+}
+
+impl Default for ProfileSnapshot {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl ProfileSnapshot {
+    /// An empty snapshot with no installed DCPs or look files (built-in
+    /// profiles still resolve for any photo).
+    pub fn empty() -> Self {
+        Self::from_dirs(&[])
+    }
+
+    /// Reads and parses all DCP and XMP look files under `dirs` once into
+    /// memory, hashing their exact file bytes into [`Self::content_digest`].
+    pub fn from_dirs(dirs: &[PathBuf]) -> Self {
+        use sha2::{Digest, Sha256};
+        let mut files = Vec::new();
+        for dir in dirs {
+            collect(dir, 0, &mut files);
+        }
+        let mut dcps = Vec::new();
+        let mut looks = Vec::new();
+        let mut errors = Vec::new();
+        let mut hasher = Sha256::new();
+        hasher.update(b"rawmakase-camera-profiles-v1\0");
+
+        for path in &files {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if ext != "dcp" && ext != "xmp" {
+                continue;
+            }
+            let rel_label = dirs
+                .iter()
+                .find_map(|dir| path.strip_prefix(dir).ok())
+                .unwrap_or(path)
+                .to_string_lossy()
+                .into_owned();
+            let bytes = match std::fs::metadata(path).and_then(|m| {
+                if m.len() > 16_000_000 {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "Profile too large",
+                    ))
+                } else {
+                    std::fs::read(path)
+                }
+            }) {
+                Ok(b) => b,
+                Err(e) => {
+                    errors.push(format!("{}: {e}", path.display()));
+                    continue;
+                }
+            };
+            let file_hash = Sha256::digest(&bytes);
+            hasher.update((ext.len() as u64).to_le_bytes());
+            hasher.update(ext.as_bytes());
+            hasher.update((rel_label.len() as u64).to_le_bytes());
+            hasher.update(rel_label.as_bytes());
+            hasher.update(file_hash);
+
+            if ext == "dcp" {
+                match from_bytes(&bytes) {
+                    Ok(p) => dcps.push(SnapshottedDcp {
+                        rel_label,
+                        profile: Arc::new(p),
+                    }),
+                    Err(e) => errors.push(format!("{}: {e:#}", path.display())),
+                }
+            } else {
+                match std::str::from_utf8(&bytes)
+                    .map_err(anyhow::Error::from)
+                    .and_then(LookFile::parse)
+                {
+                    Ok(look) => looks.push(SnapshottedLook {
+                        path: path.clone(),
+                        look: Arc::new(look),
+                    }),
+                    Err(e) => errors.push(format!("{}: {e:#}", path.display())),
+                }
+            }
+        }
+        errors.sort();
+        errors.dedup();
+        let digest = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        Self {
+            inner: Arc::new(ProfileSnapshotIn {
+                dcps,
+                looks,
+                errors,
+                digest,
+            }),
+        }
+    }
+
+    /// Deterministic SHA-256 content digest of the snapshotted profile files.
+    pub fn content_digest(&self) -> &str {
+        &self.inner.digest
+    }
+
+    /// Profiles matching `m` resolved solely from this in-memory snapshot.
+    pub fn installed(&self, m: &Metadata) -> (Vec<Arc<CameraProfile>>, Vec<String>) {
+        let listed = self.listed(m);
+        (listed.profiles, listed.errors)
+    }
+
+    /// Profiles and menu groups matching `m`, resolved solely from this
+    /// in-memory snapshot without touching disk.
+    pub fn listed(&self, m: &Metadata) -> Listed {
+        if m.is_rendered() {
+            return Listed {
+                profiles: vec![Arc::new(CameraProfile::embedded(m))],
+                ..Listed::default()
+            };
+        }
+        let mut profiles = Vec::new();
+        let mut errors = self.inner.errors.clone();
+        let mut groups = Groups::default();
+        if let Some(p) = builtin(m) {
+            profiles.push(p);
+        }
+        profiles.extend(
+            [super::open::standard(m), super::open::color(m)]
+                .into_iter()
+                .flatten()
+                .map(Arc::new),
+        );
+        for p in super::film_looks::listed(m) {
+            if let Some(look) = &p.enhanced {
+                groups.insert(&p.name, &look.uuid, super::film_looks::GROUP);
+            }
+            profiles.push(Arc::new(p));
+        }
+        let own = profiles.len();
+        let mut sources: Vec<(Arc<CameraProfile>, &str)> = Vec::new();
+        for dcp in &self.inner.dcps {
+            if dcp.profile.ensure_camera(m).is_ok() {
+                let p = &dcp.profile;
+                let same = |old: &Arc<CameraProfile>| old.name == p.name && old.camera == p.camera;
+                if !profiles[..own].iter().any(same)
+                    && !sources.iter().any(|(old, _)| same(old) && **old == **p)
+                {
+                    sources.push((Arc::clone(p), dcp.rel_label.as_str()));
+                    profiles.push(Arc::clone(p));
+                }
+            }
+        }
+        let titles: Vec<(Arc<CameraProfile>, String)> = sources
+            .iter()
+            .filter(|(p, _)| {
+                sources
+                    .iter()
+                    .filter(|(old, _)| old.name == p.name && old.camera == p.camera)
+                    .count()
+                    > 1
+            })
+            .map(|(p, label)| (Arc::clone(p), format!("{} ({label})", p.name)))
+            .collect();
+        groups.titles = Arc::new(titles);
+
+        let bases = profiles.clone();
+        let own_dng = builtin(m);
+        for entry in &self.inner.looks {
+            let look = &entry.look;
+            match look_base(look, &bases, own_dng.as_deref())
+                .with_context(|| {
+                    let name = match &look.base {
+                        LookBase::Named(name) => name.as_str(),
+                        LookBase::Any => "",
+                    };
+                    format!("Missing matching base camera profile {name}")
+                })
+                .and_then(|base| look.compose(base))
+            {
+                Ok(p) => {
+                    if !profiles
+                        .iter()
+                        .any(|old| old.name == p.name && old.camera == p.camera)
+                    {
+                        if let Some(enhanced) = &p.enhanced {
+                            groups.insert(&p.name, &enhanced.uuid, &look.group);
+                        }
+                        profiles.push(Arc::new(p));
+                    }
+                }
+                Err(e) => errors.push(format!("{}: {e:#}", entry.path.display())),
+            }
+        }
+        errors.sort();
+        errors.dedup();
+        profiles.sort_by(|a, b| a.name.cmp(&b.name));
+        Listed {
+            profiles,
+            errors,
+            groups,
+        }
+    }
+
+    /// Loads an explicit camera profile (`.dcp` or `.xmp` look) from in-memory
+    /// `bytes`, resolving any look base solely against this snapshot.
+    pub fn load_from_bytes(
+        &self,
+        ext: &str,
+        bytes: &[u8],
+        m: &Metadata,
+    ) -> Result<Arc<CameraProfile>> {
+        ensure!(bytes.len() <= 16_000_000, "Profile too large");
+        if ext.eq_ignore_ascii_case("xmp") {
+            let text = std::str::from_utf8(bytes)?;
+            let look = LookFile::parse(text)?;
+            let profiles = self.installed(m).0;
+            let base = look_base(&look, &profiles, builtin(m).as_deref())
+                .context("Unsupported XMP look or missing matching base camera profile")?;
+            return Ok(Arc::new(look.compose(base)?));
+        }
+        let p = from_bytes(bytes)?;
+        p.ensure_camera(m)?;
+        Ok(Arc::new(p))
     }
 }
 

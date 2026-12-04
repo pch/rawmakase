@@ -270,6 +270,40 @@ holds nothing: its scan of the source, its thumbnails and its plans are one-shot
 workers that only read, cancelled when the dialog closes and left to end with
 the process at exit.
 
+## Headless server
+
+`rawmakase-cli serve` and `rawmakase-cli worker` own no window and no
+catalog; their shutdown is a drain (`server::JobServer::shutdown`):
+
+1. **Stop admitting.** SIGTERM or Ctrl-C (Ctrl-Break, console close or
+   system shutdown on Windows) sets the process's terminate flag. `serve`
+   stops accepting connections and closes its listener; `worker` stops
+   reading stdin. A request that still reaches the server is refused as
+   `draining` (HTTP 503). A second signal ends the process at once
+   (`_exit(130)`).
+2. **Drain.** Admitted jobs (captured, waiting for a worker or memory, or
+   rendering) run on until `drain_seconds` (default 30) has passed. A job
+   leaves the server only after its report is written, so a drained job's
+   client has its answer.
+3. **Cancel.** Jobs still admitted at the deadline have their cancel flags
+   set. Decoding, rendering, AI Denoise, staging and S3 transfers check the
+   flag at least once per band or 64 KiB chunk; a multipart upload that is
+   cancelled is aborted (`AbortMultipartUpload`, bounded by its own 10 s
+   timeout). The server waits up to `server::CANCEL_GRACE` (10 s) for them.
+4. **Stop AI Denoise.** Its worker gets 3 s to end.
+5. **Exit.** Status 0 if every job left; otherwise the process reports how
+   many cancelled jobs had not stopped and exits with an error, leaving
+   their threads to end with the process.
+
+Every job's memory reservation, execution slot and admission are guards
+released on drop, so a job that fails, is cancelled or panics frees them;
+nothing joins a job thread. An HTTP job is also cancelled when its client
+closes or resets the connection (a watcher peeks at the socket every
+25 ms), and a `worker` job by a `{"cancel": "<id>"}` line. Staged sources and
+outputs are temporary files removed when the job drops them; a killed
+process can leave them in the staging folder, which is safe to empty
+while the server is stopped.
+
 ## Where the code stands
 
 The exit hook (`app/shell/exit.rs`) runs the sequence above (#269, #270, #330). The

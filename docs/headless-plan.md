@@ -1,8 +1,9 @@
 # Headless binary, server mode and S3 output: plan
 
-Status: Step 1 (`rawmakase-cli` binary) built; older-glibc Linux release packaging
-and Steps 2–5 (captured jobs, server mode, S3 output) remain deferred until
-needed. What can be done today is in [Headless rendering](headless.md).
+Status: Steps 1–4 built (the `rawmakase-cli` binary, captured jobs, server
+mode, S3 output). Older-glibc Linux release packaging and Step 5 (S3 in the
+desktop Export dialog) remain deferred until needed. What can be done today is
+in [Headless rendering](headless.md).
 
 ## Goal
 
@@ -33,11 +34,55 @@ destination. It works on files: a photo and its edit in, rendered files out.
   system's default font and lists the installed-font folders itself. It
   bundles no font (Inter is in the crate for its tests only).
 - `--quality` for JPEG output.
+- **Captured jobs** (Step 2, `crates/rawmakase-cli/src/captured_job/`): a
+  `RenderRequest` is captured once, before queueing, into an immutable
+  `CapturedJob`: a private copy of the local file opened under an allowed root
+  (checked against the opened handle's identity) or an S3 key and its ETag;
+  the recipe, XMP and explicit profile by content; an `AssetSnapshot` of
+  camera profiles (`ProfileSnapshot`), LCP lens profiles (`Profiles::fixed`,
+  materialized), Lensfun (`Handle::Given`) and the server's raw defaults with
+  their presets read by content, taken when the server starts; AI Denoise's
+  model identity; the build; and the output. Execution reads only the job.
+  `render_digest` hashes what decides the pixels, `job_digest` adds the
+  destination and write policy.
+- **Server mode** (Step 3, `crates/rawmakase-cli/src/server/`): `serve`
+  (HTTP/1.1 on the standard library's sockets, one job per request, with a
+  disconnect watcher that cancels a job whose client left, proved by
+  `http_disconnect_cancels_the_running_job_and_frees_its_memory`) and
+  `worker` (JSON lines on stdin, `{"cancel": id}` lines) share `JobServer`:
+  admission with a queue limit, execution slots, per-job memory reservations
+  under a hard limit (`memory.rs`), refusal of raster masks and generated
+  patches before queueing, local inputs under `--allow-root` with symlinks
+  refused (`safe_path.rs`), raw defaults from the configuration file only,
+  and a SIGTERM drain ([shutdown](shutdown.md#headless-server)).
+- **S3 output** (Step 4, `crates/rawmakase-s3`, `rusty-s3` over `ureq`):
+  single `PUT` and multipart state machines, composite part checksums,
+  `<Error>` in a 200 completion, abort on failure or cancel, `If-None-Match:
+  *` no-clobber refused at capture for a profile that lacks it, lost
+  responses resolved by `HEAD`, administrator profiles named by requests,
+  "rendered" and "uploaded" reported apart, and `If-Match` source reads.
 
 ## Deferred
 
 The order is the order they build on each other. A design review (Codex,
-2026-11-14) found the constraints listed under each; they hold whoever builds it.
+2026-11-14) found the constraints listed under each; they hold whoever builds
+it. Steps 2–4 are built (above); their constraints stay here as the contract
+the code keeps. Peak memory by megapixels was measured for SDR JPEG exports
+(46–57 bytes per pixel); the HDR, gain-map and AI Denoise reservations are
+allowances still to be measured.
+
+Open points from the Steps 2–4 review:
+
+- The camera profile snapshot parses every DCP when the server starts and
+  keeps them resident, outside the job memory limit.
+- `BuildIdentity.gpu` records the configuration's `gpu` flag, not whether a
+  GPU was found, so a server that falls back to the CPU gives the same
+  `render_digest` for slightly different pixels.
+- Outputs are checked for symlinks by path and then written by path; the
+  output roots must be writable only by the server (an `openat`-based write
+  would close this).
+- S3 uploads aren't retried on transient errors, and nothing has been run
+  against real AWS S3 or MinIO yet (only the mock server).
 
 ### 1. Older-glibc Linux release packaging for `rawmakase-cli` (follow-up)
 
@@ -50,7 +95,7 @@ remains from Step 1 is dedicated older-glibc Linux release infrastructure:
   render on the oldest supported image. The release checklist gains its version
   pins and standalone `rawmakase-cli` archive packaging.
 
-### 2. Captured jobs
+### 2. Captured jobs (built)
 
 Needed only by a server that queues or caches. A request (paths, presets, options)
 is resolved once, before queueing, into an immutable job: the source's identity,
@@ -61,7 +106,7 @@ profiles (`LENS_PROFILES`, read by `photo::open`), Lensfun (`Handle::Installed`,
 read by `Preset::apply`) and the presets raw defaults name are all read through
 the snapshot the job captured.
 
-### 3. Server mode
+### 3. Server mode (built)
 
 - HTTP and JSON, or a stdin worker mode for queues, one job type for both.
 - Raw defaults from the server's configuration, never a desktop session.
@@ -78,12 +123,10 @@ the snapshot the job captured.
   opened file's identity is what the job captures.
 - SIGTERM drains within a deadline, recorded in [shutdown](shutdown.md).
 
-### 4. S3 output
+### 4. S3 output (built)
 
-Until then, `rclone` or the AWS CLI after `render` ([Headless
-rendering](headless.md#writing-to-s3-and-other-storage)). A policy-free
-`rawmakase-s3` crate (`rusty-s3`, BSD-2-Clause, over the existing `ureq`) would
-need:
+The design constraints `rawmakase-s3` was built to (`rusty-s3`, BSD-2-Clause,
+over the existing `ureq`):
 
 - Single `PUT` and multipart as separate state machines. A multipart object's
   checksum is the composite of its parts', never compared with the file's

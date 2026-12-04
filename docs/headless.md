@@ -31,6 +31,8 @@ Commands in `rawmakase-cli`:
   developing the photo.
 - `thumbnail` — write an upright thumbnail from an embedded preview or rendered
   image without developing.
+- `serve` and `worker` — render jobs sent as JSON over HTTP, or as JSON lines
+  on stdin, writing to local folders or S3 ([Server mode](#server-mode)).
 
 See the [command line](../README.md#command-line) for every edit source and
 option, and [XMP presets](xmp-presets.md) for what a preset carries.
@@ -107,12 +109,147 @@ local machine's `~/.local/share/rawmakase/models` folder, receipts included).
 Set `RAWMAKASE_ORT_LIB` or place `libonnxruntime.so` beside the binary so AI
 Denoise can load ONNX Runtime.
 
-## Writing to S3 and other storage
+## Server mode
 
-RAWmakase writes local files only. Render to a local path, then copy it with a
-tool built for it, such as `rclone` or the AWS CLI, which handle multipart
-uploads, checksums, retries and credentials for S3-compatible storage (AWS,
-Cloudflare R2, Backblaze B2, MinIO and others):
+`rawmakase-cli serve` renders jobs sent over HTTP; `rawmakase-cli worker`
+renders the same jobs read as JSON lines from stdin, for a queue consumer that
+pipes work in. Both take the same options and configuration file:
+
+```sh
+rawmakase-cli serve --config /etc/rawmakase/server.toml --listen 127.0.0.1:8484
+rawmakase-cli worker --allow-root /srv/photos --allow-output-root /srv/exports < jobs.jsonl
+```
+
+A job names a source, an edit and a destination:
+
+```json
+{
+  "id": "order-1182",
+  "source": {"kind": "local", "path": "2026/IMG_0412.CR3"},
+  "destination": {"kind": "s3", "profile": "exports", "key": "renders/IMG_0412.jpg"},
+  "xmp": {"path": "presets/portrait.xmp"},
+  "max_edge": 2400,
+  "quality": 85
+}
+```
+
+- **Sources and destinations.** A local path opens only under an
+  `--allow-root` folder (outputs under an `--allow-output-root` folder):
+  `..` is refused, and so is a symlink anywhere below the root, even one
+  that points inside it, and (on Unix) an input with more than one hard
+  link. Make the output roots writable only by the server's user: the server
+  refuses symlinks as it creates folders, but cannot stop another user who
+  can write there from swapping a folder between its check and its write.
+  An S3 source or destination names one of the
+  administrator's profiles and a key; endpoints and credentials never appear
+  in a job.
+- **The edit.** `recipe` (a RAWmakase recipe or preset as JSON), `xmp` (a
+  develop preset) and `profile` (a `.dcp` or look `.xmp`) are given inline or
+  by a path under an allowed root, then `exposure`, `auto_wb` and `auto`, as
+  `render` layers them. Without a recipe a photo starts from the raw defaults
+  in the server's configuration, never from a desktop's preferences. A recipe
+  with an AI mask (Select Subject, Sky) or a generated retouch patch is refused
+  before it is queued: a job carries no mask pixels.
+- **The output.** `max_edge`, `color_space`, `quality`, `jxl_quality`,
+  `size_limit`, `hdr_export` (`pq`, `hlg`, `linear` or `gain-map`) and
+  `hdr_gamut`; the format follows the destination's extension. An existing
+  output is never replaced unless the job says `"overwrite": true`.
+
+Every request is captured once, before it is queued: the local file is
+opened and copied, an S3 source's ETag is read, the recipe, XMP and profile
+are read by content, and the camera profiles, lens profiles, Lensfun and raw
+defaults are those the server read when it started. The job renders from
+that and nothing else, so a file or profile changed later never changes a
+queued job. The job's `render_digest` names everything that decides its
+pixels (and `job_digest` adds the destination), for a cache or deduplication
+in front of the server. A local source is named by the SHA-256 of its
+content and its extension, so the same file under another name or with a
+new modification time has the same digest.
+
+`POST /v1/jobs` answers when the job has ended, with a report that keeps the
+render and the upload apart: `"rendered": {"completed": true, ...}` with the
+size and SHA-256 of the file, then `"upload"`: `local_written`, `uploaded`
+(with the object's ETag and checksum), `failed`, or `ambiguous` when S3's
+answer was lost and a `HEAD` could not confirm the write. A job is
+`completed` only once its output is in place. `GET /v1/health` reports the
+queue and memory. A client that closes its connection cancels its job; keep
+the connection open (don't half-close it) until the answer arrives. A job is
+posted as `Content-Type: application/json`; without `auth_token_env`, the
+request must also name a loopback `Host` (`localhost`, `127.0.0.1` or
+`[::1]`), so a web page can't post jobs through the browser. With a token,
+the token is checked before the body is read. Each connection has 30 seconds
+to send its whole request, and connections beyond the queue size and a few
+spare are answered `503` at once.
+
+The configuration file:
+
+```toml
+listen = "127.0.0.1:8484"        # loopback unless auth_token_env is set
+auth_token_env = "RAWMAKASE_SERVER_TOKEN"  # clients send Authorization: Bearer <token>
+workers = 2                      # jobs rendering at once
+max_queue = 16                   # jobs admitted at once; more get 503 queue_full
+max_memory_mib = 8192            # hard limit for all jobs together
+drain_seconds = 30               # how long SIGTERM lets jobs finish
+staging_dir = "/var/tmp/rawmakase"
+data_dirs = ["/opt/rawmakase/data"]   # camera and lens profiles, Lensfun
+input_roots = ["/srv/photos"]
+output_roots = ["/srv/exports"]
+# ai_denoise_model = "..."     # optional: the model folder install-model wrote
+
+[raw_defaults]
+master = { kind = "adobe" }
+
+[s3_profiles.exports]
+endpoint = "https://s3.us-east-1.amazonaws.com"
+bucket = "my-exports"
+region = "us-east-1"
+path_style = false
+if_none_match = true             # false: no-clobber jobs are refused
+access_key_id_env = "EXPORTS_ACCESS_KEY_ID"
+secret_access_key_env = "EXPORTS_SECRET_ACCESS_KEY"
+```
+
+### Memory
+
+Each job reserves an estimate of its peak memory before it decodes: 32 MiB,
+plus 64 bytes per pixel of a RAW (48 of a JPEG, PNG or TIFF), plus per output
+pixel 8 bytes for an 8-bit file, 16 for a 16-bit TIFF, 36 for an HDR master
+and 52 for a gain map, plus 512 MiB and 40 bytes per pixel with AI Denoise.
+The RAW figure is the batch export's measured 46–57 bytes per pixel with
+room to spare; the HDR, gain-map and AI Denoise figures are allowances, not
+yet measured. A job whose estimate exceeds `max_memory_mib` is refused
+before it is queued (`memory_limit_exceeded`, HTTP 507); others wait their
+turn, in order, until their estimate fits beside the jobs running. An S3
+source's size is estimated from its length and corrected from its header
+once downloaded, before decoding.
+
+### Shutdown
+
+SIGTERM or Ctrl-C stops admitting jobs (`draining`, HTTP 503), lets admitted
+jobs finish within `drain_seconds`, cancels the rest, and exits; a second
+signal exits at once. See [shutdown](shutdown.md#headless-server).
+
+## Writing to S3
+
+`serve` and `worker` upload outputs to S3-compatible storage themselves
+(single `PUT` below 8 MiB, multipart above, aborted if it fails or is
+cancelled), and read S3 sources with `If-Match` on the ETag captured with
+the job, so an object replaced mid-job fails as stale rather than rendering
+the wrong photo. No-clobber writes send `If-None-Match: *`; a profile whose
+provider doesn't enforce it says `if_none_match = false`, and no-clobber jobs
+for it are refused.
+
+When S3's answer is lost, the server looks the object up with `HEAD` and
+reports `uploaded` only if it carries this job's identity, size and
+checksum. If the whole upload was sent but the object isn't there yet, the
+job reports `ambiguous`: S3 may still be committing it, so the server doesn't
+abort it, and its parts stay until the bucket's lifecycle rule removes
+incomplete multipart uploads. Give the bucket such a rule. Uploads aren't
+retried; a transient S3 error fails the job. Each transfer may take up to
+two minutes plus one second per 256 KiB.
+
+`render` writes local files only. Copy them with a tool built for it, such
+as `rclone` or the AWS CLI:
 
 ```sh
 rawmakase render "$in" /tmp/out.jpg --xmp look.xmp --max-edge 2400 --overwrite
@@ -138,11 +275,16 @@ develops a photo once for several presets or sizes.
 
 ## Limits
 
-- One process per render: there is no server mode or HTTP API.
-- No S3 output: copy the files with another tool (above).
+- Server mode reads camera and lens profiles, Lensfun and its raw defaults
+  once, when it starts: restart it after importing profiles.
+- A job carries no mask pixels: recipes with AI masks or generated retouch
+  patches are refused.
+- The HTTP server has no TLS: keep it on loopback or behind a proxy that
+  terminates TLS.
+- The desktop Export dialog has no S3 destination yet.
 - Prebuilt Linux release archives target glibc 2.39 (older-glibc 2.34 container
   release archives for `rawmakase-cli` remain a follow-up in the
   [headless plan](headless-plan.md)).
 
-What it would take to go further (older-glibc release packaging, server mode,
-S3 output) is in the [headless plan](headless-plan.md).
+What remains (older-glibc release packaging, S3 in the Export dialog) is in
+the [headless plan](headless-plan.md).
