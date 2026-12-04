@@ -870,11 +870,15 @@ impl Processor {
             let pixels = {
                 let bytes = staging.slice(..).get_mapped_range()?;
                 let all = bytemuck::cast_slice::<u8, [f32; 3]>(&bytes);
+                // `present_hdr.wgsl` marks a pixel outside the photo with its finite
+                // `OUTSIDE`: the view's NaN ([`crate::develop::threshold`]).
+                let outside = |p: [f32; 3]| p[0] <= -1e37;
                 (cy..cy + ch)
                     .flat_map(|row| {
                         let start = (row * width + cx) as usize;
                         all[start..start + cw as usize].iter().copied()
                     })
+                    .map(|p| if outside(p) { [f32::NAN; 3] } else { p })
                     .collect()
             };
             staging.unmap();

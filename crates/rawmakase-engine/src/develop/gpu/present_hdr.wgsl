@@ -150,10 +150,11 @@ fn present(@builtin(global_invocation_id) id: vec3<u32>) {
     let outside = positions[2u * k] <= OUTSIDE;
     if p.master != 0u {
         // Each invocation reads and writes its own pixel only. Where the photo leaves
-        // none (a transform's corners), NaN marks it on the grid the develop pass
-        // sampled, as `threshold::mark_outside` marks an SDR view's.
+        // none (a transform's corners), `OUTSIDE` marks it on the grid the develop
+        // pass sampled, which the read-back takes for `threshold::mark_outside`'s NaN
+        // (WGSL has no NaN constant).
         if outside {
-            c = vec3(bitcast<f32>(0x7fc00000u));
+            c = vec3(OUTSIDE);
         }
         pixels[3u * k] = c.r;
         pixels[3u * k + 1u] = c.g;

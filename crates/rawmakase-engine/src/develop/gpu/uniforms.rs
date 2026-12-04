@@ -294,6 +294,21 @@ mod tests {
         assert_eq!(size, std::mem::size_of::<PresentParams>());
     }
 
+    /// WGSL assumes finite math: a constant expression that is NaN or infinite is a
+    /// shader-creation error on a validator that enforces it (Dawn), though Naga
+    /// accepts it, so the HDR present pass writes no such constant.
+    #[test]
+    fn the_hdr_present_pass_holds_no_constant_nan_or_infinity() {
+        let source = include_str!("present_hdr.wgsl").to_lowercase();
+        for pattern in [
+            "bitcast<f32>(0x7f",
+            "bitcast<f32>(0xff",
+            "0.0 / 0.0",
+            "1.0 / 0.0",
+        ] {
+            assert!(!source.contains(pattern), "{pattern}");
+        }
+    }
     #[test]
     fn hdr_present_params_match_the_shader() {
         let (members, size) = shader_params(include_str!("present_hdr.wgsl"));
