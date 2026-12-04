@@ -732,6 +732,13 @@ fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
         !e.gpu_marks_shown(&due, zoomed(&e)),
         "a region rendered before a pan"
     );
+    // Its render failed: the CPU draws the region due's marks but where that region,
+    // marked by the GPU, still shows.
+    let shifted = [region[0] + 1, region[1], region[2], region[3]];
+    e.schedule();
+    e.preview.task.finish(e.preview.task.id());
+    assert!(e.cpu_overlay_needed(&due, zoomed(&e)));
+    assert_eq!(e.gpu_marked_region(zoomed(&e)), Some(shifted));
 
     // Where the CPU's overlay would take over, the photo under it carries no marks of
     // its own, or its clear pixels would show stale ones: while the region due isn't
@@ -899,6 +906,34 @@ fn a_toggle_of_hdr_marks_waits_for_the_gpus_render() {
         "the master comes"
     );
     assert!(!e.cpu_overlay_needed(&due, gpu(&e)), "the marks come");
+}
+
+/// The CPU's overlay drawn around a hole covers exactly what is outside it.
+#[test]
+fn the_overlay_is_drawn_around_a_marked_region() {
+    use crate::app::develop::viewport::around;
+    let outer = Rect::from_min_max(Pos2::new(0., 0.), Pos2::new(10., 8.));
+    let area = |r: &Rect| {
+        if r.is_positive() {
+            r.width() * r.height()
+        } else {
+            0.
+        }
+    };
+    for hole in [
+        Rect::from_min_max(Pos2::new(2., 3.), Pos2::new(6., 5.)),
+        Rect::from_min_max(Pos2::new(-4., -4.), Pos2::new(3., 3.)),
+        Rect::from_min_max(Pos2::new(8., 1.), Pos2::new(14., 20.)),
+        Rect::from_min_max(Pos2::new(20., 20.), Pos2::new(30., 30.)),
+    ] {
+        let bands = around(outer, hole);
+        let kept = area(&outer) - area(&hole.intersect(outer));
+        assert_eq!(bands.iter().map(area).sum::<f32>(), kept, "{hole:?}");
+        for band in &bands {
+            assert!(outer.contains_rect(*band), "{band:?}");
+            assert!(!band.intersect(hole).is_positive(), "{band:?} in {hole:?}");
+        }
+    }
 }
 
 /// Whether the master or the SDR rendition judges the clipping warning is a view

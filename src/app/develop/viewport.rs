@@ -1360,6 +1360,29 @@ pub(in crate::app) fn gpu_hdr_for(
         .filter(|h| h.headroom == due.key.headroom() && (h.marks.is_none() || h.marks == due.marks))
 }
 
+/// `outer` without `hole`: up to four bands, above, below, left and right of it.
+pub(in crate::app) fn around(outer: Rect, hole: Rect) -> Vec<Rect> {
+    let hole = hole.intersect(outer);
+    if !hole.is_positive() {
+        return vec![outer];
+    }
+    [
+        Rect::from_min_max(outer.min, Pos2::new(outer.max.x, hole.min.y)),
+        Rect::from_min_max(Pos2::new(outer.min.x, hole.max.y), outer.max),
+        Rect::from_min_max(
+            Pos2::new(outer.min.x, hole.min.y),
+            Pos2::new(hole.min.x, hole.max.y),
+        ),
+        Rect::from_min_max(
+            Pos2::new(hole.max.x, hole.min.y),
+            Pos2::new(outer.max.x, hole.max.y),
+        ),
+    ]
+    .into_iter()
+    .filter(|band| band.is_positive())
+    .collect()
+}
+
 /// Which parts of a side the GPU's HDR master preview was drawn over: there the CPU's
 /// isn't asked for.
 #[derive(Clone, Copy, Debug, Default)]
@@ -1692,6 +1715,22 @@ impl crate::app::Editor {
         self.hdr_preview
             .request(slot, due.key.clone(), due.image.clone());
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
+        // A region the GPU drew with marks of its own, left where it was by a render
+        // that failed after a pan: its marks stand there, as over a kept frame.
+        let hole = self
+            .gpu_marked_region(gpu)
+            .map(|region| hdr_drawn_at(rect, g, Part::Region(region)));
+        let draw = |id, at: Rect| {
+            let bands = hole.map_or_else(|| vec![at], |hole| around(at, hole));
+            for band in bands {
+                (painter.with_clip_rect(painter.clip_rect().intersect(band))).image(
+                    id,
+                    at,
+                    uv,
+                    Color32::WHITE,
+                );
+            }
+        };
         let shown = self.hdr_preview.texture(slot, &due.key, &state);
         // While a region renders, the whole photo's overlay of the same edit shows,
         // coarser, rather than none. Not under the region's own: its clear pixels
@@ -1701,16 +1740,23 @@ impl crate::app::Editor {
             if shown.is_none()
                 && let Some(id) = self.hdr_preview.texture(other, under, &state)
             {
-                painter.image(id, hdr_drawn_at(rect, g, under.part()), uv, Color32::WHITE);
+                draw(id, hdr_drawn_at(rect, g, under.part()));
             }
         }
         if let Some(id) = shown {
-            painter.image(
-                id,
-                hdr_drawn_at(rect, g, due.key.part()),
-                uv,
-                Color32::WHITE,
-            );
+            draw(id, hdr_drawn_at(rect, g, due.key.part()));
+        }
+    }
+    /// The 100% region drawn with GPU marks of its own (`gpu`), as `mode` places it:
+    /// the CPU's overlay leaves it alone.
+    pub(in crate::app) fn gpu_marked_region(&self, gpu: GpuHdr) -> Option<[u32; 4]> {
+        match self.preview.mode {
+            TextureMode::Region(region)
+                if gpu.region_drawn && gpu.region.is_some_and(|h| h.marks.is_some()) =>
+            {
+                Some(region)
+            }
+            _ => None,
         }
     }
     /// The HDR preview due of `side`, Before or the reference photo, as its SDR
