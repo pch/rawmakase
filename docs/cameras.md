@@ -179,7 +179,7 @@ Raw default renders, median dE00 went from about 10 to 0.4. Extended low ISO on 
 After the table, 151 of the 156 raw.pixls.us samples that Camera Raw 18.7 and
 RAWmakase both render come out within ±0.1 EV of Camera Raw (median midtone, LibRaw
 master of 2026-10-02). For 15 bodies Adobe's value alone left the render more than
-0.1 EV off, so their rows are `fitted` to the render instead and say Adobe's value in
+0.1 EV off, so their rows were `fitted` to the render instead and say Adobe's value in
 `sample`: the Fujifilm X-H2 (0.40 EV darker in Camera Raw), X-T30 II (0.38 darker), X-S10,
 X-S20, X-T5 and X100VI, the Canon PowerShot G5 X Mark II, the Nikon D500,
 D5600, D850 and Z 7, the Olympus PEN-F, the Pentax K-70 and the Sony RX100 VII, and since the exposure shift is
@@ -189,6 +189,24 @@ white level for its compressed raws, so the row holds Adobe's 0.35 again: it
 matches Camera Raw 19.0 within 0.01 EV on lossless and compressed raws alike.
 Camera Raw renders most of those Fujifilm bodies darker than their baseline explains,
 for a reason not found yet.
+
+Those fits were made while LibRaw decoded the raws, and some had taken in more than the
+white-level term removed at the switch. On 2026-12-04 they were checked again with
+RAWmakase's own decoder against Camera Raw 19.0 default renders (Adobe Standard, 1024
+pixels, median midtone luminance) of every raw.pixls.us sample of each body, 62 photos
+in all. The Nikon D500, D5600, D850 and Z 7, the Olympus PEN-F, the Pentax K-70 and the
+Sony RX100 VII rows were 0.10 to 0.24 EV off, and Adobe's own value, rounded to 0.05 EV,
+lands within 0.03 EV on all their photos except the D5600's two at ISO 12800 (0.04), so
+the rows hold it again (`adobe-dng`). The PowerShot G5 X Mark II row left two of its
+eight photos 0.07 EV dark; Adobe's 0.13, rounded to 0.15, lands within 0.03 on all
+eight. Three Fujifilm fits still beat Adobe's value but had drifted and were refitted:
+the X-H2 from −0.35 to −0.15, the X-T30 II from −0.2 to −0.05 and the X100VI from
+−0.15 to −0.1, each within 0.01 EV of Camera Raw on its photos but one X-H2 frame with
+more bright sky (0.13). Adobe's value still leaves these three 0.10 to 0.32 EV brighter
+than Camera Raw. The X-H2S, X-S10, X-S20 and X-T5 fits still hold within 0.05 EV, and
+the A7 II's row (Adobe's 0.35) within 0.01 on its three samples. The A7CR's three
+pixls.us samples come out 0.10 to 0.13 EV dark at ISO 125; its row stays fitted to the
+four private photos it was made on until both are compared on one Camera Raw version.
 
 Still about 1 EV off, for the shooting settings above or a decoding problem: the
 Olympus E-M10 Mark III (extended low ISO). LibRaw reads the black level
