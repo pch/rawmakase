@@ -573,7 +573,7 @@ fn send(tx: &Sender<Event>, wake: &crate::app::shell::host::Wake, event: Event) 
 }
 
 pub(crate) mod editable_preview;
-mod latest;
+pub(in crate::app) mod latest;
 mod loader;
 #[cfg(test)]
 pub(in crate::app) use loader::tests::cmyk_profile;

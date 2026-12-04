@@ -87,8 +87,12 @@ pub(crate) struct Editor {
     reference_scope: crate::app::develop::vectorscope::Vectorscopes,
     /// The Presets panel's tiles in Grid view, and their worker.
     preset_thumbnails: crate::app::presets::thumbnails::Thumbnails,
+    /// GPU texture cache synced with [`Self::preset_thumbnails`].
+    preset_thumbnail_textures: crate::app::presets::thumbnail_textures::ThumbnailTextures,
     /// The Looks tab's tiles, kept apart from the presets' so each tab keeps its own.
     look_thumbnails: crate::app::presets::thumbnails::Thumbnails,
+    /// GPU texture cache synced with [`Self::look_thumbnails`].
+    look_thumbnail_textures: crate::app::presets::thumbnail_textures::ThumbnailTextures,
     looks: crate::app::develop::state::LookBrowser,
     /// The window's wgpu state this frame, for the HDR preview's texture.
     render_state: Option<eframe::egui_wgpu::RenderState>,
@@ -446,8 +450,11 @@ impl Editor {
         let standard_preview_size = session.standard_preview_size();
         let discard_one_to_one_after = session.discard_one_to_one_after();
         let export_backend = std::sync::Arc::new(crate::environment::export_backend());
+        let stand_in_tx = tx.clone();
         let stand_ins = crate::app::develop::stand_in::StandIns::new(
-            tx.clone(),
+            move |stand_in| {
+                let _ = stand_in_tx.send(Event::StandIn(Box::new(stand_in)));
+            },
             wake.clone(),
             crate::catalog_environment::previews().clone(),
         );
@@ -497,7 +504,7 @@ impl Editor {
                     &session.crop_guides,
                 ),
                 histogram_shown: !session.histogram_hidden,
-                vectorscope: crate::app::develop::vectorscope::VectorscopeView::from_session(
+                vectorscope: crate::app::develop::vectorscope_editor::view_from_session(
                     &session.vectorscope,
                 ),
                 chosen_aspect: crate::edit_session::crop::aspect_from_key(&session.crop_aspect)
@@ -545,10 +552,18 @@ impl Editor {
                 wake.clone(),
                 crate::app::presets::thumbnails::Kind::Preset,
             ),
+            preset_thumbnail_textures:
+                crate::app::presets::thumbnail_textures::ThumbnailTextures::new(
+                    crate::app::presets::thumbnails::Kind::Preset,
+                ),
             look_thumbnails: crate::app::presets::thumbnails::Thumbnails::new(
                 wake.clone(),
                 crate::app::presets::thumbnails::Kind::Look,
             ),
+            look_thumbnail_textures:
+                crate::app::presets::thumbnail_textures::ThumbnailTextures::new(
+                    crate::app::presets::thumbnails::Kind::Look,
+                ),
             looks: crate::app::develop::state::LookBrowser {
                 view: if session.look_list {
                     crate::app::presets::PresetView::List
@@ -723,7 +738,9 @@ impl Editor {
                     self.view.crop_guides,
                 ),
                 histogram_hidden: !self.view.histogram_shown,
-                vectorscope: self.view.vectorscope.to_session(),
+                vectorscope: crate::app::develop::vectorscope_editor::view_to_session(
+                    self.view.vectorscope,
+                ),
                 // A value no preset has is saved as Original's key.
                 crop_aspect: crate::edit_session::crop::aspect_key(self.view.chosen_aspect)
                     .unwrap_or("original")
@@ -884,7 +901,10 @@ impl eframe::App for Editor {
         self.reference_scope.sweep();
         // The Presets and Looks tabs' tiles, when no grid showed them.
         self.preset_thumbnails.sweep();
+        self.preset_thumbnail_textures
+            .prune(&self.preset_thumbnails);
         self.look_thumbnails.sweep();
+        self.look_thumbnail_textures.prune(&self.look_thumbnails);
         self.follow_hdr_display();
         if self.view.monitor.follows_system() {
             if self.view.system_display.update_at(frame, self.host.now) {
@@ -1337,7 +1357,9 @@ use crate::app::develop::state::{Document, PresetBrowser, PreviewState, ViewStat
 use crate::edit_session::{history, save_state};
 use library::Module;
 
+mod image_buffer;
 mod task;
+mod task_core;
 
 mod activity;
 

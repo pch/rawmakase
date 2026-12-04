@@ -115,7 +115,6 @@ fn profile_import_keeps_only_the_unchanged_current_thumbnail(import: ProfileImpo
         )?;
         for photo in &photos {
             library.update_edited(
-                &ctx,
                 photo.id,
                 crate::storage::Identity::read(&photo.path)
                     .ok()
@@ -126,6 +125,7 @@ fn profile_import_keeps_only_the_unchanged_current_thumbnail(import: ProfileImpo
                 &recipe,
             );
         }
+        library.sync_textures(&ctx);
         let current = photos[0].id;
         let original = library.thumbnail(current).unwrap().id();
         let saved = library.thumbnail(photos[2].id).unwrap().id();
@@ -1225,14 +1225,14 @@ fn copy_previews_ignore_stale_results_and_reuse_of_a_removed_id() -> Result<()> 
         6,
         image::RgbImage::new(4, 4),
     ))?;
-    library.poll_previews(&ctx);
+    library.poll_previews();
     assert!(!library.has_edited_thumbnail(copy));
     tx.send(previews::EditResult::Ready(
         copy,
         7,
         image::RgbImage::new(4, 4),
     ))?;
-    library.poll_previews(&ctx);
+    library.poll_previews();
     assert!(library.has_edited_thumbnail(copy));
     // Removing the copy forgets it, so a new copy given its id renders again,
     // and the removed copy's late result is dropped.
@@ -1245,7 +1245,7 @@ fn copy_previews_ignore_stale_results_and_reuse_of_a_removed_id() -> Result<()> 
         7,
         image::RgbImage::new(4, 4),
     ))?;
-    library.poll_previews(&ctx);
+    library.poll_previews();
     assert!(!library.has_edited_thumbnail(copy));
     Ok(())
 }
@@ -1867,19 +1867,20 @@ fn thumbnail_requests_are_not_repeated_while_pending_or_failed() -> Result<()> {
     let (tx, rx) = std::sync::mpsc::sync_channel(8);
     library.cache.thumb_tx = tx;
     let path = library.session.photos()[0].path.clone();
-    library.cache.request_thumbnail(&path, &ctx);
-    library.cache.request_thumbnail(&path, &ctx);
+    library.cache.request_thumbnail(&path);
+    library.cache.request_thumbnail(&path);
     assert_eq!(rx.try_iter().count(), 1);
     assert!(library.cache.pending.contains(&path));
     library.cache.pending.remove(&path);
     library.cache.failed.insert(path.clone());
-    library.cache.request_thumbnail(&path, &ctx);
+    library.cache.request_thumbnail(&path);
     assert_eq!(rx.try_iter().count(), 0);
     library.cache.failed.clear();
     library
         .cache
-        .insert_thumb(&ctx, path.clone(), &image::RgbImage::new(2, 2));
-    library.cache.request_thumbnail(&path, &ctx);
+        .insert_thumb(path.clone(), &image::RgbImage::new(2, 2));
+    library.cache.request_thumbnail(&path);
+    library.sync_textures(&ctx);
     assert_eq!(rx.try_iter().count(), 0);
     assert!(library.texture(&library.session.photos()[0]).is_some());
     Ok(())
@@ -1896,11 +1897,12 @@ fn a_rewritten_files_thumbnail_stays_until_the_new_one_comes() -> Result<()> {
     let photo = library.session.photos()[0].clone();
     library
         .cache
-        .insert_thumb(&ctx, photo.path.clone(), &image::RgbImage::new(2, 2));
+        .insert_thumb(photo.path.clone(), &image::RgbImage::new(2, 2));
+    library.sync_textures(&ctx);
     library.file_rewritten(&photo.path);
     assert!(library.texture(&photo).is_some(), "the old one stays shown");
-    library.cache.request_thumbnail(&photo.path, &ctx);
-    library.cache.request_thumbnail(&photo.path, &ctx);
+    library.cache.request_thumbnail(&photo.path);
+    library.cache.request_thumbnail(&photo.path);
     assert_eq!(rx.try_iter().count(), 1, "asked for again, once");
     // The new one comes from the worker: shown, and not asked for again.
     let (results, rx_results) = std::sync::mpsc::sync_channel(1);
@@ -1912,8 +1914,9 @@ fn a_rewritten_files_thumbnail_stays_until_the_new_one_comes() -> Result<()> {
         cache_error: None,
         skipped: false,
     })?;
-    library.cache.poll(&ctx);
-    library.cache.request_thumbnail(&photo.path, &ctx);
+    library.cache.poll();
+    library.sync_textures(&ctx);
+    library.cache.request_thumbnail(&photo.path);
     assert_eq!(rx.try_iter().count(), 0);
     assert!(library.texture(&photo).is_some());
     Ok(())
@@ -1930,7 +1933,8 @@ fn a_thumbnail_asked_for_before_a_save_is_dropped() -> Result<()> {
     let photo = library.session.photos()[0].clone();
     library
         .cache
-        .insert_thumb(&ctx, photo.path.clone(), &image::RgbImage::new(2, 2));
+        .insert_thumb(photo.path.clone(), &image::RgbImage::new(2, 2));
+    library.sync_textures(&ctx);
     let old = library.texture(&photo).unwrap().id();
     // A request out (the cache's, for another monitor profile, say) when the save comes.
     library.cache.pending.insert(photo.path.clone());
@@ -1945,16 +1949,18 @@ fn a_thumbnail_asked_for_before_a_save_is_dropped() -> Result<()> {
         skipped: false,
     };
     results.send(result(3))?;
-    library.cache.poll(&ctx);
+    library.cache.poll();
+    library.sync_textures(&ctx);
     assert_eq!(
         library.texture(&photo).unwrap().id(),
         old,
         "the old one kept"
     );
-    library.cache.request_thumbnail(&photo.path, &ctx);
+    library.cache.request_thumbnail(&photo.path);
     assert_eq!(rx.try_iter().count(), 1, "asked for again");
     results.send(result(4))?;
-    library.cache.poll(&ctx);
+    library.cache.poll();
+    library.sync_textures(&ctx);
     assert_ne!(
         library.texture(&photo).unwrap().id(),
         old,
@@ -1968,10 +1974,9 @@ fn a_thumbnail_asked_for_before_a_save_is_dropped() -> Result<()> {
 #[test]
 fn a_thumbnail_asked_for_in_its_first_frame_is_not_skipped() -> Result<()> {
     let (_directory, mut library) = library_of(&["a.RAF"])?;
-    let ctx = library.ctx.clone();
     let path = library.session.photos()[0].path.clone();
     library.cache.publish_shown();
-    library.cache.request_thumbnail(&path, &ctx);
+    library.cache.request_thumbnail(&path);
     let result = library
         .cache
         .thumb_rx
@@ -1985,17 +1990,16 @@ fn a_thumbnail_asked_for_in_its_first_frame_is_not_skipped() -> Result<()> {
 #[test]
 fn a_queued_thumbnail_shown_again_is_not_skipped() -> Result<()> {
     let (_directory, mut library) = library_of(&["a.RAF"])?;
-    let ctx = library.ctx.clone();
     let path = library.session.photos()[0].path.clone();
     let (tx, rx) = std::sync::mpsc::sync_channel(8);
     library.cache.thumb_tx = tx;
     library.cache.publish_shown();
-    library.cache.request_thumbnail(&path, &ctx);
+    library.cache.request_thumbnail(&path);
     assert_eq!(rx.try_iter().count(), 1);
     // A frame without it, then one with it again.
     library.cache.publish_shown();
     library.cache.publish_shown();
-    library.cache.request_thumbnail(&path, &ctx);
+    library.cache.request_thumbnail(&path);
     let shown = library.cache.thumb_shown.lock().unwrap();
     assert!(shown.as_ref().is_some_and(|shown| shown.contains(&path)));
     Ok(())
@@ -2005,13 +2009,12 @@ fn a_queued_thumbnail_shown_again_is_not_skipped() -> Result<()> {
 #[test]
 fn a_skipped_thumbnail_is_asked_for_again() -> Result<()> {
     let (_directory, mut library) = library_of(&["a.RAF"])?;
-    let ctx = library.ctx.clone();
     let (tx, rx) = std::sync::mpsc::sync_channel(8);
     library.cache.thumb_tx = tx;
     let (result_tx, result_rx) = std::sync::mpsc::sync_channel(8);
     library.cache.thumb_rx = result_rx;
     let path = library.session.photos()[0].path.clone();
-    library.cache.request_thumbnail(&path, &ctx);
+    library.cache.request_thumbnail(&path);
     assert_eq!(rx.try_iter().count(), 1);
     result_tx.try_send(previews::PreviewResult {
         path: path.clone(),
@@ -2020,24 +2023,23 @@ fn a_skipped_thumbnail_is_asked_for_again() -> Result<()> {
         cache_error: None,
         skipped: true,
     })?;
-    library.cache.poll(&ctx);
+    library.cache.poll();
     assert!(!library.cache.pending.contains(&path));
     assert!(!library.cache.failed.contains(&path));
-    library.cache.request_thumbnail(&path, &ctx);
+    library.cache.request_thumbnail(&path);
     assert_eq!(rx.try_iter().count(), 1);
     Ok(())
 }
 #[test]
 fn preview_textures_keep_the_newest_192() -> Result<()> {
     let (_directory, mut library) = library_of(&["a.RAF"])?;
-    let ctx = library.ctx.clone();
     let image = image::RgbImage::new(2, 2);
     for n in 0..193 {
         library
             .cache
-            .insert_thumb(&ctx, PathBuf::from(format!("{n}.RAF")), &image);
+            .insert_thumb(PathBuf::from(format!("{n}.RAF")), &image);
         library.cache.edited_requested.insert(PhotoId(n), 1);
-        library.cache.insert_edited(&ctx, PhotoId(n), &image);
+        library.cache.insert_edited(PhotoId(n), &image);
     }
     assert_eq!(library.cache.thumbs.len(), 192);
     assert!(!library.cache.thumbs.contains_key(&PathBuf::from("0.RAF")));
@@ -2047,9 +2049,7 @@ fn preview_textures_keep_the_newest_192() -> Result<()> {
     assert!(!library.cache.edited_requested.contains_key(&PhotoId(0)));
     assert!(library.has_edited_thumbnail(PhotoId(192)));
     // Replacing a texture does not count as a new one.
-    library
-        .cache
-        .insert_thumb(&ctx, PathBuf::from("192.RAF"), &image);
+    library.cache.insert_thumb(PathBuf::from("192.RAF"), &image);
     assert_eq!(library.cache.thumb_order.len(), 192);
     Ok(())
 }
@@ -2060,7 +2060,6 @@ fn preview_textures_keep_the_newest_192() -> Result<()> {
 #[test]
 fn preview_textures_keep_every_one_shown_in_a_frame() -> Result<()> {
     let (_directory, mut library) = library_of(&["a.RAF"])?;
-    let ctx = library.ctx.clone();
     let image = image::RgbImage::new(2, 2);
     for n in 0..300 {
         library.cache.edit_seen.insert(PhotoId(n));
@@ -2069,18 +2068,16 @@ fn preview_textures_keep_every_one_shown_in_a_frame() -> Result<()> {
     for n in 0..300 {
         library
             .cache
-            .insert_thumb(&ctx, PathBuf::from(format!("{n}.RAF")), &image);
+            .insert_thumb(PathBuf::from(format!("{n}.RAF")), &image);
         library.cache.edited_requested.insert(PhotoId(n), 1);
-        library.cache.insert_edited(&ctx, PhotoId(n), &image);
+        library.cache.insert_edited(PhotoId(n), &image);
     }
     assert_eq!(library.cache.thumbs.len(), 300);
     assert_eq!(library.cache.edited.len(), 300);
     // A frame showing a few: the oldest go again, down to 192.
     library.cache.edit_seen.insert(PhotoId(0));
     library.cache.publish_shown();
-    library
-        .cache
-        .insert_thumb(&ctx, PathBuf::from("300.RAF"), &image);
+    library.cache.insert_thumb(PathBuf::from("300.RAF"), &image);
     assert_eq!(library.cache.thumbs.len(), 192);
     assert!(library.cache.thumbs.contains_key(&PathBuf::from("300.RAF")));
     Ok(())
@@ -2091,7 +2088,6 @@ fn preview_textures_keep_every_one_shown_in_a_frame() -> Result<()> {
 #[test]
 fn preview_textures_keep_the_ones_shown_when_scrolling_back() -> Result<()> {
     let (_directory, mut library) = library_of(&["a.RAF"])?;
-    let ctx = library.ctx.clone();
     let image = image::RgbImage::new(2, 2);
     let path = |n: usize| PathBuf::from(format!("{n}.RAF"));
     // 27 columns and 8 rows shown: rows `first` to `first + 7`.
@@ -2106,14 +2102,14 @@ fn preview_textures_keep_the_ones_shown_when_scrolling_back() -> Result<()> {
             .filter(|&n| !library.cache.thumbs.contains_key(&path(n)))
             .collect();
         for n in missing {
-            library.cache.insert_thumb(&ctx, path(n), &image);
+            library.cache.insert_thumb(path(n), &image);
         }
         let missing: Vec<usize> = (first * 27..(first + 8) * 27)
             .filter(|&n| !library.cache.edited.contains_key(&PhotoId(n as _)))
             .collect();
         for n in missing {
             library.cache.edited_requested.insert(PhotoId(n as _), 1);
-            library.cache.insert_edited(&ctx, PhotoId(n as _), &image);
+            library.cache.insert_edited(PhotoId(n as _), &image);
         }
     };
     show(&mut library, 0);
@@ -2133,7 +2129,6 @@ fn preview_textures_keep_the_ones_shown_when_scrolling_back() -> Result<()> {
 #[test]
 fn a_thumbnail_back_after_its_cell_left_drops_none_shown() -> Result<()> {
     let (_directory, mut library) = library_of(&["a.RAF"])?;
-    let ctx = library.ctx.clone();
     let image = image::RgbImage::new(2, 2);
     let path = |n: usize| PathBuf::from(format!("{n}.RAF"));
     let show = |library: &mut Library| {
@@ -2145,11 +2140,11 @@ fn a_thumbnail_back_after_its_cell_left_drops_none_shown() -> Result<()> {
     };
     show(&mut library);
     for n in 0..216 {
-        library.cache.insert_thumb(&ctx, path(n), &image);
+        library.cache.insert_thumb(path(n), &image);
     }
     show(&mut library);
     // Asked for while scrolled down a row, back once scrolled up again.
-    library.cache.insert_thumb(&ctx, path(216), &image);
+    library.cache.insert_thumb(path(216), &image);
     for n in 0..216 {
         assert!(library.cache.thumbs.contains_key(&path(n)), "{n} dropped");
     }
@@ -2157,9 +2152,9 @@ fn a_thumbnail_back_after_its_cell_left_drops_none_shown() -> Result<()> {
     library.cache.edited_requested.insert(PhotoId(216), 1);
     for n in 0..216 {
         library.cache.edited_requested.insert(PhotoId(n as _), 1);
-        library.cache.insert_edited(&ctx, PhotoId(n as _), &image);
+        library.cache.insert_edited(PhotoId(n as _), &image);
     }
-    library.cache.insert_edited(&ctx, PhotoId(216), &image);
+    library.cache.insert_edited(PhotoId(216), &image);
     assert_eq!(library.cache.edited.len(), 216);
     assert!(!library.cache.edited.contains_key(&PhotoId(216)));
     // Not kept, so asked for again once shown.
@@ -2172,12 +2167,10 @@ fn a_thumbnail_back_after_its_cell_left_drops_none_shown() -> Result<()> {
 #[test]
 fn an_edited_preview_from_develop_is_kept_for_the_file_it_was_rendered_from() -> Result<()> {
     let (_directory, mut library) = library_of(&["a.RAF"])?;
-    let ctx = library.ctx.clone();
     let photo = library.session.photos()[0].clone();
     let (job_tx, jobs) = previews::EditQueue::detached();
     library.cache.edit_tx = job_tx;
     library.update_edited(
-        &ctx,
         photo.id,
         None,
         super::PreviewAi::Off,
@@ -2189,7 +2182,6 @@ fn an_edited_preview_from_develop_is_kept_for_the_file_it_was_rendered_from() ->
     let rendered = crate::storage::Identity::read(&photo.path)?;
     std::fs::write(&photo.path, b"replaced since")?;
     library.update_edited(
-        &ctx,
         photo.id,
         Some(super::RenderedFrom::Original(&rendered)),
         super::PreviewAi::Off,
@@ -2233,7 +2225,6 @@ fn renders_from_an_editable_preview_are_kept_and_looked_up_under_the_copy() -> R
     library.cache.edit_tx = job_tx;
     let copy = crate::storage::Identity::read(&copies[0])?;
     library.update_edited(
-        &ctx,
         a.id,
         Some(super::RenderedFrom::Copy(&copies[0], &copy)),
         super::PreviewAi::Off,
@@ -2324,7 +2315,6 @@ fn a_stored_ai_denoise_result_asks_for_the_photos_preview_again() -> Result<()> 
 #[test]
 fn an_edited_preview_from_develop_outranks_renders_in_flight() -> Result<()> {
     let (_directory, mut library) = library_of(&["a.RAF"])?;
-    let ctx = library.ctx.clone();
     let id = library.session.photos()[0].id;
     let (job_tx, jobs) = previews::EditQueue::detached();
     let (result_tx, results) = std::sync::mpsc::channel();
@@ -2334,15 +2324,14 @@ fn an_edited_preview_from_develop_outranks_renders_in_flight() -> Result<()> {
     library.cache.thumb_tx = thumb_tx;
     // A photo without an edit asks the catalog once and sends nothing.
     let photo = library.session.photos()[0].clone();
-    library.request_previews(&photo, &ctx);
-    library.request_previews(&photo, &ctx);
+    library.request_previews(&photo);
+    library.request_previews(&photo);
     assert!(jobs.try_recv().is_none());
     assert_eq!(library.cache.edits_pending, 0);
     let first = library.cache.edited_requested[&id];
     // Develop's render arrives: it is shown, kept, and outranks `first`.
     let rendered = crate::storage::Identity::read(&photo.path)?;
     library.update_edited(
-        &ctx,
         id,
         Some(super::RenderedFrom::Original(&rendered)),
         super::PreviewAi::Off,
@@ -2361,12 +2350,12 @@ fn an_edited_preview_from_develop_outranks_renders_in_flight() -> Result<()> {
     library.set_defaults_preserving(Default::default(), Some(id));
     library.cache.edits_pending = 1;
     result_tx.send(previews::EditResult::Skipped(id, first))?;
-    library.poll_previews(&ctx);
+    library.poll_previews();
     assert_eq!(library.cache.edited_requested.get(&id), Some(&newest));
     assert_eq!(library.cache.edits_pending, 0);
     // A cache error is reported without touching the previews.
     result_tx.send(previews::EditResult::CacheError("disk full".into()))?;
-    library.poll_previews(&ctx);
+    library.poll_previews();
     assert!(library.preview_progress_active());
     assert!(library.has_edited_thumbnail(id));
     Ok(())
@@ -3248,7 +3237,7 @@ fn the_loupes_own_view_magnifies_from_the_full_resolution_file() -> Result<()> {
     library.loupe.wait(&ctx);
     frame(&mut library, true);
     frame(&mut library, true);
-    library.loupe.regions.wait(&ctx);
+    library.loupe.regions.wait();
     assert_eq!(library.loupe.regions.full, Some([3000, 2000]));
     let (region, rect) = library
         .loupe
@@ -3314,7 +3303,7 @@ fn moving_on_with_the_magnifier_lets_the_last_photos_decode_go() -> Result<()> {
     library.loupe.wait(&ctx);
     frame(&mut library, over());
     frame(&mut library, over());
-    library.loupe.regions.wait(&ctx);
+    library.loupe.regions.wait();
     assert!(library.loupe.regions.holds());
     // The pointer leaves the photo (onto the filmstrip, say), and the next
     // photo is selected.
@@ -3373,21 +3362,21 @@ fn loupe_zooms_at_the_navigator_levels_and_prepares_the_next_photo() -> Result<(
     // toolbar is the editor's, below the Loupe's area).
     zoom.set(1.);
     frame(&mut library, &mut zoom);
-    library.loupe.regions.wait(&ctx);
+    library.loupe.regions.wait();
     assert_eq!(library.loupe.regions.full, Some([3000, 2000]));
     let (region, rect) = library.loupe.regions.region.clone().unwrap();
-    assert_eq!(region.size(), [1200, 672]);
+    assert_eq!(region.usize_size(), [1200, 672]);
     assert!((rect[0] - 0.3).abs() < 1e-3 && (rect[2] - 0.4).abs() < 1e-3);
     // At 200% half as many image pixels fill the view.
     zoom.set(2.);
     frame(&mut library, &mut zoom);
-    library.loupe.regions.wait(&ctx);
+    library.loupe.regions.wait();
     let (region, _) = library.loupe.regions.region.clone().unwrap();
-    assert_eq!(region.size(), [600, 336]);
+    assert_eq!(region.usize_size(), [600, 336]);
     // Panning past the corner stops at the edge of the photo.
     zoom.pan = [0., 0.];
     frame(&mut library, &mut zoom);
-    library.loupe.regions.wait(&ctx);
+    library.loupe.regions.wait();
     frame(&mut library, &mut zoom);
     let (_, rect) = library.loupe.regions.region.clone().unwrap();
     assert_eq!([rect[0], rect[1]], [0., 0.]);
@@ -3400,7 +3389,7 @@ fn loupe_zooms_at_the_navigator_levels_and_prepares_the_next_photo() -> Result<(
     // Zoomed out below Fit the whole photo shows: the minimap outlines no part.
     zoom.set(0.125);
     frame(&mut library, &mut zoom);
-    library.loupe.regions.wait(&ctx);
+    library.loupe.regions.wait();
     frame(&mut library, &mut zoom);
     let (_, rect) = library.loupe.regions.region.clone().unwrap();
     assert_eq!(rect, [0., 0., 1., 1.]);
@@ -3463,7 +3452,7 @@ fn loupe_shows_the_next_photo_zoomed_at_once() -> Result<()> {
     library.loupe.wait_ahead(&ctx);
     zoom.set(1.);
     frame(&mut library, &mut zoom);
-    library.loupe.regions.wait(&ctx);
+    library.loupe.regions.wait();
     library.step(selection::Step::By(1), false);
     let drawn = frame(&mut library, &mut zoom);
     assert_eq!(library.loupe.state, loupe::State::Ready);
@@ -4829,13 +4818,12 @@ fn the_filmstrip_cells_keep_their_size_when_the_selection_opens_a_photo() -> Res
     crate::app::ui::icons::install(&ctx);
     let mut library = Library::load(&path, ctx.clone())?;
     let photo = library.session.photos()[0].clone();
-    let texture = ctx.load_texture(
-        "strip-cell",
-        egui::ColorImage::filled([40, 30], Color32::WHITE),
-        Default::default(),
+    library.cache.insert_thumb(
+        photo.path.clone(),
+        &image::RgbImage::from_pixel(40, 30, image::Rgb([255, 255, 255])),
     );
-    let texture_id = texture.id();
-    library.cache.thumbs.insert(photo.path, texture);
+    library.sync_textures(&ctx);
+    let texture_id = library.texture(&photo).unwrap().id();
     // The size of the photo as the strip below the header paints it.
     let painted = |library: &mut Library| {
         let mut output = ctx.run_ui(
@@ -5981,7 +5969,6 @@ fn edited_previews_are_asked_ahead_only_at_full_pace_in_order_from_the_view() ->
     let (result_tx, results) = std::sync::mpsc::channel();
     library.cache.edit_tx = queue;
     library.cache.edit_rx = results;
-    let ctx = library.ctx.clone();
     let photos = library.session.photos().to_vec();
     let order: Vec<usize> = (0..photos.len()).collect();
     let edit = |_| Some(previews::EditSource::saved(Default::default()));
@@ -6026,7 +6013,7 @@ fn edited_previews_are_asked_ahead_only_at_full_pace_in_order_from_the_view() ->
     // Kept: asked again only when shown, from the cache.
     let ticket = library.cache.edited_requested[&photos[2].id];
     result_tx.send(previews::EditResult::Kept(photos[2].id, ticket))?;
-    library.poll_previews(&ctx);
+    library.poll_previews();
     assert!(library.cache.kept.contains(&photos[2].id));
     assert!(!library.cache.edited_requested.contains_key(&photos[2].id));
     assert_eq!(library.cache.ahead.len(), 2);
@@ -6036,7 +6023,7 @@ fn edited_previews_are_asked_ahead_only_at_full_pace_in_order_from_the_view() ->
     // Given up for Develop: asked ahead again once back at full pace.
     let ticket = library.cache.edited_requested[&photos[3].id];
     result_tx.send(previews::EditResult::Skipped(photos[3].id, ticket))?;
-    library.poll_previews(&ctx);
+    library.poll_previews();
     library.cache.request_ahead(&photos, (0, &order), 2, edit);
     assert_eq!(asked(&jobs), [photos[3].id]);
     // Another list from the same position, as another folder at its top:
@@ -6048,7 +6035,7 @@ fn edited_previews_are_asked_ahead_only_at_full_pace_in_order_from_the_view() ->
     // Failed ahead, its file offline say: tried again once shown, not before.
     let ticket = library.cache.edited_requested[&photos[3].id];
     result_tx.send(previews::EditResult::Failed(photos[3].id, ticket))?;
-    library.poll_previews(&ctx);
+    library.poll_previews();
     library.cache.request_ahead(&photos, (1, &other), 2, edit);
     assert!(asked(&jobs).is_empty());
     library
@@ -6072,7 +6059,7 @@ fn edited_previews_are_asked_ahead_only_at_full_pace_in_order_from_the_view() ->
         ticket,
         image::RgbImage::new(4, 4),
     ))?;
-    library.poll_previews(&ctx);
+    library.poll_previews();
     assert!(library.has_edited_thumbnail(photos[0].id));
     Ok(())
 }

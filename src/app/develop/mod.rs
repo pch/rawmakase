@@ -24,6 +24,7 @@ pub(in crate::app) mod reference;
 pub(in crate::app) mod sample_points;
 pub(in crate::app) mod settings_transfer;
 pub(in crate::app) mod stand_in;
+mod stand_in_editor;
 pub(in crate::app) mod state;
 pub(in crate::app) mod step_name;
 #[cfg(test)]
@@ -33,6 +34,7 @@ pub(in crate::app) mod tools;
 pub(in crate::app) mod treatment;
 pub(in crate::app) mod upright;
 pub(in crate::app) mod vectorscope;
+pub(in crate::app) mod vectorscope_editor;
 pub(in crate::app) mod view_controls;
 pub(in crate::app) mod viewport;
 pub(in crate::app) mod workflow;

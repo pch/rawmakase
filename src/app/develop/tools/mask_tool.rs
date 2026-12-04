@@ -3,6 +3,7 @@
 //! each mask's adjustment sliders.
 use crate::app::Editor;
 use crate::app::develop::tools::live_brush::{LiveBrush, StrokeAt};
+use crate::app::develop::tools::live_brush_textures::LiveBrushTextures;
 use crate::app::develop::tools::mask_gradient::{
     HANDLE_REACH, Handle, clamp_delta, clamp_pos, cursor, draw_shape, grip, handles, move_handle,
     new_shape, pivot, shifted,
@@ -10,6 +11,7 @@ use crate::app::develop::tools::mask_gradient::{
 use crate::app::develop::tools::overlay;
 use crate::app::develop::tools::retouch_tool::{control_label, hint, indented};
 use crate::app::develop::tools::spent_press::SpentPress;
+use crate::app::image_buffer::Rect2;
 use crate::app::ui::design::{Tone, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
@@ -156,6 +158,9 @@ pub(in crate::app) struct MaskTool {
     live: Option<LiveBrush>,
     /// Strokes painted before it whose render hasn't shown yet, oldest first.
     painted: Vec<LiveBrush>,
+    /// GPU textures for `live` and `painted` strokes, pruned whenever strokes
+    /// finish rendering or are discarded.
+    live_textures: LiveBrushTextures,
     /// The mask the vectorscope stays on with any tool, once its label there is
     /// clicked ([`Editor::scope_pin`]).
     scope_pin: Option<ScopePin>,
@@ -220,6 +225,7 @@ impl Default for MaskTool {
             hovered_row: None,
             live: None,
             painted: Vec::new(),
+            live_textures: LiveBrushTextures::default(),
             box_source: None,
             scope_pin: None,
             exits: 0,
@@ -293,6 +299,7 @@ impl MaskTool {
     pub(in crate::app) fn forget_strokes(&mut self) {
         self.live = None;
         self.painted.clear();
+        self.live_textures.retain_alive(None, &[]);
     }
     /// A render is shown, made with `recipe`: a stroke drawn as it was
     /// painted goes once its drag has ended and the render has all of it.
@@ -304,6 +311,8 @@ impl MaskTool {
             self.live = None;
         }
         self.painted.retain(|l| !l.done());
+        self.live_textures
+            .retain_alive(self.live.as_ref(), &self.painted);
     }
     /// The strokes drawn as they are painted: the one being painted, and those
     /// before it whose render hasn't shown, for tests.
@@ -316,13 +325,14 @@ impl MaskTool {
     fn put_by(&mut self) {
         if let Some(mut live) = self.live.take() {
             live.finish();
-            if live.done() {
-                return;
+            if !live.done() {
+                if self.painted.len() == MAX_PAINTED {
+                    self.painted.remove(0);
+                }
+                self.painted.push(live);
             }
-            if self.painted.len() == MAX_PAINTED {
-                self.painted.remove(0);
-            }
-            self.painted.push(live);
+            self.live_textures
+                .retain_alive(self.live.as_ref(), &self.painted);
         }
     }
     /// Whether a stroke is drawn over the photo as it is painted, for tests.
@@ -1031,10 +1041,23 @@ impl Editor {
             }
             None => t.put_by(),
         }
+        let visible_plain = Rect2::from_min_max(
+            [visible.min.x, visible.min.y],
+            [visible.max.x, visible.max.y],
+        );
+        let to_image_plain = |p: [f32; 2]| to_image(Pos2::new(p[0], p[1]));
+        let to_screen_plain = |p: [f32; 2]| {
+            let s = to_screen(p);
+            [s.x, s.y]
+        };
         let unchanged =
             |l: &LiveBrush| stroke_at(recipe, l.at()).is_some_and(|s| *s.points == *l.points());
-        t.painted
-            .retain(|l| unchanged(l) && l.shown(visible, to_image).is_some());
+        t.painted.retain(|l| {
+            unchanged(l)
+                && l.matches_view(visible_plain, &to_image_plain)
+                && t.live_textures.shown_texture(l).is_some()
+        });
+        t.live_textures.retain_alive(t.live.as_ref(), &t.painted);
         let crate::app::worker::Overlay::Mask {
             index,
             color,
@@ -1048,14 +1071,10 @@ impl Editor {
         let paint = |l: &LiveBrush| {
             let (m, c, _) = l.at();
             let erase = stroke_at(recipe, l.at()).is_some_and(|s| s.erase);
-            let color = if erase {
-                Color32::from_gray(128)
-            } else {
-                Color32::from_rgb(color[0], color[1], color[2])
-            };
+            let rgb = if erase { [128, 128, 128] } else { color };
             let opacity = opacity * recipe.masks[m].components[c].opacity;
             (
-                color,
+                rgb,
                 Color32::from_white_alpha((opacity * 255.).round() as u8),
             )
         };
@@ -1064,16 +1083,22 @@ impl Editor {
             .iter()
             .filter(|l| l.at().0 == index)
             .filter_map(|l| {
-                let (texture, at) = l.shown(visible, to_image)?;
-                Some((texture, at, paint(l).1))
+                let texture = t.live_textures.shown_texture(l)?;
+                Some((texture, visible, paint(l).1))
             })
             .collect();
         if let Some(live) = t.live.as_mut().filter(|l| l.at().0 == index) {
-            let (color, tint) = paint(live);
-            if let Some((texture, at)) =
-                live.update(ctx, visible, to_image, to_screen, radius_on_screen, color)
+            let (rgb, tint) = paint(live);
+            if live.update(
+                ctx.pixels_per_point(),
+                visible_plain,
+                &to_image_plain,
+                &to_screen_plain,
+                radius_on_screen,
+                rgb,
+            ) && let Some(texture) = t.live_textures.sync_upload(ctx, live)
             {
-                shown.push((texture, at, tint));
+                shown.push((texture, visible, tint));
             }
         }
         shown

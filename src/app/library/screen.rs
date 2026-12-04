@@ -5,11 +5,12 @@
 //! Renders run on two threads, newest request first, so both photos of a
 //! comparison come in together; a request no longer shown is skipped. The
 //! results are kept as textures, a few at a time, oldest dropped first.
-use super::previews::EditSource;
+use super::previews::render::develop_for_preview;
+use super::previews::source::EditSource;
 use super::thumbnails;
-use crate::app::preferences::monitor::DisplayProfile;
+use crate::app::image_buffer::RgbBuffer;
+use crate::app::preferences::display_profile::DisplayProfile;
 use crate::catalog::{Photo, PhotoId};
-use eframe::egui;
 use rawmakase_cancel::Cancel;
 use rawmakase_decode::ai::cache::AiCache;
 use std::{
@@ -32,7 +33,7 @@ const THREADS: usize = 2;
 
 /// A preview as asked for: photo, file (photo ids can be reused), edge and
 /// the edit's stamp, so an edit saved anywhere renders it again.
-type Key = (PhotoId, PathBuf, u32, u64);
+pub(super) type Key = (PhotoId, PathBuf, u32, u64);
 /// Renders a preview, giving up once the flag is set.
 type Render = fn(
     &Path,
@@ -82,7 +83,7 @@ struct Shared {
 
 /// What a view can draw for a photo.
 pub(super) enum Shown<'a> {
-    Ready(&'a egui::TextureHandle),
+    Ready(Key, &'a RgbBuffer),
     Loading,
     /// Failed; why is said in the top bar (`take_failures`).
     Failed,
@@ -103,8 +104,10 @@ pub(super) struct ScreenPreviews {
     /// Why previews shown since the Library last asked failed, for the top
     /// bar.
     to_say: Vec<String>,
-    textures: HashMap<Key, egui::TextureHandle>,
+    images: HashMap<Key, RgbBuffer>,
     order: VecDeque<Key>,
+    next_buffer_id: u64,
+    revision: u64,
     display: DisplayProfile,
 }
 impl ScreenPreviews {
@@ -140,10 +143,20 @@ impl ScreenPreviews {
             next_ticket: 0,
             failed: HashMap::new(),
             to_say: Vec::new(),
-            textures: HashMap::new(),
+            images: HashMap::new(),
             order: VecDeque::new(),
+            next_buffer_id: 0,
+            revision: 0,
             display: DisplayProfile::default(),
         }
+    }
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub(super) fn has_image_gen(&self, key: &Key, generation: u64) -> bool {
+        self.images
+            .get(key)
+            .is_some_and(|b| b.generation() == generation)
     }
     /// `photo` at `edge` pixels with the edit `stamp` identifies (see
     /// `Catalog::edit_stamp`), asked for unless it is ready, failed or on its
@@ -162,7 +175,7 @@ impl ScreenPreviews {
             stamp,
         );
         self.seen.insert(key.clone());
-        if !self.textures.contains_key(&key)
+        if !self.images.contains_key(&key)
             && !self.failed.contains_key(&key)
             && !self.pending.contains_key(&key)
         {
@@ -177,11 +190,11 @@ impl ScreenPreviews {
             });
             self.shared.ready.notify_one();
         }
-        if let Some(texture) = self.textures.get(&key) {
+        if let Some(image) = self.images.get(&key) {
             // Kept longest: the previews in use.
             self.order.retain(|k| *k != key);
-            self.order.push_back(key);
-            Shown::Ready(texture)
+            self.order.push_back(key.clone());
+            Shown::Ready(key, image)
         } else if let Some(why) = self.failed.get_mut(&key) {
             // Said when shown, so a photo no longer in view says nothing.
             self.to_say.extend(why.take());
@@ -195,7 +208,7 @@ impl ScreenPreviews {
     pub(super) fn take_failures(&mut self) -> Vec<String> {
         std::mem::take(&mut self.to_say)
     }
-    pub(super) fn poll(&mut self, ctx: &egui::Context) {
+    pub(super) fn poll(&mut self) {
         while let Ok(Done {
             key,
             ticket,
@@ -209,16 +222,10 @@ impl ScreenPreviews {
             self.pending.remove(&key);
             match outcome {
                 Outcome::Ready(image) => {
-                    let size = [image.width() as usize, image.height() as usize];
-                    let texture = ctx.load_texture(
-                        "library-screen-preview",
-                        egui::ColorImage::from_rgb(size, image.as_raw()),
-                        egui::TextureOptions::LINEAR,
-                    );
                     // The oldest go first, but never one still shown, so a
                     // survey of many photos is not rendered over and over.
                     let shown = self.wanted.lock().unwrap().clone();
-                    while self.textures.len() >= KEPT + shown.len() {
+                    while self.images.len() >= KEPT + shown.len() {
                         let Some(at) = self
                             .order
                             .iter()
@@ -227,10 +234,13 @@ impl ScreenPreviews {
                             break;
                         };
                         let old = self.order.remove(at).unwrap();
-                        self.textures.remove(&old);
+                        self.images.remove(&old);
                     }
+                    self.next_buffer_id += 1;
+                    let buf = RgbBuffer::from_owned_rgb_image(image, self.next_buffer_id);
                     self.order.push_back(key.clone());
-                    self.textures.insert(key, texture);
+                    self.images.insert(key, buf);
+                    self.revision += 1;
                 }
                 Outcome::Failed(error) => {
                     self.failed.insert(key, Some(error));
@@ -253,7 +263,10 @@ impl ScreenPreviews {
     /// Forgets every preview, e.g. as the raw defaults changed; renders on
     /// their way are dropped when they arrive.
     pub(super) fn clear(&mut self) {
-        self.textures.clear();
+        if !self.images.is_empty() {
+            self.images.clear();
+            self.revision += 1;
+        }
         self.order.clear();
         self.failed.clear();
         self.pending.clear();
@@ -268,29 +281,33 @@ impl ScreenPreviews {
     }
     /// Forgets `id`'s previews, as it was removed.
     pub(super) fn forget(&mut self, id: PhotoId) {
-        self.textures.retain(|key, _| key.0 != id);
+        let before = self.images.len();
+        self.images.retain(|key, _| key.0 != id);
+        if self.images.len() != before {
+            self.revision += 1;
+        }
         self.order.retain(|key| key.0 != id);
         self.failed.retain(|key, _| key.0 != id);
         self.pending.retain(|key, _| key.0 != id);
     }
     #[cfg(test)]
-    pub(super) fn wait(&mut self, ctx: &egui::Context) {
+    pub(super) fn wait(&mut self) {
         let started = std::time::Instant::now();
         while !self.pending.is_empty() && started.elapsed() < std::time::Duration::from_secs(20) {
             std::thread::sleep(std::time::Duration::from_millis(5));
-            self.poll(ctx);
+            self.poll();
         }
     }
 }
 impl ScreenPreviews {
     /// Ends the workers, cancelling the renders under way, and drops their results;
     /// the workers are then waited for at exit.
-    pub(super) fn close(&mut self) -> Vec<crate::app::task::Stopping> {
+    pub(super) fn close(&mut self) -> Vec<crate::app::task_core::Stopping> {
         self.shut();
         self.results = channel().1;
         self.threads
             .drain(..)
-            .map(|thread| crate::app::task::Stopping::new(Some(thread)))
+            .map(|thread| crate::app::task_core::Stopping::new(Some(thread)))
             .collect()
     }
     fn shut(&self) {
@@ -338,17 +355,15 @@ fn work(
             let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 match (&edit, &ai) {
                     // As the Library's edited previews: from a finished result, else plain.
-                    (Some(source), Some(_)) if source.renders_ai() => {
-                        super::previews::develop_for_preview(
-                            &key.1,
-                            &libraries,
-                            source,
-                            key.2,
-                            ai.as_ref(),
-                            Cancel::new(&shared.cancel),
-                        )
-                        .map(|(image, _)| image)
-                    }
+                    (Some(source), Some(_)) if source.renders_ai() => develop_for_preview(
+                        &key.1,
+                        &libraries,
+                        source,
+                        key.2,
+                        ai.as_ref(),
+                        Cancel::new(&shared.cancel),
+                    )
+                    .map(|(image, _)| image),
                     _ => render(
                         &key.1,
                         &libraries,
@@ -402,18 +417,31 @@ fn render(
             edge,
         ));
     }
-    super::previews::develop_quickly(path, libraries, edit, edge, cancel)
+    super::previews::render::develop_quickly(path, libraries, edit, edge, cancel)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn edited_jpeg(path: &Path) -> anyhow::Result<EditSource> {
+        image::RgbImage::from_pixel(64, 48, image::Rgb([60, 60, 60])).save(path)?;
+        let m = crate::camera_data::Metadata {
+            source: crate::camera_data::Source::Rendered,
+            ..Default::default()
+        };
+        let recipe = crate::model::recipe::Recipe {
+            exposure: 1.,
+            ..crate::model::recipe::Recipe::for_rendered(&m)
+        };
+        Ok(EditSource::saved(recipe))
+    }
+
     #[test]
     fn a_jpeg_shows_with_its_edit_and_as_it_is_without() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("photo.jpg");
-        let edit = super::super::previews::tests::edited_jpeg(&path)?;
+        let edit = edited_jpeg(&path)?;
         let cancel = AtomicBool::new(false);
         let edited = render(
             &path,
@@ -473,14 +501,13 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("a.png");
         image::RgbImage::new(3000, 2000).save(&path)?;
-        let ctx = egui::Context::default();
         let mut screen = ScreenPreviews::new(crate::app::shell::host::noop_wake());
         let a = photo(PhotoId(1), &path);
         assert!(matches!(screen.get(&a, 900, 0, || None), Shown::Loading));
-        screen.wait(&ctx);
+        screen.wait();
         // Rendered at the next step up from the size asked for.
         match screen.get(&a, 900, 0, || None) {
-            Shown::Ready(texture) => assert_eq!(texture.size(), [1024, 683]),
+            Shown::Ready(_, buffer) => assert_eq!(buffer.usize_size(), [1024, 683]),
             _ => panic!("not rendered"),
         }
         // Forgetting the photo renders it again.
@@ -504,7 +531,6 @@ mod tests {
                 _ => Ok(image::RgbImage::new(4, 4)),
             }
         }
-        let ctx = egui::Context::default();
         let mut screen = ScreenPreviews::with(crate::app::shell::host::noop_wake(), render);
         let photos = [
             (PhotoId(1), "panics"),
@@ -515,7 +541,7 @@ mod tests {
         for p in &photos {
             let _ = screen.get(p, 100, 0, || None);
         }
-        screen.wait(&ctx);
+        screen.wait();
         assert!(matches!(
             screen.get(&photos[0], 100, 0, || None),
             Shown::Failed
@@ -532,13 +558,12 @@ mod tests {
         );
         assert!(matches!(
             screen.get(&photos[2], 100, 0, || None),
-            Shown::Ready(_)
+            Shown::Ready(_, _)
         ));
     }
 
     #[test]
     fn a_preview_no_longer_shown_is_skipped_and_asked_for_again() {
-        let ctx = egui::Context::default();
         let mut screen =
             ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, _, _, _| {
                 Ok(image::RgbImage::new(4, 4))
@@ -554,16 +579,18 @@ mod tests {
             display: DisplayProfile::default(),
         });
         screen.shared.ready.notify_one();
-        screen.wait(&ctx);
-        assert!(screen.textures.is_empty());
+        screen.wait();
+        assert!(screen.images.is_empty());
         assert!(matches!(screen.get(&a, 100, 0, || None), Shown::Loading));
-        screen.wait(&ctx);
-        assert!(matches!(screen.get(&a, 100, 0, || None), Shown::Ready(_)));
+        screen.wait();
+        assert!(matches!(
+            screen.get(&a, 100, 0, || None),
+            Shown::Ready(_, _)
+        ));
     }
 
     #[test]
     fn a_render_asked_for_before_an_edit_changed_is_dropped() {
-        let ctx = egui::Context::default();
         let mut screen =
             ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, _, _, _| {
                 Ok(image::RgbImage::new(4, 4))
@@ -583,27 +610,26 @@ mod tests {
         let started = std::time::Instant::now();
         while started.elapsed() < std::time::Duration::from_millis(300) {
             std::thread::sleep(std::time::Duration::from_millis(5));
-            screen.poll(&ctx);
+            screen.poll();
         }
-        assert!(screen.textures.is_empty());
+        assert!(screen.images.is_empty());
         assert_eq!(screen.pending.get(&key), Some(&2));
     }
 
     #[test]
     fn a_failed_preview_is_asked_for_again_once_retried() {
-        let ctx = egui::Context::default();
         let mut screen =
             ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, _, _, _| {
                 anyhow::bail!("offline")
             });
         let a = photo(PhotoId(1), Path::new("a"));
         let _ = screen.get(&a, 100, 0, || None);
-        screen.wait(&ctx);
+        screen.wait();
         assert!(matches!(screen.get(&a, 100, 0, || None), Shown::Failed));
         // Its failure is for the top bar once, however often it is shown.
         assert_eq!(screen.take_failures(), ["offline"]);
         let _ = screen.get(&a, 100, 0, || None);
-        screen.poll(&ctx);
+        screen.poll();
         assert!(screen.take_failures().is_empty());
         screen.retry_failed();
         assert!(matches!(screen.get(&a, 100, 0, || None), Shown::Loading));
@@ -613,14 +639,13 @@ mod tests {
     /// its failure is said when it is shown again.
     #[test]
     fn a_preview_failing_out_of_view_is_said_only_when_shown() {
-        let ctx = egui::Context::default();
         let mut screen =
             ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, _, _, _| {
                 anyhow::bail!("offline")
             });
         let a = photo(PhotoId(1), Path::new("a"));
         let _ = screen.get(&a, 100, 0, || None);
-        screen.wait(&ctx);
+        screen.wait();
         assert!(screen.take_failures().is_empty());
         assert!(matches!(screen.get(&a, 100, 0, || None), Shown::Failed));
         assert_eq!(screen.take_failures(), ["offline"]);
@@ -628,7 +653,6 @@ mod tests {
 
     #[test]
     fn previews_shown_together_are_all_kept() {
-        let ctx = egui::Context::default();
         let mut screen =
             ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, _, _, _| {
                 Ok(image::RgbImage::new(4, 4))
@@ -640,11 +664,11 @@ mod tests {
         for p in &photos {
             let _ = screen.get(p, 100, 0, || None);
         }
-        screen.wait(&ctx);
+        screen.wait();
         assert!(
             photos
                 .iter()
-                .all(|p| matches!(screen.get(p, 100, 0, || None), Shown::Ready(_)))
+                .all(|p| matches!(screen.get(p, 100, 0, || None), Shown::Ready(_, _)))
         );
     }
 
@@ -665,7 +689,6 @@ mod tests {
             }
             anyhow::bail!("Cancelled")
         }
-        let _ctx = egui::Context::default();
         let mut screen = ScreenPreviews::with(crate::app::shell::host::noop_wake(), render);
         let _ = screen.get(&photo(PhotoId(1), Path::new("a")), 100, 0, || None);
         let started = std::time::Instant::now();
@@ -674,7 +697,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let stopping = screen.close();
-        let waited = crate::app::task::wait_for(stopping, std::time::Duration::from_secs(20));
+        let waited = crate::app::task_core::wait_for(stopping, std::time::Duration::from_secs(20));
         assert_eq!(waited.detached, 0);
     }
 
@@ -684,7 +707,6 @@ mod tests {
     #[test]
     fn screen_previews_are_converted_and_follow_a_profile_switch() {
         const RED: [u8; 3] = [200, 40, 30];
-        let ctx = egui::Context::default();
         let mut screen =
             ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, _, _, _| {
                 Ok(image::RgbImage::from_pixel(8, 8, image::Rgb(RED)))
@@ -700,28 +722,18 @@ mod tests {
         screen.wanted.lock().unwrap().insert(key);
         let first_pixel = |screen: &mut ScreenPreviews| {
             assert!(!matches!(screen.get(&a, 100, 0, || None), Shown::Failed));
-            screen.wait(&ctx);
-            let Shown::Ready(texture) = screen.get(&a, 100, 0, || None) else {
+            screen.wait();
+            let Shown::Ready(_, buffer) = screen.get(&a, 100, 0, || None) else {
                 panic!("ready");
             };
-            let texture = texture.clone();
-            let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
-            let (_, deltas) = output
-                .textures_delta
-                .set
-                .iter()
-                .find(|(id, _)| **id == texture.id())
-                .unwrap();
-            let egui::ImageData::Color(image) = &deltas.last().unwrap().image;
-            let [r, g, b, _] = image.pixels[0].to_array();
-            output.textures_delta.clear();
-            [r, g, b]
+            let px = buffer.pixels();
+            [px[0], px[1], px[2]]
         };
         screen.set_display(p3.clone());
         assert_eq!(first_pixel(&mut screen), expected.get_pixel(0, 0).0);
         // Asked for with the profile, then switched before it is taken.
         screen.set_display(DisplayProfile::default());
-        assert!(screen.textures.is_empty());
+        assert!(screen.images.is_empty());
         screen.set_display(p3);
         let _ = screen.get(&a, 100, 0, || None);
         screen.set_display(DisplayProfile::default());

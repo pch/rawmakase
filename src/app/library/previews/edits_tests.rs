@@ -1,6 +1,27 @@
 use super::*;
-use crate::app::library::previews::tests::{edited_png, render_job};
 use std::sync::mpsc::Receiver;
+
+fn edited_png(directory: &Path, name: &str) -> anyhow::Result<PathBuf> {
+    let path = directory.join(name);
+    image::RgbImage::new(16, 16).save(&path)?;
+    Ok(path)
+}
+
+fn render_job(id: i64, path: &Path, ahead: bool) -> EditJob {
+    EditJob::Render {
+        id: PhotoId(id),
+        ticket: id as u64,
+        path: path.into(),
+        copy: None,
+        source: EditSource::saved(crate::model::recipe::Recipe {
+            unknown: [("photo".to_string(), id.into())].into(),
+            ..Default::default()
+        }),
+        ahead,
+        develop: false,
+        display: Default::default(),
+    }
+}
 
 /// Renders that only count themselves, for a job taken from `shared`.
 fn counting(

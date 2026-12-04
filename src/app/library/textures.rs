@@ -1,20 +1,30 @@
-//! The previews the grid and filmstrip draw, as GPU textures: each file's
-//! embedded preview, and each photo's edited preview once rendered. Both are
-//! bounded; requests go to the workers in `previews`, and results are
-//! matched to the latest request so a late or stale render never shows.
+//! The previews the grid and filmstrip draw, as plain CPU RGB buffers: each
+//! file's embedded preview, and each photo's edited preview once rendered. Both
+//! are bounded; requests go to the workers in `previews`, and results are
+//! matched to the latest request so a late or stale render never shows. The
+//! `egui` texture adapter in `texture_cache` uploads these buffers on demand.
 use super::previews::{
-    self, EditJob, EditQueue, EditResult, EditSource, Pace, PreviewResult, Progress, ThumbJob,
-    Wanted,
+    edits::{EditJob, EditQueue, EditResult, Pace, Wanted, spawn_edited},
+    progress::Progress,
+    source::{EditSource, PreviewAi},
+    thumbnails::{PreviewResult, ShownFiles, ThumbJob, spawn},
 };
-use crate::app::preferences::monitor::DisplayProfile;
+use crate::app::image_buffer::RgbBuffer;
+use crate::app::preferences::display_profile::DisplayProfile;
+use crate::app::shell::host::Wake;
 use crate::catalog::{Photo, PhotoId};
-use eframe::egui;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, SyncSender},
     thread::JoinHandle,
 };
+
+/// Which preview buffer is currently available for a photo.
+pub(super) enum PreviewBuffer<'a> {
+    Edited(PhotoId, &'a RgbBuffer),
+    Thumb(&'a Path, &'a RgbBuffer),
+}
 
 /// Textures kept per cache; older ones not shown are dropped first.
 const KEPT: usize = 192;
@@ -29,7 +39,7 @@ const AHEAD_WINDOW: usize = 500;
 
 pub(super) struct PreviewTextures {
     /// Embedded previews by file. Virtual copies share a file, and so this.
-    pub(super) thumbs: HashMap<PathBuf, egui::TextureHandle>,
+    pub(super) thumbs: HashMap<PathBuf, RgbBuffer>,
     pub(super) thumb_order: VecDeque<PathBuf>,
     pub(super) pending: HashSet<PathBuf>,
     pub(super) failed: HashSet<PathBuf>,
@@ -67,7 +77,7 @@ pub(super) struct PreviewTextures {
     edit_wanted: Wanted,
     /// Last frame's [`Self::thumb_seen`] as the thumbnail workers see them:
     /// a request for a file no longer shown is skipped.
-    pub(super) thumb_shown: previews::ShownFiles,
+    pub(super) thumb_shown: ShownFiles,
     /// Edited previews of photos shown queued and not yet back.
     pub(super) edits_pending: usize,
     /// How fast edited previews are rendered, as last told the worker.
@@ -81,8 +91,15 @@ pub(super) struct PreviewTextures {
     /// starts from, and how far past it the photos have been asked about.
     ahead_scan: ((u64, usize), usize),
     /// Previews showing each photo's edit, by photo.
-    pub(super) edited: HashMap<PhotoId, egui::TextureHandle>,
+    pub(super) edited: HashMap<PhotoId, RgbBuffer>,
     pub(super) edited_order: VecDeque<PhotoId>,
+    /// Monotonic id assigned to each inserted preview buffer.
+    next_buffer_id: u64,
+    /// Bumped whenever `thumbs` or `edited` changes, so UI texture adapters
+    /// sync or prune in O(1) when unchanged.
+    revision: u64,
+    /// Host wake callback invoked when queuing work or finishing frames.
+    wake: Wake,
     pub(super) progress: Progress,
     /// Photos one view shows at once, e.g. a large survey; never fewer
     /// textures are kept, so none is dropped while it is shown.
@@ -103,22 +120,18 @@ pub(super) struct PreviewTextures {
 }
 impl PreviewTextures {
     /// Starts both preview workers on the shared disk cache.
-    pub(super) fn new(wake: crate::app::shell::host::Wake) -> Self {
+    pub(super) fn new(wake: Wake) -> Self {
         Self::with_cache(wake, crate::catalog_environment::previews().clone())
     }
     /// Starts both preview workers on the disk cache at `cache`.
-    pub(super) fn with_cache(
-        wake: crate::app::shell::host::Wake,
-        cache: crate::catalog::preview_cache::Previews,
-    ) -> Self {
-        let thumb_shown = previews::ShownFiles::default();
-        let (thumb_tx, thumb_rx, thumbs) =
-            previews::spawn(cache.clone(), wake.clone(), thumb_shown.clone());
+    pub(super) fn with_cache(wake: Wake, cache: crate::catalog::preview_cache::Previews) -> Self {
+        let thumb_shown = ShownFiles::default();
+        let (thumb_tx, thumb_rx, thumbs) = spawn(cache.clone(), wake.clone(), thumb_shown.clone());
         let edit_wanted = Wanted::default();
         // A library replaced by another catalog closes its queue as it is
         // dropped, which cancels its edited previews; the thumbnail workers
         // end once their channels are dropped with it.
-        let (edit_tx, edit_rx, edits) = previews::spawn_edited(cache, edit_wanted.clone(), wake);
+        let (edit_tx, edit_rx, edits) = spawn_edited(cache, edit_wanted.clone(), wake.clone());
         Self {
             thumbs: HashMap::new(),
             thumb_order: VecDeque::new(),
@@ -145,6 +158,9 @@ impl PreviewTextures {
             ahead_scan: ((0, 0), 0),
             edited: HashMap::new(),
             edited_order: VecDeque::new(),
+            next_buffer_id: 0,
+            revision: 0,
+            wake,
             progress: Progress::default(),
             shown_at_once: 0,
             thumb_seen: HashSet::new(),
@@ -157,16 +173,30 @@ impl PreviewTextures {
     /// Closes the edited previews' queue, which cancels the renders under way,
     /// and drops the thumbnail workers' channels, so neither waits for the grid;
     /// the workers are then waited for at exit.
-    pub(super) fn close(&mut self) -> [crate::app::task::Stopping; 2] {
+    pub(super) fn close(&mut self) -> [crate::app::task_core::Stopping; 2] {
         self.edit_tx.close();
         self.thumb_tx = mpsc::sync_channel(0).0;
         self.thumb_rx = mpsc::sync_channel(0).1;
         self.edit_rx = mpsc::channel().1;
         self.threads
             .each_mut()
-            .map(|thread| crate::app::task::Stopping::new(thread.take()))
+            .map(|thread| crate::app::task_core::Stopping::new(thread.take()))
     }
-    /// Converts to `display` from now on: the textures converted for another
+    /// Monotonic revision incremented whenever cached preview buffers change.
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub(super) fn has_thumb_gen(&self, path: &Path, generation: u64) -> bool {
+        self.thumbs
+            .get(path)
+            .is_some_and(|b| b.generation() == generation)
+    }
+    pub(super) fn has_edited_gen(&self, id: PhotoId, generation: u64) -> bool {
+        self.edited
+            .get(&id)
+            .is_some_and(|b| b.generation() == generation)
+    }
+    /// Converts to `display` from now on: the buffers converted for another
     /// go, and are asked for again when shown. Results on their way were
     /// converted for the old one and are dropped: thumbnails by the profile
     /// they carry, edited previews by their tickets, no longer the latest.
@@ -175,17 +205,20 @@ impl PreviewTextures {
             return;
         }
         self.display = display;
-        self.thumbs.clear();
-        self.thumb_order.clear();
-        self.edited.clear();
-        self.edited_order.clear();
+        if !self.thumbs.is_empty() || !self.edited.is_empty() {
+            self.thumbs.clear();
+            self.thumb_order.clear();
+            self.edited.clear();
+            self.edited_order.clear();
+            self.revision += 1;
+        }
         self.edited_requested.clear();
         self.unedited.clear();
         self.ahead_scan.1 = 0;
     }
     /// Takes every finished preview. Drain in every workspace so the bounded
     /// worker never waits for the grid.
-    pub(super) fn poll(&mut self, ctx: &egui::Context) {
+    pub(super) fn poll(&mut self) {
         while let Ok(result) = self.thumb_rx.try_recv() {
             self.progress.finish(&result);
             let PreviewResult {
@@ -209,7 +242,7 @@ impl PreviewTextures {
             // again once shown, as one skipped is.
             let stale = display != self.display;
             match im.filter(|_| !stale) {
-                Some(im) => self.insert_thumb(ctx, path, &im),
+                Some(im) => self.insert_thumb(path, &im),
                 // Asked for again once it is shown again.
                 None if skipped || stale => {}
                 None => {
@@ -241,7 +274,7 @@ impl PreviewTextures {
                 self.stand_ins_failed.insert(id, ticket);
             }
             match result {
-                EditResult::Ready(_, _, im) if latest => self.insert_edited(ctx, id, &im),
+                EditResult::Ready(_, _, im) if latest => self.insert_edited(id, &im),
                 // Asked again when shown, from the cache; one that failed ahead
                 // (its file offline, say) is tried again then, not before.
                 EditResult::Kept(..) if latest => {
@@ -276,12 +309,7 @@ impl PreviewTextures {
     fn kept(&self) -> usize {
         KEPT.max(self.shown_at_once).max(self.shown_photos.len())
     }
-    pub(super) fn insert_thumb(
-        &mut self,
-        ctx: &egui::Context,
-        path: PathBuf,
-        im: &image::RgbImage,
-    ) {
+    pub(super) fn insert_thumb(&mut self, path: PathBuf, im: &image::RgbImage) {
         if !self.thumbs.contains_key(&path) {
             while self.thumbs.len() >= self.kept() {
                 match oldest_not_shown(&mut self.thumb_order, &self.shown_files) {
@@ -301,10 +329,12 @@ impl PreviewTextures {
             }
             self.thumb_order.push_back(path.clone());
         }
-        self.thumbs
-            .insert(path.clone(), texture(ctx, path.display().to_string(), im));
+        self.next_buffer_id += 1;
+        let buffer = RgbBuffer::from_rgb_image(im, self.next_buffer_id);
+        self.thumbs.insert(path, buffer);
+        self.revision += 1;
     }
-    pub(super) fn insert_edited(&mut self, ctx: &egui::Context, id: PhotoId, im: &image::RgbImage) {
+    pub(super) fn insert_edited(&mut self, id: PhotoId, im: &image::RgbImage) {
         if !self.edited.contains_key(&id) {
             while self.edited.len() >= self.kept() {
                 let old = match oldest_not_shown(&mut self.edited_order, &self.shown_photos) {
@@ -324,21 +354,17 @@ impl PreviewTextures {
             }
             self.edited_order.push_back(id);
         }
-        self.edited
-            .insert(id, texture(ctx, format!("edited-{id}"), im));
+        self.next_buffer_id += 1;
+        let buffer = RgbBuffer::from_rgb_image(im, self.next_buffer_id);
+        self.edited.insert(id, buffer);
+        self.revision += 1;
     }
     /// Shows `image`, an sRGB preview of photo `id`'s edit answering its
     /// request `ticket`: at once without a monitor profile, else once the
     /// worker has converted it, the one shown until then staying.
-    fn show_edited(
-        &mut self,
-        ctx: &egui::Context,
-        id: PhotoId,
-        ticket: u64,
-        image: &image::RgbImage,
-    ) {
+    fn show_edited(&mut self, id: PhotoId, ticket: u64, image: &image::RgbImage) {
         if !self.display.converts() {
-            self.insert_edited(ctx, id, image);
+            self.insert_edited(id, image);
         } else if self
             .edit_tx
             .send(EditJob::Convert {
@@ -354,10 +380,10 @@ impl PreviewTextures {
     }
     /// Shows a preview built for photo `id` (Build Standard-Sized Previews)
     /// as its edited thumbnail, answering its latest request.
-    pub(super) fn show_built(&mut self, ctx: &egui::Context, id: PhotoId, image: &image::RgbImage) {
+    pub(super) fn show_built(&mut self, id: PhotoId, image: &image::RgbImage) {
         match self.edited_requested.get(&id).copied() {
-            Some(ticket) => self.show_edited(ctx, id, ticket, image),
-            None if !self.display.converts() => self.insert_edited(ctx, id, image),
+            Some(ticket) => self.show_edited(id, ticket, image),
+            None if !self.display.converts() => self.insert_edited(id, image),
             None => {}
         }
     }
@@ -385,7 +411,9 @@ impl PreviewTextures {
     /// Forgets a removed photo's previews, so a later photo given its id
     /// starts afresh.
     pub(super) fn forget(&mut self, id: PhotoId) {
-        self.edited.remove(&id);
+        if self.edited.remove(&id).is_some() {
+            self.revision += 1;
+        }
         self.edited_order.retain(|other| *other != id);
         self.edited_requested.remove(&id);
         self.unedited.remove(&id);
@@ -394,11 +422,15 @@ impl PreviewTextures {
         self.kept.remove(&id);
         self.ahead_scan.1 = 0;
     }
-    /// The photo's preview: its edit once rendered, else the embedded one.
-    pub(super) fn texture(&self, photo: &Photo) -> Option<&egui::TextureHandle> {
-        self.edited
-            .get(&photo.id)
-            .or_else(|| self.thumbs.get(&photo.path))
+    /// The photo's preview buffer: its edit once rendered, else the embedded one.
+    pub(super) fn preview<'a>(&'a self, photo: &'a Photo) -> Option<PreviewBuffer<'a>> {
+        if let Some(buf) = self.edited.get(&photo.id) {
+            Some(PreviewBuffer::Edited(photo.id, buf))
+        } else {
+            self.thumbs
+                .get(&photo.path)
+                .map(|buf| PreviewBuffer::Thumb(&photo.path, buf))
+        }
     }
     /// Photos whose thumbnail shows an edit.
     pub(super) fn edited_ids(&self) -> impl Iterator<Item = PhotoId> + '_ {
@@ -417,7 +449,6 @@ impl PreviewTextures {
     pub(super) fn request(
         &mut self,
         photo: &Photo,
-        ctx: &egui::Context,
         edit: impl FnOnce() -> Option<EditSource>,
         defaults: impl FnOnce() -> EditSource,
     ) {
@@ -425,7 +456,7 @@ impl PreviewTextures {
             // Shown, if not from its embedded thumbnail: not unavailable.
             self.progress.shown(&photo.path);
         } else {
-            self.request_thumbnail(&photo.path, ctx);
+            self.request_thumbnail(&photo.path);
         }
         self.request_edited(photo, edit);
         // Found without an edit, now or before its thumbnail failed. Only a
@@ -489,7 +520,7 @@ impl PreviewTextures {
         self.failed.clear();
         self.ask_stand_ins_again();
     }
-    pub(super) fn request_thumbnail(&mut self, path: &Path, ctx: &egui::Context) {
+    pub(super) fn request_thumbnail(&mut self, path: &Path) {
         self.thumb_seen.insert(path.to_path_buf());
         if (self.thumbs.contains_key(path) && !self.renew.contains_key(path))
             || self.failed.contains(path)
@@ -514,7 +545,7 @@ impl PreviewTextures {
         if !self.pending.contains(path) && self.thumb_tx.try_send(job).is_ok() {
             self.pending.insert(path.to_path_buf());
             self.progress.queued();
-            ctx.request_repaint();
+            (self.wake)();
         }
     }
     /// Queues an edited preview for a photo with a saved or Lightroom edit.
@@ -688,21 +719,19 @@ impl PreviewTextures {
     /// under the edit `source` it was rendered with and what it shows of AI
     /// Denoise (`ai`), for the file as `stamp` gives it when it was rendered
     /// (none: it is shown, not cached). Renders still in flight are older.
-    #[expect(clippy::too_many_arguments)]
     pub(super) fn store_edited(
         &mut self,
-        ctx: &egui::Context,
         id: PhotoId,
         path: PathBuf,
         stamp: Option<crate::catalog::preview_cache::Stamp>,
         source: &EditSource,
-        ai: previews::PreviewAi,
+        ai: PreviewAi,
         image: image::RgbImage,
     ) {
         let ticket = self.ticket();
         self.edited_requested.insert(id, ticket);
         self.unedited.remove(&id);
-        self.show_edited(ctx, id, ticket, &image);
+        self.show_edited(id, ticket, &image);
         if let Some(stamp) = stamp {
             let _ = self.edit_tx.send(EditJob::Store {
                 path,
@@ -720,14 +749,6 @@ impl PreviewTextures {
             || !self.ahead.is_empty()
             || !self.stand_ins.is_empty()
     }
-    pub(super) fn show_progress(&self, ui: &mut egui::Ui) {
-        self.progress.show(
-            ui,
-            self.edits_pending,
-            !self.ahead.is_empty(),
-            self.stand_ins.len(),
-        );
-    }
 }
 /// Takes the oldest of `order` not shown in the last frame; `None` when all
 /// are. Dropping one shown would have it asked for again at once.
@@ -737,11 +758,4 @@ fn oldest_not_shown<K: Eq + std::hash::Hash>(
 ) -> Option<K> {
     let at = order.iter().position(|k| !shown.contains(k))?;
     order.remove(at)
-}
-fn texture(ctx: &egui::Context, name: String, im: &image::RgbImage) -> egui::TextureHandle {
-    ctx.load_texture(
-        name,
-        egui::ColorImage::from_rgb([im.width() as usize, im.height() as usize], im.as_raw()),
-        egui::TextureOptions::LINEAR,
-    )
 }

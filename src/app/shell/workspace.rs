@@ -525,7 +525,8 @@ impl Editor {
             library.set_display(self.view.display_profile());
             library.set_map(self.map.source());
             library.publish_shown();
-            library.poll_previews(&ctx);
+            library.poll_previews();
+            library.sync_textures(&ctx);
         }
         self.tick_visible_before_frame();
         self.themes.apply_if_dirty(&ctx);

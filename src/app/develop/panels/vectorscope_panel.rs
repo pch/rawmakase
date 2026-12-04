@@ -2372,9 +2372,9 @@ mod tests {
         drag(&mut e, 500.);
         let widest = 330. - 2. * crate::app::ui::design::inset::ADJUSTMENT_CONTENT;
         assert_eq!(f32::from(e.view.vectorscope.side), widest);
-        let session = e.view.vectorscope.to_session();
+        let session = crate::app::develop::vectorscope_editor::view_to_session(e.view.vectorscope);
         assert_eq!(session.side, Some(widest as u16));
-        let back = crate::app::develop::vectorscope::VectorscopeView::from_session(&session);
+        let back = crate::app::develop::vectorscope_editor::view_from_session(&session);
         assert_eq!(back, e.view.vectorscope);
         // A double-click goes back to the default, which the session leaves out.
         let at = ctx.read_response(resize_grip_id()).unwrap().rect.center();
@@ -2384,7 +2384,10 @@ mod tests {
             card_frame(&ctx, &mut e, vec![press(at, false)]);
         }
         assert_eq!(e.view.vectorscope.side, DEFAULT_SIDE);
-        assert_eq!(e.view.vectorscope.to_session().side, None);
+        assert_eq!(
+            crate::app::develop::vectorscope_editor::view_to_session(e.view.vectorscope).side,
+            None
+        );
         assert!(!e.view.vectorscope.zoomed, "no click reached the scope");
     }
 

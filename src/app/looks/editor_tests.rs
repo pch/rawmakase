@@ -357,7 +357,8 @@ fn rendered(e: &mut Editor, ctx: &egui::Context, width: f32, failed: &[&str], mi
         .collect();
     let inputs = super::look_inputs(&e.document, &none, e.view.display_profile());
     e.look_thumbnails
-        .show_for_test(ctx, &inputs.unwrap(), edge, tiles);
+        .show_for_test(&inputs.unwrap(), edge, tiles);
+    e.look_thumbnail_textures.prune(&e.look_thumbnails);
 }
 
 fn tab(e: &mut Editor, ctx: &egui::Context, width: f32, height: f32) {

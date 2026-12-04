@@ -1156,7 +1156,8 @@ impl Editor {
             self.session.demosaic,
         ) == item.identity
         {
-            library.show_built_preview(&self.context, item.photo, thumbnail);
+            library.show_built_preview(item.photo, thumbnail);
+            library.sync_textures(&self.context);
         }
     }
 

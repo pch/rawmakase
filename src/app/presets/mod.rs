@@ -286,12 +286,10 @@ impl Editor {
                                 })
                                 .flatten();
                             if grid {
-                                self.preset_thumbnails.begin(
-                                    ui.ctx(),
-                                    now,
-                                    layout.edge,
-                                    inputs.as_ref(),
-                                );
+                                self.preset_thumbnails
+                                    .begin(now, layout.edge, inputs.as_ref());
+                                self.preset_thumbnail_textures
+                                    .prune(&self.preset_thumbnails);
                             }
                             // Tiles this far above or below the scrolled view are rendered
                             // too, so a short scroll finds them there.
@@ -438,7 +436,9 @@ impl Editor {
                                         paint_tile(
                                             ui,
                                             rect,
+                                            &p.id,
                                             &shown,
+                                            &mut self.preset_thumbnail_textures,
                                             TileLook {
                                                 name,
                                                 enabled: enabled && issue.is_none(),
@@ -457,8 +457,13 @@ impl Editor {
                             }
                             if grid {
                                 let idle = !self.preview.task.is_running();
-                                self.preset_thumbnails
-                                    .end(ui.ctx(), now, idle, inputs.as_ref());
+                                if let Some(delay) =
+                                    self.preset_thumbnails.end(now, idle, inputs.as_ref())
+                                {
+                                    ui.ctx().request_repaint_after(delay);
+                                }
+                                self.preset_thumbnail_textures
+                                    .prune(&self.preset_thumbnails);
                             }
                             if let Some(i) = toggled {
                                 let id = library.presets[i].id.clone();
@@ -1076,7 +1081,9 @@ fn tile_name(ui: &egui::Ui, name: &str, width: f32) -> Arc<egui::Galley> {
 pub(in crate::app) fn paint_tile(
     ui: &egui::Ui,
     rect: egui::Rect,
+    id: &str,
     shown: &thumbnails::Tile,
+    textures: &mut thumbnail_textures::ThumbnailTextures,
     look: TileLook,
 ) {
     use egui::{Color32, CornerRadius, Stroke, StrokeKind};
@@ -1084,7 +1091,8 @@ pub(in crate::app) fn paint_tile(
     let painter = ui.painter_at(rect);
     let corners = CornerRadius::same(radius::CONTROL as u8);
     match shown {
-        thumbnails::Tile::Picture(texture) => {
+        thumbnails::Tile::Picture(buffer) => {
+            let texture = textures.texture(ui.ctx(), id, buffer);
             egui::Image::new((texture.id(), rect.size()))
                 .corner_radius(corners)
                 .paint_at(ui, rect);
@@ -1417,5 +1425,6 @@ pub(in crate::app) mod bulk_import;
 pub(in crate::app) mod lut_import;
 pub(in crate::app) mod manager;
 pub(in crate::app) mod profile_manager;
+pub(in crate::app) mod thumbnail_textures;
 pub(in crate::app) mod thumbnails;
 pub(in crate::app) mod user_presets;

@@ -86,7 +86,8 @@ impl Library {
         photo: &Photo,
         area: Rect,
     ) -> (Option<egui::TextureHandle>, Option<String>) {
-        self.request_previews(photo, ctx);
+        self.request_previews(photo);
+        self.sync_textures(ctx);
         let stand_in = self.texture(photo).cloned();
         if !self.is_available(&photo.path) {
             let note = match stand_in {
@@ -109,7 +110,10 @@ impl Library {
                 .or_else(|| Some(EditSource::Defaults(defaults.clone())))
         };
         match self.screen.get(photo, edge, stamp, edit) {
-            Shown::Ready(texture) => (Some(texture.clone()), None),
+            Shown::Ready(key, buffer) => {
+                let texture = self.gpu.screen_texture(ctx, &key, buffer).clone();
+                (Some(texture), None)
+            }
             Shown::Loading => (stand_in, Some("Loading…".into())),
             // Said in the top bar (`poll_previews`); the grid's preview stays.
             Shown::Failed => (stand_in, None),

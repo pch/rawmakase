@@ -1,6 +1,6 @@
 //! The thumbnail workers: each photo's embedded preview, made by several workers side
 //! by side, with the disk cache.
-use crate::app::preferences::monitor::DisplayProfile;
+use crate::app::preferences::display_profile::DisplayProfile;
 use crate::app::shell::host::Wake;
 use crate::catalog::preview_cache::{PreviewCache, Previews, Stamp};
 use std::{
@@ -67,7 +67,12 @@ pub(in crate::app::library) fn spawn(
     wake: Wake,
     shown: ShownFiles,
 ) -> Worker<SyncSender<ThumbJob>, PreviewResult> {
-    spawn_with(previews, wake, super::super::thumbnail, shown)
+    spawn_with(
+        previews,
+        wake,
+        crate::app::library::thumbnails::thumbnail,
+        shown,
+    )
 }
 /// Thumbnails made side by side: enough to keep a disk and a few cores busy,
 /// leaving the rest to the edited previews and Develop.

@@ -836,7 +836,8 @@ impl Editor {
                 None => crate::app::library::RenderedFrom::Original(file),
             }
         });
-        library.update_edited(ctx, id, rendered, shows, small, self.document.edit.recipe());
+        library.update_edited(id, rendered, shows, small, self.document.edit.recipe());
+        library.sync_textures(ctx);
         self.preview.library_thumbnail = Some(self.document.edit.recipe().clone());
     }
     /// After a finished whole-photo render with the Crop tool open, asks the

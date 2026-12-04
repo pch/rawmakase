@@ -279,7 +279,8 @@ fn rendered(
     let none = crate::lens::lensfun::installed::Handle::none();
     let inputs = crate::app::presets::thumbnail_inputs(&e.document, &library, &none, monitor);
     e.preset_thumbnails
-        .show_for_test(ctx, &inputs.unwrap(), edge, tiles);
+        .show_for_test(&inputs.unwrap(), edge, tiles);
+    e.preset_thumbnail_textures.prune(&e.preset_thumbnails);
 }
 
 fn builtin() -> crate::presets::Library {

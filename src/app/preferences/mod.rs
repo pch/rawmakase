@@ -2203,6 +2203,7 @@ mod third_party_tests {
     }
 }
 
+pub(in crate::app) mod display_profile;
 mod external_editing;
 mod map;
 pub(in crate::app) mod monitor;

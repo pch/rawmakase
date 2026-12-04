@@ -1,0 +1,189 @@
+//! Plain CPU image buffers and axis-aligned rectangles shared between
+//! window-free desktop-core state and UI texture/geometry adapters.
+
+/// A plain 8-bit RGB image buffer (3 bytes per pixel), tagged with a monotonic
+/// generation so UI texture adapters can upload on demand and drop stale GPU
+/// handles cleanly.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RgbBuffer {
+    size: [u32; 2],
+    pixels: Vec<u8>,
+    generation: u64,
+}
+
+impl RgbBuffer {
+    /// Creates an RGB buffer of `size` (`[width, height]`) and `pixels`
+    /// (`width * height * 3` bytes), tagged with `generation`.
+    pub(in crate::app) fn new(size: [u32; 2], pixels: Vec<u8>, generation: u64) -> Self {
+        debug_assert_eq!(
+            pixels.len(),
+            size[0] as usize * size[1] as usize * 3,
+            "RGB buffer byte length must match dimensions"
+        );
+        Self {
+            size,
+            pixels,
+            generation,
+        }
+    }
+
+    /// Clones an [`image::RgbImage`] into a plain buffer tagged with `generation`.
+    pub(in crate::app) fn from_rgb_image(image: &image::RgbImage, generation: u64) -> Self {
+        Self::new(
+            [image.width(), image.height()],
+            image.as_raw().to_vec(),
+            generation,
+        )
+    }
+
+    /// Takes ownership of an [`image::RgbImage`]'s bytes without copying.
+    pub(in crate::app) fn from_owned_rgb_image(image: image::RgbImage, generation: u64) -> Self {
+        let size = [image.width(), image.height()];
+        Self::new(size, image.into_raw(), generation)
+    }
+
+    pub(in crate::app) fn with_generation(mut self, generation: u64) -> Self {
+        self.generation = generation;
+        self
+    }
+
+    pub(in crate::app) fn size(&self) -> [u32; 2] {
+        self.size
+    }
+
+    pub(in crate::app) fn usize_size(&self) -> [usize; 2] {
+        [self.size[0] as usize, self.size[1] as usize]
+    }
+
+    pub(in crate::app) fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+
+    pub(in crate::app) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The GPU RGBA8 footprint of this buffer, in bytes, for cache budgets.
+    pub(in crate::app) fn rgba_bytes(&self) -> usize {
+        self.size[0] as usize * self.size[1] as usize * 4
+    }
+}
+
+/// A plain 8-bit unmultiplied RGBA image buffer (4 bytes per pixel).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) struct RgbaBuffer {
+    size: [usize; 2],
+    pixels: Vec<u8>,
+}
+
+impl RgbaBuffer {
+    pub(in crate::app) fn empty() -> Self {
+        Self {
+            size: [0, 0],
+            pixels: Vec::new(),
+        }
+    }
+
+    pub(in crate::app) fn transparent(size: [usize; 2]) -> Self {
+        Self {
+            size,
+            pixels: vec![0; size[0] * size[1] * 4],
+        }
+    }
+
+    pub(in crate::app) fn size(&self) -> [usize; 2] {
+        self.size
+    }
+
+    pub(in crate::app) fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+
+    pub(in crate::app) fn set_pixel(&mut self, index: usize, rgba: [u8; 4]) {
+        let at = index * 4;
+        self.pixels[at..at + 4].copy_from_slice(&rgba);
+    }
+
+    /// Copies the unmultiplied RGBA bytes inside `[x0, y0, x1, y1]`.
+    pub(in crate::app) fn sub_region(&self, [x0, y0, x1, y1]: [usize; 4]) -> Vec<u8> {
+        let w = self.size[0];
+        let row_bytes = (x1 - x0) * 4;
+        let mut out = Vec::with_capacity((y1 - y0) * row_bytes);
+        for y in y0..y1 {
+            let start = (y * w + x0) * 4;
+            out.extend_from_slice(&self.pixels[start..start + row_bytes]);
+        }
+        out
+    }
+}
+
+/// Plain axis-aligned rectangle in screen or layout coordinates (`min` = top-left,
+/// `max` = bottom-right).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::app) struct Rect2 {
+    pub(in crate::app) min: [f32; 2],
+    pub(in crate::app) max: [f32; 2],
+}
+
+impl Rect2 {
+    pub(in crate::app) fn from_min_max(min: [f32; 2], max: [f32; 2]) -> Self {
+        Self { min, max }
+    }
+
+    pub(in crate::app) fn from_min_size(min: [f32; 2], size: [f32; 2]) -> Self {
+        Self {
+            min,
+            max: [min[0] + size[0], min[1] + size[1]],
+        }
+    }
+
+    pub(in crate::app) fn from_two_pos(a: [f32; 2], b: [f32; 2]) -> Self {
+        Self {
+            min: [a[0].min(b[0]), a[1].min(b[1])],
+            max: [a[0].max(b[0]), a[1].max(b[1])],
+        }
+    }
+
+    pub(in crate::app) fn expand(self, delta: f32) -> Self {
+        Self {
+            min: [self.min[0] - delta, self.min[1] - delta],
+            max: [self.max[0] + delta, self.max[1] + delta],
+        }
+    }
+
+    pub(in crate::app) fn left(self) -> f32 {
+        self.min[0]
+    }
+
+    pub(in crate::app) fn right(self) -> f32 {
+        self.max[0]
+    }
+
+    pub(in crate::app) fn top(self) -> f32 {
+        self.min[1]
+    }
+
+    pub(in crate::app) fn bottom(self) -> f32 {
+        self.max[1]
+    }
+
+    pub(in crate::app) fn width(self) -> f32 {
+        self.max[0] - self.min[0]
+    }
+
+    pub(in crate::app) fn height(self) -> f32 {
+        self.max[1] - self.min[1]
+    }
+
+    pub(in crate::app) fn left_top(self) -> [f32; 2] {
+        self.min
+    }
+
+    pub(in crate::app) fn right_top(self) -> [f32; 2] {
+        [self.max[0], self.min[1]]
+    }
+
+    pub(in crate::app) fn left_bottom(self) -> [f32; 2] {
+        [self.min[0], self.max[1]]
+    }
+}

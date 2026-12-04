@@ -332,7 +332,6 @@ fn edited_in_grid(e: &mut Editor, id: PhotoId) {
     let library = e.library.as_mut().unwrap();
     let rendered = crate::storage::Identity::read(&library.photo(id).unwrap().path).ok();
     library.update_edited(
-        &ctx,
         id,
         rendered
             .as_ref()
@@ -341,6 +340,7 @@ fn edited_in_grid(e: &mut Editor, id: PhotoId) {
         image::RgbImage::new(4, 4),
         &Default::default(),
     );
+    library.sync_textures(&ctx);
 }
 
 #[test]

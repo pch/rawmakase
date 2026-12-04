@@ -1,15 +1,20 @@
 use super::*;
+use crate::app::develop::stand_in::StandIns;
 use crate::app::testing::editor_with_catalog;
-use crate::catalog::preview_cache::Stamp;
-use std::path::Path;
+use crate::app::worker::Event;
+use crate::catalog::preview_cache::{PreviewCache, PreviewKind, Stamp};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// An editor with a catalog of `names`, its stored previews in its own folder.
 fn editor(names: &[&str]) -> (tempfile::TempDir, Editor, Vec<PhotoId>, PathBuf) {
     let (dir, mut e, ids) = editor_with_catalog(names).unwrap();
     let cache = dir.path().join("previews.sqlite3");
+    let tx = e.tx.clone();
     e.stand_ins = StandIns::new(
-        e.tx.clone(),
+        move |stand_in| {
+            let _ = tx.send(Event::StandIn(Box::new(stand_in)));
+        },
         e.wake.clone(),
         crate::catalog::preview_cache::Previews::new(cache.clone()),
     );
@@ -116,7 +121,7 @@ fn a_stored_preview_for_an_old_load_or_after_the_first_render_is_dropped() {
     let (_dir, mut e, ids, cache) = editor(&["a.ARW", "b.ARW"]);
     store(&e, &cache, ids[0], 200);
     let first = open(&mut e, ids[0], None);
-    let image = egui::ColorImage::new([4, 4], vec![egui::Color32::WHITE; 16]);
+    let image = RgbBuffer::new([4, 4], vec![255; 48], 0);
     let wanted = e.stand_in_for(ids[0]).unwrap();
     // Opened another photo meanwhile.
     open(&mut e, ids[1], None);
@@ -173,7 +178,7 @@ fn a_preview_stored_for_another_edit_is_not_shown() {
     // The neighbour's, which exists, arrives; the photo's own never does.
     store(&e, &cache, ids[1], 100);
     open(&mut e, ids[0], Some(ids[1]));
-    until(&mut e, |e| !e.stand_ins.prepared.is_empty());
+    until(&mut e, |e| e.stand_ins.prepared_len() > 0);
     assert!(e.preview.stand_in.is_none());
 }
 
@@ -185,12 +190,12 @@ fn the_neighbour_is_prepared_beside_the_photo_and_shown_at_once() {
     // Asking for the neighbour never replaces the photo's own request.
     open(&mut e, ids[0], Some(ids[1]));
     until(&mut e, |e| {
-        e.preview.stand_in.is_some() && e.stand_ins.prepared.len() == 1
+        e.preview.stand_in.is_some() && e.stand_ins.prepared_len() == 1
     });
     // Moving on shows the prepared one in the first frame.
     open(&mut e, ids[1], None);
     assert!(e.preview.standing_in());
-    assert!(e.stand_ins.prepared.is_empty());
+    assert_eq!(e.stand_ins.prepared_len(), 0);
 }
 
 #[test]
@@ -284,7 +289,7 @@ fn a_stored_preview_arriving_after_a_region_render_is_dropped() {
         StandIn {
             load: Some(load),
             wanted,
-            image: egui::ColorImage::new([4, 4], vec![egui::Color32::WHITE; 16]),
+            image: RgbBuffer::new([4, 4], vec![255; 48], 0),
         },
     );
     assert!(e.preview.stand_in.is_none());
@@ -295,7 +300,7 @@ fn stepping_onto_a_neighbour_prepared_ahead_does_not_hang() {
     let (dir, mut e, ids, cache) = editor(&["a.ARW", "b.ARW"]);
     store(&e, &cache, ids[1], 200);
     open(&mut e, ids[0], Some(ids[1]));
-    until(&mut e, |e| !e.stand_ins.prepared.is_empty());
+    until(&mut e, |e| e.stand_ins.prepared_len() > 0);
     e.module = crate::app::Module::Develop;
     // → in Develop, as a key: showing the prepared preview uploads a texture,
     // which must not happen while the frame's input is locked (issue 455).

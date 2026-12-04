@@ -135,7 +135,7 @@ impl Loupe {
         };
         Self {
             open: false,
-            regions: super::zoom::Regions::new(ctx),
+            regions: super::zoom::Regions::new(super::wake(ctx)),
             worker: worker(tx.clone(), ctx.clone()),
             ahead: worker(tx, ctx.clone()),
             ahead_cancel: Default::default(),
@@ -286,7 +286,7 @@ impl Loupe {
         self.unreported.take()
     }
     fn poll(&mut self, ctx: &egui::Context) {
-        self.regions.poll(ctx);
+        self.regions.poll();
         while let Ok(done) = self.results.try_recv() {
             if let Some(key) = done.ahead {
                 if done.ticket != self.ahead_generation {
@@ -593,7 +593,8 @@ impl Library {
         if let Some(e) = self.loupe.take_failure() {
             self.messages.warn(format!("Preview unavailable: {e}"));
         }
-        self.request_previews(&photo, ui.ctx());
+        self.request_previews(&photo);
+        self.sync_textures(ui.ctx());
         let inset = rect.shrink(crate::app::shell::workspace::PHOTO_MARGIN);
         // Until its own preview is in, the grid's stands in, enlarged.
         let own = available
@@ -650,12 +651,13 @@ impl Library {
         }
         // At Fit the full decode goes, unless the magnifier reads this photo's:
         // moving on lets the last one's go, wherever the pointer is.
-        let regions = &self.loupe.regions;
-        let lens_reads = magnifier.is_some() && regions.photo == Some(photo.id);
-        if !zoom.on && !lens_reads && regions.holds() {
+        let lens_reads = magnifier.is_some() && self.loupe.regions.photo == Some(photo.id);
+        if !zoom.on && !lens_reads && self.loupe.regions.holds() {
             self.loupe.regions.release();
+            self.gpu.prune_zoom(&self.loupe.regions);
         }
         let regions = &mut self.loupe.regions;
+        let gpu = &mut self.gpu;
         let own_region = regions.photo == Some(photo.id);
         let full = zoomed_size(
             regions.full.filter(|_| own_region),
@@ -708,6 +710,7 @@ impl Library {
             let stored = stored.as_deref().filter(|_| !available);
             regions.request(photo.id, &photo.path, stored, zoom.pan, size, zoom.level);
         }
+        gpu.prune_zoom(regions);
         let painter = ui.painter().with_clip_rect(rect);
         let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.));
         if let (Some(texture), Some(at)) = (&texture, shown) {
@@ -721,6 +724,7 @@ impl Library {
         if let (Some(at), true) = (shown, full.is_some() && own_region)
             && let Some((region, [x, y, w, h])) = &regions.region
         {
+            let region = gpu.zoom_texture(ui.ctx(), region);
             let place = egui::Rect::from_min_size(
                 at.min + egui::vec2(x * at.width(), y * at.height()),
                 egui::vec2(w * at.width(), h * at.height()),
@@ -750,12 +754,16 @@ impl Library {
                 ];
                 let stored = stored.as_deref().filter(|_| !available);
                 regions.request(photo.id, &photo.path, stored, centre, [w, h], 1.);
+                gpu.prune_zoom(regions);
                 let [fw, fh] = size.map(|v| v as f32);
                 let sharp = regions
                     .region
                     .as_ref()
                     .filter(|_| regions.photo == Some(photo.id))
-                    .map(|(t, [rx, ry, rw, rh])| (t.id(), [rx * fw, ry * fh, rw * fw, rh * fh]));
+                    .map(|(buf, [rx, ry, rw, rh])| {
+                        let t = gpu.zoom_texture(ui.ctx(), buf);
+                        (t.id(), [rx * fw, ry * fh, rw * fw, rh * fh])
+                    });
                 let preview = texture.as_ref().map(|t| t.id());
                 crate::app::view::magnifier::paint_lens(ui, pos, &aim, level, sharp, preview, size);
             }
