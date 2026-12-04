@@ -1930,10 +1930,17 @@ mod tests {
         ] {
             let asked = job(region, overlay, warned);
             let kept = Shown::new(&asked, pixels());
-            assert!(kept.cached_hit(&asked, None).is_some(), "{region:?} {overlay:?}");
+            assert!(
+                kept.cached_hit(&asked, None).is_some(),
+                "{region:?} {overlay:?}"
+            );
         }
         let unjudged = Shown::new(&job(region, Overlay::None, ClipOverlay::NONE), pixels());
-        assert!(unjudged.cached_hit(&job(region, Overlay::None, warned), None).is_none());
+        assert!(
+            unjudged
+                .cached_hit(&job(region, Overlay::None, warned), None)
+                .is_none()
+        );
     }
     /// The whole photo's histogram a 100% region gets is measured at the region's
     /// Fit size: a Fit render or a histogram kept at another size isn't taken for it.
