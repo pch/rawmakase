@@ -203,9 +203,13 @@ impl Editor {
                     0.,
                     BEYOND_HEADROOM,
                 );
-                // The headroom's own line, where it falls within the histogram.
+                // The headroom's own line, where it falls within the histogram: at the
+                // headroom, whatever the shading covers.
                 if shown > 0.05 && shown < HDR_SPAN {
-                    painter.line_segment(line(x), Stroke::new(1., Color32::from_white_alpha(140)));
+                    painter.line_segment(
+                        line(x_at(hdr_x(shown))),
+                        Stroke::new(1., Color32::from_white_alpha(140)),
+                    );
                 }
             }
         }
