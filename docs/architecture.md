@@ -249,31 +249,85 @@ The target layering above the workspace domain crates is:
    `merge_command`, and `pano_command`.
 3. **Window-free desktop core** inside `src/app/`, anchored by `AppCore`
    (`src/app/core.rs`, wrapped by `Editor { core: AppCore, ... }`) and ratcheted
-   by `scripts/deps-app-core.txt` and `scripts/deps.py check`. Listed files —
-   including all of their `#[cfg(test)]` items (inline spans and out-of-line
-   test files resolved through `#[path]`) — may only import from and `impl`
-   types defined in listed files and layers below `app`, and must never reach
-   `egui`, `eframe`, `winit`, `rfd`, GUI `fastframe-*` crates (`fastframe-update`
-   stays allowed), or window-bound platform adapters. Unlisted files may not
-   `impl` types defined in listed files (preventing future orphan-rule `E0116`
-   violations when listed files move into a separate crate). Non-drawing state
-   inside the ratchet owns host clock/scheduling and `Wake` routing, close guard,
-   dialog runner, keymap, environment services, messages state, undo log,
-   preset/look/profile-menu data, gesture leases (`develop::gestures`), plain
-   CPU-buffer workers (`autosave`, `vectorscope`, `hdr_preview`,
-   `hdr_histogram`, `curve_histogram`, `preset_thumbnails`, `look_thumbnails`,
-   `stand_in`, driven by explicit visibility transitions rather than per-frame
-   sweeps), shared parameter helpers for keyboard and command paths
-   (`develop::ops` free functions over `&mut Recipe`), and plain value types
-   (`keymap::KeyCode`/`Mods`, `image_buffer::{RgbBuffer, RgbaBuffer, PackedRgba,
-   Rect2}`, `view::zoom::Zoom`, `display_profile::DisplayProfile`, and
-   `develop::tools::overlay_scene::OverlayScene`) instead of `egui` input,
-   geometry, painter or texture handles.
-4. **Desktop UI frontend**: `egui`/`eframe` panels, dialogs, viewport drawing,
-   thin input/texture/painter adapters (`shell::frame_keys`, `library::texture_cache`,
-   `presets::thumbnail_textures`, `develop::tools::live_brush_textures`,
-   `develop::tools::overlay::paint_scene`) and `window_platform` adapters driving
-   the desktop core.
+   by `scripts/deps-app-core.txt` (116 files) and `scripts/deps.py check`. Listed
+   files — including all of their `#[cfg(test)]` items (inline spans and
+   out-of-line test files resolved through `#[path]`) — may only import from and
+   `impl` types defined in listed files and layers below `app`, and must never
+   reach `egui`, `eframe`, `winit`, `rfd`, GUI `fastframe-*` crates
+   (`fastframe-update` stays allowed), or window-bound platform adapters.
+   Unlisted files may not `impl` types defined in listed files (preventing
+   future orphan-rule `E0116` violations when listed files move into a separate
+   crate). Non-drawing state inside the ratchet owns:
+   - host clock/scheduling and `Wake` routing (`shell::host`), close guard
+     (`shell::close`), dialog runner, keymap, chrome, lights, workspace panels,
+     messages state (`shell::messages_state`), undo log (`shell::undo_log`),
+     foreground activity (`activity`), update checker (`shell::updates_state`),
+     and command/automation runtime (`shell::commands::types`,
+     `shell::automation::hub`);
+   - environment services, preset/look/profile-menu data and bulk import
+     progress (`presets::data`, `presets::menu_choices`, `presets::bulk_import_state`,
+     `looks::data`), community profile downloads (`develop::profile_download_state`),
+     settings transfer data (`develop::settings_transfer_state`), gesture leases
+     (`develop::gestures`), and shared parameter helpers (`develop::ops`);
+   - background workers and typed event/task infrastructure (`worker::{mod,
+     loader, renderer, reference, latest, editable_preview}`, `task::{mod,
+     lifecycle}`, `develop::{autosave, vectorscope, hdr_preview, hdr_histogram,
+     curve_histogram, stand_in, lensfun, model_installer, ai_denoise_state}`,
+     `develop::tools::subject_mask::worker`, `presets::thumbnails`,
+     `library::{preview_build_worker, editable_previews_worker, sidecar_writer,
+     availability, textures, screen, outbox, refusal}`, `edit_in::watch`,
+     `export::naming::read`, `file_ops::import::scan`), plus window-free worker
+     payload modules (`catalog::types`, `edit_in::types`, `file_ops::types`,
+     `merge_hdr::types`, `merge_pano::types`, `extensions::types`,
+     `develop::tools::{ai_remove_types, subject_mask::types}`);
+   - the full extensions host runtime (`extensions::{host, destinations,
+     devices, mask_generator, retouch_generator, secrets, types}`);
+   - plain CPU-buffer and geometry value types (`keymap::KeyCode`/`Mods`,
+     `image_buffer::{RgbBuffer, RgbaBuffer, PackedRgba, Rect2}`,
+     `view::{zoom::Zoom, backdrop_choice::Backdrop}`,
+     `display_profile::DisplayProfile`, and
+     `develop::tools::overlay_scene::OverlayScene`) instead of `egui` input,
+     geometry, painter or texture handles;
+   - per-consumer Library preview and screen demand slots
+     (`library::textures::PreviewSlot::{Grid, Filmstrip, Loupe, Survey,
+     Compare}`, `library::screen::ScreenSlot::{Compare, Survey}`), unioned
+     inside `PreviewTextures` and `ScreenPreviews` so independent UI views
+     update or clear their own visible sets without clobbering peer consumers,
+     while preserving `shown_at_once`, `request_ahead` and one-frame-lag
+     compensation.
+4. **Desktop UI frontend**: `egui`/`eframe` panels, dialogs, viewport and
+   Library drawing, thin input/texture/painter adapters (`shell::frame_keys`,
+   `library::texture_cache`, `presets::thumbnail_textures`,
+   `develop::tools::live_brush_textures`, `develop::tools::overlay::paint_scene`),
+   `Editor` orchestration adapters, and `window_platform` adapters driving the
+   desktop core.
+
+#### Phase 6 mechanical-extraction handoff
+
+The 116-file `scripts/deps-app-core.txt` closure is bidirectionally closed
+(including all `#[cfg(test)]` modules and orphan-rule `impl` checks) so its
+files do not reach any GUI crate or unlisted `src/app/` file. Extracting it
+into a standalone `crates/rawmakase-app` crate in Phase 6 has two explicit
+remaining prerequisites:
+
+1. **Root-crate window-free dependencies:** listed files currently import
+   window-free modules that still live in the root `rawmakase` crate rather
+   than a workspace crate below `app` — specifically `platform` (`clock`,
+   `credentials`, `locale`, `memory`, `menu`, `network`, `open_with`, `reveal`,
+   `trash`, `volume`, `web`), `session`, `catalog_environment`,
+   `catalog_session`, `merge_hdr`, `merge_pano`, `diagnostics`, `updates`, and
+   `comparison`. Phase 6 should either extract these shared window-free modules
+   into workspace crate(s) below `rawmakase-app` or move them with it.
+2. **Remaining `Editor`/`Library` orchestration adapters:** `Editor` still
+   wraps `AppCore` alongside `egui`-side view state (`ViewState`,
+   `PreviewState`, `Document` presentation hooks, `Library` drawing and
+   `egui::Context`-driven panels, Develop adjustment panels, and modal/dialog
+   workflows in `catalog`, `export`, `file_ops`, `edit_in`, `merge_hdr`,
+   `merge_pano`, `preferences`, `extensions::page`). Moving additional
+   non-drawing orchestration off `Editor`/`Library` onto `AppCore` (e.g.,
+   `Document` core state, `Library` `Wake`-based core without `egui::Context`)
+   can proceed incrementally under the existing `deps-app-core.txt` ratchet
+   without changing the boundary rules.
 
 ## Module ownership
 
@@ -597,8 +651,12 @@ same rule from the photo's edit record.
 `app/mod.rs` owns the `Editor`, initialization and lifecycle, wrapping the
 UI-free `AppCore` (`app/core.rs`) for host clock/scheduling and `Wake` routing,
 close guard, dialog runner, keymap, environment services, messages state, undo
-log, preset/look/profile-menu data, gesture leases (`GestureLeases`), and plain
-CPU-buffer workers while keeping `egui` texture caches and view state on the
+log, foreground activity, chrome/lights/workspace panels, commands/automation
+hub, extensions runtime (`Host`), update checker, Lensfun and AI Denoise model
+installers, preview/editable preview builders, loader/renderer/reference
+workers, preset/look/profile-menu data, community profile downloads, settings
+transfer state, gesture leases (`GestureLeases`), and plain CPU-buffer workers
+while keeping `egui` texture caches, modal/dialog flows and view state on the
 `Editor` side. `Editor` and `AppCore` fields stay private to `crate::app`. UI
 and workflow methods have visibility limited to the app module, one file per
 tool, workflow or policy. `EditSession` has no outer frame wrapper: every
