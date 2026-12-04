@@ -199,10 +199,6 @@ pub(in crate::app) struct LookBrowser {
     /// ends its own hover in every frame the pointer is off its tiles; the
     /// preview is still the Presets tab's.
     pub(in crate::app) menu_hover: Option<(Option<Arc<CameraProfile>>, Instant)>,
-    /// Whether Basic's panel was drawn this frame, so the menu could report its
-    /// hover. A frame without it (a tool's drawer in its place, the panels
-    /// hidden, the Library) ends the menu's preview.
-    pub(in crate::app) menu_drawn: bool,
     /// The tile "Browse looks" asked to show, by its section's id and its key:
     /// that section opens, and the tile is scrolled into view once drawn.
     pub(in crate::app) reveal: Option<(SectionId, String)>,

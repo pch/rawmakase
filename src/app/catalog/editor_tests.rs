@@ -855,3 +855,59 @@ fn opening_a_catalog_again_keeps_only_the_newest_backup() -> anyhow::Result<()> 
     );
     Ok(())
 }
+
+/// Reopening a catalog after relinking a folder prechecks availability on the
+/// worker, and building the Library from that result must still start its
+/// background reads (capture times and photo info) for the newly online photos.
+#[test]
+fn relinked_ready_catalog_starts_background_reads() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let catalog_path = dir.path().join("photos.rawmakase");
+    let photos = dir.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    std::fs::write(photos.join("one.ARW"), b"relinked photo fixture")?;
+    {
+        let mut catalog = crate::catalog::Catalog::create(&catalog_path)?;
+        catalog.add_folder(&photos)?;
+    }
+    let location = crate::catalog::CatalogLocation::File(catalog_path);
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let wake = crate::app::shell::host::noop_wake();
+    let event = super::folder_locations::reopened(
+        &location,
+        false,
+        super::folder_locations::FolderChange {
+            relinked: true,
+            ..Default::default()
+        },
+        &tx,
+        &wake,
+    );
+    let Event::CatalogReady(Ok(ready)) = event else {
+        panic!("the relinked catalog opens");
+    };
+    assert!(
+        ready.prechecked_availability.is_some(),
+        "relink prechecks file availability on the worker"
+    );
+    let ctx = egui::Context::default();
+    let library =
+        library::Library::from_ready(*ready, ctx, &Default::default(), &Default::default());
+    assert!(
+        library.session.reading_capture_times(),
+        "relinked online photos must start capture-time reads"
+    );
+    assert!(
+        library.session.reading_photo_info(),
+        "relinked online photos must start photo-info reads"
+    );
+    assert!(
+        library
+            .messages
+            .line()
+            .contains("1 of 1 photos are available"),
+        "the relink summary message is preserved: {:?}",
+        library.messages.line()
+    );
+    Ok(())
+}

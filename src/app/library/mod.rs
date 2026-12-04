@@ -332,8 +332,7 @@ impl Library {
         if let Some(available) = prechecked_availability {
             s.availability.set_available(available);
             s.cache.retry_failed();
-            s.screen.retry_failed();
-            s.filter();
+            s.availability_known();
         } else {
             s.check_files();
         }

@@ -128,6 +128,7 @@ pub(in crate::app) struct EguiFrameViews {
     pub(in crate::app) reference_scope: bool,
     pub(in crate::app) preset_thumbnails: bool,
     pub(in crate::app) look_thumbnails: bool,
+    pub(in crate::app) look_menu: bool,
     pub(in crate::app) curve_histogram: bool,
     pub(in crate::app) hdr_slots: [bool; crate::app::develop::hdr_preview::SLOTS],
 }

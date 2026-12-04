@@ -1008,7 +1008,7 @@ impl Editor {
         if browse_looks {
             self.toggle_browse_looks();
         }
-        self.core.looks.menu_drawn = true;
+        self.egui_views.look_menu = true;
         if profile_changed {
             // A choice ends the preview without rendering: the commit above
             // renders the changed edit.

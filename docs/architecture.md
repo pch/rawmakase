@@ -257,12 +257,15 @@ The target layering above the workspace domain crates is:
    (`fastframe-update` stays allowed), or window-bound platform adapters.
    Unlisted files may not `impl` types defined in listed files (preventing
    future orphan-rule `E0116` violations when listed files move into a separate
-   crate). Non-drawing state inside the ratchet owns:
+   crate). Non-drawing state types, data models and worker/runtime structs
+   inside the ratchet include:
    - host clock/scheduling and `Wake` routing (`shell::host`), close guard
-     (`shell::close`), dialog runner, keymap, chrome, lights, workspace panels,
-     messages state (`shell::messages_state`), undo log (`shell::undo_log`),
-     foreground activity (`activity`), update checker (`shell::updates_state`),
-     and command/automation runtime (`shell::commands::types`,
+     (`shell::close`), dialog runner, keymap, state types for chrome, lights
+     and workspace panel layout (`shell::chrome`, `shell::lights_state`,
+     `crate::session::{PanelLayout, Tabbed}`), messages state
+     (`shell::messages_state`), undo log (`shell::undo_log`), foreground
+     activity (`activity`), update checker (`shell::updates_state`), and
+     command/automation payload types and hub state (`shell::commands::types`,
      `shell::automation::hub`);
    - environment services, preset/look/profile-menu data and bulk import
      progress (`presets::data`, `presets::menu_choices`, `presets::bulk_import_state`,
@@ -306,28 +309,55 @@ The target layering above the workspace domain crates is:
 
 The 116-file `scripts/deps-app-core.txt` closure is bidirectionally closed
 (including all `#[cfg(test)]` modules and orphan-rule `impl` checks) so its
-files do not reach any GUI crate or unlisted `src/app/` file. Extracting it
-into a standalone `crates/rawmakase-app` crate in Phase 6 has two explicit
-remaining prerequisites:
+files do not reach any GUI crate or unlisted `src/app/` file. Extracting a
+standalone `crates/rawmakase-app` crate in Phase 6 has three explicit remaining
+prerequisites:
 
-1. **Root-crate window-free dependencies:** listed files currently import
+1. **Root-crate window-free dependencies:** listed files directly import
    window-free modules that still live in the root `rawmakase` crate rather
    than a workspace crate below `app` — specifically `platform` (`clock`,
-   `credentials`, `locale`, `memory`, `menu`, `network`, `open_with`, `reveal`,
-   `trash`, `volume`, `web`), `session`, `catalog_environment`,
-   `catalog_session`, `merge_hdr`, `merge_pano`, `diagnostics`, `updates`, and
-   `comparison`. Phase 6 should either extract these shared window-free modules
+   `credentials`, `memory`, `menu`, `volume`), `session`,
+   `catalog_environment`, `catalog_session`, `merge_hdr`, `merge_pano`,
+   `diagnostics`, and `updates`, which in turn transitively reference
+   `platform::network` (from `catalog_session`) and `wayland_in` (from
+   `diagnostics`). Phase 6 must either extract these shared window-free modules
    into workspace crate(s) below `rawmakase-app` or move them with it.
-2. **Remaining `Editor`/`Library` orchestration adapters:** `Editor` still
-   wraps `AppCore` alongside `egui`-side view state (`ViewState`,
-   `PreviewState`, `Document` presentation hooks, `Library` drawing and
-   `egui::Context`-driven panels, Develop adjustment panels, and modal/dialog
-   workflows in `catalog`, `export`, `file_ops`, `edit_in`, `merge_hdr`,
-   `merge_pano`, `preferences`, `extensions::page`). Moving additional
-   non-drawing orchestration off `Editor`/`Library` onto `AppCore` (e.g.,
-   `Document` core state, `Library` `Wake`-based core without `egui::Context`)
-   can proceed incrementally under the existing `deps-app-core.txt` ratchet
-   without changing the boundary rules.
+2. **Core orchestration still on `Editor` and `Library`:** extracting the
+   current 116-file closure alone would yield a state-and-workers crate rather
+   than the full headless `&mut` + `tick(HostState)` desktop core crate. Core
+   non-drawing orchestration still lives in unlisted `impl Editor` modules and
+   on `Library`:
+   - `Editor::tick` and both tick tiers (`src/app/shell/workspace.rs`),
+   - worker event dispatch (`src/app/events.rs`),
+   - `Document` including its `EditSession` (`src/app/develop/state.rs`),
+   - Develop edit entry points (`src/app/develop/editing.rs`),
+   - undo/redo dispatch (`src/app/shell/undo.rs`),
+   - command execution (`src/app/shell/commands.rs`),
+   - the work and shutdown policy table (`src/app/work.rs`),
+   - batch sync (`src/app/library/sync.rs`), and
+   - `Library` itself (`src/app/library/mod.rs`), which owns `CatalogSession`,
+     selection, and both demand-slot owners while still holding `egui::Context`,
+   alongside `egui`-side view state (`ViewState`, `PreviewState`, Develop
+   adjustment panels, and modal/dialog workflows in `catalog`, `export`,
+   `file_ops`, `edit_in`, `merge_hdr`, `merge_pano`, `preferences`, and
+   `extensions::page`). Moving these remaining orchestration modules onto
+   `AppCore` (and dropping `egui::Context` from `Library`) can proceed
+   incrementally under the existing `deps-app-core.txt` ratchet without
+   changing the boundary rules.
+3. **Package version, bundled manifests, and test-fixture paths:** workspace
+   crates carry `version = "0.1.0"` while the root desktop binary is `0.11.0`.
+   Moving files that call `env!("CARGO_PKG_VERSION")` into a lower crate would
+   silently change the reported app version at `src/app/extensions/host.rs`
+   (`app_version()` extension manifest compatibility checks),
+   `src/app/library/sidecar_writer.rs` (XMP `CreatorTool`),
+   `src/app/library/map/fetch.rs` (tile User-Agent),
+   `src/app/shell/crash_log.rs`, `src/updates.rs`, `src/merge_hdr.rs`,
+   `src/merge_pano.rs`, and `src/diagnostics.rs`. Phase 6 must supply the
+   desktop release version from the binary crate (and pin it with a regression
+   test like `exports_name_this_release` in `src/lib.rs`), and update relative
+   `include_str!("../../../extensions/...")` paths in
+   `src/app/extensions/host.rs` as well as `CARGO_MANIFEST_DIR` test-fixture
+   paths (such as `src/app/worker/loader.rs`).
 
 ## Module ownership
 

@@ -689,7 +689,9 @@ impl Editor {
             library.end_egui_demand_pass();
         }
         // The Profile menu went with the adjustments, its preview showing.
-        self.end_menu_profile_hover_not_drawn();
+        if !views.look_menu {
+            self.end_menu_profile_hover();
+        }
         // Expire any pointer-held gesture whose widget was not drawn (or did
         // not consume pointer-up) now that widgets in this pass have handled
         // the release and any same-frame Escape.

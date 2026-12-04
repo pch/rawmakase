@@ -517,14 +517,6 @@ impl Editor {
         }
     }
 
-    /// After each frame of the window: ends the Profile menu's preview when
-    /// Basic's panel wasn't drawn, since the menu went with it.
-    pub(in crate::app) fn end_menu_profile_hover_not_drawn(&mut self) {
-        if !std::mem::take(&mut self.core.looks.menu_drawn) {
-            self.end_menu_profile_hover();
-        }
-    }
-
     /// Ends a hover over a look, rendering the edit again if it was previewed.
     pub(in crate::app) fn end_look_hover(&mut self) {
         if self.core.looks.hover.take().is_some() && self.core.presets.preview.take().is_some() {
