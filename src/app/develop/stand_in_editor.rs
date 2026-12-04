@@ -1,7 +1,7 @@
 //! `Editor` glue for Develop's stored Standard stand-in previews.
 use crate::app::Editor;
 use crate::app::develop::stand_in::{StandIn, Wanted};
-use crate::app::image_buffer::RgbaBuffer;
+use crate::app::image_buffer::PackedRgba;
 use crate::catalog::PhotoId;
 use eframe::egui;
 
@@ -47,7 +47,7 @@ impl Editor {
         if let Some(wanted) = wanted
             && let Some(ready) = self.core.stand_ins.take_or_request(load, wanted)
         {
-            self.show_stand_in(&self.context.clone(), &ready.image);
+            self.show_stand_in(&self.context.clone(), ready.image);
         }
         if let Some(next) = neighbour.and_then(|n| self.stand_in_for(n)) {
             self.core.stand_ins.prepare_ahead(next);
@@ -72,14 +72,14 @@ impl Editor {
                     && self.document.catalog_photo == Some(stand_in.wanted.photo)
                     && !self.preview.live()
                 {
-                    self.show_stand_in(ctx, &stand_in.image);
+                    self.show_stand_in(ctx, stand_in.image);
                 }
             }
             None => self.core.stand_ins.keep_ahead(stand_in),
         }
     }
-    fn show_stand_in(&mut self, ctx: &egui::Context, image: &RgbaBuffer) {
-        let color = egui::ColorImage::from_rgba_premultiplied(image.size(), image.pixels());
+    fn show_stand_in(&mut self, ctx: &egui::Context, image: PackedRgba) {
+        let color = color_image_from_packed(image);
         crate::app::develop::state::Picture::upload(
             &mut self.preview.stand_in,
             ctx,
@@ -87,6 +87,22 @@ impl Editor {
             color,
         );
     }
+}
+
+/// Converts a 4-byte-aligned [`PackedRgba`] buffer into an [`egui::ColorImage`]
+/// in place without allocating on the UI thread (`u32` and `egui::Color32` both
+/// have size 4 and alignment 4, so `Vec::into_iter().map(...).collect()` reuses
+/// the backing allocation).
+fn color_image_from_packed(image: PackedRgba) -> egui::ColorImage {
+    let (size, pixels) = image.into_parts();
+    let pixels: Vec<egui::Color32> = pixels
+        .into_iter()
+        .map(|px| {
+            let [r, g, b, a] = px.to_ne_bytes();
+            egui::Color32::from_rgba_premultiplied(r, g, b, a)
+        })
+        .collect();
+    egui::ColorImage::new(size, pixels)
 }
 
 impl Editor {

@@ -83,7 +83,7 @@ impl RgbBuffer {
 
 /// A plain 8-bit unmultiplied RGBA image buffer (4 bytes per pixel).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct RgbaBuffer {
+pub(in crate::app) struct RgbaBuffer {
     size: [usize; 2],
     pixels: Vec<u8>,
 }
@@ -100,25 +100,6 @@ impl RgbaBuffer {
         Self {
             size,
             pixels: vec![0; size[0] * size[1] * 4],
-        }
-    }
-
-    /// Expands packed 8-bit RGB bytes (`width * height * 3`) into an opaque
-    /// 8-bit RGBA buffer (`[r, g, b, 255]`) off the UI thread.
-    pub(in crate::app) fn from_rgb(size: [u32; 2], rgb: &[u8]) -> Self {
-        let count = size[0] as usize * size[1] as usize;
-        debug_assert_eq!(
-            rgb.len(),
-            count * 3,
-            "RGB input byte length must match dimensions"
-        );
-        let mut pixels = Vec::with_capacity(count * 4);
-        for &[r, g, b] in rgb.as_chunks::<3>().0 {
-            pixels.extend_from_slice(&[r, g, b, 255]);
-        }
-        Self {
-            size: [size[0] as usize, size[1] as usize],
-            pixels,
         }
     }
 
@@ -145,6 +126,51 @@ impl RgbaBuffer {
             out.extend_from_slice(&self.pixels[start..start + row_bytes]);
         }
         out
+    }
+}
+
+/// A 4-byte-aligned 8-bit premultiplied RGBA image buffer (`[r, g, b, a]`
+/// packed as `u32::from_ne_bytes`).
+///
+/// Storing pixels in a `Vec<u32>` (size 4, alignment 4) matches `egui::Color32`
+/// (`#[repr(C, align(4))]`), so UI adapters can convert into
+/// `Vec<egui::Color32>` in place with `into_iter().map(...).collect()` without
+/// allocating on the UI thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PackedRgba {
+    size: [usize; 2],
+    pixels: Vec<u32>,
+}
+
+impl PackedRgba {
+    /// Expands packed 8-bit RGB bytes (`width * height * 3`) into an opaque
+    /// 4-byte-aligned RGBA buffer off the UI thread.
+    pub(in crate::app) fn from_rgb(size: [u32; 2], rgb: &[u8]) -> Self {
+        let count = size[0] as usize * size[1] as usize;
+        debug_assert_eq!(
+            rgb.len(),
+            count * 3,
+            "RGB input byte length must match dimensions"
+        );
+        let pixels = rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|&[r, g, b]| u32::from_ne_bytes([r, g, b, 255]))
+            .collect();
+        Self {
+            size: [size[0] as usize, size[1] as usize],
+            pixels,
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn as_ptr(&self) -> *const u32 {
+        self.pixels.as_ptr()
+    }
+
+    pub(in crate::app) fn into_parts(self) -> ([usize; 2], Vec<u32>) {
+        (self.size, self.pixels)
     }
 }
 

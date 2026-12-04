@@ -121,7 +121,7 @@ fn a_stored_preview_for_an_old_load_or_after_the_first_render_is_dropped() {
     let (_dir, mut e, ids, cache) = editor(&["a.ARW", "b.ARW"]);
     store(&e, &cache, ids[0], 200);
     let first = open(&mut e, ids[0], None);
-    let image = RgbaBuffer::from_rgb([4, 4], &[255; 48]);
+    let image = PackedRgba::from_rgb([4, 4], &[255; 48]);
     let wanted = e.stand_in_for(ids[0]).unwrap();
     // Opened another photo meanwhile.
     open(&mut e, ids[1], None);
@@ -289,7 +289,7 @@ fn a_stored_preview_arriving_after_a_region_render_is_dropped() {
         StandIn {
             load: Some(load),
             wanted,
-            image: RgbaBuffer::from_rgb([4, 4], &[255; 48]),
+            image: PackedRgba::from_rgb([4, 4], &[255; 48]),
         },
     );
     assert!(e.preview.stand_in.is_none());
@@ -330,4 +330,21 @@ fn stepping_onto_a_neighbour_prepared_ahead_does_not_hang() {
         .expect("the frame never finished");
     assert_eq!(photo, Some(ids[1]));
     assert!(standing_in);
+}
+
+#[test]
+fn stand_in_packed_rgba_to_color_image_reuses_allocation_in_place() {
+    let rgb = [10u8, 20, 30, 200, 150, 100];
+    let buf = PackedRgba::from_rgb([2, 1], &rgb);
+    let ptr = buf.as_ptr() as usize;
+    let color = color_image_from_packed(buf);
+    assert_eq!(color.size, [2, 1]);
+    assert_eq!(color.pixels.as_ptr() as usize, ptr);
+    assert_eq!(
+        color.pixels,
+        vec![
+            egui::Color32::from_rgb(10, 20, 30),
+            egui::Color32::from_rgb(200, 150, 100),
+        ]
+    );
 }
