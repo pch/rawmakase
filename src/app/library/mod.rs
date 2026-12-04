@@ -1856,7 +1856,7 @@ impl Library {
     /// Uploads newly arrived preview CPU buffers to `egui` GPU textures and
     /// drops any evicted or replaced handles. O(1) when nothing changed.
     pub(in crate::app) fn sync_textures(&mut self, ctx: &egui::Context) {
-        self.gpu.sync_previews(ctx, &self.cache);
+        self.gpu.sync_previews(ctx, &mut self.cache);
         self.gpu.prune_screen(&self.screen);
         self.gpu.prune_zoom(&self.loupe.regions);
     }

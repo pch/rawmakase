@@ -1,7 +1,7 @@
 //! `Editor` glue for Develop's stored Standard stand-in previews.
 use crate::app::Editor;
 use crate::app::develop::stand_in::{StandIn, Wanted};
-use crate::app::image_buffer::RgbBuffer;
+use crate::app::image_buffer::RgbaBuffer;
 use crate::catalog::PhotoId;
 use eframe::egui;
 
@@ -78,8 +78,8 @@ impl Editor {
             None => self.core.stand_ins.keep_ahead(stand_in),
         }
     }
-    fn show_stand_in(&mut self, ctx: &egui::Context, image: &RgbBuffer) {
-        let color = egui::ColorImage::from_rgb(image.usize_size(), image.pixels());
+    fn show_stand_in(&mut self, ctx: &egui::Context, image: &RgbaBuffer) {
+        let color = egui::ColorImage::from_rgba_premultiplied(image.size(), image.pixels());
         crate::app::develop::state::Picture::upload(
             &mut self.preview.stand_in,
             ctx,

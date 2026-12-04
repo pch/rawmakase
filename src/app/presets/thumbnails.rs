@@ -65,7 +65,7 @@ pub(in crate::app) enum Tile<'a> {
     Missing,
     /// Its render, possibly of an earlier generation or another size, shown
     /// until its replacement lands.
-    Picture(&'a RgbBuffer),
+    Picture(&'a mut RgbBuffer),
     /// Why it could not be rendered.
     Failed(&'a str),
 }
@@ -386,7 +386,7 @@ impl Thumbnails {
             return Tile::Missing;
         };
         entry.used = ticks;
-        match &entry.content {
+        match &mut entry.content {
             Content::Picture(texture) => Tile::Picture(texture),
             // A failure of an earlier generation is retried.
             Content::Failed(_) if entry.generation != generation => Tile::Missing,

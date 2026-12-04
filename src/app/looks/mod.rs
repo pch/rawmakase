@@ -465,12 +465,12 @@ impl Editor {
                     if !ui.is_rect_visible(rect) {
                         continue;
                     }
-                    let shown = self.core.look_thumbnails.tile(&tile.key);
+                    let mut shown = self.core.look_thumbnails.tile(&tile.key);
                     crate::app::presets::paint_tile(
                         ui,
                         rect,
                         &tile.key,
-                        &shown,
+                        &mut shown,
                         &mut self.look_thumbnail_textures,
                         TileLook {
                             name: &tile.title,

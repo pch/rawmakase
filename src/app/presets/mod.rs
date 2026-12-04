@@ -431,16 +431,18 @@ impl Editor {
                                         }
                                         let issue =
                                             self.presets.issues.get(i).and_then(Option::as_ref);
-                                        let shown = self.core.preset_thumbnails.tile(&p.id);
-                                        let failed = match shown {
-                                            thumbnails::Tile::Failed(why) => Some(why.to_owned()),
+                                        let mut shown = self.core.preset_thumbnails.tile(&p.id);
+                                        let failed = match &shown {
+                                            thumbnails::Tile::Failed(why) => {
+                                                Some((*why).to_owned())
+                                            }
                                             _ => None,
                                         };
                                         paint_tile(
                                             ui,
                                             rect,
                                             &p.id,
-                                            &shown,
+                                            &mut shown,
                                             &mut self.preset_thumbnail_textures,
                                             TileLook {
                                                 name,
@@ -1086,7 +1088,7 @@ pub(in crate::app) fn paint_tile(
     ui: &egui::Ui,
     rect: egui::Rect,
     id: &str,
-    shown: &thumbnails::Tile,
+    shown: &mut thumbnails::Tile,
     textures: &mut thumbnail_textures::ThumbnailTextures,
     look: TileLook,
 ) {

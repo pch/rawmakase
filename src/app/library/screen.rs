@@ -83,7 +83,7 @@ struct Shared {
 
 /// What a view can draw for a photo.
 pub(super) enum Shown<'a> {
-    Ready(Key, &'a RgbBuffer),
+    Ready(Key, &'a mut RgbBuffer),
     Loading,
     /// Failed; why is said in the top bar (`take_failures`).
     Failed,
@@ -190,7 +190,7 @@ impl ScreenPreviews {
             });
             self.shared.ready.notify_one();
         }
-        if let Some(image) = self.images.get(&key) {
+        if let Some(image) = self.images.get_mut(&key) {
             // Kept longest: the previews in use.
             self.order.retain(|k| *k != key);
             self.order.push_back(key.clone());

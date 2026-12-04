@@ -121,7 +121,7 @@ fn a_stored_preview_for_an_old_load_or_after_the_first_render_is_dropped() {
     let (_dir, mut e, ids, cache) = editor(&["a.ARW", "b.ARW"]);
     store(&e, &cache, ids[0], 200);
     let first = open(&mut e, ids[0], None);
-    let image = RgbBuffer::new([4, 4], vec![255; 48], 0);
+    let image = RgbaBuffer::from_rgb([4, 4], &[255; 48]);
     let wanted = e.stand_in_for(ids[0]).unwrap();
     // Opened another photo meanwhile.
     open(&mut e, ids[1], None);
@@ -289,7 +289,7 @@ fn a_stored_preview_arriving_after_a_region_render_is_dropped() {
         StandIn {
             load: Some(load),
             wanted,
-            image: RgbBuffer::new([4, 4], vec![255; 48], 0),
+            image: RgbaBuffer::from_rgb([4, 4], &[255; 48]),
         },
     );
     assert!(e.preview.stand_in.is_none());

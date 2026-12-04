@@ -8,7 +8,7 @@
 //! one for its neighbour, so preparing the neighbour never replaces or holds up
 //! the photo's own read. The last two neighbours prepared are kept, so moving
 //! on can show one in the first frame.
-use crate::app::image_buffer::RgbBuffer;
+use crate::app::image_buffer::RgbaBuffer;
 use crate::app::worker::latest::Latest;
 use crate::catalog::PhotoId;
 use crate::catalog::preview_cache::{PreviewCache, PreviewKind, Previews};
@@ -37,7 +37,7 @@ struct Job {
 pub(crate) struct StandIn {
     pub load: Option<u64>,
     pub wanted: Wanted,
-    pub image: RgbBuffer,
+    pub image: RgbaBuffer,
 }
 
 pub(in crate::app) struct StandIns {
@@ -83,7 +83,7 @@ fn reader(
         if let Some(monitor) = &job.wanted.monitor {
             let _ = crate::color_management::display_transform(monitor, &mut rgb);
         }
-        let image = RgbBuffer::new(size, rgb, 0);
+        let image = RgbaBuffer::from_rgb(size, &rgb);
         on_ready(StandIn {
             load: job.load,
             wanted: job.wanted,

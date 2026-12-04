@@ -38,9 +38,11 @@ impl LibraryTextureCache {
     }
 
     /// Synchronises preview GPU textures with `previews`, pruning removed or
-    /// superseded handles and uploading newly arrived buffers with
-    /// `TextureOptions::LINEAR`. O(1) when nothing changed.
-    pub(super) fn sync_previews(&mut self, ctx: &egui::Context, previews: &PreviewTextures) {
+    /// superseded handles, uploading newly arrived buffers with
+    /// `TextureOptions::LINEAR`, and releasing each uploaded buffer's CPU
+    /// pixels so grid previews are not held twice in memory. O(1) when nothing
+    /// changed.
+    pub(super) fn sync_previews(&mut self, ctx: &egui::Context, previews: &mut PreviewTextures) {
         let rev = previews.revision();
         if self.previews_revision == rev {
             return;
@@ -49,12 +51,13 @@ impl LibraryTextureCache {
             .retain(|path, (generation, _)| previews.has_thumb_gen(path, *generation));
         self.edited
             .retain(|id, (generation, _)| previews.has_edited_gen(*id, *generation));
-        for (path, buf) in &previews.thumbs {
+        for (path, buf) in &mut previews.thumbs {
             let generation = buf.generation();
             if self
                 .thumbs
                 .get(path)
                 .is_none_or(|(cached, _)| *cached != generation)
+                && buf.has_pixels()
             {
                 let handle = upload_rgb(
                     ctx,
@@ -62,15 +65,17 @@ impl LibraryTextureCache {
                     buf,
                     egui::TextureOptions::LINEAR,
                 );
+                buf.release_pixels();
                 self.thumbs.insert(path.clone(), (generation, handle));
             }
         }
-        for (&id, buf) in &previews.edited {
+        for (&id, buf) in &mut previews.edited {
             let generation = buf.generation();
             if self
                 .edited
                 .get(&id)
                 .is_none_or(|(cached, _)| *cached != generation)
+                && buf.has_pixels()
             {
                 let handle = upload_rgb(
                     ctx,
@@ -78,6 +83,7 @@ impl LibraryTextureCache {
                     buf,
                     egui::TextureOptions::LINEAR,
                 );
+                buf.release_pixels();
                 self.edited.insert(id, (generation, handle));
             }
         }
@@ -118,12 +124,13 @@ impl LibraryTextureCache {
     }
 
     /// Returns the GPU texture for screen preview `(key, buf)`, uploading on
-    /// demand with `TextureOptions::LINEAR`.
+    /// demand with `TextureOptions::LINEAR` and releasing `buf`'s CPU pixels
+    /// once uploaded.
     pub(super) fn screen_texture(
         &mut self,
         ctx: &egui::Context,
         key: &ScreenKey,
-        buf: &RgbBuffer,
+        buf: &mut RgbBuffer,
     ) -> &egui::TextureHandle {
         let generation = buf.generation();
         let needs_upload = self
@@ -131,12 +138,17 @@ impl LibraryTextureCache {
             .get(key)
             .is_none_or(|(cached, _)| *cached != generation);
         if needs_upload {
+            debug_assert!(
+                buf.has_pixels(),
+                "screen preview pixels released before GPU upload"
+            );
             let handle = upload_rgb(
                 ctx,
                 "library-screen-preview".to_owned(),
                 buf,
                 egui::TextureOptions::LINEAR,
             );
+            buf.release_pixels();
             self.screen.insert(key.clone(), (generation, handle));
         }
         &self.screen.get(key).expect("inserted above").1
@@ -152,11 +164,12 @@ impl LibraryTextureCache {
     }
 
     /// Returns the GPU texture for the Loupe's 1:1 region buffer, uploading on
-    /// demand with `TextureOptions::NEAREST`.
+    /// demand with `TextureOptions::NEAREST` and releasing `buf`'s CPU pixels
+    /// once uploaded.
     pub(super) fn zoom_texture(
         &mut self,
         ctx: &egui::Context,
-        buf: &RgbBuffer,
+        buf: &mut RgbBuffer,
     ) -> &egui::TextureHandle {
         let generation = buf.generation();
         let needs_upload = self
@@ -164,12 +177,17 @@ impl LibraryTextureCache {
             .as_ref()
             .is_none_or(|(cached, _)| *cached != generation);
         if needs_upload {
+            debug_assert!(
+                buf.has_pixels(),
+                "Loupe zoom region pixels released before GPU upload"
+            );
             let handle = upload_rgb(
                 ctx,
                 "library-loupe-region".to_owned(),
                 buf,
                 egui::TextureOptions::NEAREST,
             );
+            buf.release_pixels();
             self.zoom_region = Some((generation, handle));
         }
         &self.zoom_region.as_ref().expect("inserted above").1
@@ -217,21 +235,45 @@ mod tests {
 
         previews.insert_thumb(p1.path.clone(), &im);
         previews.insert_edited(p1.id, &im);
-        gpu.sync_previews(&ctx, &previews);
+        assert!(previews.thumbs[&p1.path].has_pixels());
+        assert!(previews.edited[&p1.id].has_pixels());
+        gpu.sync_previews(&ctx, &mut previews);
         assert_eq!(gpu.preview_counts(), (1, 1));
+        // CPU pixels are released immediately upon GPU upload while dimensions
+        // and generations stay intact.
+        assert!(!previews.thumbs[&p1.path].has_pixels());
+        assert!(!previews.edited[&p1.id].has_pixels());
+        assert_eq!(previews.thumbs[&p1.path].size(), [4, 4]);
         let first_id = gpu.preview_texture(&p1, &previews).unwrap().id();
 
-        // Unchanged revision reuses the exact TextureHandle.
-        gpu.sync_previews(&ctx, &previews);
+        // Unchanged revision reuses the exact TextureHandle without CPU pixels.
+        gpu.sync_previews(&ctx, &mut previews);
         assert_eq!(gpu.preview_texture(&p1, &previews).unwrap().id(), first_id);
 
         // Replacing edited preview drops the old handle on prune and uploads a new one on sync.
         previews.insert_edited(p1.id, &im);
+        assert!(previews.edited[&p1.id].has_pixels());
         gpu.prune_previews(&previews);
         assert_eq!(gpu.preview_counts(), (1, 0));
-        gpu.sync_previews(&ctx, &previews);
+        gpu.sync_previews(&ctx, &mut previews);
         assert_eq!(gpu.preview_counts(), (1, 1));
+        assert!(!previews.edited[&p1.id].has_pixels());
         assert_ne!(gpu.preview_texture(&p1, &previews).unwrap().id(), first_id);
+
+        // Screen preview and Loupe zoom region release CPU pixels on upload too.
+        let mut screen_buf = RgbBuffer::from_rgb_image(&im, 1);
+        let screen_key = (p1.id, p1.path.clone(), 512, 0);
+        let screen_id = gpu.screen_texture(&ctx, &screen_key, &mut screen_buf).id();
+        assert!(!screen_buf.has_pixels());
+        assert_eq!(
+            gpu.screen_texture(&ctx, &screen_key, &mut screen_buf).id(),
+            screen_id
+        );
+
+        let mut zoom_buf = RgbBuffer::from_rgb_image(&im, 1);
+        let zoom_id = gpu.zoom_texture(&ctx, &mut zoom_buf).id();
+        assert!(!zoom_buf.has_pixels());
+        assert_eq!(gpu.zoom_texture(&ctx, &mut zoom_buf).id(), zoom_id);
 
         // Forgetting a photo drops its edited GPU handle without needing ctx.
         previews.forget(p1.id);

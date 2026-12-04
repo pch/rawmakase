@@ -36,12 +36,13 @@ impl ThumbnailTextures {
     }
 
     /// Returns the cached GPU texture for tile `id` / `buffer`, uploading it
-    /// with `TextureOptions::LINEAR` when absent or superseded.
+    /// with `TextureOptions::LINEAR` when absent or superseded and immediately
+    /// releasing `buffer`'s CPU pixels so tiles are not held twice in memory.
     pub(in crate::app) fn texture(
         &mut self,
         ctx: &egui::Context,
         id: &str,
-        buffer: &RgbBuffer,
+        buffer: &mut RgbBuffer,
     ) -> &egui::TextureHandle {
         let generation = buffer.generation();
         let needs_upload = self
@@ -49,12 +50,17 @@ impl ThumbnailTextures {
             .get(id)
             .is_none_or(|(cached, _)| *cached != generation);
         if needs_upload {
+            debug_assert!(
+                buffer.has_pixels(),
+                "thumbnail tile pixels released before GPU upload"
+            );
             let color = egui::ColorImage::from_rgb(buffer.usize_size(), buffer.pixels());
             let texture = ctx.load_texture(
                 format!("{}-{}", self.kind.texture_prefix(), id),
                 color,
                 egui::TextureOptions::LINEAR,
             );
+            buffer.release_pixels();
             self.textures.insert(id.to_owned(), (generation, texture));
         }
         &self.textures.get(id).expect("inserted above").1
@@ -108,13 +114,24 @@ mod tests {
             )],
         );
         let first_id = match thumbs.tile("p1") {
-            Tile::Picture(buf) => gpu.texture(&ctx, "p1", buf).id(),
+            Tile::Picture(buf) => {
+                assert!(buf.has_pixels());
+                let id = gpu.texture(&ctx, "p1", buf).id();
+                // CPU pixels are released right after GPU upload while budget
+                // size and generation remain intact.
+                assert!(!buf.has_pixels());
+                assert_eq!(buf.rgba_bytes(), 16 * 16 * 4);
+                id
+            }
             _ => panic!("expected picture"),
         };
         assert_eq!(gpu.len(), 1);
-        // Same generation reuses the exact TextureHandle without re-uploading.
+        // Same generation reuses the exact TextureHandle without CPU pixels.
         let same_id = match thumbs.tile("p1") {
-            Tile::Picture(buf) => gpu.texture(&ctx, "p1", buf).id(),
+            Tile::Picture(buf) => {
+                assert!(!buf.has_pixels());
+                gpu.texture(&ctx, "p1", buf).id()
+            }
             _ => panic!("expected picture"),
         };
         assert_eq!(same_id, first_id);

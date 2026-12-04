@@ -60,6 +60,17 @@ impl RgbBuffer {
         &self.pixels
     }
 
+    pub(in crate::app) fn has_pixels(&self) -> bool {
+        !self.pixels.is_empty()
+    }
+
+    /// Drops the CPU pixel bytes once the UI adapter has uploaded them to a GPU
+    /// texture, keeping `size` and `generation` so layout, cache budgets and
+    /// eviction stay unchanged without holding a duplicate CPU copy.
+    pub(in crate::app) fn release_pixels(&mut self) {
+        self.pixels = Vec::new();
+    }
+
     pub(in crate::app) fn generation(&self) -> u64 {
         self.generation
     }
@@ -72,7 +83,7 @@ impl RgbBuffer {
 
 /// A plain 8-bit unmultiplied RGBA image buffer (4 bytes per pixel).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(in crate::app) struct RgbaBuffer {
+pub(crate) struct RgbaBuffer {
     size: [usize; 2],
     pixels: Vec<u8>,
 }
@@ -89,6 +100,25 @@ impl RgbaBuffer {
         Self {
             size,
             pixels: vec![0; size[0] * size[1] * 4],
+        }
+    }
+
+    /// Expands packed 8-bit RGB bytes (`width * height * 3`) into an opaque
+    /// 8-bit RGBA buffer (`[r, g, b, 255]`) off the UI thread.
+    pub(in crate::app) fn from_rgb(size: [u32; 2], rgb: &[u8]) -> Self {
+        let count = size[0] as usize * size[1] as usize;
+        debug_assert_eq!(
+            rgb.len(),
+            count * 3,
+            "RGB input byte length must match dimensions"
+        );
+        let mut pixels = Vec::with_capacity(count * 4);
+        for &[r, g, b] in rgb.as_chunks::<3>().0 {
+            pixels.extend_from_slice(&[r, g, b, 255]);
+        }
+        Self {
+            size: [size[0] as usize, size[1] as usize],
+            pixels,
         }
     }
 
