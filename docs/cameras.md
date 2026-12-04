@@ -183,8 +183,10 @@ master of 2026-10-02). For 15 bodies Adobe's value alone left the render more th
 `sample`: the Fujifilm X-H2 (0.40 EV darker in Camera Raw), X-T30 II (0.38 darker), X-S10,
 X-S20, X-T5 and X100VI, the Canon PowerShot G5 X Mark II, the Nikon D500,
 D5600, D850 and Z 7, the Olympus PEN-F, the Pentax K-70 and the Sony RX100 VII, and since the exposure shift is
-followed, the Fujifilm X-H2S (0.14 darker at DR200). The Sony A7 V row is
-fitted too: its Adobe DNG is 16-bit, so its white level does not compare with LibRaw's.
+followed, the Fujifilm X-H2S (0.14 darker at DR200). The Sony A7 V row
+was fitted too while LibRaw decoded it. RAWmakase's own decoder takes Adobe's
+white level for its compressed raws, so the row holds Adobe's 0.35 again: it
+matches Camera Raw 19.0 within 0.01 EV on lossless and compressed raws alike.
 Camera Raw renders most of those Fujifilm bodies darker than their baseline explains,
 for a reason not found yet.
 
