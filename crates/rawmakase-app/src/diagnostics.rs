@@ -530,7 +530,7 @@ fn macos_product_version(plist: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn macos_version() -> Option<String> {
+fn macos_version() -> Option<String> {
     let plist = std::fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist").ok()?;
     macos_product_version(&plist)
 }

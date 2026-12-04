@@ -7,6 +7,43 @@ description = "A fast, non-destructive RAW photo developer"
 license.workspace = true
 repository = "https://github.com/pch/rawmakase"
 
+[features]
+default = ["egui"]
+# Desktop egui/eframe UI frontend and window-bound adapters. Building with
+# `--no-default-features` produces the desktop CLI without linking egui,
+# eframe, winit, rfd, or GUI fastframe crates.
+egui = [
+    "dep:eframe",
+    "dep:egui_extras",
+    "dep:winit",
+    "dep:rfd",
+    "dep:fastframe-text",
+    "dep:fastframe-fonts",
+    "dep:fastframe-icons",
+    "dep:fastframe-titlebar",
+    "dep:fastframe-theme",
+    "dep:block2",
+    "dep:dispatch2",
+    "dep:objc2-app-kit",
+    "dep:objc2-core-graphics",
+    "dep:objc2-quartz-core",
+    "dep:wayland-backend",
+    "dep:wayland-client",
+    "dep:wayland-protocols",
+]
+
+[[example]]
+name = "titlebar_probe"
+required-features = ["egui"]
+
+[[example]]
+name = "preview_benchmark"
+required-features = ["egui"]
+
+[[example]]
+name = "stand_in_benchmark"
+required-features = ["egui"]
+
 # The control protocol and its command-line client build on their own, without
 # the app's GUI, GPU or native libraries.
 [workspace]
@@ -111,18 +148,18 @@ clap.workspace = true
 # the shell's known folders on Windows. Already in the build through
 # fastframe.
 directories = "6"
-eframe = { version = "=0.36.2", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"] }
+eframe = { version = "=0.36.2", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"], optional = true }
 # eframe's windowing, to run its event loop (see app::run). Where a Wayland
 # compositor leaves decorations to the app (GNOME), winit draws an
 # Adwaita-style title bar instead of a bare grey frame (#754). Compositors
 # that draw their own, or none (KDE, Hyprland, Sway), are unaffected.
-winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
+winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"], optional = true }
 # eframe reports a failure to open the window through log (see app::run).
 log = "0.4"
 # The user's keymap.toml, edited in place so its comments, its order and the
 # entries this release doesn't know survive a change (app::shell::keymap::file).
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
-rfd = "0.18"
+rfd = { version = "0.18", optional = true }
 # The folders of the files Edit In sent to an editor, watched for its saves
 # (app::edit_in::watch); already in the build through fastframe-theme.
 notify = "8.2"
@@ -134,13 +171,13 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # Shared egui app foundation (github.com/crmne/fastframe). Not on crates.io
 # yet: pin a tag and update it deliberately.
 fastframe-update = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1", version = "0.17.1" }
-fastframe-text = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1", version = "0.17.1", features = ["watch"] }
-fastframe-fonts.workspace = true
-fastframe-icons = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1", version = "0.17.1" }
+fastframe-text = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1", version = "0.17.1", features = ["watch"], optional = true }
+fastframe-fonts = { workspace = true, optional = true }
+fastframe-icons = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1", version = "0.17.1", optional = true }
 # The SVG loader behind the icons, at eframe's egui version.
-egui_extras = { version = "0.36", default-features = false, features = ["svg"] }
-fastframe-titlebar = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1", version = "0.17.1" }
-fastframe-theme = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1", version = "0.17.1" }
+egui_extras = { version = "0.36", default-features = false, features = ["svg"], optional = true }
+fastframe-titlebar = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1", version = "0.17.1", optional = true }
+fastframe-theme = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1", version = "0.17.1", optional = true }
 
 # Native quit handling and display color management (src/platform/).
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -150,11 +187,11 @@ apple-native-keyring-store = { version = "1", features = ["keychain"] }
 security-framework = "3.7"
 objc2.workspace = true
 # The title bar's event monitor (src/platform/titlebar.rs).
-block2 = "0.6"
-dispatch2 = "0.3"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSApplication", "NSCell", "NSEvent", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSResponder", "NSScreen", "NSView", "NSWindow", "objc2-quartz-core"] }
-objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColorSpace"] }
-objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-graphics"] }
+block2 = { version = "0.6", optional = true }
+dispatch2 = { version = "0.3", optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSApplication", "NSCell", "NSEvent", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSResponder", "NSScreen", "NSView", "NSWindow", "objc2-quartz-core"], optional = true }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColorSpace"], optional = true }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-graphics"], optional = true }
 # The Trash (src/platform/trash/macos.rs): NSFileManager's trashItemAtURL,
 # and URLForDirectory for whether a volume has one; a drive's name for the
 # Folders panel (src/platform/volume.rs): NSURLVolumeNameKey; the region's
@@ -180,15 +217,15 @@ libc.workspace = true
 # Extensions' secret settings (src/platform/credentials.rs): the Secret
 # Service over D-Bus, in Rust, on the zbus and async-io the title bar builds.
 zbus-secret-service-keyring-store = { version = "1", features = ["rt-async-io-crypto-rust"] }
-wayland-backend = { version = "0.3", features = ["client_system"] }
-wayland-client = "0.31"
-wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-backend = { version = "0.3", features = ["client_system"], optional = true }
+wayland-client = { version = "0.31", optional = true }
+wayland-protocols = { version = "0.32", features = ["client", "staging"], optional = true }
 
 # Linux draws its interface with the bundled Inter (src/app/mod.rs,
 # INTERFACE_FACE): fontconfig's system-ui is often a soft metric-compatible
 # fallback. macOS and Windows use their own interface face and leave it out.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-fastframe-fonts = { workspace = true, features = ["inter"] }
+fastframe-fonts = { workspace = true, features = ["inter"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 # Extensions' secret settings (src/platform/credentials.rs): the Credential

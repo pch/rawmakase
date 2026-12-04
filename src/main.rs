@@ -343,7 +343,7 @@ mod interrupt {
 /// Started from the Start menu there is no console to print a failure to, so
 /// the app would vanish without a word. The failure may come at startup or, as a
 /// panic, later on.
-#[cfg(windows)]
+#[cfg(all(windows, feature = "egui"))]
 fn show_error(error: &anyhow::Error) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
@@ -785,12 +785,23 @@ fn main() -> Result<()> {
             );
         }
         None => {
-            let run = rawmakase::app::run(a.path, launch, libraries.clone());
-            #[cfg(windows)]
-            if let Err(e) = &run {
-                show_error(e);
+            #[cfg(feature = "egui")]
+            {
+                let run = rawmakase::app::run(a.path, launch, libraries.clone());
+                #[cfg(windows)]
+                if let Err(e) = &run {
+                    show_error(e);
+                }
+                run?;
             }
-            run?;
+            #[cfg(not(feature = "egui"))]
+            {
+                let _ = a.path;
+                anyhow::bail!(
+                    "This binary was built without the `egui` desktop UI feature; \
+                     pass a CLI subcommand or rebuild with `--features egui`."
+                );
+            }
         }
     }
     Ok(())

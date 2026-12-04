@@ -12,7 +12,7 @@
 // Re-export lower workspace domain crates at the crate root so paths stay
 // consistent across the workspace.
 pub use rawmakase_catalog::catalog;
-pub use rawmakase_cli::{commands, environment, render_command, thumbnail};
+pub use rawmakase_cli::{environment, thumbnail};
 pub use rawmakase_decode::ai::cache as ai_cache;
 pub use rawmakase_decode::dev::{decode_dump, fingerprint, half_check};
 pub use rawmakase_decode::{camera_look, color_management, decode_cache, libraries, photo, raw};

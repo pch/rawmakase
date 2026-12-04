@@ -14,7 +14,8 @@ point only down:
 
 ```mermaid
 flowchart TD
-    app["rawmakase (app, CLI)"]
+    app["rawmakase (egui UI, desktop CLI)"]
+    appcore["rawmakase-app (headless desktop core)"]
     cli["rawmakase-cli (headless CLI)"]
     core["rawmakase-core (the library)"]
     export[rawmakase-export]
@@ -47,9 +48,10 @@ flowchart TD
     hdrmerge[rawmakase-hdr-merge]
     pano[rawmakase-pano]
 
-    app --> export & decode & catalog & engine & interop & model & editing
-    app --> ctl & denoise & fs & exthost & hdrmerge & pano & cli
+    app --> appcore & cli & ctl
     app -->|render, render-batch| core
+    appcore --> export & decode & catalog & engine & interop & model & editing
+    appcore --> denoise & fs & exthost & hdrmerge & pano & cli
     cli --> core & export & decode & denoise & engine & fs & inference & install & interop & model & pack & protocol & s3
     s3 --> cancel
     core --> export & editing
@@ -98,7 +100,8 @@ the app, runs them, and `scripts/deps-crates.txt` keeps them out.)
 | `rawmakase-tiff` | The bounded TIFF reader DNGs and RAW containers use; no RAW knowledge | Everything |
 | `rawmakase-fs` | What moving a user's file needs of the file system, policy-free: exclusive renames, file ids, exact listings, name comparison, containment, volume facts and a copy's steps, one file per system, with the unsafe system calls the model used to hold. The catalog's file operations and the app's Trash use it | Every other workspace crate; the value, file-format, rendering, decoding and export crates never reach it |
 | `rawmakase-core` | The library other apps link ([guide](embedding.md), [plan](embedding-plan.md)): a `Context` built from values, which makes the libraries and caches, the operations on a photo (open, decode, edit, render, on the GPU with a `gpu-*` feature, and export with the `export` feature, running AI Denoise with `ai-denoise` through a service the context makes and the app owns), and one `Error` whose `ErrorKind` comes from the crates' typed causes | Every crate under it (none depends on it), the app crate (whose command line is written over it, and whose desktop never uses it), the GUI, the extension host, the selection models |
-| `rawmakase-cli` | The standalone headless CLI binary (`rawmakase-cli`) and shared headless CLI library (`environment`, `preferences`, `render_command`, `commands`, `thumbnail`): `render`, `render-batch`, `import-profiles`, `import-lens-profiles`, `lensfun`, `inspect`, `install-model` and `thumbnail` on photo files without opening a catalog or window. Re-exported by the desktop crate, which adds `--catalog` and legacy sidecar callbacks. Server mode is the binary's alone: `captured_job` (a request captured once into an immutable job and its digests, and the job's execution), `memory` (per-job reservations under a hard limit), `safe_path` (local inputs under allow-listed roots, symlinks refused) and `server` (`serve` over HTTP, `worker` over stdin, admission and drain); S3 profiles and policy are its, the protocol `rawmakase-s3`'s | The desktop app crate, the GUI/windowing stack (`eframe`, `egui`, `winit`, `rfd`, GUI `fastframe-*`), `rawmakase-catalog` (SQLite), `rawmakase-editing`, extensions, selection models, merge tools and C imaging libraries (keeps `wgpu` linked through the engine) |
+| `rawmakase-app` | The headless desktop core and window-free desktop services: `AppCore` (`&mut` state, `LibraryCore`, `Document`/`EditSession`, Develop edit entry points, worker/task orchestration, event dispatch, undo/command core, work/shutdown table, two-tier `tick(HostState) -> TickSchedule`, extensions host runtime, and CPU/GPU-lease preview workers) plus window-free OS and catalog services (`platform`, `session`, `catalog_environment`, `catalog_session`, `merge_hdr`, `merge_pano`, `diagnostics`, `updates`, and `build_info::VERSION` propagated from the root desktop package). Designed to be driven directly by any desktop frontend (`egui` on Linux/Windows/macOS or a future native macOS frontend) without FFI/IPC boilerplate inside the crate | `egui`, `eframe`, `winit`, `rfd`, `emath`, `ecolor`, GUI `fastframe-*` crates (`fastframe-update` stays allowed), `wayland-*`, `objc2-app-kit`, bundled extension binaries, selection models, remote worker, and C imaging libraries |
+| `rawmakase-cli` | The standalone headless CLI binary (`rawmakase-cli`) and shared headless CLI library (`environment`, `preferences`, `render_command`, `commands`, `thumbnail`): `render`, `render-batch`, `import-profiles`, `import-lens-profiles`, `lensfun`, `inspect`, `install-model` and `thumbnail` on photo files without opening a catalog or window. Re-exported by the desktop crate, which adds `--catalog` and legacy sidecar callbacks. Server mode is the binary's alone: `captured_job` (a request captured once into an immutable job and its digests, and the job's execution), `memory` (per-job reservations under a hard limit), `safe_path` (local inputs under allow-listed roots, symlinks refused) and `server` (`serve` over HTTP, `worker` over stdin, admission and drain); S3 profiles and policy are its, the protocol `rawmakase-s3`'s | The desktop app crates (`rawmakase`, `rawmakase-app`), the GUI/windowing stack (`eframe`, `egui`, `winit`, `rfd`, GUI `fastframe-*`), `rawmakase-catalog` (SQLite), `rawmakase-editing`, extensions, selection models, merge tools and C imaging libraries (keeps `wgpu` linked through the engine) |
 | `rawmakase-s3` | A policy-free S3 client over `rusty-s3` and `ureq`: a profile's endpoint, bucket and credentials; single `PUT` and multipart uploads as separate state machines (composite part checksums, the `<Error>` a 200 can carry, abort on failure or cancel), `If-None-Match: *` no-clobber refused where a profile lacks it, a lost response resolved by `HEAD`, and `If-Match` source reads | Everything but `rawmakase-cancel` |
 | `rawmakase-cancel` | `Cancel`, the borrowed request to stop long-running work, which its owner's flag sets: every crate that does such work takes one, and owners keep their flags. Work that stops returns its `Cancelled`, so a caller tells a cancelled job from a failed one by type | Everything |
 | `rawmakase-pack` | `PinnedFile`, a file a release pins by size and SHA-256 and where it is fetched from, the receipt that says a folder's copies were checked, and whether a folder holds a pack: shared by the installer, which must not reach ONNX Runtime, and by what runs the models (inference, the selection models, AI Denoise, the AI masks extension), which must not reach the edit model | Everything |
@@ -225,139 +228,95 @@ the same on either side; parsing, persistence and rendering never import the
 desktop UI. Inside the app crate, `scripts/deps.py` checks the same direction
 between top-level modules (see [boundaries](#boundaries-to-preserve)).
 
-### `rawmakase-core` vs. the desktop orchestration layer
+### `rawmakase-core` vs. `rawmakase-app` (the headless desktop core)
 
 `crates/rawmakase-core` remains the narrow third-party embedding library
 ([embedding plan](embedding-plan.md)): value-configured, synchronous, and
-focused on opening, decoding, editing, rendering and exporting photos. The
-desktop orchestration layer under `src/app/` (eventually extracted as
-`rawmakase-app`) is a **parallel desktop layer** built over the same workspace
-crates below `app` — not a replacement for `rawmakase-core`. It owns desktop
-workflow orchestration that third-party embedders do not share: catalogs,
-4-lane preview rendering, staged photo opens, extensions, and the local control
-socket.
+focused on opening, decoding, editing, rendering and exporting photos.
+`crates/rawmakase-app` is a **parallel headless desktop core** built over the
+same workspace crates below `app` — not a replacement for `rawmakase-core`. It
+owns desktop workflow orchestration that third-party embedders do not share:
+catalogs, 4-lane preview rendering, staged photo opens, extensions, and the
+local control socket.
 
-The target layering above the workspace domain crates is:
+The layering above the workspace domain crates is:
 
 1. **Catalog-free headless layer** (`crates/rawmakase-cli`, zero GUI, zero
-   `rawmakase-catalog`): `environment`, `preferences`, `thumbnail`, `commands`,
-   and `render_command` (with catalog/sidecar lookups passed in by the desktop
-   binary), plus the root crate's `session` and `denoise_command`.
-2. **Window-free catalog layer** (zero GUI, links `rawmakase-catalog`, shared
-   by the desktop app and desktop CLI subcommands): `catalog_environment`,
-   `catalog_session`, `catalog_command`, `merge_hdr`, `merge_pano`,
-   `merge_command`, and `pano_command`.
-3. **Window-free desktop core** inside `src/app/`, anchored by `AppCore`
-   (`src/app/core.rs`, wrapped by `Editor { core: AppCore, ... }`) and ratcheted
-   by `scripts/deps-app-core.txt` (116 files) and `scripts/deps.py check`. Listed
-   files — including all of their `#[cfg(test)]` items (inline spans and
-   out-of-line test files resolved through `#[path]`) — may only import from and
-   `impl` types defined in listed files and layers below `app`, and must never
-   reach `egui`, `eframe`, `winit`, `rfd`, GUI `fastframe-*` crates
-   (`fastframe-update` stays allowed), or window-bound platform adapters.
-   Unlisted files may not `impl` types defined in listed files (preventing
-   future orphan-rule `E0116` violations when listed files move into a separate
-   crate). Non-drawing state types, data models and worker/runtime structs
-   inside the ratchet include:
-   - host clock/scheduling and `Wake` routing (`shell::host`), close guard
-     (`shell::close`), dialog runner, keymap, state types for chrome, lights
-     and workspace panel layout (`shell::chrome`, `shell::lights_state`,
-     `crate::session::{PanelLayout, Tabbed}`), messages state
-     (`shell::messages_state`), undo log (`shell::undo_log`), foreground
-     activity (`activity`), update checker (`shell::updates_state`), and
-     command/automation payload types and hub state (`shell::commands::types`,
-     `shell::automation::hub`);
-   - environment services, preset/look/profile-menu data and bulk import
-     progress (`presets::data`, `presets::menu_choices`, `presets::bulk_import_state`,
-     `looks::data`), community profile downloads (`develop::profile_download_state`),
-     settings transfer data (`develop::settings_transfer_state`), gesture leases
-     (`develop::gestures`), and shared parameter helpers (`develop::ops`);
-   - background workers and typed event/task infrastructure (`worker::{mod,
-     loader, renderer, reference, latest, editable_preview}`, `task::{mod,
-     lifecycle}`, `develop::{autosave, vectorscope, hdr_preview, hdr_histogram,
-     curve_histogram, stand_in, lensfun, model_installer, ai_denoise_state}`,
-     `develop::tools::subject_mask::worker`, `presets::thumbnails`,
-     `library::{preview_build_worker, editable_previews_worker, sidecar_writer,
-     availability, textures, screen, outbox, refusal}`, `edit_in::watch`,
-     `export::naming::read`, `file_ops::import::scan`), plus window-free worker
-     payload modules (`catalog::types`, `edit_in::types`, `file_ops::types`,
-     `merge_hdr::types`, `merge_pano::types`, `extensions::types`,
-     `develop::tools::{ai_remove_types, subject_mask::types}`);
-   - the full extensions host runtime (`extensions::{host, destinations,
-     devices, mask_generator, retouch_generator, secrets, types}`);
-   - plain CPU-buffer and geometry value types (`keymap::KeyCode`/`Mods`,
-     `image_buffer::{RgbBuffer, RgbaBuffer, PackedRgba, Rect2}`,
-     `view::{zoom::Zoom, backdrop_choice::Backdrop}`,
-     `display_profile::DisplayProfile`, and
-     `develop::tools::overlay_scene::OverlayScene`) instead of `egui` input,
-     geometry, painter or texture handles;
-   - per-consumer Library preview and screen demand slots
-     (`library::textures::PreviewSlot::{Grid, Filmstrip, Loupe, Survey,
-     Compare}`, `library::screen::ScreenSlot::{Compare, Survey}`), unioned
-     inside `PreviewTextures` and `ScreenPreviews` so independent UI views
-     update or clear their own visible sets without clobbering peer consumers,
-     while preserving `shown_at_once`, `request_ahead` and one-frame-lag
-     compensation.
-4. **Desktop UI frontend**: `egui`/`eframe` panels, dialogs, viewport and
-   Library drawing, thin input/texture/painter adapters (`shell::frame_keys`,
-   `library::texture_cache`, `presets::thumbnail_textures`,
-   `develop::tools::live_brush_textures`, `develop::tools::overlay::paint_scene`),
-   `Editor` orchestration adapters, and `window_platform` adapters driving the
-   desktop core.
-
-#### Phase 6 mechanical-extraction handoff
-
-The 116-file `scripts/deps-app-core.txt` closure is bidirectionally closed
-(including all `#[cfg(test)]` modules and orphan-rule `impl` checks) so its
-files do not reach any GUI crate or unlisted `src/app/` file. Extracting a
-standalone `crates/rawmakase-app` crate in Phase 6 has three explicit remaining
-prerequisites:
-
-1. **Root-crate window-free dependencies:** listed files directly import
-   window-free modules that still live in the root `rawmakase` crate rather
-   than a workspace crate below `app` — specifically `platform` (`clock`,
-   `credentials`, `memory`, `menu`, `volume`), `session`,
-   `catalog_environment`, `catalog_session`, `merge_hdr`, `merge_pano`,
-   `diagnostics`, and `updates`, which in turn transitively reference
-   `platform::network` (from `catalog_session`) and `wayland_in` (from
-   `diagnostics`). Phase 6 must either extract these shared window-free modules
-   into workspace crate(s) below `rawmakase-app` or move them with it.
-2. **Core orchestration still on `Editor` and `Library`:** extracting the
-   current 116-file closure alone would yield a state-and-workers crate rather
-   than the full headless `&mut` + `tick(HostState)` desktop core crate. Core
-   non-drawing orchestration still lives in unlisted `impl Editor` modules and
-   on `Library`:
-   - `Editor::tick` and both tick tiers (`src/app/shell/workspace.rs`),
-   - worker event dispatch (`src/app/events.rs`),
-   - `Document` including its `EditSession` (`src/app/develop/state.rs`),
-   - Develop edit entry points (`src/app/develop/editing.rs`),
-   - undo/redo dispatch (`src/app/shell/undo.rs`),
-   - command execution (`src/app/shell/commands.rs`),
-   - the work and shutdown policy table (`src/app/work.rs`),
-   - batch sync (`src/app/library/sync.rs`), and
-   - `Library` itself (`src/app/library/mod.rs`), which owns `CatalogSession`,
-     selection, and both demand-slot owners while still holding `egui::Context`,
-   alongside `egui`-side view state (`ViewState`, `PreviewState`, Develop
-   adjustment panels, and modal/dialog workflows in `catalog`, `export`,
-   `file_ops`, `edit_in`, `merge_hdr`, `merge_pano`, `preferences`, and
-   `extensions::page`). Moving these remaining orchestration modules onto
-   `AppCore` (and dropping `egui::Context` from `Library`) can proceed
-   incrementally under the existing `deps-app-core.txt` ratchet without
-   changing the boundary rules.
-3. **Package version, bundled manifests, and test-fixture paths:** workspace
-   crates carry `version = "0.1.0"` while the root desktop binary is `0.11.0`.
-   Moving files that call `env!("CARGO_PKG_VERSION")` into a lower crate would
-   silently change the reported app version at `src/app/extensions/host.rs`
-   (`app_version()` extension manifest compatibility checks),
-   `src/app/library/sidecar_writer.rs` (XMP `CreatorTool`),
-   `src/app/library/map/fetch.rs` (tile User-Agent),
-   `src/app/shell/crash_log.rs`, `src/updates.rs`, `src/merge_hdr.rs`,
-   `src/merge_pano.rs`, and `src/diagnostics.rs`. Phase 6 must supply the
-   desktop release version from the binary crate (and pin it with a regression
-   test like `exports_name_this_release` in `src/lib.rs`), and update relative
-   `include_str!("../../../extensions/...")` paths in
-   `src/app/extensions/host.rs` as well as `CARGO_MANIFEST_DIR` test-fixture
-   paths (such as `src/app/worker/loader.rs`).
+   `rawmakase-catalog`, zero `rawmakase-app`): `environment`, `preferences`,
+   `thumbnail`, `commands`, and `render_command` (with catalog/sidecar lookups
+   passed in by the desktop binary), plus `denoise_command` in the root crate.
+2. **Headless desktop core and window-free services** (`crates/rawmakase-app`,
+   zero GUI, zero windowing/Wayland/AppKit):
+   - **Window-free services** re-exported by the root crate for both desktop
+     frontends and desktop CLI subcommands: `platform` (`clock`, `credentials`,
+     `locale`, `memory`, `menu`, `network`, `open_with`, `reveal`, `trash`,
+     `volume`, `web`), `session`, `catalog_environment`, `catalog_session`,
+     `merge_hdr`, `merge_pano`, `diagnostics`, `updates`, and `build_info`
+     (`build.rs` propagates the root desktop release version into
+     `build_info::VERSION` / `SOFTWARE` so XMP `CreatorTool`, extension
+     compatibility checks, User-Agent strings, diagnostics, crash logs and
+     updates report the desktop release rather than the crate's `0.1.0`, pinned
+     by `tests::app_core_reports_this_release` in `src/lib.rs`).
+   - **Complete headless `AppCore` orchestration** (`app/core.rs`, wrapped by
+     `Editor { core: AppCore, ... }` in the `egui` frontend):
+     - `LibraryCore` (`app/library/core.rs` and its 18 headless library modules,
+       including `sync.rs`, selection, filtering, facets, smart collections,
+       stacks, import stacks, quick collections, availability, sidecar writer,
+       preview/editable-preview builders, map tiles, and per-consumer demand
+       slots `PreviewSlot` / `ScreenSlot` with zero `egui::Context`);
+     - `Document` / `EditSession` (`app/develop/document.rs`), Develop edit
+       entry points (`app/develop/editing_core.rs`), gesture leases
+       (`app/develop/gestures.rs`), and shared parameter helpers
+       (`app/develop/ops.rs`);
+     - worker event dispatch (`app/events_core.rs`), cross-module undo log and
+       core undo dispatch (`app/shell/undo_log.rs`, `app/shell/undo_core.rs`),
+       command/automation payload types, hub and core command execution
+       (`app/shell/commands/types.rs`, `app/shell/commands_core.rs`,
+       `app/shell/automation/hub.rs`), the work/shutdown policy table
+       (`app/work_core.rs`), and two-tier headless `AppCore::tick(HostState) ->
+       TickSchedule` orchestration (`app/tick.rs`);
+     - host clock/scheduling and `Wake` routing (`shell::host`), close guard
+       (`shell::close`), dialog intents and `DialogRunner` trait, keymap,
+       chrome/lights/messages/updates state, foreground activity, environment
+       services, preset/look/profile-menu data and bulk import progress,
+       community profile downloads, settings transfer state, the full
+       extensions host runtime (`extensions::{host, destinations, devices,
+       mask_generator, retouch_generator, secrets, types}`), background workers
+       (`worker::{mod, loader, renderer, reference, latest, editable_preview}`,
+       `task::{mod, lifecycle}`, `autosave`, `vectorscope`, `hdr_preview`,
+       `hdr_histogram`, `curve_histogram`, `stand_in`, `lensfun`,
+       `model_installer`, `ai_denoise_state`, `subject_mask::worker`,
+       `presets::thumbnails`, `edit_in::watch`, `export::naming::read`,
+       `file_ops::import::scan`), and plain CPU-buffer/geometry value types
+       (`image_buffer`, `view::{zoom, backdrop_choice}`, `display_profile`,
+       `overlay_scene`).
+   - **Automated boundary and API guardrails:**
+     - `scripts/deps-crates.txt` and `scripts/crate-closures.sh` verify that
+       `rawmakase-app` never gains `egui`, `eframe`, `winit`, `rfd`, `emath`,
+       `ecolor`, GUI `fastframe-*` (`fastframe-update` stays allowed),
+       `wayland-*`, `objc2-app-kit`, bundled extensions, selection models, or C
+       imaging libraries, and that no lower crate depends on `rawmakase-app`.
+     - `scripts/deps.py check` (`check_app_crate`) scans every `.rs` file in
+       `crates/rawmakase-app/src/` (production and test code) to reject GUI
+       crates, `window_platform`, and `session.rs` reaching catalog/editing
+       crates.
+     - `scripts/public-api.py` checks `crates/rawmakase-app/public-api.txt`
+       (root module listing, total public item budget, and zero forbidden GUI
+       or windowing types in the public API).
+3. **Desktop binary and `egui` UI frontend** (root crate `rawmakase`):
+   - Cargo feature `default = ["egui"]`: building `rawmakase` with
+     `--no-default-features` compiles the desktop CLI (catalog, merge,
+     extensions, control, render) with zero GUI or windowing crates (enforced by
+     `scripts/crate-closures.sh` and CI). Launching without a subcommand in a
+     `--no-default-features` build returns a clear error instead of starting a
+     GUI.
+   - Under `#[cfg(feature = "egui")]`: `egui`/`eframe` panels, dialogs,
+     viewport and Library drawing (`LibraryUi` / `LibraryHost`), thin
+     input/texture/painter adapters (`shell::frame_keys`, `shell::presentation`,
+     `library::texture_cache`, `presets::thumbnail_textures`,
+     `develop::tools::live_brush_textures`, `develop::tools::overlay::paint_scene`),
+     `Editor` UI adapters, and `window_platform` (including Linux display-server
+     / Wayland detection `wayland_in`, passed into `diagnostics::System::probe_with_display`).
 
 ## Module ownership
 
@@ -396,15 +355,15 @@ prerequisites:
 | `catalog::db` | The catalog's one connection boundary: an opaque `Db` with checked reads, `snapshot` for consistent reads, `write` as the only way to write, and `with_lightroom` / `with_catalog` for import; statements are `Sql` (portable) or `SqliteSql` (attached catalogs), shape-checked at compile time; values go through the catalog's own `ToValue`/`FromRow` (`catalog::value`) | `mod.rs`, `sql.rs` |
 | `catalog::lightroom` | Read-only Lightroom snapshot import | `mod.rs`, `history.rs` |
 | `catalog::file_ops` | The one owner of changing where a photo or folder is or what it is named, on disk and in the catalog (#370, #556): planning against a snapshot, the refusals, destination conflicts, names, which companion files go with a photo (by `catalog::sidecar`'s candidate rule), the journal, the operation lock, execution and recovery. Names photos from `interop::export_settings::NameTemplate`, the one owner of naming templates. Reaches the file system through its `Disk` seam over `rawmakase-fs`, the Trash through a `Trash` the app passes in | `plan.rs`, `execute.rs`, `recover.rs`, `journal.rs`, `rename.rs`, `tree.rs` |
-| `catalog_session` | The open catalog and the lists read from it, with no window: opening it, reading it again, writes that must keep those lists in step (ratings, descriptive metadata, collections, virtual copies and their names, stacks), behind private fields: the lists and catalog are read through accessors, and the writes that change no list (edits, History, snapshots, camera sequences) are methods of their own, the background reads that fill in capture times and photo info for photos added from folders, the throttled checksum reader, whose results a structural generation guards, its photos as `collection_rules::Entry` values (`entries.rs`), and the query revision: a counter every session write moves, and edits written on other connections move through `note_external_change`, which only `Library::edits_written` calls (autosave directly; Sync and its Undo, batch presets and Auto, and extension proposals through `Library::edits_changed`), so smart collection membership worked out earlier is known to be stale; members are worked out by a background job for a revision and local day (`smart.rs`), and a result for an older one is dropped. Writes by other processes are seen once the catalog is read again. Reading a file's info and capture time is `rawmakase-decode`'s `file_info`, which the backfill calls; `app::library` decides which photos are online and shows the lists | `mod.rs`, `backfill.rs`, `background.rs`, `checksums.rs`, `collections.rs`, `entries.rs`, `smart.rs`, `stacks.rs` |
+| `catalog_session` | The open catalog and the lists read from it, with no window (`crates/rawmakase-app`, re-exported at root): opening it, reading it again, writes that must keep those lists in step (ratings, descriptive metadata, collections, virtual copies and their names, stacks), behind private fields: the lists and catalog are read through accessors, and the writes that change no list (edits, History, snapshots, camera sequences) are methods of their own, the background reads that fill in capture times and photo info for photos added from folders, the throttled checksum reader, whose results a structural generation guards, its photos as `collection_rules::Entry` values (`entries.rs`), and the query revision: a counter every session write moves, and edits written on other connections move through `note_external_change`, which only `LibraryCore::edits_written` calls (autosave directly; Sync and its Undo, batch presets and Auto, and extension proposals through `LibraryCore::edits_changed`), so smart collection membership worked out earlier is known to be stale; members are worked out by a background job for a revision and local day (`smart.rs`), and a result for an older one is dropped. Writes by other processes are seen once the catalog is read again. Reading a file's info and capture time is `rawmakase-decode`'s `file_info`, which the backfill calls; `app::library` decides which photos are online and shows the lists | `crates/rawmakase-app/src/catalog_session/` |
 | `lr_develop` | Best-effort conversion of Lightroom's serialized Develop settings into a recipe, through XMP; below the catalog, so edit resolution can use it | `lr_develop.rs` |
-| `app` | Desktop editor state, UI, dialogs, background task coordination and presentation | Components described below |
-| `platform` | Window-free OS services: the system's credential store extensions' secret settings are kept in (`credentials.rs`, through `keyring-core`), the Linux GVFS filesystem bridge, drives, the file manager, the browser, the program a file is opened in for Edit In (`open_with.rs`), the system Trash file operations get (`trash::SystemTrash`, failing closed, and whether a drive has one; no policy), local dates/locale/memory (`clock`, `locale`, `memory`), and menu action/key-equivalent data (`menu.rs`). Zero GUI or windowing dependencies | `network.rs`, `volume.rs`, `reveal.rs`, `web.rs`, `open_with.rs`, `trash.rs`, `clock.rs`, `locale.rs`, `memory.rs`, `menu.rs` |
-| `window_platform` | Window-bound OS adapters: display color management and HDR headroom (`display.rs`, macOS surface tagging/EDR, Windows profile/DXGI, Wayland color management), macOS AppKit menu transport (`menu.rs`), macOS quit/close-guard wiring (`quit.rs`), macOS title-bar drag/double-click handling (`titlebar.rs`), and the Windows taskbar icon | `mod.rs`, `display.rs`, `menu.rs`, `quit.rs`, `titlebar.rs` |
-| `session` | Persisted `session.json` schema, lenient deserialization, panel/layout data types, preview/cache bounds, and read-only preference helpers (`user_caches`, `user_raw_defaults`, `user_raw_default_choices`, `user_ai_denoise_cache`) shared by the desktop app and CLI subcommands without depending on `app`, `catalog`, or any GUI crate | `session.rs` |
-| `catalog_environment` | Catalog-layer environment handles shared by the desktop app and catalog CLI subcommands: opening catalogs on this computer (`catalogs`) and opening the shared Library preview cache (`previews`). Kept apart from `environment` so catalog-free headless modules never reach `rawmakase-catalog` | `catalog_environment.rs` |
-| `diagnostics` | The system report a bug report asks for (Report an Issue…, `rawmakase system-info`): this build, the system probed once per process and what the window knew, as plain snapshots, with no path, user, file, catalog or profile name | `diagnostics.rs` |
-| `updates` | Release checks and self-update through fastframe-update; the notice itself is in `app` | `updates.rs` |
+| `app` | Desktop core (`crates/rawmakase-app/src/app/`, `AppCore`, `LibraryCore`, `Document`, workers, two-tier `tick`) and `egui` UI frontend (`src/app/`, `Editor`, panels, dialogs, presentation adapters, behind `#[cfg(feature = "egui")]`) | Components described below |
+| `platform` | Window-free OS services (`crates/rawmakase-app`, re-exported at root): the system's credential store extensions' secret settings are kept in (`credentials.rs`, through `keyring-core`), the Linux GVFS filesystem bridge, drives, the file manager, the browser, the program a file is opened in for Edit In (`open_with.rs`), the system Trash file operations get (`trash::SystemTrash`, failing closed, and whether a drive has one; no policy), local dates/locale/memory (`clock`, `locale`, `memory`), and menu action/key-equivalent data (`menu.rs`). Zero GUI or windowing dependencies | `crates/rawmakase-app/src/platform/` |
+| `window_platform` | Window-bound OS adapters (`src/window_platform/`, behind `#[cfg(feature = "egui")]`): display color management and HDR headroom (`display.rs`, macOS surface tagging/EDR, Windows profile/DXGI, Wayland color management), Linux display-server / Wayland detection (`wayland_in` / `linux_display_server`), macOS AppKit menu transport (`menu.rs`), macOS quit/close-guard wiring (`quit.rs`), macOS title-bar drag/double-click handling (`titlebar.rs`), and the Windows taskbar icon | `mod.rs`, `display.rs`, `menu.rs`, `quit.rs`, `titlebar.rs` |
+| `session` | Persisted `session.json` schema, lenient deserialization, panel/layout data types, preview/cache bounds, and read-only preference helpers (`user_caches`, `user_raw_defaults`, `user_raw_default_choices`, `user_ai_denoise_cache`) in `crates/rawmakase-app` (re-exported at root) shared by the desktop app and CLI subcommands without depending on `app`, `catalog`, or any GUI crate | `crates/rawmakase-app/src/session.rs` |
+| `catalog_environment` | Catalog-layer environment handles (`crates/rawmakase-app`, re-exported at root) shared by the desktop app and catalog CLI subcommands: opening catalogs on this computer (`catalogs`) and opening the shared Library preview cache (`previews`). Kept apart from `environment` so catalog-free headless modules never reach `rawmakase-catalog` | `crates/rawmakase-app/src/catalog_environment.rs` |
+| `diagnostics` | The system report a bug report asks for (Report an Issue…, `rawmakase system-info`), in `crates/rawmakase-app` (re-exported at root): this build, the system probed once per process (`System::probe_with_display`, taking an optional display-server field from `window_platform`) and what the window knew, as plain snapshots, with no path, user, file, catalog or profile name | `crates/rawmakase-app/src/diagnostics.rs` |
+| `updates` | Release checks and self-update through `fastframe-update` (`crates/rawmakase-app`, re-exported at root); the notice itself is in `app` | `crates/rawmakase-app/src/updates.rs` |
 | `ai_denoise` | AI Denoise's service (`crates/rawmakase-denoise`), shared by the desktop app and the command line: the queue, the worker and its ONNX session, job keys, the finished-result lookup, `AiBase` for export; the library's `AiDenoise` wraps it for `render` and `render-batch`. No egui and no `app`: the open photo's result and the Loupe's loader are `app::develop::ai_denoise`'s, and the app passes the user's cache, the model's folder and the runtime's library in | `lib.rs`, `pack.rs` |
 | `denoise_command` | `rawmakase denoise`, the development command: AI Denoise on one photo, timed and measured (the process's memory through `ps`, Develop's renders while Amount moves), over `ai_denoise::Service`'s public API | `denoise_command.rs` |
 | `model_install` | Installing a model pack (`crates/rawmakase-install`): the app installs AI Denoise's (`ai_denoise::pack`, which files it holds and its folder) on the editor's thread, from the panel. Select Subject's and Sky's are the AI masks extension's | `lib.rs` |
@@ -678,18 +637,19 @@ same rule from the photo's edit record.
 
 ## Desktop composition
 
-`app/mod.rs` owns the `Editor`, initialization and lifecycle, wrapping the
-UI-free `AppCore` (`app/core.rs`) for host clock/scheduling and `Wake` routing,
-close guard, dialog runner, keymap, environment services, messages state, undo
-log, foreground activity, chrome/lights/workspace panels, commands/automation
-hub, extensions runtime (`Host`), update checker, Lensfun and AI Denoise model
-installers, preview/editable preview builders, loader/renderer/reference
-workers, preset/look/profile-menu data, community profile downloads, settings
-transfer state, gesture leases (`GestureLeases`), and plain CPU-buffer workers
-while keeping `egui` texture caches, modal/dialog flows and view state on the
-`Editor` side. `Editor` and `AppCore` fields stay private to `crate::app`. UI
-and workflow methods have visibility limited to the app module, one file per
-tool, workflow or policy. `EditSession` has no outer frame wrapper: every
+`src/app/mod.rs` owns the `egui` `Editor`, presentation wiring and UI-side lifecycle,
+wrapping the headless `rawmakase_app::app::AppCore` (`crates/rawmakase-app/src/app/core.rs`)
+for `LibraryCore`, `Document`/`EditSession`, Develop edit entry points, worker event dispatch,
+undo/command core, work/shutdown policy table, two-tier `tick(HostState) -> TickSchedule`,
+host clock/scheduling and `Wake` routing, close guard, dialog runner, keymap, environment
+services, messages state, undo log, foreground activity, chrome/lights/workspace panels,
+commands/automation hub, extensions runtime (`Host`), update checker, Lensfun and AI Denoise
+model installers, preview/editable preview builders, loader/renderer/reference workers,
+preset/look/profile-menu data, community profile downloads, settings transfer state,
+gesture leases (`GestureLeases`), and plain CPU-buffer workers while keeping `egui` texture
+caches, `LibraryUi`, modal/dialog flows and view state on the `Editor` side. `Editor` fields
+stay private to `crate::app`. UI and workflow methods have visibility limited to the app
+module, one file per tool, workflow or policy. `EditSession` has no outer frame wrapper: every
 mutation enters explicitly through `change_edit`, `replace_edit`, `jump_history`,
 `edit_gesture`, `replace_gesture`, `commit_pointer_draft`, or
 `ensure_aspect_read` (with keyboard and control-command parameter edits sharing
@@ -792,15 +752,17 @@ Some features span several owners; each module's docs describe its part:
   system or a decoder needs it (decoding, `rawmakase-fs`, inference, export's
   memory-mapped font, the extension SDK and host, the app), each block with its
   `SAFETY` note.
-- Keep `eframe`, `egui` and native chooser code in `app`. The CLI must be able to
-  use domain operations without creating an editor or UI context. `render` and
-  `render-batch` are `render_command`, `merge-hdr` is `merge_command` (and
-  `merge_hdr`, which the Library shares), `merge-pano` is `pano_command` and
-  `thumbnail` is `thumbnail` (whose thumbnails the Library shares), which
-  `scripts/deps-closures.txt` keeps from `app`: what the desktop keeps (the session's raw defaults and AI Denoise
-  cache) is read by the binary and passed in. The crate still
-  links its existing GUI dependencies; this is module separation, not a separate
-  headless build feature.
+- Keep `eframe`, `egui`, `winit`, `rfd` and window-bound adapters in the root
+  `rawmakase` crate behind its default `egui` feature. The desktop core lives in
+  `crates/rawmakase-app` with zero GUI or windowing dependencies, and building
+  `rawmakase --no-default-features` compiles the desktop CLI without linking any
+  GUI crate. `render` and `render-batch` are `render_command`, `merge-hdr` is
+  `merge_command` (and `merge_hdr`, which the Library shares), `merge-pano` is
+  `pano_command` and `thumbnail` is `thumbnail` (whose thumbnails the Library
+  shares), which `scripts/deps-closures.txt`, `scripts/deps-crates.txt` and
+  `scripts/crate-closures.sh` keep free of GUI crates and `app`: what the
+  desktop keeps (the session's raw defaults and AI Denoise cache) is read by the
+  binary and passed in.
 - The catalog owns its connection, and only `catalog::db` sees it (issue #341).
   Catalog code reads through `Reads` and writes inside `Db::write` in portable
   SQL (`sql!`), with values in the catalog's own types, so a second backend

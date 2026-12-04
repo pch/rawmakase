@@ -309,9 +309,16 @@ while the server is stopped.
 
 ## Where the code stands
 
-The exit hook (`app/shell/exit.rs`) runs the sequence above (#269, #270, #330). The
-workers it stops, and their order, are the stop steps of the work-policy table in
-`app/work.rs`, which also says what closing waits for. Two
+The headless core exit sequence (`crates/rawmakase-app/src/app/work_core.rs` and
+`AppCore::exit_by`, called by the `egui` exit hook `src/app/shell/exit.rs`) runs
+the sequence above (#269, #270, #330). Worker files listed in the table above
+that belong to the headless core live under `crates/rawmakase-app/src/` (such as
+`crates/rawmakase-app/src/app/worker/`, `app/develop/autosave.rs`,
+`app/library/sidecar_writer.rs`, `app/library/previews/`, `app/extensions/`,
+`catalog_session/`, `platform/`), while UI-specific modal/dialog workers stay
+under `src/app/`. The workers it stops, and their order, are the stop steps of
+the work-policy table in `app/work_core.rs` (extended by `src/app/work.rs`),
+which also says what closing waits for. Two
 writes still happen on the UI thread without a deadline: a Copy Name or metadata
 field being typed in the Library, which the close guard and the exit hook save
 through the catalog session before the edit, and the session file. Neither is

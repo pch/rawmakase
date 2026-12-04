@@ -83,33 +83,22 @@ FORBIDDEN_APP_CORE_CRATES = frozenset({
 FORBIDDEN_APP_CORE_MODULES = frozenset({"window_platform"})
 
 # Top-level root modules whose production code must stay completely free of GUI
-# and windowing crates (`FORBIDDEN_APP_CORE_CRATES`).
+# and windowing crates (`FORBIDDEN_APP_CORE_CRATES`). The other window-free
+# modules (`platform`, `session`, `catalog_environment`, `catalog_session`,
+# `merge_hdr`, `merge_pano`, `diagnostics`, `updates`, and the headless desktop
+# core) now live in `crates/rawmakase-app` and are enforced by Cargo,
+# `scripts/crate-closures.sh`, and `check_app_crate`.
 WINDOW_FREE_MODULES = (
-    # Window-free OS services
-    "platform",
-    # Remaining root-crate catalog-free modules (`environment`, `thumbnail`, and
-    # `render_command` live in `crates/rawmakase-cli`, enforced by Cargo and
-    # `scripts/crate-closures.sh`)
-    "session",
     "denoise_command",
-    # Window-free catalog layer
-    "catalog_environment",
-    "catalog_session",
     "catalog_command",
-    "merge_hdr",
-    "merge_pano",
     "merge_command",
     "pano_command",
-    # Diagnostics, comparison and updates (`fastframe_update` is allowed)
-    "diagnostics",
     "comparison",
-    "updates",
 )
 
 # Catalog-free top-level modules remaining in the root crate whose production
 # code must never directly reference catalog or editing crates.
 CATALOG_FREE_MODULES = (
-    "session",
     "denoise_command",
 )
 
@@ -1772,6 +1761,65 @@ def check_window_free_modules(root=ROOT, src=SRC, report_errors=True):
     return errors
 
 
+def check_app_crate(root=ROOT, report_errors=True):
+    """Ensure every file in `crates/rawmakase-app/src/` (production AND `#[cfg(test)]`)
+    never references GUI/windowing crates (`FORBIDDEN_APP_CORE_CRATES`) or
+    `window_platform`, and that `session.rs` stays free of catalog/editing crates."""
+    app_src = root / "crates" / "rawmakase-app" / "src"
+    if not app_src.is_dir():
+        return []
+    errors = []
+    for path in sorted(app_src.rglob("*.rs")):
+        code = read_stripped(path)
+        rel = path.relative_to(root).as_posix()
+        use_spans = []
+        for pos, end, _is_pub, entries in _extract_use_items(code):
+            use_spans.append((pos, end))
+            line = code.count("\n", 0, pos) + 1
+            for segs, _alias, _is_glob, _leading in entries:
+                if segs and segs[0] in FORBIDDEN_APP_CORE_CRATES:
+                    errors.append(
+                        f"{rel}:{line}: rawmakase-app must not use GUI crate `{segs[0]}`"
+                    )
+                if "window_platform" in segs:
+                    errors.append(
+                        f"{rel}:{line}: rawmakase-app must not reference `window_platform`"
+                    )
+        non_use = list(code)
+        for a, b in use_spans:
+            non_use[a:b] = blank(code[a:b])
+        inline_code = "".join(non_use)
+        for pat in (_FORBIDDEN_INLINE, _FORBIDDEN_EXTERN):
+            for m in pat.finditer(inline_code):
+                line = inline_code.count("\n", 0, m.start()) + 1
+                errors.append(
+                    f"{rel}:{line}: rawmakase-app must not reach GUI crate `{m.group(1)}`"
+                )
+        for m in re.finditer(r"\bwindow_platform\b", inline_code):
+            line = inline_code.count("\n", 0, m.start()) + 1
+            errors.append(
+                f"{rel}:{line}: rawmakase-app must not reference `window_platform`"
+            )
+    # `session.rs` production code stays free of catalog/editing crates.
+    session_rs = app_src / "session.rs"
+    if session_rs.is_file():
+        code = read_stripped(session_rs)
+        excluded = test_spans(code)
+        rel = session_rs.relative_to(root).as_posix()
+        for pat in (_FORBIDDEN_CATALOG_FREE_INLINE, _FORBIDDEN_CATALOG_FREE_EXTERN):
+            for m in pat.finditer(code):
+                if any(start <= m.start() < end for start, end in excluded):
+                    continue
+                line = code.count("\n", 0, m.start()) + 1
+                errors.append(
+                    f"{rel}:{line}: rawmakase-app::session must not reach crate `{m.group(1)}`"
+                )
+    if report_errors:
+        for err in errors:
+            print(err)
+    return errors
+
+
 def check(edges):
     allowed = read_allowed()
     new = sorted(set(edges) - allowed)
@@ -1796,6 +1844,7 @@ def check(edges):
     app_core_errors, app_core_count = check_app_core()
     broken += len(app_core_errors)
     broken += len(check_window_free_modules())
+    broken += len(check_app_crate())
     import ambient  # Imports this module, so it is loaded only here.
 
     broken += ambient.check()

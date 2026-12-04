@@ -34,9 +34,10 @@ pub use rawmakase_export::{export, watermark};
 // (crates/rawmakase-decode), and its development tools. Its `ai::denoise` is
 // reached by its crate path: this crate's own `ai_denoise` is the service.
 pub use rawmakase_decode::ai::cache as ai_cache;
-#[cfg(test)]
+#[cfg(all(test, feature = "egui"))]
 pub(crate) use rawmakase_decode::decode;
 pub use rawmakase_decode::dev::{decode_dump, fingerprint, half_check};
+#[cfg(feature = "egui")]
 pub(crate) use rawmakase_decode::raster;
 pub use rawmakase_decode::{camera_look, color_management, decode_cache, libraries, photo, raw};
 // AI Denoise's service, shared by the app and the command line, and the model pack
@@ -45,11 +46,13 @@ pub use rawmakase_denoise as ai_denoise;
 // What is downloaded on request (crates/rawmakase-install): model packs, and
 // Lensfun's lens database, which the command line's `lensfun` installs too.
 pub use rawmakase_install::lensfun as lensfun_install;
+#[cfg(feature = "egui")]
 pub(crate) use rawmakase_install::models as model_install;
 // The library other apps link (crates/rawmakase-core), which the command line's
 // `render` and `render-batch` are written over; the desktop never uses it.
 pub use rawmakase_core as library;
 // The edit session, apart from the window (crates/rawmakase-editing).
+#[cfg(feature = "egui")]
 pub(crate) use rawmakase_editing as edit_session;
 // File formats and presets over the model, and which edit a photo develops with
 // (crates/rawmakase-interop).
@@ -58,6 +61,7 @@ pub use rawmakase_interop::{
     xmp,
 };
 // The values a photo's edit is made of, built on their own (crates/rawmakase-model).
+#[cfg(feature = "egui")]
 pub(crate) use rawmakase_model::time;
 pub use rawmakase_model::{
     camera_data, camera_profiles, cameras, collection_rules, color, dng, ids, lens, metadata,
@@ -72,17 +76,26 @@ pub use rawmakase_app::{
     build_info, catalog_environment, catalog_session, diagnostics, merge_hdr, merge_pano, platform,
     session, updates,
 };
+#[cfg(feature = "egui")]
 pub mod app;
 pub mod catalog_command;
 pub mod comparison;
 pub mod denoise_command;
 pub mod merge_command;
 pub mod pano_command;
+#[cfg(feature = "egui")]
 pub(crate) mod window_platform;
 /// For `rawmakase system-info`: reports the Linux display server when built
 /// with the windowing frontend.
 pub fn linux_display_server() -> Option<diagnostics::Field> {
-    window_platform::linux_display_server()
+    #[cfg(feature = "egui")]
+    {
+        window_platform::linux_display_server()
+    }
+    #[cfg(not(feature = "egui"))]
+    {
+        None
+    }
 }
 /// For headless commands: whether a path's volume is mounted.
 pub use platform::volume::mounted as volume_mounted;

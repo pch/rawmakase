@@ -26,7 +26,6 @@ pub use super::undo_commands::StackCommand;
 impl LibraryCore {
     /// Whether the source shown shows stacks: All Photographs and folders.
     /// For the macOS menu bar's Photo › Stacking.
-    #[cfg(any(target_os = "macos", test, feature = "test-support"))]
     pub fn shows_stacks(&self) -> bool {
         self.filters.shows_stacks()
     }
