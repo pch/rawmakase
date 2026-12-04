@@ -158,6 +158,16 @@ impl Editor {
             self.open_develop_tabs()
         }
     }
+    /// Basic's Browse looks: opens the Looks tab on the photo's look, or folds
+    /// the tab panel when it already shows Looks, as the tab's rail button does.
+    pub(in crate::app) fn toggle_browse_looks(&mut self) {
+        if self.develop_tabs_open() && self.panels.develop_tab == DevelopTab::Looks {
+            // Folding refuses only for a Library draft, which Develop has none of.
+            self.fold_develop_tabs();
+        } else {
+            self.browse_looks();
+        }
+    }
     /// The tab panel between the adjustments and the photo, if `open`.
     pub(in crate::app) fn develop_tab_panel(&mut self, ui: &mut egui::Ui, open: bool) {
         // A tab not drawn this frame (folded or too narrow) lets go of what

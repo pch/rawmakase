@@ -159,16 +159,18 @@ pub(in crate::app::develop::panels::inspector) fn show(
                     |p| profile_groups.entry(p).title,
                 ))
                 .show_ui(ui, |ui| {
-                    if !rendered {
-                        ui.selectable_value(&mut r.profile, None, matrix);
+                    if !rendered && ui.selectable_value(&mut r.profile, None, matrix).hovered() {
+                        actions.push(Action::ProfileHovered(None));
                     }
-                    profile_menu::items(
+                    if let Some(profile) = profile_menu::items(
                         ui,
                         &mut r.profile,
                         profiles,
                         profile_groups,
                         menu_choices,
-                    );
+                    ) {
+                        actions.push(Action::ProfileHovered(Some(profile)));
+                    }
                     if rendered {
                         return;
                     }
@@ -250,31 +252,22 @@ pub(in crate::app::develop::panels::inspector) fn show(
         {
             actions.push(Action::Offer(action));
         }
-        // Lightroom's Profile Amount, under the profile. Profiles without one show
-        // it dimmed at 100%, so the panel doesn't move when switching.
-        let supports_amount = r.profile.as_ref().is_some_and(|p| p.supports_amount());
-        ui.add_enabled_ui(supports_amount, |ui| {
-            let mut fixed = 1.;
-            let amount = if supports_amount {
-                &mut r.profile_amount
-            } else {
-                &mut fixed
-            };
+        // Lightroom's Profile Amount, under the profile. It shows only for a profile
+        // that has one; Lightroom shows it dimmed for the others instead.
+        if r.profile.as_ref().is_some_and(|p| p.supports_amount()) {
             ui.push_id("profile-amount", |ui| {
                 slider_with(
                     ui,
                     step,
                     "Amount",
-                    amount,
+                    &mut r.profile_amount,
                     0. ..=2.,
                     1.,
                     Some((100., 0)),
                     None,
                 )
             });
-        })
-        .response
-        .on_disabled_hover_text("This profile has no Amount");
+        }
         if !profile_errors.is_empty() {
             ui.horizontal(|ui| {
                 ui.add_space(control_left(ui));

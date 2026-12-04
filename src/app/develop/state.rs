@@ -800,6 +800,16 @@ pub(in crate::app) struct LookBrowser {
     /// The tile under the pointer, by its key, and since when. Its preview is
     /// the Presets tab's: one shows at a time.
     pub(in crate::app) hover: Option<(String, Instant)>,
+    /// The profile under the pointer in Basic's open Profile menu (`None`: the
+    /// camera matrix), and since when. Kept apart from `hover` because the tab
+    /// ends its own hover in every frame the pointer is off its tiles; the
+    /// preview is still the Presets tab's.
+    pub(in crate::app) menu_hover:
+        Option<(Option<Arc<crate::camera_profiles::CameraProfile>>, Instant)>,
+    /// Whether Basic's panel was drawn this frame, so the menu could report its
+    /// hover. A frame without it (a tool's drawer in its place, the panels
+    /// hidden, the Library) ends the menu's preview.
+    pub(in crate::app) menu_drawn: bool,
     /// The tile "Browse looks" asked to show, by its section's id and its key:
     /// that section opens, and the tile is scrolled into view once drawn.
     pub(in crate::app) reveal: Option<(crate::app::looks::SectionId, String)>,
@@ -812,6 +822,7 @@ impl LookBrowser {
     /// Forgets the closed photo's hover, reveal target and cached sections.
     pub(in crate::app) fn clear_document(&mut self) {
         self.hover = None;
+        self.menu_hover = None;
         self.reveal = None;
         self.cache = None;
     }

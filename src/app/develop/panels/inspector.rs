@@ -838,6 +838,7 @@ impl Editor {
             import_adobe,
             manage_profiles,
             browse_looks,
+            profile_hovered,
         } = requests;
         if let Some(kind) = auto_request {
             self.start_auto(kind);
@@ -921,7 +922,13 @@ impl Editor {
             self.open_profile_manager(&ui.ctx().clone());
         }
         if browse_looks {
-            self.browse_looks();
+            self.toggle_browse_looks();
+        }
+        // After a choice, which ends the preview with the edit it changes.
+        self.looks.menu_drawn = true;
+        match profile_hovered {
+            Some(profile) => self.hover_menu_profile(ui.ctx(), profile),
+            None => self.end_menu_profile_hover(),
         }
         // Manage Profiles may be changing the library the profiles are copied into.
         if import_adobe && self.managing_profiles() {
