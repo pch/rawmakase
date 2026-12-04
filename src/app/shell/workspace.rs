@@ -684,6 +684,13 @@ impl Editor {
         self.core.sync_hdr_preview_slots(views.hdr_slots);
         // The Profile menu went with the adjustments, its preview showing.
         self.end_menu_profile_hover_not_drawn();
+        // Expire any pointer-held gesture whose widget was not drawn (or did
+        // not consume pointer-up) now that widgets in this pass have handled
+        // the release and any same-frame Escape.
+        self.tick_gestures(crate::app::shell::host::HostState {
+            pointer_down: ctx.input(|i| i.pointer.primary_down()),
+            ..host
+        });
         if self.module == Module::Develop && !self.onboarding.visible {
             self.reconcile_view();
         }
@@ -3107,7 +3114,11 @@ pub(in crate::app) fn host_state_from_ctx(
     let (focused, pointer_down, closing) = ctx.input(|i| {
         (
             i.raw.focused,
-            i.pointer.primary_down(),
+            // Keep pointer-held gestures alive until after this pass's widgets
+            // process pointer-up (and any same-frame Escape or final drag delta).
+            // `Editor::draw` ticks gestures again at the end of the pass with the
+            // actual `primary_down()` state.
+            i.pointer.primary_down() || i.pointer.primary_released(),
             i.viewport().close_requested(),
         )
     });
