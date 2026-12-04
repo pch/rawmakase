@@ -6,8 +6,6 @@ use crate::app::Editor;
 use crate::app::Module;
 use crate::app::ui::design::{Tone, radius};
 pub(crate) use crate::session::{DevelopTab, PanelChange, WorkspacePanel};
-#[cfg(test)]
-pub(crate) use crate::session::{PanelLayout, Visibility};
 use eframe::egui;
 
 impl Editor {

@@ -882,8 +882,8 @@ impl Fixture {
 /// Each module's panels, upper case when shown: Left, Right, Filmstrip, the
 /// Presets tab panel and the Adjustments, then Develop's tab.
 fn panels(p: &crate::session::WorkspacePanels) -> String {
-    use crate::app::shell::panels::Visibility;
-    let layout = |l: &crate::app::shell::panels::PanelLayout| -> String {
+    use crate::session::{PanelLayout, Visibility};
+    let layout = |l: &PanelLayout| -> String {
         [
             (l.left, 'l'),
             (l.right, 'r'),
