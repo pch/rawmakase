@@ -2026,4 +2026,35 @@ fn a_renderer_reset_lets_go_of_a_presented_hdr_threshold_view_and_its_note() {
         );
         assert!(!e.preview.texture_alt_view && !e.preview.region_alt_view);
     }
+    // A view's 100% region the CPU drew stays, but names the view only while it shows:
+    // at Fit it is hidden, so the note goes with the whole frame the GPU presented.
+    use crate::app::develop::state::TextureMode;
+    for (mode, kept) in [
+        (TextureMode::Whole, false),
+        (TextureMode::Region([0, 0, 16, 12]), true),
+    ] {
+        e.preview.mode = mode;
+        e.preview.texture = Some(crate::app::develop::state::Picture::presented(
+            egui::TextureId::User(1),
+            [16, 12],
+        ));
+        e.preview.texture_alt_view = true;
+        e.preview.region = Some(
+            ctx.load_texture(
+                "region",
+                egui::ColorImage::filled([16, 12], egui::Color32::GRAY),
+                egui::TextureOptions::LINEAR,
+            )
+            .into(),
+        );
+        e.preview.region_alt_view = true;
+        e.preview.shown_threshold_hdr = Some((ClipSide::Highlights, judge));
+        e.preview.forget_presented();
+        assert!(e.preview.texture.is_none() && e.preview.region.is_some());
+        assert_eq!(
+            matches!(e.hdr_presentation(), Presentation::Threshold { .. }),
+            kept,
+            "{mode:?}"
+        );
+    }
 }

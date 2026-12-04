@@ -1134,10 +1134,11 @@ impl PreviewState {
             }
         }
         // A slider's Alt view the GPU presented goes with its frame, and the note
-        // naming it with the last of them.
+        // naming it unless a frame of it still shows: a region shows only zoomed in.
         self.texture_alt_view &= self.texture.is_some();
         self.region_alt_view &= self.region.is_some();
-        if !self.texture_alt_view && !self.region_alt_view {
+        let region_shown = matches!(self.mode, TextureMode::Region(_)) && self.region_alt_view;
+        if !self.texture_alt_view && !region_shown {
             self.shown_threshold_hdr = None;
         }
     }
