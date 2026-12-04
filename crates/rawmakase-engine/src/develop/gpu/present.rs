@@ -378,8 +378,9 @@ impl Presenter {
                             },
                             count: None,
                         },
+                        storage(5, true),
                         wgpu::BindGroupLayoutEntry {
-                            binding: 5,
+                            binding: 6,
                             visibility: wgpu::ShaderStages::COMPUTE,
                             ty: wgpu::BindingType::StorageTexture {
                                 access: wgpu::StorageTextureAccess::WriteOnly,
@@ -388,7 +389,6 @@ impl Presenter {
                             },
                             count: None,
                         },
-                        storage(6, true),
                     ],
                 });
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -799,16 +799,16 @@ impl Processor {
             .collect();
         let view_out = view_texture.create_view(&Default::default());
         entries.push(wgpu::BindGroupEntry {
+            binding: 5,
+            resource: positions.as_entire_binding(),
+        });
+        entries.push(wgpu::BindGroupEntry {
             binding: 4,
             resource: wgpu::BindingResource::TextureView(&view),
         });
         entries.push(wgpu::BindGroupEntry {
-            binding: 5,
-            resource: wgpu::BindingResource::TextureView(&view_out),
-        });
-        entries.push(wgpu::BindGroupEntry {
             binding: 6,
-            resource: positions.as_entire_binding(),
+            resource: wgpu::BindingResource::TextureView(&view_out),
         });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("HDR present bindings"),

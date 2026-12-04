@@ -6382,3 +6382,84 @@ fn an_hdr_threshold_view_on_the_gpu_shows_the_corners_unclipped() -> Result<()> 
     }
     Ok(())
 }
+
+/// On the GPU, an HDR master's threshold view marks the corners on the grid the
+/// render sampled: a Fit from a pyramid level whose layout isn't the full photo's
+/// takes no light above white along a transformed edge for a corner. What it lights
+/// is what the presented master shows above white (a neutral photo, unsharpened, so
+/// the corners' white stays at white and the channels agree in any primaries).
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn an_hdr_threshold_view_on_the_gpu_marks_the_corners_on_its_grid() -> Result<()> {
+    use crate::camera_data::{CameraImage, Metadata};
+    use crate::camera_profiles::CameraProfile;
+    use crate::develop::{HdrThreshold, PreviewRenderer};
+    use crate::rendered::ClipSide;
+    let (w, h) = (128u32, 65u32);
+    let metadata = Metadata {
+        width: w,
+        height: h,
+        wb: [1.; 3],
+        daylight_wb: [1.; 3],
+        matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        ..Default::default()
+    };
+    let image = CameraImage {
+        width: w,
+        height: h,
+        pixels: (0..w * h)
+            .map(|i| [0.05 + 0.3 * (i % w) as f32 / w as f32; 3])
+            .collect::<Vec<_>>()
+            .into(),
+        metadata,
+        recovered: Default::default(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    };
+    let mut recipe = Recipe {
+        profile: CameraProfile::camera_matrix_default(&image.metadata).map(std::sync::Arc::new),
+        sharpening: 0.,
+        exposure: 3.,
+        ..Default::default()
+    };
+    recipe.hdr.enabled = true;
+    recipe.transform.rotate = 10.;
+    let mut renderer = PreviewRenderer::with_gpu(&Default::default());
+    let display = super::Display {
+        slot: super::Slot::Whole,
+        clipping: Default::default(),
+        monitor: None,
+        navigator: None,
+        thumbnail: None,
+        scope: None,
+        samples: false,
+        pixels: false,
+        drawn: Vec::new(),
+    };
+    let frame = renderer
+        .render_hdr_to(&image, &recipe, 48, None, 40., Cancel::NEVER, &display)?
+        .expect("the GPU presents the master");
+    let shown = read_hdr_texture(renderer.gpu().unwrap(), &frame.texture)?;
+    let above: Vec<bool> = shown.iter().map(|p| p.iter().any(|v| *v > 1.)).collect();
+    assert!(above.iter().any(|a| *a), "light above white");
+    renderer.set_threshold_hdr(Some(HdrThreshold {
+        headroom: 2.,
+        visualize: false,
+    }));
+    renderer.set_threshold(Some(ClipSide::Highlights));
+    let view = renderer.render(&image, &recipe, 48, None, Cancel::NEVER)?;
+    assert!(renderer.used_gpu(), "{:?}", renderer.fallback_reason());
+    assert_eq!(view.pixels.len(), above.len());
+    let lit: Vec<bool> = view.pixels.iter().map(|p| *p != [0.; 3]).collect();
+    let differ: Vec<usize> = (0..lit.len()).filter(|&i| lit[i] != above[i]).collect();
+    assert!(
+        differ.is_empty(),
+        "{} differ, first at {:?}",
+        differ.len(),
+        differ.first()
+    );
+    Ok(())
+}
