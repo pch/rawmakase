@@ -360,15 +360,12 @@ impl Editor {
             return;
         }
         let m = self.document.metadata.clone();
-        let old = self
-            .document
-            .edit
-            .recipe_mut()
-            .choose_profile(profile, m.as_ref());
+        let mut draft = self.document.edit.recipe().clone();
+        let old = draft.choose_profile(profile, m.as_ref());
         if m.is_some() {
-            self.follow_profile_treatment(old.as_deref());
+            self.apply_profile_treatment(&mut draft, old.as_deref());
         }
-        // The edit frame renders the edit once it ends.
+        self.change_edit(None, |r| *r = draft);
     }
 
     /// The pointer rests on tile `key`: once it has for [`HOVER_PREVIEW`], the

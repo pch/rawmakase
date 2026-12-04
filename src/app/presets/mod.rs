@@ -658,33 +658,42 @@ impl Editor {
             &self.core.libraries.lensfun,
         )?;
         let before = self.document.edit.recipe().clone();
-        self.document.edit.replace_as_step(recipe, None);
-        self.ensure_analysis();
+        let display_name = crate::presets::display_name(&preset.name);
+        self.replace_edit(
+            recipe,
+            Some(crate::app::history::Step::new(
+                "Preset",
+                display_name.clone(),
+            )),
+        );
         // The settings before it are kept once, and every Amount is computed
         // from them again, so dragging never drifts.
         let full = self.document.edit.recipe().clone();
         self.core.presets.amount = Some(AmountSession {
-            name: crate::presets::display_name(&preset.name),
+            name: display_name.clone(),
             amount: 1.,
             scale: crate::presets::amount::PresetAmount::new(preset, before, full.clone()).ok(),
             shown: full,
         });
         self.core.presets.selected = preset.id.clone();
         Ok(AppliedPreset {
-            name: crate::presets::display_name(&preset.name),
+            name: display_name,
             substitute,
             skipped,
         })
     }
     /// Sets the Amount of the preset just applied (0–2, 1 = 100%), and whether that
     /// changed the photo.
+    #[cfg(test)]
     pub(in crate::app) fn set_preset_amount(&mut self, amount: f32) -> AmountChange {
+        self.set_preset_amount_with(amount, false)
+    }
+    fn set_preset_amount_with(&mut self, amount: f32, held: bool) -> AmountChange {
         // An edit earlier in this frame (a mask's name kept as the slider was clicked)
         // ends the Amount now: the settings it holds would take that edit back.
         if self.core.presets.amount.is_some() {
             self.end_stale_preset_amount();
             if self.core.presets.amount.is_none() {
-                self.step_name.discard();
                 return AmountChange::Same;
             }
         }
@@ -703,14 +712,32 @@ impl Editor {
             .upright
             .corrections
             .clone_from(&self.document.edit.recipe().upright.corrections);
+        let shown = session.shown.clone();
         let step = crate::app::history::Step::new("Preset Amount", format!("{:.0}", amount * 100.));
-        if !self
-            .document
-            .edit
-            .replace_as_step(session.shown.clone(), Some(step))
+        let changed = if held {
+            self.replace_gesture(
+                crate::edit_session::GestureId::PRESET_AMOUNT,
+                crate::app::develop::gestures::HoldKind::Pointer,
+                shown,
+                Some(step),
+            )
+        } else if self.document.edit.current_gesture()
+            == Some(crate::edit_session::GestureId::PRESET_AMOUNT)
         {
-            // The slider named a step; with nothing changed it would name the next edit.
-            self.step_name.discard();
+            let changed = self.replace_gesture(
+                crate::edit_session::GestureId::PRESET_AMOUNT,
+                crate::app::develop::gestures::HoldKind::Pointer,
+                shown,
+                Some(step),
+            );
+            self.release_gesture(crate::edit_session::GestureId::PRESET_AMOUNT);
+            changed
+        } else {
+            let before = self.document.edit.recipe().clone();
+            self.replace_edit(shown, Some(step));
+            *self.document.edit.recipe() != before
+        };
+        if !changed {
             return AmountChange::Same;
         }
         AmountChange::Changed
@@ -735,6 +762,8 @@ impl Editor {
             return;
         };
         let mut amount = session.amount;
+        let current_amount = session.amount;
+        let adjustable = session.scale.is_some();
         ui.add_space(space::XXS);
         ui.add(
             egui::Label::new(
@@ -744,13 +773,14 @@ impl Editor {
             )
             .truncate(),
         );
-        let adjustable = session.scale.is_some();
+        let mut step = crate::app::develop::step_name::StepName::default();
         crate::app::ui::widgets::set_edit_context(ui, "Preset");
+        crate::app::ui::widgets::take_peeked(ui);
         ui.push_id("preset-amount", |ui| {
             ui.add_enabled_ui(adjustable, |ui| {
                 crate::app::ui::widgets::slider_with(
                     ui,
-                    &mut self.step_name,
+                    &mut step,
                     "Amount",
                     &mut amount,
                     crate::presets::amount::RANGE,
@@ -760,9 +790,36 @@ impl Editor {
                 )
             })
         });
+        let peeked = crate::app::ui::widgets::take_peeked(ui);
         crate::app::ui::widgets::set_edit_context(ui, "");
-        if amount != session.amount {
-            self.set_preset_amount(amount);
+        let primary_down = ui.input(|i| i.pointer.primary_down());
+        let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
+        if peeked {
+            if let (Some(session), Some(m)) = (&self.core.presets.amount, &self.document.metadata)
+                && let Some(scale) = &session.scale
+            {
+                let mut peeked_recipe = scale.at(amount, m);
+                peeked_recipe
+                    .upright
+                    .corrections
+                    .clone_from(&self.document.edit.recipe().upright.corrections);
+                self.report_peek(
+                    (peeked_recipe != *self.document.edit.recipe()).then_some(peeked_recipe),
+                );
+            }
+        } else if drag_cancelled {
+            if self.cancel_gesture_id(crate::edit_session::GestureId::PRESET_AMOUNT) {
+                self.end_stale_preset_amount();
+            }
+        } else if amount != current_amount {
+            self.set_preset_amount_with(amount, primary_down);
+        } else if !primary_down
+            && self
+                .core
+                .gestures
+                .contains(crate::edit_session::GestureId::PRESET_AMOUNT)
+        {
+            self.release_gesture(crate::edit_session::GestureId::PRESET_AMOUNT);
         }
     }
 }

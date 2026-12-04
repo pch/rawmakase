@@ -58,7 +58,7 @@ fn nothing_sent(e: &Editor) {
 /// One Develop frame with `events`, taking its keys.
 fn frame(e: &mut Editor, events: Vec<egui::Event>) {
     let ctx = e.context.clone();
-    let edit = e.begin_develop_frame();
+    e.ensure_aspect_read();
     let mut output = ctx.run_ui(
         egui::RawInput {
             events,
@@ -67,10 +67,7 @@ fn frame(e: &mut Editor, events: Vec<egui::Event>) {
         |ui| e.develop_shortcuts(ui.ctx()),
     );
     output.textures_delta.clear();
-    e.finish_edit_frame(
-        edit,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
+    e.reconcile_view();
 }
 
 /// One Develop frame as the window draws it, in order: the shortcuts, then
@@ -88,7 +85,6 @@ fn photo_frame(e: &mut Editor, events: Vec<egui::Event>) {
             .into(),
         );
     }
-    let edit = e.begin_develop_frame();
     let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -104,10 +100,7 @@ fn photo_frame(e: &mut Editor, events: Vec<egui::Event>) {
         },
     );
     output.textures_delta.clear();
-    e.finish_edit_frame(
-        edit,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
+    e.reconcile_view();
 }
 
 /// A press and a release of the primary button at `at`, each in a frame of

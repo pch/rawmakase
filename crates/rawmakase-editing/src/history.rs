@@ -421,10 +421,6 @@ impl History {
     pub fn begin_frame(&mut self) {
         self.replaying = false;
     }
-    /// This frame's change was made by History itself, not an edit to record.
-    pub(crate) fn replay(&mut self) {
-        self.replaying = true;
-    }
 
     pub fn record(&mut self, before: Recipe, after: &Recipe) -> bool {
         let at_before = self.mark();

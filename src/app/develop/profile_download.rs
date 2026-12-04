@@ -379,12 +379,10 @@ impl Editor {
                     return;
                 };
                 let profile = self.listed_profile(profile);
-                let old = self
-                    .document
-                    .edit
-                    .recipe_mut()
-                    .choose_profile(Some(profile), Some(&m));
-                self.follow_profile_treatment(old.as_deref());
+                let mut draft = self.document.edit.recipe().clone();
+                let old = draft.choose_profile(Some(profile), Some(&m));
+                self.apply_profile_treatment(&mut draft, old.as_deref());
+                self.change_edit(None, |r| *r = draft);
                 self.applied(entry);
             }
         }

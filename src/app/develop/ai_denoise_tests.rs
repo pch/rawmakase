@@ -31,12 +31,9 @@ fn the_switch_is_an_edit_and_a_result_is_not() {
                 ..Default::default()
             },
             |ui| {
-                let frame = editor.begin_edit_frame();
+                editor.ensure_aspect_read();
                 egui::CentralPanel::default().show(ui, |ui| editor.controls(ui));
-                editor.finish_edit_frame(
-                    frame,
-                    crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
-                );
+                editor.reconcile_view();
             },
         );
         output.textures_delta.clear();
@@ -351,9 +348,7 @@ fn the_loupe_loads_a_finished_result_of_any_provider_without_running_the_model()
     editor.document.opened_at(path.clone());
     editor.document.image_file = editor.document.file.clone();
     editor.module = crate::app::Module::Library;
-    crate::app::testing::in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.recipe_mut().switch_ai_denoise(true)
-    });
+    editor.change_edit(None, |r| r.switch_ai_denoise(true));
     editor.schedule();
     assert!(editor.document.ai.source().is_none(), "none stored: plain");
     let layout = PackedBayer::pack(W, H, &mosaic(), [0, 0]).layout;

@@ -83,10 +83,14 @@ impl EditSession {
     /// whose settings alone changed is turned back on, as the library's
     /// operations do.
     pub fn edit<T>(&mut self, gesture: Gesture, change: impl FnOnce(&mut Recipe) -> T) -> T {
-        let frame = self.session.begin();
         let out = change(&mut self.recipe);
-        self.session.recipe_mut().clone_from(&self.recipe.0);
-        self.session.finish(frame, gesture);
+        self.session
+            .edit_gesture(rawmakase_editing::GestureId::EMBEDDED, None, |r| {
+                r.clone_from(&self.recipe.0)
+            });
+        if gesture == Gesture::Released {
+            self.session.finish_gesture();
+        }
         self.changed();
         out
     }

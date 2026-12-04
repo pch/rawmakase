@@ -85,10 +85,16 @@ impl crate::app::Editor {
         let Some(photo) = self.crop_frame() else {
             return;
         };
-        let r = self.document.edit.recipe_mut();
-        r.crop = crop::swap_orientation(r.crop, photo.into());
         self.view.aspect = crop::swapped_aspect(self.view.aspect, photo.into());
-        self.fit_aspect();
+        let ratio = self.crop_constraint();
+        self.change_edit(None, |r| {
+            r.crop = crop::swap_orientation(r.crop, photo.into());
+            if let Some(ratio) = ratio
+                && let Some(fitted) = crop::fit(r.crop, ratio)
+            {
+                r.crop = fitted;
+            }
+        });
     }
     /// The Crop tool's keys: X swaps the crop's orientation, A locks or unlocks its
     /// aspect, O cycles the guide overlay

@@ -410,17 +410,11 @@ fn batch_preset_matches_the_preset_clicked_in_develop() -> anyhow::Result<()> {
             )?;
         }
     }
-    let ctx = e.context.clone();
     for (i, pair) in photos.chunks(2).enumerate() {
         let (develop_photo, batch_photo) = (&pair[0], &pair[1]);
         // A click in Develop, as a frame of the window makes it.
         open(&mut e, develop_photo);
-        let frame = e.begin_edit_frame();
         e.apply_preset(i)?;
-        e.finish_edit_frame(
-            frame,
-            crate::app::develop::editing::frame_input_from_ctx(&ctx),
-        );
         wait(&mut e, "the preset's analysis", settled);
         let develop = e.document.edit.recipe().clone();
         assert_ne!(develop, start, "{}", presets[i].name);
@@ -447,13 +441,9 @@ fn the_open_photo_is_saved_first_and_opens_again() -> anyhow::Result<()> {
     let (_d, mut e, photos) = editor_with_scenes(&[("a.png", 0.3), ("b.png", 0.8)])?;
     let ids: Vec<_> = photos.iter().map(|p| p.0).collect();
     open(&mut e, &photos[0]);
-    let ctx = e.context.clone();
-    let frame = e.begin_edit_frame();
-    e.document.edit.recipe_mut().effects.clarity = 0.4;
-    e.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
+    e.change_edit(None, |r| {
+        r.effects.clarity = 0.4;
+    });
     assert!(e.document.edit.save_state().needs_save());
     e.module = Module::Library;
     select(&mut e, &ids);
@@ -667,7 +657,7 @@ fn quick_develops_auto_negative_levels_levels_each_converted_frame() -> anyhow::
     // Only the converted frames are measured.
     assert_eq!(progress.counts().1, 3);
     finish_batch(&mut e);
-    let line = e.messages.line().to_owned();
+    let line = e.core.messages.line().to_owned();
     assert!(
         line.starts_with("Auto Negative Levels: 2 photos changed")
             && line.contains("flat.png not changed: The frame is too flat"),
@@ -693,7 +683,7 @@ fn quick_develops_auto_negative_levels_levels_each_converted_frame() -> anyhow::
     assert!(saved(&e, &photos[3]).is_none());
     assert!(history_steps(&e, &photos[2]).is_empty() && history_steps(&e, &photos[3]).is_empty());
     // One Undo for the batch.
-    assert_eq!(e.undo_log.len().0, undo + 1);
+    assert_eq!(e.core.undo_log.len().0, undo + 1);
     e.undo();
     for photo in &photos[..2] {
         assert_eq!(saved(&e, photo).unwrap().negative, Some(shared.clone()));
@@ -710,7 +700,7 @@ fn auto_negative_levels_without_a_converted_photo_says_why() -> anyhow::Result<(
     select(&mut e, &[photos[0].0, photos[1].0]);
     assert!(negative_levels_button(&mut e, true));
     assert!(!e.activity.is_busy());
-    let line = e.messages.line();
+    let line = e.core.messages.line();
     assert!(
         line.contains("none of the selected photos has a negative conversion"),
         "{line}"
@@ -726,13 +716,9 @@ fn auto_negative_levels_saves_the_open_photo_first() -> anyhow::Result<()> {
     let (_d, mut e, photos) =
         editor_with_negatives(&[("a.png", 0.1, 0.8, false), ("b.png", 0.4, 1.8, true)])?;
     open(&mut e, &photos[0]);
-    let ctx = e.context.clone();
-    let frame = e.begin_edit_frame();
-    e.document.edit.recipe_mut().negative = Some(crate::app::testing::synced_conversion());
-    e.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
+    e.change_edit(None, |r| {
+        r.negative = Some(crate::app::testing::synced_conversion());
+    });
     assert!(e.document.edit.save_state().needs_save());
     e.module = Module::Library;
     select(&mut e, &[photos[0].0, photos[1].0]);
@@ -740,11 +726,12 @@ fn auto_negative_levels_saves_the_open_photo_first() -> anyhow::Result<()> {
     assert_eq!(e.activity.batch().expect("a batch runs").counts().1, 2);
     finish_batch(&mut e);
     assert!(
-        e.messages
+        e.core
+            .messages
             .line()
             .starts_with("Auto Negative Levels: 2 photos changed"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     wait(&mut e, "the photo to open again", settled);
     let written = saved(&e, &photos[0]).unwrap();

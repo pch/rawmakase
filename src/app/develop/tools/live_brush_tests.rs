@@ -60,12 +60,8 @@ fn frame(ctx: &egui::Context, editor: &mut Editor, events: Vec<egui::Event>) {
             ..Default::default()
         },
         |ui| {
-            let frame = editor.begin_edit_frame();
             editor.viewport_ui(ui);
-            editor.finish_edit_frame(
-                frame,
-                crate::app::develop::editing::frame_input_from_ctx(ctx),
-            );
+            editor.reconcile_view();
         },
     );
     output.textures_delta.clear();
@@ -375,12 +371,8 @@ fn each_step_uploads_only_what_it_reached() {
                 ..Default::default()
             },
             |ui| {
-                let frame = editor.begin_edit_frame();
                 editor.viewport_ui(ui);
-                editor.finish_edit_frame(
-                    frame,
-                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
-                );
+                editor.reconcile_view();
             },
         );
         let full = editor.view.masking.live().map(|l| l.size());
@@ -520,12 +512,8 @@ fn shots_of_a_stroke_being_painted() {
                     .show(ctx, |ui| {
                         ui.set_min_size(Vec2::new(480., 340.));
                         ui.set_max_size(Vec2::new(480., 340.));
-                        let frame = editor.begin_edit_frame();
                         editor.viewport_ui(ui);
-                        editor.finish_edit_frame(
-                            frame,
-                            crate::app::develop::editing::frame_input_from_ctx(ctx),
-                        );
+                        editor.reconcile_view();
                     });
             },
         );
@@ -634,8 +622,8 @@ fn a_stroke_that_takes_away_from_its_mask_shows_with_its_render() {
                 Some(MaskOp::Intersect),
             )
         },
-        |e: &mut Editor| e.document.edit.recipe_mut().masks[0].components[0].invert = true,
-        |e: &mut Editor| e.document.edit.recipe_mut().masks[0].invert = true,
+        |e: &mut Editor| e.change_edit(None, |r| r.masks[0].components[0].invert = true),
+        |e: &mut Editor| e.change_edit(None, |r| r.masks[0].invert = true),
     ] as [fn(&mut Editor); 4]
     {
         let ctx = egui::Context::default();

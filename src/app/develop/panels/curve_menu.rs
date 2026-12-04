@@ -54,17 +54,16 @@ impl Editor {
         }
         self.curves.saved = Some(list.curves);
     }
-    /// Carries out a choice from the Point Curve menu.
+    /// Carries out a choice from the Point Curve menu as one History step.
     pub(in crate::app) fn choose_point_curve(&mut self, choice: CurveChoice) {
-        let before = self.document.edit.recipe().clone();
-        let r = self.document.edit.recipe_mut();
+        let mut draft = self.document.edit.recipe().clone();
         let name = match choice {
             CurveChoice::Builtin(curve) => {
-                curve.apply(r);
+                curve.apply(&mut draft);
                 curve.name().to_string()
             }
             CurveChoice::Saved(saved) => {
-                saved.curve.apply(r);
+                saved.curve.apply(&mut draft);
                 saved.name
             }
             CurveChoice::Save => {
@@ -77,12 +76,12 @@ impl Editor {
         };
         // On, as any change to the panel turns it on, even when the curve was already
         // this one.
-        r.panels.set(Panel::ToneCurve, PanelState::On);
-        // A choice that changes nothing is no step, and must not name the next one.
-        // Named through the frame, as a control's step is, so a wheel resize still
-        // pending is recorded under its own name first.
-        if *r != before {
-            self.step_name.name("Point Curve".into(), name);
+        draft.panels.set(Panel::ToneCurve, PanelState::On);
+        if draft != *self.document.edit.recipe() {
+            self.change_edit(
+                Some(crate::app::history::Step::new("Point Curve", name)),
+                |r| *r = draft,
+            );
         }
     }
     /// Whether the Save Point Curve window is open.
@@ -204,12 +203,7 @@ mod tests {
             .panels
             .set(Panel::ToneCurve, PanelState::Off);
         let before = e.document.edit.recipe().clone();
-        let frame = e.begin_edit_frame();
         e.choose_point_curve(CurveChoice::Builtin(BuiltinCurve::MediumContrast));
-        e.finish_edit_frame(
-            frame,
-            crate::app::develop::editing::frame_input_from_ctx(&ctx),
-        );
         let r = e.document.edit.recipe();
         assert_eq!(r.curve, BuiltinCurve::MediumContrast.curve());
         assert_eq!(r.panels.state(Panel::ToneCurve), PanelState::On);
@@ -229,31 +223,16 @@ mod tests {
             .setup_mut()
             .panels
             .set(Panel::ToneCurve, PanelState::Off);
-        let frame = e.begin_edit_frame();
         e.choose_point_curve(CurveChoice::Builtin(BuiltinCurve::MediumContrast));
-        e.finish_edit_frame(
-            frame,
-            crate::app::develop::editing::frame_input_from_ctx(&ctx),
-        );
         let r = e.document.edit.recipe();
         assert_eq!(r.panels.state(Panel::ToneCurve), PanelState::On);
         let (steps, applied) = e.document.edit.history().steps();
         assert_eq!((applied, steps[0].name.as_str()), (1, "Point Curve"));
         // Once more, with nothing to change: no step, and the next edit keeps its
         // own name.
-        let frame = e.begin_edit_frame();
         e.choose_point_curve(CurveChoice::Builtin(BuiltinCurve::MediumContrast));
-        e.finish_edit_frame(
-            frame,
-            crate::app::develop::editing::frame_input_from_ctx(&ctx),
-        );
         assert_eq!(e.document.edit.history().steps().1, 1);
-        let frame = e.begin_edit_frame();
-        e.document.edit.setup_mut().exposure = 0.5;
-        e.finish_edit_frame(
-            frame,
-            crate::app::develop::editing::frame_input_from_ctx(&ctx),
-        );
+        e.change_edit(None, |r| r.exposure = 0.5);
         let (steps, applied) = e.document.edit.history().steps();
         assert_eq!(applied, 2);
         assert_ne!(steps[1].name, "Point Curve");
@@ -311,12 +290,7 @@ mod tests {
         e.document
             .edit
             .replace(crate::model::recipe::Recipe::default());
-        let frame = e.begin_edit_frame();
         e.choose_point_curve(CurveChoice::Saved(saved[0].clone()));
-        e.finish_edit_frame(
-            frame,
-            crate::app::develop::editing::frame_input_from_ctx(&ctx),
-        );
         let r = e.document.edit.recipe();
         assert_eq!(r.curve, saved_recipe.curve);
         assert_eq!(r.effects.channels, saved_recipe.effects.channels);

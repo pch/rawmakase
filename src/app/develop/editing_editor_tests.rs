@@ -301,7 +301,7 @@ fn a_first_save_after_the_file_was_replaced_is_refused() -> anyhow::Result<()> {
 }
 
 #[test]
-fn navigation_during_an_edit_frame_cannot_dirty_the_next_document() {
+fn navigation_during_a_gesture_cannot_dirty_the_next_document() {
     let ctx = egui::Context::default();
     let mut editor = Editor::with_context(
         &ctx,
@@ -309,7 +309,12 @@ fn navigation_during_an_edit_frame_cannot_dirty_the_next_document() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.document.edit.setup_mut().exposure = 1.25;
+    editor.edit_gesture(
+        crate::edit_session::GestureId::INSPECTOR,
+        crate::app::develop::gestures::HoldKind::Pointer,
+        None,
+        |r| r.exposure = 1.25,
+    );
     editor.core.presets.preview = Some(editor.document.edit.recipe().clone());
     editor.view.crop_drag = Some(crate::app::develop::tools::crop_drag::CropDrag::new(
         [0., 0., 1., 1.],
@@ -317,37 +322,32 @@ fn navigation_during_an_edit_frame_cannot_dirty_the_next_document() {
         false,
         false,
     ));
-    let frame = editor.begin_edit_frame();
     // This does not need a valid RAW: navigation resets state before asynchronous decoding.
     editor.open_raw(
         std::path::PathBuf::from("missing-navigation-fixture.ARW"),
         None,
     );
-    editor.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
+    editor.release_gesture(crate::edit_session::GestureId::INSPECTOR);
+    editor.reconcile_view();
     assert!(!editor.document.edit.save_state().needs_save());
     assert!(!editor.document.edit.history().can_undo());
     assert!(!editor.document.edit.history().in_gesture());
+    assert!(editor.core.gestures.is_empty());
     assert!(editor.document.full().is_none());
     assert!(editor.core.presets.preview.is_none());
     assert!(editor.view.crop_drag.is_none());
 }
 
-/// A frame begun on one photo's edit and finished against another's records
-/// nothing in either, however the session it ends against came to be.
+/// Finishing a gesture id against a fresh session that never started it records
+/// nothing and does not dirty its save state.
 #[test]
-fn a_frame_finished_against_another_session_records_nothing() {
-    use crate::edit_session::{EditSession, Gesture};
+fn a_gesture_finished_against_another_session_records_nothing() {
+    use crate::edit_session::{EditSession, GestureId};
     let mut first = EditSession::default();
-    let frame = first.begin();
+    first.edit_gesture(GestureId::INSPECTOR, None, |r| r.exposure = 0.5);
     let mut next = EditSession::default();
     next.setup_mut().exposure = 1.;
-    assert_eq!(
-        next.finish(frame, Gesture::Released),
-        crate::edit_session::FrameOutcome::Unchanged
-    );
+    assert!(!next.finish_gesture_if(GestureId::INSPECTOR));
     assert_eq!(next.history().steps().1, 0);
     assert!(!next.save_state().needs_save());
 }
@@ -362,25 +362,17 @@ fn changing_a_setting_in_a_panel_that_is_off_turns_it_back_on() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    let frame = |editor: &mut Editor, edit: &dyn Fn(&mut crate::model::recipe::Recipe)| {
-        let started = editor.begin_edit_frame();
-        edit(editor.document.edit.setup_mut());
-        editor.finish_edit_frame(
-            started,
-            crate::app::develop::editing::frame_input_from_ctx(&ctx),
-        );
-    };
-    frame(&mut editor, &|r| {
+    editor.change_edit(None, |r| {
         r.panels.set(Panel::BlackWhiteMix, PanelState::Off);
         r.panels.set(Panel::Detail, PanelState::Off);
     });
-    // An edit made anywhere in the frame, as B&W Auto is after the panel is drawn.
-    frame(&mut editor, &|r| r.effects.gray_mix[0] = 0.3);
+    // An edit made in a panel that was off turns that panel back on.
+    editor.change_edit(None, |r| r.effects.gray_mix[0] = 0.3);
     let r = editor.document.edit.recipe();
     assert_eq!(r.panels.state(Panel::BlackWhiteMix), PanelState::On);
     // Other panels stay off, and render, so export, at their defaults.
     assert_eq!(r.panels.state(Panel::Detail), PanelState::Off);
-    frame(&mut editor, &|r| r.exposure = 0.5);
+    editor.change_edit(None, |r| r.exposure = 0.5);
     assert_eq!(
         editor.document.edit.recipe().panels.state(Panel::Detail),
         PanelState::Off
@@ -388,11 +380,6 @@ fn changing_a_setting_in_a_panel_that_is_off_turns_it_back_on() {
     // The edit and its switch are one step, undone together.
     editor.undo();
     editor.undo();
-    let started = editor.begin_edit_frame();
-    editor.finish_edit_frame(
-        started,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
     let r = editor.document.edit.recipe();
     assert_eq!(r.effects.gray_mix[0], 0.);
     assert_eq!(r.panels.state(Panel::BlackWhiteMix), PanelState::Off);

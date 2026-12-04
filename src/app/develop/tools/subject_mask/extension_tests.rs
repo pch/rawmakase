@@ -709,7 +709,6 @@ fn a_generator_set_up_then_disabled_keeps_its_saved_masks() {
 
 fn draw_masking_panel(e: &mut Editor) {
     let ctx = e.context.clone();
-    let frame = e.begin_edit_frame();
     let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -721,10 +720,7 @@ fn draw_masking_panel(e: &mut Editor) {
         |ui| e.mask_panel(ui),
     );
     output.textures_delta.clear();
-    e.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
+    e.reconcile_view();
 }
 
 /// An event of the selection thread's own test jobs, which nothing applies:

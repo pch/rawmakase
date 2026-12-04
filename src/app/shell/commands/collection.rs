@@ -139,7 +139,7 @@ impl Editor {
                 "Close the dialog or wait for the current operation",
             ));
         }
-        self.automation.end_turn();
+        self.end_command_turn();
         self.finish_gesture();
         Ok(photos)
     }

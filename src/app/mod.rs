@@ -25,8 +25,6 @@ pub(crate) struct Editor {
     native_menu: bool,
     activity: activity::Activity,
     view: ViewState,
-    /// The name the controls drawn this frame gave the History step they make.
-    step_name: crate::app::develop::step_name::StepName,
     preview: PreviewState,
     document: Document,
     context: egui::Context,
@@ -470,7 +468,6 @@ impl Editor {
                 remember_aspect: session.crop_remember_aspect,
                 ..Default::default()
             },
-            step_name: Default::default(),
             preview: Default::default(),
             document: develop::state::Document::with_undo_log(),
             context: ctx.clone(),

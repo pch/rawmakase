@@ -793,8 +793,7 @@ mod view_tests {
             Some(0.),
             "the Before render was scheduled"
         );
-        // A frame without the toolbar (Tab / Library) ends the peek after
-        // finish_edit_frame would have run.
+        // A frame without the toolbar (Tab / Library) ends the peek.
         t.time += 0.1;
         let mut output = t.ctx.run_ui(
             egui::RawInput {

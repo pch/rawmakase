@@ -157,7 +157,7 @@ impl Editor {
         }) = self.automation.turn_source()
             && !self.extensions.device_current(session, device, epoch)
         {
-            self.automation.end_turn();
+            self.end_command_turn();
             self.finish_gesture();
         }
     }

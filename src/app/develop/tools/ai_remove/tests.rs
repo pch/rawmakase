@@ -557,8 +557,6 @@ fn ai_retouch_is_its_own_tool_with_its_own_spots() {
     // [ ] and the wheel still never reach the AI spot it doesn't show.
     let before = e.document.edit.recipe().retouch[1].clone();
     e.view.set_tool(Tool::Remove);
-    let ctx = e.context.clone();
-    let frame = e.begin_edit_frame();
     e.step_retouch_size(true, true);
     e.next_source();
     e.delete_spot();
@@ -572,10 +570,7 @@ fn ai_retouch_is_its_own_tool_with_its_own_spots() {
             });
         }
     }
-    e.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
+    e.reconcile_view();
     assert_eq!(e.document.edit.recipe().retouch.len(), 2);
     assert_eq!(e.document.edit.recipe().retouch[1], before);
     e.view.set_tool(Tool::AiRetouch);
@@ -595,13 +590,7 @@ fn ai_retouch_is_its_own_tool_with_its_own_spots() {
     assert_eq!(e.view.retouch.selected, None);
     assert!(e.spot_in_tool(0) && !e.spot_in_tool(1));
     // Its Reset removes its own spots only.
-    let ctx = e.context.clone();
-    let frame = e.begin_edit_frame();
     e.reset_tool_spots();
-    e.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
     let ops = &e.document.edit.recipe().retouch;
     assert_eq!(ops.len(), 1);
     assert!(ops[0].is_generated());
@@ -1068,20 +1057,10 @@ fn a_generated_spot_stays_where_its_patch_was_made() {
     assert!(before.is_generated());
     e.view.set_tool(crate::app::develop::state::Tool::AiRetouch);
     e.view.retouch.selected = Some(i);
-    // As the tool runs them, inside an edit frame.
-    let ctx = e.context.clone();
-    let in_frame = |e: &mut Editor, f: &dyn Fn(&mut Editor)| {
-        let frame = e.begin_edit_frame();
-        f(e);
-        e.finish_edit_frame(
-            frame,
-            crate::app::develop::editing::frame_input_from_ctx(&ctx),
-        );
-    };
-    in_frame(e, &|e| e.step_retouch_size(true, false));
-    in_frame(e, &|e| e.next_source());
-    in_frame(e, &|e| e.choose_retouch_mode(RetouchMode::Heal));
-    in_frame(e, &|e| e.choose_retouch_mode(RetouchMode::Clone));
+    e.step_retouch_size(true, false);
+    e.next_source();
+    e.choose_retouch_mode(RetouchMode::Heal);
+    e.choose_retouch_mode(RetouchMode::Clone);
     let after = &e.document.edit.recipe().retouch[i];
     assert_eq!(
         (after.radius(), after.offset, after.mode),
@@ -1089,7 +1068,7 @@ fn a_generated_spot_stays_where_its_patch_was_made() {
     );
     assert_eq!(after.shape, before.shape);
     // Feather still changes.
-    in_frame(e, &|e| e.step_retouch_size(true, true));
+    e.step_retouch_size(true, true);
     assert!(e.document.edit.recipe().retouch[i].feather > before.feather);
     // A Heal spot selected stays Heal, and Spot Removal's mode never becomes
     // Generate: that is AI Retouch's.
@@ -1104,13 +1083,13 @@ fn a_generated_spot_stays_where_its_patch_was_made() {
     let heal = e.document.edit.recipe().retouch.len() - 1;
     e.view.set_tool(crate::app::develop::state::Tool::Remove);
     e.view.retouch.selected = Some(heal);
-    in_frame(e, &|e| e.choose_retouch_mode(RetouchMode::Generate));
+    e.choose_retouch_mode(RetouchMode::Generate);
     assert_eq!(
         e.document.edit.recipe().retouch[heal].mode,
         RetouchMode::Heal
     );
     assert_eq!(e.view.retouch.brush.mode, RetouchMode::Clone);
-    in_frame(e, &|e| e.choose_retouch_mode(RetouchMode::Clone));
+    e.choose_retouch_mode(RetouchMode::Clone);
     assert_eq!(
         e.document.edit.recipe().retouch[heal].mode,
         RetouchMode::Clone

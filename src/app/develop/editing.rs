@@ -1,33 +1,11 @@
-//! A frame edits exactly one photo's edit, even when navigation happens mid-frame.
+//! Out-of-frame editing helpers, gesture lease advancement, and view
+//! reconciliation for [`Editor`].
 use crate::app::Editor;
 use crate::app::develop::gestures::HoldKind;
 use crate::app::develop::state::RenderModes;
-use crate::app::shell::host::{FrameInput, HostState};
-use crate::edit_session::{FrameOutcome, GestureId};
+use crate::app::shell::host::HostState;
+use crate::edit_session::GestureId;
 use crate::model::recipe::Recipe;
-use eframe::egui;
-
-pub(in crate::app) struct EditFrame {
-    pub(in crate::app) command_adjust: bool,
-    edit: crate::edit_session::Frame,
-}
-
-/// Reads the host pointer/click/drag-cancel state from egui for one edit frame.
-pub(in crate::app) fn frame_input_from_ctx(ctx: &egui::Context) -> FrameInput {
-    let (primary_down, clicked) = ctx.input(|i| {
-        let clicked = i
-            .events
-            .iter()
-            .any(|e| matches!(e, egui::Event::PointerButton { .. }));
-        (i.pointer.primary_down(), clicked)
-    });
-    let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ctx);
-    FrameInput {
-        primary_down,
-        clicked,
-        drag_cancelled,
-    }
-}
 
 impl Editor {
     pub(in crate::app) fn render_modes(&self) -> RenderModes {
@@ -45,61 +23,6 @@ impl Editor {
     pub(in crate::app) fn ensure_aspect_read(&mut self) {
         self.read_aspect();
         self.sync_command_revision();
-    }
-    /// Starts `frame` again on the photo now open, when the frame so far opened
-    /// another (a shortcut or the filmstrip moved to the next photo): what is
-    /// drawn after edits the new photo, in a frame of its own. The old photo's
-    /// frame ends with its document.
-    pub(in crate::app) fn follow_edit_frame(&mut self, frame: &mut EditFrame) {
-        if !self.document.edit.owns(&frame.edit) {
-            *frame = self.begin_edit_frame();
-        }
-    }
-    pub(in crate::app) fn begin_edit_frame(&mut self) -> EditFrame {
-        // Before the frame and any command look at the settings: an uncropped photo
-        // taking the chosen aspect is an edit of its own, not part of what follows.
-        self.ensure_aspect_read();
-        let frame = EditFrame {
-            command_adjust: false,
-            edit: self.document.edit.begin(),
-        };
-        // The histogram sets it again while a triangle stays hovered, so the
-        // warning goes once the pointer leaves or the histogram is not drawn.
-        self.view.clipping.set_hover(None);
-        frame
-    }
-    /// [`Self::begin_edit_frame`] for a frame that draws Develop: a mask's pin or row
-    /// is found hovered again as it is drawn, and a slider held with Alt sets its view
-    /// again, after the frame took the overlay it showed. A command's
-    /// frame, which draws nothing, keeps both.
-    pub(in crate::app) fn begin_develop_frame(&mut self) -> EditFrame {
-        let frame = self.begin_edit_frame();
-        self.view.masking.leave();
-        self.view.alt_view = None;
-        self.settle_mask_selection();
-        frame
-    }
-    /// A dial turned on a control surface is one History step once it pauses. A
-    /// drawn frame ends it in [`Self::finish_edit_frame`]; this ends it where no
-    /// frame is drawn (the window hidden), so the step is taken and saved.
-    #[allow(dead_code)]
-    pub(in crate::app) fn finish_paused_turn(&mut self, ctx: &egui::Context) {
-        // A hidden window keeps the pointer of its last drawn frame: a press then
-        // holds nothing once the window lost focus.
-        let pointer_held = ctx.input(|i| i.raw.focused && i.pointer.primary_down());
-        self.finish_paused_turn_at(self.now(), pointer_held);
-    }
-    /// [`Self::finish_paused_turn`] driven by explicit host clock and pointer state.
-    pub(in crate::app) fn finish_paused_turn_at(
-        &mut self,
-        now: std::time::Instant,
-        pointer_held: bool,
-    ) {
-        let held = pointer_held || self.view.wheel.active_at(now);
-        if self.automation.has_turn() && !self.automation.turning_at(now) && !held {
-            self.automation.end_turn();
-            self.finish_gesture();
-        }
     }
     /// Reconciles pure view invariants against the current recipe and active
     /// tools without mutating the recipe, History or save state.
@@ -159,72 +82,6 @@ impl Editor {
             self.schedule();
         }
     }
-    pub(in crate::app) fn finish_edit_frame(&mut self, frame: EditFrame, input: FrameInput) {
-        let step = self.step_name.take();
-        if !self.document.edit.owns(&frame.edit) {
-            return;
-        }
-        let now = self.now();
-        // Something other than the wheel changing the edit ends a scroll first, as its
-        // own step, before this frame's step name is given.
-        // A click (selecting another spot, say) also ends it, edit or not.
-        let edit = if *self.document.edit.recipe() == *frame.edit.before() && !input.clicked {
-            crate::app::develop::tools::brush_scroll::Edit::Unchanged
-        } else {
-            crate::app::develop::tools::brush_scroll::Edit::Changed
-        };
-        if self.view.wheel.ends_before_at(edit, now) {
-            self.document.edit.finish_gesture_before(&frame.edit);
-        }
-        if self.automation.has_turn()
-            && !frame.command_adjust
-            && (*self.document.edit.recipe() != *frame.edit.before() || input.clicked)
-        {
-            self.automation.end_turn();
-            self.document.edit.finish_gesture_before(&frame.edit);
-        }
-        if let Some(step) = step {
-            self.document.edit.name_next_step(step);
-        }
-        // A wheel scroll sizing a spot is a gesture like a drag: one step once it pauses.
-        if let Some(left) = self.view.wheel.remaining_at(now) {
-            self.schedule_after(left);
-        }
-        // A dial turned on a control surface is one too.
-        let held = input.primary_down
-            || self.view.wheel.active_at(now)
-            || self.automation.turning_at(now)
-            || !self.core.gestures.is_empty();
-        // A slider drag Escape cancelled is still held as the frame ends, even
-        // if the button was let go in it, so its change is not recorded before
-        // `cancel_gesture` takes it back.
-        let gesture = if held || input.drag_cancelled {
-            crate::edit_session::Gesture::Held
-        } else {
-            crate::edit_session::Gesture::Released
-        };
-        let mut edited = self.document.edit.finish(frame.edit, gesture) == FrameOutcome::Edited;
-        // Escape during a slider drag: the slider put its own value back, and
-        // the session puts back what else the drag set.
-        if input.drag_cancelled && self.document.edit.cancel_gesture() {
-            edited = true;
-        }
-        if edited {
-            self.edited();
-        }
-        self.reconcile_view_invariants();
-        // A render an edit overtook may finish and show, but not one of a view the
-        // frame left too (Alt let go mid-drag ends a slider's Alt view): a change of
-        // view cancels it, whether or not the edit changed. Comparing against
-        // `last_scheduled_view` also catches a render asked for mid-frame, before the
-        // slider set its Alt view again (a shortcut run while it is held).
-        let current = (self.render_modes(), self.overlay());
-        if current != self.view.last_scheduled_view {
-            self.schedule();
-        } else if edited {
-            self.schedule_edit();
-        }
-    }
 }
 
 impl Editor {
@@ -243,6 +100,44 @@ impl Editor {
         self.reconcile_view_invariants();
         self.schedule();
     }
+    /// Clears `automation.turn` if the session's active gesture no longer
+    /// matches it (for example because another edit or Undo ended the turn).
+    fn sync_turn_state(&mut self) {
+        if let Some(id) = self.automation.turn_gesture()
+            && self.document.edit.current_gesture() != Some(id)
+        {
+            self.core.gestures.release(id);
+            self.automation.end_turn();
+        }
+    }
+    /// Explicitly ends any active control-surface dial turn and finishes its
+    /// History span if it is still open.
+    pub(in crate::app) fn end_command_turn(&mut self) {
+        if let Some(id) = self.automation.turn_gesture() {
+            self.automation.end_turn();
+            self.release_gesture(id);
+        }
+    }
+    /// Ends any timed wheel scroll or control-surface turn on a pointer button
+    /// event so the scroll/turn closes as its own History step before the click
+    /// acts on a control or selects another spot.
+    pub(in crate::app) fn on_pointer_button(&mut self) {
+        self.finish_wheel_gesture();
+        self.end_command_turn();
+    }
+    /// Reconciles view invariants after an edit and schedules either a full
+    /// view render (if rendered view modes or overlay changed) or an edit
+    /// render (if only the recipe changed, so an in-flight render of the same
+    /// view can finish on the way).
+    fn schedule_after_edit(&mut self, recipe_changed: bool) {
+        self.reconcile_view_invariants();
+        let current = (self.render_modes(), self.overlay());
+        if current != self.view.last_scheduled_view {
+            self.schedule();
+        } else if recipe_changed {
+            self.schedule_edit();
+        }
+    }
     /// Sets the settings as a whole outside an edit frame (a preset loaded from
     /// a file) as one History step, `step` or one named for what changed, with
     /// what an edit frame does after a slider moves, and then measures what the
@@ -253,12 +148,13 @@ impl Editor {
         step: Option<crate::app::history::Step>,
     ) {
         self.ensure_aspect_read();
-        if self.document.edit.replace_as_step(recipe, step) {
+        let changed = self.document.edit.replace_as_step(recipe, step);
+        if changed {
             self.edited();
         }
+        self.sync_turn_state();
         self.ensure_analysis();
-        self.reconcile_view_invariants();
-        self.schedule();
+        self.schedule_after_edit(changed);
     }
     /// Changes the settings outside an edit frame (a result computed off the UI
     /// thread, say) as one History step, `step` or one named for what changed, with
@@ -271,11 +167,12 @@ impl Editor {
         self.ensure_aspect_read();
         let before = self.document.edit.recipe().clone();
         let out = self.document.edit.change(step, edit);
-        if *self.document.edit.recipe() != before {
+        let changed = *self.document.edit.recipe() != before;
+        if changed {
             self.edited();
         }
-        self.reconcile_view_invariants();
-        self.schedule();
+        self.sync_turn_state();
+        self.schedule_after_edit(changed);
         out
     }
     /// Advances active gesture leases against `host`, finishing any expired
@@ -286,8 +183,17 @@ impl Editor {
             .core
             .gestures
             .tick(host.now, host.focused, host.pointer_down);
+        let mut finished = false;
         for id in expired {
-            self.document.edit.finish_gesture_if(id);
+            if self.automation.turn_gesture() == Some(id) {
+                self.automation.end_turn();
+            }
+            if self.document.edit.finish_gesture_if(id) {
+                finished = true;
+            }
+        }
+        if finished {
+            self.sync_undo();
         }
         if let Some(deadline) = self.core.gestures.next_deadline() {
             self.core.schedule_at(deadline);
@@ -313,19 +219,16 @@ impl Editor {
                 self.core.schedule_at(deadline);
             }
         }
+        self.sync_turn_state();
         if changed {
             self.edited();
-            self.reconcile_view_invariants();
-            self.schedule_edit();
-        } else {
-            self.reconcile_view();
         }
+        self.schedule_after_edit(changed);
         out
     }
     /// Sets the settings as a whole to `recipe` as part of an ongoing gesture
     /// `id` (e.g. Preset Amount drag), refreshing its lease and scheduling a
     /// preview render if changed.
-    #[allow(dead_code)]
     pub(in crate::app) fn replace_gesture(
         &mut self,
         id: GestureId,
@@ -343,17 +246,54 @@ impl Editor {
                 self.core.schedule_at(deadline);
             }
         }
+        self.sync_turn_state();
         if changed {
             self.edited();
-            self.reconcile_view_invariants();
-            self.schedule_edit();
-        } else {
-            self.reconcile_view();
         }
+        self.schedule_after_edit(changed);
         changed
     }
+    /// Commits a local `draft` recipe edited by a pointer-driven UI control
+    /// (sliders, curves, color grading, tool drawers):
+    ///
+    /// - Escape cancel (`drag_cancelled`): reverts the active `gesture` span.
+    /// - Changed while `primary_down`: coalesces into `gesture` (`HoldKind::Pointer`).
+    /// - Changed on mouse-up while `gesture` is active: coalesces the final
+    ///   delta into `gesture` and immediately finishes it as one History step.
+    /// - Changed with `!primary_down` and no active `gesture`: commits a discrete
+    ///   History step via [`Self::change_edit`].
+    /// - Unchanged with `!primary_down` while `gesture` holds a lease: releases
+    ///   `gesture` so its accumulated drag becomes one History step.
+    pub(in crate::app) fn commit_pointer_draft(
+        &mut self,
+        gesture: GestureId,
+        primary_down: bool,
+        drag_cancelled: bool,
+        step: Option<crate::app::history::Step>,
+        draft: Recipe,
+    ) -> bool {
+        if drag_cancelled {
+            return self.cancel_gesture_id(gesture);
+        }
+        let changed = draft != *self.document.edit.recipe();
+        if changed {
+            if primary_down {
+                self.edit_gesture(gesture, HoldKind::Pointer, step, |r| *r = draft);
+            } else if self.document.edit.current_gesture() == Some(gesture) {
+                self.edit_gesture(gesture, HoldKind::Pointer, step, |r| *r = draft);
+                self.release_gesture(gesture);
+            } else {
+                self.change_edit(step, |r| *r = draft);
+            }
+            true
+        } else {
+            if !primary_down && self.core.gestures.contains(gesture) {
+                self.release_gesture(gesture);
+            }
+            false
+        }
+    }
     /// Explicitly ends hold `id` and finishes its History span if it is active.
-    #[allow(dead_code)]
     pub(in crate::app) fn release_gesture(&mut self, id: GestureId) {
         self.core.gestures.release(id);
         if self.document.edit.finish_gesture_if(id) {
@@ -362,7 +302,6 @@ impl Editor {
     }
     /// Cancels gesture `id` (as Escape during a drag does), reverting only if
     /// `id` is the session's active gesture span.
-    #[allow(dead_code)]
     pub(in crate::app) fn cancel_gesture_id(&mut self, id: GestureId) -> bool {
         self.core.gestures.release(id);
         if self.document.edit.cancel_gesture_id(id) {

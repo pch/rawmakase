@@ -126,6 +126,7 @@ impl SliderKeys {
         }
     }
     /// Whether a held letter has its History step under way.
+    #[cfg(test)]
     pub(in crate::app) fn held(&self) -> bool {
         self.held.is_some() && self.moving.is_some()
     }

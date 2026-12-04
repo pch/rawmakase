@@ -1616,13 +1616,11 @@ fn in_reference_view_a_click_places_the_references_sample_point() {
     assert!(!e.view.zoom.on);
 }
 
-/// [`viewport_frame`] inside an editor frame, as the app draws it, so tools can edit.
+/// [`viewport_frame`] followed by view reconciliation, as the app draws it.
 fn editing_frame(ctx: &egui::Context, e: &mut Editor, size: Vec2, events: Vec<egui::Event>) {
-    let frame = e.document.edit.begin();
+    e.ensure_aspect_read();
     viewport_frame(ctx, e, size, events);
-    e.document
-        .edit
-        .finish(frame, crate::edit_session::Gesture::Released);
+    e.reconcile_view();
 }
 fn edit_click(ctx: &egui::Context, e: &mut Editor, size: Vec2, at: Pos2) {
     editing_frame(

@@ -94,8 +94,7 @@ fn open(e: &mut Editor, photo: &Photo) {
 /// An edit of the open photo as a panel makes it, then a frame of the window, which
 /// records it as a History step and starts Auto Sync's batch.
 fn edit(e: &mut Editor, change: impl FnOnce(&mut Recipe)) {
-    let ctx = e.context.clone();
-    crate::app::testing::in_edit_frame(&ctx, e, |e| change(e.document.edit.recipe_mut()));
+    e.change_edit(None, change);
     panel_frame(e, Vec::new(), FocusedButton::No);
 }
 
@@ -801,10 +800,7 @@ fn a_colour_conversion_syncs_to_raws_keeping_their_white_balance() -> anyhow::Re
 #[test]
 fn leaving_the_photo_writes_the_step_of_the_same_frame() -> anyhow::Result<()> {
     let (_d, mut e, photos) = auto_syncing()?;
-    let ctx = e.context.clone();
-    crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
-        e.document.edit.recipe_mut().exposure = 0.4
-    });
+    e.change_edit(None, |r| r.exposure = 0.4);
     assert!(e.flush(), "{}", e.core.messages.line());
     assert!(!e.auto_sync_busy());
     assert_eq!(saved(&e, &photos[1]).exposure, 0.4);
@@ -817,10 +813,7 @@ fn leaving_the_photo_writes_the_step_of_the_same_frame() -> anyhow::Result<()> {
 #[test]
 fn undo_in_the_frame_of_an_edit_takes_it_back_on_every_photo() -> anyhow::Result<()> {
     let (_d, mut e, photos) = auto_syncing()?;
-    let ctx = e.context.clone();
-    crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
-        e.document.edit.recipe_mut().exposure = 0.4
-    });
+    e.change_edit(None, |r| r.exposure = 0.4);
     e.undo();
     settle(&mut e);
     assert_eq!(e.document.edit.recipe().exposure, 0.);

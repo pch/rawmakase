@@ -43,12 +43,19 @@ impl Editor {
         }
         match crate::develop::film_base_pick(&im, self.document.edit.recipe(), u, v) {
             Ok(base) => {
-                let recipe = self.document.edit.recipe_mut();
-                if let Some(n) = recipe.negative.as_mut()
+                let mut draft = self.document.edit.recipe().clone();
+                let mut changed = false;
+                if let Some(n) = draft.negative.as_mut()
                     && n.base != base
                 {
-                    *n = n.with_base(base, grey_before(recipe.camera_exposure));
-                    self.step_name.name(STEP.into(), "Film Base".into());
+                    *n = n.with_base(base, grey_before(draft.camera_exposure));
+                    changed = true;
+                }
+                if changed {
+                    self.change_edit(
+                        Some(crate::app::history::Step::new(STEP, "Film Base")),
+                        |r| *r = draft,
+                    );
                 }
                 self.view.set_tool(Tool::None);
             }

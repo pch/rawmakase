@@ -684,7 +684,6 @@ fn a_photo_open_in_develop_is_checked_against_its_live_state() {
     let mut f = fixture(&["a.png"]);
     let e = &mut f.editor;
     let photo = f.photos[0].clone();
-    let ctx = e.context.clone();
     // Two reads of its catalog row while it isn't open.
     let first = e.read_photos(&[photo.0]).unwrap().token;
     let second = e.read_photos(&[photo.0]).unwrap().token;
@@ -706,8 +705,8 @@ fn a_photo_open_in_develop_is_checked_against_its_live_state() {
     );
     // Read from Develop, then edited there: refused.
     let live = e.read_open_photo().unwrap().token;
-    crate::app::testing::in_edit_frame(&ctx, e, |e| {
-        e.document.edit.recipe_mut().contrast = 0.2;
+    e.change_edit(None, |r| {
+        r.contrast = 0.2;
     });
     let proposed = propose_now(e, proposal(&live, photo.0, 1.0), "Brighten");
     assert_eq!(

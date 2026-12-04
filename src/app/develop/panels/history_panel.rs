@@ -233,7 +233,7 @@ fn formats_lightroom_history_dates() {
 #[cfg(test)]
 mod tests {
     use crate::app::testing::{centre, community_editor, labelled, press_and_release};
-    use crate::edit_session::{Gesture, history::Step};
+    use crate::edit_session::history::Step;
     use eframe::egui;
 
     /// The History panel alone, in a frame given `events`; its accessibility tree.
@@ -277,10 +277,14 @@ mod tests {
                     r.exposure = i as f32 / 100.;
                 });
         }
-        let held = e.document.edit.begin();
-        e.document.edit.recipe_mut().contrast = 10.;
-        e.document.edit.finish(held, Gesture::Held);
-        e.view.wheel.scrolled_for_tests();
+        e.edit_gesture(
+            crate::edit_session::GestureId::WHEEL,
+            crate::app::develop::gestures::HoldKind::Timed {
+                deadline: e.now() + std::time::Duration::from_millis(400),
+            },
+            None,
+            |r| r.contrast = 10.,
+        );
         let tree = frame(&ctx, &mut e, Vec::new());
         let row = centre(labelled(&tree, "Step 50").expect("row 50 drawn"));
         let [down, up] = press_and_release(row);

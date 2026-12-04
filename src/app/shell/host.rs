@@ -85,18 +85,6 @@ pub(in crate::app) fn noop_wake() -> Wake {
     Arc::new(|| {})
 }
 
-/// Pointer and drag state observed by the host for one edit frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(in crate::app) struct FrameInput {
-    /// Whether the primary pointer button is currently held down.
-    pub(in crate::app) primary_down: bool,
-    /// Whether a pointer button event occurred during this frame (ends wheel/turn
-    /// gestures even when the recipe did not change).
-    pub(in crate::app) clicked: bool,
-    /// Whether a slider drag was cancelled with Escape during this frame.
-    pub(in crate::app) drag_cancelled: bool,
-}
-
 /// Snapshot of host-owned window and input state passed into each
 /// [`crate::app::Editor::tick`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

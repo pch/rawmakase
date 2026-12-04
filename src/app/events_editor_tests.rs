@@ -67,11 +67,9 @@ fn a_render_overtaken_by_an_edit_still_shows_with_its_own_settings() {
     // Many changes while the first still renders, as on a slow GPU:
     // those replaced before the renderer took them are forgotten, not the first.
     for i in 0..30 {
-        in_edit_frame(&ctx, &mut e, |e| {
-            e.document.edit.recipe_mut().exposure = 0.5 + i as f32 / 100.
-        });
+        e.change_edit(None, |r| r.exposure = 0.5 + i as f32 / 100.);
     }
-    in_edit_frame(&ctx, &mut e, |e| e.document.edit.recipe_mut().exposure = 1.);
+    e.change_edit(None, |r| r.exposure = 1.);
     let second = e.preview.task.id();
     assert!(second > first);
     assert_eq!(e.preview.overtaken.len(), 1);
@@ -120,7 +118,7 @@ fn a_render_overtaken_by_an_edit_still_shows_with_its_own_settings() {
     // So does an edit of another document of the same decoded photo.
     let running = e.preview.task.id();
     e.document.catalog_photo = Some(PhotoId(7));
-    in_edit_frame(&ctx, &mut e, |e| e.document.edit.recipe_mut().exposure = 2.);
+    e.change_edit(None, |r| r.exposure = 2.);
     e.tx.send(rendered(running, "another document")).unwrap();
     e.events(&ctx);
     assert_eq!(e.preview.status, "second");
@@ -160,7 +158,7 @@ fn only_the_latest_render_becomes_the_library_thumbnail() -> anyhow::Result<()> 
         taken.recv_timeout(std::time::Duration::from_secs(5)),
         Ok(first)
     );
-    in_edit_frame(&ctx, &mut e, |e| e.document.edit.recipe_mut().exposure = 1.);
+    e.change_edit(None, |r| r.exposure = 1.);
     let second = e.preview.task.id();
     let rendered = |id, status: &str| Event::Rendered {
         id,
@@ -223,9 +221,7 @@ fn develop_renders_with_ai_denoise_are_kept_apart_from_plain_previews() -> anyho
     e.document.opened_at(photos.join("a.RAF"));
     e.document.image_file = e.document.file.clone();
     e.view.viewport = Vec2::new(40., 40.);
-    in_edit_frame(&ctx, &mut e, |e| {
-        e.document.edit.recipe_mut().switch_ai_denoise(true)
-    });
+    e.change_edit(None, |r| r.switch_ai_denoise(true));
     let source = develop::AiSource::recover((*image).clone(), rawmakase_cancel::Cancel::NEVER)?;
     let render = |e: &mut Editor| {
         e.schedule();
@@ -992,11 +988,8 @@ fn a_turned_photo_shows_its_last_render_turned_until_the_new_one_lands() {
     e.events(&ctx);
     let texture = e.preview.texture.as_ref().expect("rendered").id();
     // The render for the turn is held: the landscape render is all there is.
-    in_edit_frame(&ctx, &mut e, |e| {
-        crate::model::orientation::turn(
-            e.document.edit.recipe_mut(),
-            crate::model::orientation::QuarterTurn::Right,
-        )
+    e.change_edit(None, |r| {
+        crate::model::orientation::turn(r, crate::model::orientation::QuarterTurn::Right)
     });
     let mut output = ctx.run_ui(
         egui::RawInput {
@@ -1087,11 +1080,8 @@ fn a_region_rendered_after_a_turn_shows_at_once() {
     };
     e.set_zoom(1.);
     frame(&mut e);
-    in_edit_frame(&ctx, &mut e, |e| {
-        crate::model::orientation::turn(
-            e.document.edit.recipe_mut(),
-            crate::model::orientation::QuarterTurn::Right,
-        )
+    e.change_edit(None, |r| {
+        crate::model::orientation::turn(r, crate::model::orientation::QuarterTurn::Right)
     });
     assert!(
         matches!(
@@ -1171,11 +1161,8 @@ fn a_region_alone_is_drawn_turned_until_the_one_for_the_turn_lands() {
     e.events(&ctx);
     let region = e.preview.region.as_ref().expect("the region landed").id();
     assert!(e.preview.texture.is_none(), "no whole render");
-    in_edit_frame(&ctx, &mut e, |e| {
-        crate::model::orientation::turn(
-            e.document.edit.recipe_mut(),
-            crate::model::orientation::QuarterTurn::Right,
-        )
+    e.change_edit(None, |r| {
+        crate::model::orientation::turn(r, crate::model::orientation::QuarterTurn::Right)
     });
     // The pixels kept for the readout were sampled before the turn.
     e.preview.samples_recipe = None;
@@ -1236,11 +1223,8 @@ fn the_minimap_turns_its_picture_from_before_a_turn() {
     .unwrap();
     e.events(&ctx);
     e.set_zoom(2.);
-    in_edit_frame(&ctx, &mut e, |e| {
-        crate::model::orientation::turn(
-            e.document.edit.recipe_mut(),
-            crate::model::orientation::QuarterTurn::Right,
-        )
+    e.change_edit(None, |r| {
+        crate::model::orientation::turn(r, crate::model::orientation::QuarterTurn::Right)
     });
     let crate::app::view::navigator::Photo { size, turns, .. } =
         e.navigator_view().0.expect("a minimap picture");
@@ -1305,11 +1289,8 @@ fn a_flip_leaves_the_region_drawn() {
     e.tx.send(rendered(e.preview.task.id(), 16, 16)).unwrap();
     e.events(&ctx);
     let region = e.preview.region.as_ref().expect("the region landed").id();
-    in_edit_frame(&ctx, &mut e, |e| {
-        crate::model::orientation::mirror(
-            e.document.edit.recipe_mut(),
-            crate::model::orientation::Mirror::Horizontal,
-        )
+    e.change_edit(None, |r| {
+        crate::model::orientation::mirror(r, crate::model::orientation::Mirror::Horizontal)
     });
     let output = frame(&mut e);
     assert!(
@@ -1319,11 +1300,8 @@ fn a_flip_leaves_the_region_drawn() {
             .any(|s| matches!(&s.shape, egui::epaint::Shape::Mesh(m) if m.texture_id == region)),
         "the region from before the flip is still drawn"
     );
-    in_edit_frame(&ctx, &mut e, |e| {
-        crate::model::orientation::turn(
-            e.document.edit.recipe_mut(),
-            crate::model::orientation::QuarterTurn::Right,
-        )
+    e.change_edit(None, |r| {
+        crate::model::orientation::turn(r, crate::model::orientation::QuarterTurn::Right)
     });
     let output = frame(&mut e);
     assert!(
@@ -1367,11 +1345,8 @@ fn the_minimap_thumbnail_counts_turns_from_the_edit_opened() {
     })))
     .unwrap();
     e.events(&ctx);
-    in_edit_frame(&ctx, &mut e, |e| {
-        crate::model::orientation::turn(
-            e.document.edit.recipe_mut(),
-            crate::model::orientation::QuarterTurn::Right,
-        )
+    e.change_edit(None, |r| {
+        crate::model::orientation::turn(r, crate::model::orientation::QuarterTurn::Right)
     });
     e.view.viewport = Vec2::new(400., 400.);
     e.schedule();
@@ -1461,11 +1436,8 @@ fn a_turn_with_the_crop_tool_open_renders_the_library_thumbnail() -> anyhow::Res
     };
     render(&mut e);
     assert!(sent.render_tags().is_empty(), "the edit opened is shown");
-    in_edit_frame(&ctx, &mut e, |e| {
-        crate::model::orientation::turn(
-            e.document.edit.recipe_mut(),
-            crate::model::orientation::QuarterTurn::Right,
-        )
+    e.change_edit(None, |r| {
+        crate::model::orientation::turn(r, crate::model::orientation::QuarterTurn::Right)
     });
     render(&mut e);
     let turned = library::EditSource::saved(e.document.edit.recipe().clone());

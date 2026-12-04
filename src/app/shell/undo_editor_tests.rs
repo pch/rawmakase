@@ -283,12 +283,12 @@ fn leaving_a_photo_mid_drag_saves_the_drag_as_a_history_step() -> anyhow::Result
     editor.document.catalog_photo = Some(id);
     editor.document.opened_at(photo);
     // A slider still held down when Left or Right leaves the photo.
-    let frame = editor.document.edit.begin();
-    editor.document.edit.setup_mut().exposure = 0.6;
-    editor
-        .document
-        .edit
-        .finish(frame, crate::edit_session::Gesture::Held);
+    editor.edit_gesture(
+        crate::edit_session::GestureId::INSPECTOR,
+        crate::app::develop::gestures::HoldKind::Pointer,
+        None,
+        |r| r.exposure = 0.6,
+    );
     assert!(editor.flush());
     assert!(!editor.document.edit.history().in_gesture());
     let library = editor.library.as_ref().unwrap();
@@ -307,12 +307,12 @@ fn leaving_a_photo_mid_drag_saves_the_drag_as_a_history_step() -> anyhow::Result
     // The drag is its step before the save, which may fail: the step stays,
     // still to be saved, and Undo reaches it.
     editor.document.catalog_photo = Some(PhotoId(id.0 + 1000));
-    let frame = editor.document.edit.begin();
-    editor.document.edit.setup_mut().exposure = 0.9;
-    editor
-        .document
-        .edit
-        .finish(frame, crate::edit_session::Gesture::Held);
+    editor.edit_gesture(
+        crate::edit_session::GestureId::INSPECTOR,
+        crate::app::develop::gestures::HoldKind::Pointer,
+        None,
+        |r| r.exposure = 0.9,
+    );
     assert!(!editor.flush());
     assert!(!editor.document.edit.history().in_gesture());
     assert!(editor.document.edit.save_state().needs_save());
@@ -331,14 +331,16 @@ fn undo_during_a_drag_takes_back_the_drag_and_can_be_redone() {
     );
     editor.module = Module::Develop;
     let edit = |editor: &mut Editor, exposure: f32, held: bool| {
-        let frame = editor.document.edit.begin();
-        editor.document.edit.setup_mut().exposure = exposure;
-        let gesture = if held {
-            crate::edit_session::Gesture::Held
+        if held {
+            editor.edit_gesture(
+                crate::edit_session::GestureId::INSPECTOR,
+                crate::app::develop::gestures::HoldKind::Pointer,
+                None,
+                |r| r.exposure = exposure,
+            );
         } else {
-            crate::edit_session::Gesture::Released
-        };
-        editor.document.edit.finish(frame, gesture);
+            editor.change_edit(None, |r| r.exposure = exposure);
+        }
         editor.sync_undo();
     };
     edit(&mut editor, 0.3, false);

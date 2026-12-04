@@ -421,7 +421,6 @@ impl Editor {
         self.finish_pending_treatment();
         self.end_aiming_off_mask();
         self.end_command_input_when_stale();
-        self.finish_paused_turn_at(host.now, host.focused && host.pointer_down);
         self.tick_gestures(host);
         // A batch finished or steps waiting, while the window is not drawn too.
         self.sync_undo();
@@ -614,25 +613,35 @@ impl Editor {
             self.left_develop();
             self.library_workspace(ui, sidebar);
         } else {
-            let mut frame = self.begin_develop_frame();
+            // An uncropped photo taking the chosen aspect is an edit of its own
+            // before any interaction or shortcut in this frame.
+            self.ensure_aspect_read();
+            // A pointer click ends any pending wheel scroll or control-surface
+            // turn as its own step before controls react to the click.
+            if ctx.input(|i| {
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::PointerButton { .. }))
+            }) {
+                self.on_pointer_button();
+            }
+            self.view.clipping.set_hover(None);
+            self.view.masking.leave();
+            self.view.alt_view = None;
+            self.settle_mask_selection();
             if !modal {
                 self.develop_shortcuts(&ctx);
             }
             // The catalog's sidebar, drawn before the bar, runs the window's
             // height; the filmstrip and toolbar take the rest of its width.
-            // Each part may open another photo; what follows edits that one.
-            self.follow_edit_frame(&mut frame);
             self.library_action(sidebar, &ctx);
-            self.follow_edit_frame(&mut frame);
             if self.panel_shown(WorkspacePanel::Filmstrip) {
                 self.status_bar(ui);
                 self.filmstrip(ui);
-                self.follow_edit_frame(&mut frame);
             }
             // The panels on the right run up to the bar; the toolbar sits
             // under the photos.
             self.develop_side_panels(ui);
-            self.follow_edit_frame(&mut frame);
             if self.chrome.shown(self.module) {
                 self.toolbar(ui);
             }
@@ -640,16 +649,12 @@ impl Editor {
             // toolbar, beside the photo's view, so the toolbar runs under
             // both photos and they line up.
             self.reference_panel(ui);
-            self.follow_edit_frame(&mut frame);
             self.develop_photo(ui);
-            self.finish_edit_frame(
-                frame,
-                crate::app::develop::editing::frame_input_from_ctx(&ctx),
-            );
             // Last in the frame's edit: the steps move the photo the frame ends on,
             // through an out-of-frame key-held gesture lease.
             self.slider_key_steps(&ctx);
             self.slider_keys_label(&ctx);
+            self.reconcile_view();
         }
         // The sliders went (the Library, the panel hidden) with a label held.
         self.end_peek_not_drawn();

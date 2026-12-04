@@ -747,13 +747,8 @@ fn asynchronous_edits_and_out_of_frame_undo_invalidate_guards() {
     e.undo();
     let after_undo = json(e.command_state())["revision"].as_u64().unwrap();
     assert!(after_undo > after_auto);
-    // Direct worker-style recipe changes must also be caught before a frame snapshot.
+    // Direct worker-style recipe changes must also be caught when command state is read.
     e.document.edit.setup_mut().straighten = 1.;
-    let frame = e.begin_edit_frame();
-    e.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
     assert!(json(e.command_state())["revision"].as_u64().unwrap() > after_undo);
 }
 
@@ -905,12 +900,7 @@ fn ui_edit_during_dial_gesture_has_its_own_undo_step() {
     )
     .unwrap();
     let exposure = e.document.edit.recipe().exposure;
-    let frame = e.begin_edit_frame();
     e.toggle_treatment();
-    e.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
     assert!(e.document.edit.recipe().effects.monochrome);
     e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
         .unwrap();
@@ -935,11 +925,7 @@ fn idle_frames_keep_turns_grouped_but_transport_changes_split_them() {
             &ctx,
         )
         .unwrap();
-        let frame = e.begin_edit_frame();
-        e.finish_edit_frame(
-            frame,
-            crate::app::develop::editing::frame_input_from_ctx(&ctx),
-        );
+        e.reconcile_view();
     }
     let midi_exposure = e.document.edit.recipe().exposure;
     e.execute_command(
@@ -1271,7 +1257,10 @@ fn a_paused_turn_ends_without_drawing() {
         "ended while turning"
     );
     let paused = std::time::Instant::now() - std::time::Duration::from_secs(1);
-    e.automation.turn = e.automation.turn.map(|(_, scope)| (paused, scope));
+    if let Some((_, _, id)) = e.automation.turn {
+        e.core.gestures.hold_until(id, paused);
+    }
+    e.automation.turn = e.automation.turn.map(|(_, scope, id)| (paused, scope, id));
     logic(&mut e);
     assert!(!e.automation.has_turn());
     assert!(!e.document.edit.history().in_gesture());
@@ -1291,12 +1280,9 @@ fn an_edit_during_a_turn_is_named_after_the_turn_ends() {
     )
     .unwrap();
     assert!(e.automation.has_turn());
-    let frame = e.begin_edit_frame();
-    e.document.edit.recipe_mut().contrast = 0.2;
-    e.step_name.name("Contrast".into(), "+20".into());
-    e.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    e.change_edit(
+        Some(crate::app::history::Step::new("Contrast", "+20")),
+        |r| r.contrast = 0.2,
     );
     assert!(!e.automation.has_turn());
     let (steps, applied) = e.document.edit.history().steps();
@@ -1329,38 +1315,48 @@ fn photos_are_found_by_capture_date() {
 /// command arriving while the user holds a pointer drag keeps the gesture open.
 #[test]
 fn command_preserves_live_host_pointer_hold_for_open_gesture() {
+    use crate::app::develop::gestures::HoldKind;
     use crate::app::shell::host::HostState;
+    use crate::edit_session::GestureId;
     use std::time::Instant;
 
     let (mut e, ctx) = editor();
     let now = Instant::now();
+    // A pointer drag stays open while the host window is focused with pointer_down.
+    e.edit_gesture(GestureId::INSPECTOR, HoldKind::Pointer, None, |r| {
+        r.exposure = 0.5;
+    });
     e.tick(HostState {
         pointer_down: true,
         ..HostState::visible_at(now)
     });
-    e.execute_command(
-        Command::new(Operation::Set(Param::Setting(ParameterId::Exposure), 0.5)),
-        &ctx,
-    )
-    .unwrap();
     assert!(
         e.document.edit.history().in_gesture(),
-        "held host pointer must keep the command's gesture open"
+        "held host pointer must keep the pointer drag gesture open"
     );
 
-    // A stale pointer_down while unfocused must not keep the gesture open.
-    e.tick(HostState {
-        focused: false,
-        pointer_down: true,
-        ..HostState::visible_at(now)
-    });
+    // A discrete Set command finishes the prior gesture and commits immediately.
     e.execute_command(
-        Command::new(Operation::Set(Param::Setting(ParameterId::Exposure), 0.75)),
+        Command::new(Operation::Set(Param::Setting(ParameterId::Contrast), 20.)),
         &ctx,
     )
     .unwrap();
     assert!(
         !e.document.edit.history().in_gesture(),
-        "unfocused stale pointer_down must not keep the gesture open"
+        "discrete Set command commits immediately"
+    );
+
+    // A stale pointer_down while unfocused must not keep a pointer gesture open.
+    e.edit_gesture(GestureId::INSPECTOR, HoldKind::Pointer, None, |r| {
+        r.exposure = 0.75;
+    });
+    e.tick(HostState {
+        focused: false,
+        pointer_down: true,
+        ..HostState::visible_at(now)
+    });
+    assert!(
+        !e.document.edit.history().in_gesture(),
+        "unfocused stale pointer_down must end the pointer gesture"
     );
 }

@@ -439,20 +439,25 @@ impl Editor {
     }
     /// Deletes mask `m` and selects none.
     fn delete_mask(&mut self, m: usize) {
-        self.document.edit.recipe_mut().masks.remove(m);
+        self.change_edit(None, |r| {
+            if m < r.masks.len() {
+                r.masks.remove(m);
+            }
+        });
         self.select_mask(None, None);
     }
     /// Puts a copy of mask `i` after it and selects the copy; says why when
     /// the photo holds as many masks as it can.
     fn duplicate_mask(&mut self, i: usize) {
-        let masks = &mut self.document.edit.recipe_mut().masks;
-        let copy = match crate::model::masks::duplicate(masks, i) {
+        let mut draft = self.document.edit.recipe().clone();
+        let copy = match crate::model::masks::duplicate(&mut draft.masks, i) {
             Ok(copy) => copy,
             Err(full) => {
                 self.core.messages.warn(full.message());
                 return;
             }
         };
+        self.change_edit(None, |r| *r = draft);
         self.select_mask(Some(copy), Some(0));
     }
     /// Where the selected mask is in the masks as they are now, or `None`
@@ -545,14 +550,14 @@ impl Editor {
     /// made in its place; nor is one for an operation whose mask is gone.
     fn add_component(&mut self, mut component: MaskComponent, op: Option<MaskOp>) {
         let selected = self.selected_mask();
-        let masks = &mut self.document.edit.recipe_mut().masks;
+        let mut draft = self.document.edit.recipe().clone();
         let added = match (op, selected) {
             // Choosing another mask or none, deleting it, and History
             // bringing other masks each drop the waiting shape first.
             (Some(_), None) => return,
             (Some(op), Some(m)) => {
                 component.op = op;
-                masks[m]
+                draft.masks[m]
                     .add_component(component)
                     .map(|c| (m, c))
                     .map_err(|full| full.message())
@@ -562,13 +567,16 @@ impl Editor {
                     components: vec![component],
                     ..Default::default()
                 };
-                crate::model::masks::add_mask(masks, group)
+                crate::model::masks::add_mask(&mut draft.masks, group)
                     .map(|m| (m, 0))
                     .map_err(|full| full.message())
             }
         };
         match added {
-            Ok((m, c)) => self.select_mask(Some(m), Some(c)),
+            Ok((m, c)) => {
+                self.change_edit(None, |r| *r = draft);
+                self.select_mask(Some(m), Some(c));
+            }
             Err(why) => self.core.messages.warn(why),
         }
     }
@@ -800,7 +808,20 @@ impl Editor {
                 Drag::Handle(h, start, original) => {
                     let moved = move_handle(original, *h, space, *start, at);
                     if let Some((m, c)) = selected {
-                        self.document.edit.recipe_mut().masks[m].components[c].shape = moved;
+                        self.edit_gesture(
+                            crate::edit_session::GestureId::MASK_DRAG,
+                            crate::app::develop::gestures::HoldKind::Pointer,
+                            None,
+                            |r| {
+                                if let Some(comp) = r
+                                    .masks
+                                    .get_mut(m)
+                                    .and_then(|mask| mask.components.get_mut(c))
+                                {
+                                    comp.shape = moved;
+                                }
+                            },
+                        );
                     }
                 }
                 Drag::Move {
@@ -813,11 +834,18 @@ impl Editor {
                     *moved = original.iter().map(|s| shifted(s, delta)).collect();
                     let (mask, moved) = (*mask, moved.clone());
                     // `drag_kept` found the mask as last moved this frame.
-                    if let Some(m) = self.document.edit.recipe_mut().masks.get_mut(mask) {
-                        for (c, shape) in m.components.iter_mut().zip(moved) {
-                            c.shape = shape;
-                        }
-                    }
+                    self.edit_gesture(
+                        crate::edit_session::GestureId::MASK_DRAG,
+                        crate::app::develop::gestures::HoldKind::Pointer,
+                        None,
+                        |r| {
+                            if let Some(m) = r.masks.get_mut(mask) {
+                                for (c, shape) in m.components.iter_mut().zip(moved) {
+                                    c.shape = shape;
+                                }
+                            }
+                        },
+                    );
                 }
                 _ => {}
             }
@@ -827,6 +855,7 @@ impl Editor {
             // made now, unless by a spent press.
             let end = response.interact_pointer_pos().map(to_image);
             let drag = std::mem::take(&mut self.view.masking.drag);
+            self.release_gesture(crate::edit_session::GestureId::MASK_DRAG);
             if !spent {
                 match drag {
                     Drag::Sample { from, target } => {
@@ -987,20 +1016,46 @@ impl Editor {
         };
         let erase = alt || self.view.masking.brush == 2;
         match (
-            &mut self.document.edit.recipe_mut().masks[m].components[c].shape,
+            &self.document.edit.recipe().masks[m].components[c].shape,
             lab,
         ) {
-            (MaskShape::ColorRange { samples, .. }, Some(lab)) => {
-                if !add_sample(samples, ColorSample::point(lab), shift) {
+            (MaskShape::ColorRange { .. }, Some(lab)) => {
+                let mut full = false;
+                self.change_edit(None, |r| {
+                    if let Some(MaskComponent {
+                        shape: MaskShape::ColorRange { samples, .. },
+                        ..
+                    }) = r
+                        .masks
+                        .get_mut(m)
+                        .and_then(|mask| mask.components.get_mut(c))
+                        && !add_sample(samples, ColorSample::point(lab), shift)
+                    {
+                        full = true;
+                    }
+                });
+                if full {
                     self.core.messages.warn(FULL_SAMPLES);
                 }
             }
-            (MaskShape::LuminanceRange { low, high, .. }, Some(lab)) => {
+            (MaskShape::LuminanceRange { .. }, Some(lab)) => {
                 let l = lab[0].clamp(0., 1.);
-                (*low, *high) = ((l - 0.1).max(0.), (l + 0.1).min(1.));
+                let (lo, hi) = ((l - 0.1).max(0.), (l + 0.1).min(1.));
+                self.change_edit(None, |r| {
+                    if let Some(MaskComponent {
+                        shape: MaskShape::LuminanceRange { low, high, .. },
+                        ..
+                    }) = r
+                        .masks
+                        .get_mut(m)
+                        .and_then(|mask| mask.components.get_mut(c))
+                    {
+                        (*low, *high) = (lo, hi);
+                    }
+                });
             }
             (MaskShape::Brush { .. }, _) => {
-                self.add_stroke(vec![clamp_pos(at)], erase);
+                self.add_stroke(vec![clamp_pos(at)], erase, false);
             }
             _ => {}
         }
@@ -1120,7 +1175,7 @@ impl Editor {
     /// Painting preserves the overlay choice made with O or Show Overlay.
     fn begin_stroke(&mut self, at: [f32; 2], erase: bool) -> Option<(usize, usize, usize)> {
         let (m, c) = self.selected_component()?;
-        let strokes = self.add_stroke(vec![at], erase)?;
+        let strokes = self.add_stroke(vec![at], erase, true)?;
         Some((m, c, strokes - 1))
     }
     /// Whether the stroke being painted, or the mask being moved, is still selected
@@ -1182,38 +1237,70 @@ impl Editor {
         (m, c, s): (usize, usize, usize),
         points: std::sync::Arc<[[f32; 2]]>,
     ) {
-        let masks = &mut self.document.edit.recipe_mut().masks;
-        if let Some(MaskComponent {
-            shape: MaskShape::Brush { strokes },
-            ..
-        }) = masks.get_mut(m).and_then(|mask| mask.components.get_mut(c))
-            && let Some(stroke) = strokes.get_mut(s)
-        {
-            stroke.points = points;
-        }
+        self.edit_gesture(
+            crate::edit_session::GestureId::MASK_DRAG,
+            crate::app::develop::gestures::HoldKind::Pointer,
+            None,
+            |r| {
+                if let Some(MaskComponent {
+                    shape: MaskShape::Brush { strokes },
+                    ..
+                }) = r
+                    .masks
+                    .get_mut(m)
+                    .and_then(|mask| mask.components.get_mut(c))
+                    && let Some(stroke) = strokes.get_mut(s)
+                {
+                    stroke.points = points;
+                }
+            },
+        );
     }
     /// Adds a stroke along `points` to the selected brush component; returns how many
     /// strokes it has then, or `None` when it took none.
-    fn add_stroke(&mut self, points: Vec<[f32; 2]>, erase: bool) -> Option<usize> {
+    fn add_stroke(
+        &mut self,
+        points: Vec<[f32; 2]>,
+        erase: bool,
+        as_gesture: bool,
+    ) -> Option<usize> {
         let (m, c) = self.selected_component()?;
         let t = &self.view.masking;
         let b = t.brushes[if erase { 2 } else { t.brush }];
-        if let MaskShape::Brush { strokes } =
-            &mut self.document.edit.recipe_mut().masks[m].components[c].shape
-            && strokes.len() < MAX_STROKES
-        {
-            strokes.push(BrushStroke {
-                points: points.into(),
-                radius: b.size,
-                feather: b.feather,
-                flow: b.flow,
-                density: b.density,
-                erase,
-                auto_mask: b.auto_mask && !erase,
-            });
-            return Some(strokes.len());
+        let stroke = BrushStroke {
+            points: points.into(),
+            radius: b.size,
+            feather: b.feather,
+            flow: b.flow,
+            density: b.density,
+            erase,
+            auto_mask: b.auto_mask && !erase,
+        };
+        let push = |r: &mut crate::model::recipe::Recipe| -> Option<usize> {
+            if let Some(MaskComponent {
+                shape: MaskShape::Brush { strokes },
+                ..
+            }) = r
+                .masks
+                .get_mut(m)
+                .and_then(|mask| mask.components.get_mut(c))
+                && strokes.len() < MAX_STROKES
+            {
+                strokes.push(stroke);
+                return Some(strokes.len());
+            }
+            None
+        };
+        if as_gesture {
+            self.edit_gesture(
+                crate::edit_session::GestureId::MASK_DRAG,
+                crate::app::develop::gestures::HoldKind::Pointer,
+                None,
+                push,
+            )
+        } else {
+            self.change_edit(None, push)
         }
-        None
     }
     /// Oklab of the photo's developed color, without masks, at screen position `pos`
     /// over the photo drawn in `rect`: a 3×3 average of a small full-resolution render.
@@ -1353,20 +1440,33 @@ impl Editor {
                     return;
                 };
                 let labs = self.developed_labs(from, to);
-                match &mut self.document.edit.recipe_mut().masks[m].components[c].shape {
-                    MaskShape::ColorRange { samples, .. } => {
-                        if let Some(sample) = masks::area_sample(&labs)
-                            && !add_sample(samples, sample, shift)
-                        {
-                            self.core.messages.warn(FULL_SAMPLES);
+                let mut full = false;
+                self.change_edit(None, |r| {
+                    let Some(comp) = r
+                        .masks
+                        .get_mut(m)
+                        .and_then(|mask| mask.components.get_mut(c))
+                    else {
+                        return;
+                    };
+                    match &mut comp.shape {
+                        MaskShape::ColorRange { samples, .. } => {
+                            if let Some(sample) = masks::area_sample(&labs)
+                                && !add_sample(samples, sample, shift)
+                            {
+                                full = true;
+                            }
                         }
-                    }
-                    MaskShape::LuminanceRange { low, high, .. } => {
-                        if let Some(range) = masks::area_luminance(&labs) {
-                            (*low, *high) = range;
+                        MaskShape::LuminanceRange { low, high, .. } => {
+                            if let Some(range) = masks::area_luminance(&labs) {
+                                (*low, *high) = range;
+                            }
                         }
+                        _ => {}
                     }
-                    _ => {}
+                });
+                if full {
+                    self.core.messages.warn(FULL_SAMPLES);
                 }
             }
         }
@@ -1548,7 +1648,11 @@ impl Editor {
                         {
                             let name =
                                 crate::model::masks::fit_name(renaming.name.trim()).to_owned();
-                            self.document.edit.recipe_mut().masks[m].name = name;
+                            self.change_edit(None, |r| {
+                                if let Some(mask) = r.masks.get_mut(m) {
+                                    mask.name = name;
+                                }
+                            });
                         }
                         self.view.masking.renaming = None;
                     }
@@ -1584,7 +1688,11 @@ impl Editor {
                     .on_hover_text("Show or hide this mask's effect")
                     .clicked()
                 {
-                    self.document.edit.recipe_mut().masks[i].hidden ^= true;
+                    self.change_edit(None, |r| {
+                        if let Some(mask) = r.masks.get_mut(i) {
+                            mask.hidden ^= true;
+                        }
+                    });
                 } else if response.double_clicked() {
                     // Its first click deselected a selected row; the mask being
                     // renamed stays selected.
@@ -1688,11 +1796,18 @@ impl Editor {
         });
         indented(ui, |ui| {
             ui.add_space(space::XL);
-            ui.checkbox(
-                &mut self.document.edit.recipe_mut().masks[i].invert,
-                "Invert",
-            )
-            .on_hover_text("Apply the adjustment outside the mask");
+            let mut invert = self.document.edit.recipe().masks[i].invert;
+            if ui
+                .checkbox(&mut invert, "Invert")
+                .on_hover_text("Apply the adjustment outside the mask")
+                .changed()
+            {
+                self.change_edit(None, |r| {
+                    if let Some(mask) = r.masks.get_mut(i) {
+                        mask.invert = invert;
+                    }
+                });
+            }
             let room = crate::model::masks::room_for_another(&self.document.edit.recipe().masks);
             let duplicate = ui.add_enabled(room.is_ok(), egui::Button::new("Duplicate"));
             let duplicate = match room {
@@ -1736,10 +1851,11 @@ impl Editor {
             let b = &mut t.brushes[t.brush];
             // The next stroke's, not the photo's: nothing to peek at.
             let _no_peek = crate::app::ui::widgets::PeekScope::forbid(ui);
+            let mut brush_step = crate::app::develop::step_name::StepName::default();
             let percent = Some((100., 0));
             slider_with(
                 ui,
-                &mut self.step_name,
+                &mut brush_step,
                 "Size",
                 &mut b.size,
                 0.002..=0.5,
@@ -1749,7 +1865,7 @@ impl Editor {
             );
             slider_with(
                 ui,
-                &mut self.step_name,
+                &mut brush_step,
                 "Feather",
                 &mut b.feather,
                 0. ..=1.,
@@ -1759,7 +1875,7 @@ impl Editor {
             );
             slider_with(
                 ui,
-                &mut self.step_name,
+                &mut brush_step,
                 "Flow",
                 &mut b.flow,
                 0. ..=1.,
@@ -1769,7 +1885,7 @@ impl Editor {
             );
             slider_with(
                 ui,
-                &mut self.step_name,
+                &mut brush_step,
                 "Density",
                 &mut b.density,
                 0. ..=1.,
@@ -1801,12 +1917,15 @@ impl Editor {
             self.regenerate_ui(ui, m, c, generator, &source, said);
         }
         let percent = Some((100., 0));
-        let component = &mut self.document.edit.recipe_mut().masks[m].components[c];
+        let mut draft = self.document.edit.recipe().clone();
+        let mut step = crate::app::develop::step_name::StepName::default();
+        crate::app::ui::widgets::take_peeked(ui);
+        let component = &mut draft.masks[m].components[c];
         match &mut component.shape {
             MaskShape::Radial { feather, .. } => {
                 slider_with(
                     ui,
-                    &mut self.step_name,
+                    &mut step,
                     "Feather",
                     feather,
                     0. ..=1.,
@@ -1822,7 +1941,7 @@ impl Editor {
             MaskShape::ColorRange { amount, samples } => {
                 slider_with(
                     ui,
-                    &mut self.step_name,
+                    &mut step,
                     "Refine",
                     amount,
                     0. ..=1.,
@@ -1839,7 +1958,7 @@ impl Editor {
             MaskShape::LuminanceRange { low, high, falloff } => {
                 slider_with(
                     ui,
-                    &mut self.step_name,
+                    &mut step,
                     "Range Low",
                     low,
                     0. ..=1.,
@@ -1849,7 +1968,7 @@ impl Editor {
                 );
                 slider_with(
                     ui,
-                    &mut self.step_name,
+                    &mut step,
                     "Range High",
                     high,
                     0. ..=1.,
@@ -1859,7 +1978,7 @@ impl Editor {
                 );
                 slider_with(
                     ui,
-                    &mut self.step_name,
+                    &mut step,
                     "Falloff Low",
                     &mut falloff[0],
                     0. ..=1.,
@@ -1869,7 +1988,7 @@ impl Editor {
                 );
                 slider_with(
                     ui,
-                    &mut self.step_name,
+                    &mut step,
                     "Falloff High",
                     &mut falloff[1],
                     0. ..=1.,
@@ -1900,11 +2019,35 @@ impl Editor {
                 .on_hover_text("Remove this part of the mask")
                 .clicked();
         });
+        let peeked = crate::app::ui::widgets::take_peeked(ui);
+        if peeked {
+            self.report_peek((draft != *self.document.edit.recipe()).then_some(draft));
+        } else {
+            let primary_down = ui.input(|i| i.pointer.primary_down());
+            let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
+            self.commit_pointer_draft(
+                crate::edit_session::GestureId::MASK_DRAG,
+                primary_down,
+                drag_cancelled,
+                step.take(),
+                draft,
+            );
+        }
         if remove {
-            let mask = &mut self.document.edit.recipe_mut().masks[m];
-            mask.components.remove(c);
-            if mask.components.is_empty() {
-                self.delete_mask(m);
+            let empty = self.change_edit(None, |r| {
+                if let Some(mask) = r.masks.get_mut(m)
+                    && c < mask.components.len()
+                {
+                    mask.components.remove(c);
+                    if mask.components.is_empty() {
+                        r.masks.remove(m);
+                        return true;
+                    }
+                }
+                false
+            });
+            if empty {
+                self.select_mask(None, None);
             } else {
                 self.view.masking.component = Some(0);
             }
@@ -1918,14 +2061,18 @@ impl Editor {
             .slider_keys
             .moved()
             .and_then(crate::app::develop::panels::slider_keys::local);
-        let Some(mask) = &mut self.document.edit.recipe_mut().masks.get_mut(m) else {
+        if m >= self.document.edit.recipe().masks.len() {
             return;
-        };
+        }
+        let mut draft = self.document.edit.recipe().clone();
+        let mut step = crate::app::develop::step_name::StepName::default();
+        crate::app::ui::widgets::take_peeked(ui);
+        let mask = &mut draft.masks[m];
         let before = (mask.amount, mask.adjust);
         set_edit_context(ui, &format!("{}:", mask.display_name(m)));
         slider_with(
             ui,
-            &mut self.step_name,
+            &mut step,
             "Amount",
             &mut mask.amount,
             0. ..=2.,
@@ -1937,14 +2084,7 @@ impl Editor {
         for group in LOCAL_GROUPS {
             ui.add_space(space::XS);
             for &id in group {
-                local_setting_slider(
-                    ui,
-                    &mut self.step_name,
-                    id,
-                    id.value_mut(a),
-                    0.,
-                    moved == Some(id),
-                );
+                local_setting_slider(ui, &mut step, id, id.value_mut(a), 0., moved == Some(id));
             }
         }
         ui.add_space(space::XS);
@@ -1957,8 +2097,23 @@ impl Editor {
                 *a = LocalAdjust::default();
             }
         });
-        if (mask.amount, mask.adjust) != before && !crate::app::ui::widgets::peeked(ui) {
-            self.view.masking.adjusted();
+        let changed_adjust = (mask.amount, mask.adjust) != before;
+        let peeked = crate::app::ui::widgets::take_peeked(ui);
+        if peeked {
+            self.report_peek((draft != *self.document.edit.recipe()).then_some(draft));
+        } else {
+            let primary_down = ui.input(|i| i.pointer.primary_down());
+            let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
+            self.commit_pointer_draft(
+                crate::edit_session::GestureId::MASK_DRAG,
+                primary_down,
+                drag_cancelled,
+                step.take(),
+                draft,
+            );
+            if changed_adjust {
+                self.view.masking.adjusted();
+            }
         }
     }
 }
@@ -2110,7 +2265,7 @@ mod tests {
     /// the order the workspace runs them.
     fn frame(e: &mut Editor, events: Vec<egui::Event>) {
         let ctx = e.context.clone();
-        let edit = e.begin_develop_frame();
+        e.view.masking.leave();
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400., 900.))),
@@ -2125,10 +2280,7 @@ mod tests {
             },
         );
         output.textures_delta.clear();
-        e.finish_edit_frame(
-            edit,
-            crate::app::develop::editing::frame_input_from_ctx(&ctx),
-        );
+        e.reconcile_view();
     }
     fn key(key: egui::Key) -> egui::Event {
         egui::Event::Key {
@@ -2180,23 +2332,15 @@ mod tests {
         // A command (a dial, the API) changes the edit in a frame that draws
         // nothing: the hover stays, so the overlay does not go and come back.
         let ctx = e.context.clone();
-        let edit = e.begin_edit_frame();
-        e.document.edit.recipe_mut().exposure = 0.5;
-        e.finish_edit_frame(
-            edit,
-            crate::app::develop::editing::frame_input_from_ctx(&ctx),
-        );
+        e.change_edit(None, |r| r.exposure = 0.5);
         assert!(matches!(
             e.overlay(),
             crate::app::worker::Overlay::Mask { index: 0, .. }
         ));
         // The panel hidden (Tab, F8): the row is not drawn, nor its hover.
-        let edit = e.begin_develop_frame();
+        e.view.masking.leave();
         let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
-        e.finish_edit_frame(
-            edit,
-            crate::app::develop::editing::frame_input_from_ctx(&ctx),
-        );
+        e.reconcile_view();
         assert_eq!(e.overlay(), crate::app::worker::Overlay::None);
     }
     /// Moving a mask's slider hides its red overlay, as Lightroom does, so what the
@@ -2209,7 +2353,7 @@ mod tests {
         assert!(e.view.masking.overlay);
         let tree = |e: &mut Editor, events| {
             let ctx = e.context.clone();
-            let edit = e.begin_develop_frame();
+            e.view.masking.leave();
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400., 900.))),
@@ -2219,10 +2363,7 @@ mod tests {
                 |ui| e.mask_panel(ui),
             );
             output.textures_delta.clear();
-            e.finish_edit_frame(
-                edit,
-                crate::app::develop::editing::frame_input_from_ctx(&ctx),
-            );
+            e.reconcile_view();
             output
                 .platform_output
                 .accesskit_update
@@ -2337,15 +2478,10 @@ mod tests {
     #[test]
     fn the_scope_pin_stays_on_its_own_mask() {
         let pinned_name = |e: &Editor| e.scope_pin().map(|m| names(e)[m].to_owned());
-        // As the mask list's buttons do, inside an editor frame.
+        // As the mask list's buttons do.
         let edit = |e: &mut Editor, f: fn(&mut Editor, usize), i: usize| {
-            let frame = e.begin_edit_frame();
             f(e, i);
-            let ctx = e.context.clone();
-            e.finish_edit_frame(
-                frame,
-                crate::app::develop::editing::frame_input_from_ctx(&ctx),
-            );
+            e.reconcile_view();
         };
         let mut e = editor(&["A", "B", "C"]);
         assert_eq!(e.scope_pin(), None);

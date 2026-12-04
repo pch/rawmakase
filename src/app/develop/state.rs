@@ -712,8 +712,6 @@ pub(in crate::app) struct ViewState {
     pub(in crate::app) retouch: crate::app::develop::tools::retouch_tool::RetouchTool,
     /// Red Eye Correction's selection, last size and drag in progress.
     pub(in crate::app) red_eye: crate::app::develop::tools::red_eye_tool::RedEyeTool,
-    /// A wheel scroll sizing a brush, recorded as one History step when it pauses.
-    pub(in crate::app) wheel: crate::app::develop::tools::brush_scroll::WheelGesture,
     /// Masking panel state.
     pub(in crate::app) masking: crate::app::develop::tools::mask_tool::MaskTool,
     /// The Guided Upright tool's selection, drag and view options.
@@ -812,7 +810,6 @@ impl Default for ViewState {
             ruler: Default::default(),
             retouch: Default::default(),
             red_eye: Default::default(),
-            wheel: Default::default(),
             masking: Default::default(),
             guided: Default::default(),
             monitor: Default::default(),
@@ -1313,19 +1310,9 @@ impl Document {
     pub(in crate::app) fn color_spread(&self) -> Option<crate::develop::ColorSpread> {
         self.colors().spread(self.edit.recipe())
     }
-    /// The recipe to edit, and what the photo's colors are measured from, borrowed
-    /// apart so a panel can measure them only when it needs them.
-    pub(in crate::app) fn recipe_and_colors(&mut self) -> (&mut Recipe, PhotoColorSource<'_>) {
-        (
-            self.edit.recipe_mut(),
-            PhotoColorSource {
-                image: self.image.as_ref(),
-                spread: &self.color_spread,
-                metadata: self.metadata.as_ref(),
-            },
-        )
-    }
-    fn colors(&self) -> PhotoColorSource<'_> {
+    /// What the photo's colors are measured from, borrowed so a panel can
+    /// measure them only when it needs them.
+    pub(in crate::app) fn colors(&self) -> PhotoColorSource<'_> {
         PhotoColorSource {
             image: self.image.as_ref(),
             spread: &self.color_spread,

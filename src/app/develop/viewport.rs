@@ -43,7 +43,7 @@ impl Editor {
     /// Constrains the crop to [`Self::crop_constraint`]; a Free crop is left as it is.
     pub(in crate::app) fn fit_aspect(&mut self) {
         if let Some(crop) = self.fitted_crop() {
-            self.document.edit.recipe_mut().crop = crop;
+            self.change_edit(None, |r| r.crop = crop);
         }
     }
     /// The crop [`Self::fit_aspect`] makes, when it changes it.
@@ -785,9 +785,10 @@ impl Editor {
             let u = (pos.x - rect.left()) / rect.width();
             let v = (pos.y - rect.top()) / rect.height();
             let gains = develop::neutral_pick(&im, self.document.edit.recipe(), u, v);
-            let recipe = self.document.edit.recipe_mut();
-            recipe.pick_white_balance(gains, &im.metadata);
-            recipe.auto_white_balance = None;
+            self.change_edit(None, |recipe| {
+                recipe.pick_white_balance(gains, &im.metadata);
+                recipe.auto_white_balance = None;
+            });
             self.view.set_tool(Tool::None);
         }
         // The film base picker reads the decoded scan, which every photo shown has.
@@ -837,14 +838,17 @@ impl Editor {
                 .shown_color(pos, rect, region_rect, fit)
                 .filter(|_| current)
             {
-                Some(rgb) => match develop::pick_fringe(self.document.edit.recipe_mut(), rgb) {
-                    Some(_) => self.view.set_tool(Tool::None),
-                    None => {
-                        self.core
-                            .messages
-                            .warn("Cannot set the fringe color: click a purple or green fringe");
+                Some(rgb) => {
+                    let picked = self.change_edit(None, |r| develop::pick_fringe(r, rgb));
+                    match picked {
+                        Some(_) => self.view.set_tool(Tool::None),
+                        None => {
+                            self.core.messages.warn(
+                                "Cannot set the fringe color: click a purple or green fringe",
+                            );
+                        }
                     }
-                },
+                }
                 None => self
                     .core
                     .messages
@@ -951,27 +955,37 @@ impl Editor {
                     && let Some(p) = pointer
                 {
                     let (angle, crop) = turn.follow(p.into(), rect.size().into());
-                    let r = self.document.edit.recipe_mut();
-                    if angle != r.straighten || crop != r.crop {
-                        crate::model::edit::change_setting(
-                            r,
-                            crate::model::params::ParameterId::Straighten,
-                            None,
+                    let cur = self.document.edit.recipe();
+                    if angle != cur.straighten || crop != cur.crop {
+                        let step = straighten::ruler_step(angle);
+                        self.edit_gesture(
+                            crate::edit_session::GestureId::CROP_DRAG,
+                            crate::app::develop::gestures::HoldKind::Pointer,
+                            Some(step),
                             |r| {
-                                r.straighten = angle;
-                                r.crop = crop;
+                                crate::model::edit::change_setting(
+                                    r,
+                                    crate::model::params::ParameterId::Straighten,
+                                    None,
+                                    |r| {
+                                        r.straighten = angle;
+                                        r.crop = crop;
+                                    },
+                                );
                             },
                         );
-                        self.document
-                            .edit
-                            .name_next_step(straighten::ruler_step(angle));
                     }
                 } else if let Some(drag) = self.view.crop_drag.as_mut() {
                     let moved = response.total_drag_delta().unwrap_or_default();
                     drag.follow_modifiers(alt, shift, c, moved.into());
                     let drag = *drag;
-                    self.document.edit.recipe_mut().crop =
-                        drag.crop(moved.into(), rect.size().into(), ratio);
+                    let next_crop = drag.crop(moved.into(), rect.size().into(), ratio);
+                    self.edit_gesture(
+                        crate::edit_session::GestureId::CROP_DRAG,
+                        crate::app::develop::gestures::HoldKind::Pointer,
+                        None,
+                        |r| r.crop = next_crop,
+                    );
                 }
             }
             if held
@@ -984,6 +998,7 @@ impl Editor {
             if response.drag_stopped() {
                 self.view.crop_drag = None;
                 self.view.crop_turn = None;
+                self.release_gesture(crate::edit_session::GestureId::CROP_DRAG);
             }
             // As in Lightroom, a double-click inside the crop applies it, as Enter
             // does. Not on a handle or a side, nor outside the crop where a drag turns
@@ -1133,15 +1148,15 @@ impl Editor {
             if let Some(angle) = straighten::ruler_angle(from.into(), to.into(), current, MIN_RULER)
                 && angle != current
             {
-                crate::model::edit::change_setting(
-                    self.document.edit.recipe_mut(),
-                    crate::model::params::ParameterId::Straighten,
-                    None,
-                    |r| r.straighten = angle,
-                );
-                self.document
-                    .edit
-                    .name_next_step(straighten::ruler_step(angle));
+                let step = straighten::ruler_step(angle);
+                self.change_edit(Some(step), |r| {
+                    crate::model::edit::change_setting(
+                        r,
+                        crate::model::params::ParameterId::Straighten,
+                        None,
+                        |r| r.straighten = angle,
+                    );
+                });
             }
         }
         true

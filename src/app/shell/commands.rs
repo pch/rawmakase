@@ -19,7 +19,11 @@ pub(in crate::app) struct Automation {
     pub revision: u64,
     observed: Option<(u64, crate::model::recipe::Recipe)>,
     outputs: output::Outputs,
-    turn: Option<(std::time::Instant, TurnScope)>,
+    turn: Option<(
+        std::time::Instant,
+        TurnScope,
+        crate::edit_session::GestureId,
+    )>,
 }
 impl Automation {
     /// Whether output job `id` has finished, or does not exist.
@@ -66,25 +70,32 @@ pub(in crate::app) enum Source {
 }
 #[derive(Clone, Copy, PartialEq)]
 struct TurnScope(Source, Param, Option<usize>, u64, usize);
+/// How long a control-surface dial turn waits after its last tick before
+/// committing as one History step.
+const TURN_PAUSE: std::time::Duration = std::time::Duration::from_millis(400);
+
 impl Automation {
     #[allow(dead_code)]
     pub(in crate::app) fn turning(&self) -> bool {
         self.turning_at(std::time::Instant::now())
     }
     pub(in crate::app) fn turning_at(&self, now: std::time::Instant) -> bool {
-        self.turn.is_some_and(|(at, _)| {
-            now.saturating_duration_since(at) < std::time::Duration::from_millis(400)
-        })
+        self.turn
+            .is_some_and(|(at, ..)| now.saturating_duration_since(at) < TURN_PAUSE)
     }
+    #[cfg(test)]
     pub(in crate::app) fn has_turn(&self) -> bool {
         self.turn.is_some()
+    }
+    pub(in crate::app) fn turn_gesture(&self) -> Option<crate::edit_session::GestureId> {
+        self.turn.map(|(_, _, id)| id)
     }
     pub(in crate::app) fn end_turn(&mut self) {
         self.turn = None;
     }
     /// Who sent the gesture in progress, if any.
     pub(in crate::app) fn turn_source(&self) -> Option<Source> {
-        self.turn.map(|(_, TurnScope(source, ..))| source)
+        self.turn.map(|(_, TurnScope(source, ..), _)| source)
     }
 }
 
@@ -788,19 +799,32 @@ impl Editor {
             )),
             _ => None,
         };
-        if turn.is_none()
-            || !(self.automation.turning() && self.automation.turn.map(|(_, scope)| scope) == turn)
-        {
-            self.automation.end_turn();
-            self.finish_gesture();
-        }
         let now = self.now();
-        self.automation.turn = turn.map(|scope| (now, scope));
+        let turn_gesture = match turn {
+            Some(scope)
+                if self.automation.turning_at(now)
+                    && self.automation.turn.map(|(_, s, _)| s) == Some(scope) =>
+            {
+                let id = self.automation.turn.unwrap().2;
+                self.automation.turn = Some((now, scope, id));
+                Some(id)
+            }
+            Some(scope) => {
+                self.end_command_turn();
+                self.finish_gesture();
+                let id = crate::edit_session::GestureId::next();
+                self.automation.turn = Some((now, scope, id));
+                Some(id)
+            }
+            None => {
+                self.end_command_turn();
+                self.finish_gesture();
+                None
+            }
+        };
         let save = matches!(operation, Operation::Save);
-        let mut frame = self.begin_edit_frame();
-        frame.command_adjust = turn.is_some();
-        let result = self.apply_command(operation, &target, ctx);
-        self.finish_edit_frame(frame, self.command_frame_input());
+        let result = self.apply_command(operation, &target, turn_gesture, ctx);
+        self.reconcile_view();
         self.sync_undo();
         if save && result.is_ok() {
             if !self.flush()
@@ -817,27 +841,21 @@ impl Editor {
         &mut self,
         operation: Operation,
         target: &Target,
+        turn_gesture: Option<crate::edit_session::GestureId>,
         ctx: &egui::Context,
     ) -> Result<Outcome> {
         match operation {
             Operation::Set(param, value) => {
                 let param = self.for_photo(param, target);
-                self.command_parameter(param, Some(value), 0, target)?
+                self.command_parameter(param, Some(value), 0, target, None)?
             }
             Operation::Preset(target) => {
                 self.require_develop()?;
                 self.require_presets()?;
                 let i = preset::find(&self.core.presets.library.presets, &target)?;
-                let before = self.document.edit.recipe().clone();
                 let applied = self
                     .apply_preset(i)
                     .map_err(|e| Error::new("not_applied", format!("{e:#}")))?;
-                // Named here: applying the preset already applied, after other edits,
-                // changes no preset name for History to recognize it by. Only a change
-                // is named, or the name would be left for the next edit.
-                if *self.document.edit.recipe() != before {
-                    self.step_name.name("Preset".into(), applied.name.clone());
-                }
                 return Ok(Outcome::Preset { applied });
             }
             Operation::Curve(channel, points) => {
@@ -849,12 +867,11 @@ impl Editor {
                 curve
                     .validate()
                     .map_err(|e| Error::new("invalid_curve", e.to_string()))?;
-                if let Some(step) = crate::app::develop::ops::apply_curve(
-                    self.document.edit.recipe_mut(),
-                    channel,
-                    curve,
-                ) {
-                    self.step_name.name(step.name, step.value);
+                let mut draft = self.document.edit.recipe().clone();
+                if let Some(step) =
+                    crate::app::develop::ops::apply_curve(&mut draft, channel, curve)
+                {
+                    self.change_edit(Some(step), |r| *r = draft);
                 }
             }
             Operation::ControlValue(param, value) => {
@@ -864,13 +881,12 @@ impl Editor {
                     Some(param.control_value(value, target.mask.is_some())),
                     0,
                     target,
+                    turn_gesture,
                 )?;
-                self.schedule_after(std::time::Duration::from_millis(450));
             }
             Operation::Adjust(param, ticks) => {
                 let param = self.for_photo(param, target);
-                self.command_parameter(param, None, ticks, target)?;
-                self.schedule_after(std::time::Duration::from_millis(450));
+                self.command_parameter(param, None, ticks, target, turn_gesture)?;
             }
             Operation::Action(action) => return self.execute_action(action, target.photo_id),
             Operation::Metadata { edit, advance } => {
@@ -993,12 +1009,14 @@ impl Editor {
         value: Option<f32>,
         ticks: i32,
         target: &Target,
+        turn_gesture: Option<crate::edit_session::GestureId>,
     ) -> Result<()> {
         self.require_develop()?;
         let channel = self.view.mixer_adjust.min(2);
         let photo = self.document.metadata.clone();
+        let mut draft = self.document.edit.recipe().clone();
         let step = crate::app::develop::ops::apply_param(
-            self.document.edit.recipe_mut(),
+            &mut draft,
             param,
             value,
             ticks,
@@ -1008,7 +1026,23 @@ impl Editor {
         )
         .map_err(|e| Error::new(e.code(), e.message()))?;
         if let Some(step) = step {
-            self.step_name.name(step.name, step.value);
+            if let Some(id) = turn_gesture {
+                let deadline = self.now() + TURN_PAUSE;
+                self.edit_gesture(
+                    id,
+                    crate::app::develop::gestures::HoldKind::Timed { deadline },
+                    Some(step),
+                    |r| *r = draft,
+                );
+            } else {
+                self.change_edit(Some(step), |r| *r = draft);
+            }
+        } else if let Some(id) = turn_gesture {
+            // Even when clamped at the slider's end, keep the turn's timed
+            // lease alive while the dial continues turning.
+            let deadline = self.now() + TURN_PAUSE;
+            self.core.gestures.hold_until(id, deadline);
+            self.core.schedule_at(deadline);
         }
         Ok(())
     }
@@ -1030,7 +1064,7 @@ impl Editor {
                 "Close the dialog or wait for the current operation",
             ));
         }
-        self.automation.end_turn();
+        self.end_command_turn();
         self.finish_gesture();
         self.ensure_aspect_read();
         let photo = self.document.metadata.clone();
@@ -1044,17 +1078,6 @@ impl Editor {
         Ok(())
     }
 
-    /// Host pointer state for a command-driven edit frame: preserves live host
-    /// pointer hold while the window is focused so a command arriving during a
-    /// drag does not prematurely close the gesture, without keeping a stale
-    /// unfocused press open.
-    fn command_frame_input(&self) -> crate::app::shell::host::FrameInput {
-        crate::app::shell::host::FrameInput {
-            primary_down: self.core.host.focused && self.core.host.pointer_down,
-            clicked: false,
-            drag_cancelled: false,
-        }
-    }
     pub(in crate::app) fn execute_action(
         &mut self,
         action: Action,

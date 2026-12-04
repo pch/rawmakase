@@ -59,6 +59,7 @@ impl GestureLeases {
     }
 
     /// Whether any gesture hold is currently active.
+    #[cfg(test)]
     pub(in crate::app) fn is_empty(&self) -> bool {
         self.holds.is_empty()
     }

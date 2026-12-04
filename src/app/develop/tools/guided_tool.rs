@@ -106,10 +106,10 @@ impl Editor {
     /// guides drawn have their correction at once.
     pub(in crate::app) fn choose_guided(&mut self) {
         if self.document.edit.recipe().upright.mode != UprightMode::Guided {
-            self.document.edit.recipe_mut().upright.mode = UprightMode::Guided;
-            self.document
-                .edit
-                .name_next_step(crate::app::history::Step::new("Upright", "Guided"));
+            self.change_edit(
+                Some(crate::app::history::Step::new("Upright", "Guided")),
+                |r| r.upright.mode = UprightMode::Guided,
+            );
         }
         let u = &self.document.edit.recipe().upright;
         if u.guides.is_empty() {
@@ -123,20 +123,26 @@ impl Editor {
     /// when they correct less than they might.
     pub(in crate::app) fn set_guides(&mut self, guides: Vec<UprightGuide>, step: &str) {
         let im = self.document.full().cloned();
-        let r = self.document.edit.recipe_mut();
-        r.upright.mode = UprightMode::Guided;
-        r.upright.guides = guides;
-        let count = r.upright.guides.len();
-        let issue = match im {
-            Some(im) if r.upright.corrections.len() >= UprightMode::Guided.code() => {
-                guided::store(r, &im.metadata)
-            }
-            // Solved when the analysis lands.
-            _ => {
-                self.ensure_analysis();
-                None
-            }
+        let count = guides.len();
+        let value = match count {
+            1 => "1 guide".to_string(),
+            n => format!("{n} guides"),
         };
+        let (issue, needs_analysis) =
+            self.change_edit(Some(crate::app::history::Step::new(step, value)), |r| {
+                r.upright.mode = UprightMode::Guided;
+                r.upright.guides = guides;
+                match im {
+                    Some(im) if r.upright.corrections.len() >= UprightMode::Guided.code() => {
+                        (guided::store(r, &im.metadata), false)
+                    }
+                    // Solved when the analysis lands.
+                    _ => (None, true),
+                }
+            });
+        if needs_analysis {
+            self.ensure_analysis();
+        }
         let issue = issue.or((count < 2).then_some(guided::Issue::TooFew));
         match issue {
             Some(issue) => self.core.messages.note(issue.message()),
@@ -145,13 +151,6 @@ impl Editor {
             }
             None => {}
         }
-        let value = match count {
-            1 => "1 guide".to_string(),
-            n => format!("{n} guides"),
-        };
-        self.document
-            .edit
-            .name_next_step(crate::app::history::Step::new(step, value));
     }
     /// Deletes the selected guide (Delete).
     pub(in crate::app) fn delete_guide(&mut self) {

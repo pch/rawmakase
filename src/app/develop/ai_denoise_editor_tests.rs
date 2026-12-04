@@ -27,9 +27,7 @@ fn the_loupe_shows_only_a_finished_ai_denoise_result() -> anyhow::Result<()> {
     e.document.image_file = e.document.file.clone();
     e.view.viewport = Vec2::new(40., 40.);
     e.module = Module::Library;
-    in_edit_frame(&ctx, &mut e, |e| {
-        e.document.edit.recipe_mut().switch_ai_denoise(true)
-    });
+    e.change_edit(None, |r| r.switch_ai_denoise(true));
     e.schedule();
     assert!(e.document.ai.status().is_none(), "nothing asked for");
     let source = develop::AiSource::recover((*image).clone(), rawmakase_cancel::Cancel::NEVER)?;

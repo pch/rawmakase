@@ -222,13 +222,24 @@ impl Editor {
         // After the bars, so the region shows over them; before the triangles,
         // so their clicks stay theirs.
         let triangles = ClipSide::BOTH.map(|side| ClipTriangle::new(rect, side));
+        let mut tone_draft = self.document.edit.recipe().clone();
+        let mut tone_step = crate::app::develop::step_name::StepName::default();
         let (region, drag) = tone_drag_ui(
             ui,
-            &mut self.step_name,
+            &mut tone_step,
             rect,
             &triangles.map(|t| t.hit),
             &mut self.view.tone_drag,
-            self.document.edit.recipe_mut(),
+            &mut tone_draft,
+        );
+        let primary_down = ui.input(|i| i.pointer.primary_down());
+        let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
+        self.commit_pointer_draft(
+            crate::edit_session::GestureId::TONE_DRAG,
+            primary_down,
+            drag_cancelled,
+            tone_step.take(),
+            tone_draft,
         );
         // The histogram's menu shows or hides the scopes. It hangs on the drag's
         // own response: a widget under the drag never sees a right-click.
@@ -446,8 +457,11 @@ impl Editor {
         let mut chosen = None;
         let mut guides = self.view.crop_guides;
         let analysing = self.document.straighten.is_running();
-        let r = self.document.edit.recipe_mut();
-        let step = &mut self.step_name;
+        let mut draft = self.document.edit.recipe().clone();
+        let mut step = crate::app::develop::step_name::StepName::default();
+        crate::app::ui::widgets::take_peeked(ui);
+        let r = &mut draft;
+        let step = &mut step;
         drawer_frame().show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::S);
             // Every control one height, centred on its label, at the Develop
@@ -631,6 +645,20 @@ impl Editor {
                 );
             });
         });
+        let peeked = crate::app::ui::widgets::take_peeked(ui);
+        if peeked {
+            self.report_peek((draft != *self.document.edit.recipe()).then_some(draft));
+        } else {
+            let primary_down = ui.input(|i| i.pointer.primary_down());
+            let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
+            self.commit_pointer_draft(
+                crate::edit_session::GestureId::INSPECTOR,
+                primary_down,
+                drag_cancelled,
+                step.take(),
+                draft,
+            );
+        }
         self.set_crop_guides(guides);
         if let Some(aspect) = chosen {
             self.choose_aspect(aspect);
@@ -748,74 +776,102 @@ impl Editor {
                 .is_some_and(|h| h.holds(self.document.load_id(), self.document.edit.recipe())),
         };
         let mut requests = panels::Requests::default();
-        let view = &mut self.view;
-        let step = &mut self.step_name;
-        let curve_histograms = &mut self.curve_histogram;
-        let (r, photo) = self.document.recipe_and_colors();
-        let metadata = metadata.as_ref();
-        requests.add(panels::basic::show(
-            ui,
-            step,
-            r,
-            view,
-            &basic_view,
-            &palette,
-        ));
-        requests.add(panels::tone_curve::show(
-            ui,
-            step,
-            r,
-            view,
-            || {
-                curve_histogram_due
-                    .and_then(|(key, image)| curve_histograms.shown(key, image).map(|h| h.bins))
-                    .unwrap_or(output_histogram)
-            },
-            targeted,
-            &saved_curves,
-        ));
-        requests.add(panels::mixer::show(
-            ui, step, r, view, &photo, targeted, &palette,
-        ));
-        panels::color_grading::show(ui, step, r, view, grading_document);
-        requests.add(panels::detail::show(ui, step, r, view, &ai_view));
-        requests.add(panels::lens_corrections::show(
-            ui,
-            step,
-            r,
-            view,
-            metadata,
-            &lensfun_view,
-            &palette,
-        ));
-        requests.add(panels::transform::show(
-            ui,
-            step,
-            r,
-            view,
-            metadata,
-            upright_ready,
-            &palette,
-        ));
-        panels::effects::show(ui, step, r, metadata);
-        panels::calibration::show(ui, step, r, metadata);
-        // Kept at the bottom (collapsed by default) so Basic stays first for regular photos.
-        requests.add(panels::negative::show(
-            ui,
-            step,
-            r,
-            view,
-            &negative_view,
-            &palette,
-        ));
+        let mut draft = self.document.edit.recipe().clone();
+        let mut step = crate::app::develop::step_name::StepName::default();
+        crate::app::ui::widgets::take_peeked(ui);
+        {
+            let view = &mut self.view;
+            let curve_histograms = &mut self.curve_histogram;
+            let photo = self.document.colors();
+            let r = &mut draft;
+            let step = &mut step;
+            let metadata = metadata.as_ref();
+            requests.add(panels::basic::show(
+                ui,
+                step,
+                r,
+                view,
+                &basic_view,
+                &palette,
+            ));
+            requests.add(panels::tone_curve::show(
+                ui,
+                step,
+                r,
+                view,
+                || {
+                    curve_histogram_due
+                        .and_then(|(key, image)| curve_histograms.shown(key, image).map(|h| h.bins))
+                        .unwrap_or(output_histogram)
+                },
+                targeted,
+                &saved_curves,
+            ));
+            requests.add(panels::mixer::show(
+                ui, step, r, view, &photo, targeted, &palette,
+            ));
+            panels::color_grading::show(ui, step, r, view, grading_document);
+            requests.add(panels::detail::show(ui, step, r, view, &ai_view));
+            requests.add(panels::lens_corrections::show(
+                ui,
+                step,
+                r,
+                view,
+                metadata,
+                &lensfun_view,
+                &palette,
+            ));
+            requests.add(panels::transform::show(
+                ui,
+                step,
+                r,
+                view,
+                metadata,
+                upright_ready,
+                &palette,
+            ));
+            panels::effects::show(ui, step, r, metadata);
+            panels::calibration::show(ui, step, r, metadata);
+            // Kept at the bottom (collapsed by default) so Basic stays first for regular photos.
+            requests.add(panels::negative::show(
+                ui,
+                step,
+                r,
+                view,
+                &negative_view,
+                &palette,
+            ));
+        }
         ui.add_space(space::XXL);
-        self.carry_out(requests, ui, &adobe, adobe_key);
+        let peeked = crate::app::ui::widgets::take_peeked(ui);
+        let mut profile_changed = false;
+        if peeked {
+            self.report_peek((draft != *self.document.edit.recipe()).then_some(draft));
+        } else {
+            if let Some(old) = requests.profile_changed_from.take() {
+                profile_changed = true;
+                if self.core.looks.menu_hover.take().is_some() {
+                    self.core.presets.preview = None;
+                }
+                self.apply_profile_treatment(&mut draft, old.as_deref());
+            }
+            let primary_down = ui.input(|i| i.pointer.primary_down());
+            let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
+            self.commit_pointer_draft(
+                crate::edit_session::GestureId::INSPECTOR,
+                primary_down,
+                drag_cancelled,
+                step.take(),
+                draft,
+            );
+        }
+        self.carry_out(requests, profile_changed, ui, &adobe, adobe_key);
     }
-    /// Carries out what the Develop panels asked for this frame, still during the
-    /// edit frame they were drawn in.
+    /// Carries out what the Develop panels asked for this frame.
     fn carry_out(
         &mut self,
         requests: panels::Requests,
+        profile_changed: bool,
         ui: &egui::Ui,
         adobe: &[std::path::PathBuf],
         adobe_key: Option<(String, String)>,
@@ -846,10 +902,7 @@ impl Editor {
         if let Some(kind) = auto_request {
             self.start_auto(kind);
         }
-        let profile_changed = profile_changed_from.is_some();
-        if let Some(old) = profile_changed_from {
-            self.follow_profile_treatment(old.as_deref());
-        }
+        let _ = profile_changed_from;
         if let Some(treatment) = treatment_request {
             self.set_treatment(treatment);
         }

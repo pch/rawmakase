@@ -409,11 +409,11 @@ fn keys_wait_while_the_pointer_is_down_or_a_gesture_is_held() {
     );
     // A dial still turning on a control surface holds a gesture too.
     let start = e.document.edit.recipe().clone();
-    let held = e.document.edit.begin();
-    e.document.edit.recipe_mut().contrast = 0.3;
     e.document
         .edit
-        .finish(held, crate::edit_session::Gesture::Held);
+        .edit_gesture(crate::edit_session::GestureId::next(), None, |r| {
+            r.contrast = 0.3
+        });
     assert!(e.document.edit.history().in_gesture());
     let ctx = e.context.clone();
     let mut output = ctx.run_ui(input(vec![down(Key::Equals, Modifiers::NONE)]), |ui| {
