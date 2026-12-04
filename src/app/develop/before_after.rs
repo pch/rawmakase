@@ -370,12 +370,9 @@ impl SidePreview {
         matches!(self.pending_mode, TextureMode::Region(_))
     }
     /// Asks for its job again on the next schedule, e.g. after its textures were lost.
+    #[cfg(test)]
     pub(in crate::app) fn forget_job(&mut self) {
         self.submitted = None;
-    }
-    /// The textures it draws.
-    pub(in crate::app) fn pictures(&mut self) -> [&mut Option<Picture>; 2] {
-        [&mut self.texture, &mut self.region]
     }
 }
 
@@ -581,7 +578,6 @@ impl Editor {
         shown.pending_mode = job.region.map_or(TextureMode::Whole, TextureMode::Region);
         shown.pending_frame = [geometry.width, geometry.height];
         shown.submitted = Some(job.clone());
-        let drawn = self.preview.presented();
         self.renderer.submit(crate::app::worker::RenderJob {
             id,
             pane: side.pane(),
@@ -598,8 +594,6 @@ impl Editor {
             scope: false,
             overlay: crate::app::worker::Overlay::None,
             ai: job.ai,
-            drawn,
-            seen: 0,
             // A side's master shows no marks: J beside the edit is its SDR rendition's.
             hdr: job.hdr.map(|headroom| crate::app::worker::HdrJob {
                 headroom,
@@ -613,33 +607,63 @@ impl Editor {
         &mut self,
         side: Side,
         ctx: &egui::Context,
-        preview: crate::app::worker::Preview,
+        preview: crate::app::worker::PreviewSurface,
         stage: crate::app::worker::RenderStage,
         task: u64,
     ) {
-        let before = self.preview.side_mut(side);
-        let region = matches!(before.pending_mode, TextureMode::Region(_));
-        let slot = if region {
-            &mut before.region
-        } else {
-            &mut before.texture
+        let region = matches!(self.preview.side(side).pending_mode, TextureMode::Region(_));
+        let name = match side {
+            Side::Before => "before",
+            Side::Reference => "reference",
         };
         match preview {
-            crate::app::worker::Preview::Pixels {
+            crate::app::worker::PreviewSurface::CpuRgb8 {
                 image, display_rgb, ..
             } => {
                 let size = [image.width as usize, image.height as usize];
                 let image = egui::ColorImage::from_rgb(size, &display_rgb);
-                let name = match side {
-                    Side::Before => "before",
-                    Side::Reference => "reference",
+                let before = self.preview.side_mut(side);
+                let slot = if region {
+                    &mut before.region
+                } else {
+                    &mut before.texture
                 };
                 Picture::upload(slot, ctx, name, image);
             }
-            crate::app::worker::Preview::Texture { id, size, hdr, .. } => {
-                *slot = Some(Picture::presented_with(id, size, hdr));
+            crate::app::worker::PreviewSurface::GpuLease { sdr, hdr, .. } => {
+                if let Some((id, size)) = self.presentation.present_lease(&sdr) {
+                    let hdr = hdr.and_then(|h| {
+                        let (id, size) = self.presentation.present_lease(&h.texture)?;
+                        Some(crate::app::develop::state::PresentedHdr::from_lease(
+                            id, size, h.headroom, h.marks, h.texture,
+                        ))
+                    });
+                    let before = self.preview.side_mut(side);
+                    let slot = if region {
+                        &mut before.region
+                    } else {
+                        &mut before.texture
+                    };
+                    *slot = Some(Picture::presented_lease(id, size, sdr, hdr));
+                }
+            }
+            crate::app::worker::PreviewSurface::ReadbackRgba8 {
+                width,
+                height,
+                rgba,
+            } => {
+                let size = [width as usize, height as usize];
+                let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
+                let before = self.preview.side_mut(side);
+                let slot = if region {
+                    &mut before.region
+                } else {
+                    &mut before.texture
+                };
+                Picture::upload(slot, ctx, name, image);
             }
         }
+        let before = self.preview.side_mut(side);
         before.mode = before.pending_mode;
         before.frame = before.pending_frame;
         if stage != crate::app::worker::RenderStage::Draft {
@@ -694,38 +718,10 @@ impl Editor {
         Some(rect)
     }
     /// A render of `side` failed. The side keeps its failed job, so it is not
-    /// retried; what else lost its textures renders again
-    /// ([`Self::render_retired`]).
+    /// retried until its view changes.
     pub(in crate::app) fn side_failed(&mut self, side: Side, id: u64, error: &str) {
         self.messages.warn(format!("{}: {error}", side.name()));
         self.preview.side_mut(side).task.finish(id);
-        self.render_retired(Some(side));
-    }
-    /// After a failed render on the GPU, which retires every texture it
-    /// presented, renders again what lost its textures: the edit, and each
-    /// side but the one that `failed`.
-    pub(in crate::app) fn render_retired(&mut self, failed: Option<Side>) {
-        let sides = self.forget_retired_sides(failed);
-        if self.preview.texture.is_none() && self.preview.region.is_none() {
-            self.schedule();
-        }
-        if sides {
-            self.schedule_sides();
-        }
-    }
-    /// Each side but `failed` that holds no textures, e.g. after a renderer
-    /// reset retired them, asks for its job again on the next schedule.
-    /// Returns whether any did.
-    pub(in crate::app) fn forget_retired_sides(&mut self, failed: Option<Side>) -> bool {
-        let mut lost = false;
-        for side in [Side::Before, Side::Reference] {
-            let shown = self.preview.side_mut(side);
-            if Some(side) != failed && shown.texture.is_none() && shown.region.is_none() {
-                shown.forget_job();
-                lost = true;
-            }
-        }
-        lost
     }
     /// Draws `side`, Before or the reference photo, at `rect` in `pane`: the
     /// whole photo and a 100% region over it, or a spinner while it has neither.
@@ -741,15 +737,19 @@ impl Editor {
         let painter = ui.painter().with_clip_rect(pane.clip);
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
         let due = self.hdr_side_due(side);
-        let hdr =
-            |p: &Picture| crate::app::develop::viewport::gpu_hdr_for(Some(p), due.as_ref().ok());
+        let hdr = |p: &Picture| {
+            crate::app::develop::viewport::gpu_hdr_for(Some(p), due.as_ref().ok()).map(|h| h.id)
+        };
+        let job = |p: &Picture| {
+            crate::app::develop::viewport::gpu_hdr_for(Some(p), due.as_ref().ok()).map(|h| h.job())
+        };
         let mut gpu = crate::app::develop::viewport::GpuHdr::default();
         let before = self.preview.side(side);
         match &before.texture {
             Some(texture) => {
                 let hdr = hdr(texture);
-                gpu.whole = hdr;
-                for id in std::iter::once(texture.id()).chain(hdr.map(|h| h.id)) {
+                gpu.whole = job(texture);
+                for id in std::iter::once(texture.id()).chain(hdr) {
                     painter.image(id, rect, uv, Color32::WHITE);
                 }
             }
@@ -762,8 +762,8 @@ impl Editor {
         }
         if let (TextureMode::Region(region), Some(texture)) = (before.mode, &before.region) {
             let hdr = hdr(texture);
-            gpu.region = hdr;
-            for id in std::iter::once(texture.id()).chain(hdr.map(|h| h.id)) {
+            gpu.region = job(texture);
+            for id in std::iter::once(texture.id()).chain(hdr) {
                 painter.image(
                     id,
                     region_on(rect, before.frame, region),

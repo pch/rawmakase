@@ -67,7 +67,10 @@ fn red_eye_tool_adds_moves_and_deletes_one_history_step_each() {
                 editor.viewport_ui(ui);
             },
         );
-        editor.finish_edit_frame(edit, &ctx);
+        editor.finish_edit_frame(
+            edit,
+            crate::app::develop::editing::frame_input_from_ctx(&ctx),
+        );
         output.textures_delta.clear();
         let (steps, applied) = editor.document.edit.history().steps();
         let names: Vec<String> = steps[..applied].iter().map(|s| s.name.clone()).collect();
@@ -400,7 +403,10 @@ fn the_drawer_leaves_a_fitted_catchlight_and_history_alone() {
                 },
                 |ui| editor.red_eye_panel(ui),
             );
-            editor.finish_edit_frame(edit, &ctx);
+            editor.finish_edit_frame(
+                edit,
+                crate::app::develop::editing::frame_input_from_ctx(&ctx),
+            );
             output.textures_delta.clear();
             let (steps, applied) = editor.document.edit.history().steps();
             (

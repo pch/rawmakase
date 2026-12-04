@@ -59,6 +59,7 @@ impl Editor {
         self.presets.hover = None;
         // A look's preview goes too; resting on its tile shows it again.
         self.looks.hover = None;
+        self.looks.menu_hover = None;
         if had_preview {
             self.schedule();
         }
@@ -535,9 +536,10 @@ impl Editor {
         }
     }
     /// Ends a hover over a preset, rendering the edit again if it was previewed.
+    /// Only a preview of the tab's own: the tab ends its hover in every frame
+    /// the pointer is off its presets, while the Profile menu may be showing one.
     pub(in crate::app) fn end_preset_hover(&mut self) {
-        self.presets.hover = None;
-        if self.presets.preview.take().is_some() {
+        if self.presets.hover.take().is_some() && self.presets.preview.take().is_some() {
             self.schedule();
         }
     }

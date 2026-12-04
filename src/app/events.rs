@@ -17,16 +17,25 @@ impl Editor {
             self.document.point_color_pick.invalidate();
         }
         while let Ok(event) = self.rx.try_recv() {
-            // A presented frame is handled here, whatever becomes of it below.
-            if let Event::Rendered {
-                preview: worker::Preview::Texture { published, .. },
-                ..
-            } = &event
-            {
-                self.renderer.seen(*published);
-            }
             match event {
                 Event::ProfileDownloaded { id, result } => self.profile_downloaded(id, result),
+                Event::HostDialog { id, result } => self.handle_host_dialog(id, result, ctx),
+                Event::CatalogFolderDirectory {
+                    action,
+                    current,
+                    directory,
+                } => {
+                    self.request_file_dialog(
+                        crate::app::shell::host::HostRequest::PickFolder {
+                            title: Some("Find missing folder on this computer".into()),
+                            directory,
+                        },
+                        crate::app::shell::dialogs::DialogPurpose::CatalogFolder {
+                            action,
+                            current,
+                        },
+                    );
+                }
                 Event::CatalogWorking(message) => {
                     self.catalog_work = Some(message);
                 }
@@ -44,14 +53,6 @@ impl Editor {
                     self.catalog_ready(result);
                 }
                 Event::FolderSyncScanned(scanned) => self.folder_sync_scanned(*scanned),
-                Event::FileOnDiskPicked(photo, file) => {
-                    self.activity.finish_dialog();
-                    self.start_find_on_disk(photo, file);
-                }
-                Event::CatalogImportPicked(source) => {
-                    self.activity.finish_dialog();
-                    self.start_catalog_import(source, ctx);
-                }
                 Event::FolderSyncApplied(result) => {
                     self.catalog_work = None;
                     self.folder_synced(result);
@@ -110,6 +111,7 @@ impl Editor {
                 }
                 Event::PresetLoad(p) => {
                     self.activity.finish_dialog();
+                    self.ensure_aspect_read();
                     let loaded = crate::presets::load_preset(&p).and_then(|preset| {
                         let m =
                             self.document.metadata.as_ref().ok_or_else(|| {
@@ -398,7 +400,7 @@ impl Editor {
                         .map(crate::app::develop::state::Orientation::of);
                     let straighten = request.recipe.as_ref().map(|r| r.straighten);
                     match preview {
-                        worker::Preview::Pixels {
+                        worker::PreviewSurface::CpuRgb8 {
                             image,
                             display_rgb,
                             navigator,
@@ -410,13 +412,16 @@ impl Editor {
                             navigator,
                             orientation,
                         ),
-                        worker::Preview::Texture {
-                            id,
-                            size,
+                        worker::PreviewSurface::GpuLease {
+                            sdr,
                             navigator,
                             hdr,
-                            ..
-                        } => self.set_presented(region, (id, size), navigator, hdr, orientation),
+                        } => self.set_presented_lease(region, sdr, navigator, hdr, orientation),
+                        worker::PreviewSurface::ReadbackRgba8 {
+                            width,
+                            height,
+                            rgba,
+                        } => self.set_rgba_pixels(ctx, region, [width, height], &rgba, orientation),
                     }
                     // Zoomed in, only regions render: a whole frame of an Alt view under
                     // the photo's first region would show wherever panning uncovers it.
@@ -516,11 +521,6 @@ impl Editor {
                     }
                     self.preview.task.finish(id);
                     self.preview.stand_in = None;
-                    // A failed render on the GPU retires the sides' textures too:
-                    // render them again, not the edit that failed.
-                    if self.forget_retired_sides(None) {
-                        self.schedule_sides();
-                    }
                 }
                 Event::Failed {
                     id,
@@ -543,14 +543,6 @@ impl Editor {
                 } if id == self.preview.magnifier.task.id() => {
                     self.messages.warn(format!("Magnifier: {error}"));
                     self.preview.magnifier.task.finish(id);
-                    // A failed render on the GPU retires the edit's and the sides'
-                    // textures too: render them again. The magnifier keeps its failed
-                    // job, so it is not retried until the pointer moves.
-                    self.render_retired(None);
-                }
-                Event::RendererReset(retired) => {
-                    self.preview.forget_presented();
-                    drop(retired);
                 }
                 Event::DialogClosed => {
                     self.catalog_work = None;

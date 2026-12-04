@@ -340,38 +340,49 @@ impl Editor {
         paths: Vec<PathBuf>,
         name: String,
         zip: bool,
-        ctx: &egui::Context,
+        _ctx: &egui::Context,
     ) {
         if !self.activity.begin_dialog() {
             return;
         }
+        let (kind, extension) = if zip {
+            ("Zip archive", "zip")
+        } else {
+            ("Lightroom preset", "xmp")
+        };
+        self.request_file_dialog(
+            crate::app::shell::host::HostRequest::SaveFile {
+                title: None,
+                directory: None,
+                file_name: Some(name),
+                filters: vec![crate::app::shell::host::FileFilter::new(kind, &[extension])],
+            },
+            crate::app::shell::dialogs::DialogPurpose::ExportPresets { paths, zip },
+        );
+    }
+
+    pub(in crate::app) fn run_export_presets(
+        &mut self,
+        paths: Vec<PathBuf>,
+        to: PathBuf,
+        zip: bool,
+        ctx: &egui::Context,
+    ) {
         crate::app::task::spawn(
             self.tx.clone(),
             ctx.clone(),
             move |tx| {
-                let (kind, extension) = if zip {
-                    ("Zip archive", "zip")
-                } else {
-                    ("Lightroom preset", "xmp")
-                };
-                let event = match rfd::FileDialog::new()
-                    .set_file_name(&name)
-                    .add_filter(kind, &[extension])
-                    .save_file()
-                {
-                    None => Event::DialogClosed,
-                    Some(to) => Event::PresetsExported(
-                        write_export(&paths, &to, zip)
-                            .map(|()| {
-                                format!(
-                                    "{} exported to {}",
-                                    plural(paths.len(), "preset", "presets"),
-                                    to.display()
-                                )
-                            })
-                            .map_err(|e| format!("Presets not exported: {e:#}")),
-                    ),
-                };
+                let event = Event::PresetsExported(
+                    write_export(&paths, &to, zip)
+                        .map(|()| {
+                            format!(
+                                "{} exported to {}",
+                                plural(paths.len(), "preset", "presets"),
+                                to.display()
+                            )
+                        })
+                        .map_err(|e| format!("Presets not exported: {e:#}")),
+                );
                 let _ = tx.send(event);
             },
             |tx, _| {

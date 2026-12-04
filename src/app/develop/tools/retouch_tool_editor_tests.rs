@@ -61,7 +61,10 @@ fn remove_tool_adds_spots_paints_brushes_and_edits_the_selection() {
                     editor.retouch_keys(ui.ctx())
                 }
                 editor.viewport_ui(ui);
-                editor.finish_edit_frame(frame, &ctx);
+                editor.finish_edit_frame(
+                    frame,
+                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
+                );
             },
         );
         output.textures_delta.clear();
@@ -282,7 +285,10 @@ fn painting_takes_the_keyboard_from_a_text_field() {
                                 .desired_width(40.),
                         );
                     });
-                editor.finish_edit_frame(frame, &ctx);
+                editor.finish_edit_frame(
+                    frame,
+                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
+                );
             },
         );
         output.textures_delta.clear();

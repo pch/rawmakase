@@ -87,18 +87,26 @@ impl Catalog {
     /// Saves or clears several photos' edits in one transaction. Clearing returns a
     /// photo to having no RAWmakase edit: no recipe, spots, masks or History.
     pub fn change_edits(&mut self, changes: &[EditChange<'_, '_>]) -> Result<()> {
-        // Checked first: reading files and the stored edits takes no lock.
-        let checked = changes
+        if changes.is_empty() {
+            return Ok(());
+        }
+        // Read file identities and validate values outside the write lock so
+        // no file I/O runs while holding SQLite's write lock.
+        let prepared = changes
             .iter()
-            .map(|change| self.check_edit(change))
+            .map(|change| self.prepare_edit(change))
             .collect::<Result<Vec<_>>>()?;
         // One time for the whole change, as a Sync to many photos is one edit.
         let edited_at = rawmakase_model::time::now_text();
-        self.db.write(|w| {
+        let checked = self.db.write_immediate(|w| {
+            let checked = prepared
+                .into_iter()
+                .map(|change| change.check_stored(w))
+                .collect::<Result<Vec<_>>>()?;
             for change in &checked {
                 super::edit_rows::write_edit(w, change, &edited_at)?;
             }
-            Ok(())
+            Ok(checked)
         })?;
         checked.iter().for_each(|change| change.committed());
         Ok(())
@@ -114,10 +122,32 @@ impl Catalog {
         was: &Identity,
         now: &Identity,
     ) -> Result<bool> {
-        let refreshed = self
-            .db
-            .write(|w| super::edit_rows::refresh_identity(w, id, was, now))?;
-        Ok(refreshed == super::edit_rows::Refresh::Done)
+        self.follow_rewritten_files(&[id], was, now)
+    }
+    /// Rebinds every saved edit among `ids` (a master and its virtual copies
+    /// sharing one rewritten file) from `was` to `now` in a single write
+    /// transaction, so either every photo in the family follows or none does.
+    /// Returns whether at least one edit was bound again.
+    pub fn follow_rewritten_files(
+        &mut self,
+        ids: &[PhotoId],
+        was: &Identity,
+        now: &Identity,
+    ) -> Result<bool> {
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        self.db.write_immediate(|w| {
+            let mut any = false;
+            for &id in ids {
+                if super::edit_rows::refresh_identity(w, id, was, now)?
+                    == super::edit_rows::Refresh::Done
+                {
+                    any = true;
+                }
+            }
+            Ok(any)
+        })
     }
     /// The photo's spots and masks, saved apart from its recipe.
     fn local_edits(&self, id: PhotoId) -> Result<crate::model::recipe::LocalEdits> {

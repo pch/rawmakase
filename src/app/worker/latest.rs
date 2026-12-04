@@ -49,9 +49,9 @@ impl<T: Send + 'static> Latest<T> {
         }
     }
     /// Stops the worker once its current job is done; pending jobs never run.
-    pub(in crate::app) fn stop(&mut self) -> crate::app::task::Stopping {
+    pub(in crate::app) fn stop(&mut self) -> crate::app::task::lifecycle::Stopping {
         self.signal_stop();
-        crate::app::task::Stopping::new(self.thread.take())
+        crate::app::task::lifecycle::Stopping::new(self.thread.take())
     }
 
     pub(crate) fn submit(&self, job: T) {
@@ -123,7 +123,10 @@ mod tests {
         worker.submit(2);
         let stopping = worker.stop();
         drop(release_tx);
-        let waited = crate::app::task::wait_for(vec![stopping], std::time::Duration::from_secs(10));
+        let waited = crate::app::task::lifecycle::wait_for(
+            vec![stopping],
+            std::time::Duration::from_secs(10),
+        );
         assert_eq!(waited.detached, 0);
         assert!(started_rx.try_recv().is_err(), "the pending job never ran");
     }

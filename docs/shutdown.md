@@ -67,7 +67,7 @@ pools as it ends, and nothing joins their threads.
 | Worker | Where | Blocks on | Stop | Join |
 | --- | --- | --- | --- | --- |
 | Develop loader, with its full-size loader and prefetcher | `app/worker/loader.rs` | A job; file I/O, RAW decodes and JPEG, PNG or TIFF decodes (cancellable between rows); decode cache reads and writes | All three `Latest`s stopped, between jobs; the load `Task`'s cancel within one; `NeighbourPrefetch::cancel` for a prefetch, whether it still waits for the open photo's first full-size render or is decoding | Yes, all three, after cancelling the load and the prefetch |
-| Preview renderer | `app/worker/renderer.rs` | A job; CPU and GPU renders, up to 10 s per GPU submission; the egui renderer lock, briefly | `Latest` stopped; the After and Before render `Task`s | Yes, before the painter and device are dropped |
+| Preview renderer | `app/worker/renderer.rs` | A job; CPU and GPU renders, up to 10 s per GPU submission | `Latest` stopped; the After and Before render `Task`s | Yes, before the painter and device are dropped |
 | Vectorscope, the edit's and the Reference View photo's | `app/develop/vectorscope.rs` | A job: measuring a preview frame (with a mask's weights over it) in a few milliseconds; for the Reference View photo, or an HDR edit's range mask, a CPU render of the photo reduced to 1024 pixels | Both `Latest`s stopped, between jobs; the photo's cancel, set when the scope stops showing or another photo is asked for, between render stages. A cancelled job publishes nothing | Yes, both |
 | Reference View loader | `app/worker/reference.rs` | A job; file I/O and decodes | `Latest` stopped; the reference `Task` | Yes |
 | Autosave | `app/develop/autosave.rs` | The job channel; one SQLite commit | Its job sender dropped | Yes, after the save at exit and dropping the job sender, which lets a save in flight finish |
@@ -143,8 +143,8 @@ proposals of photos not open in Develop.
 One-shot jobs stay detached: Auto, Upright, Auto straighten, Profile → Fit Camera
 Look, the Point Color and
 Targeted Adjustment samples, the onboarding scan, catalog open and import, file
-dialogs, bulk import, the preset scan, batch edits (Sync Settings, Auto Settings or a
-preset on the Library's selection; their Cancel is taken between photos and right
+dialogs, bulk import, the preset scan, batch edits (Sync Settings, Auto Settings, Auto
+Negative Levels or a preset on the Library's selection; their Cancel is taken between photos and right
 before saving, discards the whole batch, and the batch ends only when its worker
 reports back, a panic included), an extension's read and proposal of photos not
 open and a source's report (their rows above), folder relink and move, the
@@ -228,12 +228,12 @@ The close guard refuses to close while an export, a Send To delivery, a batch
 edit, a folder change, a merge to HDR, a panorama's stitch or a command output job runs, and asks before closing when the edit cannot be
 saved. winit's app menu binds Quit to
 `terminate:`, which skips it, so at launch the app points that item at the key
-window's `performClose:` instead (`platform/quit.rs`): Cmd-Q and the menu's Quit
+window's `performClose:` instead (`window_platform/quit.rs`): Cmd-Q and the menu's Quit
 then close the window as its close button does, and the guard runs.
 
 Quitting from the Dock or by logging out still sends `terminate:`. winit's app
 delegate has no `applicationShouldTerminate:`, so the app adds one
-(`platform/quit.rs`). While any of that work runs, or an edit, Copy Name or
+(`window_platform/quit.rs`). While any of that work runs, or an edit, Copy Name or
 metadata field is not saved yet (pending, being saved or failed), it cancels the
 quit and closes the window instead, so the close guard saves first and asks if
 that fails, restoring a minimized window to show its question. With nothing

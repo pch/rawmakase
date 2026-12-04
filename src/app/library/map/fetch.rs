@@ -9,6 +9,7 @@
 //! workers once their current tile is done; [`Fetcher::close`] hands them to
 //! the exit deadline. A tile's request is bounded by [`TIMEOUT`].
 use super::tiles::{self, Meta, Template, TileId};
+use crate::app::shell::host::Wake;
 use eframe::egui;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -69,10 +70,10 @@ pub(super) struct Fetcher {
     /// The folder every server's tiles are kept under.
     root: PathBuf,
     net: Net,
-    ctx: egui::Context,
+    wake: Wake,
 }
 impl Fetcher {
-    pub(super) fn new(root: PathBuf, net: Net, ctx: egui::Context) -> Self {
+    pub(super) fn new(root: PathBuf, net: Net, wake: Wake) -> Self {
         let (tx, rx) = channel();
         Self {
             shared: Arc::new(Shared {
@@ -84,7 +85,7 @@ impl Fetcher {
             threads: Vec::new(),
             root,
             net,
-            ctx,
+            wake,
         }
     }
     /// Asks for `tiles` of `template`'s server, the first first, in place of
@@ -123,11 +124,11 @@ impl Fetcher {
             .build()
             .into();
         for i in 0..WORKERS {
-            let (shared, tx, root, ctx, agent) = (
+            let (shared, tx, root, wake, agent) = (
                 self.shared.clone(),
                 self.tx.clone(),
                 self.root.clone(),
-                self.ctx.clone(),
+                self.wake.clone(),
                 agent.clone(),
             );
             let spawned = std::thread::Builder::new()
@@ -136,7 +137,7 @@ impl Fetcher {
                     if i == 0 {
                         trim(&root, KEPT_BYTES);
                     }
-                    work(&shared, &tx, &root, &agent, &ctx);
+                    work(&shared, &tx, &root, &agent, &wake);
                 });
             match spawned {
                 Ok(handle) => self.threads.push(handle),
@@ -182,7 +183,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn work(shared: &Shared, tx: &Sender<Done>, root: &Path, agent: &ureq::Agent, ctx: &egui::Context) {
+fn work(shared: &Shared, tx: &Sender<Done>, root: &Path, agent: &ureq::Agent, wake: &Wake) {
     loop {
         let (tile, template) = {
             let mut q = lock(&shared.queue);
@@ -225,7 +226,7 @@ fn work(shared: &Shared, tx: &Sender<Done>, root: &Path, agent: &ureq::Agent, ct
         {
             return;
         }
-        ctx.request_repaint();
+        wake();
     }
 }
 

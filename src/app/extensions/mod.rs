@@ -1655,8 +1655,11 @@ impl Host {
             .collect()
     }
 
+    /// Tells `e`'s program, if it runs, that setting `id` is now `value`. Sent
+    /// even before the program has answered `hello`, which went out first: it
+    /// reads the event after the handshake.
     fn setting_event(e: &mut Extension, id: &str, value: &Value) {
-        if let Some(run) = e.ready_session() {
+        if let Some(run) = e.run.as_mut() {
             let (name, params) = AppEvent::SettingChanged(SettingChanged {
                 id: id.to_string(),
                 value: value.clone(),

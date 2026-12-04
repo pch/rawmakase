@@ -1044,7 +1044,20 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
         .filter(|(a, b)| (0..3).any(|c| (a[c] - b[c]).abs() > 0.01))
         .count();
     assert!(changed > with.pixels.len() / 50, "{changed} pixels changed");
-    let lifted_recipes = [recipes[1].clone(), recipes[toned].clone()];
+    // As a scan, the lifted image is a dim negative: its densest film still lets through
+    // 0.02, so with `dmax` at 1.92 its brightest stays below the print's lift target and
+    // the print lifts its upper tones. The conversions above all reach past white, so
+    // their prints have no lift.
+    let dim = Recipe {
+        negative: Some(crate::model::negative::NegativeConversion {
+            film: crate::model::negative::FilmType::Colour,
+            base: [1.25; 3],
+            dmin: [0.05; 3],
+            dmax: [1.92; 3],
+        }),
+        ..base(&plain)
+    };
+    let lifted_recipes = [recipes[1].clone(), recipes[toned].clone(), dim];
     // A rendered file (its pseudo-scene, as `photo::open_source` gives it): its 8-bit
     // levels and colors as its own samples, and the wide samples above, at its
     // defaults, with Whites and Blacks, and edited as a photo is.
@@ -1111,14 +1124,16 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
                 .iter()
                 .flat_map(|r| [(&rendered, r, &rendered_samples), (&rendered, r, &samples)]),
         );
-    // Converted negatives whose print rolls highlights off above white.
-    let mut shoulders = 0;
+    // Converted negatives whose print rolls highlights off above white, and those whose
+    // print lifts a dim frame's upper tones.
+    let (mut shoulders, mut lifts) = (0, 0);
     for (i, (image, recipe, samples)) in cases.enumerate() {
         let source = Source::new(image);
         let params = pixel_params(source, recipe).expect("GPU port covers this recipe");
         if recipe.negative.is_some() {
-            shoulders += (params.get(crate::develop::pipeline::pixel_params::slot::SCENE_PRINT)[1]
-                > 0.) as usize;
+            let print = params.get(crate::develop::pipeline::pixel_params::slot::SCENE_PRINT);
+            shoulders += (print[5] > 0.) as usize;
+            lifts += (print[3] > 0.) as usize;
         }
         let expected = develop_samples(source, recipe, samples, Cancel::new(&cancel), None)?;
         let actual = gpu.develop(samples, &params, Cancel::new(&cancel))?;
@@ -1170,6 +1185,7 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
         );
     }
     assert!(shoulders >= 2, "{shoulders} prints with a shoulder");
+    assert!(lifts >= 1, "{lifts} prints with an upper lift");
     Ok(())
 }
 
@@ -1417,7 +1433,6 @@ fn check_presented_previews(w: u32, h: u32, ca_only: bool) -> Result<()> {
                 scope: Some(25),
                 samples: true,
                 pixels: true,
-                drawn: Vec::new(),
             };
             let Output::Pixels(expected, judged) = cpu.render_to(
                 &image,
@@ -1450,7 +1465,7 @@ fn check_presented_previews(w: u32, h: u32, ca_only: bool) -> Result<()> {
             let processor = gpu.gpu().unwrap();
             // The photo stayed on the device: sampled there, not on the CPU.
             assert!(!processor.resident.as_ref().unwrap().samples.is_empty());
-            let mut actual = read_texture(processor, &frame.texture)?;
+            let mut actual = read_texture(processor, frame.texture.texture())?;
             // The frame read back as RGBA is the texture, opaque, row by row
             // whatever the copy's row padding (none of these widths is aligned).
             let (width, height, rgba) = frame.pixels.as_ref().expect("asked for");
@@ -1563,8 +1578,9 @@ fn check_presented_previews(w: u32, h: u32, ca_only: bool) -> Result<()> {
                 let moved: u32 = gpu.iter().zip(cpu).map(|(a, b)| a.abs_diff(*b)).sum();
                 assert!(moved <= total / 50 + 2, "{label}: histogram moved {moved}");
             }
-            let (navigator, _) = frame.navigator.as_ref().unwrap();
-            assert_eq!(navigator.width().max(navigator.height()), 20);
+            let navigator = frame.navigator.as_ref().unwrap();
+            let [nw, nh] = navigator.size();
+            assert_eq!(nw.max(nh), 20);
             let (tw, th, bytes) = frame.thumbnail.as_ref().unwrap();
             assert_eq!(((*tw).max(*th), bytes.len()), (30, (tw * th * 3) as usize));
             // The vectorscope's copy is the plain photo reduced as the CPU reduces
@@ -1629,7 +1645,7 @@ fn panning_never_writes_the_drawn_region() -> Result<()> {
     };
     let mut gpu = PreviewRenderer::with_gpu(&Default::default());
     let cancel = AtomicBool::new(false);
-    let mut drawn: Option<(wgpu::Texture, u64)> = None;
+    let mut drawn: Option<TextureLease> = None;
     for x in [0, 4, 8, 12, 16] {
         let display = super::Display {
             slot: super::Slot::Region,
@@ -1640,7 +1656,6 @@ fn panning_never_writes_the_drawn_region() -> Result<()> {
             scope: None,
             samples: false,
             pixels: false,
-            drawn: drawn.iter().map(|(t, _)| t.clone()).collect(),
         };
         let Output::Frame(frame) = gpu.render_to(
             &image,
@@ -1653,13 +1668,22 @@ fn panning_never_writes_the_drawn_region() -> Result<()> {
         else {
             panic!("{:?}", gpu.fallback_reason());
         };
-        if let Some((texture, generation)) = &drawn {
-            assert!(frame.texture != *texture, "x={x}: wrote the drawn region");
+        if let Some(prev) = &drawn {
+            assert_ne!(
+                frame.texture.id(),
+                prev.id(),
+                "x={x}: wrote the leased drawn region"
+            );
+            assert!(prev.is_intact(), "x={x}: overwrote leased generation");
             let processor = gpu.gpu().unwrap();
-            assert_eq!(processor.generation(texture), Some(*generation), "x={x}");
-            assert!(!frame.released.contains(texture), "x={x}: released it");
+            assert_eq!(
+                processor.generation(prev.texture()),
+                Some(prev.generation()),
+                "x={x}"
+            );
+            assert!(prev.weak_id().is_alive(), "x={x}: dropped leased texture");
         }
-        drawn = Some((frame.texture, frame.generation));
+        drawn = Some(frame.texture);
     }
     Ok(())
 }
@@ -1892,11 +1916,43 @@ fn shaders_are_valid_wgsl() {
 fn previews_submit_only_once_the_window_surface_is_reconfigured() {
     let surface = reconfiguring_surface();
     let (tx, rx) = mpsc::channel();
-    let preview = std::thread::spawn(move || submitting(|| tx.send(()).unwrap()));
+    let preview = std::thread::spawn(move || maybe_submitting(true, || tx.send(()).unwrap()));
     assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
     drop(surface);
     rx.recv_timeout(Duration::from_secs(10)).unwrap();
     preview.join().unwrap();
+}
+
+#[test]
+fn dedicated_device_submits_bypass_surface_reconfiguration_lock() {
+    let _surface = reconfiguring_surface();
+    let (tx, rx) = mpsc::channel();
+    let dedicated = std::thread::spawn(move || maybe_submitting(false, || tx.send(()).unwrap()));
+    // Must complete immediately while the window surface write lock is held.
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect("dedicated device submission must not block on SURFACE lock");
+    dedicated.join().unwrap();
+}
+
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn processor_shared_with_surface_flag_and_lease_reclaim_on_hardware() -> Result<()> {
+    let options = Options::default();
+    let dedicated = Processor::new(&options)?;
+    assert!(!dedicated.is_shared_with_surface());
+
+    let (device, queue, info) = open(&options, "shared-flag test")?;
+    let shared = Processor::with_device(device, queue, &info)?;
+    assert!(shared.is_shared_with_surface());
+
+    // Dedicated processor completes a GPU submission even while `reconfiguring_surface()`
+    // is held on another thread.
+    let _surface = reconfiguring_surface();
+    let encoder = dedicated.device.create_command_encoder(&Default::default());
+    let sub = submit_on(&dedicated.queue, encoder, dedicated.shared_with_surface);
+    wait_on(&dedicated.device, sub, dedicated.shared_with_surface)?;
+    drop(_surface);
+    Ok(())
 }
 
 /// The device lets go of a photo that was left even when the next render uploads
@@ -1959,7 +2015,6 @@ fn the_device_lets_go_of_a_photo_left_when_the_next_render_uploads_none() -> Res
         scope: None,
         samples: false,
         pixels: false,
-        drawn: Vec::new(),
     };
     let cancel = AtomicBool::new(false);
     let mut renderer = PreviewRenderer::with_gpu(&Default::default());
@@ -2052,7 +2107,6 @@ fn kept_stages_present_the_frames_of_a_fresh_renderer() -> Result<()> {
         scope: None,
         samples: false,
         pixels: false,
-        drawn: Vec::new(),
     };
     let cancel = AtomicBool::new(false);
     let mut warm = PreviewRenderer::with_gpu(&Default::default());
@@ -2076,7 +2130,7 @@ fn kept_stages_present_the_frames_of_a_fresh_renderer() -> Result<()> {
         else {
             panic!("{:?}", renderer.fallback_reason());
         };
-        read_texture(renderer.gpu().unwrap(), &frame.texture)
+        read_texture(renderer.gpu().unwrap(), frame.texture.texture())
     };
     for edit in edits {
         edit(&mut recipe);
@@ -2482,7 +2536,6 @@ fn check_lens_render(
             scope: None,
             samples: false,
             pixels: false,
-            drawn: Vec::new(),
         };
         let Output::Frame(frame) = gpu.render_to(
             &image,
@@ -2497,7 +2550,7 @@ fn check_lens_render(
         };
         let processor = gpu.gpu().unwrap();
         assert!(!processor.resident.as_ref().unwrap().samples.is_empty());
-        let actual = read_texture(processor, &frame.texture)?;
+        let actual = read_texture(processor, frame.texture.texture())?;
         let expected = expected.rgb8();
         assert_eq!(actual.len(), expected.len());
         let worst = actual
@@ -3053,7 +3106,6 @@ fn hdr_clipping_marks_presented_on_the_gpu_follow_the_cpus_rule() -> Result<()> 
         scope: None,
         samples: false,
         pixels: false,
-        drawn: Vec::new(),
     };
     let mut recipes = hdr_recipes(&image);
     recipes[1].sharpening = 0.6;
@@ -3093,7 +3145,7 @@ fn hdr_clipping_marks_presented_on_the_gpu_follow_the_cpus_rule() -> Result<()> 
                         &display(slot),
                     )?
                     .unwrap_or_else(|| panic!("recipe {i}: {:?}", renderer.fallback_reason()));
-                read_hdr_texture(renderer.gpu().unwrap(), &frame.texture)
+                read_hdr_texture(renderer.gpu().unwrap(), frame.texture.texture())
             };
             let plain = present(&mut renderer, None)?;
             let master = renderer.read_master(&image, recipe, max_edge, region, Cancel::NEVER)?;
@@ -3163,7 +3215,6 @@ fn presented_hdr_previews_match_the_cpu_master() -> Result<()> {
         scope: None,
         samples: false,
         pixels: false,
-        drawn: Vec::new(),
     };
     let mut recipes = hdr_recipes(&image);
     let mut sharpened = recipes[1].clone();
@@ -3208,11 +3259,8 @@ fn presented_hdr_previews_match_the_cpu_master() -> Result<()> {
                         &display(slot),
                     )?
                     .unwrap_or_else(|| panic!("recipe {i}: {:?}", renderer.fallback_reason()));
-                assert_eq!(
-                    (frame.texture.width(), frame.texture.height()),
-                    (expected.width, expected.height)
-                );
-                let actual = read_hdr_texture(renderer.gpu().unwrap(), &frame.texture)?;
+                assert_eq!(frame.texture.size(), [expected.width, expected.height]);
+                let actual = read_hdr_texture(renderer.gpu().unwrap(), frame.texture.texture())?;
                 let wanted: Vec<[f32; 3]> = expected
                     .pixels
                     .iter()
@@ -3265,8 +3313,8 @@ fn presented_hdr_previews_match_the_cpu_master() -> Result<()> {
                 &display(super::Slot::Whole),
             )?
             .expect("a Fit of the master");
-        assert_eq!((fit.texture.width(), fit.texture.height()), (64, 4));
-        let shown = read_hdr_texture(renderer.gpu().unwrap(), &fit.texture)?;
+        assert_eq!(fit.texture.size(), [64, 4]);
+        let shown = read_hdr_texture(renderer.gpu().unwrap(), fit.texture.texture())?;
         let top = crate::color::srgb_encode(4.);
         assert!(
             shown
@@ -3362,7 +3410,6 @@ fn presented_hdr_files_match_the_cpu_master() -> Result<()> {
         scope: None,
         samples: false,
         pixels: false,
-        drawn: Vec::new(),
     };
     let base = Recipe::for_new_rendered(&image.metadata);
     assert!(base.hdr.is_active());
@@ -3411,11 +3458,11 @@ fn presented_hdr_files_match_the_cpu_master() -> Result<()> {
                     )?
                     .unwrap_or_else(|| panic!("recipe {i}: {:?}", renderer.fallback_reason()));
                 assert_eq!(
-                    (frame.texture.width(), frame.texture.height()),
-                    (expected.width, expected.height),
+                    frame.texture.size(),
+                    [expected.width, expected.height],
                     "recipe {i}"
                 );
-                let actual = read_hdr_texture(renderer.gpu().unwrap(), &frame.texture)?;
+                let actual = read_hdr_texture(renderer.gpu().unwrap(), frame.texture.texture())?;
                 let wanted: Vec<[f32; 3]> = expected
                     .pixels
                     .iter()
@@ -3455,12 +3502,8 @@ fn presented_hdr_files_match_the_cpu_master() -> Result<()> {
             )?
             .expect("a Fit of the master");
         let cpu = crate::develop::render_hdr_preview(&image, &valid, None, 64, Cancel::NEVER)?;
-        assert_eq!(
-            (fit.texture.width(), fit.texture.height()),
-            (cpu.width, cpu.height),
-            "recipe {i}"
-        );
-        let shown = read_hdr_texture(renderer.gpu().unwrap(), &fit.texture)?;
+        assert_eq!(fit.texture.size(), [cpu.width, cpu.height], "recipe {i}");
+        let shown = read_hdr_texture(renderer.gpu().unwrap(), fit.texture.texture())?;
         let luma = |p: &[f32; 3]| p[0] + p[1] + p[2];
         let mean = |v: &mut dyn Iterator<Item = f32>| {
             let (n, s) = v.fold((0, 0.), |(n, s), x| (n + 1, s + x));
@@ -3740,7 +3783,6 @@ fn preview_renderer_uses_shared_gpu_pyramids_for_nr_and_texture_with_cpu_and_exp
         scope: None,
         samples: true,
         pixels: false,
-        drawn: Vec::new(),
     };
 
     // 0. Direct stage-level parity for `Processor::denoise` and `Processor::texture_detail`.
@@ -3954,6 +3996,7 @@ fn preview_renderer_uses_shared_gpu_pyramids_for_nr_and_texture_with_cpu_and_exp
             inner: super::ProcessorHost {
                 device: &proc.device,
                 queue: &proc.queue,
+                shared_with_surface: proc.shared_with_surface,
             },
             cancel: &mid_cancel,
         };
@@ -4510,7 +4553,6 @@ fn sliced_upload_cancellation_and_prompt_release_lifecycle() -> Result<()> {
         scope: None,
         samples: false,
         pixels: false,
-        drawn: Vec::new(),
     };
 
     let mut renderer = PreviewRenderer::with_processor(Processor::with_device(
@@ -4711,6 +4753,7 @@ fn gpu_halve_rgb_and_sliced_readback_match_cpu() -> Result<()> {
             let host = super::ProcessorHost {
                 device,
                 queue: &gpu.queue,
+                shared_with_surface: gpu.shared_with_surface,
             };
             let (lw, lh, level_buf) =
                 runner.halve_to_level(&host, &gpu_buf, w, h, steps, Cancel::NEVER)?;
@@ -4760,6 +4803,7 @@ fn gpu_halve_rgb_and_sliced_readback_match_cpu() -> Result<()> {
         let host = super::ProcessorHost {
             device: &gpu.device,
             queue: &gpu.queue,
+            shared_with_surface: gpu.shared_with_surface,
         };
         super::pyramid::GpuPyramid::readback_photo(&host, &big_buf, big_w, big_h, Cancel::NEVER)
     })?;
@@ -4916,7 +4960,6 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
         scope: None,
         samples: false,
         pixels: false,
-        drawn: Vec::new(),
     };
     let region_100 = [32, 24, 160, 120];
     let to_u8 = |rendered: &crate::rendered::Rendered| -> Vec<u8> {
@@ -4934,7 +4977,7 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
     };
     let assert_frame_matches_cpu =
         |gpu: &Processor, frame: &super::Frame, cpu: &crate::rendered::Rendered, label: &str| {
-            let gpu_rgba = read_texture(gpu, &frame.texture).unwrap();
+            let gpu_rgba = read_texture(gpu, frame.texture.texture()).unwrap();
             let cpu_rgba = to_u8(cpu);
             assert_eq!(gpu_rgba.len(), cpu_rgba.len(), "{label}: size mismatch");
             let max_diff = gpu_rgba
@@ -5494,10 +5537,7 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
             )?
             .expect("HDR Fit must render on GPU");
         assert!(!r_hdr.has_cpu_denoised(), "HDR Fit must stay GPU-only");
-        assert_eq!(
-            (hdr_fit.texture.width(), hdr_fit.texture.height()),
-            (120, 90)
-        );
+        assert_eq!(hdr_fit.texture.size(), [120, 90]);
         let hdr_100 = r_hdr
             .render_hdr_to(
                 &photo,
@@ -5510,7 +5550,7 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
             )?
             .expect("HDR 100% must render on GPU");
         assert!(!r_hdr.has_cpu_denoised(), "HDR 100% must stay GPU-only");
-        let actual = read_hdr_texture(r_hdr.gpu().unwrap(), &hdr_100.texture)?;
+        let actual = read_hdr_texture(r_hdr.gpu().unwrap(), hdr_100.texture.texture())?;
         let wanted: Vec<[f32; 3]> = expected_100
             .pixels
             .iter()
@@ -5540,7 +5580,7 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
             !r_hdr.has_cpu_denoised(),
             "HDR drag preview must stay GPU-only"
         );
-        assert!(hdr_drag.texture.width() > 0 && hdr_drag.texture.height() > 0);
+        assert!(hdr_drag.texture.size()[0] > 0 && hdr_drag.texture.size()[1] > 0);
     }
 
     // 9. GPU measurement copy with `lens_file_correction = false`, cropped `default_crop`,
@@ -5715,6 +5755,92 @@ fn threshold_edit(
     (recipe, unclipped)
 }
 
+/// How near a channel's ROMM value must lie to a clipping cutoff for another GPU's
+/// float rounding to put it on the other side: a pow an ulp off on NVIDIA's Vulkan
+/// did, at one pixel of [`threshold_photo`]. Far below the 1/255 a value moves per
+/// level, so a real difference still fails.
+const AT_THE_CUTOFF: f32 = 1e-5;
+
+/// Whether a channel's ROMM value lies at `side`'s cutoff, within [`AT_THE_CUTOFF`].
+fn at_the_cutoff(romm: f32, side: crate::rendered::ClipSide) -> bool {
+    (romm - side.romm_cutoff()).abs() <= AT_THE_CUTOFF
+}
+
+/// Asserts the GPU's threshold view of `side` is the CPU's, `expected`, channel for
+/// channel, but where `romm`, the CPU's ProPhoto render the view judged, lies at the
+/// cutoff: such a channel may land on either side, and only a few may.
+fn assert_view_is_the_cpus(
+    actual: &[[f32; 3]],
+    expected: &[[f32; 3]],
+    romm: &[[f32; 3]],
+    side: crate::rendered::ClipSide,
+    case: &str,
+) {
+    assert_eq!(actual.len(), expected.len(), "{case}");
+    assert_eq!(romm.len(), expected.len(), "{case}");
+    let mut flipped = 0;
+    for (i, ((a, e), r)) in actual.iter().zip(expected).zip(romm).enumerate() {
+        for c in 0..3 {
+            if a[c] != e[c] {
+                // Only clipped or not, the other way: a view's channel is 0 or 1.
+                let flip = (e[c] == 0. || e[c] == 1.) && a[c] == 1. - e[c];
+                assert!(
+                    flip && at_the_cutoff(r[c], side),
+                    "{case}: pixel {i} channel {c}: GPU {a:?} vs CPU {e:?}, ROMM {r:?}"
+                );
+                flipped += 1;
+            }
+        }
+    }
+    assert!(
+        flipped <= 4,
+        "{case}: {flipped} channels at the cutoff differ"
+    );
+}
+
+/// A channel an ulp from the cutoff counts as at it, one a level away doesn't, and
+/// the view's assertion takes the first and fails on the second.
+#[test]
+fn a_channel_an_ulp_from_the_cutoff_is_at_it() {
+    use crate::rendered::ClipSide;
+    for side in ClipSide::BOTH {
+        let cutoff = side.romm_cutoff();
+        let ulp = |up: bool| {
+            f32::from_bits(if up {
+                cutoff.to_bits() + 1
+            } else {
+                cutoff.to_bits() - 1
+            })
+        };
+        assert!(at_the_cutoff(cutoff, side));
+        assert!(at_the_cutoff(ulp(true), side) && at_the_cutoff(ulp(false), side));
+        assert!(!at_the_cutoff(cutoff - 1. / 255., side) && !at_the_cutoff(f32::NAN, side));
+        let (lit, dark) = ([1., 0., 0.], [0., 0., 0.]);
+        assert_view_is_the_cpus(
+            &[lit],
+            &[dark],
+            &[[ulp(false), 0.5, 0.5]],
+            side,
+            "an ulp off",
+        );
+        let far = std::panic::catch_unwind(|| {
+            assert_view_is_the_cpus(&[lit], &[dark], &[[0.5; 3]], side, "far")
+        });
+        assert!(
+            far.is_err(),
+            "{side:?}: a channel far from the cutoff must match"
+        );
+        // At the cutoff, only clipped or not may differ: nothing in between, nor NaN.
+        for wrong in [0.5, 128. / 255., f32::NAN] {
+            let at = [[ulp(false), 0.5, 0.5]];
+            let off = std::panic::catch_unwind(|| {
+                assert_view_is_the_cpus(&[[wrong, 0., 0.]], &[dark], &at, side, "not a flip")
+            });
+            assert!(off.is_err(), "{side:?}: {wrong} is no view's value");
+        }
+    }
+}
+
 /// A threshold view develops in ProPhoto on the GPU and judges what the CPU's view
 /// judges: the whole photo, its Fit, a 100% region and that region's reduced drag
 /// preview. Turned by the Transform panel, the corners outside the photo show
@@ -5743,7 +5869,21 @@ fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
                 let on_gpu = gpu.render(&image, &recipe, max_edge, region, Cancel::new(&cancel))?;
                 assert!(gpu.used_gpu(), "{side:?} {what}: developed on the GPU");
                 let on_cpu = cpu.render(&image, &recipe, max_edge, region, Cancel::new(&cancel))?;
-                assert_eq!(on_gpu.pixels, on_cpu.pixels, "{side:?} {what} {turned}");
+                let romm = cpu.threshold_render(
+                    &image,
+                    &recipe,
+                    max_edge,
+                    region,
+                    false,
+                    Cancel::new(&cancel),
+                )?;
+                assert_view_is_the_cpus(
+                    &on_gpu.pixels,
+                    &on_cpu.pixels,
+                    &romm.pixels,
+                    side,
+                    &format!("{side:?} {what} {turned}"),
+                );
                 assert!(
                     on_gpu.pixels.iter().any(|p| *p != unclipped),
                     "{side:?} {what}: something clips"
@@ -5759,10 +5899,14 @@ fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
             let draft = |p: &mut PreviewRenderer| {
                 p.render_region_preview(&image, &recipe, region, Cancel::new(&cancel))
             };
-            assert_eq!(
-                draft(&mut gpu)?.pixels,
-                draft(&mut cpu)?.pixels,
-                "{side:?} draft {turned}"
+            let romm =
+                cpu.threshold_render(&image, &recipe, 0, Some(region), true, Cancel::new(&cancel))?;
+            assert_view_is_the_cpus(
+                &draft(&mut gpu)?.pixels,
+                &draft(&mut cpu)?.pixels,
+                &romm.pixels,
+                side,
+                &format!("{side:?} draft {turned}"),
             );
         }
     }
@@ -5844,7 +5988,6 @@ fn an_unjudged_renderer_counts_no_histogram_but_keeps_its_warnings() -> Result<(
             scope: None,
             samples: false,
             pixels: true,
-            drawn: Vec::new(),
         };
         match gpu.render_to(
             &image,
@@ -5906,7 +6049,6 @@ fn visualize_range_leaves_a_frames_histogram_and_warnings_alone() -> Result<()> 
         scope: None,
         samples: false,
         pixels: true,
-        drawn: Vec::new(),
     };
     let cancel = AtomicBool::new(false);
     let mut frame = |r: &Recipe| match gpu.render_to(
@@ -5971,7 +6113,6 @@ fn a_threshold_view_presented_on_the_gpu_matches_the_cpus() -> Result<()> {
         scope: None,
         samples: false,
         pixels: true,
-        drawn: Vec::new(),
     };
     for side in ClipSide::BOTH {
         for (turned, finished) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -6044,12 +6185,30 @@ fn a_threshold_view_presented_on_the_gpu_matches_the_cpus() -> Result<()> {
                 }
                 let (w, h, rgba) = frame.pixels.expect("the frame's pixels");
                 assert_eq!((w, h), (on_cpu.width, on_cpu.height), "{case}");
-                let expected: Vec<u8> = on_cpu
-                    .pixels
+                assert_eq!(
+                    rgba.len(),
+                    4 * (w * h) as usize,
+                    "{case}: the frame's bytes"
+                );
+                assert!(
+                    rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
+                    "{case}"
+                );
+                let shown: Vec<[f32; 3]> = rgba
+                    .as_chunks::<4>()
+                    .0
                     .iter()
-                    .flat_map(|p| [p[0], p[1], p[2], 1.].map(crate::rendered::unit_to_u8))
+                    .map(|p| [p[0], p[1], p[2]].map(|v| v as f32 / 255.))
                     .collect();
-                assert_eq!(rgba, expected, "{case}");
+                let romm = cpu.threshold_render(
+                    &image,
+                    &recipe,
+                    max_edge,
+                    at,
+                    preview,
+                    Cancel::new(&cancel),
+                )?;
+                assert_view_is_the_cpus(&shown, &on_cpu.pixels, &romm.pixels, side, &case);
                 assert!(on_cpu.pixels.contains(&unclipped), "{case}: not everything");
                 assert!(
                     on_cpu.pixels.iter().any(|p| *p != unclipped),
@@ -6129,7 +6288,6 @@ fn a_threshold_view_leaves_no_cpu_denoised_copy_behind() -> Result<()> {
         scope: None,
         samples: false,
         pixels: false,
-        drawn: Vec::new(),
     };
     let region = Some([32, 24, 160, 120]);
     let mut gpu = PreviewRenderer::with_gpu(&Default::default());
@@ -6328,7 +6486,6 @@ fn an_hdr_threshold_view_presented_on_the_gpu_matches_its_master_judged() -> Res
         scope: None,
         samples: false,
         pixels: true,
-        drawn: Vec::new(),
     };
     let mut recipes = hdr_recipes(&image);
     recipes[1].sharpening = 0.6;
@@ -6552,12 +6709,11 @@ fn an_hdr_threshold_view_on_the_gpu_marks_the_corners_on_its_grid() -> Result<()
         scope: None,
         samples: false,
         pixels: false,
-        drawn: Vec::new(),
     };
     let frame = renderer
         .render_hdr_to(&image, &recipe, 48, None, 40., Cancel::NEVER, &display)?
         .expect("the GPU presents the master");
-    let shown = read_hdr_texture(renderer.gpu().unwrap(), &frame.texture)?;
+    let shown = read_hdr_texture(renderer.gpu().unwrap(), frame.texture.texture())?;
     let above: Vec<bool> = shown.iter().map(|p| p.iter().any(|v| *v > 1.)).collect();
     assert!(above.iter().any(|a| *a), "light above white");
     renderer.set_threshold_hdr(Some(HdrThreshold {

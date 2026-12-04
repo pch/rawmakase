@@ -269,7 +269,7 @@ fn crop_stays_open_zoomed_out_and_closes_when_zoomed_in() {
     draw(&mut editor, 400.);
     editor.step_zoom(-1);
     assert!(editor.view.is(Tool::Crop) && editor.view.zoom.on);
-    editor.view.next_document(true);
+    editor.view.next_document();
     assert!(editor.view.is(Tool::Crop) && editor.view.zoom.on);
 }
 
@@ -594,8 +594,9 @@ fn the_clipping_warning_of_an_hdr_edit_judges_its_master() {
 fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
     use crate::app::develop::clipping::ClipSide;
     use crate::app::develop::state::Picture;
+    use crate::app::develop::state::PresentedHdr;
     use crate::app::shell::display::HdrDisplay;
-    use crate::app::worker::{HdrJob, HdrTexture};
+    use crate::app::worker::HdrJob;
     use crate::develop::HdrMarks;
     let ctx = egui::Context::default();
     let (mut e, _) = crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
@@ -633,7 +634,7 @@ fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
     // what the viewport draws: the GPU's master the preview due lets through.
     use crate::app::develop::viewport::{GpuHdr, gpu_hdr_for};
     let drawn = |e: &crate::app::Editor, picture: &Option<Picture>| {
-        gpu_hdr_for(picture.as_ref(), e.hdr_preview_due().ok().as_ref())
+        gpu_hdr_for(picture.as_ref(), e.hdr_preview_due().ok().as_ref()).map(|h| h.job())
     };
     let whole = |e: &crate::app::Editor| GpuHdr {
         whole: drawn(e, &e.preview.texture),
@@ -646,12 +647,12 @@ fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
         Some(Picture::presented_with(
             egui::TextureId::User(1),
             [16, 12],
-            Some(HdrTexture {
-                id: egui::TextureId::User(2),
-                size: [16, 12],
-                headroom: 4.,
+            Some(PresentedHdr::synthetic(
+                egui::TextureId::User(2),
+                [16, 12],
+                4.,
                 marks,
-            }),
+            )),
         ))
     };
     e.preview.texture = presented(Some(marks));
@@ -840,9 +841,9 @@ fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
 fn a_toggle_of_hdr_marks_waits_for_the_gpus_render() {
     use crate::app::develop::clipping::ClipSide;
     use crate::app::develop::state::Picture;
+    use crate::app::develop::state::PresentedHdr;
     use crate::app::develop::viewport::{GpuHdr, gpu_hdr_for};
     use crate::app::shell::display::HdrDisplay;
-    use crate::app::worker::HdrTexture;
     let ctx = egui::Context::default();
     let (mut e, _) = crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
     e.preview.last_fit_edge = 64;
@@ -858,19 +859,20 @@ fn a_toggle_of_hdr_marks_waits_for_the_gpus_render() {
         Some(Picture::presented_with(
             egui::TextureId::User(1),
             [16, 12],
-            Some(HdrTexture {
-                id: egui::TextureId::User(2),
-                size: [16, 12],
-                headroom: 4.,
+            Some(PresentedHdr::synthetic(
+                egui::TextureId::User(2),
+                [16, 12],
+                4.,
                 marks,
-            }),
+            )),
         ))
     };
     let gpu = |e: &crate::app::Editor| GpuHdr {
         whole: gpu_hdr_for(
             e.preview.texture.as_ref(),
             e.hdr_preview_due().ok().as_ref(),
-        ),
+        )
+        .map(|h| h.job()),
         region: None,
         region_drawn: false,
         cpu_master: false,
@@ -1166,6 +1168,7 @@ fn the_hdr_master_is_due_in_every_view_of_an_hdr_edit() {
     let source =
         crate::develop::AiSource::recover((*image).clone(), rawmakase_cancel::Cancel::NEVER)
             .unwrap();
+    e.document.ai.begin_test_request(&image);
     e.ai_denoise_update(crate::ai_denoise::Update {
         plain: std::sync::Arc::downgrade(&image),
         state: crate::ai_denoise::State::Partial(source),
@@ -1296,25 +1299,17 @@ fn a_hidden_histogram_still_measures_the_hdr_master_for_the_readout() {
 #[test]
 fn the_gpus_hdr_master_shows_where_it_was_presented_at_the_headroom_due() {
     use crate::app::develop::hdr_preview::Presentation;
-    use crate::app::develop::state::Picture;
-    use crate::app::worker::HdrTexture;
+    use crate::app::develop::state::{Picture, PresentedHdr};
     let ctx = egui::Context::default();
     let mut e = hdr_editor(&ctx);
     let headroom = e.hdr_preview_due().unwrap().key.headroom();
-    let hdr = HdrTexture {
-        id: egui::TextureId::User(2),
-        size: [16, 12],
-        headroom,
-        marks: None,
-    };
+    let hdr = PresentedHdr::synthetic(egui::TextureId::User(2), [16, 12], headroom, None);
     e.preview.texture = Some(Picture::presented_with(
         egui::TextureId::User(1),
         [16, 12],
-        Some(hdr),
+        Some(hdr.clone()),
     ));
     assert_eq!(e.hdr_presentation(), Presentation::Hdr { stops: 2. });
-    let drawn = e.preview.presented();
-    assert!(drawn.contains(&egui::TextureId::User(1)) && drawn.contains(&hdr.id));
     // Brighter: the display's headroom moved; until the GPU presents for it, the CPU's.
     e.view.hdr_display.headroom = 8.;
     assert_eq!(e.hdr_presentation(), Presentation::Rendering);
@@ -1332,7 +1327,7 @@ fn the_gpus_hdr_master_shows_where_it_was_presented_at_the_headroom_due() {
     let mut output = ctx.run_ui(Default::default(), |ui| {
         let painter = ui.painter().clone();
         let gpu = crate::app::develop::viewport::GpuHdr {
-            whole: Some(hdr),
+            whole: Some(hdr.job()),
             region: None,
             region_drawn: false,
             cpu_master: false,
@@ -1588,7 +1583,7 @@ fn the_last_fit_goes_with_the_photo_closed() {
         last_fit: Some(0.25),
         ..Default::default()
     };
-    view.next_document(true);
+    view.next_document();
     assert_eq!(view.last_fit, Some(0.25));
     view.clear_document();
     assert_eq!(view.last_fit, None);
@@ -1699,7 +1694,7 @@ fn a_draft_region_stays_in_place_when_the_full_size_image_arrives() -> anyhow::R
     e.tx.send(Event::Rendered {
         id,
         pane: crate::app::worker::Pane::After,
-        preview: crate::app::worker::Preview::Pixels {
+        preview: crate::app::worker::PreviewSurface::CpuRgb8 {
             image: crate::rendered::Rendered {
                 width: w,
                 height: h,
@@ -1963,7 +1958,7 @@ fn a_click_places_the_photos_one_sample_point() {
         "kept while hidden"
     );
 
-    e.view.next_document(true);
+    e.view.next_document();
     assert!(e.view.sample_points.edit().is_empty());
     assert!(e.view.sample_points.on());
 }
@@ -2466,7 +2461,7 @@ fn the_basic_note_names_the_hdr_threshold_view_shown() {
         e.tx.send(crate::app::worker::Event::Rendered {
             id: e.preview.task.id(),
             pane: crate::app::worker::Pane::After,
-            preview: crate::app::worker::Preview::Pixels {
+            preview: crate::app::worker::PreviewSurface::CpuRgb8 {
                 image: crate::rendered::Rendered {
                     width: 1,
                     height: 1,
@@ -2541,75 +2536,4 @@ fn the_basic_note_names_the_hdr_threshold_view_shown() {
     assert!(threshold(&e));
     e.preview.clear_document();
     assert!(!threshold(&e), "the photo let go");
-}
-
-/// A renderer that resets lets go of its presented frames (`Event::RendererReset`),
-/// an HDR threshold view's among them now that the GPU presents it, and with them
-/// the Basic panel's note naming the view: the canvas no longer shows it.
-#[test]
-fn a_renderer_reset_lets_go_of_a_presented_hdr_threshold_view_and_its_note() {
-    use crate::app::develop::hdr_preview::Presentation;
-    use crate::rendered::ClipSide;
-    let ctx = egui::Context::default();
-    let mut e = hdr_editor(&ctx);
-    let judge = crate::develop::HdrThreshold {
-        headroom: 2.,
-        visualize: false,
-    };
-    for zoomed in [false, true] {
-        let frame = Some(crate::app::develop::state::Picture::presented(
-            egui::TextureId::User(1),
-            [16, 12],
-        ));
-        if zoomed {
-            e.preview.region = frame;
-            e.preview.region_alt_view = true;
-        } else {
-            e.preview.texture = frame;
-            e.preview.texture_alt_view = true;
-        }
-        e.preview.shown_threshold_hdr = Some((ClipSide::Highlights, judge));
-        assert!(matches!(
-            e.hdr_presentation(),
-            Presentation::Threshold { .. }
-        ));
-        e.preview.forget_presented();
-        assert!(e.preview.texture.is_none() && e.preview.region.is_none());
-        assert!(
-            !matches!(e.hdr_presentation(), Presentation::Threshold { .. }),
-            "zoomed {zoomed}: the view's frame is gone"
-        );
-        assert!(!e.preview.texture_alt_view && !e.preview.region_alt_view);
-    }
-    // A view's 100% region the CPU drew stays, but names the view only while it shows:
-    // at Fit it is hidden, so the note goes with the whole frame the GPU presented.
-    use crate::app::develop::state::TextureMode;
-    for (mode, kept) in [
-        (TextureMode::Whole, false),
-        (TextureMode::Region([0, 0, 16, 12]), true),
-    ] {
-        e.preview.mode = mode;
-        e.preview.texture = Some(crate::app::develop::state::Picture::presented(
-            egui::TextureId::User(1),
-            [16, 12],
-        ));
-        e.preview.texture_alt_view = true;
-        e.preview.region = Some(
-            ctx.load_texture(
-                "region",
-                egui::ColorImage::filled([16, 12], egui::Color32::GRAY),
-                egui::TextureOptions::LINEAR,
-            )
-            .into(),
-        );
-        e.preview.region_alt_view = true;
-        e.preview.shown_threshold_hdr = Some((ClipSide::Highlights, judge));
-        e.preview.forget_presented();
-        assert!(e.preview.texture.is_none() && e.preview.region.is_some());
-        assert_eq!(
-            matches!(e.hdr_presentation(), Presentation::Threshold { .. }),
-            kept,
-            "{mode:?}"
-        );
-    }
 }

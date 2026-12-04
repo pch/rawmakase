@@ -84,7 +84,7 @@ fn open_dialog(names: &[&str]) -> anyhow::Result<(tempfile::TempDir, Editor, Pat
     e.file_ops.import_reader = Some(dated_reader(&["IMG_3.RAF"]));
     e.request_import();
     assert!(e.file_ops.import_open());
-    e.file_ops.import_source(&source);
+    e.import_source(&source);
     e.file_ops.import_destination(&library);
     frame(&mut e, Vec::new());
     settle(&mut e);
@@ -97,7 +97,7 @@ fn the_dialogs_choices_are_the_engines_request() -> anyhow::Result<()> {
     let (d, mut e, source, library) = open_dialog(&["IMG_1.RAF", "IMG_2.RAF", "IMG_3.RAF"])?;
     std::fs::write(source.join("100FUJI/a.RAF"), b"fixture")?;
     // A new source is a new scan.
-    e.file_ops.import_source(&source);
+    e.import_source(&source);
     frame(&mut e, Vec::new());
     settle(&mut e);
     let rows = e.file_ops.import_rows();
@@ -390,10 +390,10 @@ fn a_scan_of_an_earlier_source_is_dropped() -> anyhow::Result<()> {
         Ok(NameFields::default())
     }));
     e.request_import();
-    e.file_ops.import_source(&first);
+    e.import_source(&first);
     frame(&mut e, Vec::new());
     let stale = e.file_ops.import_generation();
-    e.file_ops.import_source(&second);
+    e.import_source(&second);
     frame(&mut e, Vec::new());
     assert_ne!(e.file_ops.import_generation(), stale);
     settle(&mut e);
@@ -427,7 +427,7 @@ fn a_file_that_cant_be_read_is_listed_with_why_and_not_imported() -> anyhow::Res
         }
     }));
     e.request_import();
-    e.file_ops.import_source(&source);
+    e.import_source(&source);
     frame(&mut e, Vec::new());
     settle(&mut e);
     let rows = e.file_ops.import_rows();
@@ -469,7 +469,7 @@ fn the_reporters_fujifilm_raf_is_imported_by_date_with_a_template() -> anyhow::R
     }
     // The real reader: the capture time is the RAF's own.
     e.request_import();
-    e.file_ops.import_source(&root.join("card/DCIM"));
+    e.import_source(&root.join("card/DCIM"));
     e.file_ops.import_destination(&library);
     let settings = e.file_ops.import_settings_mut();
     settings.organize = Organize::ByDate(DateFolders::YearThenDate);
@@ -698,7 +698,7 @@ fn photos_and_thumbnails_are_shown_while_the_card_is_still_read() -> anyhow::Res
         Ok(NameFields::default())
     }));
     e.request_import();
-    e.file_ops.import_source(&source);
+    e.import_source(&source);
     let shown = |e: &mut Editor| {
         let rows = e.file_ops.import_rows();
         let names: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
@@ -774,7 +774,7 @@ fn photos_are_read_side_by_side_and_listed_in_order() -> anyhow::Result<()> {
         Ok(NameFields::default())
     }));
     e.request_import();
-    e.file_ops.import_source(&source);
+    e.import_source(&source);
     frame(&mut e, Vec::new());
     settle(&mut e);
     let s = state.0.lock().unwrap();
@@ -812,7 +812,7 @@ fn a_scan_that_fails_partway_withdraws_the_photos_it_showed() -> anyhow::Result<
         Ok(NameFields::default())
     }));
     e.request_import();
-    e.file_ops.import_source(&source);
+    e.import_source(&source);
     let shown = frames_until(&mut e, |e| e.file_ops.import_rows().len() == 2);
     release.send(())?;
     assert!(shown);

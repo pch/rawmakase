@@ -21,7 +21,7 @@ use crate::{export_settings::ExportOptions, model::recipe::Recipe};
 use anyhow::{Result, ensure};
 
 /// A change to one photo's edit, checked and ready to write. Only
-/// [`Catalog::check_edit`] and [`CheckedNew`] make one, so nothing
+/// [`PreparedChange::check_stored`] and [`CheckedNew`] make one, so nothing
 /// unchecked is written.
 pub(super) struct CheckedChange<'a> {
     id: PhotoId,
@@ -35,6 +35,37 @@ impl CheckedChange<'_> {
             save.assets.saved();
             super::recipe_assets::committed(&save.recipe_assets);
         }
+    }
+}
+
+/// A change to one photo's edit whose file identity and values have been
+/// checked outside the database transaction. Call
+/// [`PreparedChange::check_stored`] inside a write transaction to verify the
+/// stored edit before writing, without doing any file I/O under the write lock.
+pub(super) struct PreparedChange<'a> {
+    id: PhotoId,
+    /// The original's identity as read from disk before the transaction.
+    now: Identity,
+    save: Option<Checked<'a>>,
+}
+impl<'a> PreparedChange<'a> {
+    pub(super) fn id(&self) -> PhotoId {
+        self.id
+    }
+    /// Verifies inside `w`'s transaction that any existing saved edit for this
+    /// photo was saved for the same photo and can be read by this release,
+    /// resolving stored profile and calibration references through `w`.
+    pub(super) fn check_stored(self, w: &Write<'_>) -> Result<CheckedChange<'a>> {
+        let record = super::edit_records::edit_record(
+            w,
+            self.id,
+            &crate::storage::recipe_assets::SharedSource::default(),
+        )?;
+        let _ = record.saved_for_with(&self.now, &super::recipe_assets::ReadsSource(w))?;
+        Ok(CheckedChange {
+            id: self.id,
+            save: self.save,
+        })
     }
 }
 
@@ -68,56 +99,41 @@ impl CheckedNew {
 }
 
 impl Catalog {
-    /// Checks `change` before it is written: the recipe and export options
-    /// are valid, the photo's original is still the one the edit was made for,
-    /// and the edit it replaces or clears was saved for that same photo. A
-    /// clear is checked as a save is, so it is refused while the original can't
-    /// be read, unless a recorded identity stands in for it ([`Original`]).
-    pub(super) fn check_edit<'a>(&self, change: &EditChange<'_, 'a>) -> Result<CheckedChange<'a>> {
+    /// Checks `change`'s file on disk and validates its recipe and export
+    /// options before acquiring a database write lock: the photo's original is
+    /// still the one the edit was made for, and a clear is checked as a save
+    /// is, so it is refused while the original can't be read unless a recorded
+    /// identity stands in for it ([`Original`]). The stored-edit protection
+    /// check itself runs inside the write transaction via
+    /// [`PreparedChange::check_stored`].
+    pub(super) fn prepare_edit<'a>(
+        &self,
+        change: &EditChange<'_, 'a>,
+    ) -> Result<PreparedChange<'a>> {
         let e = match change {
             EditChange::Clear(e) => {
-                self.check_original(e.id, e.original, e.source, "cleared")?;
-                return Ok(CheckedChange {
+                let now = check_original_file(e.original, e.source, "cleared")?;
+                return Ok(PreparedChange {
                     id: e.id,
+                    now,
                     save: None,
                 });
             }
             EditChange::Save(e) => e,
         };
-        let now = self.check_original(e.id, e.original, e.source, "saved")?;
+        let now = check_original_file(e.original, e.source, "saved")?;
         // Stored for the file as it is, so a new modification time alone
         // (issue #870) is taken up by the next save. For a photo whose original
         // is absent, that is the identity recorded for its editable preview: an
         // ordinary one, which older releases read as they always have.
         let save = self.checked(&now, e.recipe, e.export, e.history)?;
-        Ok(CheckedChange {
+        Ok(PreparedChange {
             id: e.id,
+            now,
             save: Some(save),
         })
     }
-    /// The identity of photo `id`'s `original` now, when it is still the photo
-    /// `source` names ([`Identity::same_photo`]) and the photo its stored edit,
-    /// if any, was saved for; otherwise why its edit can't be `done`.
-    fn check_original(
-        &self,
-        id: PhotoId,
-        original: Original<'_>,
-        source: &Identity,
-        done: &str,
-    ) -> Result<Identity> {
-        let now = original.identity()?;
-        if !now.same_photo(source) {
-            return Err(rawmakase_model::error::Changed::new(format!(
-                "{} changed since its edit was made; edit not {done}",
-                original.path.display()
-            ))
-            .into());
-        }
-        // Refuse replacing or clearing an edit after the underlying source changed.
-        let _ = self.load_edit(id, original)?;
-        Ok(now)
-    }
-    /// Checks the edit of a photo not yet in the catalog, as `check_edit`
+    /// Checks the edit of a photo not yet in the catalog, as [`Self::prepare_edit`]
     /// checks a save, for the file `identity` names: the one the edit was
     /// read for, not the file as it is by the time this runs.
     pub(super) fn check_new_edit(
@@ -172,6 +188,20 @@ impl Catalog {
             recipe_assets: storer.into_assets(),
         })
     }
+}
+
+/// The identity of `original` on disk now, when it is still the photo `source`
+/// names ([`Identity::same_photo`]); otherwise why its edit can't be `done`.
+fn check_original_file(original: Original<'_>, source: &Identity, done: &str) -> Result<Identity> {
+    let now = original.identity()?;
+    if !now.same_photo(source) {
+        return Err(rawmakase_model::error::Changed::new(format!(
+            "{} changed since its edit was made; edit not {done}",
+            original.path.display()
+        ))
+        .into());
+    }
+    Ok(now)
 }
 
 /// Saves or clears one photo's edit, stamping a save with `edited_at`, as

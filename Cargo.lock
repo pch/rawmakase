@@ -3948,6 +3948,7 @@ dependencies = [
  "rawmakase-ai-masks",
  "rawmakase-cancel",
  "rawmakase-catalog",
+ "rawmakase-cli",
  "rawmakase-core",
  "rawmakase-ctl",
  "rawmakase-decode",
@@ -4032,6 +4033,37 @@ dependencies = [
  "sha2",
  "tempfile",
  "unicode-normalization",
+]
+
+[[package]]
+name = "rawmakase-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "directories",
+ "image",
+ "libc",
+ "rawmakase-cancel",
+ "rawmakase-core",
+ "rawmakase-decode",
+ "rawmakase-denoise",
+ "rawmakase-engine",
+ "rawmakase-export",
+ "rawmakase-fs",
+ "rawmakase-inference",
+ "rawmakase-install",
+ "rawmakase-interop",
+ "rawmakase-model",
+ "rawmakase-pack",
+ "rawmakase-protocol",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "wgpu",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

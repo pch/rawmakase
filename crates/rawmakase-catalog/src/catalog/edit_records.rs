@@ -43,7 +43,7 @@ impl Catalog {
 }
 
 /// Photo `id`'s edit as stored, resolving its references through `assets`.
-fn edit_record(
+pub(super) fn edit_record(
     db: &impl Reads,
     id: PhotoId,
     assets: &crate::storage::recipe_assets::SharedSource,

@@ -473,7 +473,6 @@ impl Editor {
         if self.preview.magnifier.submitted.as_ref() == Some(&job) {
             return;
         }
-        let drawn = self.preview.presented();
         let magnifier = &mut self.preview.magnifier;
         let (id, cancel) = magnifier.task.start();
         magnifier.pending = Some(region);
@@ -494,8 +493,6 @@ impl Editor {
             scope: false,
             overlay: crate::app::worker::Overlay::None,
             ai: job.ai,
-            drawn,
-            seen: 0,
             hdr: None,
             measure_crop: job.measure_crop,
         });
@@ -504,23 +501,35 @@ impl Editor {
     pub(in crate::app) fn magnifier_rendered(
         &mut self,
         ctx: &egui::Context,
-        preview: crate::app::worker::Preview,
+        preview: crate::app::worker::PreviewSurface,
         stage: crate::app::worker::RenderStage,
         task: u64,
     ) {
-        let magnifier = &mut self.preview.magnifier;
         match preview {
-            crate::app::worker::Preview::Pixels {
+            crate::app::worker::PreviewSurface::CpuRgb8 {
                 image, display_rgb, ..
             } => {
                 let size = [image.width as usize, image.height as usize];
                 let image = egui::ColorImage::from_rgb(size, &display_rgb);
-                Picture::upload(&mut magnifier.texture, ctx, "magnifier", image);
+                Picture::upload(&mut self.preview.magnifier.texture, ctx, "magnifier", image);
             }
-            crate::app::worker::Preview::Texture { id, size, .. } => {
-                magnifier.texture = Some(Picture::presented(id, size));
+            crate::app::worker::PreviewSurface::GpuLease { sdr, .. } => {
+                if let Some((id, size)) = self.presentation.present_lease(&sdr) {
+                    self.preview.magnifier.texture =
+                        Some(Picture::presented_lease(id, size, sdr, None));
+                }
+            }
+            crate::app::worker::PreviewSurface::ReadbackRgba8 {
+                width,
+                height,
+                rgba,
+            } => {
+                let size = [width as usize, height as usize];
+                let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
+                Picture::upload(&mut self.preview.magnifier.texture, ctx, "magnifier", image);
             }
         }
+        let magnifier = &mut self.preview.magnifier;
         magnifier.shown = magnifier.pending;
         if stage != crate::app::worker::RenderStage::Draft {
             magnifier.task.finish(task);

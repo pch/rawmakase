@@ -10,7 +10,7 @@ fn editor(names: &[&str]) -> (tempfile::TempDir, Editor, Vec<PhotoId>, PathBuf) 
     let cache = dir.path().join("previews.sqlite3");
     e.stand_ins = StandIns::new(
         e.tx.clone(),
-        e.context.clone(),
+        e.wake.clone(),
         crate::catalog::preview_cache::Previews::new(cache.clone()),
     );
     (dir, e, ids, cache)

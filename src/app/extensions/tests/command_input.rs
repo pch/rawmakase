@@ -67,7 +67,10 @@ fn frame(e: &mut Editor, events: Vec<egui::Event>) {
         |ui| e.develop_shortcuts(ui.ctx()),
     );
     output.textures_delta.clear();
-    e.finish_edit_frame(edit, &ctx);
+    e.finish_edit_frame(
+        edit,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
 }
 
 /// One Develop frame as the window draws it, in order: the shortcuts, then
@@ -101,7 +104,10 @@ fn photo_frame(e: &mut Editor, events: Vec<egui::Event>) {
         },
     );
     output.textures_delta.clear();
-    e.finish_edit_frame(edit, &ctx);
+    e.finish_edit_frame(
+        edit,
+        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    );
 }
 
 /// A press and a release of the primary button at `at`, each in a frame of

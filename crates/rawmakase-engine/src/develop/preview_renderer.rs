@@ -646,6 +646,28 @@ impl PreviewRenderer {
     pub(super) fn backend(&mut self) -> &mut Backend {
         &mut self.backend
     }
+    /// The ProPhoto pixels a threshold view's render judges, before the view: the
+    /// whole photo within `max_edge`, a 100% `region`, or that region's drag preview.
+    /// For the GPU tests, which tell a channel at the cutoff from one past it.
+    #[cfg(test)]
+    pub(super) fn threshold_render(
+        &mut self,
+        image: &CameraImage,
+        recipe: &Recipe,
+        max_edge: u32,
+        region: Option<[u32; 4]>,
+        preview: bool,
+        cancel: Cancel<'_>,
+    ) -> Result<Rendered> {
+        anyhow::ensure!(self.threshold.is_some(), "Not a threshold view");
+        match (preview, region) {
+            (true, Some(region)) => {
+                self.region_preview_in(image, recipe, region, cancel, None, None)
+            }
+            _ => self.render_in(image, recipe, max_edge, region, cancel, None, None),
+        }?
+        .into_pixels()
+    }
     /// Whether a full-resolution CPU noise-reduced image is cached in `retouch`.
     #[cfg(test)]
     pub(super) fn has_cpu_denoised(&self) -> bool {

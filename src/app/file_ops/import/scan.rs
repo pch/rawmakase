@@ -234,7 +234,7 @@ pub(super) fn scan(
     if !all_read || cancelled() {
         return None;
     }
-    let duplicates = crate::environment::catalogs()
+    let duplicates = crate::catalog_environment::catalogs()
         .open(&source.catalog)
         .and_then(|catalog| file_ops::suspected_duplicates(&catalog, &sources))
         .map_err(|e| format!("The catalog could not be checked for duplicates: {e:#}"));

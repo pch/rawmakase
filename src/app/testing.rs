@@ -123,7 +123,10 @@ pub(in crate::app) fn in_edit_frame(
 ) {
     let frame = editor.begin_edit_frame();
     action(editor);
-    editor.finish_edit_frame(frame, ctx);
+    editor.finish_edit_frame(
+        frame,
+        crate::app::develop::editing::frame_input_from_ctx(ctx),
+    );
 }
 
 /// A catalog of two photos, A and B, the latter rated 2, in an editor.
@@ -220,7 +223,10 @@ pub(in crate::app) fn controls_frame(
         |ui| {
             let frame = editor.begin_edit_frame();
             egui::CentralPanel::default().show(ui, |ui| editor.controls(ui));
-            editor.finish_edit_frame(frame, ui.ctx());
+            editor.finish_edit_frame(
+                frame,
+                crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+            );
         },
     );
     output.textures_delta.clear();
@@ -265,12 +271,9 @@ pub(in crate::app) fn community_editor(ctx: &egui::Context, model: &str, rendere
         },
         ..Default::default()
     });
-    ctx.data_mut(|d| {
-        d.insert_temp(
-            egui::Id::new(("adobe-profiles", "Fujifilm", model)),
-            Vec::<std::path::PathBuf>::new(),
-        );
-    });
+    editor
+        .adobe_profiles
+        .insert(("Fujifilm".into(), model.into()), Vec::new());
     // Nor on the profile library's files.
     editor.assume_catalogue_profiles_available();
     editor
@@ -309,4 +312,55 @@ pub(in crate::app) fn built_program(name: &str) -> Option<std::path::PathBuf> {
         .skip(1)
         .map(|dir| dir.join(&file))
         .find(|path| path.is_file())
+}
+
+/// A scan of a black & white negative as a 16-bit PNG: the negative of a ramp from
+/// `thin` to `dense` density above a clear film base, or one value throughout (a
+/// flat frame, which the Negative panel's Auto can't level) when the two are equal.
+pub(in crate::app) fn negative_scan_png(
+    path: &std::path::Path,
+    thin: f32,
+    dense: f32,
+) -> anyhow::Result<()> {
+    image::ImageBuffer::<image::Rgb<u16>, _>::from_fn(96, 64, |x, y| {
+        let t = 0.8 * x as f32 / 95. + 0.2 * y as f32 / 63.;
+        let v = 0.85 * 10f32.powf(-(thin + (dense - thin) * t));
+        image::Rgb([(65535. * v.powf(1. / 2.2)) as u16; 3])
+    })
+    .save(path)?;
+    Ok(())
+}
+
+/// The conversion a roll's frames share once it is synced from one of them: black &
+/// white film, levelled on that frame and its base picked.
+pub(in crate::app) fn synced_conversion() -> crate::model::negative::NegativeConversion {
+    use crate::model::negative::{FilmType, MID_GREY, NegativeConversion};
+    NegativeConversion::from_levels(FilmType::BlackWhite, [0.3; 3], [1.1; 3])
+        .with_base([0.8; 3], MID_GREY)
+}
+
+/// Saves `negative` as the edit of catalog photo `id`, a rendered file at `path`,
+/// over the settings it opens with.
+pub(in crate::app) fn save_conversion(
+    catalog: &mut crate::catalog::Catalog,
+    id: PhotoId,
+    path: &std::path::Path,
+    negative: crate::model::negative::NegativeConversion,
+) -> anyhow::Result<()> {
+    let opened = crate::photo::open_source(
+        path,
+        &crate::photo::LensProfiles::none(),
+        rawmakase_cancel::Cancel::NEVER,
+    )?;
+    let mut recipe = crate::model::recipe::Recipe::with_profiles(opened.metadata(), &[]);
+    recipe.negative = Some(negative);
+    catalog.save_edit(
+        id,
+        path,
+        &crate::storage::Identity::read(path)?,
+        &recipe,
+        &Default::default(),
+        crate::catalog::HistoryUpdate::Keep,
+    )?;
+    Ok(())
 }

@@ -1086,7 +1086,10 @@ fn shots_of_the_negative_panel() {
                 .show(ui, |ui| {
                     let frame = e.begin_edit_frame();
                     e.controls(ui);
-                    e.finish_edit_frame(frame, ctx);
+                    e.finish_edit_frame(
+                        frame,
+                        crate::app::develop::editing::frame_input_from_ctx(ctx),
+                    );
                     ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                 });
         });

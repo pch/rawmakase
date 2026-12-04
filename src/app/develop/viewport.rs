@@ -4,7 +4,7 @@ use crate::app::develop::before_after::{self, Side};
 use crate::app::develop::sample_points::Shown;
 use crate::app::develop::state::{Orientation, TextureMode, Tool};
 use crate::app::develop::tools::crop_drag::{
-    CropDrag, CropTurn, Grip, Handle, grip_at, grip_cursor,
+    ClickLimits, CropDrag, CropTurn, Grip, Handle, grip_at, grip_cursor,
 };
 use crate::app::develop::tools::crop_tool::{Attention, Guide, MIN_RULER, Ruler};
 use crate::app::develop::tools::overlay;
@@ -53,11 +53,14 @@ impl Editor {
     }
     /// Opening the Crop tool shows the photo's own aspect, as Lightroom does,
     /// rather than the last photo's: Original at the photo's ratio, a preset it
-    /// matches, or else its exact ratio as Custom. An uncropped photo takes the
-    /// aspect last chosen from the menu, and a preset crops it as an edit of its
-    /// own, recorded before any frame or command that follows; not when the photo
-    /// was loaded again with the tool open, which keeps the edit loaded. With Free
+    /// matches, or else its exact ratio as Custom. With [`ViewState::remember_aspect`]
+    /// on, opening the tool on an uncropped photo instead crops it to the aspect last
+    /// chosen from the menu, as an edit of its own recorded before any frame or
+    /// command that follows. A photo the tool stayed open onto, moving through photos
+    /// or loaded again, is only read, never cropped: browsing edits nothing. With Free
     /// chosen the aspect stays unlocked, whatever the crop.
+    ///
+    /// [`ViewState::remember_aspect`]: crate::app::develop::state::ViewState::remember_aspect
     pub(in crate::app) fn read_aspect(&mut self) {
         if !self.view.is(Tool::Crop) || self.view.aspect_read {
             return;
@@ -71,11 +74,8 @@ impl Editor {
         // never locks it, as Lightroom's open padlock stays open when Crop opens again
         // on its Custom crop.
         let free = self.view.chosen_aspect == crop::FREE;
-        if c == [0., 0., 1., 1.] && self.view.aspect_reloaded {
-            self.view.aspect = if free { crop::FREE } else { crop::ORIGINAL };
-            return;
-        }
-        if c == [0., 0., 1., 1.] {
+        if c == [0., 0., 1., 1.] && self.view.remember_aspect && !self.view.aspect_carried && !free
+        {
             self.view.aspect = self.view.chosen_aspect;
             if let Some(crop) = self.fitted_crop() {
                 // A drag still held (R pressed mid-drag) is a step of its own first.
@@ -488,7 +488,10 @@ impl Editor {
         // is due at that headroom; the CPU's renders where there is none.
         let due = self.hdr_preview_due();
         let gpu_hdr = |picture: &crate::app::develop::state::Picture| {
-            gpu_hdr_for(Some(picture), due.as_ref().ok())
+            gpu_hdr_for(Some(picture), due.as_ref().ok()).map(|h| h.id)
+        };
+        let gpu_job = |picture: &crate::app::develop::state::Picture| {
+            gpu_hdr_for(Some(picture), due.as_ref().ok()).map(|h| h.job())
         };
         // A turn changes the shown aspect before the render for it lands: the old
         // render is drawn turned with it, its crop turned as `turn` turns it, and
@@ -511,7 +514,7 @@ impl Editor {
         let mut whole_crop_ready = false;
         if self.preview.texture.is_some() {
             let hdr = gpu_hdr(&texture);
-            gpu_whole = hdr;
+            gpu_whole = gpu_job(&texture);
             // Opening or leaving the Crop tool changes the crop before the render for
             // it lands: the old render goes where its crop sits, clipped to the new one.
             let now = zoomed.as_ref().map_or(recipe.crop, |g| g.crop());
@@ -552,12 +555,12 @@ impl Editor {
             match whole_angle.filter(|then| *then != recipe.straighten) {
                 Some(from) => {
                     let clipped = painter.with_clip_rect(panes.after.clip.intersect(rect));
-                    for id in std::iter::once(texture.id()).chain(hdr.map(|h| h.id)) {
+                    for id in std::iter::once(texture.id()).chain(hdr) {
                         clipped.add(straightened_image(id, rect, from, recipe.straighten));
                     }
                 }
                 None => {
-                    for id in std::iter::once(texture.id()).chain(hdr.map(|h| h.id)) {
+                    for id in std::iter::once(texture.id()).chain(hdr) {
                         clipped.add(turned_image(id, at, turns));
                     }
                 }
@@ -598,9 +601,9 @@ impl Editor {
             || (whole_crop_ready && self.preview.region_straighten != Some(recipe.straighten));
         if let (Some(region), Some(at), false) = (&region_texture, region_rect, region_held) {
             let hdr = gpu_hdr(region);
-            gpu_region = hdr;
+            gpu_region = gpu_job(region);
             region_drawn = true;
-            for id in std::iter::once(region.id()).chain(hdr.map(|h| h.id)) {
+            for id in std::iter::once(region.id()).chain(hdr) {
                 painter.image(id, at, uv, Color32::WHITE);
             }
         }
@@ -977,6 +980,51 @@ impl Editor {
                 self.view.crop_drag = None;
                 self.view.crop_turn = None;
             }
+            // As in Lightroom, a double-click inside the crop applies it, as Enter
+            // does. Not on a handle or a side, nor outside the crop where a drag turns
+            // the photo, nor while the Straighten ruler is ready. The clicks are counted
+            // here (`CropClicks`): a frame clicks when egui says the photo was clicked
+            // with the primary button, by the frame's only release, with no spent press
+            // (`tool_overlay`), let go where nothing is drawn over the photo: egui gives
+            // a click to what is under the pointer as the frame ends, which a move after
+            // the release changes. Another button's release parts two clicks. A busy
+            // frame that brings several releases clicks nothing: which of them was the
+            // photo's, egui does not say.
+            let buttons: Vec<(bool, Pos2)> = ui.input(|i| {
+                i.events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::PointerButton { pos, pressed, .. } => Some((*pressed, *pos)),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            let mut applies = false;
+            // A press alone is counted at its release.
+            if buttons.iter().any(|(pressed, _)| !pressed) {
+                let mut releases = buttons.iter().filter(|(pressed, _)| !pressed);
+                let release = releases.next().filter(|_| releases.next().is_none());
+                let click = release
+                    .filter(|_| {
+                        !tool_overlay
+                            && !ruling
+                            && !ruler_ready
+                            && response.clicked_by(egui::PointerButton::Primary)
+                    })
+                    .map(|&(_, pos)| pos)
+                    .filter(|&pos| {
+                        grip_at(on_screen, pos) == Grip::Move
+                            && ui
+                                .ctx()
+                                .layer_id_at(pos)
+                                .is_none_or(|layer| layer == response.layer_id)
+                    })
+                    .map(|pos| (pos, ui.input(|i| i.time)));
+                applies = self
+                    .view
+                    .crop_clicks
+                    .follow(click, ClickLimits::of(ui.ctx()));
+            }
             // The system has no pointer for turning: it is drawn on an unclipped overlay
             // layer so it stays visible near viewport edges and when a drag sweeps across
             // adjacent panels, unless the ruler's crosshair took its place.
@@ -989,6 +1037,9 @@ impl Editor {
                     egui::Id::new("crop-turn-cursor"),
                 ));
                 overlay::turn_cursor(&painter, p, rect.center());
+            }
+            if applies {
+                self.view.set_tool(Tool::None);
             }
         }
         if self.view.zoom.on && self.region() != self.preview.last_region {
@@ -1353,10 +1404,10 @@ pub(in crate::app) fn straightened_image(
 /// shows at the same headroom, with the marks due drawn into it or none: one with
 /// other marks, stale ones, isn't. One without marks is drawn while those due render,
 /// and the CPU's overlay over it.
-pub(in crate::app) fn gpu_hdr_for(
-    picture: Option<&crate::app::develop::state::Picture>,
+pub(in crate::app) fn gpu_hdr_for<'a>(
+    picture: Option<&'a crate::app::develop::state::Picture>,
     due: Option<&HdrDue>,
-) -> Option<crate::app::worker::HdrTexture> {
+) -> Option<&'a crate::app::develop::state::PresentedHdr> {
     let due = due?;
     picture?
         .hdr()
@@ -1367,8 +1418,8 @@ pub(in crate::app) fn gpu_hdr_for(
 /// isn't asked for.
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::app) struct GpuHdr {
-    pub(in crate::app) whole: Option<crate::app::worker::HdrTexture>,
-    pub(in crate::app) region: Option<crate::app::worker::HdrTexture>,
+    pub(in crate::app) whole: Option<crate::app::worker::HdrJob>,
+    pub(in crate::app) region: Option<crate::app::worker::HdrJob>,
     /// Whether the 100% region was drawn at all, the GPU's master over it or not.
     pub(in crate::app) region_drawn: bool,
     /// Whether the CPU's master of the part due was drawn over it
@@ -1683,7 +1734,7 @@ impl crate::app::Editor {
         gpu: GpuHdr,
     ) {
         use crate::app::develop::hdr_preview::{Part, Slot};
-        let (Ok(due), Some(state)) = (self.hdr_overlay_due(), self.render_state.clone()) else {
+        let (Ok(due), true) = (self.hdr_overlay_due(), self.presentation.has_render_state()) else {
             return;
         };
         // The GPU draws the marks into the master it presents: nothing to draw over it.
@@ -1698,14 +1749,20 @@ impl crate::app::Editor {
             .request(slot, due.key.clone(), due.image.clone());
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
         let draw = |id, at: Rect| painter.image(id, at, uv, Color32::WHITE);
-        let shown = self.hdr_preview.texture(slot, &due.key, &state);
+        let shown = self
+            .hdr_preview
+            .frame(slot, &due.key)
+            .and_then(|frame| self.presentation.hdr_texture(slot, &frame));
         // While a region renders, the whole photo's overlay of the same edit shows,
         // coarser, rather than none. Not under the region's own: its clear pixels
         // would show the coarser colors through.
         if let Some(under) = &due.under {
             self.hdr_preview.keep(other);
             if shown.is_none()
-                && let Some(id) = self.hdr_preview.texture(other, under, &state)
+                && let Some(id) = self
+                    .hdr_preview
+                    .frame(other, under)
+                    .and_then(|frame| self.presentation.hdr_texture(other, &frame))
             {
                 draw(id, hdr_drawn_at(rect, g, under.part()));
             }
@@ -1757,8 +1814,7 @@ impl crate::app::Editor {
     pub(in crate::app) fn cpu_overlay_needed(&self, due: &HdrDue, gpu: GpuHdr) -> bool {
         use crate::app::develop::hdr_preview::Part;
         let coming = self.hdr_render_pending() && self.gpu_presents_master();
-        let marked =
-            |h: Option<crate::app::worker::HdrTexture>| h.is_some_and(|h| h.marks.is_some());
+        let marked = |h: Option<crate::app::worker::HdrJob>| h.is_some_and(|h| h.marks.is_some());
         // Nor over an SDR frame shown with warnings drawn into it, as Preview for SDR
         // display shows J, until one without them lands.
         let (whole, region) = (self.preview.texture_clipping, self.preview.region_clipping);
@@ -1831,7 +1887,7 @@ impl crate::app::Editor {
         !drawn && !coming
     }
     /// The GPU's master drawn over all of the part the overlay `due` names.
-    fn gpu_master_over(&self, due: &HdrDue, gpu: GpuHdr) -> Option<crate::app::worker::HdrTexture> {
+    fn gpu_master_over(&self, due: &HdrDue, gpu: GpuHdr) -> Option<crate::app::worker::HdrJob> {
         use crate::app::develop::hdr_preview::Part;
         match (due.key.part(), self.preview.mode) {
             (Part::Region(due), TextureMode::Region(drawn)) if due == drawn => gpu.region,
@@ -1897,7 +1953,7 @@ impl crate::app::Editor {
         &self,
         due: Option<&HdrDue>,
         side: Option<Side>,
-    ) -> Option<crate::app::worker::HdrTexture> {
+    ) -> Option<crate::app::worker::HdrJob> {
         use crate::app::develop::hdr_preview::Part;
         let due = due?;
         let (whole, region, mode) = if let Some(side) = side {
@@ -1915,7 +1971,7 @@ impl crate::app::Editor {
             (Part::Region(_), TextureMode::Whole) => None,
             (Part::Whole(_), _) => whole.as_ref().or(region.as_ref()),
         };
-        gpu_hdr_for(picture, Some(due))
+        gpu_hdr_for(picture, Some(due)).map(|h| h.job())
     }
     fn presentation_of(
         &self,
@@ -1973,39 +2029,46 @@ impl crate::app::Editor {
             self.view.hdr_shown = true;
             return false;
         }
-        let Some(state) = self.render_state.clone() else {
+        if !self.presentation.has_render_state() {
             return false;
-        };
+        }
         let (slot, other) = due.slots(side);
         self.hdr_preview
             .request(slot, due.key.clone(), due.image.clone());
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
-        let draw = |preview: &mut crate::app::develop::hdr_preview::HdrPreview,
-                    slot,
-                    key: &crate::app::develop::hdr_preview::Key| {
-            let at = hdr_drawn_at(rect, g, key.part());
-            if let Some(id) = preview.texture(slot, key, &state) {
-                painter.image(id, at, uv, Color32::WHITE);
-            }
-        };
         // The SDR rendition's own region is drawn over its whole photo; an HDR one
         // under it would hide it. So the whole photo's preview shows under a region
         // only with the region's.
-        let shown = self.hdr_preview.texture(slot, &due.key, &state).is_some();
+        let shown = self
+            .hdr_preview
+            .frame(slot, &due.key)
+            .and_then(|frame| self.presentation.hdr_texture(slot, &frame));
         // Under a region the GPU's whole photo may already show; then not the CPU's.
         if let Some(under) = due.under.as_ref().filter(|_| gpu.whole.is_none()) {
             self.hdr_preview.keep(other);
-            if shown {
-                draw(&mut self.hdr_preview, other, under);
+            if shown.is_some()
+                && let Some(id) = self
+                    .hdr_preview
+                    .frame(other, under)
+                    .and_then(|frame| self.presentation.hdr_texture(other, &frame))
+            {
+                painter.image(id, hdr_drawn_at(rect, g, under.part()), uv, Color32::WHITE);
             }
         }
-        draw(&mut self.hdr_preview, slot, &due.key);
+        if let Some(id) = shown {
+            painter.image(
+                id,
+                hdr_drawn_at(rect, g, due.key.part()),
+                uv,
+                Color32::WHITE,
+            );
+        }
         // EDR stays on while an edit's preview is re-rendered: macOS ramps the
         // display's headroom when it is switched, and the next preview needs it.
         if self.hdr_preview.failure(slot, &due.key).is_none() {
             self.view.hdr_shown = true;
         }
-        shown
+        shown.is_some()
     }
 }
 

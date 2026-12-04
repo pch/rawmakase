@@ -177,7 +177,6 @@ fn main() -> Result<()> {
                     scope: None,
                     samples: false,
                     pixels: false,
-                    drawn: Vec::new(),
                 };
                 let t = Instant::now();
                 let (edge, at) = if i % 2 == 0 {
@@ -268,7 +267,6 @@ fn main() -> Result<()> {
                     scope: None,
                     samples: false,
                     pixels: false,
-                    drawn: Vec::new(),
                 };
                 for i in 0..=iterations {
                     if mode.starts_with("clarity") {

@@ -223,7 +223,7 @@ impl Catalog {
             .collect();
         let lens_profiles = self.lens_profiles(&keep)?;
 
-        let (kept_every_mask, collection) = self.db.write(|w| {
+        let (kept_every_mask, collection) = self.db.write_immediate(|w| {
             let all: Vec<PhotoId> = w.read(sql!("SELECT id FROM photos"), &[])?;
             for id in all.into_iter().filter(|id| !keep.contains(id)) {
                 super::copies::delete_photo(w, id)?;

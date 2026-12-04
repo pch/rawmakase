@@ -122,7 +122,8 @@ impl Editor {
     }
 
     pub(in crate::app) fn menu_state(&self, action: Action, ctx: &egui::Context) -> (bool, bool) {
-        let free = !self.activity.is_busy() && !self.workspace_modal() && !self.close_confirm;
+        let free =
+            !self.activity.is_busy() && !self.workspace_modal() && !self.close.is_confirming_work();
         let text = ctx.text_edit_focused();
         let library = self.library.is_some();
         let selected = self.library.as_ref().and_then(|l| l.selected()).is_some();
@@ -130,7 +131,7 @@ impl Editor {
         let enabled = match action {
             Action::Close | Action::Fullscreen => true,
             // Like the sidebar's button, while a background task runs too.
-            Action::ReportIssue => !self.workspace_modal() && !self.close_confirm,
+            Action::ReportIssue => !self.workspace_modal() && !self.close.is_confirming_work(),
             Action::Cut | Action::Copy | Action::Paste => text && !self.activity.is_busy(),
             Action::Undo | Action::Redo if text => !self.activity.is_busy(),
             Action::SelectAll if text => !self.activity.is_busy(),
@@ -237,7 +238,10 @@ impl Editor {
             Action::ImportPhotos => self.request_import(),
             Action::Export => self.open_export_dialog(),
             Action::EditIn => self.edit_in_chosen(0),
-            Action::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Action::Close => {
+                self.close.request_host_close();
+                self.apply_pending_quit_decision(ctx);
+            }
             Action::Undo => self.undo(),
             Action::Redo => self.redo(),
             Action::Cut => ctx.send_viewport_cmd(egui::ViewportCommand::RequestCut),
@@ -302,7 +306,7 @@ impl Editor {
         if !self.native_menu {
             return;
         }
-        let actions = crate::platform::menu::take_actions();
+        let actions = crate::window_platform::menu::take_actions();
         for action in actions {
             self.menu_action(action, ctx);
         }
@@ -312,8 +316,8 @@ impl Editor {
     pub(in crate::app) fn update_native_menu(&mut self, ctx: &egui::Context) {
         if self.native_menu {
             self.sync_undo();
-            crate::platform::menu::set_key_equivalents(&self.menu_keys());
-            crate::platform::menu::update(|action| self.menu_state(action, ctx));
+            crate::window_platform::menu::set_key_equivalents(&self.menu_keys());
+            crate::window_platform::menu::update(|action| self.menu_state(action, ctx));
         }
     }
 }

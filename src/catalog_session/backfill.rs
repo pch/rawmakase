@@ -338,7 +338,7 @@ struct InfoRead {
 /// The file's info and sequence, read in one pass over new photos; `None`
 /// when the file cannot be read now.
 fn read_info_and_sequence(path: &Path, lenses: &crate::photo::LensProfiles) -> Option<InfoRead> {
-    let info = read_info(path, lenses, crate::platform::preview_reads::in_pieces())?;
+    let info = read_info(path, lenses, crate::environment::preview_reads::in_pieces())?;
     Some(InfoRead {
         info,
         sequence: read_sequence(path, crate::exif::sequence),
@@ -372,7 +372,7 @@ mod tests {
     #[test]
     fn a_raw_s_info_is_read_from_its_header_alone() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = crate::platform::preview_reads::fixture::dng(dir.path());
+        let path = crate::environment::preview_reads::fixture::dng(dir.path());
         let before = crate::raw::whole_file_reads();
         let info = read_info(&path, &crate::photo::LensProfiles::none(), true)
             .flatten()

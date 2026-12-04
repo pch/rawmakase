@@ -1178,6 +1178,122 @@ mod scenarios {
         assert!(f.cat.previous_import()?.is_empty());
         Ok(())
     }
+
+    #[test]
+    fn skips_photos_involved_in_unresolved_file_operations_and_leaves_them_for_recovery()
+    -> Result<()> {
+        use crate::catalog::file_ops::{self, FileOp, ItemResult, Trash, TrashError, TrashReceipt};
+        struct NoTrash;
+        impl Trash for NoTrash {
+            fn trash(&self, _: &Path) -> Result<TrashReceipt, TrashError> {
+                Err(TrashError::Unsupported)
+            }
+        }
+        let mut f = fixture()?;
+        let a = f.id("IMG_1001.dng");
+        let b = f.id("IMG_1002.dng");
+        let root_id = f.cat.roots()?[0].0;
+        // Start a file operation moving `a` from Lisbon to Porto whose catalog
+        // update fails, leaving `a` in an unresolved `needs_recovery` state
+        // with its file already on disk in Porto.
+        f.cat.db_for_tests().execute_batch(
+            "CREATE TEMP TRIGGER fail_photo_update
+             BEFORE UPDATE ON photos
+             BEGIN SELECT RAISE(ABORT, 'simulated crash'); END;",
+        )?;
+        let planned = file_ops::plan(
+            &f.cat,
+            FileOp::MovePhotos {
+                photos: vec![a],
+                root: root_id,
+                to: "Porto".into(),
+            },
+        )?;
+        let outcome = file_ops::execute(&mut f.cat, planned.confirm(), &NoTrash, Cancel::NEVER)?;
+        assert!(matches!(
+            outcome.items[0].result,
+            ItemResult::NeedsRecovery(_)
+        ));
+        f.cat
+            .db_for_tests()
+            .execute_batch("DROP TRIGGER fail_photo_update;")?;
+
+        // Move unrelated photo `b` outside the app too, and also verify
+        // Folder Sync works without acquiring OperationLock.
+        let b_to = f.root.join("Porto/IMG_1002_moved.dng");
+        std::fs::rename(f.root.join("Lisbon/IMG_1002.dng"), &b_to)?;
+        let other = Catalog::open(f.cat.location())?;
+        let held = crate::catalog::file_ops::try_acquire_for_sidecar(&other)?;
+
+        // Folder Sync scans and sees both `a` and `b` moved. Accept moving both,
+        // and verify `a` is skipped while `b` moves cleanly.
+        let plan = f.plan(SyncScope::All)?;
+        let accepted = plan.default_accepted();
+        assert!(
+            accepted.moves.iter().any(|(id, _)| *id == a),
+            "expected scan to see moved file for a: {:?}",
+            plan.moves
+        );
+        assert!(
+            accepted.moves.iter().any(|(id, _)| *id == b),
+            "expected scan to see moved file for b: {:?}",
+            plan.moves
+        );
+        let applied = f.apply(&plan, &accepted)?;
+        assert!(
+            !applied.moved.contains(&a),
+            "unresolved file-op photo must not be moved by Folder Sync"
+        );
+        assert!(
+            applied.moved.contains(&b),
+            "unrelated photo must still move even when another op is unresolved"
+        );
+        assert!(
+            applied
+                .skipped
+                .iter()
+                .any(|s| s.path == f.root.join("Lisbon/IMG_1001.dng")),
+            "expected unresolved photo to be reported in skipped: {:?}",
+            applied.skipped
+        );
+
+        // Also test removal: scanning only Lisbon sees `a` as missing; accepting
+        // its removal must skip it too.
+        let lisbon_plan = f.plan(SyncScope::Folder(f.folder("Lisbon")))?;
+        assert!(
+            lisbon_plan.missing.iter().any(|m| m.photo == a),
+            "expected Lisbon scan to report a as missing: {:?}",
+            lisbon_plan.missing
+        );
+        let applied_remove = f.apply(
+            &lisbon_plan,
+            &Accepted {
+                removals: vec![a],
+                ..Default::default()
+            },
+        )?;
+        assert!(
+            !applied_remove.removed.contains(&a),
+            "unresolved file-op photo must not be removed by Folder Sync"
+        );
+        assert!(
+            applied_remove
+                .skipped
+                .iter()
+                .any(|s| s.path == f.root.join("Lisbon/IMG_1001.dng")),
+            "expected unresolved photo removal to be reported in skipped: {:?}",
+            applied_remove.skipped
+        );
+
+        // Release the other window's lock and run recovery: `a` recovers cleanly
+        // to Porto/IMG_1001.dng.
+        drop(held);
+        let recovery = file_ops::recover(&mut f.cat, &NoTrash)?;
+        assert!(recovery.unfinished.is_empty(), "{:?}", recovery.unfinished);
+        assert_eq!(f.path_of(a), f.root.join("Porto/IMG_1001.dng"));
+        assert_eq!(f.path_of(b), b_to);
+        Ok(())
+    }
 }
 
 #[test]
