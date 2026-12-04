@@ -1812,10 +1812,13 @@ impl crate::app::Editor {
         !coming && !marked_under && !self.gpu_marks_shown(due, gpu)
     }
     /// Whether the edit's render of what the GPU is to present of the master
-    /// ([`Self::hdr_job`]) is still to come: asked for at the end of this frame
-    /// ([`Self::follow_hdr_display`]), as a toggle of J draws first, or running.
+    /// ([`Self::hdr_job`]) is still to come: asked for at the end of this frame, as a
+    /// toggle of J ([`Self::follow_hdr_display`]) or a pan at 100% (`schedule_pan`)
+    /// draws first, or running.
     fn hdr_render_pending(&self) -> bool {
-        self.preview.last_hdr != self.hdr_job() || self.preview.task.is_running()
+        self.preview.last_hdr != self.hdr_job()
+            || (self.view.zoom.on && self.region() != self.preview.last_region)
+            || self.preview.task.is_running()
     }
     /// Whether the GPU presented the master of the view that last landed (the whole
     /// photo or the 100% region, as `mode` says), whatever its headroom and marks,

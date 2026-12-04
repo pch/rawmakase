@@ -739,6 +739,17 @@ fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
     e.preview.task.finish(e.preview.task.id());
     assert!(e.cpu_overlay_needed(&due, zoomed(&e)));
     assert_eq!(e.gpu_marked_region(zoomed(&e)), Some(shifted));
+    // A pan this frame, which asks for the region it reaches as the frame ends (a
+    // minimap glide, a resized view): the GPU brings its marks, the CPU waits.
+    let before = [0, 0, 1, 1];
+    e.preview.mode = TextureMode::Region(before);
+    e.preview.last_region = Some(before);
+    assert_ne!(e.region(), Some(before));
+    assert!(
+        !e.cpu_overlay_needed(&due, zoomed(&e)),
+        "the pan's render comes"
+    );
+    e.preview.last_region = e.region();
 
     // Where the CPU's overlay would take over, the photo under it carries no marks of
     // its own, or its clear pixels would show stale ones: while the region due isn't
