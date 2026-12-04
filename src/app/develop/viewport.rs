@@ -505,13 +505,13 @@ impl Editor {
         let region_turns = region_then
             .and_then(|then| then.turns_to(shown))
             .unwrap_or(0);
-        let mut gpu_whole = false;
+        let mut gpu_whole = None;
         // Whether the whole render can stand in for the current Crop frame, upright or
         // turned to the current angle.
         let mut whole_crop_ready = false;
         if self.preview.texture.is_some() {
             let hdr = gpu_hdr(&texture);
-            gpu_whole = hdr.is_some();
+            gpu_whole = hdr;
             // Opening or leaving the Crop tool changes the crop before the render for
             // it lands: the old render goes where its crop sits, clipped to the new one.
             let now = zoomed.as_ref().map_or(recipe.crop, |g| g.crop());
@@ -585,7 +585,7 @@ impl Editor {
             );
             painter.add(turned_image(region.id(), turned, region_turns));
         }
-        let mut gpu_region = false;
+        let mut gpu_region = None;
         // Nor over the whole render shown in Crop, while the region was rendered at
         // another angle: it would hide the turn (including when turning back to the whole
         // render's own angle). Below Fit, Crop renders only regions, so one at the angle
@@ -594,7 +594,7 @@ impl Editor {
             || (whole_crop_ready && self.preview.region_straighten != Some(recipe.straighten));
         if let (Some(region), Some(at), false) = (&region_texture, region_rect, region_held) {
             let hdr = gpu_hdr(region);
-            gpu_region = hdr.is_some();
+            gpu_region = hdr;
             for id in std::iter::once(region.id()).chain(hdr.map(|h| h.id)) {
                 painter.image(id, at, uv, Color32::WHITE);
             }
@@ -605,7 +605,7 @@ impl Editor {
                 region: gpu_region,
             };
             self.hdr_preview_ui(&painter, rect, g, due, None, gpu);
-            self.hdr_overlay_ui(&painter, rect, g);
+            self.hdr_overlay_ui(&painter, rect, g, gpu);
         }
         if self.view.compare.renders_before_alone() {
             before_after::caption(ui, self.view.backdrop, rect, panes.after, "Before");
@@ -1343,7 +1343,9 @@ pub(in crate::app) fn straightened_image(
 }
 
 /// The GPU's HDR master preview presented with `picture`, when it is the master `due`
-/// shows at the same headroom, with the marks due drawn into it and no others.
+/// shows at the same headroom, with the marks due drawn into it or none: one with
+/// other marks, stale ones, isn't. One without marks is drawn while those due render,
+/// and the CPU's overlay over it.
 pub(in crate::app) fn gpu_hdr_for(
     picture: Option<&crate::app::develop::state::Picture>,
     due: Option<&HdrDue>,
@@ -1351,15 +1353,15 @@ pub(in crate::app) fn gpu_hdr_for(
     let due = due?;
     picture?
         .hdr()
-        .filter(|h| h.headroom == due.key.headroom() && h.marks == due.marks)
+        .filter(|h| h.headroom == due.key.headroom() && (h.marks.is_none() || h.marks == due.marks))
 }
 
 /// Which parts of a side the GPU's HDR master preview was drawn over: there the CPU's
 /// isn't asked for.
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::app) struct GpuHdr {
-    pub(in crate::app) whole: bool,
-    pub(in crate::app) region: bool,
+    pub(in crate::app) whole: Option<crate::app::worker::HdrTexture>,
+    pub(in crate::app) region: Option<crate::app::worker::HdrTexture>,
 }
 
 /// Why a side shows its SDR rendition when its settings have HDR off.
@@ -1664,13 +1666,14 @@ impl crate::app::Editor {
         painter: &egui::Painter,
         rect: Rect,
         g: &Geometry,
+        gpu: GpuHdr,
     ) {
         use crate::app::develop::hdr_preview::{Part, Slot};
         let (Ok(due), Some(state)) = (self.hdr_overlay_due(), self.render_state.clone()) else {
             return;
         };
-        // The GPU drew the marks into the master it presented: nothing to draw over it.
-        if self.gpu_marks_shown(&due) {
+        // The GPU draws the marks into the master it presents: nothing to draw over it.
+        if !self.cpu_overlay_needed(&due, gpu) {
             return;
         }
         let (slot, other) = match due.key.part() {
@@ -1724,24 +1727,33 @@ impl crate::app::Editor {
             marks: due.marks,
         })
     }
-    /// Whether the GPU's HDR master preview covers all of the part of the edit the
-    /// overlay `due` names, with its marks drawn in: then the CPU's overlay isn't
-    /// needed. A region rendered before a pan covers only part of the one due.
-    pub(in crate::app) fn gpu_marks_shown(&self, due: &HdrDue) -> bool {
+    /// Whether the GPU's HDR master preview drawn (`gpu`, as [`Self::viewport_ui`]
+    /// drew it) covers all of the part of the edit the overlay `due` names, with its
+    /// marks drawn in: then the CPU's overlay isn't needed. A region rendered before a
+    /// pan covers only part of the one due, and one held back by a turn none.
+    pub(in crate::app) fn gpu_marks_shown(&self, due: &HdrDue, gpu: GpuHdr) -> bool {
+        // `gpu_hdr_for` let through only these marks or none.
+        self.gpu_master_over(due, gpu)
+            .is_some_and(|h| h.marks.is_some())
+    }
+    /// Whether the CPU's overlay `due` is to be drawn over the edit: not where the
+    /// GPU's master drawn carries its marks ([`Self::gpu_marks_shown`]), nor while the
+    /// edit's render asking for them is running over a GPU master drawn without them,
+    /// which brings them within a frame or two.
+    pub(in crate::app) fn cpu_overlay_needed(&self, due: &HdrDue, gpu: GpuHdr) -> bool {
+        let coming = self.preview.task.is_running()
+            && self.preview.last_hdr.and_then(|job| job.marks) == self.hdr_marks_due()
+            && self.gpu_master_over(due, gpu).is_some();
+        !coming && !self.gpu_marks_shown(due, gpu)
+    }
+    /// The GPU's master drawn over all of the part the overlay `due` names.
+    fn gpu_master_over(&self, due: &HdrDue, gpu: GpuHdr) -> Option<crate::app::worker::HdrTexture> {
         use crate::app::develop::hdr_preview::Part;
-        let Ok(preview) = self.hdr_preview_due() else {
-            return false;
-        };
-        let picture = match (due.key.part(), self.preview.mode) {
-            (Part::Region(due), TextureMode::Region(drawn)) if due == drawn => {
-                self.preview.region.as_ref()
-            }
-            (Part::Whole(_), TextureMode::Whole) => self.preview.texture.as_ref(),
+        match (due.key.part(), self.preview.mode) {
+            (Part::Region(due), TextureMode::Region(drawn)) if due == drawn => gpu.region,
+            (Part::Whole(_), TextureMode::Whole) => gpu.whole,
             _ => None,
-        };
-        preview.marks.is_some()
-            && preview.key.part() == due.key.part()
-            && gpu_hdr_for(picture, Some(&preview)).is_some()
+        }
     }
     /// Renders the edit again when what its GPU render is to present of the HDR
     /// master changed since it was asked for ([`Self::hdr_job`]): the display's
@@ -1875,7 +1887,7 @@ impl crate::app::Editor {
         };
         // Where the GPU drew the master, it is shown: no CPU master is asked for.
         let region = matches!(due.key.part(), Part::Region(_));
-        if (region && gpu.region) || (!region && gpu.whole) {
+        if (region && gpu.region.is_some()) || (!region && gpu.whole.is_some()) {
             self.view.hdr_shown = true;
             return;
         }
@@ -1899,7 +1911,7 @@ impl crate::app::Editor {
         // only with the region's.
         let shown = self.hdr_preview.texture(slot, &due.key, &state).is_some();
         // Under a region the GPU's whole photo may already show; then not the CPU's.
-        if let Some(under) = due.under.as_ref().filter(|_| !gpu.whole) {
+        if let Some(under) = due.under.as_ref().filter(|_| gpu.whole.is_none()) {
             self.hdr_preview.keep(other);
             if shown {
                 draw(&mut self.hdr_preview, other, under);

@@ -349,8 +349,9 @@ into it in the same pass (`PreviewRenderer::set_hdr_marks`, `present_hdr.wgsl`),
 `rendered::hdr_clipping_mark` marks each pixel, so they follow a slider with the
 photo: the edit's render asks for them (`Editor::hdr_job`) and renders again when
 they change, Visualize HDR included. The CPU's overlay isn't drawn where the master
-shown carries them over all of the part due; a master carrying other marks, stale
-ones after J is let go, isn't shown as the master at all. Elsewhere (the SDR rendition shown, or the CPU's master) the CPU
+drawn carries them over all of the part due, nor while the render bringing them runs
+over a master drawn without them (`Editor::cpu_overlay_needed`); a master carrying
+other marks, stale ones after J is let go, isn't drawn as the master at all. Elsewhere (the SDR rendition shown, or the CPU's master) the CPU
 draws them over the photo as before (`hdr_preview::marks`), about 0.7 s per frame
 at Fit on a 40 MP photo, where the GPU's add nothing to the master's 3 ms (Apple M1
 Ultra, release build). Where Preview for SDR

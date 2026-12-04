@@ -15,7 +15,7 @@ struct Params {
     // The HDR limit's peak and the display's headroom, both over graphics white;
     // `master` writes the limited master back into `pixels` instead of the window's;
     // `view` 1 or 2 writes the highlights' or the shadows' threshold view into
-    // `view_out` instead, judged against `headroom`, the display's for the view.
+    // `view_out` instead, judged against `judge`.
     peak: f32, headroom: f32, master: u32, view: u32,
     // Linear ProPhoto to linear sRGB primaries, row by row.
     m00: f32, m01: f32, m02: f32, m10: f32,

@@ -628,7 +628,16 @@ fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
     e.follow_hdr_display();
     assert_eq!(e.preview.task.id(), id, "nothing changed");
 
-    // A master presented with those marks: no CPU overlay over it.
+    // A master presented with those marks: no CPU overlay over it. What is drawn is
+    // what the viewport draws: the GPU's master the preview due lets through.
+    use crate::app::develop::viewport::{GpuHdr, gpu_hdr_for};
+    let drawn = |e: &crate::app::Editor, picture: &Option<Picture>| {
+        gpu_hdr_for(picture.as_ref(), e.hdr_preview_due().ok().as_ref())
+    };
+    let whole = |e: &crate::app::Editor| GpuHdr {
+        whole: drawn(e, &e.preview.texture),
+        region: None,
+    };
     let due = e.hdr_overlay_due().unwrap();
     let presented = |marks| {
         Some(Picture::presented_with(
@@ -643,19 +652,34 @@ fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
         ))
     };
     e.preview.texture = presented(Some(marks));
-    assert!(e.gpu_marks_shown(&due));
-    // One without them, or the SDR rendition alone, still needs the CPU's.
+    assert!(e.gpu_marks_shown(&due, whole(&e)));
+    // One without them is still drawn while they render, with the CPU's overlay over
+    // it, as is the SDR rendition alone.
     e.preview.texture = presented(None);
-    assert!(!e.gpu_marks_shown(&due));
+    assert!(whole(&e).whole.is_some(), "no flash to SDR");
+    assert!(!e.gpu_marks_shown(&due, whole(&e)));
+    // While the render asking for them runs, the CPU's overlay waits for them; once
+    // it lands without them, the CPU draws them.
+    assert!(e.preview.task.is_running());
+    assert!(
+        !e.cpu_overlay_needed(&due, whole(&e)),
+        "the marks are coming"
+    );
+    e.preview.task.finish(e.preview.task.id());
+    assert!(
+        e.cpu_overlay_needed(&due, whole(&e)),
+        "the render landed without them"
+    );
     e.preview.texture = Some(Picture::presented(egui::TextureId::User(1), [16, 12]));
-    assert!(!e.gpu_marks_shown(&due));
+    assert!(!e.gpu_marks_shown(&due, whole(&e)));
     e.preview.texture = presented(Some(marks));
 
     // Visualize HDR changes the marks: the edit renders again, and until it lands the
-    // master shown carries the old ones.
+    // master carrying the old ones isn't drawn.
     e.view.visualize_hdr = true;
     let due = e.hdr_overlay_due().unwrap();
-    assert!(!e.gpu_marks_shown(&due), "other marks");
+    assert_eq!(whole(&e).whole, None, "other marks");
+    assert!(!e.gpu_marks_shown(&due, whole(&e)));
     e.follow_hdr_display();
     assert_ne!(e.preview.task.id(), id, "Visualize HDR toggled");
     assert_eq!(
@@ -678,8 +702,9 @@ fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
     assert!(matches!(e.hdr_presentation(), Presentation::Hdr { .. }));
     e.view.clipping.toggle(ClipSide::Highlights);
 
-    // At 100%, only a region presented with the marks where the overlay is due stands
-    // in for it: one rendered before a pan leaves the area it uncovers unmarked.
+    // At 100%, only a region drawn with the marks where the overlay is due stands in
+    // for it: not one rendered before a pan, which leaves the area it uncovers
+    // unmarked, nor one a turn holds back, which isn't drawn at all.
     use crate::app::develop::state::TextureMode;
     e.view.zoom.set(1.);
     let region = e.region().expect("a 100% region");
@@ -687,9 +712,21 @@ fn the_gpu_draws_an_hdr_edits_clipping_warning_into_its_master() {
     e.preview.texture = presented(None);
     e.preview.region = presented(Some(marks));
     e.preview.mode = TextureMode::Region(region);
-    assert!(e.gpu_marks_shown(&due), "the region due");
+    let zoomed = |e: &crate::app::Editor| GpuHdr {
+        whole: drawn(e, &e.preview.texture),
+        region: drawn(e, &e.preview.region),
+    };
+    assert!(e.gpu_marks_shown(&due, zoomed(&e)), "the region due");
+    let held = GpuHdr {
+        region: None,
+        ..zoomed(&e)
+    };
+    assert!(!e.gpu_marks_shown(&due, held), "a region a turn holds back");
     e.preview.mode = TextureMode::Region([region[0] + 1, region[1], region[2], region[3]]);
-    assert!(!e.gpu_marks_shown(&due), "a region rendered before a pan");
+    assert!(
+        !e.gpu_marks_shown(&due, zoomed(&e)),
+        "a region rendered before a pan"
+    );
 }
 
 /// Whether the master or the SDR rendition judges the clipping warning is a view
@@ -1025,8 +1062,8 @@ fn the_gpus_hdr_master_shows_where_it_was_presented_at_the_headroom_due() {
     let mut output = ctx.run_ui(Default::default(), |ui| {
         let painter = ui.painter().clone();
         let gpu = crate::app::develop::viewport::GpuHdr {
-            whole: true,
-            region: false,
+            whole: Some(hdr),
+            region: None,
         };
         let due = e.hdr_preview_due();
         e.hdr_preview_ui(&painter, ui.max_rect(), &g, due, None, gpu);

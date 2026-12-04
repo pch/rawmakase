@@ -748,7 +748,7 @@ impl Editor {
         match &before.texture {
             Some(texture) => {
                 let hdr = hdr(texture);
-                gpu.whole = hdr.is_some();
+                gpu.whole = hdr;
                 for id in std::iter::once(texture.id()).chain(hdr.map(|h| h.id)) {
                     painter.image(id, rect, uv, Color32::WHITE);
                 }
@@ -762,7 +762,7 @@ impl Editor {
         }
         if let (TextureMode::Region(region), Some(texture)) = (before.mode, &before.region) {
             let hdr = hdr(texture);
-            gpu.region = hdr.is_some();
+            gpu.region = hdr;
             for id in std::iter::once(texture.id()).chain(hdr.map(|h| h.id)) {
                 painter.image(
                     id,

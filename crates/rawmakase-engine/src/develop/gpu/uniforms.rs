@@ -129,8 +129,7 @@ uniform! {
         /// instead of the window's texture ([`super::Processor::master_hdr`]).
         master: u32,
         /// 1 or 2 presents the highlights' or the shadows' threshold view of the
-        /// master instead ([`super::Processor::present_hdr_view`]); `headroom` is then
-        /// the one the view judges by.
+        /// master instead ([`super::Processor::present_hdr_view`]), judged by `judge`.
         view: u32,
         /// Linear ProPhoto to linear sRGB primaries, row by row.
         m00: f32,
