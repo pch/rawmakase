@@ -215,6 +215,7 @@ impl Library {
     /// previews open and resolve photos with `libraries`, whose photo info
     /// is read with its lens profiles and whose map keeps its tiles in its
     /// cache folder, offering `keyword_sets`.
+    #[cfg(test)]
     pub(crate) fn new(
         opened: Opened,
         ctx: egui::Context,
@@ -499,6 +500,7 @@ impl Library {
         self.filter();
     }
     /// Waits for the online check, for callers that report on it.
+    #[cfg(test)]
     pub(crate) fn wait_for_availability(&mut self) {
         if self.availability.poll(true, self.session.photos()) {
             self.availability_known();

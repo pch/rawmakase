@@ -473,12 +473,7 @@ const WORK: &[Row] = &[
         kind: Kind::CatalogWork,
         running: None,
         closing: None,
-        status: Some(|e| {
-            e.core
-                .catalog_work()
-                .as_deref()
-                .map(|text| work("catalog", text))
-        }),
+        status: Some(|e| e.core.catalog_work().map(|text| work("catalog", text))),
         slows_previews: false,
         pauses_checksums: false,
         stop: None,

@@ -6115,8 +6115,10 @@ fn egui_demand_pass_clears_undrawn_consumers_and_drives_request_ahead() -> Resul
     let (_directory, mut library) = library_of(&["a.RAF", "b.RAF", "c.RAF", "d.RAF"])?;
     let photos = library.session.photos().to_vec();
     for p in &photos {
-        let mut r = crate::model::recipe::Recipe::default();
-        r.exposure = 0.5;
+        let r = crate::model::recipe::Recipe {
+            exposure: 0.5,
+            ..Default::default()
+        };
         let identity = crate::storage::Identity::read(&p.path)?;
         library.session.save_edit(
             p.id,
