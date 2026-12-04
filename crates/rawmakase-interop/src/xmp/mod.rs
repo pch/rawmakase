@@ -88,6 +88,15 @@ pub(crate) fn before_process_2012(version: &str) -> bool {
     version.parse::<f32>().is_ok_and(|v| v < 6.7)
 }
 impl Preset {
+    /// AI Denoise Amount (`0..=100`) requested by an Enhance filter in this
+    /// preset, when present and valid.
+    pub fn ai_denoise_amount(&self) -> Option<f32> {
+        self.settings
+            .get(filter_list::AI_DENOISE)
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|a| a.is_finite() && (0. ..=100.).contains(a))
+    }
+
     /// The point-curve key prefixes these settings render, first choice first. Before
     /// process version 2012, Lightroom renders the `ToneCurve` set and ignores the
     /// `ToneCurvePV2012` set that Lightroom 5 stores beside it (#1079).

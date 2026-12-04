@@ -94,11 +94,11 @@ jobs:
       # again (clippy --all-targets checks them); the doctests run after them.
       - name: Check the model, file formats, catalog, renderer, control protocol, remote worker, client and extension crates
         run: |
-          cargo clippy --locked --all-targets -p rawmakase-cancel -p rawmakase-pack -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-model -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi -- -D warnings
+          cargo clippy --locked --all-targets -p rawmakase-cancel -p rawmakase-pack -p rawmakase-s3 -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-model -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi -- -D warnings
           cargo test --locked --lib --bins --tests -p rawmakase-model --all-features
           cargo test --locked --doc -p rawmakase-model --all-features
-          cargo test --locked --lib --bins --tests -p rawmakase-cancel -p rawmakase-pack -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine
-          cargo test --locked --doc -p rawmakase-cancel -p rawmakase-pack -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine
+          cargo test --locked --lib --bins --tests -p rawmakase-cancel -p rawmakase-pack -p rawmakase-s3 -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine
+          cargo test --locked --doc -p rawmakase-cancel -p rawmakase-pack -p rawmakase-s3 -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine
           # The library without its optional parts, which neither reference app
           # builds, and with each of them alone.
           cargo clippy --locked --all-targets -p rawmakase-core --no-default-features -- -D warnings
@@ -445,13 +445,14 @@ jobs:
           cargo test --locked --lib --bins --tests -p rawmakase-model --all-features
           cargo test --locked --doc -p rawmakase-model --all-features
       - run: |
-          cargo test --locked --lib --bins --tests -p rawmakase-cancel -p rawmakase-pack -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine -p rawmakase-protocol
-          cargo test --locked --doc -p rawmakase-cancel -p rawmakase-pack -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine -p rawmakase-protocol
+          cargo test --locked --lib --bins --tests -p rawmakase-cancel -p rawmakase-pack -p rawmakase-s3 -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine -p rawmakase-protocol
+          cargo test --locked --doc -p rawmakase-cancel -p rawmakase-pack -p rawmakase-s3 -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine -p rawmakase-protocol
       - run: |
           cargo test --locked --lib --bins --tests -p rawmakase-decode
           cargo test --locked --doc -p rawmakase-decode
-      # The standalone headless CLI builds and runs on a bare Ubuntu runner
-      # with no X11, Wayland, GTK, LibRaw or Little CMS dev packages installed.
+      # The standalone headless CLI, with its server mode and S3 output,
+      # builds and runs on a bare Ubuntu runner with no X11, Wayland, GTK,
+      # LibRaw or Little CMS dev packages installed.
       - run: |
           cargo test --locked --lib --bins --tests -p rawmakase-cli
           cargo test --locked --doc -p rawmakase-cli

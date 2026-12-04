@@ -28,6 +28,7 @@ rawmakase-interop = { path = "../rawmakase-interop", version = "0.1.0" }
 rawmakase-model = { path = "../rawmakase-model", version = "0.1.0" }
 rawmakase-pack = { path = "../rawmakase-pack", version = "0.1.0" }
 rawmakase-protocol = { path = "../rawmakase-protocol", version = "0.1.0" }
+rawmakase-s3 = { path = "../rawmakase-s3", version = "0.1.0" }
 anyhow.workspace = true
 clap.workspace = true
 directories = "6"
@@ -35,7 +36,10 @@ image.workspace = true
 rayon.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
+base64.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
+toml.workspace = true
 wgpu.workspace = true
 
 [target.'cfg(unix)'.dependencies]
@@ -47,7 +51,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 [dev-dependencies]
 rawmakase-decode = { path = "../rawmakase-decode", version = "0.1.0", features = ["test-support"] }
 rawmakase-model = { path = "../rawmakase-model", version = "0.1.0", features = ["test-support"] }
-sha2.workspace = true
 
 [lints]
 workspace = true

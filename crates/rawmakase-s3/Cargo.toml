@@ -1,0 +1,24 @@
+[package]
+name = "rawmakase-s3"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Policy-free S3-compatible object storage client for RAWmakase headless exports and sources"
+license.workspace = true
+publish = false
+
+[dependencies]
+rawmakase-cancel = { path = "../rawmakase-cancel", version = "0.1.0" }
+base64.workspace = true
+roxmltree.workspace = true
+rusty-s3 = { version = "0.12.0", default-features = false, features = ["rustcrypto", "xml"] }
+serde = { version = "1", features = ["derive"] }
+sha2.workspace = true
+# Same features as the app and rawmakase-install, so the workspace builds one ureq.
+ureq = { version = "3.4", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

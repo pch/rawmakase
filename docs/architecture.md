@@ -28,6 +28,7 @@ flowchart TD
     tiff[rawmakase-tiff]
     cancel[rawmakase-cancel]
     pack[rawmakase-pack]
+    s3[rawmakase-s3]
     fs[rawmakase-fs]
     protocol[rawmakase-protocol]
     ctl[rawmakase-ctl]
@@ -49,7 +50,8 @@ flowchart TD
     app --> export & decode & catalog & engine & interop & model & editing
     app --> ctl & denoise & fs & exthost & hdrmerge & pano & cli
     app -->|render, render-batch| core
-    cli --> core & export & decode & denoise & engine & fs & inference & install & interop & model & pack & protocol
+    cli --> core & export & decode & denoise & engine & fs & inference & install & interop & model & pack & protocol & s3
+    s3 --> cancel
     core --> export & editing
     core --> engine
     core --> decode
@@ -96,7 +98,8 @@ the app, runs them, and `scripts/deps-crates.txt` keeps them out.)
 | `rawmakase-tiff` | The bounded TIFF reader DNGs and RAW containers use; no RAW knowledge | Everything |
 | `rawmakase-fs` | What moving a user's file needs of the file system, policy-free: exclusive renames, file ids, exact listings, name comparison, containment, volume facts and a copy's steps, one file per system, with the unsafe system calls the model used to hold. The catalog's file operations and the app's Trash use it | Every other workspace crate; the value, file-format, rendering, decoding and export crates never reach it |
 | `rawmakase-core` | The library other apps link ([guide](embedding.md), [plan](embedding-plan.md)): a `Context` built from values, which makes the libraries and caches, the operations on a photo (open, decode, edit, render, on the GPU with a `gpu-*` feature, and export with the `export` feature, running AI Denoise with `ai-denoise` through a service the context makes and the app owns), and one `Error` whose `ErrorKind` comes from the crates' typed causes | Every crate under it (none depends on it), the app crate (whose command line is written over it, and whose desktop never uses it), the GUI, the extension host, the selection models |
-| `rawmakase-cli` | The standalone headless CLI binary (`rawmakase-cli`) and shared headless CLI library (`environment`, `preferences`, `render_command`, `commands`, `thumbnail`): `render`, `render-batch`, `import-profiles`, `import-lens-profiles`, `lensfun`, `inspect`, `install-model` and `thumbnail` on photo files without opening a catalog or window. Re-exported by the desktop crate, which adds `--catalog` and legacy sidecar callbacks | The desktop app crate, the GUI/windowing stack (`eframe`, `egui`, `winit`, `rfd`, GUI `fastframe-*`), `rawmakase-catalog` (SQLite), `rawmakase-editing`, extensions, selection models, merge tools and C imaging libraries (keeps `wgpu` linked through the engine) |
+| `rawmakase-cli` | The standalone headless CLI binary (`rawmakase-cli`) and shared headless CLI library (`environment`, `preferences`, `render_command`, `commands`, `thumbnail`): `render`, `render-batch`, `import-profiles`, `import-lens-profiles`, `lensfun`, `inspect`, `install-model` and `thumbnail` on photo files without opening a catalog or window. Re-exported by the desktop crate, which adds `--catalog` and legacy sidecar callbacks. Server mode is the binary's alone: `captured_job` (a request captured once into an immutable job and its digests, and the job's execution), `memory` (per-job reservations under a hard limit), `safe_path` (local inputs under allow-listed roots, symlinks refused) and `server` (`serve` over HTTP, `worker` over stdin, admission and drain); S3 profiles and policy are its, the protocol `rawmakase-s3`'s | The desktop app crate, the GUI/windowing stack (`eframe`, `egui`, `winit`, `rfd`, GUI `fastframe-*`), `rawmakase-catalog` (SQLite), `rawmakase-editing`, extensions, selection models, merge tools and C imaging libraries (keeps `wgpu` linked through the engine) |
+| `rawmakase-s3` | A policy-free S3 client over `rusty-s3` and `ureq`: a profile's endpoint, bucket and credentials; single `PUT` and multipart uploads as separate state machines (composite part checksums, the `<Error>` a 200 can carry, abort on failure or cancel), `If-None-Match: *` no-clobber refused where a profile lacks it, a lost response resolved by `HEAD`, and `If-Match` source reads | Everything but `rawmakase-cancel` |
 | `rawmakase-cancel` | `Cancel`, the borrowed request to stop long-running work, which its owner's flag sets: every crate that does such work takes one, and owners keep their flags. Work that stops returns its `Cancelled`, so a caller tells a cancelled job from a failed one by type | Everything |
 | `rawmakase-pack` | `PinnedFile`, a file a release pins by size and SHA-256 and where it is fetched from, the receipt that says a folder's copies were checked, and whether a folder holds a pack: shared by the installer, which must not reach ONNX Runtime, and by what runs the models (inference, the selection models, AI Denoise, the AI masks extension), which must not reach the edit model | Everything |
 | `rawmakase-decode` | Opening and decoding photos: the only crate that reaches `rawmakase-raw`; what a file says of itself without being developed (its info and capture time, `file_info`); color management, demosaicing, rendered files (JPEG … HEIF), the full-size decode and its cache, opening editable previews and their record's format, AI Denoise's packing and assembly, Camera Look fitting, and the handles made from the data and cache folders, which the app and the library's `Context` both hold (`libraries`) | C imaging libraries, image encoders, the catalog, export, the GUI |
