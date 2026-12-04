@@ -1214,6 +1214,63 @@ fn shots_of_the_hdr_histogram() {
     }
 }
 
+/// Hovering the highlight triangle shows the clipping warning, so the HDR histogram
+/// tints its section in the same frame, as it does with the warning toggled on.
+#[test]
+fn hovering_the_highlight_triangle_tints_the_hdr_histogram() {
+    let ctx = egui::Context::default();
+    let mut e = crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true).0;
+    e.view.hdr_display = crate::app::shell::display::HdrDisplay {
+        headroom: 2.,
+        potential: 16.,
+        float_surface: true,
+        ..Default::default()
+    };
+    let r = e.document.edit.setup_mut();
+    r.hdr.enabled = true;
+    r.exposure = 1.5;
+    let _ = e.histogram_source();
+    e.hdr_histogram.wait_for_result();
+    let within = super::tinted(super::WITHIN_HEADROOM);
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(280., 200.));
+    let tinted = |e: &mut Editor, events: Vec<egui::Event>| {
+        let mut hit = Rect::NOTHING;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let edit = e.begin_develop_frame();
+                // Where the histogram lays itself out: the full width, 96 points high.
+                let rect =
+                    Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 96.));
+                hit = super::ClipTriangle::new(rect, super::ClipSide::Highlights).hit;
+                e.histogram_ui(ui);
+                e.finish_edit_frame(
+                    edit,
+                    crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+                );
+            },
+        );
+        output.textures_delta.clear();
+        let tint = output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == within));
+        (tint, hit)
+    };
+    let (tint, hit) = tinted(&mut e, vec![]);
+    assert!(!tint, "no warning, no tint");
+    for _ in 0..2 {
+        assert!(
+            tinted(&mut e, vec![egui::Event::PointerMoved(hit.center())]).0,
+            "the hovered triangle's warning tints the histogram"
+        );
+    }
+}
+
 /// Right-clicking the histogram opens its menu, whose Show Vectorscope shows
 /// the vectorscope, though the histogram's tone drag lies over the same area.
 #[test]

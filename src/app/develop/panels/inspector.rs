@@ -193,7 +193,12 @@ impl Editor {
                 line(x_at(hdr_x(0.))),
                 Stroke::new(1., palette.tone(Tone::LABEL)),
             );
-            let warned = self.clipping_judges_master() && self.view.clipping.overlay().highlights;
+            // The highlight triangle under the pointer shows its warning this frame,
+            // though the triangle sets it again only once drawn, below.
+            let hovered =
+                ui.rect_contains_pointer(ClipTriangle::new(rect, ClipSide::Highlights).hit);
+            let warned = (self.view.clipping.overlay().highlights || hovered)
+                && self.hdr_threshold().is_some();
             if let Some(h) = &hdr {
                 for (from, to, fill) in hdr_sections(h, headroom, warned) {
                     let (x0, x1) = (x_at(hdr_x(from)), x_at(hdr_x(to)));
@@ -333,8 +338,9 @@ impl Editor {
                 format!(
                     "HDR histogram of the whole photo: SDR up to graphics white (the solid \
                      line), then a stop per dashed line up to four stops, light beyond \
-                     them at the right end; the HDR limit is {:.1} stops. Dimmed under \
-                     the red bar: beyond {display}.",
+                     them at the right end; the HDR limit is {:.1} stops. Under the red \
+                     bar: beyond {display}, dimmed, or tinted red up to the limit while \
+                     the highlight clipping warning shows.",
                     h.limit
                 )
             }
@@ -1485,6 +1491,11 @@ fn beyond_marked_from(h: &crate::rendered::HdrHistogram, headroom: f32) -> Optio
 /// Lightroom Classic 15.6's (measured on screen: an eighth of the warning's color).
 const HDR_TINT: u8 = 32;
 
+/// `c` as the clipping warning's tint over an HDR histogram ([`HDR_TINT`]).
+fn tinted(c: Color32) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), HDR_TINT)
+}
+
 /// How an HDR histogram shades its HDR section, as `(from, to, fill)` in stops above
 /// graphics white, for a display with `headroom` (linear): what the display can't show
 /// dimmed ([`beyond_marked_from`]). While the clipping warning's highlights judge the
@@ -1503,7 +1514,7 @@ fn hdr_sections(
             .map(|from| vec![(from, HDR_SPAN, dim)])
             .unwrap_or_default();
     }
-    let tint = |c: Color32| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), HDR_TINT);
+    let tint = tinted;
     let limit = h.limit.clamp(0., HDR_SPAN);
     let edge = from.unwrap_or(HDR_SPAN).clamp(0., limit);
     [
@@ -1734,11 +1745,6 @@ mod editor_tests;
 mod tests {
     use super::*;
 
-    /// With the clipping warning's highlights on an HDR edit, the HDR section is
-    /// tinted as Lightroom Classic 15.6 tints it: the warning's light color, faintly,
-    /// from white to the display's headroom, and its beyond color from there to the
-    /// HDR limit, in place of the dimming; past the limit it stays dimmed. Without the
-    /// warning only what the display can't show is dimmed, as before.
     #[test]
     fn the_clipping_warning_tints_the_hdr_sections() {
         let master = |pixels: Vec<[f32; 3]>, peak: f32| {
