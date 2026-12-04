@@ -12,6 +12,7 @@
 # - Only add files here as they become clean; never remove a listed file to bypass
 #   the check.
 src/app/core.rs
+src/app/develop/auto_kind.rs
 src/app/develop/autosave.rs
 src/app/develop/clipping.rs
 src/app/develop/hdr_preview.rs
@@ -23,17 +24,23 @@ src/app/extensions/devices.rs
 src/app/file_ops/import/settings.rs
 src/app/image_buffer.rs
 src/app/library/availability.rs
+src/app/library/facets_data.rs
+src/app/library/filter.rs
+src/app/library/folder_selection.rs
 src/app/library/keyword_entry.rs
 src/app/library/map/tiles.rs
+src/app/library/place.rs
 src/app/library/previews/edits.rs
 src/app/library/previews/progress.rs
 src/app/library/previews/render.rs
 src/app/library/previews/source.rs
 src/app/library/previews/thumbnails.rs
 src/app/library/screen.rs
+src/app/library/selection_state.rs
 src/app/library/sort.rs
 src/app/library/textures.rs
 src/app/library/thumbnails.rs
+src/app/library/undo_commands.rs
 src/app/library/zoom.rs
 src/app/looks/choice.rs
 src/app/preferences/display_profile.rs
@@ -50,6 +57,7 @@ src/app/shell/keymap/key.rs
 src/app/shell/keymap/mod.rs
 src/app/shell/keymap/rules.rs
 src/app/shell/messages_state.rs
+src/app/shell/undo_log.rs
 src/app/task/lifecycle.rs
 src/app/view/zoom.rs
 src/app/worker/editable_preview.rs

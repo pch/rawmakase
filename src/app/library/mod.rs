@@ -55,35 +55,17 @@ pub(crate) struct CatalogExportRequest {
     /// exported.
     pub(crate) removal: Option<FolderRemoval>,
 }
-/// Where the Library was: its source, filter bar and selection, for undo to
-/// return to.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Place {
-    filters: filter::Filters,
-    folders: folder_selection::FolderSelection,
-    selection: selection::Selection,
-}
-impl Place {
-    /// Leaves a photo now removed out of the selection to return to.
-    pub(in crate::app) fn forget_photo(&mut self, id: PhotoId) {
-        self.selection.forget_photo(id);
-    }
-}
 pub(in crate::app) use cell::{
     EDIT_IN_SHORTCUT, EXPORT_SHORTCUTS, PhotoAction, copy_suffix, edit_in_submenu,
 };
-pub(crate) use collection_edit::CollectionTreeCommand;
 pub(in crate::app) use collection_edit::NewCollection;
 pub(in crate::app) use collections::ListedCollection;
-pub(crate) use descriptive::DescriptiveCommand;
 pub(in crate::app) use descriptive::parse_keywords;
 pub(crate) use filmstrip::{DraggedPhoto, Module, Pick};
-pub(crate) use keyword_list::KeywordCommand;
-pub(crate) use metadata::{Metadata, MetadataCommand};
+pub(crate) use metadata::Metadata;
+pub(crate) use place::Place;
 pub(in crate::app) use previews::{EditSource, Pace, PreviewAi, PreviewDefaults};
-pub(crate) use quick::CollectionCommand;
 pub(in crate::app) use stacks::StackAction;
-pub(crate) use stacks::StackCommand;
 pub(in crate::app) use thumbnails::thumbnail_of;
 /// Lightroom's virtual copy commands, carried out by the editor so the open
 /// edit is saved first.
@@ -285,8 +267,8 @@ pub(crate) struct Library {
     smart: smart::Smart,
     /// Create or Edit Smart Collection, while open.
     smart_editor: Option<smart_editor::SmartEditor>,
-    /// Smart collection rule changes not yet handed to the undo log.
-    smart_done: Vec<smart_editor::SmartRulesCommand>,
+    /// Undoable Library changes queued until drained into `AppCore::undo_log`.
+    changes: undo_commands::LibraryChanges,
     strip: filmstrip::State,
     /// Counts changes to the photos shown, their order or their metadata,
     /// so the filmstrip notices a change made after it was drawn.
@@ -317,24 +299,11 @@ pub(crate) struct Library {
     stamps: stage::Stamps,
     /// Which way the Loupe last moved, so the photo after is prepared ahead.
     loupe_direction: i32,
-    /// Metadata changes not yet handed to the shared undo log.
-    done: Vec<MetadataCommand>,
-    /// Collection changes not yet handed to the shared undo log.
-    collection_done: Vec<quick::CollectionCommand>,
-    /// Collections and sets made, renamed, moved or deleted since the undo
-    /// log last took them.
-    collection_tree_done: Vec<collection_edit::CollectionTreeCommand>,
     /// Create Collection…, Rename… or Delete's question, while open.
     collection_dialog: Option<collection_edit::CollectionDialog>,
     /// The folders' sort and direction while a collection with its own is
     /// shown; they come back when it is left. `None` when no collection is.
     folder_sort: Option<(sort::Sort, bool)>,
-    /// Descriptive metadata changes not yet handed to the shared undo log.
-    descriptive_done: Vec<DescriptiveCommand>,
-    /// Stack changes not yet handed to the shared undo log.
-    stack_done: Vec<StackCommand>,
-    /// Keyword List changes made since the undo log last took them.
-    keyword_done: Vec<KeywordCommand>,
     /// Auto-Stack by Capture Time's window, while it is open.
     auto_stack: Option<stacks::AutoStack>,
     /// Edit Capture Time's window, while it is open.
@@ -451,7 +420,7 @@ impl Library {
             metadata_bar: Default::default(),
             smart: Default::default(),
             smart_editor: None,
-            smart_done: Vec::new(),
+            changes: Default::default(),
             strip: filmstrip::State::default(),
             shown_version: 0,
             visible: Vec::new(),
@@ -465,14 +434,8 @@ impl Library {
             map,
             keyword_list: Default::default(),
             keyword_sets: sets,
-            done: Vec::new(),
-            collection_done: Vec::new(),
-            collection_tree_done: Vec::new(),
             collection_dialog: None,
             folder_sort: None,
-            descriptive_done: Vec::new(),
-            stack_done: Vec::new(),
-            keyword_done: Vec::new(),
             auto_stack: None,
             capture_time: None,
             import_bursts: None,
@@ -894,7 +857,7 @@ impl Library {
         }
     }
     pub(crate) fn photo(&self, id: PhotoId) -> Option<&Photo> {
-        self.session.photos().iter().find(|p| p.id == id)
+        place::find_photo(self.session.photos(), id)
     }
     /// What photo `id` is developed from, as Develop would open it: its saved edit
     /// (checked as Develop checks it), else its Lightroom edit, else the defaults;
@@ -931,12 +894,7 @@ impl Library {
         }))
     }
     pub(crate) fn navigate(&self, id: PhotoId, delta: i32) -> Option<PhotoId> {
-        let at = self
-            .visible
-            .iter()
-            .position(|i| self.session.photos()[*i].id == id)?;
-        let n = (at as i32 + delta).clamp(0, self.visible.len().saturating_sub(1) as i32) as usize;
-        self.visible.get(n).map(|i| self.session.photos()[*i].id)
+        place::navigate_visible(self.session.photos(), &self.visible, id, delta)
     }
     fn labels(&self) -> Vec<String> {
         let mut labels: Vec<String> = crate::app::library::photo_metadata::LABELS
@@ -2254,6 +2212,7 @@ mod copy_name;
 mod descriptive;
 pub(in crate::app) mod editable_previews;
 mod facets;
+mod facets_data;
 pub(crate) mod filmstrip;
 mod filter;
 mod filter_bar;
@@ -2277,11 +2236,13 @@ mod metadata_bar;
 mod metadata_fields;
 pub(in crate::app) mod outbox;
 mod photo_info;
+pub(in crate::app) mod place;
 mod previews;
 mod quick;
 mod rows;
 mod screen;
 mod selection;
+mod selection_state;
 mod sidebar;
 pub(in crate::app) mod sidecar_writer;
 pub(in crate::app) mod smart;
@@ -2297,6 +2258,7 @@ mod texture_cache;
 mod textures;
 mod thumbnails;
 mod tree;
+pub(in crate::app) mod undo_commands;
 mod views;
 mod volumes;
 pub(crate) use volumes::remember_drives_in;

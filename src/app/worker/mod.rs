@@ -29,20 +29,7 @@ pub(crate) enum TaskKind {
     Render(Pane),
 }
 
-/// What an Auto request sets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AutoKind {
-    /// The six Tone sliders, as Lightroom's Auto button; white balance is kept.
-    Settings,
-    /// White balance alone, the WB menu's Auto.
-    WhiteBalance,
-    /// A scanned negative's levels, the Negative panel's Auto: the conversion's
-    /// density bounds measured from the frame.
-    Negative,
-    /// One of the sliders [`Self::Settings`] sets, alone: Lightroom's
-    /// Shift-double-click on a Basic slider. Measured as Auto Settings is.
-    Slider(crate::app::develop::auto::AutoSlider),
-}
+pub(crate) use crate::app::develop::auto_kind::AutoKind;
 pub(crate) enum Event {
     /// A file dialog or background work of Preferences > Extensions.
     Extensions(Box<crate::app::extensions::Done>),

@@ -1,5 +1,6 @@
 //! The Basic panel's Auto, the White Balance menu's and the Negative panel's,
 //! estimated off the UI thread.
+pub(crate) use crate::app::develop::auto_kind::AutoSlider;
 use crate::app::develop::state::NegativeHolder;
 use crate::app::{
     Editor,
@@ -8,62 +9,8 @@ use crate::app::{
 };
 use crate::develop::AutoTone;
 use crate::model::negative::NegativeConversion;
-use crate::model::params::{ParameterId, format_value};
 use crate::model::recipe::Recipe;
 use rawmakase_cancel::Cancel;
-
-/// A slider Auto sets, which a Shift-double-click sets to Auto's value alone
-/// ([`AutoKind::Slider`]). Lightroom Classic does this for Whites and Blacks, and
-/// current Lightroom for Exposure, Contrast, Highlights and Shadows too; Vibrance
-/// and Saturation, which Auto also sets, answer it here as well.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct AutoSlider(ParameterId);
-impl AutoSlider {
-    /// The sliders [`AutoTone`] sets.
-    const ALL: [ParameterId; 8] = [
-        ParameterId::Exposure,
-        ParameterId::Contrast,
-        ParameterId::Highlights,
-        ParameterId::Shadows,
-        ParameterId::Whites,
-        ParameterId::Blacks,
-        ParameterId::Vibrance,
-        ParameterId::Saturation,
-    ];
-    /// Setting `id`, when Auto sets it.
-    pub(in crate::app) fn new(id: ParameterId) -> Option<Self> {
-        Self::ALL.contains(&id).then_some(Self(id))
-    }
-    /// What History and Undo call it: "Auto Whites".
-    pub(in crate::app) fn name(self) -> String {
-        format!("Auto {}", self.0.descriptor().label)
-    }
-    /// Its History step for Auto's estimate `auto`: its name, and the value as the
-    /// slider shows it.
-    fn step(self, auto: &Recipe) -> Step {
-        let d = self.0.descriptor();
-        let value = f64::from(self.value(auto) * d.display.scale);
-        Step::new(self.name(), format_value(value, d.display.decimals, true))
-    }
-    fn value(self, r: &Recipe) -> f32 {
-        let t = AutoTone::of(r);
-        match self.0 {
-            ParameterId::Exposure => t.exposure,
-            ParameterId::Contrast => t.contrast,
-            ParameterId::Highlights => t.highlights,
-            ParameterId::Shadows => t.shadows,
-            ParameterId::Whites => t.whites,
-            ParameterId::Blacks => t.blacks,
-            ParameterId::Vibrance => t.vibrance,
-            ParameterId::Saturation => t.saturation,
-            other => unreachable!("Auto does not set {other:?}"),
-        }
-    }
-    /// Auto's estimate `auto` of this slider set on `to`, and nothing else.
-    pub(in crate::app) fn apply(self, auto: &Recipe, to: &mut Recipe) {
-        *self.0.value_mut(to) = self.value(auto);
-    }
-}
 
 /// Everything an estimate of `kind` was fitted against: `r` without the settings it
 /// chooses. Auto tone measures the photo before its adjustments, as its profile, white

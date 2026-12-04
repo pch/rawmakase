@@ -334,7 +334,7 @@ impl Library {
     ) {
         let summary = format!("Edit Smart Collection “{}”", name.trim());
         self.messages.note(summary.clone());
-        self.smart_done.push(SmartRulesCommand {
+        self.changes.smart.push(SmartRulesCommand {
             sequence: crate::app::shell::undo::sequence(),
             collection: id,
             before,
@@ -345,7 +345,7 @@ impl Library {
     }
     /// The rule changes made since the last call, for the undo log.
     pub(in crate::app) fn take_smart_done(&mut self) -> Vec<SmartRulesCommand> {
-        std::mem::take(&mut self.smart_done)
+        self.changes.take_smart()
     }
     /// Undo and Redo of a rule change: `rules` back on smart collection `id`.
     pub(in crate::app) fn put_back_smart_rules(
@@ -361,17 +361,7 @@ impl Library {
     }
 }
 
-/// A smart collection's rules changed in Edit Smart Collection, for Undo.
-#[derive(Clone, Debug, PartialEq)]
-pub(in crate::app) struct SmartRulesCommand {
-    /// Orders it among other changes made in the same frame.
-    pub sequence: u64,
-    pub collection: CollectionId,
-    pub before: Option<SmartRules>,
-    pub after: SmartRules,
-    pub place: super::Place,
-    pub summary: String,
-}
+pub(in crate::app) use super::undo_commands::SmartRulesCommand;
 
 /// Today's local date as rules write dates.
 fn today() -> String {

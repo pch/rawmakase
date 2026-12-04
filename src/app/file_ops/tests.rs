@@ -298,7 +298,7 @@ fn removing_the_open_photo_closes_it_and_forgets_it() -> anyhow::Result<()> {
     assert_eq!(e.document.catalog_photo, None, "nothing can save into it");
     assert!(e.module == Module::Library);
     assert_eq!(e.reference.photo, None);
-    assert_eq!(e.undo_log.len(), (0, 0), "its undo goes with it");
+    assert_eq!(e.core.undo_log.len(), (0, 0), "its undo goes with it");
     assert_eq!(ids_left(&e), [ids[1]]);
     Ok(())
 }

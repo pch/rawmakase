@@ -118,8 +118,6 @@ pub(crate) struct Editor {
     map: crate::app::library::map::Settings,
     /// The dialog blocking the editor, if one is open.
     modal: Option<Modal>,
-    /// Cmd+Z across Library and Develop.
-    undo_log: crate::app::shell::undo::UndoLog,
     /// Select Subject and Select Background: the running selection, the selection
     /// model's install and what the drawer asks.
     selection: crate::app::develop::tools::subject_mask::Selection,
@@ -576,7 +574,6 @@ impl Editor {
                 session.map_credit.as_deref(),
             ),
             modal: None,
-            undo_log: Default::default(),
             selection: Default::default(),
             ai_remove: Default::default(),
             lensfun: crate::app::develop::lensfun::Lensfun::suggesting(

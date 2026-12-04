@@ -160,7 +160,7 @@ fn auto_syncing() -> anyhow::Result<(tempfile::TempDir, Editor, Vec<Photo>)> {
 }
 
 fn undo_entries(e: &Editor) -> usize {
-    e.undo_log.len().0
+    e.core.undo_log.len().0
 }
 
 #[test]
@@ -866,7 +866,7 @@ fn removing_the_source_photo_keeps_the_others_undo() -> anyhow::Result<()> {
     let (_d, mut e, photos) = auto_syncing()?;
     edit(&mut e, |r| r.exposure = 0.5);
     settle(&mut e);
-    e.undo_log.forget_photo(photos[0].0);
+    e.core.undo_log.forget_photo(photos[0].0);
     e.undo();
     assert_eq!(saved(&e, &photos[1]).exposure, 0.);
     assert_eq!(saved(&e, &photos[2]).exposure, 0.);

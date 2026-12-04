@@ -212,7 +212,7 @@ impl Library {
         let Some(id) = self.compare.id(self.compare.active) else {
             return Ok(());
         };
-        let recorded = self.done.len();
+        let recorded = self.changes.metadata.len();
         self.edit_metadata(id, edit, false)?;
         // The selection the edit left is Compare's own to reconcile, not
         // another command's to follow.
@@ -226,8 +226,8 @@ impl Library {
         self.sync_compare_selection();
         // Redo returns to the pair the edit left.
         let place = self.place();
-        if self.done.len() > recorded
-            && let Some(command) = self.done.last_mut()
+        if self.changes.metadata.len() > recorded
+            && let Some(command) = self.changes.metadata.last_mut()
         {
             command.place_after = place;
         }

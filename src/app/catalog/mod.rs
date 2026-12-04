@@ -1249,7 +1249,7 @@ impl Editor {
                 self.core.messages.absorb(&mut library.messages);
                 for &id in &removed.value {
                     self.forget_preview_intent(id);
-                    self.undo_log.forget_photo(id);
+                    self.core.undo_log.forget_photo(id);
                 }
                 // The reference goes with them, even open as the document
                 // too, where reloading it would keep it.
@@ -1345,7 +1345,7 @@ impl Editor {
                 let master = removed.value;
                 self.core.messages.absorb(&mut library.messages);
                 self.forget_preview_intent(id);
-                self.undo_log.forget_photo(id);
+                self.core.undo_log.forget_photo(id);
                 // The reference, when it was this copy, goes with it.
                 self.load_reference();
                 if self.document.catalog_photo == Some(id) {

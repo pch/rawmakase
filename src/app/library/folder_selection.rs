@@ -13,10 +13,11 @@ pub(super) enum Click {
     Range,
 }
 impl Click {
-    pub(super) fn of(modifiers: eframe::egui::Modifiers) -> Self {
-        if modifiers.shift {
+    pub(super) fn of(modifiers: crate::app::shell::keymap::Mods) -> Self {
+        use crate::app::shell::keymap::Mods;
+        if modifiers.contains(Mods::SHIFT) {
             Self::Range
-        } else if modifiers.command {
+        } else if modifiers.contains(Mods::CMD) {
             Self::Toggle
         } else {
             Self::Replace

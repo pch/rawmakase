@@ -2633,7 +2633,7 @@ impl Editor {
     fn forget_removed_photos(&mut self, removed: &[PhotoId]) {
         for &id in removed {
             self.forget_preview_intent(id);
-            self.undo_log.forget_photo(id);
+            self.core.undo_log.forget_photo(id);
         }
         if self.reference.photo.is_some_and(|id| removed.contains(&id)) {
             self.clear_reference();

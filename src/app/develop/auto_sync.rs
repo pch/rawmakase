@@ -376,8 +376,9 @@ impl Editor {
                 change: result.change.clone(),
                 edits: result.synced,
             };
-            if let Err(command) = self.undo_log.attach_synced(&running.steps, command) {
-                self.undo_log
+            if let Err(command) = self.core.undo_log.attach_synced(&running.steps, command) {
+                self.core
+                    .undo_log
                     .push(crate::app::shell::undo::Command::Sync(Box::new(command)));
             }
         }

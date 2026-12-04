@@ -358,9 +358,9 @@ fn a_wheel_scroll_is_its_own_step_however_late_the_next_frame_comes() {
         crate::app::develop::editing::frame_input_from_ctx(&ctx),
     );
     editor.sync_undo();
-    let logged = editor.undo_log.len().0;
+    let logged = editor.core.undo_log.len().0;
     editor.finish_wheel_gesture();
-    assert_eq!(editor.undo_log.len().0, logged + 1);
+    assert_eq!(editor.core.undo_log.len().0, logged + 1);
     assert!(!editor.document.edit.history().in_gesture());
 }
 

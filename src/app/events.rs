@@ -645,7 +645,7 @@ impl Editor {
                     if matches!(self.modal, Some(crate::app::Modal::RemoveFolder(_))) {
                         self.modal = None;
                     }
-                    self.undo_log.clear();
+                    self.core.undo_log.clear();
                     // Photo ids belong to their catalog, and so does the reference.
                     self.clear_reference();
                 }

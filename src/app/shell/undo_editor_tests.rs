@@ -62,7 +62,7 @@ fn undo_brings_back_a_range_rejected_under_the_unflagged_filter() -> anyhow::Res
             .is_err()
     );
     e.sync_undo();
-    assert_eq!(e.undo_log.len(), (1, 0));
+    assert_eq!(e.core.undo_log.len(), (1, 0));
     Ok(())
 }
 
@@ -203,7 +203,7 @@ fn a_key_that_changes_nothing_is_not_an_undo_step() -> anyhow::Result<()> {
     library.edit_metadata(ids[0], Edit::Rating(5), false)?;
     library.edit_metadata(ids[0], Edit::Rating(5), false)?;
     e.sync_undo();
-    assert_eq!(e.undo_log.len(), (1, 0));
+    assert_eq!(e.core.undo_log.len(), (1, 0));
     e.undo();
     assert_eq!(e.library.as_ref().unwrap().photo(ids[0]).unwrap().rating, 0);
     Ok(())
@@ -303,7 +303,7 @@ fn leaving_a_photo_mid_drag_saves_the_drag_as_a_history_step() -> anyhow::Result
     assert_eq!(history.steps.len(), 1);
     assert_eq!(history.steps[0].recipe.exposure, 0.6);
     // Undo on the next photo reaches it.
-    assert_eq!(editor.undo_log.len(), (1, 0));
+    assert_eq!(editor.core.undo_log.len(), (1, 0));
     // The drag is its step before the save, which may fail: the step stays,
     // still to be saved, and Undo reaches it.
     editor.document.catalog_photo = Some(PhotoId(id.0 + 1000));
@@ -316,7 +316,7 @@ fn leaving_a_photo_mid_drag_saves_the_drag_as_a_history_step() -> anyhow::Result
     assert!(!editor.flush());
     assert!(!editor.document.edit.history().in_gesture());
     assert!(editor.document.edit.save_state().needs_save());
-    assert_eq!(editor.undo_log.len(), (2, 0));
+    assert_eq!(editor.core.undo_log.len(), (2, 0));
     Ok(())
 }
 
@@ -345,7 +345,7 @@ fn undo_during_a_drag_takes_back_the_drag_and_can_be_redone() {
     edit(&mut editor, 0.6, true);
     editor.undo();
     assert_eq!(editor.document.edit.recipe().exposure, 0.3);
-    assert_eq!(editor.undo_log.len(), (1, 1));
+    assert_eq!(editor.core.undo_log.len(), (1, 1));
     editor.redo();
     assert_eq!(editor.document.edit.recipe().exposure, 0.6);
 }
@@ -400,7 +400,10 @@ fn a_copy_removed_when_the_catalog_cannot_be_read_again_still_leaves_undo() -> a
         .db_for_tests()
         .execute_batch("ALTER TABLE collections RENAME TO collections_gone")?;
     editor.remove_virtual_copy(copy);
-    assert!(!editor.undo_log.can_undo(), "the copy's rating leaves Undo");
+    assert!(
+        !editor.core.undo_log.can_undo(),
+        "the copy's rating leaves Undo"
+    );
     let catalog = editor.library.as_ref().unwrap().session.catalog();
     assert!(
         catalog.photos()?.iter().all(|p| p.id != copy),
@@ -442,7 +445,10 @@ fn undo_of_a_removed_copy_never_writes_the_next_copy() -> anyhow::Result<()> {
     )?;
     editor.sync_undo();
     editor.remove_virtual_copy(copy);
-    assert!(!editor.undo_log.can_undo(), "the copy's rating leaves Undo");
+    assert!(
+        !editor.core.undo_log.can_undo(),
+        "the copy's rating leaves Undo"
+    );
     // The next copy, of B rated 2, never takes the removed copy's id.
     let again = editor
         .library
@@ -469,9 +475,12 @@ fn a_removed_copys_undone_steps_leave_redo() -> anyhow::Result<()> {
     )?;
     editor.sync_undo();
     editor.undo();
-    assert!(editor.undo_log.can_redo());
+    assert!(editor.core.undo_log.can_redo());
     editor.remove_virtual_copy(copy);
-    assert!(!editor.undo_log.can_redo(), "the copy's rating leaves Redo");
+    assert!(
+        !editor.core.undo_log.can_redo(),
+        "the copy's rating leaves Redo"
+    );
     Ok(())
 }
 
@@ -567,7 +576,7 @@ fn a_change_still_waiting_for_the_undo_log_forgets_a_removed_folders_photos() ->
     });
     editor.sync_undo();
     // Its id may be the next photo's: nothing may undo onto it.
-    assert!(!editor.undo_log.can_undo());
+    assert!(!editor.core.undo_log.can_undo());
     Ok(())
 }
 

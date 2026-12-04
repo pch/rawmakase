@@ -11,12 +11,7 @@
 //!
 //! Every batch runs off the UI thread, reports its progress and can be cancelled
 //! until it starts saving (see [`BatchProgress`]).
-use crate::app::{
-    Editor,
-    develop::settings_transfer::Settings,
-    history::{History, Step},
-    worker::Event,
-};
+use crate::app::{Editor, develop::settings_transfer::Settings, history::History, worker::Event};
 use crate::model::recipe::Recipe;
 use crate::{
     catalog::{
@@ -53,180 +48,11 @@ pub(in crate::app) enum SyncSource {
     Photo(SyncTarget),
 }
 
-/// One photo's edit before and after a Sync.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Synced {
-    pub id: PhotoId,
-    pub path: PathBuf,
-    /// The edit before, or none when the photo had no RAWmakase edit yet.
-    pub before: EditBefore,
-    pub after: Recipe,
-    /// The History saved with `after`, which Redo writes back.
-    pub history: SavedHistory,
-    /// The History before the Sync, which Undo writes back (empty when it had none).
-    pub history_before: SavedHistory,
-    /// The file as the Sync read it: Redo refuses a file changed since.
-    pub identity: crate::storage::Identity,
-}
-
-/// A photo's edit before a Sync.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum EditBefore {
-    Saved(Box<Recipe>),
-    /// No RAWmakase edit: Develop started it from `starting`, its Lightroom edit or
-    /// the camera defaults. Undo returns the photo to having none.
-    None {
-        starting: Box<Recipe>,
-    },
-}
-impl EditBefore {
-    fn recipe(&self) -> &Recipe {
-        match self {
-            EditBefore::Saved(r) | EditBefore::None { starting: r } => r,
-        }
-    }
-}
-
-/// A photo a Sync left as it was, and why.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct SyncFailure {
-    pub name: String,
-    pub reason: String,
-}
-
-/// A setting a Sync could not apply as asked on one photo (see `Transferred::notes`).
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct SyncNote {
-    pub name: String,
-    pub note: String,
-}
-
-/// What a Sync did, in which catalog.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct SyncResult {
-    pub change: BatchChange,
-    pub catalog: CatalogLocation,
-    pub synced: Vec<Synced>,
-    pub failed: Vec<SyncFailure>,
-    pub notes: Vec<SyncNote>,
-    /// Cancelled before it saved anything: nothing changed.
-    pub cancelled: bool,
-}
-
-/// A Sync for the shared undo log: every photo's edit before and after it.
-#[derive(Clone, Debug, PartialEq)]
-pub(in crate::app) struct SyncCommand {
-    pub sequence: u64,
-    pub change: BatchChange,
-    pub edits: Vec<Synced>,
-}
-
-/// What a batch change does to each photo it applies to.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) enum BatchChange {
-    /// Sync Settings: the open photo's settings in these groups.
-    Settings(GroupSelection),
-    /// Lightroom's Match Total Exposures: each photo's Exposure set so that its
-    /// aperture, shutter speed and ISO end up as bright as the open photo.
-    #[default]
-    MatchTotalExposures,
-    /// Lightroom's Auto Settings, measured on each photo as Develop's Auto measures
-    /// the open one.
-    AutoSettings,
-    /// The Negative panel's Auto on each photo with a negative conversion, measured
-    /// on that photo through its own conversion and crop; a photo without one is
-    /// left as it is.
-    NegativeLevels,
-    /// Auto Sync's: one or more steps of the open photo.
-    AutoSync(Box<AutoSyncChange>),
-    /// A Develop preset at 100%, as a click in Develop's Presets panel applies it.
-    Preset(Box<BatchPreset>),
-    /// Settings an extension proposed, set as the control socket's `set` sets
-    /// them.
-    Proposed(Box<ProposedSettings>),
-    /// Lightroom's Rotate Left or Rotate Right, as the Crop panel's buttons turn
-    /// the open photo.
-    Turn(crate::model::orientation::QuarterTurn),
-}
-/// What Auto Sync takes from steps of the open photo to each other photo.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct AutoSyncChange {
-    /// The groups whose settings the steps changed, among those Synchronize chose.
-    pub groups: GroupSelection,
-    /// The panels whose switch the steps turned on or off, among those of the
-    /// chosen groups.
-    pub switches: std::collections::BTreeSet<crate::model::panels::Panel>,
-    /// An Auto, measured on each photo, of which each takes only `groups`; without
-    /// one, the open photo's settings in `groups` are taken.
-    pub measure: Option<crate::app::worker::AutoKind>,
-}
-/// An extension's proposal for one photo, as a batch applies it.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ProposedSettings {
-    /// The command that proposed them, which names the History step and Undo.
-    pub name: String,
-    /// The control layer's parameter names (`exposure`, `band3.sat`) and the
-    /// values as their sliders show them.
-    pub settings: Vec<(String, f32)>,
-}
-/// A preset as a batch applies it: read once, when the batch starts.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct BatchPreset {
-    pub preset: crate::xmp::Preset,
-    /// As the Presets panel shows it.
-    pub name: String,
-}
-impl BatchChange {
-    /// The Undo name, and what the status line calls it.
-    pub(crate) fn name(&self) -> String {
-        match self {
-            BatchChange::Settings(_) => "Synchronize Settings".into(),
-            BatchChange::MatchTotalExposures => "Match Total Exposures".into(),
-            BatchChange::AutoSettings => "Auto Settings".into(),
-            BatchChange::NegativeLevels => "Auto Negative Levels".into(),
-            BatchChange::AutoSync(c) => match c.measure {
-                None => "Synchronize Settings".into(),
-                Some(crate::app::worker::AutoKind::Settings) => "Auto Settings".into(),
-                Some(crate::app::worker::AutoKind::WhiteBalance) => "Auto White Balance".into(),
-                Some(crate::app::worker::AutoKind::Negative) => "Auto Negative Levels".into(),
-                Some(crate::app::worker::AutoKind::Slider(slider)) => slider.name(),
-            },
-            BatchChange::Preset(p) => format!("Apply Preset: {}", p.name),
-            BatchChange::Proposed(p) => p.name.clone(),
-            BatchChange::Turn(crate::model::orientation::QuarterTurn::Left) => "Rotate Left".into(),
-            BatchChange::Turn(crate::model::orientation::QuarterTurn::Right) => {
-                "Rotate Right".into()
-            }
-        }
-    }
-    /// Each photo's History step, named as Develop names the same change.
-    fn step(&self) -> Step {
-        match self {
-            BatchChange::Preset(p) => Step::new("Preset", &p.name),
-            BatchChange::AutoSync(c)
-                if c.measure == Some(crate::app::worker::AutoKind::WhiteBalance) =>
-            {
-                Step::new("White Balance", "Auto")
-            }
-            BatchChange::NegativeLevels => Step::new("Negative", "Auto"),
-            BatchChange::AutoSync(c)
-                if c.measure == Some(crate::app::worker::AutoKind::Negative) =>
-            {
-                Step::new("Negative", "Auto")
-            }
-            // Develop names a turn by its panel.
-            BatchChange::Turn(_) => Step::new("Crop", ""),
-            _ => Step::new(self.name(), ""),
-        }
-    }
-    /// Whether it takes settings from a source photo onto the others.
-    pub(crate) fn has_source(&self) -> bool {
-        matches!(
-            self,
-            BatchChange::Settings(_) | BatchChange::MatchTotalExposures | BatchChange::AutoSync(_)
-        )
-    }
-}
+pub(in crate::app) use super::undo_commands::SyncCommand;
+pub(crate) use super::undo_commands::{
+    AutoSyncChange, BatchChange, BatchPreset, EditBefore, ProposedSettings, SyncFailure, SyncNote,
+    SyncResult, Synced,
+};
 
 /// How a batch decodes a photo it measures: in full, with the demosaic Develop
 /// uses, from the decode cache when it has the photo (which a batch never fills),
@@ -1555,7 +1381,8 @@ impl Editor {
         // The reference photo may be among them.
         self.load_reference();
         if done > 0 {
-            self.undo_log
+            self.core
+                .undo_log
                 .push(crate::app::shell::undo::Command::Sync(Box::new(
                     SyncCommand {
                         sequence: crate::app::shell::undo::sequence(),

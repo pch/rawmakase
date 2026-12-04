@@ -524,7 +524,9 @@ pub(super) fn folder_tree_row_in(
                 expanded.insert(node.key.clone());
             }
         } else {
-            let click = Click::of(ui.input(|i| i.modifiers));
+            let click = Click::of(crate::app::shell::frame_keys::mods_from_egui(
+                ui.input(|i| i.modifiers),
+            ));
             action = Some(TreeAction::Select(node.key.clone(), click));
         }
     }

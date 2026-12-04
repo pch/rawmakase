@@ -5,92 +5,13 @@
 //! Collection. Each change is one undoable command; the catalog
 //! ([`crate::catalog::Catalog::create_collection`] and the rest) owns the
 //! rules they follow.
+pub(crate) use super::undo_commands::{CollectionTreeCommand, TreeChange};
 use super::{Library, Place};
 use crate::app::ui::design::{self, Tone, button, inset, space, text};
 use crate::app::ui::widgets::{self, plural};
-use crate::catalog::{CollectionId, CollectionKind, PhotoId, RemovedCollections};
+use crate::catalog::{CollectionId, CollectionKind, PhotoId};
 use anyhow::{Context as _, Result};
 use eframe::egui;
-
-/// A change to the collections themselves, for the shared undo log.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct CollectionTreeCommand {
-    /// Orders it among other changes made in the same frame.
-    pub sequence: u64,
-    pub change: TreeChange,
-    pub place_before: Place,
-    pub place_after: Place,
-    /// What changed, as the status line said it.
-    pub summary: String,
-}
-
-/// What a [`CollectionTreeCommand`] changed.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum TreeChange {
-    /// Collections or sets made, with the photos they were made with: Undo
-    /// deletes them, and `gone` holds them until Redo puts them back.
-    Created {
-        ids: Vec<CollectionId>,
-        gone: Option<RemovedCollections>,
-    },
-    /// Collections or sets deleted with everything in them: `gone` holds
-    /// them until Undo puts them back; Redo deletes them again.
-    Deleted {
-        ids: Vec<CollectionId>,
-        gone: Option<RemovedCollections>,
-    },
-    Renamed {
-        id: CollectionId,
-        before: String,
-        after: String,
-    },
-    /// Moved to another set (`None`: the top level).
-    Moved {
-        id: CollectionId,
-        before: Option<CollectionId>,
-        after: Option<CollectionId>,
-    },
-    /// Custom Order's drag: every photo's position `before` and `after`.
-    Reordered {
-        collection: CollectionId,
-        before: Vec<crate::catalog::Member>,
-        after: Vec<crate::catalog::Member>,
-    },
-    /// Save Quick Collection: collection `id` made of the Quick Collection's
-    /// photos, which were taken out of it (`cleared`, with their positions)
-    /// when Clear Quick Collection After Saving was on.
-    SavedQuick {
-        id: CollectionId,
-        quick: CollectionId,
-        gone: Option<RemovedCollections>,
-        cleared: Vec<crate::catalog::Member>,
-    },
-}
-
-impl CollectionTreeCommand {
-    /// Takes a photo now removed out of what Undo or Redo would put back:
-    /// its id may be given to another photo. The command stays, as it still
-    /// changes the collections.
-    pub(in crate::app) fn forget_photo(&mut self, id: PhotoId) {
-        if let TreeChange::Created { gone, .. }
-        | TreeChange::Deleted { gone, .. }
-        | TreeChange::SavedQuick { gone, .. } = &mut self.change
-            && let Some(gone) = gone
-        {
-            gone.forget_photo(id);
-        }
-        match &mut self.change {
-            TreeChange::SavedQuick { cleared, .. } => cleared.retain(|m| m.0 != id),
-            TreeChange::Reordered { before, after, .. } => {
-                before.retain(|m| m.0 != id);
-                after.retain(|m| m.0 != id);
-            }
-            _ => {}
-        }
-        self.place_before.forget_photo(id);
-        self.place_after.forget_photo(id);
-    }
-}
 
 /// A Create Collection of new virtual copies of `photos`, waiting for the
 /// open edit to be saved.
@@ -483,7 +404,7 @@ impl Library {
     }
     /// The collection changes made since the last call, for the undo log.
     pub(in crate::app) fn take_tree_done(&mut self) -> Vec<CollectionTreeCommand> {
-        std::mem::take(&mut self.collection_tree_done)
+        self.changes.take_collection_tree()
     }
 
     /// Records Create Smart Collection's new collection `id` as one undoable
@@ -502,7 +423,7 @@ impl Library {
     }
     fn record_tree(&mut self, change: TreeChange, place_before: Place, summary: String) {
         self.messages.note(summary.clone());
-        self.collection_tree_done.push(CollectionTreeCommand {
+        self.changes.collection_tree.push(CollectionTreeCommand {
             sequence: crate::app::shell::undo::sequence(),
             change,
             place_before,

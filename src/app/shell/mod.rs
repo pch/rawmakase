@@ -21,5 +21,6 @@ pub(in crate::app) mod presentation;
 pub(in crate::app) mod report_issue;
 pub(in crate::app) mod shortcuts;
 pub(in crate::app) mod undo;
+pub(in crate::app) mod undo_log;
 pub(in crate::app) mod updates;
 pub(in crate::app) mod workspace;

@@ -977,13 +977,17 @@ fn a_proposal_for_the_open_photo_and_others_is_one_undo() {
     let token = e.read_selection().unwrap().token;
     let mut both = proposal(&token, a.0, 0.6);
     both.changes.extend(proposal(&token, b.0, 0.6).changes);
-    let undos = e.undo_log.len().0;
+    let undos = e.core.undo_log.len().0;
     let proposed = propose_now(e, both, "Brighten");
     assert_eq!(proposed.applied, vec![a.0.0, b.0.0], "{proposed:?}");
     settle(e);
     assert!((e.document.edit.recipe().exposure - 0.6).abs() < 1e-6);
     assert_eq!(exposure(e, &b), Some(0.6));
-    assert_eq!(e.undo_log.len().0, undos + 1, "one Undo for the proposal");
+    assert_eq!(
+        e.core.undo_log.len().0,
+        undos + 1,
+        "one Undo for the proposal"
+    );
     // One Undo takes back both photos.
     e.undo();
     settle(e);
@@ -1270,7 +1274,8 @@ fn undoing_a_proposal_whose_photo_is_gone_names_the_command() {
         steps: Vec::new(),
         applied: 0,
     };
-    e.undo_log
+    e.core
+        .undo_log
         .push(crate::app::shell::undo::Command::Sync(Box::new(
             SyncCommand {
                 sequence: crate::app::shell::undo::sequence(),

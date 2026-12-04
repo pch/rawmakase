@@ -10,7 +10,7 @@
 //! that photo alone to everything else, metadata included, as in Lightroom.
 //! Each change of stacks is one undoable command; collapsing and expanding
 //! are a view, saved with the catalog, which Undo leaves alone.
-use super::{Library, Place};
+use super::Library;
 use crate::app::ui::design::{self, Tone, button, inset, space, text};
 use crate::app::ui::widgets::{self, plural};
 use crate::catalog::{
@@ -40,29 +40,7 @@ pub(in crate::app) enum StackAction {
     AutoStack,
 }
 
-/// A change to stacks, for the shared undo log: the stacks of the photos it
-/// touched before and after.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct StackCommand {
-    /// Orders it among other changes made in the same frame.
-    pub sequence: u64,
-    pub before: StackState,
-    pub after: StackState,
-    pub place_before: Place,
-    pub place_after: Place,
-    /// What changed, as the status line said it.
-    pub summary: String,
-}
-impl StackCommand {
-    /// Takes photo `id` out of the command; false when nothing of it is left.
-    pub(in crate::app) fn forget_photo(&mut self, id: PhotoId) -> bool {
-        self.before.forget_photo(id);
-        self.after.forget_photo(id);
-        self.place_before.forget_photo(id);
-        self.place_after.forget_photo(id);
-        !(self.before.stacks.is_empty() && self.after.stacks.is_empty())
-    }
-}
+pub(crate) use super::undo_commands::StackCommand;
 
 /// Auto-Stack by Capture Time's window, while it is open.
 pub(super) struct AutoStack {
@@ -161,7 +139,7 @@ impl Library {
     }
     /// Stack changes not yet handed to the shared undo log.
     pub(in crate::app) fn take_stack_done(&mut self) -> Vec<StackCommand> {
-        std::mem::take(&mut self.stack_done)
+        self.changes.take_stack()
     }
     /// The photos of the stack `photo` is in as the session has them, top
     /// first; empty when it is in none.
@@ -328,7 +306,7 @@ impl Library {
             self.messages.note(summary.clone());
         }
         let StacksChanged { before, after } = committed.value;
-        self.stack_done.push(StackCommand {
+        self.changes.stack.push(StackCommand {
             sequence: crate::app::shell::undo::sequence(),
             before,
             after,

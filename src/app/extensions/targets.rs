@@ -867,7 +867,8 @@ impl Editor {
         self.refresh_previews(&ids);
         self.reopen_synced(&ids);
         self.load_reference();
-        self.undo_log
+        self.core
+            .undo_log
             .push(crate::app::shell::undo::Command::Sync(Box::new(
                 crate::app::library::sync::SyncCommand {
                     sequence: crate::app::shell::undo::sequence(),
