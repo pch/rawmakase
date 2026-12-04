@@ -16,7 +16,7 @@ use crate::app::ui::widgets::{TOP_BAR_SEGMENTS, segment_bar};
 use crate::app::work::{AUTO_SYNC, FILE_CHANGE, FOLDER_CHANGE, OUTPUT, SENDING, SIDECAR_SAVE};
 use crate::catalog::PhotoId;
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 impl Editor {
     /// Flushes any active Library text field being typed and saves all
@@ -357,11 +357,7 @@ impl Editor {
     /// output a command started, nor AI Denoise. An editable build itself
     /// doesn't count.
     pub(in crate::app) fn preview_pace(&self) -> crate::app::library::Pace {
-        if self.core.module == Module::Library && !self.work_slows_previews() {
-            crate::app::library::Pace::Full
-        } else {
-            crate::app::library::Pace::Background
-        }
+        self.core.core_preview_pace(self.ui_work_slows_previews())
     }
     /// Active monotonic clock reading: `host.now` while inside [`Self::tick`],
     /// or `Instant::now()` when called directly outside a tick.
@@ -375,10 +371,6 @@ impl Editor {
     /// Ask the host to wake no later than `at`.
     pub(in crate::app) fn schedule_at(&mut self, at: std::time::Instant) {
         self.core.schedule_at(at);
-    }
-    /// Ask the host to wake after `delay` from [`Self::now`].
-    pub(in crate::app) fn schedule_after(&mut self, delay: Duration) {
-        self.core.wake_after(delay);
     }
     /// Two-tier host tick: advances background work, polls and timers and
     /// drains accumulated frame/timer wake requests into a
@@ -432,13 +424,11 @@ impl Editor {
         self.save_when_due_at(host.now);
         // Files an external editor may save, followed in front or behind.
         self.watch_sent_at(host.now, ctx);
-        // Once work has gone quiet, what it freed goes back to the system.
-        if let Some(after) = self.core.poll_freed(host.now) {
-            self.schedule_after(after);
-        }
-        // Work a request started (a command's output) slows the next photo,
-        // whether or not the window is drawn.
-        self.pace_editable_builds();
+        // Once work has gone quiet, what it freed goes back to the system;
+        // also update editable-preview build pacing whether or not the window
+        // is drawn.
+        self.core
+            .tick_ungated_maintenance(host.now, self.ui_work_slows_previews());
         self.reconcile_view();
     }
     /// `host.visible`-gated polls that run before the Develop frame.
@@ -2651,10 +2641,6 @@ impl Editor {
         crate::window_platform::quit::set_work_pending(
             self.quitting_would_cut_off_work() || self.core.close.confirm_quit(),
         );
-        if let Some(due) = self.core.document.edit.save_state().due_in_at(now) {
-            // Just after it is due, so the frame finds it ready.
-            self.schedule_after(due + Duration::from_millis(10));
-        }
     }
     /// Keep editing, in the pending work's window: the close is given up, and
     /// the next one asks again if Ask before quitting is on.

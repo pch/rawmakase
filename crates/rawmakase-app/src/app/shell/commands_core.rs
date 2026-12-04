@@ -1,10 +1,12 @@
 //! Headless command state inspection and core command execution on [`AppCore`].
 use crate::app::core::AppCore;
+use crate::app::library::undo_commands::Edit;
 use crate::app::shell::commands::reply::{BuildProgress, Curves, MaskState, Outcome, State};
 use crate::app::shell::commands::types::{
     Action, Command, Error, Operation, PROTOCOL, Param, PhotoTarget, Result, Target,
 };
-use crate::catalog::PhotoId;
+use crate::app::shell::undo_core::UndoStepOutcome;
+use crate::catalog::{Photo, PhotoId};
 use crate::edit_session::save_state::SaveState;
 use crate::session::Module;
 use std::collections::BTreeMap;
@@ -26,6 +28,52 @@ pub struct ViewCommandState {
     pub selected_mask: Option<usize>,
     pub exporting: bool,
     pub output_waits: Option<&'static str>,
+}
+
+/// The photos a name stands for: the filename or the path, in any case, with or
+/// without the extension; else the ones whose name contains it. A master wins
+/// over its virtual copies, which share its filename.
+pub fn find_photos<'a>(photos: &'a [Photo], name: &str) -> Vec<&'a Photo> {
+    let wanted = name.trim().to_lowercase();
+    let by_path = wanted.contains(['/', '\\']);
+    let text = |p: &Photo| {
+        if by_path {
+            p.path.to_string_lossy().to_lowercase()
+        } else {
+            p.filename.to_lowercase()
+        }
+    };
+    let stem = |p: &Photo| {
+        std::path::Path::new(&text(p))
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+    };
+    let pick = |matching: &dyn Fn(&Photo) -> bool| -> Vec<&'a Photo> {
+        let all: Vec<&Photo> = photos.iter().filter(|p| matching(p)).collect();
+        let masters: Vec<&Photo> = all.iter().copied().filter(|p| p.master.is_none()).collect();
+        if masters.is_empty() { all } else { masters }
+    };
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let exact = pick(&|p| text(p) == wanted || (!by_path && stem(p).as_deref() == Some(&wanted)));
+    if exact.is_empty() {
+        pick(&|p| text(p).contains(&wanted))
+    } else {
+        exact
+    }
+}
+
+/// Result of [`AppCore::command_metadata_core`].
+pub enum CoreMetadataOutcome {
+    /// Applied on `AppCore`; carries `(resolved_target_id, next_photo_to_open)`.
+    Applied {
+        target: Option<PhotoId>,
+        next: Option<PhotoId>,
+    },
+    /// Library is currently in Compare or Survey view, where the active pane
+    /// photo is owned by the frontend (`edit_shown`).
+    NeedsFrontend,
 }
 
 impl AppCore {
@@ -198,102 +246,157 @@ impl AppCore {
         Ok(())
     }
 
+    /// Single authoritative implementation of metadata command edits on
+    /// [`AppCore`]: honours explicit `photo` first, otherwise targets the open
+    /// Develop photo, the active Loupe photo, or the Library Grid selection.
+    /// Returns [`CoreMetadataOutcome::NeedsFrontend`] when Library is in
+    /// Compare or Survey view so the frontend applies its view-specific target.
+    pub fn command_metadata_core(
+        &mut self,
+        edit: Edit,
+        photo: Option<PhotoId>,
+        advance: bool,
+    ) -> Result<CoreMetadataOutcome> {
+        let is_library = self.module == Module::Library;
+        let id = photo.or(if is_library {
+            None
+        } else {
+            self.document.catalog_photo
+        });
+        let (next, mut messages) = {
+            let library = self
+                .library
+                .as_mut()
+                .ok_or_else(|| Error::new("no_catalog", "No catalog is open"))?;
+            let next = if let Some(id) = id {
+                library.edit_metadata(id, edit, advance)
+            } else if is_library {
+                match library.view() {
+                    crate::app::library::core::View::Compare
+                    | crate::app::library::core::View::Survey => {
+                        return Ok(CoreMetadataOutcome::NeedsFrontend);
+                    }
+                    crate::app::library::core::View::Loupe => {
+                        if let Some(active) = library.selection.active {
+                            library.edit_metadata(active, edit, advance).map(|_| None)
+                        } else {
+                            Ok(None)
+                        }
+                    }
+                    crate::app::library::core::View::Grid => {
+                        library.edit_selection(edit, advance).map(|_| None)
+                    }
+                }
+            } else {
+                return Err(Error::new("no_document", "No catalog photo is open"));
+            };
+            let next = next.map_err(|e| Error::new("save_failed", e.to_string()))?;
+            (next, std::mem::take(&mut library.messages))
+        };
+        self.messages.absorb(&mut messages);
+        Ok(CoreMetadataOutcome::Applied { target: id, next })
+    }
+
+    /// Single authoritative implementation of `Operation::Search` on
+    /// [`AppCore`]: updates the search query, enables filters, and re-filters
+    /// [`LibraryCore`](crate::app::library::core::LibraryCore).
+    pub fn command_search_core(&mut self, text: String) -> Result<Outcome> {
+        let library = self
+            .library
+            .as_mut()
+            .ok_or_else(|| Error::new("no_catalog", "No catalog is open"))?;
+        library.set_search_query(text.clone());
+        Ok(Outcome::Search { query: text })
+    }
+
+    /// Single authoritative implementation of Library-mode navigation
+    /// (`Operation::Navigate` while in Library).
+    pub fn command_navigate_library_core(&mut self, step: i32) -> Result<Outcome> {
+        let library = self
+            .library
+            .as_mut()
+            .ok_or_else(|| Error::new("no_catalog", "No catalog is open"))?;
+        let next = library
+            .selected()
+            .and_then(|id| library.navigate(id, step))
+            .ok_or_else(|| Error::new("end_of_list", "No next photo in this direction"))?;
+        library.make_active(next);
+        Ok(Outcome::Empty)
+    }
+
+    /// Checks `target` for `operation`, validating an explicit `photo_id`
+    /// against the catalog for Library metadata commands rather than against
+    /// `document.catalog_photo`.
+    pub fn check_command_target_core(&self, operation: &Operation, target: &Target) -> Result<()> {
+        let library_metadata = self.module == Module::Library
+            && match operation {
+                Operation::Metadata { .. } => true,
+                Operation::Action(a) => a.metadata().is_some(),
+                _ => false,
+            };
+        let mut checked = target.clone();
+        if library_metadata && let Some(id) = target.photo_id {
+            if !self.library.as_ref().is_some_and(|l| l.photo(id).is_some()) {
+                return Err(Error::new("not_found", "No catalog photo has this ID"));
+            }
+            checked.photo_id = None;
+        }
+        self.check_target_core(&checked)
+    }
+
     /// Executes headless core operations directly on [`AppCore`], returning
     /// [`CoreCommandOutcome::Frontend`] for UI-dependent operations.
     pub fn execute_core_operation(&mut self, command: Command) -> CoreCommandOutcome {
         self.sync_command_revision();
-        if let Err(error) = self.check_target_core(&command.target) {
+        if let Err(error) = self.check_command_target_core(&command.operation, &command.target) {
             return CoreCommandOutcome::Handled(Err(error));
         }
         match command.operation {
             Operation::State | Operation::Wait(..) => {
                 CoreCommandOutcome::Handled(Ok(Outcome::Empty))
             }
-            Operation::Action(Action::Undo) => {
-                let outcome = self.step_undo_core(false);
-                CoreCommandOutcome::Handled(match outcome {
-                    crate::app::shell::undo_core::UndoStepOutcome::Applied
-                    | crate::app::shell::undo_core::UndoStepOutcome::Nothing => Ok(Outcome::Empty),
-                    crate::app::shell::undo_core::UndoStepOutcome::NeedsDevelopPhoto(_) => {
-                        Err(Error::new(
-                            "frontend_required",
-                            "Opening another photo for Undo requires a frontend",
-                        ))
+            Operation::Action(action @ (Action::Undo | Action::Redo)) => {
+                let outcome = self.step_undo_core(action == Action::Redo);
+                match outcome {
+                    UndoStepOutcome::Applied => CoreCommandOutcome::Handled(Ok(Outcome::Empty)),
+                    UndoStepOutcome::Nothing => CoreCommandOutcome::Handled(Err(Error::new(
+                        "history_unavailable",
+                        "No history step could be applied",
+                    ))),
+                    UndoStepOutcome::NeedsFrontend | UndoStepOutcome::NeedsDevelopPhoto(_) => {
+                        CoreCommandOutcome::Frontend(Command {
+                            operation: Operation::Action(action),
+                            target: command.target,
+                        })
                     }
-                })
-            }
-            Operation::Action(Action::Redo) => {
-                let outcome = self.step_undo_core(true);
-                CoreCommandOutcome::Handled(match outcome {
-                    crate::app::shell::undo_core::UndoStepOutcome::Applied
-                    | crate::app::shell::undo_core::UndoStepOutcome::Nothing => Ok(Outcome::Empty),
-                    crate::app::shell::undo_core::UndoStepOutcome::NeedsDevelopPhoto(_) => {
-                        Err(Error::new(
-                            "frontend_required",
-                            "Opening another photo for Redo requires a frontend",
-                        ))
-                    }
-                })
+                }
             }
             Operation::Metadata { edit, advance } => {
-                let is_library = self.module == Module::Library;
-                let id = if is_library {
-                    None
-                } else {
-                    self.document.catalog_photo
-                };
-                let Some(library) = self.library.as_mut() else {
-                    return CoreCommandOutcome::Handled(Err(Error::new(
-                        "no_catalog",
-                        "No catalog is open",
-                    )));
-                };
-                let res = if let Some(id) = id {
-                    library.edit_metadata(id, edit, advance).map(|_| ())
-                } else if is_library {
-                    library.edit_selection(edit, advance).map(|_| ())
-                } else {
-                    return CoreCommandOutcome::Handled(Err(Error::new(
-                        "no_document",
-                        "No catalog photo is open",
-                    )));
-                };
-                if let Err(e) = res {
-                    return CoreCommandOutcome::Handled(Err(Error::new(
-                        "save_failed",
-                        e.to_string(),
-                    )));
+                match self.command_metadata_core(edit.clone(), command.target.photo_id, advance) {
+                    Ok(CoreMetadataOutcome::Applied { .. }) => {
+                        self.sync_undo_core();
+                        CoreCommandOutcome::Handled(Ok(Outcome::Empty))
+                    }
+                    Ok(CoreMetadataOutcome::NeedsFrontend) => {
+                        CoreCommandOutcome::Frontend(Command {
+                            operation: Operation::Metadata { edit, advance },
+                            target: command.target,
+                        })
+                    }
+                    Err(e) => CoreCommandOutcome::Handled(Err(e)),
                 }
-                let mut messages = std::mem::take(&mut library.messages);
-                self.messages.absorb(&mut messages);
-                self.sync_undo_core();
-                CoreCommandOutcome::Handled(Ok(Outcome::Empty))
             }
-            Operation::Search(text) => {
-                let Some(library) = self.library.as_mut() else {
-                    return CoreCommandOutcome::Handled(Err(Error::new(
-                        "no_catalog",
-                        "No catalog is open",
-                    )));
-                };
-                library.set_search_query(text.clone());
-                CoreCommandOutcome::Handled(Ok(Outcome::Search { query: text }))
-            }
+            Operation::Search(text) => CoreCommandOutcome::Handled(self.command_search_core(text)),
             Operation::Navigate(step) => {
-                let Some(library) = self.library.as_mut() else {
-                    return CoreCommandOutcome::Handled(Err(Error::new(
-                        "no_catalog",
-                        "No catalog is open",
-                    )));
-                };
-                let next = library
-                    .selected()
-                    .and_then(|id| library.navigate(id, step))
-                    .or_else(|| library.selected_or_first());
-                if let Some(id) = next {
-                    library.select(Some(id));
+                if self.module == Module::Library {
+                    CoreCommandOutcome::Handled(self.command_navigate_library_core(step))
+                } else {
+                    // Develop navigation must save and open the next photo.
+                    CoreCommandOutcome::Frontend(Command {
+                        operation: Operation::Navigate(step),
+                        target: command.target,
+                    })
                 }
-                CoreCommandOutcome::Handled(Ok(Outcome::Empty))
             }
             other => CoreCommandOutcome::Frontend(Command {
                 operation: other,
@@ -302,41 +405,30 @@ impl AppCore {
         }
     }
 
-    /// Resolves a [`PhotoTarget`] against the open catalog headlessly.
+    /// Resolves a [`PhotoTarget`] against the open catalog headlessly using
+    /// [`find_photos`], matching desktop command semantics.
     pub fn resolve_photo_target(&self, target: PhotoTarget) -> Result<PhotoId> {
         let library = self
             .library
             .as_ref()
             .ok_or_else(|| Error::new("no_catalog", "No catalog is open"))?;
-        match target {
-            PhotoTarget::Id(id) => {
-                if library.photo(id).is_some() {
-                    Ok(id)
-                } else {
-                    Err(Error::new(
-                        "not_found",
-                        format!("Photo {} is not in the catalog", id.0),
-                    ))
-                }
-            }
-            PhotoTarget::Name(name) => {
-                let lower = name.to_lowercase();
-                let matches: Vec<PhotoId> = library
-                    .session
-                    .photos()
-                    .iter()
-                    .filter(|p| p.filename.to_lowercase() == lower)
-                    .map(|p| p.id)
-                    .collect();
-                match matches.as_slice() {
-                    [id] => Ok(*id),
-                    [] => Err(Error::new("not_found", format!("No photo named “{name}”"))),
-                    _ => Err(Error::new(
+        let id = match target {
+            PhotoTarget::Id(id) => id,
+            PhotoTarget::Name(name) => match find_photos(library.session.photos(), &name)[..] {
+                [] => return Err(Error::new("not_found", "No photo matches this name")),
+                [photo] => photo.id,
+                ref many => {
+                    return Err(Error::new(
                         "ambiguous",
-                        format!("More than one photo is named “{name}”"),
-                    )),
+                        format!("{} photos match; use a catalog ID", many.len()),
+                    ));
                 }
-            }
+            },
+        };
+        if library.photo(id).is_some() {
+            Ok(id)
+        } else {
+            Err(Error::new("not_found", "No photo has this ID"))
         }
     }
 }

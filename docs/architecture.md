@@ -257,8 +257,9 @@ The layering above the workspace domain crates is:
      compatibility checks, User-Agent strings, diagnostics, crash logs and
      updates report the desktop release rather than the crate's `0.1.0`, pinned
      by `tests::app_core_reports_this_release` in `src/lib.rs`).
-   - **Complete headless `AppCore` orchestration** (`app/core.rs`, wrapped by
-     `Editor { core: AppCore, ... }` in the `egui` frontend):
+   - **Headless `AppCore` state, workers, and shared core orchestration**
+     (`app/core.rs`, wrapped by `Editor { core: AppCore, ... }` in the `egui`
+     frontend):
      - `LibraryCore` (`app/library/core.rs` and its 18 headless library modules,
        including `sync.rs`, selection, filtering, facets, smart collections,
        stacks, import stacks, quick collections, availability, sidecar writer,
@@ -268,13 +269,22 @@ The layering above the workspace domain crates is:
        entry points (`app/develop/editing_core.rs`), gesture leases
        (`app/develop/gestures.rs`), and shared parameter helpers
        (`app/develop/ops.rs`);
-     - worker event dispatch (`app/events_core.rs`), cross-module undo log and
-       core undo dispatch (`app/shell/undo_log.rs`, `app/shell/undo_core.rs`),
-       command/automation payload types, hub and core command execution
-       (`app/shell/commands/types.rs`, `app/shell/commands_core.rs`,
-       `app/shell/automation/hub.rs`), the work/shutdown policy table
-       (`app/work_core.rs`), and two-tier headless `AppCore::tick(HostState) ->
-       TickSchedule` orchestration (`app/tick.rs`);
+     - core worker event intake, autosave/flush, and safe document/catalog
+       transitions (`app/events_core.rs`, delegated to by `Editor::events`,
+       `Editor::autosave_at`, `Editor::flush_by`, and `Editor::close_document`),
+       cross-module undo log and shared core undo application
+       (`app/shell/undo_log.rs`, `app/shell/undo_core.rs`, delegated to by
+       `Editor::step`), command/automation payload types, hub and shared core
+       command operations (`app/shell/commands/types.rs`,
+       `app/shell/commands_core.rs`, `app/shell/automation/hub.rs`, delegated
+       to by `Editor` for target checks, metadata, search, Library navigation,
+       and photo target resolution), core work status/close/stop dispatch and
+       bounded edit flush (`app/work_core.rs`, delegated to by every core row
+       of `src/app/work.rs` and by `src/app/shell/exit.rs`), and headless
+       two-tier `AppCore::tick(HostState) -> TickOutcome` orchestration
+       (`app/tick.rs`, returning unhandled frontend events alongside the next
+       `TickSchedule`, with `tick_ungated_maintenance` shared with
+       `Editor::tick_ungated`);
      - host clock/scheduling and `Wake` routing (`shell::host`), close guard
        (`shell::close`), dialog intents and `DialogRunner` trait, keymap,
        chrome/lights/messages/updates state, foreground activity, environment
@@ -290,6 +300,11 @@ The layering above the workspace domain crates is:
        `file_ops::import::scan`), and plain CPU-buffer/geometry value types
        (`image_buffer`, `view::{zoom, backdrop_choice}`, `display_profile`,
        `overlay_scene`).
+     - Interactive modal/dialog workflows and frontend-driven coordinators
+       (opening a photo, export queue/dialog, Import Photos, file operations,
+       Merge to HDR/Panorama, Auto Sync, Synchronize Folder, Edit In, masks and
+       AI Remove panels, and `egui` presentation/view state) remain on `Editor`
+       in the frontend crate while calling into `AppCore` and its workers.
    - **Automated boundary and API guardrails:**
      - `scripts/deps-crates.txt` and `scripts/crate-closures.sh` verify that
        `rawmakase-app` never gains `egui`, `eframe`, `winit`, `rfd`, `emath`,
@@ -298,8 +313,11 @@ The layering above the workspace domain crates is:
        imaging libraries, and that no lower crate depends on `rawmakase-app`.
      - `scripts/deps.py check` (`check_app_crate`) scans every `.rs` file in
        `crates/rawmakase-app/src/` (production and test code) to reject GUI
-       crates, `window_platform`, and `session.rs` reaching catalog/editing
-       crates.
+       crates, `window_platform`, `rawmakase_core`, `rawmakase_cli::{render_command,commands}`,
+       and `session.rs` reaching catalog/editing crates, and enforces top-level
+       module layering, cycle freedom, and transitive closure rules inside
+       `crates/rawmakase-app/src/` via `scripts/deps-app-allowed.txt` and
+       `scripts/deps-app-closures.txt`.
      - `scripts/public-api.py` checks `crates/rawmakase-app/public-api.txt`
        (root module listing, total public item budget, and zero forbidden GUI
        or windowing types in the public API).

@@ -1,24 +1,49 @@
 //! Headless cross-module undo synchronization and application on [`AppCore`].
 use crate::app::core::AppCore;
-use crate::app::formatting::plural;
 use crate::app::library::core::LibraryCore;
 use crate::app::library::place::Place;
 use crate::app::library::undo_commands::CollectionTreeCommand;
 use crate::app::shell::undo_log::Command;
+use crate::app::work_core::{DEADLINE, Flushed};
 use crate::catalog::PhotoId;
 use crate::edit_session::history::{Recorded, Step};
 use crate::session::Module;
 use anyhow::Result;
+use std::time::Instant;
+
+/// Low-level outcome of [`AppCore::apply_core_command`], shared by both
+/// headless callers ([`AppCore::step_undo_core`]) and GUI frontends (`Editor`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoreUndoOutcome {
+    /// Applied completely in place.
+    Applied,
+    /// Applied an in-place Develop History/recipe restore; a GUI frontend
+    /// should clear hover preview, ensure analysis, and schedule a render.
+    AppliedDevelopInPlace,
+    /// Applied a Library metadata command made while `PhotoId` was open in
+    /// Develop, and that photo is not currently open so the frontend should
+    /// open it.
+    AppliedOpenDevelop(PhotoId),
+    /// Writing to the catalog failed (error reported in `AppCore::messages`).
+    Failed,
+    /// Requires frontend orchestration (`Command::Sync`, `Command::Develop`
+    /// carrying Auto Sync `synced` edits, or a closed Develop photo).
+    NeedsFrontend,
+}
 
 /// Outcome of a headless [`AppCore::step_undo_core`] call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UndoStepOutcome {
-    /// Nothing was available to undo/redo, or catalog writes are currently held.
+    /// Nothing was available to undo/redo, catalog writes are held, or writing failed.
     Nothing,
-    /// A Library or Develop command was applied in place.
+    /// A Library or in-place Develop command was applied.
     Applied,
-    /// A Develop command belonged to another catalog photo that a frontend must
-    /// open before applying; the command was left on the stack.
+    /// The command requires a frontend to open another photo or restore Auto Sync
+    /// edits; the command was left on its stack (unless already written for
+    /// [`CoreUndoOutcome::AppliedOpenDevelop`]).
+    NeedsFrontend,
+    /// A Library metadata command applied, and a frontend should show `PhotoId`
+    /// in Develop.
     NeedsDevelopPhoto(PhotoId),
 }
 
@@ -115,44 +140,39 @@ impl AppCore {
         self.undo_log.can_redo()
     }
 
-    /// Headless Undo (`redo == false`) or Redo (`redo == true`) for Library
-    /// commands and in-place Develop edits.
-    pub fn step_undo_core(&mut self, redo: bool) -> UndoStepOutcome {
-        self.finish_gesture_core();
-        self.sync_undo_core();
-        if self.activity.holds_catalog_writes() {
-            return UndoStepOutcome::Nothing;
-        }
-        let command = if redo {
-            self.undo_log.pop_redo()
-        } else {
-            self.undo_log.pop_undo()
-        };
-        let Some(mut command) = command else {
-            return UndoStepOutcome::Nothing;
-        };
+    /// Whether applying `command` writes to the catalog and therefore requires
+    /// flushing any pending Develop edit before writing.
+    pub fn command_needs_flush_before_apply(command: &Command) -> bool {
+        matches!(
+            command,
+            Command::CollectionTree(_)
+                | Command::Metadata { .. }
+                | Command::Collection(_)
+                | Command::SmartRules(_)
+                | Command::Descriptive(_)
+                | Command::Keywords(_)
+                | Command::Stack(_)
+        )
+    }
+
+    /// Single authoritative implementation for applying core Library commands
+    /// and in-place non-synced Develop commands.
+    ///
+    /// Callers must flush any dirty Develop edit before calling this when
+    /// [`Self::command_needs_flush_before_apply`] returns `true`.
+    pub fn apply_core_command(&mut self, command: &mut Command, redo: bool) -> CoreUndoOutcome {
         let verb = if redo { "Redo" } else { "Undo" };
-        let outcome = match &mut command {
-            Command::CollectionTree(change) => {
-                if self.apply_tree_core(change, redo) {
-                    UndoStepOutcome::Applied
-                } else {
-                    UndoStepOutcome::Nothing
-                }
-            }
+        match command {
+            Command::CollectionTree(change) => self.apply_tree_core(change, redo),
             Command::Metadata { change, develop } => {
                 let (values, place) = if redo {
                     (&change.after, &change.place_after)
                 } else {
                     (&change.before, &change.place_before)
                 };
-                if self.apply_library_core(verb, &change.summary, place, *develop, |library| {
+                self.apply_library_core(verb, &change.summary, place, *develop, |library| {
                     library.set_metadata(values)
-                }) {
-                    UndoStepOutcome::Applied
-                } else {
-                    UndoStepOutcome::Nothing
-                }
+                })
             }
             Command::Collection(change) => {
                 let (add, remove, positions, place) = if redo {
@@ -172,15 +192,11 @@ impl AppCore {
                 };
                 let remove: Vec<PhotoId> = remove.iter().map(|m| m.0).collect();
                 let collection = change.collection;
-                if self.apply_library_core(verb, &change.summary, place, None, |library| {
+                self.apply_library_core(verb, &change.summary, place, None, |library| {
                     library
                         .put_back_members(collection, add, &remove, positions)
                         .map(|_| ())
-                }) {
-                    UndoStepOutcome::Applied
-                } else {
-                    UndoStepOutcome::Nothing
-                }
+                })
             }
             Command::SmartRules(change) => {
                 let rules = if redo {
@@ -189,13 +205,9 @@ impl AppCore {
                     change.before.as_ref()
                 };
                 let collection = change.collection;
-                if self.apply_library_core(verb, &change.summary, &change.place, None, |library| {
+                self.apply_library_core(verb, &change.summary, &change.place, None, |library| {
                     library.put_back_smart_rules(collection, rules)
-                }) {
-                    UndoStepOutcome::Applied
-                } else {
-                    UndoStepOutcome::Nothing
-                }
+                })
             }
             Command::Descriptive(change) => {
                 let (values, other, ratings, place) = if redo {
@@ -213,13 +225,9 @@ impl AppCore {
                         &change.place_before,
                     )
                 };
-                if self.apply_library_core(verb, &change.summary, place, None, |library| {
+                self.apply_library_core(verb, &change.summary, place, None, |library| {
                     library.restore_descriptive(values, other, ratings)
-                }) {
-                    UndoStepOutcome::Applied
-                } else {
-                    UndoStepOutcome::Nothing
-                }
+                })
             }
             Command::Keywords(change) => {
                 let (rows, other) = if redo {
@@ -227,13 +235,9 @@ impl AppCore {
                 } else {
                     (&change.change.before, &change.change.after)
                 };
-                if self.apply_library_core(verb, &change.summary, &change.place, None, |library| {
+                self.apply_library_core(verb, &change.summary, &change.place, None, |library| {
                     library.restore_keywords(rows, other)
-                }) {
-                    UndoStepOutcome::Applied
-                } else {
-                    UndoStepOutcome::Nothing
-                }
+                })
             }
             Command::Stack(change) => {
                 let (state, place) = if redo {
@@ -241,21 +245,22 @@ impl AppCore {
                 } else {
                     (&change.before, &change.place_before)
                 };
-                if self.apply_library_core(verb, &change.summary, place, None, |library| {
+                self.apply_library_core(verb, &change.summary, place, None, |library| {
                     library.restore_stacks(state)
-                }) {
-                    UndoStepOutcome::Applied
-                } else {
-                    UndoStepOutcome::Nothing
-                }
+                })
             }
             Command::Develop {
                 photo,
                 history,
                 source,
                 change,
-                ..
+                synced,
             } => {
+                // Commands carrying Auto Sync edits on other photos must restore
+                // those photos first in the frontend; never drop `synced`.
+                if synced.is_some() {
+                    return CoreUndoOutcome::NeedsFrontend;
+                }
                 let (target, at) = if redo {
                     (&change.after, change.at_after)
                 } else {
@@ -274,60 +279,56 @@ impl AppCore {
                     } else {
                         self.document.edit.set(target, step);
                     }
+                    // Not a change of its own for the log.
                     self.document.edit.take_recorded();
                     self.edited();
                     self.messages.note(format!("{verb} in Develop"));
-                    UndoStepOutcome::Applied
-                } else if let Some(id) = *photo {
-                    UndoStepOutcome::NeedsDevelopPhoto(id)
+                    CoreUndoOutcome::AppliedDevelopInPlace
                 } else {
-                    UndoStepOutcome::Nothing
+                    CoreUndoOutcome::NeedsFrontend
                 }
             }
-            Command::Sync(sync) => {
-                let Some(library) = self.library.as_mut() else {
-                    return UndoStepOutcome::Nothing;
-                };
-                let side = if redo {
-                    crate::app::library::sync::SyncSide::After
-                } else {
-                    crate::app::library::sync::SyncSide::Before
-                };
-                let paths: std::collections::HashMap<PhotoId, std::path::PathBuf> = sync
-                    .edits
-                    .iter()
-                    .filter_map(|e| Some((e.id, library.photo(e.id)?.path.clone())))
-                    .collect();
-                let path = |id: PhotoId| paths.get(&id).cloned();
-                match crate::app::library::sync::restore(
-                    &mut library.session,
-                    &sync.edits,
-                    side,
-                    path,
-                    &[],
-                ) {
-                    Ok(()) => {
-                        library.edits_changed(sync.edits.iter().map(|e| e.id));
-                        self.messages.note(format!(
-                            "{verb} {} ({})",
-                            sync.change.name(),
-                            plural(sync.edits.len(), "photo", "photos")
-                        ));
-                        UndoStepOutcome::Applied
-                    }
-                    Err(e @ crate::app::library::sync::SyncRestoreError::PhotoRemoved) => {
-                        self.messages
-                            .fail(format!("{verb} {}: {e}", sync.change.name()));
-                        UndoStepOutcome::Applied
-                    }
-                    Err(e) => {
-                        self.messages.fail(format!("{verb} failed: {e}"));
-                        UndoStepOutcome::Nothing
-                    }
-                }
-            }
+            Command::Sync(_) => CoreUndoOutcome::NeedsFrontend,
+        }
+    }
+
+    /// Headless Undo (`redo == false`) or Redo (`redo == true`) for Library
+    /// commands and in-place non-synced Develop edits.
+    pub fn step_undo_core(&mut self, redo: bool) -> UndoStepOutcome {
+        self.finish_gesture_core();
+        self.sync_undo_core();
+        if self.activity.holds_catalog_writes() {
+            return UndoStepOutcome::Nothing;
+        }
+        let command = if redo {
+            self.undo_log.pop_redo()
+        } else {
+            self.undo_log.pop_undo()
         };
-        let applied = outcome == UndoStepOutcome::Applied;
+        let Some(mut command) = command else {
+            return UndoStepOutcome::Nothing;
+        };
+        if Self::command_needs_flush_before_apply(&command)
+            && self.flush_dirty_edit_by(Instant::now() + DEADLINE) != Flushed::Saved
+        {
+            if redo {
+                self.undo_log.push_redo(command);
+            } else {
+                self.undo_log.push_undo(command);
+            }
+            return UndoStepOutcome::Nothing;
+        }
+        let core_outcome = self.apply_core_command(&mut command, redo);
+        let (applied, outcome) = match core_outcome {
+            CoreUndoOutcome::Applied | CoreUndoOutcome::AppliedDevelopInPlace => {
+                (true, UndoStepOutcome::Applied)
+            }
+            CoreUndoOutcome::AppliedOpenDevelop(id) => {
+                (true, UndoStepOutcome::NeedsDevelopPhoto(id))
+            }
+            CoreUndoOutcome::Failed => (false, UndoStepOutcome::Nothing),
+            CoreUndoOutcome::NeedsFrontend => (false, UndoStepOutcome::NeedsFrontend),
+        };
         match (redo, applied) {
             (false, true) | (true, false) => self.undo_log.push_redo(command),
             (false, false) | (true, true) => self.undo_log.push_undo(command),
@@ -335,7 +336,12 @@ impl AppCore {
         self.sync_command_revision();
         outcome
     }
-    fn apply_tree_core(&mut self, change: &mut CollectionTreeCommand, redo: bool) -> bool {
+
+    fn apply_tree_core(
+        &mut self,
+        change: &mut CollectionTreeCommand,
+        redo: bool,
+    ) -> CoreUndoOutcome {
         let verb = if redo { "Redo" } else { "Undo" };
         let place = if redo {
             change.place_after.clone()
@@ -348,6 +354,7 @@ impl AppCore {
             library.apply_tree(tree, !redo)
         })
     }
+
     fn apply_library_core(
         &mut self,
         verb: &str,
@@ -355,21 +362,35 @@ impl AppCore {
         place: &Place,
         develop: Option<PhotoId>,
         write: impl FnOnce(&mut LibraryCore) -> Result<()>,
-    ) -> bool {
+    ) -> CoreUndoOutcome {
         let Some(library) = self.library.as_mut() else {
-            return false;
+            return CoreUndoOutcome::Failed;
         };
         if let Err(e) = write(library) {
-            self.messages.fail(format!("{verb} failed: {e:#}"));
-            return false;
+            self.messages.fail(format!("{verb} failed: {e}"));
+            return CoreUndoOutcome::Failed;
         }
-        if let Some(photo) = develop {
-            library.make_active(photo);
-        } else {
-            self.module = Module::Library;
-            library.go_to_place(place);
-        }
-        self.messages.note(format!("{verb}: {summary}"));
-        true
+        let outcome = match develop {
+            Some(photo) => {
+                if self.document.catalog_photo == Some(photo) && self.document.path.is_some() {
+                    self.module = Module::Develop;
+                    if let Some(library) = &mut self.library {
+                        library.make_active(photo);
+                    }
+                    CoreUndoOutcome::Applied
+                } else {
+                    CoreUndoOutcome::AppliedOpenDevelop(photo)
+                }
+            }
+            None => {
+                self.module = Module::Library;
+                if let Some(library) = &mut self.library {
+                    library.go_to_place(place);
+                }
+                CoreUndoOutcome::Applied
+            }
+        };
+        self.messages.note(format!("{verb} {summary}"));
+        outcome
     }
 }

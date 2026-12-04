@@ -196,7 +196,13 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' && !inputs.source-ref }}
       - if: steps.source.outputs.windows == 'true'
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo check --locked -p rawmakase-app --all-targets
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo check --locked -p rawmakase --no-default-features --all-targets
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # The catalog commits with synchronous=FULL into tempfile directories.
       # %TEMP% is on C:, the runner's OS disk, where each flush is slow, and
       # Defender scans every file created there: the catalog and library tests

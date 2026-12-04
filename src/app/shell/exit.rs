@@ -2,11 +2,7 @@
 use crate::app::{Editor, develop::workflow::Flushed, task};
 use std::time::{Duration, Instant};
 
-/// How long quitting waits for the edit to save and the stopped workers to end. The
-/// preview renderer can wait up to 10 s for one GPU submission, but a quit that
-/// hangs is worse than a render cut off; the loaders and exports write through
-/// temporary files.
-pub(in crate::app) const DEADLINE: Duration = Duration::from_secs(3);
+pub(in crate::app) use crate::app::work_core::DEADLINE;
 /// How long quitting then waits for the temporary files of cut-off exports to be
 /// deleted: they are on the folder an export stalled on, which can stall this too.
 const CLEANUP: Duration = Duration::from_millis(500);
@@ -71,25 +67,19 @@ impl Editor {
     }
     /// Every job in progress stops at its next check.
     fn cancel_jobs(&mut self) {
-        self.core.profile_download.cancel();
-        self.core.document.invalidate_load();
+        self.core.cancel_core_jobs();
         self.preview.task.invalidate();
         self.preview.before.task.invalidate();
         self.preview.reference.task.invalidate();
         self.preview.magnifier.task.invalidate();
         self.reference.cancel_load();
-        self.core.neighbour_prefetch.cancel();
-        self.core.automation.cancel_outputs();
         self.merge_hdr.cancel();
         self.merge_pano.close_dialog();
         self.merge_pano.cancel();
-        self.core.extensions.cancel_requests();
     }
     /// Drops the channel ends workers wait on, so none waits for the interface.
     fn close_channels(&mut self) {
-        self.core.updates.close();
-        self.core.controls.close_requests();
-        self.core.extensions.close_channels();
+        self.core.close_core_channels();
     }
 }
 

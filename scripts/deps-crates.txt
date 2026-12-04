@@ -122,5 +122,9 @@ rawmakase-ai-masks never rawmakase-fs rawmakase-raw rawmakase-interop rawmakase-
 # Headless desktop application core, catalog session, workers and window-free
 # OS services: never depends on the root binary/UI crate, the bundled
 # extension programs, the selection models, the remote worker, or the SDK
-# and extension author tools.
+# and extension author tools. (It depends on `rawmakase-cli` for shared
+# `environment`, `preferences` and `thumbnail`, which pulls `rawmakase-core`
+# transitively; `deps.py::check_app_crate` enforces that `rawmakase-app` never
+# directly depends on or references `rawmakase_core`, `render_command` or
+# `rawmakase_cli::commands`.)
 rawmakase-app never rawmakase rawmakase-selection rawmakase-remote rawmakase-ai-masks rawmakase-mcp rawmakase-midi rawmakase-ctl cargo-rawmakase rawmakase-example rawmakase-extension

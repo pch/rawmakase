@@ -17,6 +17,9 @@ impl Editor {
             self.core.document.point_color_pick.invalidate();
         }
         while let Ok(event) = self.core.rx.try_recv() {
+            let Some(event) = self.core.handle_core_event(event) else {
+                continue;
+            };
             match event {
                 Event::ProfileDownloaded { id, result } => self.profile_downloaded(id, result),
                 Event::HostDialog { id, result } => self.handle_host_dialog(id, result, ctx),
@@ -35,9 +38,6 @@ impl Editor {
                             current,
                         },
                     );
-                }
-                Event::CatalogWorking(message) => {
-                    self.core.set_catalog_work(Some(message));
                 }
                 Event::FoldersAdded { result, source } => {
                     let added = result.is_ok();
@@ -542,10 +542,6 @@ impl Editor {
                 } if id == self.preview.magnifier.task.id() => {
                     self.core.messages.warn(format!("Magnifier: {error}"));
                     self.preview.magnifier.task.finish(id);
-                }
-                Event::DialogClosed => {
-                    self.core.set_catalog_work(None);
-                    self.core.activity.finish_dialog();
                 }
                 Event::Extensions(done) => self.extension_done(*done),
                 Event::MergeHdr(done) => self.merge_hdr_done(*done),

@@ -1,4 +1,5 @@
-//! Headless worker-event intake and autosave completion on [`AppCore`].
+//! Headless worker-event intake, autosave completion, and safe document/catalog
+//! transitions on [`AppCore`].
 use crate::app::catalog::types::ReadyCatalog;
 use crate::app::core::AppCore;
 use crate::app::develop::autosave::{Completion, Job, Target};
@@ -20,6 +21,40 @@ impl AppCore {
             self.wake.clone(),
             &self.libraries,
         ))
+    }
+
+    /// Closes the open Develop document's core state (messages, gestures,
+    /// edit session, load generation, preset/look document caches).
+    pub fn close_document_core(&mut self) {
+        self.messages.document_closed();
+        self.clear_gesture_holds();
+        self.document.close();
+        self.presets.clear_document();
+        self.looks.clear_document();
+    }
+
+    /// Safely replaces the open catalog headlessly: closes any open Develop
+    /// document (so a stale `document.catalog_photo` can never be paired with
+    /// the new catalog), clears cross-catalog undo history when switching
+    /// catalogs, absorbs catalog messages, and switches to Library.
+    pub fn replace_library_core(&mut self, mut library: Box<LibraryCore>) {
+        self.close_document_core();
+        self.messages.absorb(&mut library.messages);
+        if self
+            .library
+            .as_ref()
+            .is_some_and(|old| old.sidecar_manual_running())
+        {
+            self.messages.warn("Save Metadata to Files was interrupted");
+        }
+        let reloaded = self.library.as_ref().is_some_and(|old| {
+            old.session.catalog().location() == library.session.catalog().location()
+        });
+        if !reloaded {
+            self.undo_log.clear();
+        }
+        self.library = Some(library);
+        self.module = Module::Library;
     }
 
     /// Starts saving the open edit to its catalog photo, or returns `None` when
@@ -75,6 +110,8 @@ impl AppCore {
 
     /// Accepts a completed background autosave and updates catalog/edit state.
     pub fn background_saved_core(&mut self, completion: Completion) {
+        // Whether or not the document still takes the result, the catalog may
+        // have the edit.
         if let Some((catalog, photo)) = self.autosave.take_written()
             && let Some(library) = &mut self.library
             && library.session.catalog().location() == &catalog
@@ -96,21 +133,27 @@ impl AppCore {
                 .fail_on(Topic::Save, format!("Edits not saved: {error}")),
         }
     }
+
+    /// Settles the Save message topic and posts the confirmation note.
     pub fn saved_to_core(&mut self, location: &CatalogLocation) {
         self.messages.settle(Topic::Save);
         let CatalogLocation::File(path) = location;
         self.messages.note(format!(
-            "Saved in {}",
+            "Saved {}",
             path.file_name().unwrap_or_default().to_string_lossy()
         ));
     }
 
     /// Polls completed autosaves and submits a new autosave when due at `now`.
     /// Schedules the next autosave wake deadline when an edit is still pending.
-    pub fn autosave_core_at(&mut self, now: Instant) {
+    ///
+    /// Returns `true` when submitting to the autosave worker failed (so a
+    /// caller with synchronous flush support can fall back to saving directly).
+    pub fn autosave_core_at(&mut self, now: Instant) -> bool {
         if let Some(completion) = self.autosave.poll() {
             self.background_saved_core(completion);
         }
+        let mut submit_failed = false;
         if self.document.edit.autosave_due_at(now)
             && !self.autosave.busy()
             && !self.activity.holds_catalog_writes()
@@ -118,12 +161,17 @@ impl AppCore {
         {
             let ticket = job.edit.ticket;
             if self.autosave.submit(job, &self.wake).is_err() {
-                self.save_failed_core(ticket, "the autosave thread could not start".into());
+                self.document
+                    .edit
+                    .finish_save(ticket, Err("the autosave thread could not start".into()));
+                submit_failed = true;
             }
         }
         if let Some(due) = self.document.edit.save_state().due_in_at(now) {
-            self.schedule_after(due + Duration::from_millis(50));
+            // Just after it is due, so the next tick finds it ready.
+            self.schedule_after(due + Duration::from_millis(10));
         }
+        submit_failed
     }
 
     /// Handles a single worker [`Event`] that belongs strictly to headless
@@ -136,48 +184,8 @@ impl AppCore {
                 None
             }
             Event::DialogClosed => {
-                self.activity.finish_dialog();
-                None
-            }
-            Event::CatalogReady(result) => {
                 self.set_catalog_work(None);
                 self.activity.finish_dialog();
-                match result {
-                    Ok(ready) => {
-                        let mut library = self.install_ready_catalog(*ready);
-                        self.messages.absorb(&mut library.messages);
-                        let reloaded = self.library.as_ref().is_some_and(|old| {
-                            old.session.catalog().location() == library.session.catalog().location()
-                        });
-                        if !reloaded {
-                            self.undo_log.clear();
-                        }
-                        self.library = Some(library);
-                        self.module = Module::Library;
-                    }
-                    Err(error) => {
-                        self.messages
-                            .fail(format!("Catalog could not be opened: {error}"));
-                    }
-                }
-                None
-            }
-            Event::FoldersAdded { result, source } => {
-                self.set_catalog_work(None);
-                self.activity.finish_dialog();
-                match result {
-                    Ok(ready) => {
-                        let mut library = self.install_ready_catalog(*ready);
-                        self.messages.absorb(&mut library.messages);
-                        library.show_added_folders(&source);
-                        self.library = Some(library);
-                        self.module = Module::Library;
-                    }
-                    Err(error) => {
-                        self.messages
-                            .fail(format!("Folders could not be added: {error}"));
-                    }
-                }
                 None
             }
             other => Some(other),
@@ -185,7 +193,7 @@ impl AppCore {
     }
 
     /// Drains all pending events from `self.rx`, handling core events directly
-    /// and returning any frontend-bound events in arrival order.
+    /// and returning any remaining frontend-bound events in arrival order.
     pub fn drain_core_events(&mut self) -> Vec<Event> {
         let mut remaining = Vec::new();
         while let Ok(event) = self.rx.try_recv() {

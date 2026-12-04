@@ -13,15 +13,7 @@ use crate::{
 use eframe::egui::{self, Vec2};
 use std::{path::PathBuf, sync::Arc, time::Instant};
 
-/// How saving the edit before closing ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum Flushed {
-    Saved,
-    /// Not saved: the error is on the top bar.
-    Failed,
-    /// Still being saved when time ran out.
-    Late,
-}
+pub(in crate::app) use crate::app::work_core::Flushed;
 
 /// What a render is scheduled for, which decides whether the one running is
 /// cancelled or let finish and show on the way.
@@ -258,29 +250,9 @@ impl Editor {
     }
     /// [`Self::autosave`] evaluated at `now`.
     pub(in crate::app) fn autosave_at(&mut self, now: std::time::Instant) {
-        if let Some(completion) = self.core.autosave.poll() {
-            self.background_saved(completion);
-        }
-        // A Sync may be writing the open photo (a target, from the Library): what an
-        // analysis landing meanwhile changed is not saved over it. The photo opens
-        // again once the Sync is done, or saves then if it was not a target.
-        if !self.core.document.edit.autosave_due_at(now)
-            || self.core.autosave.busy()
-            || self.core.activity.holds_catalog_writes()
-        {
-            return;
-        }
-        let Some(Ok(job)) = self.start_save() else {
-            return;
-        };
-        let ticket = job.edit.ticket;
         // No saver thread: the save never started, and fails, so autosave
         // tries again if saving here can't either.
-        if self.core.autosave.submit(job, &self.core.wake).is_err() {
-            self.core
-                .document
-                .edit
-                .finish_save(ticket, Err("the autosave thread could not start".into()));
+        if self.core.autosave_core_at(now) {
             self.flush();
         }
     }
@@ -292,10 +264,6 @@ impl Editor {
     /// edit can't be checked against it.
     fn start_save(&mut self) -> Option<Result<crate::app::develop::autosave::Job, ()>> {
         self.core.start_save_core()
-    }
-    /// Finishes save `ticket` as failed, for `error`, and says so.
-    fn save_failed(&mut self, ticket: crate::edit_session::save_state::SaveTicket, error: String) {
-        self.core.save_failed_core(ticket, error);
     }
     /// Saves the edit as [`flush`](Self::flush) does, but on the autosave thread,
     /// giving up at `until`: a catalog on a stalled network share must not hold up
@@ -311,41 +279,9 @@ impl Editor {
         self.commit_snapshot_rename();
         // A drag still held as the app closes is a step of its own.
         self.finish_gesture();
-        // An edit closed without saving leaves the save in flight to finish alone.
-        if self.core.document.edit.save_state().needs_save() {
-            if let Some(completion) = self.core.autosave.wait_until(until) {
-                self.background_saved(completion);
-            }
-            if self.core.autosave.busy() {
-                return Flushed::Late;
-            }
-        }
-        match self.start_save() {
-            None => {}
-            Some(Err(())) => return Flushed::Failed,
-            Some(Ok(job)) => {
-                let ticket = job.edit.ticket;
-                // A saver lost since the last save is started again by a second
-                // submit; saving here instead could stall as long as the catalog does.
-                let submitted = self
-                    .core
-                    .autosave
-                    .submit(job, &self.core.wake)
-                    .or_else(|job| self.core.autosave.submit(*job, &self.core.wake));
-                if submitted.is_err() {
-                    self.save_failed(ticket, "the autosave thread could not start".into());
-                    return Flushed::Failed;
-                }
-                if let Some(completion) = self.core.autosave.wait_until(until) {
-                    self.background_saved(completion);
-                }
-                if self.core.autosave.busy() {
-                    return Flushed::Late;
-                }
-                if self.core.document.edit.save_state().needs_save() {
-                    return Flushed::Failed;
-                }
-            }
+        match self.core.flush_dirty_edit_by(until) {
+            Flushed::Saved => {}
+            other => return other,
         }
         // Steps Auto Sync still has to write: closing waits for them (see
         // `work::WORK`).
@@ -355,37 +291,10 @@ impl Editor {
         Flushed::Saved
     }
     fn background_saved(&mut self, completion: crate::app::develop::autosave::Completion) {
-        // Whether or not the document still takes the result, the catalog may
-        // have the edit.
-        if let Some((catalog, photo)) = self.core.autosave.take_written()
-            && let Some(library) = &mut self.core.library
-            && library.session.catalog().location() == &catalog
-        {
-            library.edits_written(&[photo]);
-        }
-        let saved = completion.into_result();
-        let result = saved.as_ref().map(|_| ()).map_err(Clone::clone);
-        let Some(ticket) = self.core.autosave.take_ticket() else {
-            return;
-        };
-        if !self.core.document.edit.finish_save(ticket, result) {
-            return;
-        }
-        match saved {
-            Ok(p) => self.saved_to(&p),
-            Err(e) => self
-                .core
-                .messages
-                .fail_on(Topic::Save, format!("Edits not saved: {e}")),
-        }
+        self.core.background_saved_core(completion);
     }
     fn saved_to(&mut self, location: &CatalogLocation) {
-        self.core.messages.settle(Topic::Save);
-        let CatalogLocation::File(path) = location;
-        self.core.messages.note(format!(
-            "Saved {}",
-            path.file_name().unwrap_or_default().to_string_lossy()
-        ));
+        self.core.saved_to_core(location);
     }
     pub(in crate::app) fn effective_recipe(&self) -> Recipe {
         let mut r = if self.view.compare.renders_before_alone() {

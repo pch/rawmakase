@@ -85,14 +85,36 @@ pub mod merge_command;
 pub mod pano_command;
 #[cfg(feature = "egui")]
 pub(crate) mod window_platform;
-/// For `rawmakase system-info`: reports the Linux display server when built
-/// with the windowing frontend.
-pub fn linux_display_server() -> Option<diagnostics::Field> {
-    #[cfg(feature = "egui")]
-    {
-        window_platform::linux_display_server()
+/// Whether a Linux desktop session offers Wayland rather than X11, reading the
+/// environment through `var`. Kept on the binary/frontend side so
+/// `rawmakase-app` carries no Wayland/windowing references.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn wayland_in(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    let set = |name| var(name).is_some_and(|value| !value.is_empty());
+    set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET")
+}
+
+/// The Linux display server detected from the environment, read through `var`.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn display_server_in(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> diagnostics::Field {
+    let set = |name| var(name).is_some_and(|value| !value.is_empty());
+    if wayland_in(&var) {
+        diagnostics::Field::Value("Wayland".into())
+    } else if set("DISPLAY") {
+        diagnostics::Field::Value("X11".into())
+    } else {
+        diagnostics::Field::Unavailable("no display found")
     }
-    #[cfg(not(feature = "egui"))]
+}
+
+/// For `rawmakase system-info` and Report an Issue: reports the Linux display
+/// server (Wayland / X11) from the environment, or `None` on non-Linux hosts.
+pub fn linux_display_server() -> Option<diagnostics::Field> {
+    #[cfg(target_os = "linux")]
+    {
+        Some(display_server_in(|name| std::env::var_os(name)))
+    }
+    #[cfg(not(target_os = "linux"))]
     {
         None
     }
@@ -146,5 +168,55 @@ mod tests {
         if std::env::var_os("RAWMAKASE_PRETEND_VERSION").is_none() {
             assert_eq!(rawmakase_app::updates::config().current_version, release);
         }
+    }
+
+    fn env_vars(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> {
+        let vars: Vec<(String, std::ffi::OsString)> = vars
+            .iter()
+            .map(|(name, value)| (name.to_string(), std::ffi::OsString::from(value)))
+            .collect();
+        move |name| {
+            vars.iter()
+                .find(|(set, _)| set == name)
+                .map(|(_, value)| value.clone())
+        }
+    }
+
+    #[test]
+    fn either_variable_means_wayland() {
+        assert!(super::wayland_in(env_vars(&[(
+            "WAYLAND_DISPLAY",
+            "wayland-1"
+        )])));
+        assert!(super::wayland_in(env_vars(&[("WAYLAND_SOCKET", "3")])));
+    }
+
+    #[test]
+    fn without_them_it_is_x11() {
+        assert!(!super::wayland_in(env_vars(&[("DISPLAY", ":0")])));
+        assert!(!super::wayland_in(env_vars(&[
+            ("WAYLAND_DISPLAY", ""),
+            ("DISPLAY", ":0"),
+        ])));
+    }
+
+    #[test]
+    fn reports_wayland_x11_or_none() {
+        use crate::diagnostics::Field;
+        assert_eq!(
+            super::display_server_in(env_vars(&[
+                ("WAYLAND_DISPLAY", "wayland-1"),
+                ("DISPLAY", ":0"),
+            ])),
+            Field::Value("Wayland".into())
+        );
+        assert_eq!(
+            super::display_server_in(env_vars(&[("DISPLAY", ":0")])),
+            Field::Value("X11".into())
+        );
+        assert_eq!(
+            super::display_server_in(env_vars(&[])),
+            Field::Unavailable("no display found")
+        );
     }
 }

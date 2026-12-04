@@ -1,13 +1,24 @@
-//! Headless two-tier [`AppCore::tick`] orchestration (`HostState -> TickSchedule`)
+//! Headless two-tier [`AppCore::tick`] orchestration (`HostState -> TickOutcome`)
 //! usable by any desktop frontend (`egui`, native macOS AppKit/SwiftUI, or tests)
 //! with zero GUI crate dependencies.
 use crate::app::core::AppCore;
 use crate::app::shell::host::{HostState, TickSchedule};
 use crate::app::worker::Event;
 use crate::session::Module;
+use std::time::Instant;
+
+/// Result of one [`AppCore::tick`] call: the next host wake schedule plus any
+/// worker [`Event`]s drained from `self.rx` that were not consumed by
+/// [`AppCore`] (and must be handled by the driving frontend).
+pub struct TickOutcome {
+    pub schedule: TickSchedule,
+    pub events: Vec<Event>,
+}
+
 impl AppCore {
     /// Drives one headless desktop tick against `host`, returning when the host
-    /// next needs to wake [`AppCore`] even if no worker event arrives.
+    /// next needs to wake [`AppCore`] together with any frontend-bound worker
+    /// [`Event`]s not consumed directly by [`AppCore`].
     ///
     /// Two-tier scheduling:
     /// - **Ungated tier** runs on every tick (even when the window is occluded
@@ -15,15 +26,16 @@ impl AppCore {
     ///   autosave due check, freed-memory release, editable-build pacing, and
     ///   library sidecar writer polling.
     /// - **Visible tier** runs only when `host.visible` is `true`: preview
-    ///   polling, smart-collection and background-reader polling, import burst
-    ///   stacking, and update reply polling.
-    pub fn tick(&mut self, host: HostState) -> TickSchedule {
+    ///   polling, smart-collection and background-reader polling, and import
+    ///   burst stacking.
+    pub fn tick(&mut self, host: HostState) -> TickOutcome {
         let prev_now = self.begin_tick(host);
-        let _unhandled = self.tick_ungated_core(host);
+        let events = self.tick_ungated_core(host);
         if host.visible {
-            self.tick_visible_core();
+            self.tick_visible_core(true, false, false);
         }
-        self.end_tick(prev_now, host.now)
+        let schedule = self.end_tick(prev_now, host.now);
+        TickOutcome { schedule, events }
     }
 
     /// Ungated core tick tier. Returns any frontend-bound worker [`Event`]s
@@ -32,12 +44,8 @@ impl AppCore {
         let remaining = self.drain_core_events();
         let _ = self.tick_gestures_core(host);
         self.sync_undo_core();
-        self.autosave_core_at(host.now);
-        if let Some(after) = self.poll_freed(host.now) {
-            self.schedule_after(after);
-        }
-        let pace = self.core_preview_pace(false);
-        self.editable_builds.set_pace(pace);
+        let _ = self.autosave_core_at(host.now);
+        self.tick_ungated_maintenance(host.now, false);
         if let Some(library) = self.library.as_mut() {
             library.poll_sidecar_writer();
             self.messages.absorb(&mut library.messages);
@@ -45,12 +53,32 @@ impl AppCore {
         remaining
     }
 
-    /// Visible core tick tier: polls Library previews, smart collections,
-    /// background metadata/capture/checksum readers, and import burst stacking.
-    pub fn tick_visible_core(&mut self) {
-        let busy = self.session.checksums_paused || self.core_work_pauses_checksums();
-        let pace = self.core_preview_pace(false);
-        let stack_bursts = self.module == Module::Library
+    /// Shared ungated maintenance run by both [`Self::tick_ungated_core`] and
+    /// frontend tick loops: releases freed allocator memory once CPU work goes
+    /// quiet and updates editable-preview build pacing.
+    pub fn tick_ungated_maintenance(&mut self, now: Instant, extra_slow_previews: bool) {
+        if let Some(after) = self.poll_freed(now) {
+            self.schedule_after(after);
+        }
+        let pace = self.core_preview_pace(extra_slow_previews);
+        self.editable_builds.set_pace(pace);
+    }
+
+    /// Visible core tick tier: updates checksum pause and preview pace, polls
+    /// Library previews/background readers, and runs import burst stacking when
+    /// `stack_bursts_allowed` is true and no modal/busy work blocks it.
+    pub fn tick_visible_core(
+        &mut self,
+        stack_bursts_allowed: bool,
+        extra_pauses_checksums: bool,
+        extra_slow_previews: bool,
+    ) {
+        let busy = self.session.checksums_paused
+            || extra_pauses_checksums
+            || self.core_work_pauses_checksums();
+        let pace = self.core_preview_pace(extra_slow_previews);
+        let stack_bursts = stack_bursts_allowed
+            && self.module == Module::Library
             && !self.activity.is_busy()
             && !self.close.is_confirming_work();
         if let Some(library) = self.library.as_mut() {
@@ -78,6 +106,7 @@ mod tests {
     use crate::app::shell::commands_core::CoreCommandOutcome;
     use crate::app::shell::host::{DialogRunner, HostDialogResult, HostState, Wake};
     use crate::app::shell::undo_core::UndoStepOutcome;
+    use crate::app::work_core::Flushed;
     use crate::app::worker::{Loader, RenderBackend, reference_loader, renderer_with_backend};
     use crate::catalog::Catalog;
     use crate::catalog_session::CatalogSession;
@@ -190,40 +219,65 @@ mod tests {
         let start = Instant::now();
         let (mut core, _wakes) = headless_core(start);
 
-        // 1. Open catalog headlessly via CatalogReady event through tick()
-        let opened = CatalogSession::open(&catalog_path.into())?;
+        // 1. Core events are consumed while frontend events (like CatalogReady)
+        // are returned intact by tick(), never silently discarded.
+        let opened = CatalogSession::open(&catalog_path.clone().into())?;
         let ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+        core.tx
+            .send(Event::CatalogWorking("Opening catalog…".into()))
+            .map_err(|_| anyhow::anyhow!("send failed"))?;
         core.tx
             .send(Event::CatalogReady(Ok(Box::new(ready))))
             .map_err(|_| anyhow::anyhow!("send failed"))?;
-        let _schedule = core.tick(HostState::occluded(start));
+        let tick = core.tick(HostState::occluded(start));
+        assert_eq!(core.catalog_work(), Some("Opening catalog…"));
+        assert_eq!(tick.events.len(), 1);
+        match tick.events.into_iter().next().unwrap() {
+            Event::CatalogReady(Ok(ready)) => {
+                core.set_catalog_work(None);
+                let lib = core.install_ready_catalog(*ready);
+                core.replace_library_core(lib);
+            }
+            other => panic!(
+                "unexpected event returned from tick: {:?}",
+                std::mem::discriminant(&other)
+            ),
+        }
         let library = core.library.as_ref().expect("catalog installed headlessly");
         assert_eq!(library.session.photos().len(), 2);
         let first = library.session.photos()[0].id;
+        let second = library.session.photos()[1].id;
         assert_eq!(library.selected(), Some(first));
 
-        // 2. Headless Library metadata edit + command + undo/redo
+        // 2. Headless Library metadata edit + explicit target.photo_id + undo/redo
         let res = core.execute_core_operation(Command {
             operation: Operation::Metadata {
                 edit: Edit::Rating(4),
                 advance: false,
             },
-            target: Target::default(),
+            target: Target {
+                photo_id: Some(second),
+                ..Target::default()
+            },
         });
         assert!(matches!(res, CoreCommandOutcome::Handled(Ok(_))));
         assert_eq!(
             core.library.as_ref().unwrap().photo(first).unwrap().rating,
+            0
+        );
+        assert_eq!(
+            core.library.as_ref().unwrap().photo(second).unwrap().rating,
             4
         );
         assert!(core.can_undo_core());
         assert_eq!(core.step_undo_core(false), UndoStepOutcome::Applied);
         assert_eq!(
-            core.library.as_ref().unwrap().photo(first).unwrap().rating,
+            core.library.as_ref().unwrap().photo(second).unwrap().rating,
             0
         );
         assert_eq!(core.step_undo_core(true), UndoStepOutcome::Applied);
         assert_eq!(
-            core.library.as_ref().unwrap().photo(first).unwrap().rating,
+            core.library.as_ref().unwrap().photo(second).unwrap().rating,
             4
         );
 
@@ -258,6 +312,15 @@ mod tests {
         assert!(!applied, "stale EditDraft must not overwrite newer edit");
         assert_eq!(core.document.edit.recipe().exposure, 1.25);
 
+        // Replacing the catalog safely closes any open Develop document so
+        // stale catalog_photo ids can never target the new catalog.
+        core.document.catalog_photo = Some(first);
+        let opened2 = CatalogSession::open(&catalog_path.into())?;
+        let lib2 =
+            core.install_ready_catalog(crate::app::catalog::types::ReadyCatalog::new(opened2));
+        core.replace_library_core(lib2);
+        assert_eq!(core.document.catalog_photo, None);
+
         // Timed gesture schedules exact deadline via two-tier tick(HostState)
         let deadline = start + Duration::from_millis(250);
         let (g_changed, _) = core.edit_gesture_core(
@@ -267,12 +330,13 @@ mod tests {
             |r| r.contrast = 20.0,
         );
         assert!(g_changed);
-        let sched = core.tick(HostState::visible_at(start + Duration::from_millis(50)));
+        let tick = core.tick(HostState::visible_at(start + Duration::from_millis(50)));
         assert!(
-            sched
+            tick.schedule
                 .next_deadline
                 .is_some_and(|d| d <= Duration::from_millis(200)),
-            "expected timed gesture wake <= 200ms, got {sched:?}"
+            "expected timed gesture wake <= 200ms, got {:?}",
+            tick.schedule
         );
         // Advance past deadline -> gesture finishes and joins undo log
         let _ = core.tick(HostState::visible_at(deadline + Duration::from_millis(10)));
@@ -280,11 +344,13 @@ mod tests {
         assert_eq!(core.step_undo_core(false), UndoStepOutcome::Applied);
         assert_eq!(core.document.edit.recipe().contrast, 0.0);
 
-        // 5. Clean headless shutdown
-        let waited = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
+        // 5. Clean headless shutdown reporting both waited and flushed state
+        let exit = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
+        assert_eq!(exit.flushed, Flushed::Saved);
         assert_eq!(
-            waited.detached, 0,
-            "all core workers stopped cleanly: {waited:?}"
+            exit.waited.detached, 0,
+            "all core workers stopped cleanly: {:?}",
+            exit.waited
         );
         Ok(())
     }

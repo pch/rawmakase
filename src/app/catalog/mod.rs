@@ -1245,14 +1245,10 @@ impl Editor {
     /// tools and selection go with it. Opening another photo instead goes through
     /// `load_raw`, whose new load supersedes this one's.
     pub(in crate::app) fn close_document(&mut self) {
-        self.core.messages.document_closed();
         self.selection.clear_document();
         self.ai_remove.clear_document();
-        self.clear_gesture_holds();
-        self.core.document.close();
+        self.core.close_document_core();
         self.preview.clear_document();
-        self.core.presets.clear_document();
-        self.core.looks.clear_document();
         self.view.clear_document();
     }
     /// Asks before Read Metadata from Files, as Lightroom does: it replaces

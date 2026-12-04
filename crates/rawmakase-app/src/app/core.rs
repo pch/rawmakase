@@ -1,12 +1,14 @@
-//! UI-free core state and infrastructure owned by `Editor`.
+//! Headless desktop core state and orchestration (`AppCore`).
 //!
-//! `AppCore` holds the non-drawing state that is independent of `egui`,
-//! `eframe`, `winit`, `rfd` and window-platform code: host clock and schedule
-//! coordination, close guard, dialog runner, keyboard bindings, environment
-//! services and plain CPU-buffer background workers. As subsequent decoupling
-//! phases free additional subsystems from `egui`, their state and
-//! orchestration move onto `AppCore` inside the `deps-app-core` closure
-//! ratchet.
+//! `AppCore` holds the non-drawing desktop state, workers, and shared core
+//! operations independent of `egui`, `eframe`, `winit`, `rfd` and
+//! window-platform code: `LibraryCore`, `Document`/`EditSession`, Develop edit
+//! entry points, autosave/flush, core work/shutdown dispatch, core undo/command
+//! handlers, host clock/schedule coordination, close guard, dialog runner,
+//! keyboard bindings, extensions host runtime, environment services, and
+//! CPU/GPU-lease background workers. Frontends (`Editor` in `rawmakase`, or a
+//! future native macOS frontend) wrap `AppCore` and add view state, presentation
+//! adapters, and modal/dialog workflows.
 use crate::ai_denoise::Service as AiDenoiseService;
 use crate::app::activity::Activity;
 use crate::app::develop::ai_denoise_state::CachedLoad;

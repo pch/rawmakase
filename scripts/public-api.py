@@ -32,9 +32,11 @@ FEATURES = "ai-denoise,gpu-vulkan"
 ROOT = Path(__file__).resolve().parent.parent
 LISTING = ROOT / "crates/rawmakase-core/public-api.txt"
 APP_LISTING = ROOT / "crates/rawmakase-app/public-api.txt"
-# Budget ceiling for `rawmakase-app`'s owned public items; shrink as internal
-# submodules tighten behind narrow frontend adapters.
-APP_ITEM_BUDGET = 4200
+# Budget ceiling for `rawmakase-app`'s owned public items; tightened to the
+# measured count (+ small cross-platform margin for OS-specific `platform`
+# items) so it acts as a ratchet as internal submodules narrow behind frontend
+# adapters.
+APP_ITEM_BUDGET = 4150
 # A path into a crate under the library, as rustdoc prints a re-exported type.
 FOREIGN = re.compile(r"\b((?:rawmakase_(?!core\b)[a-z_]+|wgpu[a-z_]*)(?:::[A-Za-z0-9_]+)+)")
 FORBIDDEN_APP_API_PREFIXES = (
@@ -90,6 +92,20 @@ def _nightly_rustdoc_cmd() -> tuple[list[str], dict[str, str]]:
     return ["cargo", f"+{NIGHTLY}", "rustdoc"], env
 
 
+def _target_dir(env: dict[str, str]) -> Path:
+    if env.get("CARGO_TARGET_DIR"):
+        return Path(env["CARGO_TARGET_DIR"])
+    out = subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
+        check=True,
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return Path(json.loads(out)["target_directory"])
+
+
 def app_api_snapshot() -> tuple[str, int, list[str]]:
     cmd, env = _nightly_rustdoc_cmd()
     subprocess.run(
@@ -100,7 +116,7 @@ def app_api_snapshot() -> tuple[str, int, list[str]]:
         env=env,
         stdout=subprocess.DEVNULL,
     )
-    doc_json = ROOT / "target" / "doc" / "rawmakase_app.json"
+    doc_json = _target_dir(env) / "doc" / "rawmakase_app.json"
     data = json.loads(doc_json.read_text(encoding="utf-8"))
     root_item = data["index"][str(data["root"])]
     lines = []

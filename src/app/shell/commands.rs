@@ -64,9 +64,6 @@ impl Editor {
             || self.smart_editor_open()
             || self.collection_dialog_open()
     }
-    fn check_target(&self, target: &Target) -> Result<()> {
-        self.core.check_target_core(target)
-    }
     fn require_presets(&self) -> Result<()> {
         self.core.require_presets_core()
     }
@@ -258,21 +255,7 @@ impl Editor {
             }
             _ => {}
         }
-        let library_metadata = self.core.module == Module::Library
-            && matches!(operation, Operation::Action(a) if a.metadata().is_some());
-        let mut checked = target.clone();
-        if library_metadata && let Some(id) = target.photo_id {
-            if !self
-                .core
-                .library
-                .as_ref()
-                .is_some_and(|l| l.photo(id).is_some())
-            {
-                return Err(Error::new("not_found", "No catalog photo has this ID"));
-            }
-            checked.photo_id = None;
-        }
-        self.check_target(&checked)?;
+        self.core.check_command_target_core(&operation, &target)?;
         if self.core.activity.is_busy() || self.command_modal() {
             return Err(Error::new(
                 "busy",
@@ -401,14 +384,9 @@ impl Editor {
             }
             Operation::Open(photo) => return self.command_open(photo),
             Operation::Search(text) => {
-                let mut library = self
-                    .library_host()
-                    .ok_or_else(|| Error::new("no_catalog", "No catalog is open"))?;
-                let mut layout = library.layout();
-                layout.query = text.clone();
-                layout.filters_off = false;
-                library.apply_layout(&layout);
-                return Ok(Outcome::Search { query: text });
+                let outcome = self.core.command_search_core(text)?;
+                let _ = self.library_host();
+                return Ok(outcome);
             }
             Operation::Module(develop) => return self.command_module(develop),
             Operation::Navigate(step) => return self.command_navigate(step),
@@ -735,27 +713,28 @@ impl Editor {
         photo: Option<PhotoId>,
         advance: bool,
     ) -> Result<()> {
-        let is_library = self.core.module == Module::Library;
-        let id = photo.or(if is_library {
-            None
-        } else {
-            self.core.document.catalog_photo
-        });
-        let (next, mut messages) = {
-            let mut library = self
-                .library_host()
-                .ok_or_else(|| Error::new("no_catalog", "No catalog is open"))?;
-            let next = if let Some(id) = id {
-                library.edit_metadata(id, edit, advance)
-            } else if is_library {
-                library.edit_shown(edit, advance).map(|_| None)
-            } else {
-                return Err(Error::new("no_document", "No catalog photo is open"));
-            };
-            let next = next.map_err(|e| Error::new("save_failed", e.to_string()))?;
-            (next, std::mem::take(&mut library.messages))
+        let (id, next) = match self
+            .core
+            .command_metadata_core(edit.clone(), photo, advance)?
+        {
+            crate::app::shell::commands_core::CoreMetadataOutcome::Applied { target, next } => {
+                let _ = self.library_host();
+                (target, next)
+            }
+            crate::app::shell::commands_core::CoreMetadataOutcome::NeedsFrontend => {
+                let mut messages = {
+                    let mut library = self
+                        .library_host()
+                        .ok_or_else(|| Error::new("no_catalog", "No catalog is open"))?;
+                    library
+                        .edit_shown(edit, advance)
+                        .map_err(|e| Error::new("save_failed", e.to_string()))?;
+                    std::mem::take(&mut library.messages)
+                };
+                self.core.messages.absorb(&mut messages);
+                (None, None)
+            }
         };
-        self.core.messages.absorb(&mut messages);
         self.sync_undo();
         // The Library shows the photo made active itself; Develop follows it
         // when the edit advanced or the filter hid the photo open.
@@ -797,54 +776,27 @@ impl Editor {
         }
     }
     fn command_navigate(&mut self, step: i32) -> Result<Outcome> {
-        let library = self
-            .core
-            .library
-            .as_ref()
-            .ok_or_else(|| Error::new("no_catalog", "No catalog is open"))?;
-        let current = if self.core.module == Module::Library {
-            library.selected()
-        } else {
-            self.core.document.catalog_photo
-        };
-        let next = current
-            .and_then(|id| {
-                if self.core.module == Module::Library {
-                    library.navigate(id, step)
-                } else {
-                    self.develop_step(id, step)
-                }
-            })
-            .ok_or_else(|| Error::new("end_of_list", "No next photo in this direction"))?;
         if self.core.module == Module::Library {
-            self.core
-                .library
-                .as_mut()
-                .expect("checked above")
-                .make_active(next);
-            return Ok(Outcome::Empty);
+            return self.core.command_navigate_library_core(step);
         }
+        if self.core.library.is_none() {
+            return Err(Error::new("no_catalog", "No catalog is open"));
+        }
+        let next = self
+            .core
+            .document
+            .catalog_photo
+            .and_then(|id| self.develop_step(id, step))
+            .ok_or_else(|| Error::new("end_of_list", "No next photo in this direction"))?;
         self.command_open(PhotoTarget::Id(next))
     }
     fn command_open(&mut self, target: PhotoTarget) -> Result<Outcome> {
+        let id = self.core.resolve_photo_target(target)?;
         let library = self
             .core
             .library
             .as_ref()
             .ok_or_else(|| Error::new("no_catalog", "No catalog is open"))?;
-        let id = match target {
-            PhotoTarget::Id(id) => id,
-            PhotoTarget::Name(name) => match find_photos(library.session.photos(), &name)[..] {
-                [] => return Err(Error::new("not_found", "No photo matches this name")),
-                [photo] => photo.id,
-                ref many => {
-                    return Err(Error::new(
-                        "ambiguous",
-                        format!("{} photos match; use a catalog ID", many.len()),
-                    ));
-                }
-            },
-        };
         let photo = library
             .photo(id)
             .cloned()
@@ -877,40 +829,6 @@ impl Editor {
 fn lists_photo(p: &Photo, query: &str, captured: Option<&str>) -> bool {
     (query.is_empty() || p.filename.to_lowercase().contains(query))
         && captured.is_none_or(|day| p.captured.starts_with(day))
-}
-
-/// The photos a name stands for: the filename or the path, in any case, with or
-/// without the extension; else the ones whose name contains it. A master wins
-/// over its virtual copies, which share its filename.
-fn find_photos<'a>(photos: &'a [Photo], name: &str) -> Vec<&'a Photo> {
-    let wanted = name.trim().to_lowercase();
-    let by_path = wanted.contains(['/', '\\']);
-    let text = |p: &Photo| {
-        if by_path {
-            p.path.to_string_lossy().to_lowercase()
-        } else {
-            p.filename.to_lowercase()
-        }
-    };
-    let stem = |p: &Photo| {
-        std::path::Path::new(&text(p))
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-    };
-    let pick = |matching: &dyn Fn(&Photo) -> bool| -> Vec<&'a Photo> {
-        let all: Vec<&Photo> = photos.iter().filter(|p| matching(p)).collect();
-        let masters: Vec<&Photo> = all.iter().copied().filter(|p| p.master.is_none()).collect();
-        if masters.is_empty() { all } else { masters }
-    };
-    if wanted.is_empty() {
-        return Vec::new();
-    }
-    let exact = pick(&|p| text(p) == wanted || (!by_path && stem(p).as_deref() == Some(&wanted)));
-    if exact.is_empty() {
-        pick(&|p| text(p).contains(&wanted))
-    } else {
-        exact
-    }
 }
 
 #[cfg(test)]

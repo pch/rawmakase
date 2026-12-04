@@ -55,6 +55,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
 ALLOWED = ROOT / "scripts" / "deps-allowed.txt"
 CLOSURES = ROOT / "scripts" / "deps-closures.txt"
+APP_ALLOWED = ROOT / "scripts" / "deps-app-allowed.txt"
+APP_CLOSURES = ROOT / "scripts" / "deps-app-closures.txt"
 CRATE_RULES = ROOT / "scripts" / "deps-crates.txt"
 APP_CORE = ROOT / "scripts" / "deps-app-core.txt"
 
@@ -252,10 +254,10 @@ def test_spans(code):
     return [(m.start(), attributed_end(code, m.end())) for m in TEST_ATTRIBUTE.finditer(code)]
 
 
-def test_module_files():
+def test_module_files(src_dir=SRC):
     """Files declared as `#[cfg(test)] mod name;`, and directories under them."""
     paths = set()
-    for path in SRC.rglob("*.rs"):
+    for path in src_dir.rglob("*.rs"):
         code = read_stripped(path)
         parent = path.parent if path.name in ("mod.rs", "lib.rs", "main.rs") else path.with_suffix("")
         declaration = r"(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;"
@@ -271,18 +273,18 @@ def is_test_file(path, test_paths):
     return any(path == t or t in path.parents for t in test_paths)
 
 
-def top_level_modules():
-    """Modules declared in src/lib.rs, which are the nodes of the graph."""
-    code = strip_comments_and_literals((SRC / "lib.rs").read_text(encoding="utf-8"))
+def top_level_modules(src_dir=SRC):
+    """Modules declared in `src_dir/lib.rs`, which are the nodes of the graph."""
+    code = strip_comments_and_literals((src_dir / "lib.rs").read_text(encoding="utf-8"))
     return sorted(re.findall(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;", code, re.M))
 
 
-def crate_modules():
-    """Modules src/lib.rs re-exports from the workspace's crates (`pub use
+def crate_modules(src_dir=SRC):
+    """Modules `src_dir/lib.rs` re-exports from the workspace's crates (`pub use
     rawmakase_engine::develop;`, or a whole crate, `use rawmakase_editing as
     edit_session;`). Cargo builds those crates on their own, so they are no nodes
     of the allow-listed graph, but closure rules may still forbid them."""
-    code = strip_comments_and_literals((SRC / "lib.rs").read_text(encoding="utf-8"))
+    code = strip_comments_and_literals((src_dir / "lib.rs").read_text(encoding="utf-8"))
     names = []
     for m in re.finditer(r"^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+rawmakase_\w+\s*(?:::\s*(\{[^}]*\}|\w+)|as\s+(\w+))\s*;", code, re.M):
         names += re.findall(r"\w+", m.group(1) or m.group(2))
@@ -332,15 +334,15 @@ ROOT_PATH = re.compile(r"(?<![\w$])crate\s*::\s*(?:(?P<group>\{)|(?P<name>\w+))"
 SUPER_PATH = re.compile(r"(?<![\w:])(?P<supers>(?:super\s*::\s*)+)(?:(?P<group>\{)|(?P<name>\w+))")
 
 
-def production_edges(with_crates=False):
+def production_edges(with_crates=False, src_dir=SRC, root=ROOT):
     """{(from, to): [site, ...]} for every production use of another module, and
     with `with_crates` of a module re-exported from a workspace crate."""
-    modules = set(top_level_modules())
-    targets = modules | set(crate_modules()) if with_crates else modules
-    test_paths = test_module_files()
+    modules = set(top_level_modules(src_dir))
+    targets = modules | set(crate_modules(src_dir)) if with_crates else modules
+    test_paths = test_module_files(src_dir)
     edges = defaultdict(list)
-    for path in sorted(SRC.rglob("*.rs")):
-        parts = path.relative_to(SRC).with_suffix("").parts
+    for path in sorted(src_dir.rglob("*.rs")):
+        parts = path.relative_to(src_dir).with_suffix("").parts
         if parts[-1] == "mod":
             parts = parts[:-1]
         source = parts[0]
@@ -361,7 +363,7 @@ def production_edges(with_crates=False):
             if any(start <= position < end for start, end in excluded):
                 continue
             line = code.count("\n", 0, position) + 1
-            edges[(source, target)].append(f"{path.relative_to(ROOT)}:{line}")
+            edges[(source, target)].append(f"{path.relative_to(root)}:{line}")
     return edges
 
 
@@ -400,8 +402,8 @@ def edge_line(edge):
     return f"{edge[0]} -> {edge[1]}"
 
 
-def read_allowed():
-    lines = ALLOWED.read_text(encoding="utf-8").splitlines()
+def read_allowed(path=ALLOWED):
+    lines = path.read_text(encoding="utf-8").splitlines()
     entries = [line.split("#")[0].strip() for line in lines]
     return {tuple(part.strip() for part in e.split("->")) for e in entries if e}
 
@@ -420,9 +422,9 @@ def reaches(edges, module):
     return seen
 
 
-def read_closures():
-    """(module, forbidden modules) from deps-closures.txt: `catalog never raw develop`."""
-    return read_rules(CLOSURES)
+def read_closures(path=CLOSURES):
+    """(module, forbidden modules) from a closures file: `catalog never raw develop`."""
+    return read_rules(path)
 
 
 def path_to(edges, source, target):
@@ -444,13 +446,13 @@ def path_to(edges, source, target):
     return " -> ".join(reversed(chain))
 
 
-def check_closures(edges):
+def check_closures(edges, src_dir=SRC, closures_path=CLOSURES, root=ROOT):
     broken = 0
-    known = set(top_level_modules()) | set(crate_modules())
-    for module, forbidden in read_closures():
+    known = set(top_level_modules(src_dir)) | set(crate_modules(src_dir))
+    for module, forbidden in read_closures(closures_path):
         for name in [module, *forbidden]:
             if name not in known:
-                print(f"{CLOSURES.relative_to(ROOT)} names {name}, which is no top-level module")
+                print(f"{closures_path.relative_to(root)} names {name}, which is no top-level module")
                 broken += 1
         reached = reaches(edges, module)
         for other in forbidden:
@@ -1781,6 +1783,14 @@ def check_app_crate(root=ROOT, report_errors=True):
                     errors.append(
                         f"{rel}:{line}: rawmakase-app must not use GUI crate `{segs[0]}`"
                     )
+                if segs and segs[0] == "rawmakase_core":
+                    errors.append(
+                        f"{rel}:{line}: rawmakase-app must not use embedding library `rawmakase_core`"
+                    )
+                if len(segs) >= 2 and segs[0] == "rawmakase_cli" and segs[1] in ("render_command", "commands"):
+                    errors.append(
+                        f"{rel}:{line}: rawmakase-app must not use `rawmakase_cli::{segs[1]}`"
+                    )
                 if "window_platform" in segs:
                     errors.append(
                         f"{rel}:{line}: rawmakase-app must not reference `window_platform`"
@@ -1795,6 +1805,11 @@ def check_app_crate(root=ROOT, report_errors=True):
                 errors.append(
                     f"{rel}:{line}: rawmakase-app must not reach GUI crate `{m.group(1)}`"
                 )
+        for m in re.finditer(r"\brawmakase_core\b|\brawmakase_cli\s*::\s*(?:render_command|commands)\b", inline_code):
+            line = inline_code.count("\n", 0, m.start()) + 1
+            errors.append(
+                f"{rel}:{line}: rawmakase-app must not reach `{m.group(0)}`"
+            )
         for m in re.finditer(r"\bwindow_platform\b", inline_code):
             line = inline_code.count("\n", 0, m.start()) + 1
             errors.append(
@@ -1814,6 +1829,37 @@ def check_app_crate(root=ROOT, report_errors=True):
                 errors.append(
                     f"{rel}:{line}: rawmakase-app::session must not reach crate `{m.group(1)}`"
                 )
+    # Enforce top-level module layering, cycles, and closures inside `crates/rawmakase-app/src/`.
+    app_allowed = root / "scripts" / "deps-app-allowed.txt"
+    app_closures = root / "scripts" / "deps-app-closures.txt"
+    if (app_src / "lib.rs").is_file() and app_allowed.is_file() and app_closures.is_file():
+        app_edges = production_edges(with_crates=False, src_dir=app_src, root=root)
+        allowed = read_allowed(app_allowed)
+        for edge in sorted(set(app_edges) - allowed):
+            sites = ", ".join(app_edges[edge][:3])
+            errors.append(
+                f"rawmakase-app: new dependency {edge_line(edge)} ({sites}); not in {app_allowed.relative_to(root)}"
+            )
+        for edge in sorted(allowed - set(app_edges)):
+            errors.append(
+                f"rawmakase-app: {edge_line(edge)} is no longer used: delete it from {app_allowed.relative_to(root)}"
+            )
+        for component in cycles(app_edges):
+            errors.append("rawmakase-app: cycle between " + ", ".join(component))
+        app_edges_with_crates = production_edges(with_crates=True, src_dir=app_src, root=root)
+        known = set(top_level_modules(app_src)) | set(crate_modules(app_src))
+        for module, forbidden in read_closures(app_closures):
+            for name in [module, *forbidden]:
+                if name not in known:
+                    errors.append(
+                        f"{app_closures.relative_to(root)} names {name}, which is no top-level module in rawmakase-app"
+                    )
+            reached = reaches(app_edges_with_crates, module)
+            for other in forbidden:
+                if other in reached:
+                    errors.append(
+                        f"rawmakase-app: {module} must not reach {other}, but does: {path_to(app_edges_with_crates, module, other)}"
+                    )
     if report_errors:
         for err in errors:
             print(err)

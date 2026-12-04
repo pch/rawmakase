@@ -8,43 +8,6 @@ pub(crate) mod menu;
 pub(crate) mod quit;
 pub(crate) mod titlebar;
 
-/// Whether winit opens windows through Wayland rather than X11 on Linux, for
-/// the system report, reading the environment through `var`: it does whenever
-/// the session offers Wayland, by either variable.
-#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
-pub(crate) fn wayland_in(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
-    let set = |name| var(name).is_some_and(|value| !value.is_empty());
-    set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET")
-}
-
-/// The Linux display server winit opens windows through, read from `var`.
-#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
-pub(crate) fn display_server_in(
-    var: impl Fn(&str) -> Option<std::ffi::OsString>,
-) -> crate::diagnostics::Field {
-    let set = |name| var(name).is_some_and(|value| !value.is_empty());
-    if wayland_in(&var) {
-        crate::diagnostics::Field::Value("Wayland".into())
-    } else if set("DISPLAY") {
-        crate::diagnostics::Field::Value("X11".into())
-    } else {
-        crate::diagnostics::Field::Unavailable("no display found")
-    }
-}
-
-/// The current Linux display server for [`crate::diagnostics::System::probe_with_display`],
-/// or `None` on non-Linux platforms.
-pub(crate) fn linux_display_server() -> Option<crate::diagnostics::Field> {
-    #[cfg(target_os = "linux")]
-    {
-        Some(display_server_in(|name| std::env::var_os(name)))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
-}
-
 /// The Windows taskbar uses the window class icon. eframe sets the title-bar
 /// icon with `WM_SETICON` and leaves the class on the generic application icon.
 #[cfg(windows)]
@@ -87,55 +50,5 @@ pub(crate) fn taskbar_icon(window: &impl winit::raw_window_handle::HasWindowHand
     };
     if applied {
         SET.store(true, Ordering::Relaxed);
-    }
-}
-
-#[cfg(test)]
-mod wayland_tests {
-    use super::{display_server_in, wayland_in};
-    use crate::diagnostics::Field;
-    use std::ffi::OsString;
-
-    fn env(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
-        let vars: Vec<(String, OsString)> = vars
-            .iter()
-            .map(|(name, value)| (name.to_string(), OsString::from(value)))
-            .collect();
-        move |name| {
-            vars.iter()
-                .find(|(set, _)| set == name)
-                .map(|(_, value)| value.clone())
-        }
-    }
-
-    #[test]
-    fn either_variable_means_wayland() {
-        assert!(wayland_in(env(&[("WAYLAND_DISPLAY", "wayland-1")])));
-        assert!(wayland_in(env(&[("WAYLAND_SOCKET", "3")])));
-    }
-
-    #[test]
-    fn without_them_it_is_x11() {
-        assert!(!wayland_in(env(&[("DISPLAY", ":0")])));
-        assert!(!wayland_in(env(&[
-            ("WAYLAND_DISPLAY", ""),
-            ("DISPLAY", ":0")
-        ])));
-    }
-
-    #[test]
-    fn reports_wayland_x11_or_none() {
-        assert_eq!(
-            display_server_in(env(&[("WAYLAND_DISPLAY", "wayland-1"), ("DISPLAY", ":0")])),
-            Field::Value("Wayland".into())
-        );
-        assert_eq!(
-            display_server_in(env(&[("DISPLAY", ":0")])),
-            Field::Value("X11".into())
-        );
-        assert_eq!(
-            display_server_in(env(&[])),
-            Field::Unavailable("no display found")
-        );
     }
 }

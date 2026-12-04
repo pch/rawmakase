@@ -373,9 +373,8 @@ impl EditableBuilds {
             .get_or_insert_with(|| Builder::start(copies, pace, move || wake()))
     }
     /// The pace photos start at from now on: the edited previews'
-    /// ([`Editor::preview_pace`]). The photo under way finishes at its own.
-    ///
-    /// [`Editor::preview_pace`]: crate::app::core::AppCore::core_preview_pace
+    /// ([`AppCore::core_preview_pace`](crate::app::core::AppCore::core_preview_pace)).
+    /// The photo under way finishes at its own.
     pub fn set_pace(&mut self, pace: Pace) {
         if self.pace == pace {
             return;

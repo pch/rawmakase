@@ -5,9 +5,10 @@
 //! workers, two-tier [`AppCore::tick`], extension host orchestration, command
 //! and undo cores, catalog session persistence, HDR/panorama merge pipelines,
 //! diagnostics, update checks and window-free platform services — with zero
-//! GUI, windowing or `egui` dependencies. Any desktop frontend (`egui` on
-//! Linux/Windows/macOS, or a native macOS Swift/AppKit frontend) drives
-//! [`AppCore`] through plain `&mut` methods and [`AppCore::tick`].
+//! Any desktop frontend (`egui` on Linux/Windows/macOS, or a native macOS
+//! Swift/AppKit frontend) drives [`AppCore`] through plain `&mut` methods and
+//! [`AppCore::tick`] (returning the next `TickSchedule` alongside any unhandled
+//! frontend events).
 
 // Re-export lower workspace domain crates at the crate root so paths stay
 // consistent across the workspace.
