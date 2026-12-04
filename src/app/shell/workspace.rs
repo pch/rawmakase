@@ -652,6 +652,8 @@ impl Editor {
         self.end_peek_not_drawn();
         // As the toolbar's Before button, held.
         self.end_before_peek_not_drawn();
+        // The Profile menu went with the adjustments, its preview showing.
+        self.end_menu_profile_hover_not_drawn();
         if self.chrome.hidden(self.module) {
             title_bar_pad(ui);
         }
@@ -1412,6 +1414,7 @@ impl Editor {
             self.view.alt_view = None;
             self.presets.preview = None;
             self.looks.hover = None;
+            self.looks.menu_hover = None;
             self.schedule();
         }
         // On the photo's backdrop with Develop's margin, under the toolbar.

@@ -4,6 +4,8 @@ RAWmakase renders with profiles from its own library and files the user explicit
 
 ## Import and select
 
+Resting the pointer on a profile in the Develop Profile menu for a moment shows the photo with it, as resting on a tile in the Looks tab does; the edit changes only when you click. The **Browse looks** button beside the menu opens the Looks tab, and folds it away when it already shows.
+
 ### Community camera profiles
 
 RAWmakase knows of free camera profiles other projects made for 72 camera bodies
@@ -241,7 +243,7 @@ The existing bounded DCP implementation continues to support imported camera-mat
 
 ## Profile Amount
 
-The **Amount** slider under the profile is Lightroom's Profile Amount, 0–200%. It is enabled for looks that support it and shown dimmed at 100% for every other profile, as in Lightroom; choosing a profile sets it back to 100%. It reads and writes `crs:Look`'s `Amount` in XMP sidecars, presets and Lightroom catalogs, travels with the Treatment & Profile group in Copy, Paste, Sync and presets, and is its own History step. Amounts outside 0–200% in imported edits are reported and render at 100%.
+The **Amount** slider under the profile is Lightroom's Profile Amount, 0–200%. It shows for looks that support it and is hidden for every other profile, where Lightroom shows it dimmed at 100%; choosing a profile sets it back to 100%. It reads and writes `crs:Look`'s `Amount` in XMP sidecars, presets and Lightroom catalogs, travels with the Treatment & Profile group in Copy, Paste, Sync and presets, and is its own History step. Amounts outside 0–200% in imported edits are reported and render at 100%.
 
 The rule was measured with Camera Raw 18.7 on the synthetic chart and seven synthetic looks (`tests/corpus/looks`, written by `scripts/corpus/synthetic-looks.py`), each isolating one part, at 0, 50, 100, 150 and 200%:
 

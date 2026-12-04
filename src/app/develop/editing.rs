@@ -292,6 +292,7 @@ impl Editor {
         self.presets.preview = None;
         self.presets.hover = None;
         self.looks.hover = None;
+        self.looks.menu_hover = None;
     }
 }
 

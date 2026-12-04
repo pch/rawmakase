@@ -77,28 +77,36 @@ pub(in crate::app) fn layout<'a>(
 }
 
 /// The profiles in the Profile menu, choosing into `selected`. A group's submenu
-/// is in bold when the profile chosen is in it.
+/// is in bold when the profile chosen is in it. Returns the profile under the
+/// pointer, if any, for the photo to preview.
 pub(super) fn items(
     ui: &mut egui::Ui,
     selected: &mut Option<Arc<CameraProfile>>,
     profiles: &[Arc<CameraProfile>],
     groups: &Groups,
     choices: &MenuChoices,
-) {
+) -> Option<Arc<CameraProfile>> {
     let Layout {
         favorites,
         top,
         groups,
     } = layout(profiles, groups, choices);
+    let mut hovered = None;
+    let mut offer = |response: egui::Response, profile: &Arc<CameraProfile>| {
+        if response.hovered() {
+            hovered = Some(profile.clone());
+        }
+        response
+    };
     if !favorites.is_empty() {
         ui.label(egui::RichText::new("Favorites").small().weak());
         for (title, profile) in favorites {
-            choice(ui, selected, profile, title);
+            offer(choice(ui, selected, profile, title), profile);
         }
         ui.separator();
     }
     for (title, profile) in top {
-        choice(ui, selected, profile, title);
+        offer(choice(ui, selected, profile, title), profile);
     }
     if !groups.is_empty() {
         ui.separator();
@@ -121,13 +129,14 @@ pub(super) fn items(
                     ui.label(egui::RichText::new(section).small().weak());
                 }
                 for (title, profile) in items {
-                    if choice(ui, selected, profile, title).clicked() {
+                    if offer(choice(ui, selected, profile, title), profile).clicked() {
                         ui.close();
                     }
                 }
             }
         });
     }
+    hovered
 }
 
 fn choice(

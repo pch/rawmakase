@@ -838,10 +838,12 @@ impl Editor {
             import_adobe,
             manage_profiles,
             browse_looks,
+            profile_hovered,
         } = requests;
         if let Some(kind) = auto_request {
             self.start_auto(kind);
         }
+        let profile_changed = profile_changed_from.is_some();
         if let Some(old) = profile_changed_from {
             self.follow_profile_treatment(old.as_deref());
         }
@@ -921,7 +923,20 @@ impl Editor {
             self.open_profile_manager(&ui.ctx().clone());
         }
         if browse_looks {
-            self.browse_looks();
+            self.toggle_browse_looks();
+        }
+        self.looks.menu_drawn = true;
+        if profile_changed {
+            // A choice ends the preview without rendering: the edit frame
+            // renders the changed edit once it ends.
+            if self.looks.menu_hover.take().is_some() {
+                self.presets.preview = None;
+            }
+        } else {
+            match profile_hovered {
+                Some(profile) => self.hover_menu_profile(ui.ctx(), profile),
+                None => self.end_menu_profile_hover(),
+            }
         }
         // Manage Profiles may be changing the library the profiles are copied into.
         if import_adobe && self.managing_profiles() {
