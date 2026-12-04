@@ -1414,11 +1414,10 @@ fn triangle_light(
     master_judges: bool,
 ) -> Option<Color32> {
     match (hdr, side) {
-        // Past the end by a bin: a neutral channel at it reaches a hair either way
-        // through the conversion to the histogram's primaries.
+        // Past the end, beyond the rounding a neutral channel at it gets through the
+        // conversion to the histogram's primaries.
         (Some(h), ClipSide::Highlights) if master_judges => {
-            let past = HDR_SPAN + 1. / crate::rendered::HDR_BINS_PER_STOP as f32;
-            clipping::indicator_color(clipping::clipped_share(h.above(past), h.total()))
+            clipping::indicator_color(clipping::clipped_share(h.past_shown, h.total()))
         }
         (None, ClipSide::Highlights) if master_judges => None,
         (Some(h), ClipSide::Shadows) => {
@@ -1441,7 +1440,7 @@ const fn rgb([r, g, b]: [u8; 3]) -> Color32 {
 const SDR_SHARE: f32 = 0.5;
 /// The stops above graphics white an HDR histogram spans, whatever the HDR limit, as
 /// Lightroom Classic 15.6's: light past them is counted at its right end.
-const HDR_SPAN: f32 = 4.;
+const HDR_SPAN: f32 = crate::rendered::HDR_SHOWN_STOPS;
 
 /// Where, in stops above graphics white, an HDR histogram marks what a display with
 /// `headroom` (linear) can't show, dimmed under a red bar: from the headroom, while it
@@ -1453,7 +1452,8 @@ fn beyond_marked_from(h: &crate::rendered::HdrHistogram, headroom: f32) -> Optio
         return Some(shown);
     }
     let last = HDR_SPAN - 1. / crate::rendered::HDR_BINS_PER_STOP as f32;
-    h.above(shown).iter().any(|&n| n > 0).then_some(last)
+    // Beyond the rounding light at the headroom gets through the primaries.
+    (h.brightest > headroom * crate::rendered::WHITE_ROUNDING).then_some(last)
 }
 
 /// Where `stops` above graphics white falls across an HDR histogram:
@@ -1631,6 +1631,13 @@ mod histogram_tests {
         assert_eq!(beyond_marked_from(&master(40.), 32.), Some(last));
         assert_eq!(beyond_marked_from(&master(20.), 32.), None);
         assert_eq!(beyond_marked_from(&master(3.), 32.), None);
+        // Light past the headroom in the same bin as it: marked.
+        assert_eq!(beyond_marked_from(&master(32.2), 32.1), Some(last));
+        assert_eq!(
+            beyond_marked_from(&master(32.), 32.),
+            None,
+            "at the headroom"
+        );
     }
 }
 
@@ -1681,6 +1688,12 @@ mod tests {
         // histogram's primaries rounds a hair either way: unlit.
         let at_end = master(vec![[0.5; 3], [16.; 3]], 16.);
         assert_eq!(light(&sdr, Some(&at_end), ClipSide::Highlights), None);
+        // Just past it, within the first bin beyond: lit.
+        let just_past = master(vec![[0.5; 3], [16.2; 3]], 256.);
+        assert_eq!(
+            light(&sdr, Some(&just_past), ClipSide::Highlights),
+            clipping::indicator_color([true; 3])
+        );
         let crushed = master(vec![[0.; 3]], 256.);
         assert!(light(&sdr, Some(&crushed), ClipSide::Shadows).is_some());
         // The SDR histogram standing in while the HDR one renders lights nothing.

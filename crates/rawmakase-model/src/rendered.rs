@@ -480,10 +480,14 @@ pub const HDR_BINS_PER_STOP: usize = 32;
 /// How many stops above graphics white an [`HdrHistogram`] holds: the largest HDR
 /// limit ([`crate::model::hdr::LIMIT_RANGE`]).
 pub const HDR_HISTOGRAM_STOPS: usize = 8;
+/// How many stops above graphics white an HDR histogram shows, whatever the HDR
+/// limit, as Lightroom Classic 15.6's does: light past them piles at its right end
+/// and lights its highlight triangle.
+pub const HDR_SHOWN_STOPS: f32 = 4.;
 const HDR_BINS: usize = HDR_BINS_PER_STOP * HDR_HISTOGRAM_STOPS;
 /// The most a channel of graphics white reaches through a primaries conversion's
 /// rounding: values up to it count as white, not as light above it.
-const WHITE_ROUNDING: f32 = 1.001;
+pub const WHITE_ROUNDING: f32 = 1.001;
 
 /// An HDR master's histogram, as Lightroom divides it: channels at or below graphics
 /// white by their sRGB-encoded value, as [`Histogram`] bins the SDR rendition, and
@@ -506,6 +510,11 @@ pub struct HdrHistogram {
     pub at_limit: [u32; 3],
     /// The master's HDR limit, in stops above graphics white.
     pub limit: f32,
+    /// Per channel, the pixels past [`HDR_SHOWN_STOPS`] above white, beyond the
+    /// rounding a primaries conversion adds to light at it.
+    pub past_shown: [u32; 3],
+    /// The brightest channel counted (linear, 1 = graphics white).
+    pub brightest: f32,
 }
 impl HdrHistogram {
     /// The number of pixels counted.
@@ -532,7 +541,10 @@ impl HdrImage {
             shadows: [0; 3],
             at_limit: [0; 3],
             limit: self.peak.log2(),
+            past_shown: [0; 3],
+            brightest: 0.,
         };
+        let past_shown = HDR_SHOWN_STOPS.exp2() * WHITE_ROUNDING;
         let top = HIGHLIGHT_CLIP * self.peak;
         for p in &self.pixels {
             for (c, &v) in p.iter().enumerate() {
@@ -549,6 +561,8 @@ impl HdrImage {
                 } else {
                     let bin = (v.log2() * HDR_BINS_PER_STOP as f32) as usize;
                     h.hdr[c][bin.min(HDR_BINS - 1)] += 1;
+                    h.past_shown[c] += (v > past_shown) as u32;
+                    h.brightest = h.brightest.max(v);
                 }
             }
         }
