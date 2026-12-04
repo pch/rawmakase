@@ -533,9 +533,6 @@ pub(crate) enum Overlay {
     ),
 }
 impl Overlay {
-    /// Whether it is shown in place of the photo, so the render is no measure of the
-    /// edit: no thumbnail, minimap, samples or vectorscope come from it, and no
-    /// clipping warnings show. A threshold view's histogram is still the photo's.
     /// Whether a render with it measures the edit: its histogram is the photo's. Not
     /// a Sharpening view's, which renders the photo before sharpening, nor an HDR
     /// master's threshold view's, which comes unjudged as the HDR histogram measures
@@ -544,6 +541,10 @@ impl Overlay {
     pub(crate) fn measures(self) -> bool {
         !matches!(self, Self::Sharpening(_) | Self::Threshold(_, Some(_)))
     }
+    /// Whether it is shown in place of the photo, so the render is no measure of the
+    /// edit: no thumbnail, minimap, samples or vectorscope come from it, and no
+    /// clipping warnings show. Its histogram may still be the photo's
+    /// ([`Self::measures`]).
     pub(crate) fn replaces_photo(self) -> bool {
         matches!(self, Self::Sharpening(_) | Self::Threshold(..))
     }
