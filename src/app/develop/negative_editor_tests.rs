@@ -1216,8 +1216,8 @@ fn editor_with_edit_saved_before(ctx: &egui::Context, negative: NegativeConversi
 /// An edit saved before on a linear scan opens as it was saved: nothing changes, no
 /// History step and nothing to save; it renders with its levels carried into the
 /// linear decode, about as bright as it was, where read as they are they would
-/// render it almost black. Auto's levels, a picked base and levels set any other way
-/// alike.
+/// render it far darker (Auto's levels, almost black). Auto's levels, a picked base
+/// and levels set any other way alike.
 #[test]
 fn an_edit_saved_before_on_a_linear_scan_opens_unchanged_and_renders() {
     use crate::model::negative::ScanDecode;
@@ -1256,7 +1256,11 @@ fn an_edit_saved_before_on_a_linear_scan_opens_unchanged_and_renders() {
                 }),
                 ..Default::default()
             });
-        assert!(mean_brightness(&as_saved) < 0.1, "{saved:?}");
+        let unconverted = mean_brightness(&as_saved);
+        assert!(
+            unconverted < 0.5 * now,
+            "{saved:?}: {unconverted} against {now}"
+        );
     }
 }
 
