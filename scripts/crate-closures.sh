@@ -97,6 +97,9 @@ FEATURES=edit,export,gpu-metal,gpu-vulkan,gpu-dx12 check rawmakase-core "$infere
 # extensions, selection models, merge tools, or C imaging libraries. wgpu stays
 # linked through the engine (docs/headless-plan.md).
 check rawmakase-cli "rawmakase|rawmakase-catalog|rawmakase-editing|rawmakase-extensions|rawmakase-extension.*|rawmakase-selection|rawmakase-remote|rawmakase-ai-masks|rawmakase-mcp|rawmakase-midi|rawmakase-ctl|rawmakase-hdr-merge|rawmakase-pano|rusqlite|libsqlite3-sys|sqlite.*|rfd|emath|ecolor|$gui|$c_imaging"
+# S3 storage (rawmakase-s3) is an HTTP client and nothing else: no app,
+# catalog or SQLite, GUI, GPU, decoder, C imaging library or inference.
+check rawmakase-s3 "rawmakase|rawmakase-catalog|rawmakase-model|rawmakase-engine|rawmakase-decode|rawmakase-export|rusqlite|libsqlite3-sys|sqlite.*|rfd|emath|ecolor|wgpu.*|naga|$gui|$native|$inference"
 # Merge to HDR reads RAWs through decoding and writes DNGs: no app, catalog,
 # export, window, GUI, C imaging library or inference.
 check rawmakase-hdr-merge "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-denoise|$gui|$c_imaging|$inference"

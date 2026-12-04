@@ -933,7 +933,7 @@ impl Editor {
             .map_err(|e| format!("The catalog could not be read: {e:#}"))?;
         let edge = self.preview_builds.edge(kind);
         let mut items = Vec::with_capacity(chosen.len());
-        let libraries = self.libraries.clone();
+        let libraries = self.core.libraries.clone();
         for ((photo, name, path), record) in chosen.into_iter().zip(records) {
             let edited = has_edit(&record.edit);
             // A JPEG, PNG, TIFF, WebP, AVIF, HEIF or JPEG XL without an edit is its own
@@ -948,16 +948,16 @@ impl Editor {
                 name,
                 identity: identity(
                     &record.edit,
-                    &self.raw_defaults,
-                    &self.profile_library,
+                    self.core.raw_defaults(),
+                    self.core.profile_library(),
                     self.session.demosaic,
                 ),
                 ticket: edited.then(|| library.edited_ticket(photo)).flatten(),
                 record: record.edit,
                 path,
-                defaults: self.raw_defaults.clone(),
+                defaults: self.core.raw_defaults().clone(),
                 demosaic: self.session.demosaic,
-                decode_cache: self.libraries.decoded.clone(),
+                decode_cache: self.core.libraries.decoded.clone(),
                 libraries: libraries.clone(),
                 kind,
                 edge,
@@ -1152,12 +1152,13 @@ impl Editor {
         };
         if identity(
             &record,
-            &self.raw_defaults,
-            &self.profile_library,
+            self.core.raw_defaults(),
+            self.core.profile_library(),
             self.session.demosaic,
         ) == item.identity
         {
-            library.show_built_preview(&self.context, item.photo, thumbnail);
+            library.show_built_preview(item.photo, thumbnail);
+            library.sync_textures(&self.context);
         }
     }
 

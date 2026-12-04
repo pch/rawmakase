@@ -345,6 +345,13 @@ impl ImportedProfile {
             })
             .as_deref()
     }
+    /// Materializes this profile's parsed entries in memory with no backing
+    /// file path so later reads never touch disk. Returns `None` if the
+    /// backing file can no longer be read or parsed.
+    pub(crate) fn materialize(&self) -> Option<Self> {
+        let entries = self.entries()?;
+        Some(Self::new(self.filename.clone(), entries.to_vec()))
+    }
     /// Identities for raw files when the profile has them, as a raw photo uses.
     pub(crate) fn usable(&self) -> impl Iterator<Item = &Identity> {
         let raw = self.has_raw();

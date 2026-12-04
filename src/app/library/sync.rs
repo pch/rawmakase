@@ -1470,12 +1470,12 @@ impl Editor {
             return;
         };
         let catalog = library.session.catalog().location().clone();
-        let (tx, wake) = (self.tx.clone(), self.wake.clone());
-        let defaults = self.raw_defaults.clone();
+        let (tx, wake) = (self.tx.clone(), self.core.wake.clone());
+        let defaults = self.core.raw_defaults().clone();
         let decoding = Decoding {
             demosaic: self.session.demosaic,
-            cache: Some(self.libraries.decoded.clone()),
-            libraries: self.libraries.clone(),
+            cache: Some(self.core.libraries.decoded.clone()),
+            libraries: self.core.libraries.clone(),
         };
         let progress = Arc::new(BatchProgress::new(change.name(), targets.len()));
         // Moving to another photo or catalog waits, so neither can see an edit change

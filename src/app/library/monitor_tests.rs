@@ -56,11 +56,12 @@ fn red_library(names: &[&str]) -> Result<(tempfile::TempDir, Library)> {
 fn wait_for_thumbnail(library: &mut Library, path: &Path) {
     let ctx = library.ctx.clone();
     let started = std::time::Instant::now();
-    while !library.cache.thumbs.contains_key(path) {
+    while !library.cache.thumbs().contains_key(path) {
         assert!(started.elapsed() < std::time::Duration::from_secs(20));
         std::thread::sleep(std::time::Duration::from_millis(5));
-        library.cache.poll(&ctx);
+        library.cache.poll();
     }
+    library.sync_textures(&ctx);
 }
 
 /// Issue 550 and a chosen profile on macOS: Develop converted its pixels to
@@ -74,7 +75,7 @@ fn grid_thumbnails_are_converted_to_the_monitor_profile() -> Result<()> {
     assert!(!close(expected, RED), "the profile moves the color");
 
     library.set_display(Some(display_p3()));
-    library.cache.request_thumbnail(&photo.path, &ctx);
+    library.cache.request_thumbnail(&photo.path);
     wait_for_thumbnail(&mut library, &photo.path);
     let texture = library.texture(&photo).unwrap().clone();
     let got = uploaded(&ctx, &texture);
@@ -83,7 +84,7 @@ fn grid_thumbnails_are_converted_to_the_monitor_profile() -> Result<()> {
     // Back to sRGB: the converted texture goes, and the next is sRGB again.
     library.set_display(None);
     assert!(library.texture(&photo).is_none());
-    library.cache.request_thumbnail(&photo.path, &ctx);
+    library.cache.request_thumbnail(&photo.path);
     wait_for_thumbnail(&mut library, &photo.path);
     let texture = library.texture(&photo).unwrap().clone();
     // Within the preview cache's JPEG rounding.
@@ -101,14 +102,13 @@ fn p3() -> crate::app::preferences::monitor::DisplayProfile {
 #[test]
 fn a_thumbnail_converted_for_the_last_profile_is_asked_for_again() -> Result<()> {
     let (_directory, mut library) = red_library(&["a.png"])?;
-    let ctx = library.ctx.clone();
     let path = library.session.photos()[0].path.clone();
     let (tx, rx) = std::sync::mpsc::sync_channel(8);
     library.cache.thumb_tx = tx;
     let (result_tx, result_rx) = std::sync::mpsc::sync_channel(8);
     library.cache.thumb_rx = result_rx;
     library.set_display(Some(display_p3()));
-    library.cache.request_thumbnail(&path, &ctx);
+    library.cache.request_thumbnail(&path);
     let asked: Vec<_> = rx.try_iter().collect();
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].display, p3());
@@ -121,11 +121,11 @@ fn a_thumbnail_converted_for_the_last_profile_is_asked_for_again() -> Result<()>
         cache_error: None,
         skipped: false,
     })?;
-    library.cache.poll(&ctx);
-    assert!(!library.cache.thumbs.contains_key(&path));
+    library.cache.poll();
+    assert!(!library.cache.thumbs().contains_key(&path));
     assert!(!library.cache.pending.contains(&path));
     assert!(!library.cache.failed.contains(&path));
-    library.cache.request_thumbnail(&path, &ctx);
+    library.cache.request_thumbnail(&path);
     let asked: Vec<_> = rx.try_iter().collect();
     assert_eq!(asked.len(), 1);
     assert!(!asked[0].display.converts());
@@ -137,7 +137,6 @@ fn a_thumbnail_converted_for_the_last_profile_is_asked_for_again() -> Result<()>
 #[test]
 fn edited_previews_follow_a_profile_switch() -> Result<()> {
     let (_directory, mut library) = red_library(&["a.png"])?;
-    let ctx = library.ctx.clone();
     let photo = library.session.photos()[0].clone();
     let sent = library.detach_edited_previews();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -157,7 +156,7 @@ fn edited_previews_follow_a_profile_switch() -> Result<()> {
         ticket,
         image::RgbImage::new(4, 4),
     ))?;
-    library.cache.poll(&ctx);
+    library.cache.poll();
     assert!(library.cache.has_edited(photo.id));
 
     // A second request on its way when the profile changes.
@@ -173,7 +172,7 @@ fn edited_previews_follow_a_profile_switch() -> Result<()> {
         ticket,
         image::RgbImage::new(4, 4),
     ))?;
-    library.cache.poll(&ctx);
+    library.cache.poll();
     assert!(!library.cache.has_edited(photo.id));
     library.cache.request_edited(&photo, edit);
     let Some(previews::EditJob::Render { display, .. }) = sent.try_recv() else {
@@ -188,18 +187,17 @@ fn edited_previews_follow_a_profile_switch() -> Result<()> {
 #[test]
 fn develops_thumbnail_is_converted_on_the_worker() -> Result<()> {
     let (_directory, mut library) = red_library(&["a.png"])?;
-    let ctx = library.ctx.clone();
     let id = library.session.photos()[0].id;
     let sent = library.detach_edited_previews();
     let recipe = crate::model::recipe::Recipe::default();
     let red = || image::RgbImage::from_pixel(4, 4, image::Rgb(RED));
 
-    library.update_edited(&ctx, id, None, PreviewAi::Off, red(), &recipe);
+    library.update_edited(id, None, PreviewAi::Off, red(), &recipe);
     assert!(library.cache.has_edited(id));
     assert!(sent.try_recv().is_none());
 
     library.set_display(Some(display_p3()));
-    library.update_edited(&ctx, id, None, PreviewAi::Off, red(), &recipe);
+    library.update_edited(id, None, PreviewAi::Off, red(), &recipe);
     assert!(!library.cache.has_edited(id));
     let Some(previews::EditJob::Convert {
         id: asked,
@@ -259,9 +257,9 @@ fn the_loupe_and_its_zoomed_region_are_converted() -> Result<()> {
         .loupe
         .regions
         .request(photo.id, &photo.path, None, [0.5, 0.5], [32, 32], 1.);
-    library.loupe.regions.wait(&ctx);
+    library.loupe.regions.wait();
     let (region, _) = library.loupe.regions.region.clone().expect("a region");
-    let got = uploaded(&ctx, &region);
+    let got = [region.pixels()[0], region.pixels()[1], region.pixels()[2]];
     assert!(close(got, expected), "{got:?} is not {expected:?}");
 
     library.set_display(None);
@@ -299,7 +297,6 @@ fn the_library_converts_to_the_profile_develop_uses() -> Result<()> {
 #[test]
 fn a_built_preview_is_converted_on_the_worker() -> Result<()> {
     let (_directory, mut library) = red_library(&["a.png"])?;
-    let ctx = library.ctx.clone();
     let photo = library.session.photos()[0].clone();
     let sent = library.detach_edited_previews();
     library.set_display(Some(display_p3()));
@@ -310,7 +307,7 @@ fn a_built_preview_is_converted_on_the_worker() -> Result<()> {
         panic!("a render");
     };
     let built = image::RgbImage::from_pixel(4, 4, image::Rgb(RED));
-    library.show_built_preview(&ctx, photo.id, &built);
+    library.show_built_preview(photo.id, &built);
     assert!(!library.cache.has_edited(photo.id));
     let Some(previews::EditJob::Convert {
         ticket: asked,
@@ -323,7 +320,7 @@ fn a_built_preview_is_converted_on_the_worker() -> Result<()> {
     assert_eq!((asked, display), (ticket, p3()));
     // Without a profile it is shown at once, as before.
     library.set_display(None);
-    library.show_built_preview(&ctx, photo.id, &built);
+    library.show_built_preview(photo.id, &built);
     assert!(library.cache.has_edited(photo.id));
     Ok(())
 }

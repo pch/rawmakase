@@ -36,7 +36,7 @@ pub(super) fn editor() -> (tempfile::TempDir, tempfile::TempDir, Editor, Vec<Pho
     e.controls.socket = Some(
         socket::start_at(
             tx,
-            e.context.clone(),
+            e.core.wake.clone(),
             rawmakase_protocol::Endpoint::path(data.path()),
         )
         .unwrap(),

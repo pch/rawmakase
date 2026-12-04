@@ -272,6 +272,7 @@ pub(in crate::app) fn community_editor(ctx: &egui::Context, model: &str, rendere
         ..Default::default()
     });
     editor
+        .core
         .adobe_profiles
         .insert(("Fujifilm".into(), model.into()), Vec::new());
     // Nor on the profile library's files.

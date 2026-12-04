@@ -272,10 +272,10 @@ impl Editor {
             return;
         }
         let keys = self.keys(ctx);
-        let enter = keys
-            .presses()
-            .into_iter()
-            .find(|p| p.key == egui::Key::Enter && p.modifiers.is_none());
+        let enter = keys.presses().into_iter().find(|p| {
+            p.key == crate::app::shell::keymap::KeyCode::Enter
+                && p.mods == crate::app::shell::keymap::Mods::NONE
+        });
         if let Some(press) = enter {
             keys.take_press(&press);
             keys.remove_press(&press);

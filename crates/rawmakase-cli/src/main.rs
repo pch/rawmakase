@@ -65,6 +65,12 @@ enum Command {
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         size: Option<u32>,
     },
+    /// Render jobs sent as JSON over HTTP (`POST /v1/jobs`), one job per
+    /// request, until SIGTERM or Ctrl-C drains the server.
+    Serve(Box<rawmakase_cli::server::command::Serve>),
+    /// Render jobs read as JSON lines from stdin, one report per line on
+    /// stdout, until input ends or SIGTERM or Ctrl-C drains the worker.
+    Worker(Box<rawmakase_cli::server::command::ServerOptions>),
 }
 
 /// Ctrl-C for commands that stop cleanly when asked: the first sets a flag
@@ -102,6 +108,64 @@ mod interrupt {
         use windows_sys::Win32::System::Console::{CTRL_C_EVENT, SetConsoleCtrlHandler};
         unsafe extern "system" fn on_control(kind: u32) -> windows_sys::core::BOOL {
             if kind == CTRL_C_EVENT && !INTERRUPTED.swap(true, Ordering::Relaxed) {
+                TRUE
+            } else {
+                FALSE
+            }
+        }
+        // SAFETY: the handler only touches an atomic.
+        unsafe {
+            SetConsoleCtrlHandler(Some(on_control), TRUE);
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn install() {}
+}
+
+/// SIGTERM and Ctrl-C for `serve` and `worker`: the first sets a flag that
+/// starts the drain, a second ends the process at once.
+mod terminate {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static TERMINATING: AtomicBool = AtomicBool::new(false);
+
+    /// The flag SIGTERM and Ctrl-C set from now on.
+    pub(super) fn flag() -> &'static AtomicBool {
+        install();
+        &TERMINATING
+    }
+
+    #[cfg(unix)]
+    fn install() {
+        extern "C" fn on_signal(_: libc::c_int) {
+            if TERMINATING.swap(true, Ordering::Relaxed) {
+                // SAFETY: `_exit` is async-signal-safe.
+                unsafe { libc::_exit(130) };
+            }
+        }
+        let handler: extern "C" fn(libc::c_int) = on_signal;
+        // SAFETY: the handler only touches an atomic and calls `_exit`, both
+        // async-signal-safe.
+        unsafe {
+            libc::signal(libc::SIGINT, handler as libc::sighandler_t);
+            libc::signal(libc::SIGTERM, handler as libc::sighandler_t);
+        }
+    }
+
+    #[cfg(windows)]
+    fn install() {
+        use windows_sys::Win32::Foundation::{FALSE, TRUE};
+        use windows_sys::Win32::System::Console::{
+            CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_SHUTDOWN_EVENT,
+            SetConsoleCtrlHandler,
+        };
+        unsafe extern "system" fn on_control(kind: u32) -> windows_sys::core::BOOL {
+            let ours = matches!(
+                kind,
+                CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT | CTRL_SHUTDOWN_EVENT
+            );
+            if ours && !TERMINATING.swap(true, Ordering::Relaxed) {
                 TRUE
             } else {
                 FALSE
@@ -216,6 +280,12 @@ fn main() -> Result<()> {
                 Cancel::new(interrupt::flag()),
                 &mut console,
             )?;
+        }
+        Command::Serve(options) => {
+            rawmakase_cli::server::command::serve(&options, terminate::flag())?;
+        }
+        Command::Worker(options) => {
+            rawmakase_cli::server::command::worker(&options, terminate::flag())?;
         }
         Command::Thumbnail { .. } => unreachable!("handled before thread pool and library setup"),
     }

@@ -8,8 +8,7 @@
 //! shadowing: the higher one (a tool over Develop, a Library view over the
 //! Library, a module over everywhere) takes the press, as Crop takes X.
 use super::rules::level;
-use super::{Binding, Chord, Default, Effective, Mods};
-use eframe::egui::Key;
+use super::{Binding, Chord, Default, Effective, KeyCode as Key, Mods};
 
 /// Two bindings on one chord.
 #[derive(Clone, Copy)]

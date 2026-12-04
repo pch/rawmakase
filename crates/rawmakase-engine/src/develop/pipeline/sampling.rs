@@ -345,27 +345,43 @@ fn box_reduce(
     h: u32,
     px: impl Fn(usize) -> [f32; 3] + Sync,
 ) -> Vec<[f32; 3]> {
+    let x_bounds: Vec<(u32, u32)> = (0..w)
+        .map(|x| {
+            let x0 = x * width / w;
+            let x1 = ((x + 1) * width / w).max(x0 + 1);
+            (x0, x1)
+        })
+        .collect();
     let mut pixels = vec![[0.; 3]; w as usize * h as usize];
-    pixels.par_iter_mut().enumerate().for_each(|(i, out)| {
-        let x = i as u32 % w;
-        let y = i as u32 / w;
-        let x0 = x * width / w;
-        let x1 = ((x + 1) * width / w).max(x0 + 1);
-        let y0 = y * height / h;
-        let y1 = ((y + 1) * height / h).max(y0 + 1);
-        for yy in y0..y1 {
-            for xx in x0..x1 {
-                let p = px((yy * width + xx) as usize);
-                for c in 0..3 {
-                    out[c] += p[c];
+    // Process output rows in parallel, scanning each source row linearly once so
+    // the full-resolution input stays sequential in cache while preserving the exact
+    // row-major accumulation order per output pixel.
+    pixels
+        .par_chunks_exact_mut(w as usize)
+        .enumerate()
+        .for_each(|(y, row)| {
+            let y = y as u32;
+            let y0 = y * height / h;
+            let y1 = ((y + 1) * height / h).max(y0 + 1);
+            let rows = y1 - y0;
+            for yy in y0..y1 {
+                let base = (yy * width) as usize;
+                for (out, &(x0, x1)) in row.iter_mut().zip(&x_bounds) {
+                    for xx in x0..x1 {
+                        let p = px(base + xx as usize);
+                        out[0] += p[0];
+                        out[1] += p[1];
+                        out[2] += p[2];
+                    }
                 }
             }
-        }
-        let n = ((x1 - x0) * (y1 - y0)) as f32;
-        for v in out {
-            *v /= n;
-        }
-    });
+            for (out, &(x0, x1)) in row.iter_mut().zip(&x_bounds) {
+                let n = ((x1 - x0) * rows) as f32;
+                out[0] /= n;
+                out[1] /= n;
+                out[2] /= n;
+            }
+        });
     pixels
 }
 

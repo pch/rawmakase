@@ -145,9 +145,9 @@ impl Editor {
             id,
             path,
             from,
-            copies: self.copies.clone(),
+            copies: self.core.copies.clone(),
             cancel,
-            defaults: self.raw_defaults.clone(),
+            defaults: self.core.raw_defaults().clone(),
             demosaic: self.session.demosaic,
         });
         // The photo left may be the reference, or its edit may have changed.
@@ -205,7 +205,7 @@ impl Editor {
         }
         // A snapshot name still being typed, as leaving the photo any way commits it.
         self.commit_snapshot_rename();
-        if let Some(completion) = self.autosave.wait() {
+        if let Some(completion) = self.core.autosave.wait() {
             self.background_saved(completion);
         }
         // A slider or histogram drag still held when the photo is left (Left or
@@ -256,14 +256,14 @@ impl Editor {
     }
     /// [`Self::autosave`] evaluated at `now`.
     pub(in crate::app) fn autosave_at(&mut self, now: std::time::Instant) {
-        if let Some(completion) = self.autosave.poll() {
+        if let Some(completion) = self.core.autosave.poll() {
             self.background_saved(completion);
         }
         // A Sync may be writing the open photo (a target, from the Library): what an
         // analysis landing meanwhile changed is not saved over it. The photo opens
         // again once the Sync is done, or saves then if it was not a target.
         if !self.document.edit.autosave_due_at(now)
-            || self.autosave.busy()
+            || self.core.autosave.busy()
             || self.activity.holds_catalog_writes()
         {
             return;
@@ -274,7 +274,7 @@ impl Editor {
         let ticket = job.edit.ticket;
         // No saver thread: the save never started, and fails, so autosave
         // tries again if saving here can't either.
-        if self.autosave.submit(job, &self.wake).is_err() {
+        if self.core.autosave.submit(job, &self.core.wake).is_err() {
             self.document
                 .edit
                 .finish_save(ticket, Err("the autosave thread could not start".into()));
@@ -351,10 +351,10 @@ impl Editor {
         self.finish_gesture();
         // An edit closed without saving leaves the save in flight to finish alone.
         if self.document.edit.save_state().needs_save() {
-            if let Some(completion) = self.autosave.wait_until(until) {
+            if let Some(completion) = self.core.autosave.wait_until(until) {
                 self.background_saved(completion);
             }
-            if self.autosave.busy() {
+            if self.core.autosave.busy() {
                 return Flushed::Late;
             }
         }
@@ -366,17 +366,18 @@ impl Editor {
                 // A saver lost since the last save is started again by a second
                 // submit; saving here instead could stall as long as the catalog does.
                 let submitted = self
+                    .core
                     .autosave
-                    .submit(job, &self.wake)
-                    .or_else(|job| self.autosave.submit(*job, &self.wake));
+                    .submit(job, &self.core.wake)
+                    .or_else(|job| self.core.autosave.submit(*job, &self.core.wake));
                 if submitted.is_err() {
                     self.save_failed(ticket, "the autosave thread could not start".into());
                     return Flushed::Failed;
                 }
-                if let Some(completion) = self.autosave.wait_until(until) {
+                if let Some(completion) = self.core.autosave.wait_until(until) {
                     self.background_saved(completion);
                 }
-                if self.autosave.busy() {
+                if self.core.autosave.busy() {
                     return Flushed::Late;
                 }
                 if self.document.edit.save_state().needs_save() {
@@ -394,7 +395,7 @@ impl Editor {
     fn background_saved(&mut self, completion: crate::app::develop::autosave::Completion) {
         // Whether or not the document still takes the result, the catalog may
         // have the edit.
-        if let Some((catalog, photo)) = self.autosave.take_written()
+        if let Some((catalog, photo)) = self.core.autosave.take_written()
             && let Some(library) = &mut self.library
             && library.session.catalog().location() == &catalog
         {
@@ -402,7 +403,7 @@ impl Editor {
         }
         let saved = completion.into_result();
         let result = saved.as_ref().map(|_| ()).map_err(Clone::clone);
-        let Some(ticket) = self.autosave.take_ticket() else {
+        let Some(ticket) = self.core.autosave.take_ticket() else {
             return;
         };
         if !self.document.edit.finish_save(ticket, result) {
@@ -532,7 +533,7 @@ impl Editor {
     /// The 1:1 region of a photo with geometry `g` that the view shows, as `region`.
     pub(in crate::app) fn region_in(&self, g: &Geometry) -> Option<[u32; 4]> {
         self.render_zoom().render_region(
-            self.view.viewport,
+            [self.view.viewport.x, self.view.viewport.y],
             g.width,
             g.height,
             self.preview.last_region,

@@ -1385,7 +1385,7 @@ fn shots_of_the_preview_status_line() {
                 crate::app::ui::shots::panel(ctx, 540., |ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if progress.active() || edits > 0 || developing > 0 {
-                            progress.show(ui, edits, false, developing);
+                            super::progress_ui::show(&progress, ui, edits, false, developing);
                         }
                     });
                 });

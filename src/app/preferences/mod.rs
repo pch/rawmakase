@@ -197,12 +197,12 @@ impl Editor {
     }
     fn measure_usage(&mut self) {
         let catalog = self.library.as_ref().map(|l| l.session.catalog());
-        let [profiles, lenses, _] = import_folders(&self.libraries);
+        let [profiles, lenses, _] = import_folders(&self.core.libraries);
         let count = |dir: Option<PathBuf>, kinds| dir.map_or(0, |dir| files(&dir, kinds).0);
         self.preferences.usage = Usage {
             camera_profiles: count(profiles, &["dcp", "xmp"]),
             lens_profiles: count(lenses, &["lcp"]),
-            decode_cache: files(&self.libraries.decoded.dir(), &["decoded"]),
+            decode_cache: files(&self.core.libraries.decoded.dir(), &["decoded"]),
             ai_cache: files(&self.ai_denoise_cache().dir(), &["aidenoise"]),
             previews: std::fs::metadata(crate::catalog_environment::previews().path())
                 .map_or(0, |m| m.len()),
@@ -548,12 +548,12 @@ impl Editor {
         });
         form_row(ui, "Updates", |ui| self.automatic_updates_checkbox(ui));
         form_row(ui, "Quitting", |ui| {
-            let mut confirm_quit = self.close.confirm_quit();
+            let mut confirm_quit = self.core.close.confirm_quit();
             if ui
                 .checkbox(&mut confirm_quit, "Ask before quitting")
                 .changed()
             {
-                self.close.set_confirm_quit(confirm_quit);
+                self.core.close.set_confirm_quit(confirm_quit);
                 let _ = self.save_session();
             }
         });
@@ -845,7 +845,7 @@ impl Editor {
         }
         gap(ui);
         group(ui, "Decoded images");
-        let mut cache_size = (self.libraries.decoded.limit() >> 30) as u32;
+        let mut cache_size = (self.core.libraries.decoded.limit() >> 30) as u32;
         let mut field = None;
         form_row(ui, "Cache size limit", |ui| {
             // A typed size applies once entered, so a cache write while typing
@@ -860,8 +860,9 @@ impl Editor {
                 "Cache size limit",
             ));
         });
-        if u64::from(cache_size) << 30 != self.libraries.decoded.limit() {
-            self.libraries
+        if u64::from(cache_size) << 30 != self.core.libraries.decoded.limit() {
+            self.core
+                .libraries
                 .decoded
                 .set_limit(u64::from(cache_size) << 30);
         }
@@ -974,7 +975,7 @@ impl Editor {
         let usage = &self.preferences.usage;
         let (cameras, lenses) = (usage.camera_profiles, usage.lens_profiles);
         let presets = self.presets.library.presets.len();
-        let [profiles_dir, lenses_dir, presets_dir] = import_folders(&self.libraries);
+        let [profiles_dir, lenses_dir, presets_dir] = import_folders(&self.core.libraries);
         let mut chosen = None;
         let mut luts = false;
         let mut manage = false;
@@ -1180,8 +1181,8 @@ impl Editor {
     fn performance_page(&mut self, ui: &mut egui::Ui) {
         group(ui, "Decoded photo cache");
         let (entries, size) = self.preferences.usage.decode_cache;
-        let dir = self.libraries.decoded.dir();
-        let folder = self.libraries.decoded.folder();
+        let dir = self.core.libraries.decoded.dir();
+        let folder = self.core.libraries.decoded.folder();
         form_row(ui, "Location", |ui| path_value(ui, &dir));
         form_row(ui, "Size", |ui| {
             value(
@@ -1189,7 +1190,7 @@ impl Editor {
                 &format!(
                     "{} of {} GiB · {}",
                     bytes(size),
-                    self.libraries.decoded.limit() >> 30,
+                    self.core.libraries.decoded.limit() >> 30,
                     plural(entries, "photo", "photos")
                 ),
             );
@@ -1237,7 +1238,7 @@ impl Editor {
             );
         });
         if purge {
-            let removed = self.libraries.decoded.purge();
+            let removed = self.core.libraries.decoded.purge();
             let denoised = self.ai_denoise_cache().purge();
             self.messages.done(format!(
                 "Purged {} and {} from the cache",
@@ -1256,9 +1257,9 @@ impl Editor {
             gap(ui);
             group(ui, "AI Denoise");
             form_row(ui, "", |ui| {
-                let mut on = self.ai_denoise.neural_engine();
+                let mut on = self.core.ai_denoise.neural_engine();
                 if ui.checkbox(&mut on, "Use the Neural Engine").changed() {
-                    self.ai_denoise.set_neural_engine(on);
+                    self.core.ai_denoise.set_neural_engine(on);
                     let _ = self.save_session();
                 }
             });
@@ -1325,7 +1326,7 @@ impl Editor {
     /// and removes those in the old location: moving is usually meant to free
     /// that drive. A folder that cannot be written keeps the cache where it is.
     pub(in crate::app) fn move_decode_cache(&mut self, folder: Option<PathBuf>) {
-        let removed = match self.libraries.decoded.relocate(folder.as_deref()) {
+        let removed = match self.core.libraries.decoded.relocate(folder.as_deref()) {
             Ok(removed) => removed,
             Err(e) => {
                 self.messages
@@ -1344,12 +1345,12 @@ impl Editor {
         let moved = match &saved {
             Ok(()) if removed > 0 => format!(
                 "Photos are now cached in {}; {} removed from the old location",
-                self.libraries.decoded.dir().display(),
+                self.core.libraries.decoded.dir().display(),
                 plural(removed, "decoded photo", "decoded photos")
             ),
             Ok(()) => format!(
                 "Photos are now cached in {}",
-                self.libraries.decoded.dir().display()
+                self.core.libraries.decoded.dir().display()
             ),
             Err(e) => format!("Cache folder not saved: {e:#}"),
         };
@@ -1638,8 +1639,8 @@ mod tests {
         };
         let mut e = Editor::with_context(&egui::Context::default(), None, session, None);
         e.session.set_file(Some(path.clone()));
-        assert_eq!(e.libraries.decoded.limit(), 32 << 30);
-        e.libraries.decoded.set_limit(1 << 50);
+        assert_eq!(e.core.libraries.decoded.limit(), 32 << 30);
+        e.core.libraries.decoded.set_limit(1 << 50);
         e.save_session().unwrap();
         let saved: crate::app::preferences::session::Session =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -1663,12 +1664,17 @@ mod tests {
         e.session.set_file(Some(path.clone()));
         // Set, not relocated: relocating would purge the user's real cache.
         let old = dir.path().join("old");
-        e.libraries.decoded.set_folder(Some(&old));
+        e.core.libraries.decoded.set_folder(Some(&old));
         std::fs::create_dir(&old).unwrap();
-        std::fs::create_dir(e.libraries.decoded.dir()).unwrap();
-        let entry = e.libraries.decoded.dir().join("0123456789abcdef.decoded");
+        std::fs::create_dir(e.core.libraries.decoded.dir()).unwrap();
+        let entry = e
+            .core
+            .libraries
+            .decoded
+            .dir()
+            .join("0123456789abcdef.decoded");
         std::fs::write(&entry, "pixels").unwrap();
-        let worker = e.libraries.decoded.clone();
+        let worker = e.core.libraries.decoded.clone();
         let chosen = dir.path().join("other drive");
         std::fs::create_dir(&chosen).unwrap();
         e.move_decode_cache(Some(chosen.clone()));
@@ -1684,7 +1690,7 @@ mod tests {
             Some(chosen.as_path())
         );
         let restarted = Editor::with_context(&ctx, None, saved, None);
-        assert_eq!(restarted.libraries.decoded.dir(), worker.dir());
+        assert_eq!(restarted.core.libraries.decoded.dir(), worker.dir());
 
         // Moving back purges only the chosen folder, never the default one.
         e.move_decode_cache(None);
@@ -1707,9 +1713,9 @@ mod tests {
         );
         let current = dir.path().join("current");
         std::fs::create_dir(&current).unwrap();
-        e.libraries.decoded.set_folder(Some(&current));
+        e.core.libraries.decoded.set_folder(Some(&current));
         e.move_decode_cache(Some(dir.path().join("missing")));
-        assert_eq!(e.libraries.decoded.folder(), Some(current));
+        assert_eq!(e.core.libraries.decoded.folder(), Some(current));
         assert!(
             e.messages.line().contains("can't be moved"),
             "{}",
@@ -1776,7 +1782,7 @@ mod tests {
         // Part way through typing 128, neither 1 GiB nor 12 GiB evicts or is saved.
         for text in ["1", "2"] {
             frame(&mut e, vec![egui::Event::Text(text.into())]);
-            assert_eq!(e.libraries.decoded.limit(), 4 << 30);
+            assert_eq!(e.core.libraries.decoded.limit(), 4 << 30);
             assert!(saved().is_none_or(|size| size == 4));
         }
         frame(&mut e, vec![egui::Event::Text("8".into())]);
@@ -1791,7 +1797,7 @@ mod tests {
             }],
         );
         frame(&mut e, vec![]);
-        assert_eq!(e.libraries.decoded.limit(), 128 << 30);
+        assert_eq!(e.core.libraries.decoded.limit(), 128 << 30);
         assert_eq!(saved(), Some(128));
         // A drag applies as it goes and is saved when released.
         frame(&mut e, vec![egui::Event::PointerMoved(pos), button(true)]);
@@ -1799,7 +1805,7 @@ mod tests {
             let to = pos + Vec2::new(x as f32 * 5., 0.);
             frame(&mut e, vec![egui::Event::PointerMoved(to)]);
         }
-        let dragged = e.libraries.decoded.limit() >> 30;
+        let dragged = e.core.libraries.decoded.limit() >> 30;
         assert!(dragged > 128);
         assert_eq!(saved(), Some(128));
         frame(
@@ -2038,19 +2044,21 @@ mod tests {
                         e.preferences.scroll_for_tests = Some(330.);
                     }
                     if name == "preferences-performance-neural-engine" {
-                        e.ai_denoise.set_neural_engine(true);
+                        e.core.ai_denoise.set_neural_engine(true);
                     }
                     if tab == Tab::Profiles {
-                        e.raw_defaults = std::sync::Arc::new(DevelopDefaults::with_presets(
-                            RawDefaults {
-                                camera_overrides: true,
-                                cameras: vec![CameraDefault {
-                                    camera: "Fujifilm X100F".into(),
-                                    choice: DefaultChoice::Rawmakase,
-                                }],
-                                ..Default::default()
-                            },
-                            |_| None,
+                        e.core.set_raw_defaults(std::sync::Arc::new(
+                            DevelopDefaults::with_presets(
+                                RawDefaults {
+                                    camera_overrides: true,
+                                    cameras: vec![CameraDefault {
+                                        camera: "Fujifilm X100F".into(),
+                                        choice: DefaultChoice::Rawmakase,
+                                    }],
+                                    ..Default::default()
+                                },
+                                |_| None,
+                            ),
                         ));
                         e.measure_raw_defaults();
                     }
@@ -2203,6 +2211,7 @@ mod third_party_tests {
     }
 }
 
+pub(in crate::app) mod display_profile;
 mod external_editing;
 mod map;
 pub(in crate::app) mod monitor;

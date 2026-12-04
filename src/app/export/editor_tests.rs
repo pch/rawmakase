@@ -119,7 +119,7 @@ fn a_batch_export_matches_develops_export_pixel_for_pixel() -> anyhow::Result<()
         Default::default(),
         |_| None,
     ));
-    editor.raw_defaults = defaults.clone();
+    editor.core.set_raw_defaults(defaults.clone());
     editor.library = Some(Box::new(library));
     let settings = |folder: &str| ExportSettings {
         destination: Destination::Folder,
@@ -187,7 +187,7 @@ fn a_batch_export_matches_develops_export_pixel_for_pixel() -> anyhow::Result<()
                 watermark: None,
                 watermarks: Default::default(),
                 demosaic: Default::default(),
-                cache: editor.libraries.decoded.clone(),
+                cache: editor.core.libraries.decoded.clone(),
                 ai: rawmakase_decode::ai::denoise::AiService::refusing("no AI Denoise in tests"),
                 in_flight: Default::default(),
             },

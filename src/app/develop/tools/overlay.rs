@@ -140,7 +140,8 @@ pub(in crate::app) fn brush_cursor(painter: &Painter, at: Pos2, radius: f32, fea
 /// A brush stroke along `points` (screen space) as Lightroom draws one: the outline of
 /// everything within `radius` of the path, round at its ends and corners.
 pub(in crate::app) fn stroke_outline(painter: &Painter, points: &[Pos2], radius: f32, width: f32) {
-    let edges = crate::app::develop::tools::stroke_outline::outline(points, radius, 2.);
+    let plain: Vec<[f32; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
+    let edges = crate::app::develop::tools::stroke_outline::outline(&plain, radius, 2.);
     // A brush too thin to outline shows as its path.
     if edges.is_empty() {
         match points {
@@ -152,12 +153,15 @@ pub(in crate::app) fn stroke_outline(painter: &Painter, points: &[Pos2], radius:
     }
     for [a, b] in &edges {
         painter.line_segment(
-            [*a, *b],
+            [Pos2::new(a[0], a[1]), Pos2::new(b[0], b[1])],
             Stroke::new(width + 1.5, Color32::from_black_alpha(110)),
         );
     }
     for [a, b] in edges {
-        painter.line_segment([a, b], Stroke::new(width, Color32::from_white_alpha(230)));
+        painter.line_segment(
+            [Pos2::new(a[0], a[1]), Pos2::new(b[0], b[1])],
+            Stroke::new(width, Color32::from_white_alpha(230)),
+        );
     }
 }
 /// A path drawn as a thin outlined line.

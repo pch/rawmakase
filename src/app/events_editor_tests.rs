@@ -846,7 +846,7 @@ fn editor_with_a_neighbour_waiting(
     task::wait_for(e.loader.stop().into(), std::time::Duration::from_secs(5));
     e.loader = worker::Loader::new(
         e.tx.clone(),
-        e.wake.clone(),
+        e.core.wake.clone(),
         cache.clone(),
         crate::libraries::Libraries {
             profiles: crate::camera_profiles::ProfileLibrary::none(),

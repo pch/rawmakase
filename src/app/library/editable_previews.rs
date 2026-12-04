@@ -457,7 +457,7 @@ impl Editor {
                 name: photo.filename.clone(),
                 path: photo.path.clone(),
                 demosaic: self.session.demosaic,
-                decode_cache: self.libraries.decoded.clone(),
+                decode_cache: self.core.libraries.decoded.clone(),
                 folder: folder.clone(),
                 recorded,
                 discards: self.editable_builds.discards,
@@ -470,7 +470,7 @@ impl Editor {
             delete_orphans(library);
         }
         let ctx = self.context.clone();
-        let copies = self.copies.clone();
+        let copies = self.core.copies.clone();
         let builds = &mut self.editable_builds;
         if builds.catalog.as_ref() != Some(&location) {
             if let Some(builder) = &builds.builder {

@@ -128,16 +128,32 @@ impl Editor {
         let (_, cancel) = self.document.auto.start();
         let id = self.document.load_id();
         let base = self.document.edit.recipe().clone();
-        self.document.auto_input = Some(inputs(kind, &base));
+        let input = inputs(kind, &base);
+        // An estimate already made for this image and basis is sent back as one just
+        // measured would be, so it is applied outside the edit frame that asked for it,
+        // through the same History step and checks.
+        let cached = match (kind, &self.document.auto_tone_cache) {
+            (AutoKind::Settings | AutoKind::Slider(_), Some((basis, tone))) if *basis == input => {
+                Some(*tone)
+            }
+            _ => None,
+        };
+        self.document.auto_input = Some(input);
+        self.document.auto_started_image = Some(self.document.image_generation);
         crate::app::task::spawn(
             self.tx.clone(),
             self.context.clone(),
             move |tx| {
                 let mut holder_in_crop = false;
                 let result = match kind {
-                    AutoKind::Settings | AutoKind::Slider(_) => {
-                        crate::develop::auto_tone(&im, &base, Cancel::new(&cancel))
-                    }
+                    AutoKind::Settings | AutoKind::Slider(_) => match cached {
+                        Some(tone) => {
+                            let mut auto = base.clone();
+                            tone.apply(&mut auto);
+                            Ok(auto)
+                        }
+                        None => crate::develop::auto_tone(&im, &base, Cancel::new(&cancel)),
+                    },
                     AutoKind::WhiteBalance => {
                         crate::develop::auto_white_balance(&im, &base, Cancel::new(&cancel))
                     }
@@ -187,6 +203,7 @@ impl Editor {
         holder_in_crop: bool,
     ) {
         self.document.auto.invalidate();
+        let started_image = self.document.auto_started_image.take();
         // The estimate was fitted to the photo as it was when Auto started. If any other
         // setting changed since, it no longer fits, and neither does an error it hit:
         // run again with the edit kept.
@@ -195,7 +212,8 @@ impl Editor {
             .auto_input
             .take()
             .or_else(|| result.as_deref().ok().map(|r| inputs(kind, r)));
-        if fitted.is_some_and(|f| f != inputs(kind, self.document.edit.recipe())) {
+        let current_inputs = inputs(kind, self.document.edit.recipe());
+        if fitted.is_some_and(|f| f != current_inputs) {
             self.start_auto(kind);
             return;
         }
@@ -209,6 +227,11 @@ impl Editor {
                 return;
             }
         };
+        if matches!(kind, AutoKind::Settings | AutoKind::Slider(_))
+            && started_image == Some(self.document.image_generation)
+        {
+            self.document.auto_tone_cache = Some((current_inputs, AutoTone::of(&auto)));
+        }
         // A drag still under way is recorded first, so undoing it keeps Auto.
         if self.document.edit.history().in_gesture() {
             self.document.edit.finish_gesture();

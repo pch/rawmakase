@@ -13,7 +13,7 @@ fn rebind(f: &mut Fixture, id: &str, keys: &[&str]) {
         .iter()
         .map(|k| Chord::parse(k).expect("a chord"))
         .collect();
-    f.e.keymap.set(id, &chords).expect("bound");
+    f.e.core.keymap.set(id, &chords).expect("bound");
 }
 
 /// What tapping `key` with `m` changed, as `field=value`.

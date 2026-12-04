@@ -37,11 +37,11 @@ impl Editor {
                     );
                 }
                 Event::CatalogWorking(message) => {
-                    self.catalog_work = Some(message);
+                    self.core.catalog_work = Some(message);
                 }
                 Event::FoldersAdded { result, source } => {
                     let added = result.is_ok();
-                    self.catalog_work = None;
+                    self.core.catalog_work = None;
                     self.catalog_ready(result);
                     if added && let Some(library) = &mut self.library {
                         library.show_added_folders(&source);
@@ -49,12 +49,12 @@ impl Editor {
                     }
                 }
                 Event::CatalogReady(result) => {
-                    self.catalog_work = None;
+                    self.core.catalog_work = None;
                     self.catalog_ready(result);
                 }
                 Event::FolderSyncScanned(scanned) => self.folder_sync_scanned(*scanned),
                 Event::FolderSyncApplied(result) => {
-                    self.catalog_work = None;
+                    self.core.catalog_work = None;
                     self.folder_synced(result);
                 }
                 // The dialog's own DialogClosed follows.
@@ -121,7 +121,7 @@ impl Editor {
                             preset,
                             self.document.edit.recipe(),
                             m,
-                            &self.libraries.lensfun,
+                            &self.core.libraries.lensfun,
                         ))
                     });
                     match loaded {
@@ -543,7 +543,7 @@ impl Editor {
                     self.preview.magnifier.task.finish(id);
                 }
                 Event::DialogClosed => {
-                    self.catalog_work = None;
+                    self.core.catalog_work = None;
                     self.activity.finish_dialog();
                 }
                 Event::Extensions(done) => self.extension_done(*done),
@@ -747,7 +747,7 @@ impl Editor {
                     crate::edits::Start::capture(
                         &r,
                         self.document.original(&p),
-                        self.raw_defaults.clone(),
+                        self.core.raw_defaults().clone(),
                     )
                 });
             match start {
@@ -850,7 +850,8 @@ impl Editor {
                 None => crate::app::library::RenderedFrom::Original(file),
             }
         });
-        library.update_edited(ctx, id, rendered, shows, small, self.document.edit.recipe());
+        library.update_edited(id, rendered, shows, small, self.document.edit.recipe());
+        library.sync_textures(ctx);
         self.preview.library_thumbnail = Some(self.document.edit.recipe().clone());
     }
     /// After a finished whole-photo render with the Crop tool open, asks the

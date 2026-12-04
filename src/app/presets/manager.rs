@@ -265,7 +265,7 @@ impl Editor {
         true
     }
     fn set_preset_layout(&mut self, layout: PresetLayout) {
-        if let Err(e) = self.libraries.presets.save_layout(&layout) {
+        if let Err(e) = self.core.libraries.presets.save_layout(&layout) {
             self.messages.fail(format!("Preset order not saved: {e:#}"));
         }
         self.presets.layout = layout;
@@ -284,7 +284,7 @@ impl Editor {
         let library = self.presets.library.clone();
         let user = UserPresets::in_data_dir(&crate::environment::data_dir());
         let mut layout = self.presets.layout.clone();
-        let mut defaults = self.raw_defaults.settings().clone();
+        let mut defaults = self.core.raw_defaults().settings().clone();
         let (mut moved, mut failed) = (0, Vec::new());
         for p in library.presets.iter().filter(|p| paths.contains(&p.path)) {
             match user.move_to_group(p, group) {
@@ -316,6 +316,7 @@ impl Editor {
             }
         }
         let _ = self
+            .core
             .libraries
             .presets
             .save_favorites(&self.presets.favorites);
@@ -408,6 +409,7 @@ impl Editor {
             }
         }
         let _ = self
+            .core
             .libraries
             .presets
             .save_favorites(&self.presets.favorites);

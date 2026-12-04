@@ -414,3 +414,135 @@ fn auto_white_balance_on_a_jpeg_sets_its_relative_temp_and_tint() {
         Some([r.incremental_temperature, r.incremental_tint])
     );
 }
+
+#[test]
+fn repeated_auto_tone_triggers_hit_cache_until_basis_or_image_changes() {
+    use crate::app::develop::auto::AutoSlider;
+    use crate::model::params::ParameterId;
+
+    let ctx = egui::Context::default();
+    let mut editor = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    let make_image = |level: f32| {
+        let (width, height) = (64u32, 48u32);
+        Arc::new(CameraImage {
+            recovered: Default::default(),
+            width,
+            height,
+            pixels: (0..width * height)
+                .map(|i| {
+                    let v = level * (0.02 + 0.98 * (i % width) as f32 / width as f32);
+                    [v, v, v]
+                })
+                .collect(),
+            metadata: Metadata {
+                width,
+                height,
+                wb: [1.; 3],
+                daylight_wb: [1.; 3],
+                matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                ..Default::default()
+            },
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+        })
+    };
+    editor.document.set_image(make_image(0.08));
+
+    // First Shift-double-click on Exposure runs off the UI thread and populates the cache.
+    let exposure = AutoSlider::new(ParameterId::Exposure).unwrap();
+    let whites = AutoSlider::new(ParameterId::Whites).unwrap();
+    editor.start_auto(worker::AutoKind::Slider(exposure));
+    assert!(editor.document.auto.is_running());
+    let start = std::time::Instant::now();
+    while editor.document.auto.is_running() {
+        assert!(start.elapsed().as_secs() < 60, "Auto did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        editor.events(&ctx);
+    }
+    let auto_exposure = editor.document.edit.recipe().exposure;
+    assert!(auto_exposure > 0.5, "exposure {auto_exposure}");
+
+    // A second Shift-double-click on another tone slider comes from the cache. The
+    // panels ask for it inside their edit frame, so it is applied as the estimate
+    // arrives, outside that frame, as one History step.
+    let steps = |e: &Editor| e.document.edit.history().steps().0.len();
+    let settle = |editor: &mut Editor| {
+        while editor.document.auto.is_running() {
+            assert!(start.elapsed().as_secs() < 60, "Auto did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            editor.events(&ctx);
+        }
+    };
+    let before = steps(&editor);
+    crate::app::testing::in_edit_frame(&ctx, &mut editor, |e| {
+        e.start_auto(worker::AutoKind::Slider(whites));
+    });
+    assert_eq!(
+        steps(&editor),
+        before,
+        "nothing is applied inside the frame"
+    );
+    settle(&mut editor);
+    assert_eq!(steps(&editor), before + 1);
+    let expected = crate::develop::auto_tone(
+        editor.document.full().unwrap(),
+        editor.document.edit.recipe(),
+        rawmakase_cancel::Cancel::NEVER,
+    )
+    .unwrap();
+    assert_eq!(editor.document.edit.recipe().whites, expected.whites);
+    assert_eq!(
+        editor
+            .document
+            .auto_tone_cache
+            .as_ref()
+            .map(|(_, tone)| *tone),
+        Some(crate::develop::AutoTone::of(&expected)),
+        "the cache holds what a fresh estimate gives"
+    );
+
+    // Full Auto Settings with the same basis also comes from the cache, as one step.
+    let before = steps(&editor);
+    crate::app::testing::in_edit_frame(&ctx, &mut editor, |e| {
+        e.start_auto(worker::AutoKind::Settings);
+    });
+    settle(&mut editor);
+    assert_eq!(steps(&editor), before + 1);
+    assert!(editor.auto_in_effect());
+
+    // Changing a basis input (such as crop) misses the cache: the estimate is the
+    // cropped photo's, and the cache now holds that.
+    editor.document.edit.setup_mut().crop = [0.25, 0.25, 0.75, 0.75];
+    editor.start_auto(worker::AutoKind::Slider(exposure));
+    settle(&mut editor);
+    let cropped = crate::develop::auto_tone(
+        editor.document.full().unwrap(),
+        editor.document.edit.recipe(),
+        rawmakase_cancel::Cancel::NEVER,
+    )
+    .unwrap();
+    assert_eq!(
+        editor.document.auto_tone_cache,
+        Some((
+            crate::develop::auto_tone_basis(editor.document.edit.recipe()),
+            crate::develop::AutoTone::of(&cropped)
+        ))
+    );
+
+    // Replacing the decoded image clears the cache and recomputes.
+    editor.document.set_image(make_image(0.6));
+    assert!(editor.document.auto_tone_cache.is_none());
+    editor.start_auto(worker::AutoKind::Slider(exposure));
+    settle(&mut editor);
+    assert!(
+        editor.document.edit.recipe().exposure < auto_exposure,
+        "brighter replacement image should produce a lower Auto exposure"
+    );
+}
