@@ -1,8 +1,9 @@
 //! A frame edits exactly one photo's edit, even when navigation happens mid-frame.
 use crate::app::Editor;
+use crate::app::develop::gestures::HoldKind;
 use crate::app::develop::state::RenderModes;
-use crate::app::shell::host::FrameInput;
-use crate::edit_session::FrameOutcome;
+use crate::app::shell::host::{FrameInput, HostState};
+use crate::edit_session::{FrameOutcome, GestureId};
 use crate::model::recipe::Recipe;
 use eframe::egui;
 
@@ -276,6 +277,102 @@ impl Editor {
         self.reconcile_view_invariants();
         self.schedule();
         out
+    }
+    /// Advances active gesture leases against `host`, finishing any expired
+    /// gesture spans in [`EditSession`](crate::edit_session::EditSession) and
+    /// scheduling the earliest remaining timed deadline.
+    pub(in crate::app) fn tick_gestures(&mut self, host: HostState) {
+        let expired = self
+            .core
+            .gestures
+            .tick(host.now, host.focused, host.pointer_down);
+        for id in expired {
+            self.document.edit.finish_gesture_if(id);
+        }
+        if let Some(deadline) = self.core.gestures.next_deadline() {
+            self.core.schedule_at(deadline);
+        }
+    }
+    /// Applies an incremental out-of-frame edit belonging to gesture `id`,
+    /// refreshing its lease (`hold`) and scheduling a preview render if it
+    /// changed the settings.
+    pub(in crate::app) fn edit_gesture<T>(
+        &mut self,
+        id: GestureId,
+        hold: HoldKind,
+        step: Option<crate::app::history::Step>,
+        edit: impl FnOnce(&mut Recipe) -> T,
+    ) -> T {
+        self.ensure_aspect_read();
+        let (changed, out) = self.document.edit.edit_gesture(id, step, edit);
+        match hold {
+            HoldKind::Pointer => self.core.gestures.hold_pointer(id),
+            HoldKind::Key => self.core.gestures.hold_key(id),
+            HoldKind::Timed { deadline } => {
+                self.core.gestures.hold_until(id, deadline);
+                self.core.schedule_at(deadline);
+            }
+        }
+        if changed {
+            self.edited();
+            self.reconcile_view_invariants();
+            self.schedule_edit();
+        } else {
+            self.reconcile_view();
+        }
+        out
+    }
+    /// Sets the settings as a whole to `recipe` as part of an ongoing gesture
+    /// `id` (e.g. Preset Amount drag), refreshing its lease and scheduling a
+    /// preview render if changed.
+    #[allow(dead_code)]
+    pub(in crate::app) fn replace_gesture(
+        &mut self,
+        id: GestureId,
+        hold: HoldKind,
+        recipe: Recipe,
+        step: Option<crate::app::history::Step>,
+    ) -> bool {
+        self.ensure_aspect_read();
+        let changed = self.document.edit.replace_gesture(id, recipe, step);
+        match hold {
+            HoldKind::Pointer => self.core.gestures.hold_pointer(id),
+            HoldKind::Key => self.core.gestures.hold_key(id),
+            HoldKind::Timed { deadline } => {
+                self.core.gestures.hold_until(id, deadline);
+                self.core.schedule_at(deadline);
+            }
+        }
+        if changed {
+            self.edited();
+            self.reconcile_view_invariants();
+            self.schedule_edit();
+        } else {
+            self.reconcile_view();
+        }
+        changed
+    }
+    /// Explicitly ends hold `id` and finishes its History span if it is active.
+    #[allow(dead_code)]
+    pub(in crate::app) fn release_gesture(&mut self, id: GestureId) {
+        self.core.gestures.release(id);
+        if self.document.edit.finish_gesture_if(id) {
+            self.sync_undo();
+        }
+    }
+    /// Cancels gesture `id` (as Escape during a drag does), reverting only if
+    /// `id` is the session's active gesture span.
+    #[allow(dead_code)]
+    pub(in crate::app) fn cancel_gesture_id(&mut self, id: GestureId) -> bool {
+        self.core.gestures.release(id);
+        if self.document.edit.cancel_gesture_id(id) {
+            self.edited();
+            self.reconcile_view_invariants();
+            self.schedule_edit();
+            true
+        } else {
+            false
+        }
     }
     /// What any change to the photo's settings ends or advances, Undo included;
     /// the edit session has marked it for saving.

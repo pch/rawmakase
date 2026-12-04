@@ -422,6 +422,7 @@ impl Editor {
         self.end_aiming_off_mask();
         self.end_command_input_when_stale();
         self.finish_paused_turn_at(host.now, host.focused && host.pointer_down);
+        self.tick_gestures(host);
         // A batch finished or steps waiting, while the window is not drawn too.
         self.sync_undo();
         self.run_auto_sync();

@@ -391,6 +391,13 @@ impl History {
     pub fn in_gesture(&self) -> bool {
         self.gesture.is_some()
     }
+    /// Starts a gesture from `before` if none is open, or continues the open
+    /// gesture, for an explicit out-of-frame incremental edit. Clears any
+    /// prior `replaying` flag left by an earlier Undo/Redo/jump.
+    pub fn edit_gesture(&mut self, before: Recipe) {
+        self.replaying = false;
+        self.gesture.get_or_insert(before);
+    }
     /// Records a pointer gesture still in progress, up to `current`, so a step made
     /// outside the UI (an asynchronous result) lands after it; the rest of the drag
     /// becomes a step of its own.

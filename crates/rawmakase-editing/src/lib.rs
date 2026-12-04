@@ -32,6 +32,30 @@ use model::recipe::Recipe;
 use rawmakase_model::model;
 use save_state::{SaveState, SaveTicket};
 
+/// Identifies a single continuous editing gesture (a pointer drag, key hold,
+/// brush-scroll wheel, or control-surface dial turn) so concurrent or
+/// interleaved sources never merge into one History step and Escape cancels
+/// only the matching active span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GestureId(pub u64);
+
+impl GestureId {
+    /// Transitional identity for unmigrated in-frame pointer gestures while
+    /// Develop controls migrate off the outer edit frame wrapper.
+    pub const IN_FRAME_POINTER: Self = Self(1);
+    /// Key-held slider stepping (`slider_keys`: `+`/`-`/`Up`/`Down`).
+    pub const SLIDER_KEYS: Self = Self(2);
+    /// Brush/spot mouse-wheel sizing (`brush_scroll`).
+    pub const WHEEL: Self = Self(3);
+    /// Allocates a fresh unique gesture identity for a drag or dial scope.
+    pub fn next() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // Reserve low constants (0..1024) for fixed gesture kinds.
+        static NEXT: AtomicU64 = AtomicU64::new(1024);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// Whether a drag, a wheel scroll or a dial turn is still changing the settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gesture {
@@ -128,6 +152,9 @@ pub struct EditSession {
     undo_log: Option<fn() -> u64>,
     /// See [`Saving::history_update`].
     history_cleared: bool,
+    /// Identity of the gesture currently open in [`Self::history`], cleared
+    /// atomically by every method that finishes, cancels, or replaces the gesture.
+    current_gesture: Option<GestureId>,
     /// A save began while a gesture was held, so what it wrote holds the
     /// gesture as a step: cancelling the gesture must replace that History
     /// even when none is left ([`Self::cancel_gesture`]).
@@ -147,6 +174,7 @@ impl Default for EditSession {
             frame_open: false,
             undo_log: None,
             history_cleared: false,
+            current_gesture: None,
             gesture_saved: false,
             gesture_from_clean: false,
         }
@@ -270,10 +298,95 @@ impl EditSession {
         }
         out
     }
+    /// Clears gesture span metadata atomically whenever a gesture finishes,
+    /// cancels, or is discarded.
+    fn clear_gesture_meta(&mut self) {
+        self.current_gesture = None;
+        self.gesture_saved = false;
+        self.gesture_from_clean = false;
+    }
+    /// Identity of the gesture currently open in this session, if any.
+    pub fn current_gesture(&self) -> Option<GestureId> {
+        self.current_gesture
+    }
+    /// Applies an incremental change belonging to gesture `id` outside an
+    /// editor frame.
+    ///
+    /// If a different gesture is currently open (`current_gesture != Some(id)`),
+    /// that earlier gesture finishes as its own History step before `edit`
+    /// begins its span. Returns `(changed, out)`.
+    pub fn edit_gesture<T>(
+        &mut self,
+        id: GestureId,
+        step: Option<Step>,
+        edit: impl FnOnce(&mut Recipe) -> T,
+    ) -> (bool, T) {
+        debug_assert!(
+            !self.frame_open,
+            "edit_gesture runs outside an editor frame"
+        );
+        self.identify_masks();
+        let before = self.recipe.clone();
+        let out = edit(&mut self.recipe);
+        self.identify_masks();
+        if self.recipe == before {
+            return (false, out);
+        }
+        if self.current_gesture != Some(id) && self.history.in_gesture() {
+            self.history.finish_gesture(&before);
+            self.clear_gesture_meta();
+        }
+        model::edit::turn_on_edited_panel(&before, &mut self.recipe);
+        if let Some(step) = step {
+            self.history.label(step);
+        }
+        let was_in_gesture = self.history.in_gesture();
+        let was_clean = !self.save.needs_save() && !self.save.is_protected();
+        self.history.edit_gesture(before);
+        self.current_gesture = Some(id);
+        if !was_in_gesture {
+            self.gesture_from_clean = was_clean;
+        }
+        self.save.mark_changed();
+        (true, out)
+    }
+    /// Sets the settings as a whole to `recipe` as part of an ongoing gesture
+    /// `id` (for example dragging the Preset Amount slider) outside an editor
+    /// frame. Returns whether the settings changed.
+    pub fn replace_gesture(&mut self, id: GestureId, recipe: Recipe, step: Option<Step>) -> bool {
+        debug_assert!(
+            !self.frame_open,
+            "replace_gesture runs outside an editor frame"
+        );
+        if recipe == self.recipe {
+            return false;
+        }
+        if self.current_gesture != Some(id) && self.history.in_gesture() {
+            self.finish_gesture();
+        }
+        let before = self.set_whole(Source::Elsewhere, |s| {
+            std::mem::replace(&mut s.recipe, recipe)
+        });
+        model::edit::turn_on_edited_panel(&before, &mut self.recipe);
+        if let Some(step) = step {
+            self.history.label(step);
+        }
+        let was_in_gesture = self.history.in_gesture();
+        let was_clean = !self.save.needs_save() && !self.save.is_protected();
+        self.history.edit_gesture(before);
+        self.current_gesture = Some(id);
+        if !was_in_gesture {
+            self.gesture_from_clean = was_clean;
+        }
+        self.save.mark_changed();
+        true
+    }
     /// Settles `recipe` as where the edit starts, when it arrives after the
     /// photo opened (its Lightroom settings, once its profiles are known): no
     /// change of the user's, so nothing to save. A protected edit stays so.
     pub fn settle_start(&mut self, recipe: Recipe) {
+        self.history.cancel_gesture();
+        self.clear_gesture_meta();
         self.set_whole(Source::Elsewhere, |s| s.recipe = recipe);
         self.save.settled();
     }
@@ -306,6 +419,8 @@ impl EditSession {
     /// the photo it then edits. Returns the settings it replaced.
     #[cfg(any(test, feature = "test-support"))]
     pub fn replace(&mut self, recipe: Recipe) -> Recipe {
+        self.history.cancel_gesture();
+        self.clear_gesture_meta();
         self.set_whole(Source::Elsewhere, |s| {
             std::mem::replace(&mut s.recipe, recipe)
         })
@@ -375,8 +490,16 @@ impl EditSession {
         // What the gesture changed was marked for saving as it changed: once
         // saved meanwhile, its step is in what was written.
         self.history.finish_gesture(&self.recipe);
-        self.gesture_saved = false;
-        self.gesture_from_clean = false;
+        self.clear_gesture_meta();
+    }
+    /// Ends the active gesture if and only if its identity is `id`. Returns
+    /// whether a matching gesture was finished.
+    pub fn finish_gesture_if(&mut self, id: GestureId) -> bool {
+        if self.current_gesture != Some(id) {
+            return false;
+        }
+        self.finish_gesture();
+        true
     }
     /// Starts saving the edit, returning what to write: the settings and the
     /// History, a gesture still held saved as the step it will become, and the
@@ -425,6 +548,14 @@ impl EditSession {
     pub fn autosave_due_at(&self, now: std::time::Instant) -> bool {
         self.save.ready_at(now) && !self.history.in_gesture()
     }
+    /// Cancels the active gesture if and only if its identity is `id`. Returns
+    /// whether the settings changed.
+    pub fn cancel_gesture_id(&mut self, id: GestureId) -> bool {
+        if self.current_gesture != Some(id) {
+            return false;
+        }
+        self.cancel_gesture()
+    }
     /// Abandons the gesture under way, as Escape during a slider drag does: the
     /// settings go back to where it began, including whatever else the change
     /// set (a panel turned on, white balance made Custom), and History records
@@ -437,8 +568,10 @@ impl EditSession {
     /// the one recorded after it.
     pub fn cancel_gesture(&mut self) -> bool {
         let Some(before) = self.history.cancel_gesture() else {
+            self.clear_gesture_meta();
             return false;
         };
+        self.current_gesture = None;
         let from_clean = std::mem::take(&mut self.gesture_from_clean);
         // A save made while it was held wrote it as a step, which the next
         // save must take away even if it leaves no History.
@@ -462,8 +595,7 @@ impl EditSession {
     /// History step: what changes later in the frame is a step of its own.
     pub fn finish_gesture_before(&mut self, frame: &Frame) {
         self.history.finish_gesture(frame.before());
-        self.gesture_saved = false;
-        self.gesture_from_clean = false;
+        self.clear_gesture_meta();
     }
     /// Names the next History step `step`, for an edit whose own name would say
     /// less (a preset, a menu choice).
@@ -489,8 +621,7 @@ impl EditSession {
         self.identify_masks();
         self.history = self.new_history();
         self.history_cleared = false;
-        self.gesture_saved = false;
-        self.gesture_from_clean = false;
+        self.clear_gesture_meta();
         self.save = SaveState::Clean;
         let protect = match stored {
             Stored::Nothing => None,
@@ -662,8 +793,7 @@ impl EditSession {
         debug_assert!(!self.frame_open, "an editor frame records its own changes");
         // A gesture still held is a step of its own, up to where this began.
         self.history.finish_gesture(&before);
-        self.gesture_saved = false;
-        self.gesture_from_clean = false;
+        self.clear_gesture_meta();
         model::edit::turn_on_edited_panel(&before, &mut self.recipe);
         if let Some(step) = step {
             self.history.label(step);
@@ -719,10 +849,10 @@ impl EditSession {
         let held = gesture == Gesture::Held;
         let observed = self.history.observe(frame.before, &self.recipe, held);
         if !was_in_gesture && self.history.in_gesture() {
+            self.current_gesture = Some(GestureId::IN_FRAME_POINTER);
             self.gesture_from_clean = was_clean;
         } else if !self.history.in_gesture() {
-            self.gesture_saved = false;
-            self.gesture_from_clean = false;
+            self.clear_gesture_meta();
         }
         if observed {
             self.save.mark_changed();
@@ -1817,5 +1947,98 @@ mod tests {
         let mut session = EditSession::default();
         let _first = session.begin();
         let _second = session.begin();
+    }
+
+    #[test]
+    fn out_of_frame_gestures_track_id_coalesce_switch_and_cancel() {
+        let mut session = EditSession::default();
+        let g1 = GestureId::next();
+        let g2 = GestureId::next();
+
+        // Incremental edits under g1 coalesce into one open span.
+        let (changed, _) = session.edit_gesture(g1, None, |r| r.exposure = 0.5);
+        assert!(changed);
+        assert_eq!(session.current_gesture(), Some(g1));
+        assert!(session.history().in_gesture());
+        assert_eq!(session.history().steps().1, 0);
+
+        let (changed, _) = session.edit_gesture(g1, None, |r| r.exposure = 1.0);
+        assert!(changed);
+        assert_eq!(session.current_gesture(), Some(g1));
+        assert_eq!(session.history().steps().1, 0);
+
+        // A no-op edit under a different gesture id does not flush g1.
+        let (changed, _) = session.edit_gesture(g2, None, |_| {});
+        assert!(!changed);
+        assert_eq!(session.current_gesture(), Some(g1));
+        assert_eq!(session.history().steps().1, 0);
+
+        // Finishing or cancelling with a non-matching id is a no-op.
+        assert!(!session.finish_gesture_if(g2));
+        assert!(!session.cancel_gesture_id(g2));
+        assert_eq!(session.current_gesture(), Some(g1));
+
+        // A real edit under g2 finishes g1 as step 1 and opens g2.
+        let (changed, _) = session.edit_gesture(g2, None, |r| r.contrast = 20.0);
+        assert!(changed);
+        assert_eq!(session.history().steps().1, 1);
+        assert_eq!(session.current_gesture(), Some(g2));
+
+        // Cancelling g2 reverts contrast while keeping g1's committed step.
+        assert!(session.cancel_gesture_id(g2));
+        assert_eq!(session.current_gesture(), None);
+        assert!(!session.history().in_gesture());
+        assert_eq!(session.recipe().exposure, 1.0);
+        assert_eq!(session.recipe().contrast, 0.0);
+        assert_eq!(session.history().steps().1, 1);
+    }
+
+    #[test]
+    fn mid_drag_undo_and_continued_gesture_record_distinct_steps() {
+        let mut session = EditSession::default();
+        let drag = GestureId::next();
+
+        session.edit_gesture(drag, None, |r| r.exposure = 1.0);
+        assert!(session.undo());
+        assert_eq!(session.recipe().exposure, 0.0);
+        assert_eq!(session.current_gesture(), None);
+
+        // Continuing the same drag after Undo must clear History::replaying and
+        // record a fresh gesture step.
+        let (changed, _) = session.edit_gesture(drag, None, |r| r.exposure = 1.5);
+        assert!(changed);
+        assert_eq!(session.current_gesture(), Some(drag));
+        assert!(session.finish_gesture_if(drag));
+        assert_eq!(session.current_gesture(), None);
+        assert_eq!(session.recipe().exposure, 1.5);
+        assert_eq!(session.history().steps().1, 1);
+    }
+
+    #[test]
+    fn replace_gesture_coalesces_and_save_while_held_cancel_clears_stored_history() {
+        let mut session = EditSession::default();
+        let amount = GestureId::next();
+        let mut r1 = session.recipe().clone();
+        r1.exposure = 0.7;
+        assert!(session.replace_gesture(amount, r1.clone(), Some(Step::new("Preset Amount", ""))));
+        assert_eq!(session.current_gesture(), Some(amount));
+
+        // Save while held writes the gesture as a step.
+        let saving = session.begin_save().unwrap();
+        assert!(matches!(
+            saving.history_update(),
+            HistoryUpdate::Replace(h) if h.steps.len() == 1
+        ));
+        assert!(session.finish_save(saving.ticket, Ok(())));
+
+        // Cancelling after save-while-held restores the recipe and marks history_cleared.
+        assert!(session.cancel_gesture_id(amount));
+        assert_eq!(session.recipe().exposure, 0.0);
+        assert_eq!(session.current_gesture(), None);
+        let saving2 = session.begin_save().unwrap();
+        assert!(matches!(
+            saving2.history_update(),
+            HistoryUpdate::Replace(h) if h.steps.is_empty()
+        ));
     }
 }

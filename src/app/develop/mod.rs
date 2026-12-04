@@ -14,6 +14,7 @@ pub(in crate::app) mod clipping;
 mod clipping_editor_tests;
 pub(in crate::app) mod curve_histogram;
 pub(in crate::app) mod editing;
+pub(in crate::app) mod gestures;
 pub(in crate::app) mod hdr_histogram;
 pub(in crate::app) mod hdr_preview;
 pub(in crate::app) mod lensfun;

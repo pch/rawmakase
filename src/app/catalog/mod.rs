@@ -1288,6 +1288,7 @@ impl Editor {
         self.core.messages.document_closed();
         self.selection.clear_document();
         self.ai_remove.clear_document();
+        self.core.gestures.clear();
         self.document.close();
         self.preview.clear_document();
         self.core.presets.clear_document();

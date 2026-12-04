@@ -9,6 +9,7 @@
 //! ratchet.
 use crate::ai_denoise::Service as AiDenoiseService;
 use crate::app::develop::autosave::Autosave;
+use crate::app::develop::gestures::GestureLeases;
 use crate::app::develop::stand_in::StandIns;
 use crate::app::develop::vectorscope::Vectorscopes;
 use crate::app::looks::data::LookBrowser;
@@ -81,6 +82,8 @@ pub(crate) struct AppCore {
     pub(in crate::app) stand_ins: StandIns,
     /// Background catalog autosave worker.
     pub(in crate::app) autosave: Autosave,
+    /// Active Develop gesture holds (pointer drags, key holds, timed wheel/dial holds).
+    pub(in crate::app) gestures: GestureLeases,
     /// Gives back to the system what the app's work freed, once it goes quiet.
     pub(in crate::app) freed: Release,
     /// The headless GPU (or CPU reference) renderer that exports and preview
@@ -176,6 +179,7 @@ impl AppCore {
             ai_denoise: init.ai_denoise,
             stand_ins: init.stand_ins,
             autosave: Autosave::default(),
+            gestures: GestureLeases::default(),
             freed: Release::default(),
             export_backend: init.export_backend,
             copies: init.copies,

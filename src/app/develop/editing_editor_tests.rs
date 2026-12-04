@@ -556,3 +556,57 @@ fn reconcile_view_is_pure_frame_free_and_idempotent() {
         "second reconcile_view must be idempotent"
     );
 }
+
+#[test]
+fn editor_tick_enforces_gesture_lease_focus_loss_and_occluded_dial_deadlines() {
+    use crate::app::develop::gestures::HoldKind;
+    use crate::app::shell::host::HostState;
+    use crate::edit_session::GestureId;
+    use std::time::{Duration, Instant};
+
+    let ctx = egui::Context::default();
+    let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
+    let t0 = Instant::now();
+
+    // 1. Dial turned while unfocused & occluded stays held until its deadline,
+    //    schedules a wake at that deadline, and commits 1 History step on expiry.
+    let dial = GestureId::next();
+    let deadline = t0 + Duration::from_millis(400);
+    editor.edit_gesture(dial, HoldKind::Timed { deadline }, None, |r| {
+        r.exposure = 0.5;
+    });
+    let sched = editor.tick(HostState::occluded(t0 + Duration::from_millis(100)));
+    assert_eq!(
+        sched.next_deadline,
+        Some(Duration::from_millis(300)),
+        "tick must schedule wake for remaining dial deadline"
+    );
+    assert_eq!(editor.document.edit.history().steps().1, 0);
+
+    editor.edit_gesture(
+        dial,
+        HoldKind::Timed {
+            deadline: t0 + Duration::from_millis(500),
+        },
+        None,
+        |r| r.exposure = 1.0,
+    );
+    editor.tick(HostState::occluded(t0 + Duration::from_millis(500)));
+    assert_eq!(editor.document.edit.history().steps().1, 1);
+    assert_eq!(editor.document.edit.current_gesture(), None);
+
+    // 2. Pointer hold clears cleanly on focus loss without stranding a gesture.
+    let drag = GestureId::next();
+    editor.edit_gesture(drag, HoldKind::Pointer, None, |r| r.contrast = 25.0);
+    assert_eq!(editor.document.edit.current_gesture(), Some(drag));
+    editor.tick(HostState {
+        now: t0 + Duration::from_millis(600),
+        visible: true,
+        focused: false,
+        pointer_down: true,
+        closing: false,
+        text_focused: false,
+    });
+    assert_eq!(editor.document.edit.current_gesture(), None);
+    assert_eq!(editor.document.edit.history().steps().1, 2);
+}

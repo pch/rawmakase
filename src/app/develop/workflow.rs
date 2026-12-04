@@ -118,6 +118,7 @@ impl Editor {
         if another && let Some(settings) = self.current_settings() {
             self.previous_settings = Some(settings);
         }
+        self.core.gestures.clear();
         let (id, cancel) = self.document.open(photo);
         // The reference photo stays on screen from photo to photo, as
         // `clear_document` keeps its render; Before goes.
