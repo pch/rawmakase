@@ -272,7 +272,7 @@ impl Editor {
             worker::RenderBackend::Gpu(cc.wgpu_render_state.clone()),
             libraries,
         );
-        editor.controls = crate::app::shell::automation::Hub::start(&cc.egui_ctx);
+        editor.controls = crate::app::shell::automation::Hub::start(editor.wake.clone());
         editor.keymap = crate::app::shell::keymap::file::KeymapFile::load(
             crate::app::shell::keymap::file::KeymapFile::path_in_data_dir(),
         );

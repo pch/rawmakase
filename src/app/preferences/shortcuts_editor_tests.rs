@@ -137,7 +137,11 @@ fn cmd() -> Modifiers {
         }
 }
 fn cmd_text(key: &str) -> String {
-    Chord::new(Key::from_name(key).expect("a key"), Mods::CMD).to_string()
+    Chord::new(
+        crate::app::shell::keymap::KeyCode::from_name(key).expect("a key"),
+        Mods::CMD,
+    )
+    .to_string()
 }
 
 #[test]

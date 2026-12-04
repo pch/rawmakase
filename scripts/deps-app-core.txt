@@ -20,5 +20,14 @@ src/app/library/previews/source.rs
 src/app/library/sort.rs
 src/app/library/thumbnails.rs
 src/app/shell/close.rs
+src/app/shell/commands/registry.rs
 src/app/shell/host.rs
+src/app/shell/key_match.rs
+src/app/shell/keymap/chord.rs
+src/app/shell/keymap/conflicts.rs
+src/app/shell/keymap/effective.rs
+src/app/shell/keymap/file.rs
+src/app/shell/keymap/key.rs
+src/app/shell/keymap/mod.rs
+src/app/shell/keymap/rules.rs
 src/app/worker/editable_preview.rs

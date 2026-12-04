@@ -450,7 +450,7 @@ impl Editor {
     /// Runs the extensions' commands whose keys were pressed this frame.
     pub(in crate::app) fn extension_keys(&mut self, ctx: &eframe::egui::Context) {
         let map = self.keymap.effective();
-        let keys = crate::app::shell::keymap::FrameKeys::of(ctx);
+        let keys = crate::app::shell::frame_keys::FrameKeys::of(ctx);
         for dynamic in map.dynamic() {
             if keys.take(&dynamic.binding).is_some()
                 && let Err(e) = self.run_extension_command(dynamic.command.id, RunBy::Key)

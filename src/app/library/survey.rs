@@ -123,7 +123,7 @@ impl Library {
     }
     pub(super) fn survey_keys(
         &mut self,
-        keys: &crate::app::shell::keymap::FrameKeys,
+        keys: &crate::app::shell::frame_keys::FrameKeys,
         presses: &[crate::app::shell::keymap::Press],
     ) {
         use crate::app::shell::commands::registry::bindings as b;

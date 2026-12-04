@@ -572,18 +572,18 @@ impl Editor {
             return;
         }
         // Each key with the modifiers held for it; Shift feathers.
-        let keys = crate::app::shell::keymap::FrameKeys::of(ctx);
+        let keys = crate::app::shell::frame_keys::FrameKeys::of(ctx);
         let t = &mut self.view.masking;
         let brush = &mut t.brushes[t.brush];
         if let Some(m) = keys.take(&b::MASK_SMALLER) {
-            if m.shift {
+            if m.contains(crate::app::shell::keymap::Mods::SHIFT) {
                 brush.feather = (brush.feather - 0.1).max(0.);
             } else {
                 brush.size = (brush.size / 1.15).max(0.002);
             }
         }
         if let Some(m) = keys.take(&b::MASK_LARGER) {
-            if m.shift {
+            if m.contains(crate::app::shell::keymap::Mods::SHIFT) {
                 brush.feather = (brush.feather + 0.1).min(1.);
             } else {
                 brush.size = (brush.size * 1.15).min(0.5);

@@ -25,7 +25,8 @@ use crate::app::develop::panels::basic_keys;
 use crate::app::develop::state::Tool;
 use crate::app::shell::commands::Param;
 use crate::app::shell::commands::registry::bindings;
-use crate::app::shell::keymap::{Binding, Context, FrameKeys, Mods, Press};
+use crate::app::shell::frame_keys::{FrameKeys, key_from_egui, mods_from_egui, press_from_egui};
+use crate::app::shell::keymap::{Binding, Context, KeyCode, Mods, Press};
 use crate::model::params::{KeyStep, LocalParameterId, ParameterId};
 use eframe::egui::{self, Key};
 
@@ -60,10 +61,10 @@ pub(in crate::app) struct SliderKeys {
     hold: u32,
     /// The places of the keys down, from their press to their release: a
     /// press of one of them is its repeat.
-    down: Vec<Key>,
+    down: Vec<KeyCode>,
     /// The places of the arrows pressed while a key was held: their repeats
     /// are the mode's until they are let go, though the key is let go first.
-    arrows: Vec<Key>,
+    arrows: Vec<KeyCode>,
     /// The steps the arrows and wheel asked for, in order: what they move, the
     /// step's size, and up. A step waits for the next frame when another
     /// target's step is ahead of it.
@@ -101,7 +102,7 @@ impl SliderKeys {
                 pressed,
                 ..
             } => {
-                let at = place(*key, *physical_key);
+                let at = place(key_from_egui(*key), physical_key.map(key_from_egui));
                 let repeat = self.down.contains(&at);
                 if !pressed {
                     self.down.retain(|k| *k != at);
@@ -134,13 +135,13 @@ impl SliderKeys {
 struct Held {
     id: ParameterId,
     /// Where it is on the keyboard, or the key when that is unknown.
-    place: Key,
+    place: KeyCode,
     /// Taken up with Cmd or Ctrl: its arrows and wheel come with them too.
     chord: bool,
 }
 
 /// Where a key is on the keyboard, or the key typed when that is unknown.
-fn place(key: Key, physical: Option<Key>) -> Key {
+fn place(key: KeyCode, physical: Option<KeyCode>) -> KeyCode {
     physical.unwrap_or(key)
 }
 
@@ -164,10 +165,10 @@ pub(in crate::app) fn local(id: ParameterId) -> Option<LocalParameterId> {
     })
 }
 
-fn size(modifiers: egui::Modifiers) -> KeyStep {
-    if modifiers.alt {
+fn size(modifiers: Mods) -> KeyStep {
+    if modifiers.contains(Mods::ALT) {
         KeyStep::Fine
-    } else if modifiers.shift {
+    } else if modifiers.contains(Mods::SHIFT) {
         KeyStep::Large
     } else {
         KeyStep::Normal
@@ -253,10 +254,9 @@ impl Editor {
                     pressed: false,
                     ..
                 } => {
-                    if keys
-                        .held
-                        .is_none_or(|h| h.place != place(*key, *physical_key))
-                    {
+                    if keys.held.is_none_or(|h| {
+                        h.place != place(key_from_egui(*key), physical_key.map(key_from_egui))
+                    }) {
                         return true;
                     }
                     keys.held = None;
@@ -284,21 +284,22 @@ impl Editor {
                     let whole = keys.scrolled.trunc();
                     keys.scrolled -= whole;
                     for _ in 0..whole.abs() as usize {
-                        keys.steps.push((target(id), size(*modifiers), whole > 0.));
+                        keys.steps
+                            .push((target(id), size(mods_from_egui(*modifiers)), whole > 0.));
                     }
                     return false;
                 }
                 _ => {}
             }
-            let Some(press) = Press::of(event) else {
+            let Some(press) = press_from_egui(event) else {
                 return true;
             };
-            let chord = press.modifiers.command || press.modifiers.ctrl;
+            let chord = press.mods.contains(Mods::CMD) || press.mods.contains(Mods::CTRL);
             let at = place(press.key, press.physical);
             let holding = keys.held.is_some_and(|h| h.place == at);
             let up = match press.key {
-                Key::ArrowUp | Key::ArrowRight => Some(true),
-                Key::ArrowDown | Key::ArrowLeft => Some(false),
+                KeyCode::ArrowUp | KeyCode::ArrowRight => Some(true),
+                KeyCode::ArrowDown | KeyCode::ArrowLeft => Some(false),
                 _ => None,
             };
             let tools = tools_key(&press);
@@ -314,7 +315,7 @@ impl Editor {
                 if !keys.arrows.contains(&at) {
                     keys.arrows.push(at);
                 }
-                keys.steps.push((target(h.id), size(press.modifiers), up));
+                keys.steps.push((target(h.id), size(press.mods), up));
                 return false;
             }
             // An arrow pressed for a step, the key let go first: its repeats

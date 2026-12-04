@@ -175,16 +175,16 @@ mod mapping_tests {
         );
         assert_eq!(
             parse_action("backslash"),
-            Some(Action::Key(Key::Backslash, Modifiers::NONE))
+            Some(Action::Key(Key::Backslash, Mods::NONE))
         );
-        assert_eq!(parse_action("hold:alt"), Some(Action::Hold(Modifiers::ALT)));
+        assert_eq!(parse_action("hold:alt"), Some(Action::Hold(Mods::ALT)));
         assert_eq!(
             parse_action("alt+arrowleft"),
-            Some(Action::Key(Key::ArrowLeft, Modifiers::ALT))
+            Some(Action::Key(Key::ArrowLeft, Mods::ALT))
         );
         assert_eq!(
             parse_action("Left"),
-            Some(Action::Key(Key::ArrowLeft, Modifiers::NONE))
+            Some(Action::Key(Key::ArrowLeft, Mods::NONE))
         );
         assert_eq!(parse_action("nonsense"), None);
     }
@@ -252,11 +252,11 @@ mod mapping_tests {
     }
     #[test]
     fn held_modifiers_join_and_leave() {
-        let held = Modifiers::NONE | SHIFT;
-        assert!(held.shift);
-        assert_eq!(without(held, SHIFT), Modifiers::NONE);
+        let held = Mods::NONE | SHIFT;
+        assert!(held.contains(Mods::SHIFT));
+        assert_eq!(without(held, SHIFT), Mods::NONE);
         let both = held | command();
-        assert!(both.shift && both.command);
+        assert!(both.contains(Mods::SHIFT) && both.contains(Mods::CMD));
         assert_eq!(without(both, command()), SHIFT);
     }
 }
@@ -360,7 +360,7 @@ mod integration_tests {
             commands::Operation::Action(commands::Action::Redo)
         ));
         surface.translate(Input::Note(66, false)).unwrap();
-        assert_eq!(surface.held, Modifiers::NONE);
+        assert_eq!(surface.held, Mods::NONE);
         let command = operation(surface.translate(Input::Note(51, true)));
         assert!(
             matches!(command,commands::Operation::Metadata {edit:crate::app::library::photo_metadata::Edit::ToggleLabel(ref label),advance:false} if label=="Red")
@@ -606,13 +606,7 @@ mod integration_tests {
 #[test]
 fn a_button_resolves_the_same_through_its_spec() {
     // Devices hand the core a spec; it must name what the action itself does.
-    let modifiers = [
-        Modifiers::NONE,
-        SHIFT,
-        Modifiers::CTRL,
-        command(),
-        Modifiers::ALT,
-    ];
+    let modifiers = [Mods::NONE, SHIFT, Mods::CTRL, command(), Mods::ALT];
     let mut actions: Vec<_> = commands::Action::names()
         .into_iter()
         .filter_map(commands::Action::parse)

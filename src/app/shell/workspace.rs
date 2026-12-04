@@ -6,7 +6,7 @@ use crate::app::merge_hdr::MERGE_HDR;
 use crate::app::merge_pano::MERGE_PANO;
 use crate::app::shell::commands::registry::bindings;
 use crate::app::shell::dialogs::{CatalogDialog, FolderAction};
-use crate::app::shell::keymap::FrameKeys;
+use crate::app::shell::frame_keys::FrameKeys;
 use crate::app::shell::lights::Lights;
 use crate::app::shell::messages::Topic;
 use crate::app::shell::panels::WorkspacePanel;

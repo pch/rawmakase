@@ -752,12 +752,15 @@ fn hold_up(e: &mut Editor, place: Key) {
 
 #[test]
 fn a_slider_rebound_in_the_key_map_moves_by_its_new_key_alone() {
-    use crate::app::shell::keymap::{Chord, Mods};
+    use crate::app::shell::keymap::{Chord, KeyCode, Mods};
     let dir = tempfile::tempdir().expect("a folder");
     let mut e = develop();
     with_keymap(&mut e, &dir);
     e.keymap
-        .set("slider_keys:exposure", &[Chord::new(Key::K, Mods::NONE)])
+        .set(
+            "slider_keys:exposure",
+            &[Chord::new(KeyCode::K, Mods::NONE)],
+        )
         .expect("set");
     e.view.slider_keys.on = true;
     hold_up(&mut e, Key::E);
@@ -785,8 +788,8 @@ fn a_slider_unbound_in_the_key_map_has_no_key() {
 
 #[test]
 fn the_default_keys_are_the_letters_by_their_place() {
-    use crate::app::shell::keymap::{KeyMatch, Mods};
-    let defaults: Vec<(ParameterId, Key)> = KEYS
+    use crate::app::shell::keymap::{KeyCode, KeyMatch, Mods};
+    let defaults: Vec<(ParameterId, KeyCode)> = KEYS
         .iter()
         .map(|(b, id)| {
             let [d] = b.defaults else {
@@ -804,31 +807,34 @@ fn the_default_keys_are_the_letters_by_their_place() {
     assert_eq!(
         defaults,
         [
-            (P::Exposure, Key::E),
-            (P::Contrast, Key::C),
-            (P::Highlights, Key::H),
-            (P::Shadows, Key::S),
-            (P::Whites, Key::W),
-            (P::Blacks, Key::B),
-            (P::Temperature, Key::T),
-            (P::Tint, Key::G),
-            (P::Texture, Key::X),
-            (P::Clarity, Key::L),
-            (P::Dehaze, Key::D),
-            (P::Vibrance, Key::V),
-            (P::Saturation, Key::A),
+            (P::Exposure, KeyCode::E),
+            (P::Contrast, KeyCode::C),
+            (P::Highlights, KeyCode::H),
+            (P::Shadows, KeyCode::S),
+            (P::Whites, KeyCode::W),
+            (P::Blacks, KeyCode::B),
+            (P::Temperature, KeyCode::T),
+            (P::Tint, KeyCode::G),
+            (P::Texture, KeyCode::X),
+            (P::Clarity, KeyCode::L),
+            (P::Dehaze, KeyCode::D),
+            (P::Vibrance, KeyCode::V),
+            (P::Saturation, KeyCode::A),
         ]
     );
 }
 
 #[test]
 fn a_key_bound_with_cmd_steps_with_cmd_held() {
-    use crate::app::shell::keymap::{Chord, Mods};
+    use crate::app::shell::keymap::{Chord, KeyCode, Mods};
     let dir = tempfile::tempdir().expect("a folder");
     let mut e = develop();
     with_keymap(&mut e, &dir);
     e.keymap
-        .set("slider_keys:exposure", &[Chord::new(Key::F9, Mods::CMD)])
+        .set(
+            "slider_keys:exposure",
+            &[Chord::new(KeyCode::F9, Mods::CMD)],
+        )
         .expect("set");
     e.view.slider_keys.on = true;
     frame(&mut e, vec![press(Key::F9, Modifiers::COMMAND)]);
@@ -848,14 +854,14 @@ fn a_key_bound_with_cmd_steps_with_cmd_held() {
 
 #[test]
 fn an_arrow_bound_to_a_slider_steps_the_held_one() {
-    use crate::app::shell::keymap::{Chord, Mods};
+    use crate::app::shell::keymap::{Chord, KeyCode, Mods};
     let dir = tempfile::tempdir().expect("a folder");
     let mut e = develop();
     with_keymap(&mut e, &dir);
     e.keymap
         .set(
             "slider_keys:contrast",
-            &[Chord::new(Key::ArrowRight, Mods::NONE)],
+            &[Chord::new(KeyCode::ArrowRight, Mods::NONE)],
         )
         .expect("set");
     e.view.slider_keys.on = true;
@@ -870,12 +876,15 @@ fn an_arrow_bound_to_a_slider_steps_the_held_one() {
 
 #[test]
 fn a_held_keys_repeat_that_is_a_tools_key_is_the_tools() {
-    use crate::app::shell::keymap::{Chord, Mods};
+    use crate::app::shell::keymap::{Chord, KeyCode, Mods};
     let dir = tempfile::tempdir().expect("a folder");
     let mut e = develop();
     with_keymap(&mut e, &dir);
     e.keymap
-        .set("crop:swap_orientation", &[Chord::new(Key::E, Mods::SHIFT)])
+        .set(
+            "crop:swap_orientation",
+            &[Chord::new(KeyCode::E, Mods::SHIFT)],
+        )
         .expect("set");
     e.view.slider_keys.on = true;
     e.document.edit.setup_mut().crop = [0.1, 0.2, 0.5, 0.6];
@@ -906,14 +915,14 @@ fn slider_keys_hold_no_keys_while_they_cannot_act() {
 
 #[test]
 fn an_arrow_bound_to_a_slider_held_alone_moves_nothing() {
-    use crate::app::shell::keymap::{Chord, Mods};
+    use crate::app::shell::keymap::{Chord, KeyCode, Mods};
     let dir = tempfile::tempdir().expect("a folder");
     let mut e = develop();
     with_keymap(&mut e, &dir);
     e.keymap
         .set(
             "slider_keys:exposure",
-            &[Chord::new(Key::ArrowRight, Mods::NONE)],
+            &[Chord::new(KeyCode::ArrowRight, Mods::NONE)],
         )
         .expect("set");
     e.view.slider_keys.on = true;
@@ -933,14 +942,14 @@ fn an_arrow_bound_to_a_slider_held_alone_moves_nothing() {
 
 #[test]
 fn a_tools_arrow_stays_the_tools_while_a_key_is_held() {
-    use crate::app::shell::keymap::{Chord, Mods};
+    use crate::app::shell::keymap::{Chord, KeyCode, Mods};
     let dir = tempfile::tempdir().expect("a folder");
     let mut e = develop();
     with_keymap(&mut e, &dir);
     e.keymap
         .set(
             "crop:swap_orientation",
-            &[Chord::new(Key::ArrowRight, Mods::NONE)],
+            &[Chord::new(KeyCode::ArrowRight, Mods::NONE)],
         )
         .expect("set");
     e.view.slider_keys.on = true;
@@ -981,12 +990,15 @@ fn a_held_letters_repeat_with_cmd_runs_no_command_and_ends_the_step() {
 
 #[test]
 fn two_sliders_on_one_key_move_neither() {
-    use crate::app::shell::keymap::{Chord, Mods};
+    use crate::app::shell::keymap::{Chord, KeyCode, Mods};
     let dir = tempfile::tempdir().expect("a folder");
     let mut e = develop();
     with_keymap(&mut e, &dir);
     e.keymap
-        .set("slider_keys:exposure", &[Chord::new(Key::C, Mods::NONE)])
+        .set(
+            "slider_keys:exposure",
+            &[Chord::new(KeyCode::C, Mods::NONE)],
+        )
         .expect("set");
     e.view.slider_keys.on = true;
     hold_up(&mut e, Key::C);
@@ -1058,7 +1070,7 @@ fn shot_setup(e: &mut Editor, shown: Option<(&str, &str)>) {
         let keys = &mut e.view.slider_keys;
         keys.held = Some(Held {
             id: ParameterId::Exposure,
-            place: Key::E,
+            place: crate::app::shell::keymap::KeyCode::E,
             chord: false,
         });
         keys.moving = Some(Target {

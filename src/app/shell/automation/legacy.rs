@@ -11,7 +11,7 @@ const PHOTO_DETENT: i32 = 2;
 
 #[derive(Default)]
 pub(super) struct Legacy {
-    pub held: Modifiers,
+    pub held: Mods,
 }
 impl Legacy {
     /// The operation a legacy command stands for. A control the table doesn't
@@ -69,12 +69,12 @@ fn dial(cc: u8) -> Option<Param> {
 
 /// What a button does, as on the Loupedeck+ with its default profile.
 fn button(note: u8) -> Option<Action> {
-    let key = |key| Action::Key(key, Modifiers::NONE);
+    let key = |key| Action::Key(key, Mods::NONE);
     Some(match note {
         66 => Action::Hold(SHIFT),
-        67 => Action::Hold(Modifiers::CTRL),
+        67 => Action::Hold(Mods::CTRL),
         68 => Action::Hold(command()),
-        69 => Action::Hold(Modifiers::ALT),
+        69 => Action::Hold(Mods::ALT),
         76 => key(Key::ArrowUp),
         77 => key(Key::ArrowDown),
         78 => key(Key::ArrowLeft),

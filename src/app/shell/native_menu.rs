@@ -357,9 +357,12 @@ mod tests {
         let f9 = equivalent("Cmd+Alt+F9");
         assert_eq!(f9.key, "\u{F70C}");
         assert!(f9.command && f9.option && !f9.shift);
-        let ctrl = Chord::new(Key::K, Mods::CMD.with(Mods::CTRL))
-            .key_equivalent()
-            .unwrap();
+        let ctrl = Chord::new(
+            crate::app::shell::keymap::KeyCode::K,
+            Mods::CMD.with(Mods::CTRL),
+        )
+        .key_equivalent()
+        .unwrap();
         assert!(ctrl.command && ctrl.control);
     }
 
@@ -445,7 +448,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                let keys = crate::app::shell::keymap::FrameKeys::begin(
+                let keys = crate::app::shell::frame_keys::FrameKeys::begin(
                     ui.ctx(),
                     editor.keymap.effective(),
                 );
@@ -535,8 +538,10 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    let keys =
-                        crate::app::shell::keymap::FrameKeys::begin(ui.ctx(), Default::default());
+                    let keys = crate::app::shell::frame_keys::FrameKeys::begin(
+                        ui.ctx(),
+                        Default::default(),
+                    );
                     keys.set_menu_chords(held.clone());
                     taken = keys.take(&bindings::PREFERENCES);
                 },
@@ -611,8 +616,8 @@ mod tests {
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     events: vec![egui::Event::Key {
-                        key: c.key,
-                        physical_key: Some(c.key),
+                        key: crate::app::shell::frame_keys::key_to_egui(c.key),
+                        physical_key: Some(crate::app::shell::frame_keys::key_to_egui(c.key)),
                         pressed: true,
                         repeat: false,
                         modifiers,
@@ -620,7 +625,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    let keys = crate::app::shell::keymap::FrameKeys::begin(
+                    let keys = crate::app::shell::frame_keys::FrameKeys::begin(
                         ui.ctx(),
                         editor.keymap.effective(),
                     );

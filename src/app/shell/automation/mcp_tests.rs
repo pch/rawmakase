@@ -186,7 +186,7 @@ fn fixture() -> Fixture {
     editor.controls.socket = Some(
         socket::start_at(
             tx.clone(),
-            ctx.clone(),
+            editor.wake.clone(),
             rawmakase_protocol::Endpoint::path(&data),
         )
         .unwrap(),

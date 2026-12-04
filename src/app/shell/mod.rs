@@ -7,6 +7,7 @@ pub(in crate::app) mod crash_log;
 pub(in crate::app) mod dialogs;
 pub(in crate::app) mod display;
 pub(in crate::app) mod exit;
+pub(in crate::app) mod frame_keys;
 pub(in crate::app) mod host;
 pub(in crate::app) mod key_match;
 pub(in crate::app) mod keymap;

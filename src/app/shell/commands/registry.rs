@@ -7,9 +7,8 @@
 //! `<extension>/<command>`). A [`Binding`] says where a key runs the command
 //! and how its press is matched; the handler that runs it names it
 //! (`bindings::CLIPPING`) and takes its press from
-//! [`FrameKeys`](crate::app::shell::keymap::FrameKeys).
-use crate::app::shell::keymap::{Binding, Context, Default, Guards, Mods, Tool};
-use eframe::egui::Key;
+//! [`FrameKeys`](crate::app::shell::frame_keys::FrameKeys).
+use crate::app::shell::keymap::{Binding, Context, Default, Guards, KeyCode as Key, Mods, Tool};
 
 /// A command: its id and what it does.
 pub(in crate::app) struct Command {

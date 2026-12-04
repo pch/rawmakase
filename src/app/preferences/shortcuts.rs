@@ -7,18 +7,19 @@
 use super::{cards, gap, group, hint};
 use crate::app::Editor;
 use crate::app::shell::commands::registry::{COMMANDS, Command, bindings};
+use crate::app::shell::frame_keys::FrameKeys;
 use crate::app::shell::keymap::conflicts::{Clash, clashes};
 use crate::app::shell::keymap::file::{Saved, State};
 use crate::app::shell::keymap::rules::{self, FIXED_KEYS};
 use crate::app::shell::keymap::{
-    Binding, Chord, Context, Effective, FrameKeys, Mods, Press, Tool, chord_of,
+    Binding, Chord, Context, Effective, KeyCode, Mods, Press, Tool, chord_of,
 };
 use crate::app::shell::shortcuts::{cap_label, search_matches, split_caps, tokens};
 use crate::app::ui::design::{Tone, radius, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::search_field;
-use eframe::egui::{self, Key, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Pos2, Rect, Sense, Stroke, Vec2};
 
 /// What the page keeps between frames.
 #[derive(Default)]
@@ -216,7 +217,7 @@ fn rows(map: &Effective, clashes: &[Clash]) -> Vec<Row> {
                 Context::Grid => "Library grid",
                 Context::LoupeZoom => "Loupe",
                 // Space's hand, beside the tools it pans for.
-                _ if fixed.keys.contains(&Key::Space) => "Develop tools",
+                _ if fixed.keys.contains(&KeyCode::Space) => "Develop tools",
                 _ => "Develop",
             },
             title: fixed.title,
@@ -450,12 +451,12 @@ impl Editor {
     /// Escape keeps the keys as they were, and Delete takes the key away.
     fn captured(&mut self, capture: Capture, press: &Press) {
         self.preferences.shortcuts.capture = None;
-        let alone = Mods::of(press.modifiers) == Mods::NONE;
-        if press.key == Key::Escape && alone {
+        let alone = press.mods == Mods::NONE;
+        if press.key == KeyCode::Escape && alone {
             return;
         }
         let mut keys = keys_of(&self.keymap.effective(), capture.command);
-        if matches!(press.key, Key::Delete | Key::Backspace) && alone {
+        if matches!(press.key, KeyCode::Delete | KeyCode::Backspace) && alone {
             match capture.replacing {
                 Some(old) => keys.retain(|k| *k != old),
                 None => return,
