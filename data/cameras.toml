@@ -2344,10 +2344,10 @@ make = "Sony"
 model = "ILCE-7M5"
 unit_calibration = { preset = "daylight", reference = [2324, 1024, 1808] }
 aliases = ["A7 V"]
-baseline_exposure = 0.5
-source = "fitted"
-checked = "2026-10-05"
-sample = "raw.pixls.us, 1 photo at ISO 100; Adobe's BaselineExposure 0.35 on a 16-bit DNG left the Camera Raw 18.7 render +0.20 EV away, so fitted to it"
+baseline_exposure = 0.35
+source = "adobe-dng"
+checked = "2026-12-04"
+sample = "raw.pixls.us, 6 photos at ISO 100 (lossless and compressed RAW 2) and 5 lossless photos at ISO 100-640; BaselineExposure +0.35"
 
 [[camera]]
 make = "Sony"
