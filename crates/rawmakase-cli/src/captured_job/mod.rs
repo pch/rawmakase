@@ -582,19 +582,28 @@ pub struct CaptureContext<'a> {
     pub staging_dir: &'a Path,
 }
 
-/// Predicts whether `base_recipe` layered with `xmp` may render AI Denoise.
+/// Predicts whether `base_recipe` layered with `xmp` will render AI Denoise.
 ///
-/// When an XMP preset is present without an explicit Denoise amount, checks the
-/// stored `base_recipe.ai_denoise` (rather than `as_rendered()`) because the
-/// XMP may switch the Detail panel back on (`crs:EnableDetail="True"`),
-/// activating an already-enabled `ai_denoise` setting.
+/// Mirrors [`XmpPreset::apply`]: AI Denoise renders if and only if the final
+/// `ai_denoise` setting is enabled with Amount > 0 and the Detail panel ends
+/// up on (from the XMP's `EnableDetail` switch when set, otherwise from
+/// `base_recipe`). An unreadable `EnableDetail` value is treated
+/// conservatively as on (and `apply` will reject it).
 fn predicts_ai_denoise(base_recipe: Option<&Recipe>, xmp: Option<&CapturedXmp>) -> bool {
-    match xmp {
-        Some(x) => match x.preset.ai_denoise_amount() {
-            Some(amount) => amount > 0.0,
-            None => base_recipe.is_some_and(|r| r.ai_denoise.renders()),
-        },
-        None => base_recipe.is_some_and(|r| r.as_rendered().ai_denoise.renders()),
+    use rawmakase_model::model::panels::{Panel, PanelState};
+    let ai_on = match xmp.and_then(|x| x.preset.ai_denoise_amount()) {
+        Some(amount) => amount > 0.0,
+        None => base_recipe.is_some_and(|r| r.ai_denoise.renders()),
+    };
+    if !ai_on {
+        return false;
+    }
+    match xmp.map(|x| x.preset.panel_state(Panel::Detail)) {
+        Some(Ok(Some(state))) => state == PanelState::On,
+        Some(Err(_)) => true,
+        Some(Ok(None)) | None => {
+            base_recipe.is_none_or(|r| r.panels.state(Panel::Detail) == PanelState::On)
+        }
     }
 }
 

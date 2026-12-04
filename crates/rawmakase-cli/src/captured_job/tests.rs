@@ -294,6 +294,23 @@ fn xmp_enabling_detail_panel_over_ai_denoise_recipe_is_detected_at_capture() {
     let err = s.capture(req).unwrap_err();
     assert_eq!(err.code(), "missing_model", "{err}");
     assert_eq!(err.http_status(), 422);
+
+    // A plain XMP without `EnableDetail="True"` leaves the Detail panel off,
+    // so AI Denoise will not render and capture succeeds without a model.
+    let plain_xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Version="18.7"
+    crs:ProcessVersion="15.4"
+    crs:Contrast2012="+10"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    let mut plain_req = request("ai-detail-off.png", None);
+    plain_req["recipe"] = serde_json::json!({ "inline": saved_format::to_text(&recipe) });
+    plain_req["xmp"] = serde_json::json!({ "inline": plain_xmp });
+    let captured = s.capture(plain_req).unwrap();
+    assert!(captured.ai_denoise.is_none());
 }
 
 #[test]

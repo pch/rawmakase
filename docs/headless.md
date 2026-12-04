@@ -113,7 +113,8 @@ Denoise can load ONNX Runtime.
 
 `rawmakase-cli serve` renders jobs sent over HTTP; `rawmakase-cli worker`
 renders the same jobs read as JSON lines from stdin, for a queue consumer that
-pipes work in. Both take the same options and configuration file:
+pipes work in (read reports from stdout while writing jobs, as stdin applies
+backpressure once stdout is not drained). Both take the same options and configuration file:
 
 ```sh
 rawmakase-cli serve --config /etc/rawmakase/server.toml --listen 127.0.0.1:8484
