@@ -122,7 +122,7 @@ pub(super) struct Developer {
     grids: Vec<(crate::develop::local_tone::MapGrid, wgpu::Buffer)>,
     /// Uploaded sample sets, most recently used first, so switching between Fit and
     /// 100% does not upload again.
-    samples: Vec<Uploaded>,
+    pub(super) samples: Vec<Uploaded>,
 }
 /// The camera color (S1: white balance, the profile's matrix and HueSatMap, Camera
 /// Calibration) of one set of samples, for the recipe as it reads it
@@ -187,12 +187,12 @@ const GRIDS: usize = 2;
 /// Uploaded sample sets kept, and their device memory budget.
 const UPLOADS: usize = 3;
 const UPLOAD_BUDGET: u64 = 512 << 20;
-struct Uploaded {
-    source: Arc<Samples>,
-    pixels: wgpu::Buffer,
-    positions: wgpu::Buffer,
-    output: wgpu::Buffer,
-    staging: wgpu::Buffer,
+pub(super) struct Uploaded {
+    pub(super) source: Arc<Samples>,
+    pub(super) pixels: wgpu::Buffer,
+    pub(super) positions: wgpu::Buffer,
+    pub(super) output: wgpu::Buffer,
+    pub(super) staging: wgpu::Buffer,
 }
 impl Developer {
     pub(super) fn create_layouts(
@@ -261,7 +261,7 @@ impl Developer {
     }
     /// Input `slot` (parameters, tables, weights, an empty grid or kept color), at
     /// least 16 bytes.
-    fn input_buffer(&mut self, device: &wgpu::Device, slot: usize) -> wgpu::Buffer {
+    pub(super) fn input_buffer(&mut self, device: &wgpu::Device, slot: usize) -> wgpu::Buffer {
         self.sized(device, slot, 16)
     }
     /// Input `slot` with room for `size` bytes, grown when too small.
@@ -289,7 +289,7 @@ impl Developer {
     /// and written through `queue`, which copies it before the passes of the next
     /// submission and after those of earlier ones. Each develop pass is submitted
     /// before the next is recorded.
-    fn input(
+    pub(super) fn input(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -304,7 +304,7 @@ impl Developer {
         buffer
     }
     /// The device's copy of `grid`, uploaded unless kept; without one, an empty buffer.
-    fn grid(
+    pub(super) fn grid(
         &mut self,
         device: &wgpu::Device,
         grid: Option<&crate::develop::local_tone::MapGrid>,
@@ -325,7 +325,11 @@ impl Developer {
         buffer
     }
     /// The develop pipeline for `variant`, compiled on first use.
-    fn pipeline(&mut self, device: &wgpu::Device, variant: Variant) -> wgpu::ComputePipeline {
+    pub(super) fn pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        variant: Variant,
+    ) -> wgpu::ComputePipeline {
         if let Some((_, p)) = self.pipelines.iter().find(|(v, _)| *v == variant) {
             return p.clone();
         }
@@ -358,7 +362,7 @@ impl Input<'_> {
 }
 impl Developer {
     /// Makes `samples` the most recent upload, uploading them unless they are there.
-    fn upload(&mut self, device: &wgpu::Device, samples: &Arc<Samples>) {
+    pub(super) fn upload(&mut self, device: &wgpu::Device, samples: &Arc<Samples>) {
         let developer = self;
         let n = samples.pixels.len() as u64;
         if let Some(i) = developer

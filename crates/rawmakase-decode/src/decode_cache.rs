@@ -468,6 +468,14 @@ pub(crate) fn read_at(file: &fs::File, offset: u64, buf: &mut [u8]) -> Result<()
                 }
                 Ok(())
             }
+            #[cfg(not(any(unix, windows)))]
+            {
+                let _ = (file, chunk, at);
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "Positional file reads are unsupported on this target",
+                ))
+            }
         })?;
     Ok(())
 }

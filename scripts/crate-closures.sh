@@ -89,6 +89,10 @@ if [ -n "$asm" ]; then
     status=1
 fi
 check rawmakase-export "rawmakase|$gui|$c_imaging|$inference"
+# The WebAssembly bindings sit on decoding, rendering, interop and the model
+# alone: never the desktop app, GUI, catalog/SQLite, HTTP clients, C imaging
+# libraries, or ONNX Runtime inference.
+check rawmakase-wasm "rawmakase|rawmakase-app|rawmakase-catalog|rusqlite|libsqlite3-sys|sqlite.*|ureq|rustls.*|$gui|$c_imaging|$inference"
 # The library is what an app outside the workspace links: never the app, its
 # GUI (egui's parts emath and ecolor named too), its file chooser or the
 # extension host, and no C imaging library or HTTP client. Inference comes

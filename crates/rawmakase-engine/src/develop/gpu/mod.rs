@@ -134,6 +134,8 @@ mod pyramid;
 mod resident;
 pub(crate) mod sampling;
 mod uniforms;
+#[cfg(feature = "webgpu")]
+pub mod webgpu;
 mod weights;
 pub(crate) use develop::Input;
 pub use export::{

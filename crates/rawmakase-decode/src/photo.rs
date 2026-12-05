@@ -33,6 +33,54 @@ impl Opened {
     }
 }
 
+/// Opens `bytes` (with original `filename` for extension hints) as a RAW or rendered
+/// photo directly in memory without touching the filesystem. Explicitly refuses
+/// unsupported formats such as HEIC/HEIF with a clear message.
+pub fn open_bytes(
+    bytes: Vec<u8>,
+    filename: &str,
+    lenses: &LensProfiles,
+    cancel: Cancel<'_>,
+) -> Result<Opened> {
+    cancel.check("Opening cancelled")?;
+    let path = Path::new(filename);
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(ext.as_str(), "heic" | "heif" | "hif") {
+        anyhow::bail!(
+            "HEIC/HEIF files are not supported in RAWmakase Web. Please use RAW (DNG, ARW, CR3, RAF, NEF, ORF, RW2) or JPEG, PNG, or WebP."
+        );
+    }
+    let looks_like_rendered = crate::raw::is_rendered_bytes(&bytes);
+    let try_raw = if rawmakase_model::storage::is_raw(path) {
+        !looks_like_rendered
+    } else if matches!(ext.as_str(), "tif" | "tiff" | "") {
+        crate::raw::may_be_raw_tiff_bytes(&bytes)
+            || rawmakase_model::dng::read_bytes(&bytes).is_some()
+    } else {
+        false
+    };
+    if try_raw {
+        let dng = crate::dng::read_bytes(&bytes);
+        if rawmakase_model::storage::is_raw(path) {
+            let mut raw = Raw::open_bytes(bytes)?;
+            apply_dng_and_lens(&mut raw, dng, lenses);
+            return Ok(Opened::Raw(raw));
+        }
+        if let Ok(mut raw) = Raw::open_bytes(bytes.clone()) {
+            apply_dng_and_lens(&mut raw, dng, lenses);
+            return Ok(Opened::Raw(raw));
+        }
+    }
+    let image = raster::open_bytes(&bytes, filename, cancel)?;
+    let mut image = rawmakase_engine::develop::rendered::to_scene(image);
+    image.pixels.share();
+    Ok(Opened::Rendered(image))
+}
+
 /// Opens `path` as [`source`] says: as a RAW, or as a rendered file
 /// ([`raster`]). A rendered file opens as the scene its default rendering is of
 /// (`develop::rendered`), which Develop renders as a raw scene. A TIFF under a
@@ -199,10 +247,16 @@ pub fn lens_profiles(
 /// facts: lens tables, a DNG's profile and hints, and the imported lens
 /// profiles.
 fn with_file_facts(path: &Path, mut raw: Raw, lenses: &LensProfiles) -> Result<Raw> {
+    let builtin = crate::raw::lens::read_builtin(path, &raw.metadata);
+    (raw.metadata.lens, raw.metadata.lens_stand_in) = (builtin.lens, builtin.stand_in);
+    let dng = crate::dng::read(path);
+    apply_dng_and_lens(&mut raw, dng, lenses);
+    Ok(raw)
+}
+
+fn apply_dng_and_lens(raw: &mut Raw, dng: Option<crate::dng::Dng>, lenses: &LensProfiles) {
     let metadata = &mut raw.metadata;
-    let builtin = crate::raw::lens::read_builtin(path, metadata);
-    (metadata.lens, metadata.lens_stand_in) = (builtin.lens, builtin.stand_in);
-    if let Some(dng) = crate::dng::read(path) {
+    if let Some(dng) = dng {
         // 0 is the DNG default; the camera table is for other raw formats.
         metadata.baseline_exposure = Some(dng.baseline_exposure.unwrap_or(0.));
         metadata.dng_neutral_calibration = dng.neutral_calibration;
@@ -272,7 +326,6 @@ fn with_file_facts(path: &Path, mut raw: Raw, lenses: &LensProfiles) -> Result<R
     {
         metadata.lens_model = rawmakase_model::lens::lcp::lens_info_name(info);
     }
-    Ok(raw)
 }
 
 /// What a DNG's embedded profile tags are to its photo: none, a profile that

@@ -177,7 +177,9 @@ pub struct ExportBackend {
     exec_asked: std::sync::atomic::AtomicUsize,
 }
 
-// Compile-time check that ExportBackend is Send + Sync.
+// Compile-time check that ExportBackend is Send + Sync (native targets; on wasm32
+// with the `webgpu` feature, wgpu's JS handles are `!Send`).
+#[cfg(not(target_arch = "wasm32"))]
 const _: fn() = || {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<ExportBackend>();
@@ -245,6 +247,7 @@ enum Engine {
 impl Engine {
     /// Whether dropping this engine drops a device (or, in tests, a driver standing in
     /// for one).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     fn holds_device(&self) -> bool {
         match self {
             Engine::Gpu(_) => true,
@@ -263,6 +266,11 @@ impl Engine {
 /// `exec`, or shutdown. A retired engine is never reused, so nothing waits for its
 /// drop.
 fn retire_engine(engine: Engine) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        drop(engine);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     retire_engine_on(engine, |rx| {
         std::thread::Builder::new()
             .name("export-gpu-drop".into())
@@ -276,6 +284,7 @@ fn retire_engine(engine: Engine) {
 /// engine is leaked: its device's memory is lost, where dropping it here could hang.
 /// Nothing is written to stderr there: a closed or full pipe would panic (dropping
 /// the engine here after all) or block.
+#[cfg(any(test, not(target_arch = "wasm32")))]
 fn retire_engine_on(
     engine: Engine,
     spawn: impl FnOnce(mpsc::Receiver<Engine>) -> std::io::Result<()>,

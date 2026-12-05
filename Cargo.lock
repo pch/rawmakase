@@ -4542,6 +4542,24 @@ name = "rawmakase-tiff"
 version = "0.1.0"
 
 [[package]]
+name = "rawmakase-wasm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "image",
+ "js-sys",
+ "rawmakase-cancel",
+ "rawmakase-decode",
+ "rawmakase-engine",
+ "rawmakase-interop",
+ "rawmakase-model",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+]
+
+[[package]]
 name = "rawpointer"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -520,7 +520,7 @@ impl Profiles {
     }
     /// No imported profiles at all.
     pub fn none() -> Self {
-        Self::in_dirs(Vec::new())
+        Self::fixed(Arc::new(Library::default()))
     }
     /// The folders searched, in order.
     pub fn dirs(&self) -> &[PathBuf] {
@@ -885,6 +885,9 @@ impl LibraryCache {
     }
     /// The profiles in `dirs` as the files are now.
     fn current(&self, dirs: &[PathBuf], at: Option<&index::IndexAt>) -> Arc<Library> {
+        if dirs.is_empty() {
+            return Arc::new(Library::default());
+        }
         self.current_at(dirs, at, Instant::now(), SystemTime::now())
     }
     /// [`Self::current`] at monotonic time `now` and wall-clock time `wall`.

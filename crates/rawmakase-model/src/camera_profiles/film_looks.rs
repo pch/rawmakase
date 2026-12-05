@@ -168,6 +168,16 @@ pub(super) fn listed(m: &Metadata) -> Vec<CameraProfile> {
         .collect()
 }
 
+/// Every built-in film look composed over a rendered photo's `Embedded` profile,
+/// so rendered files (JPEG/PNG/WebP) can also preview Fuji-ish film looks.
+pub fn listed_over_embedded(m: &Metadata) -> Vec<CameraProfile> {
+    let base = CameraProfile::embedded(m);
+    parsed()
+        .iter()
+        .filter_map(|look| look.compose_over_embedded(&base).ok())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

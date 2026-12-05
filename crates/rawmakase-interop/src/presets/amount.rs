@@ -71,6 +71,11 @@ impl PresetAmount {
         if !offered(preset) {
             return Err(NoAmount::NotOffered);
         }
+        Self::new_any(before, full)
+    }
+    /// The Amount between `before` and `full` without requiring `crs:SupportsAmount="True"`;
+    /// still refused when the preset changes a setting that doesn't scale.
+    pub fn new_any(before: Recipe, full: Recipe) -> Result<Self, NoAmount> {
         if let Some(group) = fixed_change(&before, &full) {
             return Err(NoAmount::Changes(group));
         }

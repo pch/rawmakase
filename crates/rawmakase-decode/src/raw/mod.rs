@@ -181,6 +181,14 @@ pub(crate) fn is_rendered(path: &Path) -> bool {
         .and_then(|mut file| rawmakase_raw::is_rendered(&mut file))
         .unwrap_or(false)
 }
+/// Whether in-memory `bytes` are a JPEG or PNG rather than a RAW.
+pub(crate) fn is_rendered_bytes(bytes: &[u8]) -> bool {
+    rawmakase_raw::is_rendered(&mut std::io::Cursor::new(bytes)).unwrap_or(false)
+}
+/// Whether in-memory TIFF `bytes` carry a mark of a RAW saved as a TIFF.
+pub(crate) fn may_be_raw_tiff_bytes(bytes: &[u8]) -> bool {
+    rawmakase_raw::may_be_raw_tiff(std::io::Cursor::new(bytes))
+}
 /// What RAWmakase reads of a RAW whose sensor data it doesn't decode, an
 /// X3F: its photo info and its make and model as the file writes them.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -375,6 +383,13 @@ impl Raw {
     /// lens profiles are `crate::photo::open`'s.
     pub fn open_file(path: &Path) -> Result<Self> {
         let (own, h) = own::Own::open(path)?;
+        let mut raw = Self::of(own, h)?;
+        raw.metadata.coverage = raw.own.coverage().map(std::sync::Arc::new);
+        Ok(raw)
+    }
+    /// Opens a RAW photo directly from in-memory `bytes` without touching disk.
+    pub fn open_bytes(bytes: Vec<u8>) -> Result<Self> {
+        let (own, h) = own::Own::open_bytes(bytes)?;
         let mut raw = Self::of(own, h)?;
         raw.metadata.coverage = raw.own.coverage().map(std::sync::Arc::new);
         Ok(raw)

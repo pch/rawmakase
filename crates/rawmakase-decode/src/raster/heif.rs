@@ -201,6 +201,7 @@ pub(super) fn cicp_profile(primaries: u16, transfer: u16) -> Option<ColorProfile
 }
 
 /// `samples` of `depth` bits scaled to 16, as native-endian bytes.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(super) fn widen(samples: &[u16], depth: u8) -> Vec<u8> {
     let max = (1u32 << depth) - 1;
     let mut out = vec![0u16; samples.len()];
