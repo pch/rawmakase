@@ -48,7 +48,10 @@ const VERSION: i64 = 1;
 //     larger blocks, which saved edits with AI Denoise render differently.
 // 17: the Canon EOS Rebel T8i is the EOS 850D, whose color matrix and baseline
 //     exposure its photos had none of before.
-const GENERATION: i64 = 17;
+// 18: an imported Adobe profile without chromatic models keeps the lateral CA the
+//     file always carries (Sony's, a DNG's opcodes), which saved edits with Enable
+//     Profile Corrections on render with.
+const GENERATION: i64 = 18;
 // 3: a JPEG, PNG or TIFF is converted from its embedded ICC profile.
 // 4: the one engine, as `GENERATION` 3.
 // 5: an edited JPEG, PNG or TIFF renders from the scene its rendering is of.
@@ -143,7 +146,8 @@ impl Previews {
 // 13: a half-size decode's noise reduction, as `GENERATION` 14.
 // 14: OpcodeList3 FixVignetteRadial, as `GENERATION` 15.
 // 15: the EOS Rebel T8i as the EOS 850D, as `GENERATION` 17.
-const SIZED_GENERATION: i64 = 15;
+// 16: the file's lateral CA beside an imported Adobe profile, as `GENERATION` 18.
+const SIZED_GENERATION: i64 = 16;
 const SIZED_QUALITY: u8 = 85;
 /// Tables added after version 1, created on open so older builds, which ignore
 /// them, keep opening the file.

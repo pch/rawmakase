@@ -209,26 +209,7 @@ fn correction_note(r: &Recipe, m: &Metadata) -> Option<String> {
         let used = missing.map_or(String::new(), |missing| format!("{missing}. "));
         let rendering = r.lens_correction(m);
         let stand_in = (m.lens_stand_in.as_ref()).filter(|s| rendering.as_deref() == Some(*s));
-        // When the file's always-on correction is lateral CA alone (Sony
-        // E-mount) and the active Adobe profile carries it through unchanged,
-        // the profile includes it rather than replacing it.
-        let ca_only_included = stand_in.is_none()
-            && m.lens.as_ref().is_some_and(|l| {
-                l.distortion.is_none()
-                    && l.vignetting.is_none()
-                    && l.gain_map.is_none()
-                    && l.chromatic.is_some()
-                    && rendering.as_deref().and_then(|c| c.chromatic.as_ref())
-                        == l.chromatic.as_ref()
-            });
-        let by = stand_in.map_or(
-            if ca_only_included {
-                "The profile in use includes"
-            } else {
-                "The profile in use replaces"
-            },
-            |s| s.source.as_str(),
-        );
+        let by = stand_in.map_or("The profile in use replaces", |s| s.source.as_str());
         let verb = if stand_in.is_some() { " includes" } else { "" };
         return Some(format!(
             "{used}{by}{verb} the lens correction stored in this file, so its switch \
@@ -242,6 +223,22 @@ fn correction_note(r: &Recipe, m: &Metadata) -> Option<String> {
             Some(missing) => format!("{missing}. {off}"),
             None => off.into(),
         });
+    }
+    // An imported profile without chromatic models keeps the file's lateral CA, which
+    // is all a Sony E-mount file's correction holds. The profile can be one matched in
+    // place of a named one that isn't imported, which is said first.
+    if let Some(file) = r.profile_keeps_file_chromatic(m) {
+        let used = missing.map_or(String::new(), |missing| format!("{missing}. "));
+        let ca_only =
+            file.distortion.is_none() && file.vignetting.is_none() && file.gain_map.is_none();
+        let kept = if ca_only {
+            "The profile in use keeps the lateral chromatic aberration correction stored in \
+             this file."
+        } else {
+            "The profile in use replaces the lens correction stored in this file, except its \
+             lateral chromatic aberration correction."
+        };
+        return Some(format!("{used}{kept}"));
     }
     // An imported profile or Lensfun lens would replace it once Enable Profile
     // Corrections is on: nothing to say of it then.
@@ -386,20 +383,44 @@ mod tests {
         assert!(note(&m, On, false).starts_with("The profile in use replaces"));
         assert!(note(&m, On, false).ends_with(NOTHING));
 
-        // When the file's default-on correction is lateral CA alone (Sony
-        // E-mount) and the LCP lacks chromatic models, the LCP keeps that CA
-        // and the note says it includes the file's correction.
+        // A profile without chromatic models keeps the file's lateral CA, so the
+        // file's switch stays live: on, the note says what the profile keeps; off,
+        // that the file's correction is off.
         let ca = Radial::new(vec![0., 1.], vec![1., 1.0004]).unwrap();
         let sony_ca = Metadata {
             lens: Some(LensCorrection {
                 source: LensCorrection::SONY_BUILTIN.into(),
                 default_on: true,
-                chromatic: Some([ca.clone(), ca]),
+                chromatic: Some([ca.clone(), ca.clone()]),
                 ..Default::default()
             }),
-            ..m
+            ..m.clone()
         };
-        assert!(note(&sony_ca, On, true).starts_with("The profile in use includes"));
-        assert!(note(&sony_ca, On, true).ends_with(NOTHING));
+        assert!(note(&sony_ca, On, true).starts_with("The profile in use keeps"));
+        assert!(note(&sony_ca, On, false).ends_with(OFF));
+        let mut opcodes = m;
+        opcodes.lens.as_mut().unwrap().chromatic = Some([ca.clone(), ca]);
+        assert!(
+            note(&opcodes, On, true)
+                .ends_with("except its lateral chromatic aberration correction.")
+        );
+        assert!(note(&opcodes, On, false).ends_with(OFF));
+        // Matched in place of a named profile that isn't imported: that is said first.
+        let mut r = Recipe::for_metadata(&sony_ca);
+        r.set_profile_corrections(&sony_ca, On);
+        r.lens_profile_choice.setup = crate::lens::choice::LensProfileSetup::Auto;
+        r.lens_profile_choice.id = Some(crate::lens::choice::LensProfileRef::Adobe(
+            crate::lens::choice::LensProfileId {
+                filename: "Gone.lcp".into(),
+                name: "Gone".into(),
+                ..Default::default()
+            },
+        ));
+        let said = correction_note(&r, &sony_ca).unwrap();
+        assert!(said.contains("\"Gone\" isn't imported"), "{said}");
+        assert!(
+            said.ends_with("lateral chromatic aberration correction stored in this file."),
+            "{said}"
+        );
     }
 }
