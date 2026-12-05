@@ -3343,10 +3343,9 @@ fn the_intersect_icon_opens_the_menu_for_the_selected_mask() {
     assert!(matches!(components[1].shape, MaskShape::Brush { .. }));
 }
 
-#[test]
-fn moving_the_mask_palette_does_not_paint_the_photo() {
-    use crate::model::masks::MaskShape;
-    use egui_kittest::kittest::Queryable;
+fn floating_mask_harness(
+    masks: Vec<crate::model::masks::MaskGroup>,
+) -> egui_kittest::Harness<'static, Option<Editor>> {
     let mut h = egui_kittest::Harness::builder()
         .with_size(egui::vec2(880., 640.))
         .with_step_dt(0.05)
@@ -3361,11 +3360,19 @@ fn moving_the_mask_palette_does_not_paint_the_photo() {
             },
             None,
         );
-    let mut editor = masking_on_photo(&h.ctx, vec![brush_mask("Subject light")]);
+    let mut editor = masking_on_photo(&h.ctx, masks);
     editor.select_mask(Some(0), Some(0));
     *h.state_mut() = Some(editor);
     h.set_size(egui::vec2(880., 640.));
     h.run_steps(5);
+    h
+}
+
+#[test]
+fn moving_the_mask_palette_does_not_paint_the_photo() {
+    use crate::model::masks::MaskShape;
+    use egui_kittest::kittest::Queryable;
+    let mut h = floating_mask_harness(vec![brush_mask("Subject light")]);
 
     let position = |h: &egui_kittest::Harness<'_, Option<Editor>>| {
         h.ctx
@@ -3429,6 +3436,56 @@ fn moving_the_mask_palette_does_not_paint_the_photo() {
     h.drop_at(to);
     h.run_steps(3);
     assert_eq!(densities(&h), vec![density]);
+}
+
+#[test]
+fn double_clicking_a_shifted_floating_mask_row_does_not_paint_the_photo() {
+    use crate::model::masks::MaskShape;
+    use egui_kittest::kittest::Queryable;
+    let mut face = brush_mask("Face");
+    face.components = vec![face.components[0].clone(); 5];
+    let mut h = floating_mask_harness(vec![face, brush_mask("Backdrop")]);
+    let row = h.get_by_label("Backdrop").rect();
+    let at = Pos2::new(row.left() + 36., row.center().y);
+    let click = |h: &mut egui_kittest::Harness<'_, Option<Editor>>| {
+        h.input_mut().events.push(egui::Event::PointerMoved(at));
+        h.input_mut().events.push(primary(at, true));
+        h.step();
+        h.input_mut().events.push(primary(at, false));
+        h.step();
+    };
+    click(&mut h);
+    h.run_steps(2);
+    let palette = h
+        .ctx
+        .memory(|m| m.area_rect(egui::Id::new("develop-mask-palette")))
+        .unwrap();
+    assert!(
+        at.y > palette.bottom(),
+        "the palette shrinks above its old row"
+    );
+    assert!(
+        h.state()
+            .as_ref()
+            .unwrap()
+            .view
+            .shown_rect
+            .unwrap()
+            .contains(at),
+        "the old row is now over the photo"
+    );
+    click(&mut h);
+    h.run_steps(2);
+
+    let editor = h.state().as_ref().unwrap();
+    assert_eq!(editor.selected_mask(), Some(1));
+    assert!(editor.view.masking.is_renaming());
+    let MaskShape::Brush { strokes } =
+        &editor.core.document.edit.recipe().masks[1].components[0].shape
+    else {
+        panic!("expected a brush component");
+    };
+    assert!(strokes.is_empty(), "the rename click landed on the photo");
 }
 
 /// Linear Gradient has no tool settings card of its own, while parts with
