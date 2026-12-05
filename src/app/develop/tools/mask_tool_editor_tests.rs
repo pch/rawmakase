@@ -4913,78 +4913,70 @@ fn speckled_scan(width: u32, height: u32, radius: f32) -> Arc<CameraImage> {
 /// A Luminance Range box over a speck Infrared Dust Removal healed samples the
 /// healed photo, as it is shown and the mask renders it, on a scan larger than the
 /// box's reduced copy and on a smaller one, and so does a click. Before a render
-/// has healed the scan at this sensitivity, neither samples anything, and the box
-/// says why, rather than save the dust's tones; the interface never heals a scan
-/// itself.
+/// has healed the scan at this sensitivity, neither samples anything, and each says
+/// why, rather than save the dust's tones; the interface never heals a scan itself.
+/// Each gesture's first sample is the first on a scan of its own, so the heal it
+/// starts can't have finished before.
 #[test]
 fn a_box_over_healed_dust_samples_the_healed_photo() {
     use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
     for (width, height) in [(1600, 1200), (400, 300)] {
-        let ctx = egui::Context::default();
-        let range = MaskGroup {
-            components: vec![MaskComponent::new(MaskShape::LuminanceRange {
-                low: 0.,
-                high: 0.05,
-                falloff: [0.15, 0.],
-            })],
-            ..Default::default()
-        };
-        let (mut editor, image, recipe) = masking_on_scan(&ctx, width, height, 50., vec![range]);
-        editor.select_mask(Some(0), Some(0));
-        photo_frame(&mut editor, vec![]);
-        let range =
-            |editor: &Editor| match editor.core.document.edit.recipe().masks[0].components[0].shape
+        for boxed in [true, false] {
+            let what = if boxed { "box" } else { "click" };
+            let ctx = egui::Context::default();
+            let range = MaskGroup {
+                components: vec![MaskComponent::new(MaskShape::LuminanceRange {
+                    low: 0.,
+                    high: 0.05,
+                    falloff: [0.15, 0.],
+                })],
+                ..Default::default()
+            };
+            let (mut editor, image, recipe) =
+                masking_on_scan(&ctx, width, height, 50., vec![range]);
+            editor.select_mask(Some(0), Some(0));
+            photo_frame(&mut editor, vec![]);
+            let range = |editor: &Editor| match editor.core.document.edit.recipe().masks[0]
+                .components[0]
+                .shape
             {
                 MaskShape::LuminanceRange { low, high, .. } => (low, high),
                 _ => unreachable!(),
             };
-        // The specks at the photo's middle, under a box over them.
-        let (a, b) = (Pos2::new(96., 96.), Pos2::new(104., 104.));
-        let click = |editor: &mut Editor| {
-            let at = Pos2::new(100., 100.);
-            let button = |pressed| egui::Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
+            // The specks at the photo's middle, under a box over them or a click.
+            let sample = |editor: &mut Editor| match boxed {
+                true => drag_box(
+                    editor,
+                    Pos2::new(96., 96.),
+                    Pos2::new(104., 104.),
+                    egui::Modifiers::NONE,
+                ),
+                false => click_middle(editor),
             };
-            photo_frame(editor, vec![egui::Event::PointerMoved(at)]);
-            photo_frame(editor, vec![button(true)]);
-            photo_frame(editor, vec![button(false)]);
-            photo_frame(editor, vec![]);
-        };
-        drag_box(&mut editor, a, b, egui::Modifiers::NONE);
-        assert_eq!(
-            range(&editor),
-            (0., 0.05),
-            "{width}: sampled before the heal"
-        );
-        click(&mut editor);
-        assert_eq!(
-            range(&editor),
-            (0., 0.05),
-            "{width}: clicked before the heal"
-        );
-        assert!(
-            editor.core.messages.line().contains("dust"),
-            "{width}: {}",
-            editor.core.messages.line()
-        );
-        // As the render worker heals it for Develop.
-        crate::develop::render_fitted(&image, &recipe, 64, rawmakase_cancel::Cancel::NEVER)
-            .unwrap();
-        drag_box(&mut editor, a, b, egui::Modifiers::NONE);
-        let (low, high) = range(&editor);
-        // The healed film's tone, which the dust's is far below: the range covers
-        // the area as shown.
-        assert!(
-            low > 0.75 && high > 0.75,
-            "{width}: sampled ({low}, {high})"
-        );
-        // A click there takes the healed tone too, a tenth either side of it.
-        click(&mut editor);
-        let (low, high) = range(&editor);
-        assert!(low > 0.7 && high > 0.9, "{width}: clicked ({low}, {high})");
+            sample(&mut editor);
+            assert_eq!(
+                range(&editor),
+                (0., 0.05),
+                "{width} {what}: sampled before the heal"
+            );
+            assert!(
+                editor.core.messages.line().contains("dust"),
+                "{width} {what}: {}",
+                editor.core.messages.line()
+            );
+            // As the render worker heals it for Develop.
+            crate::develop::render_fitted(&image, &recipe, 64, rawmakase_cancel::Cancel::NEVER)
+                .unwrap();
+            sample(&mut editor);
+            let (low, high) = range(&editor);
+            // The healed film's tone, which the dust's is far below: the range covers
+            // the area as shown. A click takes a tenth either side of it.
+            let healed = match boxed {
+                true => low > 0.75 && high > 0.75,
+                false => low > 0.7 && high > 0.9,
+            };
+            assert!(healed, "{width} {what}: sampled ({low}, {high})");
+        }
     }
 }
 
