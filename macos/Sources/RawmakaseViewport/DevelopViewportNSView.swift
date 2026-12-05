@@ -27,15 +27,31 @@ public final class DevelopViewportNSView: NSView {
         edrTimer != nil
     }
 
+    public var isAttached: Bool {
+        attached
+    }
+
+    public private(set) var lastPresentSucceeded: Bool = false
+
+    public override var wantsUpdateLayer: Bool {
+        true
+    }
+
+    public override func makeBackingLayer() -> CALayer {
+        metalLayer
+    }
+
     public init(runtime: AppRuntime) {
         self.runtime = runtime
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        wantsLayer = true
-        layer = metalLayer
         metalLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2.0
         metalLayer.backgroundColor = DesignTokens.Tone.deep.cgColor
         metalLayer.framebufferOnly = true
+        metalLayer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        metalLayer.frame = bounds
+        wantsLayer = true
+        layerContentsRedrawPolicy = .duringViewResize
     }
 
     @available(*, unavailable)
@@ -48,6 +64,8 @@ public final class DevelopViewportNSView: NSView {
         isDevelopActive = active
         if active {
             syncScreenMetrics()
+            attachIfNeeded()
+            presentNow()
         }
         updateEdrPolling()
     }
@@ -108,8 +126,9 @@ public final class DevelopViewportNSView: NSView {
 
     public func attachIfNeeded() {
         guard !attached, let runtime, let window, window.isVisible else { return }
-        attached = true
-        runtime.attachMetalLayer(metalLayer)
+        if runtime.attachMetalLayer(metalLayer) {
+            attached = true
+        }
     }
 
     public func detachIfNeeded() {
@@ -122,7 +141,8 @@ public final class DevelopViewportNSView: NSView {
         guard let runtime,
               let window,
               window.isVisible,
-              window.occlusionState.contains(.visible)
+              bounds.width >= 1,
+              bounds.height >= 1
         else { return }
         attachIfNeeded()
         guard attached else { return }
@@ -139,15 +159,20 @@ public final class DevelopViewportNSView: NSView {
             in_live_resize: inLiveResize,
             _pad0: (0, 0, 0)
         )
-        runtime.presentViewport(config: cfg)
+        lastPresentSucceeded = runtime.presentViewport(config: cfg)
     }
 
     private func syncDrawableSize() {
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
-        metalLayer.contentsScale = scale
+        if metalLayer.contentsScale != scale {
+            metalLayer.contentsScale = scale
+        }
         let w = max(1, (bounds.width * scale).rounded())
         let h = max(1, (bounds.height * scale).rounded())
-        metalLayer.drawableSize = CGSize(width: w, height: h)
+        let target = CGSize(width: w, height: h)
+        if metalLayer.drawableSize != target {
+            metalLayer.drawableSize = target
+        }
     }
 
     private func syncScreenMetrics() {
@@ -169,6 +194,7 @@ public final class DevelopViewportNSView: NSView {
     private func installWindowObservers(for window: NSWindow) {
         let center = NotificationCenter.default
         let names: [Notification.Name] = [
+            NSWindow.didBecomeKeyNotification,
             NSWindow.didChangeScreenNotification,
             NSWindow.didChangeScreenProfileNotification,
             NSWindow.didChangeOcclusionStateNotification,
@@ -180,6 +206,7 @@ public final class DevelopViewportNSView: NSView {
                     self.syncScreenMetrics()
                     self.updateEdrPolling()
                     if self.isDevelopActive {
+                        self.attachIfNeeded()
                         self.presentNow()
                     }
                 }

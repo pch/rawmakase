@@ -360,26 +360,36 @@ final class RuntimeLifecycleTests: XCTestCase {
         let beforeCG = try XCTUnwrap(itemB.displayedThumbnailCGImage)
         runtime.openDevelopPhoto(photoB.id)
         let decodeDeadline = Date(timeIntervalSinceNow: 4.0)
+        var initialRendered = false
         while Date() < decodeDeadline {
             runtime.tickNow()
-            if let s = runtime.latestSnapshot, s.develop.hasImage && !s.develop.loading {
+            if let s = runtime.latestSnapshot,
+               s.develop.hasImage,
+               !s.develop.loading,
+               s.develop.status.contains("full quality")
+            {
+                initialRendered = true
                 break
             }
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
         }
+        XCTAssertTrue(initialRendered, "Initial Develop render for photo B must finish before editing")
         let revBeforeEdit = runtime.latestSnapshot?.develop.surfaceRevision ?? 0
         runtime.setDevelopParam(RM_PARAM_EXPOSURE, value: 2.5)
         let renderDeadline = Date(timeIntervalSinceNow: 4.0)
+        var editRendered = false
         while Date() < renderDeadline {
             runtime.tickNow()
             if let s = runtime.latestSnapshot,
                s.develop.surfaceRevision > revBeforeEdit,
                s.develop.status.contains("full quality")
             {
+                editRendered = true
                 break
             }
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
         }
+        XCTAssertTrue(editRendered, "Edited Develop render for photo B must finish before returning to Library")
 
         // Return to Library (triggers fast-path reload because catalog key and visible count match).
         runtime.backToLibrary()
@@ -393,6 +403,152 @@ final class RuntimeLifecycleTests: XCTestCase {
         XCTAssertFalse(
             beforeCG === afterCG,
             "Returning from Develop must repaint photo B's cell with its newly generated edited CGImage"
+        )
+    }
+
+    func testDevelopViewportIsTrueLayerHostingMetalLayer() throws {
+        ensureAppInitialized()
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+        let controller = MainWindowController(runtime: runtime)
+        let viewport = controller.developController.viewportView
+
+        XCTAssertTrue(viewport.wantsLayer, "DevelopViewportNSView must opt into layer hosting")
+        XCTAssertEqual(viewport.layerContentsRedrawPolicy, .duringViewResize)
+        XCTAssertTrue(
+            viewport.layer === viewport.metalLayer,
+            "AppKit backing layer must be the exact CAMetalLayer instance returned by makeBackingLayer()"
+        )
+    }
+
+    func testRealOnscreenWindowPresentsSyntheticDngWithoutErrors() throws {
+        ensureAppInitialized()
+        // Locate tests/corpus/charts/synthetic-d65.dng relative to this source file.
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // RawmakaseAppTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // macos
+            .deletingLastPathComponent() // repo root
+        let dngSrc = repoRoot.appendingPathComponent("tests/corpus/charts/synthetic-d65.dng")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dngSrc.path), "synthetic-d65.dng fixture must exist")
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rm-live-dng-\(UUID().uuidString)", isDirectory: true)
+        let photosDir = tempDir.appendingPathComponent("photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: photosDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dngDst = photosDir.appendingPathComponent("synthetic-d65.dng")
+        try FileManager.default.copyItem(at: dngSrc, to: dngDst)
+        let catalogPath = tempDir.appendingPathComponent("LiveDng.rawmakase").path
+
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 2000) }
+        let controller = MainWindowController(runtime: runtime)
+        let window = try XCTUnwrap(controller.window)
+        defer { window.orderOut(nil) }
+
+        // Open catalog and import the real DNG BEFORE showing the window (reproduces startup race).
+        runtime.openCatalog(path: catalogPath, create: true)
+        let catDeadline = Date(timeIntervalSinceNow: 5.0)
+        while Date() < catDeadline {
+            runtime.tickNow()
+            if runtime.latestSnapshot?.hasCatalog == true { break }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+        XCTAssertEqual(runtime.latestSnapshot?.hasCatalog, true)
+
+        runtime.addFolder(path: photosDir.path)
+        let addDeadline = Date(timeIntervalSinceNow: 5.0)
+        while Date() < addDeadline {
+            runtime.tickNow()
+            if (runtime.latestSnapshot?.visibleCount ?? 0) >= 1 { break }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+        let dngRow = try XCTUnwrap(runtime.fetchLibraryRange(offset: 0, limit: 1).items.first)
+
+        // Open Develop while window is still hidden (window.isVisible == false).
+        runtime.openDevelopPhoto(dngRow.id)
+        runtime.tickNow()
+        let viewport = controller.developController.viewportView
+        XCTAssertTrue(viewport.layer === viewport.metalLayer)
+        XCTAssertFalse(viewport.isAttached, "Hidden window should defer Metal attach until shown")
+
+        // Now show the real window onscreen: showWindow must attach and present!
+        controller.showWindow(nil)
+        window.orderFrontRegardless()
+        window.displayIfNeeded()
+
+        let renderDeadline = Date(timeIntervalSinceNow: 10.0)
+        var rendered = false
+        while Date() < renderDeadline {
+            runtime.tickNow()
+            if let s = runtime.latestSnapshot,
+               s.module == "develop",
+               s.develop.hasImage,
+               !s.develop.loading,
+               s.develop.error == nil,
+               s.develop.status.contains("full quality")
+            {
+                rendered = true
+                break
+            }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+        XCTAssertTrue(rendered, "Real synthetic DNG must finish rendering in Develop")
+        XCTAssertTrue(viewport.isAttached, "showWindow must attach the CAMetalLayer when Develop is active")
+        XCTAssertTrue(viewport.lastPresentSucceeded, "rm_viewport_configure_and_present must succeed on real CAMetalLayer")
+        XCTAssertNil(runtime.lastError(), "Real Metal viewport presentation must report zero errors")
+
+        // Verify the rendered viewport actually draws non-matte image pixels (not a solid black/matte viewport).
+        let snapCG = try XCTUnwrap(runtime.snapshotViewportCGImage(widthPx: 320, heightPx: 200))
+        let dataProvider = try XCTUnwrap(snapCG.dataProvider)
+        let cfData = try XCTUnwrap(dataProvider.data)
+        let ptr = CFDataGetBytePtr(cfData)!
+        let count = CFDataGetLength(cfData)
+        var nonMattePixels = 0
+        for i in stride(from: 0, to: count - 3, by: 4) {
+            let r = Int(ptr[i])
+            let g = Int(ptr[i + 1])
+            let b = Int(ptr[i + 2])
+            if abs(r - 15) > 10 || abs(g - 15) > 10 || abs(b - 15) > 10 {
+                nonMattePixels += 1
+            }
+        }
+        XCTAssertGreaterThan(
+            nonMattePixels,
+            5000,
+            "Rendered synthetic DNG viewport must contain visible non-matte image pixels"
+        )
+    }
+
+    func testMissingCatalogPhotoRefusesDevelopAndStaysInLibrary() throws {
+        ensureAppInitialized()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rm-missing-photo-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+        _ = MainWindowController(runtime: runtime)
+
+        XCTAssertTrue(runtime.testSeedSyntheticCatalog(directory: tempDir.path, photoCount: 1))
+        runtime.tickNow()
+        let row = try XCTUnwrap(runtime.fetchLibraryRange(offset: 0, limit: 1).items.first)
+
+        // Delete the photo file on disk so it becomes missing/offline.
+        let photoFile = tempDir.appendingPathComponent("photos/\(row.fileName)")
+        try FileManager.default.removeItem(at: photoFile)
+
+        // Attempting to open Develop must warn and stay in Library (never show a blank Develop stage).
+        runtime.openDevelopPhoto(row.id)
+        runtime.tickNow()
+        let snap = try XCTUnwrap(runtime.latestSnapshot)
+        XCTAssertEqual(snap.module, "library", "Missing photo must stay in Library instead of switching to Develop")
+        XCTAssertTrue(
+            snap.statusLine.contains("can't be opened"),
+            "Status line must explain why the missing photo cannot be opened, got: \(snap.statusLine)"
         )
     }
 }

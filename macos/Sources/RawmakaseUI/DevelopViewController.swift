@@ -401,9 +401,15 @@ public final class DevelopViewController: NSViewController {
     public func update(snapshot: WorkspaceSnapshot, surfaceChanged: Bool) {
         let dev = snapshot.develop
         fileNameLabel.stringValue = dev.fileName.isEmpty ? "No photo selected" : dev.fileName
-        let status = dev.status.isEmpty ? (dev.loading ? "Loading RAW…" : "Ready") : dev.status
-        stageStatusLabel.stringValue = status
-        overlayView.setStatusBadge(dev.loading ? "Loading…" : nil)
+        if let err = dev.error, !err.isEmpty {
+            let status = dev.status.isEmpty ? err : dev.status
+            stageStatusLabel.stringValue = status
+            overlayView.setStatusBadge("Could not open photo: \(err)")
+        } else {
+            let status = dev.status.isEmpty ? (dev.loading ? "Loading RAW…" : "Ready") : dev.status
+            stageStatusLabel.stringValue = status
+            overlayView.setStatusBadge(dev.loading ? "Loading…" : nil)
+        }
         viewportView.setHdrMasterDue(dev.hdrMasterDue)
 
         temperatureRow.syncFromCore(dev.temperatureSlider)

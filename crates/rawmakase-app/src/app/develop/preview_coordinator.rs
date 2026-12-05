@@ -582,20 +582,43 @@ impl AppCore {
     }
 
     /// Opens catalog photo `id` in Develop headlessly and switches `self.module`
-    /// to [`Module::Develop`].
+    /// to [`Module::Develop`]. Mirrors `egui`'s `develop_catalog_photo`: checks
+    /// `develop_from` before switching so missing/offline photos without an
+    /// editable preview warn and remain in Library instead of stranding the
+    /// user on a blank Develop stage.
     pub fn open_catalog_photo_headless(&mut self, id: PhotoId) -> bool {
-        let Some(path) = self
-            .library
-            .as_ref()
-            .and_then(|l| l.photo(id))
-            .map(|p| p.path.clone())
-        else {
+        let Some(photo) = self.library.as_ref().and_then(|l| l.photo(id)).cloned() else {
             return false;
         };
-        if let Some(l) = self.library.as_mut() {
-            l.select(Some(id));
+        let exists = photo.path.is_file();
+        if exists && let Some(l) = self.library.as_mut() {
+            l.found(&photo.path);
         }
-        if self.load_raw_headless(path, Some(id)) {
+        if let Some(Err(refusal)) = self
+            .library
+            .as_ref()
+            .map(|l| l.develop_from(&photo, exists))
+        {
+            self.messages.warn(format!(
+                "{} can't be opened: {}",
+                photo.filename,
+                refusal.detail()
+            ));
+            return false;
+        }
+        if self.document.catalog_photo == Some(id)
+            && (self.document.full().is_some() || self.document.loading())
+        {
+            if let Some(l) = self.library.as_mut() {
+                l.make_active(id);
+            }
+            self.module = Module::Develop;
+            return true;
+        }
+        if let Some(l) = self.library.as_mut() {
+            l.make_active(id);
+        }
+        if self.load_raw_headless(photo.path, Some(id)) {
             self.module = Module::Develop;
             true
         } else {
@@ -989,6 +1012,7 @@ impl AppCore {
                 error,
             } if id == self.document.load_id() => {
                 self.document.failed = Some(error.clone());
+                self.preview.status = format!("Could not open photo: {error}");
                 self.messages.fail_on(Topic::Load, error);
                 self.document.finish_load(id);
                 self.preview.embedded = None;
@@ -999,6 +1023,7 @@ impl AppCore {
                 task: TaskKind::Render(Pane::After),
                 error,
             } if id == self.preview.task.id() => {
+                self.preview.status = format!("Render failed: {error}");
                 self.messages.fail_on(Topic::Render, error);
                 self.preview.failed = true;
                 if self.preview.pending.full_size
@@ -1192,5 +1217,136 @@ mod tests {
         // After document clear, stale ids are rejected by task.counts(id).
         preview.clear_document();
         assert!(preview.request(id2).is_none());
+    }
+
+    #[test]
+    fn open_catalog_photo_headless_refuses_missing_photo_and_stays_in_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let photos_dir = dir.path().join("photos");
+        std::fs::create_dir_all(&photos_dir).unwrap();
+        let photo_path = photos_dir.join("missing_test.png");
+        image::RgbImage::from_pixel(32, 24, image::Rgb([120, 140, 180]))
+            .save(&photo_path)
+            .unwrap();
+
+        let catalog_path = dir.path().join("test.rawmakase");
+        let mut catalog = crate::catalog_environment::catalogs()
+            .create(&catalog_path)
+            .unwrap();
+        catalog
+            .import_folder(
+                &photos_dir,
+                &crate::catalog_session::new_photo_defaults(),
+                &[],
+            )
+            .unwrap();
+        let photo_id = catalog.photos().unwrap()[0].id;
+        drop(catalog);
+
+        // Delete the original file so opening it must be refused via `develop_from`.
+        std::fs::remove_file(&photo_path).unwrap();
+
+        let mut boot = AppCore::bootstrap(crate::app::core::BootstrapConfig {
+            wake: Arc::new(|| {}),
+            now: std::time::Instant::now(),
+            dialog_runner: Arc::new(|_, _, done| done(HostDialogResult::Cancelled)),
+            session: crate::app::preferences::session::Session::default(),
+            session_file: None,
+            backend: crate::app::worker::RenderBackend::Cpu,
+            libraries: crate::libraries::Libraries::default(),
+            launch: None,
+            onboarding_shown: false,
+        });
+        let session =
+            crate::catalog_session::CatalogSession::open(&CatalogLocation::File(catalog_path))
+                .unwrap();
+        let library = boot.core.install_ready_catalog(ReadyCatalog::new(session));
+        boot.core.replace_library_core(library);
+        boot.core.module = Module::Library;
+
+        assert!(
+            !boot.core.open_catalog_photo_headless(photo_id),
+            "missing catalog photo without an editable preview must refuse Develop"
+        );
+        assert_eq!(
+            boot.core.module,
+            Module::Library,
+            "refusing a missing photo must keep the user in Library"
+        );
+        assert!(
+            boot.core.messages.line().contains("can't be opened"),
+            "warning must explain why the photo could not be opened, got: {:?}",
+            boot.core.messages.line()
+        );
+    }
+
+    #[test]
+    fn open_catalog_photo_headless_opens_existing_dng_and_renders() {
+        let dng_src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/corpus/charts/synthetic-d65.dng");
+        assert!(dng_src.is_file(), "synthetic DNG fixture must exist");
+
+        let dir = tempfile::tempdir().unwrap();
+        let photos_dir = dir.path().join("photos");
+        std::fs::create_dir_all(&photos_dir).unwrap();
+        let dng_dst = photos_dir.join("synthetic-d65.dng");
+        std::fs::copy(&dng_src, &dng_dst).unwrap();
+
+        let catalog_path = dir.path().join("dng.rawmakase");
+        let mut catalog = crate::catalog_environment::catalogs()
+            .create(&catalog_path)
+            .unwrap();
+        catalog
+            .import_folder(
+                &photos_dir,
+                &crate::catalog_session::new_photo_defaults(),
+                &[],
+            )
+            .unwrap();
+        let photo_id = catalog.photos().unwrap()[0].id;
+        drop(catalog);
+
+        let mut boot = AppCore::bootstrap(crate::app::core::BootstrapConfig {
+            wake: Arc::new(|| {}),
+            now: std::time::Instant::now(),
+            dialog_runner: Arc::new(|_, _, done| done(HostDialogResult::Cancelled)),
+            session: crate::app::preferences::session::Session::default(),
+            session_file: None,
+            backend: crate::app::worker::RenderBackend::Cpu,
+            libraries: crate::libraries::Libraries::default(),
+            launch: None,
+            onboarding_shown: false,
+        });
+        let session =
+            crate::catalog_session::CatalogSession::open(&CatalogLocation::File(catalog_path))
+                .unwrap();
+        let library = boot.core.install_ready_catalog(ReadyCatalog::new(session));
+        boot.core.replace_library_core(library);
+        boot.core.module = Module::Library;
+
+        assert!(boot.core.open_catalog_photo_headless(photo_id));
+        assert_eq!(boot.core.module, Module::Develop);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            boot.core.drain_and_handle_headless_events();
+            if boot.core.document.full().is_some() && boot.core.preview.whole_surface.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        assert!(
+            boot.core.document.failed.is_none(),
+            "synthetic DNG must not fail to load: {:?}",
+            boot.core.document.failed
+        );
+        assert!(
+            boot.core.document.full().is_some(),
+            "synthetic DNG must finish decoding"
+        );
+        assert!(
+            boot.core.preview.whole_surface.is_some(),
+            "synthetic DNG must produce a rendered preview surface"
+        );
     }
 }

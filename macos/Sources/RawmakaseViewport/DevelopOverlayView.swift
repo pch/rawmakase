@@ -51,6 +51,10 @@ public final class DevelopOverlayView: NSView {
         nil
     }
 
+    public var badgeText: String? {
+        badgeContainer.isHidden ? nil : badgeLabel.stringValue
+    }
+
     public func setStatusBadge(_ text: String?) {
         if let text, !text.isEmpty {
             badgeLabel.stringValue = text

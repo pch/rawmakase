@@ -479,6 +479,15 @@ public final class MainWindowController: NSWindowController,
         }
     }
 
+    public override func showWindow(_ sender: Any?) {
+        super.showWindow(sender)
+        window?.contentView?.layoutSubtreeIfNeeded()
+        if activeScreenMode == "develop" {
+            developController.viewportView.attachIfNeeded()
+            developController.viewportView.presentNow()
+        }
+    }
+
     // MARK: - NSWindowDelegate
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -487,6 +496,13 @@ public final class MainWindowController: NSWindowController,
 
     public func windowDidBecomeKey(_ notification: Notification) {
         runtime.hostState.focused = true
+        if activeScreenMode == "develop",
+           let window,
+           window.isVisible
+        {
+            developController.viewportView.attachIfNeeded()
+            developController.viewportView.presentNow()
+        }
         runtime.scheduleImmediateTick()
     }
 
@@ -497,7 +513,12 @@ public final class MainWindowController: NSWindowController,
 
     public func windowDidChangeOcclusionState(_ notification: Notification) {
         guard let window else { return }
-        runtime.hostState.visible = window.occlusionState.contains(.visible)
+        let visible = window.occlusionState.contains(.visible)
+        runtime.hostState.visible = visible
+        if activeScreenMode == "develop", window.isVisible, visible {
+            developController.viewportView.attachIfNeeded()
+            developController.viewportView.presentNow()
+        }
         runtime.scheduleImmediateTick()
     }
 

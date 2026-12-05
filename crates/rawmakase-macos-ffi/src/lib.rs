@@ -1126,7 +1126,12 @@ pub unsafe extern "C" fn rm_viewport_attach_layer(
     with_app(app, false, |app| {
         match unsafe { app.presenter.attach_layer(ca_metal_layer) } {
             Ok(()) => RM_STATUS_OK,
-            Err(_) => RM_STATUS_ERROR,
+            Err(err) => {
+                let msg = format!("RAWmakase viewport attach failed: {err:#}");
+                eprintln!("{msg}");
+                *app.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
+                RM_STATUS_ERROR
+            }
         }
     })
 }
@@ -1159,7 +1164,12 @@ pub unsafe extern "C" fn rm_viewport_configure_and_present(
             .configure_and_present(&cfg, &app.core.preview, hdr_enabled)
         {
             Ok(()) => RM_STATUS_OK,
-            Err(_) => RM_STATUS_ERROR,
+            Err(err) => {
+                let msg = format!("RAWmakase viewport present failed: {err:#}");
+                eprintln!("{msg}");
+                *app.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
+                RM_STATUS_ERROR
+            }
         }
     })
 }

@@ -419,48 +419,64 @@ mod macos_impl {
                 .layer
                 .setPresentsWithTransaction(cfg.in_live_resize);
 
-            if attached.configured != Some((width, height, color_mode)) {
-                let surface_cfg = wgpu::SurfaceConfiguration {
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    format: color_mode.format(),
-                    width,
-                    height,
-                    present_mode: wgpu::PresentMode::Fifo,
-                    desired_maximum_frame_latency: 2,
-                    alpha_mode: wgpu::CompositeAlphaMode::Opaque,
-                    view_formats: vec![],
-                    color_space: color_mode.wgpu_color_space(),
-                };
-                let _surface_guard =
-                    (!gpu.is_split).then(rawmakase_engine::develop::gpu::reconfiguring_surface);
-                attached.surface.configure(&gpu.device, &surface_cfg);
+            let configure_attached =
+                |attached: &mut AttachedLayer, device: &wgpu::Device, is_split: bool| {
+                    let surface_cfg = wgpu::SurfaceConfiguration {
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                        format: color_mode.format(),
+                        width,
+                        height,
+                        present_mode: wgpu::PresentMode::Fifo,
+                        desired_maximum_frame_latency: 2,
+                        alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+                        view_formats: vec![],
+                        color_space: color_mode.wgpu_color_space(),
+                    };
+                    let _surface_guard =
+                        (!is_split).then(rawmakase_engine::develop::gpu::reconfiguring_surface);
+                    attached.surface.configure(device, &surface_cfg);
 
-                let expected_cs = color_mode.expected_cg_colorspace();
-                let expected_edr = color_mode.wants_edr();
-                if attached.layer.colorspace().as_deref() != expected_cs.as_deref() {
-                    attached.layer.setColorspace(expected_cs.as_deref());
-                }
-                if attached.layer.wantsExtendedDynamicRangeContent() != expected_edr {
-                    attached
-                        .layer
-                        .setWantsExtendedDynamicRangeContent(expected_edr);
-                }
-                attached.configured = Some((width, height, color_mode));
+                    let expected_cs = color_mode.expected_cg_colorspace();
+                    let expected_edr = color_mode.wants_edr();
+                    if attached.layer.colorspace().as_deref() != expected_cs.as_deref() {
+                        attached.layer.setColorspace(expected_cs.as_deref());
+                    }
+                    if attached.layer.wantsExtendedDynamicRangeContent() != expected_edr {
+                        attached
+                            .layer
+                            .setWantsExtendedDynamicRangeContent(expected_edr);
+                    }
+                    attached.configured = Some((width, height, color_mode));
+                };
+
+            let device = &gpu.device;
+            let is_split = gpu.is_split;
+            if attached.configured != Some((width, height, color_mode)) {
+                configure_attached(attached, device, is_split);
             }
 
-            let frame = match attached.surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(f)
-                | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+            let Some(frame) = acquire_surface_frame_with_retry(
+                attached,
+                |attached| match attached.surface.get_current_texture() {
+                    wgpu::CurrentSurfaceTexture::Success(f)
+                    | wgpu::CurrentSurfaceTexture::Suboptimal(f) => SurfaceAcquire::Ready(f),
+                    wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                        SurfaceAcquire::Reconfigure
+                    }
+                    wgpu::CurrentSurfaceTexture::Timeout
+                    | wgpu::CurrentSurfaceTexture::Occluded => SurfaceAcquire::Skip,
+                    wgpu::CurrentSurfaceTexture::Validation => SurfaceAcquire::ValidationError,
+                },
+                |attached| {
                     attached.configured = None;
-                    return Ok(());
-                }
-                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                    return Ok(());
-                }
-                wgpu::CurrentSurfaceTexture::Validation => {
-                    return Err(anyhow::anyhow!("Metal drawable validation failure"));
-                }
+                    configure_attached(attached, device, is_split);
+                },
+                |attached| {
+                    attached.configured = None;
+                },
+            )?
+            else {
+                return Ok(());
             };
             let target_view = frame
                 .texture
@@ -1006,4 +1022,100 @@ pub(crate) fn cpu_fallback_snapshot(
         }
     }
     OwnedPixels::from_rgba8(width.max(1), height.max(1), out, preview.surface_revision)
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) enum SurfaceAcquire<T> {
+    Ready(T),
+    Reconfigure,
+    Skip,
+    ValidationError,
+}
+
+/// Acquires a Metal drawable frame, reconfiguring and retrying once on
+/// `Outdated` / `Lost` so event-driven (0% idle CPU) presentation does not drop
+/// the frame and leave the viewport blank.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn acquire_surface_frame_with_retry<C, T>(
+    ctx: &mut C,
+    mut acquire: impl FnMut(&mut C) -> SurfaceAcquire<T>,
+    mut reconfigure: impl FnMut(&mut C),
+    mut invalidate: impl FnMut(&mut C),
+) -> anyhow::Result<Option<T>> {
+    match acquire(ctx) {
+        SurfaceAcquire::Ready(frame) => Ok(Some(frame)),
+        SurfaceAcquire::Skip => Ok(None),
+        SurfaceAcquire::ValidationError => {
+            Err(anyhow::anyhow!("Metal drawable validation failure"))
+        }
+        SurfaceAcquire::Reconfigure => {
+            reconfigure(ctx);
+            match acquire(ctx) {
+                SurfaceAcquire::Ready(frame) => Ok(Some(frame)),
+                SurfaceAcquire::Reconfigure => {
+                    invalidate(ctx);
+                    Ok(None)
+                }
+                SurfaceAcquire::Skip => Ok(None),
+                SurfaceAcquire::ValidationError => {
+                    Err(anyhow::anyhow!("Metal drawable validation failure"))
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outdated_or_lost_surface_reconfigures_and_retries_once() {
+        let mut state = (0usize, 0usize, 0usize);
+        let frame = acquire_surface_frame_with_retry(
+            &mut state,
+            |s| {
+                s.0 += 1;
+                if s.0 == 1 {
+                    SurfaceAcquire::Reconfigure
+                } else {
+                    SurfaceAcquire::Ready(42u32)
+                }
+            },
+            |s| s.1 += 1,
+            |s| s.2 += 1,
+        )
+        .unwrap();
+        assert_eq!(frame, Some(42));
+        assert_eq!(state, (2, 1, 0));
+    }
+
+    #[test]
+    fn persistent_outdated_invalidates_after_single_retry() {
+        let mut state = (0usize, 0usize, 0usize);
+        let frame: Option<u32> = acquire_surface_frame_with_retry(
+            &mut state,
+            |s| {
+                s.0 += 1;
+                SurfaceAcquire::Reconfigure
+            },
+            |s| s.1 += 1,
+            |s| s.2 += 1,
+        )
+        .unwrap();
+        assert_eq!(frame, None);
+        assert_eq!(state, (2, 1, 1));
+    }
+
+    #[test]
+    fn validation_error_returns_err() {
+        let mut state = ();
+        let res: anyhow::Result<Option<u32>> = acquire_surface_frame_with_retry(
+            &mut state,
+            |_| SurfaceAcquire::ValidationError,
+            |_| unreachable!(),
+            |_| unreachable!(),
+        );
+        assert!(res.is_err());
+    }
 }

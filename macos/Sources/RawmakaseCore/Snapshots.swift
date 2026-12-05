@@ -43,6 +43,7 @@ public struct DevelopSnapshot: Codable, Equatable, Sendable {
     public let loading: Bool
     public let hasImage: Bool
     public let status: String
+    public let error: String?
     public let surfaceRevision: UInt64
     public let exposure: Float
     public let temperature: Float
@@ -66,6 +67,7 @@ public struct DevelopSnapshot: Codable, Equatable, Sendable {
         case loading
         case hasImage = "has_image"
         case status
+        case error
         case surfaceRevision = "surface_revision"
         case exposure
         case temperature

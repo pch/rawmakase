@@ -400,9 +400,11 @@ public final class AppRuntime {
         scheduleImmediateTick()
     }
 
-    public func attachMetalLayer(_ layer: CALayer) {
+    @discardableResult
+    public func attachMetalLayer(_ layer: CALayer) -> Bool {
         let ptr = Unmanaged.passUnretained(layer).toOpaque()
-        withLiveHandle { h in rm_viewport_attach_layer(h, ptr) }
+        let status = withLiveHandle { h in rm_viewport_attach_layer(h, ptr) }
+        return status == RM_STATUS_OK
     }
 
     public func detachMetalLayer() {
@@ -410,9 +412,11 @@ public final class AppRuntime {
         _ = rm_viewport_detach_layer(handle)
     }
 
-    public func presentViewport(config: RmViewportConfig) {
+    @discardableResult
+    public func presentViewport(config: RmViewportConfig) -> Bool {
         var cfg = config
-        withLiveHandle { h in rm_viewport_configure_and_present(h, &cfg) }
+        let status = withLiveHandle { h in rm_viewport_configure_and_present(h, &cfg) }
+        return status == RM_STATUS_OK
     }
 
     public func snapshotViewportCGImage(widthPx: UInt32, heightPx: UInt32) -> CGImage? {
