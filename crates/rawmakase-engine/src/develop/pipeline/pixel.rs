@@ -8,7 +8,7 @@ pub(crate) struct Local<'a> {
     pub(crate) delta: &'a LocalDelta,
     pub(crate) math: &'a LocalMath,
 }
-pub(super) fn process_pixel(
+pub(crate) fn process_pixel(
     p: [f32; 3],
     r: &Recipe,
     lut: &CurveSet,
@@ -158,7 +158,10 @@ pub(super) fn scene_stage(
                 None => map.gain(pos[0], pos[1], clarity_lum),
             }
         }
-        None => 1.,
+        None => match &lut.flat_tone {
+            Some(flat) => flat.gain(clarity_lum),
+            None => 1.,
+        },
     };
     lut.scene
         .apply(pro.map(|v| v * gain), pos, gain, local.map(|l| l.delta))

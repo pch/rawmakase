@@ -30,6 +30,7 @@ mod local_tone_rule_data;
 mod local_tone_rule_ext_data;
 mod local_tone_rule_pair_data;
 mod luminance_noise;
+pub mod lut;
 pub mod masks;
 mod negative;
 #[cfg(test)]

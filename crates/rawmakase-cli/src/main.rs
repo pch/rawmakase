@@ -3,7 +3,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use rawmakase_cancel::Cancel;
-use rawmakase_cli::commands::{InstallModel, LensfunCommand, LutSpace};
+use rawmakase_cli::commands::{ExportLut, InstallModel, LensfunCommand, LutSpace};
 use rawmakase_cli::render_command::{Console, Desktop, Render, RenderBatch};
 use std::path::PathBuf;
 
@@ -71,6 +71,9 @@ enum Command {
     /// Render jobs read as JSON lines from stdin, one report per line on
     /// stdout, until input ends or SIGTERM or Ctrl-C drains the worker.
     Worker(Box<rawmakase_cli::server::command::ServerOptions>),
+    /// Bake a Lightroom `.xmp` preset into a standard Adobe `.cube` 3D LUT over
+    /// sRGB `[0, 1]` using RAWmakase's rendered-file color/tone pipeline.
+    ExportLut(ExportLut),
 }
 
 /// Ctrl-C for commands that stop cleanly when asked: the first sets a flag
@@ -217,6 +220,13 @@ fn main() -> Result<()> {
         .num_threads(std::thread::available_parallelism().map_or(4, std::num::NonZero::get))
         .build_global()
         .ok();
+    // ExportLut uses only the rendered-file color/tone pipeline and needs no
+    // profile/lens/model directories.
+    if let Command::ExportLut(options) = &args.command {
+        let mut stdin = std::io::stdin().lock();
+        let mut stdout = std::io::stdout().lock();
+        return rawmakase_cli::commands::export_lut(options, &mut stdin, &mut stdout);
+    }
     let libraries = &rawmakase_cli::environment::libraries();
     let mut out = std::io::stdout();
     let mut err = std::io::stderr();
@@ -287,7 +297,9 @@ fn main() -> Result<()> {
         Command::Worker(options) => {
             rawmakase_cli::server::command::worker(&options, terminate::flag())?;
         }
-        Command::Thumbnail { .. } => unreachable!("handled before thread pool and library setup"),
+        Command::Thumbnail { .. } | Command::ExportLut(_) => {
+            unreachable!("handled before library setup")
+        }
     }
     Ok(())
 }
@@ -371,6 +383,43 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn export_lut_parses_defaults_and_options() {
+        let parsed = Args::try_parse_from(["rawmakase-cli", "export-lut", "preset.xmp"]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::ExportLut(ExportLut {
+                ref input,
+                output: None,
+                size: 33,
+                title: None,
+            }) if input == std::path::Path::new("preset.xmp")
+        ));
+
+        let parsed = Args::try_parse_from([
+            "rawmakase-cli",
+            "export-lut",
+            "-",
+            "out.cube",
+            "--size",
+            "65",
+            "--title",
+            "My Look",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::ExportLut(ExportLut {
+                ref input,
+                output: Some(ref out),
+                size: 65,
+                title: Some(ref title),
+            }) if input == std::path::Path::new("-")
+                && out == std::path::Path::new("out.cube")
+                && title == "My Look"
+        ));
     }
 
     #[test]

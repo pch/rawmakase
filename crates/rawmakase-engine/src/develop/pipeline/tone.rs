@@ -1,7 +1,7 @@
 //! Tone preparation: the curve tables a render looks up, and what it measures from the photo first (the scene tone stage's measures, the contrast pivot).
 use super::*;
 
-pub(super) struct CurveSet {
+pub(crate) struct CurveSet {
     /// Where the stage stops.
     pub(super) output: PixelOutput,
     /// The color space the finished pixels are encoded in: sRGB but for an export
@@ -12,6 +12,9 @@ pub(super) struct CurveSet {
     pub(super) basic: Option<crate::develop::tone_lut::ToneLut>,
     /// The Shadows/Highlights base level, built per image by `for_image`.
     pub(super) local: Option<crate::develop::local_tone::LocalToneMap>,
+    /// Pointwise flat-patch Shadows/Highlights curve for LUT baking (`CurveSet::for_lut`);
+    /// always `None` for normal image renders.
+    pub(super) flat_tone: Option<crate::develop::local_tone::FlatTone>,
     /// The measured color mixer (HSL on RAW SDR; HSL, Saturation and Vibrance on
     /// rendered SDR and HDR masters).
     pub(super) mixer: Option<crate::develop::color_mixer::ColorMixer>,
@@ -668,6 +671,20 @@ impl CurveSet {
         self.measures = measures;
         self.scene = crate::develop::scene_tone::SceneTone::new(r, &measures, haze);
     }
+    /// Curves for baking an SDR rendered sRGB 3D LUT using canonical neutral
+    /// [`crate::develop::scene_tone::PhotoMeasures`] and flat-patch Shadows/Highlights
+    /// (`FlatTone`) instead of measuring a HaldCLUT or target image.
+    pub(crate) fn for_lut(r: &Recipe) -> Self {
+        let mut lut = Self::new_for(r, true);
+        let measures = crate::develop::scene_tone::PhotoMeasures {
+            rendered: true,
+            ..Default::default()
+        };
+        lut.measure(measures, None, r);
+        lut.flat_tone =
+            crate::develop::local_tone::FlatTone::for_rendered(r.exposure, r.shadows, r.highlights);
+        lut
+    }
     pub(super) fn new(r: &Recipe) -> Self {
         Self::new_for(r, false)
     }
@@ -684,6 +701,7 @@ impl CurveSet {
             exposure_gain: 2f32.powf(r.exposure + r.camera_exposure),
             basic: basic_tone(r, &photo),
             local: None,
+            flat_tone: None,
             photo,
             mixer: crate::develop::color_mixer::ColorMixer::for_source(r, is_rendered),
             raw_saturation: if raw_sdr { r.saturation } else { 0. },

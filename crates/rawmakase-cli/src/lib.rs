@@ -12,7 +12,7 @@
 //! - [`render_command`]: `render` and `render-batch` over `rawmakase-core`
 //!   (with optional catalog/sidecar callbacks injected by the desktop binary).
 //! - [`commands`]: `import-profiles`, `import-lens-profiles`, `lensfun`,
-//!   `inspect` and `install-model`.
+//!   `inspect`, `install-model` and `export-lut`.
 //! - [`thumbnail`]: upright embedded-preview and rendered-photo thumbnails.
 //! - [`captured_job`]: render requests captured once into immutable jobs,
 //!   and their execution.

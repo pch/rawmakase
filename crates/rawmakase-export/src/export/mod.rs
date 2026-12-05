@@ -12,6 +12,7 @@ mod extended_xmp;
 pub mod gain_map;
 pub mod job;
 mod jxl;
+pub mod lut;
 mod metadata;
 pub mod queue;
 mod size_limit;

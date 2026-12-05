@@ -86,6 +86,94 @@ impl Curve {
         self.table[i] + (self.table[i + 1] - self.table[i]) * (f - i as f32)
     }
 }
+/// Pointwise flat-patch Shadows/Highlights tone curve for LUT baking: evaluates
+/// Camera Raw's global rule (`shadows`, `highlights`, and `pix`) directly at each
+/// pixel's own log2 luminance without any spatial neighbourhood lookup.
+pub(crate) struct FlatTone {
+    shadows: Option<Curve>,
+    highlights: Option<Curve>,
+    pix: Option<Curve>,
+}
+
+impl FlatTone {
+    /// Builds the flat-patch curve for an SDR rendered file at `exposure`, `shadows`
+    /// and `highlights`, using a canonical full-range neutral photographic luminance
+    /// distribution so Shadows/Highlights respond predictably without depending on a
+    /// particular photo or a HaldCLUT layout. Returns `None` when both sliders are 0.
+    pub(crate) fn for_rendered(exposure: f32, shadows: f32, highlights: f32) -> Option<Self> {
+        if shadows == 0. && highlights == 0. {
+            return None;
+        }
+        let base = canonical_rendered_map_base(exposure);
+        let map = LocalToneMap::from_base(
+            &base,
+            [base.width as u32, base.height as u32],
+            Sliders {
+                shadows,
+                highlights,
+                clarity: 0.,
+                mask_clarity: false,
+                hdr: false,
+            },
+            false,
+        );
+        Some(Self {
+            shadows: map.shadows,
+            highlights: map.highlights,
+            pix: map.pix,
+        })
+    }
+
+    /// Luminance gain (linear multiplier) for a flat-patch pixel of scene luminance `lum`.
+    pub(crate) fn gain(&self, lum: f32) -> f32 {
+        let own = level(lum);
+        let ev = self.shadows.as_ref().map_or(0., |c| c.eval(own))
+            + self.highlights.as_ref().map_or(0., |c| c.eval(own))
+            + self.pix.as_ref().map_or(0., |p| p.eval(own));
+        ev.exp2()
+    }
+}
+
+/// Canonical full-range neutral SDR rendered luminance map for [`FlatTone`]: a
+/// smooth 64×64 neutral sRGB ramp spanning `[0, 1]` through `scene_from_rendered`
+/// with faint deterministic photographic micro-variation so the rule's texture
+/// descriptors stay inside their training range (a flat maximum is degenerate for
+/// Camera Raw). Cached at Exposure 0; non-zero Exposure scales the cached base.
+fn canonical_rendered_map_base(exposure: f32) -> std::sync::Arc<MapBase> {
+    use std::sync::{Arc, OnceLock};
+
+    const SIDE: usize = 64;
+    static ZERO_EXP: OnceLock<Arc<MapBase>> = OnceLock::new();
+    let make = |exp: f32| {
+        let gain = exp.exp2();
+        let mut lum = Vec::with_capacity(SIDE * SIDE);
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                // Smooth horizontal sRGB ramp across the full 0..1 SDR range plus a
+                // mild deterministic multi-frequency ripple (~±0.03 sRGB) so local
+                // texture descriptors match typical photographic scenes.
+                let base_t = (x as f32 + 0.5) / SIDE as f32;
+                let ripple = 0.025 * ((x as f32 * 1.7 + y as f32 * 2.3).sin())
+                    + 0.015 * ((x as f32 * 3.1 - y as f32 * 1.9).cos());
+                let srgb = (base_t + ripple).clamp(0., 1.);
+                let lin = crate::color::srgb_decode(srgb);
+                let scene = crate::develop::rendered::scene_from_rendered([lin; 3]);
+                lum.push(crate::develop::scene_tone::luminance(scene) * gain);
+            }
+        }
+        Arc::new(
+            MapBase::new(lum, [SIDE as u32, SIDE as u32])
+                .with_rendered(true)
+                .with_exposure(exp),
+        )
+    };
+    if exposure == 0. {
+        ZERO_EXP.get_or_init(|| make(0.)).clone()
+    } else {
+        make(exposure)
+    }
+}
+
 /// The slider values a map is built for: Shadows, Highlights and Clarity, whether
 /// masks change Clarity, and whether it is for an HDR master.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

@@ -50,6 +50,27 @@ pub enum LensfunCommand {
     Remove,
 }
 
+/// `export-lut` options: bake a Lightroom `.xmp` preset into a standard Adobe
+/// `.cube` 3D LUT over encoded sRGB `[0, 1]`.
+#[derive(Clone, Debug, PartialEq, Eq, clap::Args)]
+pub struct ExportLut {
+    /// Path to the Lightroom `.xmp` preset file, or `-` to read XMP from stdin.
+    pub input: PathBuf,
+    /// Output `.cube` path, or `-` (or omitted) to write the `.cube` to stdout.
+    pub output: Option<PathBuf>,
+    /// 3D LUT grid divisions per axis (default 33).
+    #[arg(
+        long,
+        default_value_t = rawmakase_engine::develop::lut::DEFAULT_LUT_SIZE,
+        value_parser = clap::value_parser!(usize)
+    )]
+    pub size: usize,
+    /// Optional `TITLE` header written into the `.cube` file (defaults to the
+    /// preset's name or input filename).
+    #[arg(long)]
+    pub title: Option<String>,
+}
+
 /// `install-model` options: installs AI Denoise's pinned model pack through
 /// `rawmakase-install`, verifying each file's size, SHA-256 and receipt.
 #[derive(Clone, Debug, Default, clap::Args)]
@@ -356,6 +377,63 @@ fn install_model_pack(
     Ok(())
 }
 
+/// `export-lut`: parses a Lightroom `.xmp` preset (from a file path or stdin when
+/// `input` is `-`) and writes a standard Adobe `.cube` 3D LUT (to `output`, or to
+/// `stdout` when `output` is omitted or `-`).
+pub fn export_lut(
+    options: &ExportLut,
+    stdin: &mut dyn std::io::Read,
+    stdout: &mut dyn std::io::Write,
+) -> Result<()> {
+    let xmp_text = if options.input.as_os_str() == "-" {
+        let mut buf = String::new();
+        stdin
+            .read_to_string(&mut buf)
+            .context("Failed to read XMP preset from stdin")?;
+        buf
+    } else {
+        std::fs::read_to_string(&options.input)
+            .with_context(|| format!("Failed to read XMP preset {}", options.input.display()))?
+    };
+
+    let exported = rawmakase_export::export::lut::export_xmp_lut(
+        &options.input,
+        &xmp_text,
+        &rawmakase_export::export::lut::LutExportOptions {
+            size: options.size,
+            title: options.title.clone(),
+        },
+    )?;
+
+    match options.output.as_deref() {
+        None => {
+            stdout
+                .write_all(exported.cube.as_bytes())
+                .context("Failed to write .cube LUT to stdout")?;
+        }
+        Some(path) if path.as_os_str() == "-" => {
+            stdout
+                .write_all(exported.cube.as_bytes())
+                .context("Failed to write .cube LUT to stdout")?;
+        }
+        Some(path) => {
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let mut tmp = tempfile::NamedTempFile::new_in(parent).with_context(|| {
+                format!("Failed to create temporary file in {}", parent.display())
+            })?;
+            std::io::Write::write_all(&mut tmp, exported.cube.as_bytes())
+                .with_context(|| format!("Failed to write .cube LUT to {}", path.display()))?;
+            tmp.persist(path)
+                .map_err(|e| e.error)
+                .with_context(|| format!("Failed to save .cube LUT to {}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -538,5 +616,68 @@ mod tests {
         let err = res.expect_err("cancelled install must fail").to_string();
         assert!(err.contains("Cancelled"), "{err}");
         assert!(!dst.join(rawmakase_pack::RECEIPT).exists());
+    }
+
+    #[test]
+    fn export_lut_reads_stdin_and_writes_stdout() {
+        let xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+   xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+   crs:ProcessVersion="6.7"
+   crs:Contrast2012="20"
+   crs:Clarity2012="15"
+   crs:HasSettings="True">
+   <crs:Name><rdf:Alt><rdf:li xml:lang="x-default">Stdin Preset</rdf:li></rdf:Alt></crs:Name>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+        let options = ExportLut {
+            input: PathBuf::from("-"),
+            output: None,
+            size: 9,
+            title: None,
+        };
+        let mut cursor = std::io::Cursor::new(xmp.as_bytes());
+        let mut out = Vec::new();
+        export_lut(&options, &mut cursor, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("TITLE \"Stdin Preset\"\n"));
+        assert!(text.contains("LUT_3D_SIZE 9\n"));
+        assert!(text.contains("DOMAIN_MIN 0.0 0.0 0.0\n"));
+        assert!(text.contains("DOMAIN_MAX 1.0 1.0 1.0\n"));
+        assert!(text.contains("Clarity2012"));
+    }
+
+    #[test]
+    fn export_lut_reads_file_and_writes_file_atomically() {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("look.xmp");
+        let output = temp.path().join("look.cube");
+        std::fs::write(
+            &input,
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+   xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+   crs:ProcessVersion="6.7"
+   crs:HasSettings="True"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+        )
+        .unwrap();
+        let options = ExportLut {
+            input,
+            output: Some(output.clone()),
+            size: 5,
+            title: Some("Custom Title".into()),
+        };
+        let mut empty = std::io::empty();
+        let mut out = Vec::new();
+        export_lut(&options, &mut empty, &mut out).unwrap();
+        assert!(out.is_empty());
+        let written = std::fs::read_to_string(&output).unwrap();
+        assert!(written.contains("TITLE \"Custom Title\"\n"));
+        assert!(written.contains("LUT_3D_SIZE 5\n"));
     }
 }
