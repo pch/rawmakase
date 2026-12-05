@@ -14,7 +14,9 @@ point only down:
 
 ```mermaid
 flowchart TD
-    app["rawmakase (egui UI, desktop CLI)"]
+    app["rawmakase (egui UI, desktop entry)"]
+    macosffi["rawmakase-macos-ffi (macOS C ABI, Metal presenter)"]
+    desktopcli["rawmakase-desktop-cli (desktop CLI dispatch)"]
     appcore["rawmakase-app (headless desktop core)"]
     cli["rawmakase-cli (headless CLI)"]
     core["rawmakase-core (the library)"]
@@ -48,8 +50,10 @@ flowchart TD
     hdrmerge[rawmakase-hdr-merge]
     pano[rawmakase-pano]
 
-    app --> appcore & cli & ctl
+    app --> appcore & desktopcli & cli & ctl
     app -->|render, render-batch| core
+    macosffi --> appcore & desktopcli & engine
+    desktopcli --> appcore & cli & ctl & core
     appcore --> export & decode & catalog & engine & interop & model & editing
     appcore --> denoise & fs & exthost & hdrmerge & pano & cli
     cli --> core & export & decode & denoise & engine & fs & inference & install & interop & model & pack & protocol & s3
@@ -100,7 +104,9 @@ the app, runs them, and `scripts/deps-crates.txt` keeps them out.)
 | `rawmakase-tiff` | The bounded TIFF reader DNGs and RAW containers use; no RAW knowledge | Everything |
 | `rawmakase-fs` | What moving a user's file needs of the file system, policy-free: exclusive renames, file ids, exact listings, name comparison, containment, volume facts and a copy's steps, one file per system, with the unsafe system calls the model used to hold. The catalog's file operations and the app's Trash use it | Every other workspace crate; the value, file-format, rendering, decoding and export crates never reach it |
 | `rawmakase-core` | The library other apps link ([guide](embedding.md), [plan](embedding-plan.md)): a `Context` built from values, which makes the libraries and caches, the operations on a photo (open, decode, edit, render, on the GPU with a `gpu-*` feature, and export with the `export` feature, running AI Denoise with `ai-denoise` through a service the context makes and the app owns), and one `Error` whose `ErrorKind` comes from the crates' typed causes | Every crate under it (none depends on it), the app crate (whose command line is written over it, and whose desktop never uses it), the GUI, the extension host, the selection models |
-| `rawmakase-app` | The headless desktop core and window-free desktop services: `AppCore` (`&mut` state, `LibraryCore`, `Document`/`EditSession`, Develop edit entry points, worker/task orchestration, event dispatch, undo/command core, work/shutdown table, two-tier `tick(HostState) -> TickSchedule`, extensions host runtime, and CPU/GPU-lease preview workers) plus window-free OS and catalog services (`platform`, `session`, `catalog_environment`, `catalog_session`, `merge_hdr`, `merge_pano`, `diagnostics`, `updates`, and `build_info::VERSION` propagated from the root desktop package). Designed to be driven directly by any desktop frontend (`egui` on Linux/Windows/macOS or a future native macOS frontend) without FFI/IPC boilerplate inside the crate | `egui`, `eframe`, `winit`, `rfd`, `emath`, `ecolor`, GUI `fastframe-*` crates (`fastframe-update` stays allowed), `wayland-*`, `objc2-app-kit`, bundled extension binaries, selection models, remote worker, and C imaging libraries |
+| `rawmakase-app` | The headless desktop core and window-free desktop services: `AppCore` (`&mut` state, `AppCore::bootstrap`, `LibraryCore`, `Document`/`EditSession`, Develop edit entry points, `PreviewCoordinator`, worker/task orchestration, event dispatch, undo/command core, canonical `driver` tick/close/exit/work table behind interim `FrontendHost` + `HeadlessHost`, `menu_core`, `DialogOrigin`-aware `DialogRunner`, extensions host runtime, and CPU/shared/dedicated-device GPU preview workers) plus window-free OS and catalog services (`platform`, `session`, `catalog_environment`, `catalog_session`, `merge_hdr`, `merge_pano`, `diagnostics`, `updates`, and `build_info::VERSION` propagated from the root desktop package). Driven directly by both the `egui` frontend and `rawmakase-macos-ffi` without FFI/IPC boilerplate inside the crate | `egui`, `eframe`, `winit`, `rfd`, `emath`, `ecolor`, GUI `fastframe-*` crates (`fastframe-update` stays allowed), `wayland-*`, `objc2-app-kit`, bundled extension binaries, selection models, remote worker, and C imaging libraries |
+| `rawmakase-desktop-cli` | GUI-free desktop CLI dispatcher (`updates::intercept()`, `thumbnail` fast-path, rayon pool, `crash_log`, `LaunchGuard`, catalog/merge/pano/denoise/extensions/control/render subcommands) shared by both `src/main.rs` (`egui`) and `rawmakase-macos-ffi` (`rm_cli_try_run`) so both frontends share one authoritative CLI and startup path | `egui`, `eframe`, `winit`, `rfd`, `emath`, `ecolor`, GUI `fastframe-*`, `wayland-*`, `objc2-app-kit`, bundled extensions, selection models, remote worker, and C imaging libraries |
+| `rawmakase-macos-ffi` | macOS-only C ABI bridge (`include/rawmakase_macos_ffi.h`) and split-device Metal presenter (`MetalViewportPresenter`) linking `rawmakase-app` and `rawmakase-desktop-cli` into the Swift 6 native macOS frontend (`macos/`). Built as `rlib` during workspace checks and compiled on demand as a static archive via `macos/scripts/build-rust.sh` (`cargo rustc --crate-type=staticlib`) | `egui`, `eframe`, `winit`, `rfd`, `emath`, `ecolor`, GUI `fastframe-*`, `wayland-*`, `rawmakase`, bundled extensions, selection models, remote worker, and C imaging libraries |
 | `rawmakase-cli` | The standalone headless CLI binary (`rawmakase-cli`) and shared headless CLI library (`environment`, `preferences`, `render_command`, `commands`, `thumbnail`): `render`, `render-batch`, `import-profiles`, `import-lens-profiles`, `lensfun`, `inspect`, `install-model` and `thumbnail` on photo files without opening a catalog or window. Re-exported by the desktop crate, which adds `--catalog` and legacy sidecar callbacks. Server mode is the binary's alone: `captured_job` (a request captured once into an immutable job and its digests, and the job's execution), `memory` (per-job reservations under a hard limit), `safe_path` (local inputs under allow-listed roots, symlinks refused) and `server` (`serve` over HTTP, `worker` over stdin, admission and drain); S3 profiles and policy are its, the protocol `rawmakase-s3`'s | The desktop app crates (`rawmakase`, `rawmakase-app`), the GUI/windowing stack (`eframe`, `egui`, `winit`, `rfd`, GUI `fastframe-*`), `rawmakase-catalog` (SQLite), `rawmakase-editing`, extensions, selection models, merge tools and C imaging libraries (keeps `wgpu` linked through the engine) |
 | `rawmakase-s3` | A policy-free S3 client over `rusty-s3` and `ureq`: a profile's endpoint, bucket and credentials; single `PUT` and multipart uploads as separate state machines (composite part checksums, the `<Error>` a 200 can carry, abort on failure or cancel), `If-None-Match: *` no-clobber refused where a profile lacks it, a lost response resolved by `HEAD`, and `If-Match` source reads | Everything but `rawmakase-cancel` |
 | `rawmakase-cancel` | `Cancel`, the borrowed request to stop long-running work, which its owner's flag sets: every crate that does such work takes one, and owners keep their flags. Work that stops returns its `Cancelled`, so a caller tells a cancelled job from a failed one by type | Everything |
@@ -321,20 +327,21 @@ The layering above the workspace domain crates is:
      - `scripts/public-api.py` checks `crates/rawmakase-app/public-api.txt`
        (root module listing, total public item budget, and zero forbidden GUI
        or windowing types in the public API).
-3. **Desktop binary and `egui` UI frontend** (root crate `rawmakase`):
-   - Cargo feature `default = ["egui"]`: building `rawmakase` with
-     `--no-default-features` compiles the desktop CLI (catalog, merge,
-     extensions, control, render) with zero GUI or windowing crates (enforced by
-     `scripts/crate-closures.sh` and CI). Launching without a subcommand in a
-     `--no-default-features` build returns a clear error instead of starting a
-     GUI.
-   - Under `#[cfg(feature = "egui")]`: `egui`/`eframe` panels, dialogs,
-     viewport and Library drawing (`LibraryUi` / `LibraryHost`), thin
-     input/texture/painter adapters (`shell::frame_keys`, `shell::presentation`,
-     `library::texture_cache`, `presets::thumbnail_textures`,
-     `develop::tools::live_brush_textures`, `develop::tools::overlay::paint_scene`),
-     `Editor` UI adapters, and `window_platform` (including Linux display-server
-     / Wayland detection `wayland_in`, passed into `diagnostics::System::probe_with_display`).
+3. **Desktop CLI dispatch (`crates/rawmakase-desktop-cli`) and desktop frontends (`rawmakase` + `crates/rawmakase-macos-ffi` / `macos/`):**
+   - `crates/rawmakase-desktop-cli` provides one shared GUI-free CLI and startup
+     bootstrap (`try_run`, `try_run_launch`, `updates::intercept()`,
+     `Command::Thumbnail` fast-path, rayon pool, `crash_log`, `LaunchGuard`)
+     used before any GUI initializes by both `src/main.rs` and
+     `macos/Sources/RawmakaseApp/main.swift` (via `rm_cli_try_run`).
+   - Root crate `rawmakase` keeps `default = ["egui"]`: building `rawmakase`
+     with `--no-default-features` compiles the desktop CLI with zero GUI or
+     windowing crates (enforced by `scripts/crate-closures.sh` and CI). Under
+     `#[cfg(feature = "egui")]`, `Editor: FrontendHost` drives the `egui`/`eframe`
+     frontend on Linux, Windows, and macOS.
+   - `crates/rawmakase-macos-ffi` + `macos/` (Swift 6, `.macOS(.v15)`) host the
+     native macOS frontend (AppKit shell, split-device zero-copy Metal viewport
+     with SDR/HDR EDR presentation, `WakeBridge`, `DialogOutbox`, and native
+     close guard), selectable via `packaging/macos/app.sh --frontend native`.
 
 ## Module ownership
 

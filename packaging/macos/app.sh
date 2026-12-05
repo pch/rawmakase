@@ -16,17 +16,72 @@ if [ -x "$rustup_bin" ]; then
         exit 1
     fi
 fi
-profile=${1:-release}
-case "$profile" in
-    release) cargo build --release --locked -p rawmakase -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks ;;
-    debug) cargo build --locked -p rawmakase -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks ;;
-    *) echo 'Usage: packaging/macos/app.sh [release|debug]' >&2; exit 2 ;;
+profile=release
+frontend=egui
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        release|debug)
+            profile="$1"
+            shift
+            ;;
+        --frontend)
+            shift
+            if [ "$#" -eq 0 ]; then
+                echo 'Usage: packaging/macos/app.sh [--frontend egui|native] [release|debug]' >&2
+                exit 2
+            fi
+            frontend="$1"
+            shift
+            ;;
+        --frontend=*)
+            frontend="${1#--frontend=}"
+            shift
+            ;;
+        *)
+            echo 'Usage: packaging/macos/app.sh [--frontend egui|native] [release|debug]' >&2
+            exit 2
+            ;;
+    esac
+done
+
+case "$frontend" in
+    egui|native) ;;
+    *)
+        echo "Unknown frontend '$frontend' (expected 'egui' or 'native')" >&2
+        exit 2
+        ;;
 esac
+
+if [ "$frontend" = egui ]; then
+    case "$profile" in
+        release) cargo build --release --locked -p rawmakase -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks ;;
+        debug) cargo build --locked -p rawmakase -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks ;;
+    esac
+    app_executable="target/$profile/rawmakase"
+else
+    case "$profile" in
+        release) cargo build --release --locked -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks ;;
+        debug) cargo build --locked -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks ;;
+    esac
+    ./macos/scripts/build-rust.sh "--$profile"
+    swift build --package-path macos -c "$profile" --product RAWmakase
+    swift_bin_dir=$(swift build --package-path macos -c "$profile" --show-bin-path)
+    app_executable="$swift_bin_dir/RAWmakase"
+    if otool -L "$app_executable" | tail -n +2 | grep -E '^[[:space:]]+@rpath/libswift'; then
+        echo "Unexpected @rpath/libswift* dependency in $app_executable" >&2
+        exit 1
+    fi
+    if otool -L "$app_executable" | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/|@loader_path/|@executable_path/|@rpath/)'; then
+        echo "Unexpected external dependency in $app_executable" >&2
+        exit 1
+    fi
+fi
+
 bundle="target/$profile/RAWmakase.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/licenses"
 # Replace, never overwrite: macOS kills a signed binary rewritten in place.
 rm -f "$bundle/Contents/MacOS/rawmakase" "$bundle/Contents/MacOS/rawmakase-mcp" "$bundle/Contents/MacOS/rawmakase-midi" "$bundle/Contents/MacOS/rawmakase-ai-masks"
-cp "target/$profile/rawmakase" "$bundle/Contents/MacOS/rawmakase"
+cp "$app_executable" "$bundle/Contents/MacOS/rawmakase"
 # The bundled extensions' programs: MCP's, which `rawmakase mcp` runs, and
 # MIDI's and AI masks', which the app starts.
 cp "target/$profile/rawmakase-mcp" "$bundle/Contents/MacOS/rawmakase-mcp"
@@ -64,7 +119,7 @@ compiled="target/$profile/rawmakase-icon"
 rm -rf "$compiled"
 mkdir "$compiled"
 if xcrun actool packaging/macos/RAWmakase.icon --compile "$compiled" --app-icon RAWmakase \
-    --platform macosx --minimum-deployment-target 11.0 \
+    --platform macosx --minimum-deployment-target 15.0 \
     --output-partial-info-plist "$compiled/partial.plist" >/dev/null 2>&1 &&
     [ -f "$compiled/Assets.car" ]; then
     cp "$compiled/Assets.car" "$bundle/Contents/Resources/Assets.car"

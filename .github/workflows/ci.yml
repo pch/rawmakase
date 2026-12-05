@@ -132,8 +132,8 @@ jobs:
       # libheif, installed above, decodes the HEIC pixel tests, which fail
       # here rather than skip without it.
       - run: |
-          PATH="/usr/bin/vendor_perl:$PATH" cargo test --locked --lib --bins --tests -p rawmakase -p rawmakase-app -p rawmakase-cli -p rawmakase-decode -p rawmakase-denoise -p rawmakase-export -p rawmakase-hdr-merge -p rawmakase-install -p rawmakase-selection -p rawmakase-ai-masks
-          cargo test --locked --doc -p rawmakase -p rawmakase-app -p rawmakase-cli -p rawmakase-decode -p rawmakase-denoise -p rawmakase-export -p rawmakase-hdr-merge -p rawmakase-install -p rawmakase-selection -p rawmakase-ai-masks
+          PATH="/usr/bin/vendor_perl:$PATH" cargo test --locked --lib --bins --tests -p rawmakase -p rawmakase-app -p rawmakase-desktop-cli -p rawmakase-macos-ffi -p rawmakase-cli -p rawmakase-decode -p rawmakase-denoise -p rawmakase-export -p rawmakase-hdr-merge -p rawmakase-install -p rawmakase-selection -p rawmakase-ai-masks
+          cargo test --locked --doc -p rawmakase -p rawmakase-app -p rawmakase-desktop-cli -p rawmakase-macos-ffi -p rawmakase-cli -p rawmakase-decode -p rawmakase-denoise -p rawmakase-export -p rawmakase-hdr-merge -p rawmakase-install -p rawmakase-selection -p rawmakase-ai-masks
           cargo test --locked --lib --bins -p rawmakase --no-default-features
         env:
           RAWMAKASE_REQUIRE_EXIFTOOL: "1"
@@ -258,6 +258,22 @@ jobs:
           cargo build --locked -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks
           cargo test --locked --workspace --lib --bins --tests
           cargo test --locked --workspace --doc
+      - name: Native macOS frontend (Swift 6)
+        run: |
+          ./macos/scripts/build-rust.sh --debug
+          swift build --package-path macos --product RAWmakase
+          bin_dir=$(swift build --package-path macos --show-bin-path)
+          bin="$bin_dir/RAWmakase"
+          test -x "$bin"
+          if otool -L "$bin" | tail -n +2 | grep -E '^[[:space:]]+@rpath/libswift'; then
+            echo "Unexpected @rpath/libswift* dependency in $bin" >&2
+            exit 1
+          fi
+          if otool -L "$bin" | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/|@loader_path/|@executable_path/|@rpath/)'; then
+            echo "Unexpected external dependency in $bin" >&2
+            exit 1
+          fi
+          swift test --package-path macos
       # The library compiles for iPadOS and iOS (docs/embedding-plan.md, steps
       # 6 and 8): with its default features, none, and Metal, the GPU backend
       # Apple's systems have, with AI Denoise; AI Denoise's crate; and the
@@ -465,8 +481,8 @@ jobs:
       # on a bare Ubuntu runner with no X11, Wayland, GTK, LibRaw or Little CMS
       # dev packages installed.
       - run: |
-          cargo test --locked --lib --bins --tests -p rawmakase-cli -p rawmakase-app
-          cargo test --locked --doc -p rawmakase-cli -p rawmakase-app
+          cargo test --locked --lib --bins --tests -p rawmakase-cli -p rawmakase-app -p rawmakase-desktop-cli -p rawmakase-macos-ffi
+          cargo test --locked --doc -p rawmakase-cli -p rawmakase-app -p rawmakase-desktop-cli -p rawmakase-macos-ffi
           cargo test --locked --lib --bins -p rawmakase --no-default-features
 
   examples:
