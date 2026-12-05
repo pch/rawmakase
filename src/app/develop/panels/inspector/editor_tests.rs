@@ -616,7 +616,42 @@ fn shots_of_lens_corrections_stored_in_the_file() {
     let sony = sony_photo();
     lens_corrections_shot("lens-corrections-sony-off", sony.clone(), false, true);
     lens_corrections_shot("lens-corrections-sony-file-off", sony.clone(), false, false);
-    lens_corrections_shot("lens-corrections-sony-on", sony, true, true);
+    lens_corrections_shot("lens-corrections-sony-on", sony.clone(), true, true);
+    // An imported Adobe profile without chromatic models keeps Sony's lateral CA,
+    // so the switch stays live and the note says what the profile keeps.
+    let ca = Radial::new(vec![0., 1.], vec![1., 1.0004]).unwrap();
+    let mut sony_lcp = Metadata {
+        lens: Some(LensCorrection {
+            source: LensCorrection::SONY_BUILTIN.into(),
+            default_on: true,
+            chromatic: Some([ca.clone(), ca]),
+            ..Default::default()
+        }),
+        focal: 35.,
+        aperture: 2.,
+        ..sony
+    };
+    let lcp = crate::lens::lcp::test_profile(
+        "SONY",
+        &sony_lcp.lens_model,
+        "Adobe (Sony FE 55mm F1.8 ZA)",
+        -0.05,
+        -0.5,
+    );
+    sony_lcp.lens_profiles =
+        crate::lens::lcp::Library::from_texts([("sony.lcp", lcp.as_str())]).for_photo(&sony_lcp);
+    lens_corrections_shot(
+        "lens-corrections-sony-profile-on",
+        sony_lcp.clone(),
+        true,
+        true,
+    );
+    lens_corrections_shot(
+        "lens-corrections-sony-profile-file-off",
+        sony_lcp,
+        true,
+        false,
+    );
 }
 
 /// A Sony photo whose lateral CA always applies and whose fuller tables stand in
