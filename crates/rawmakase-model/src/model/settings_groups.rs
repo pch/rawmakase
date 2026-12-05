@@ -591,9 +591,14 @@ pub fn transfer(
     // camera RGB and a rendered file's linear ProPhoto RGB don't share: between them,
     // the target keeps its own.
     if selection.contains(SettingGroup::NegativeConversion) {
-        if source.metadata.is_rendered() != m.is_rendered() && from.negative != to.negative {
+        // Kept even when equal: the same values are in light the two don't share.
+        if source.metadata.is_rendered() != m.is_rendered() {
             recipe.negative = to.negative.clone();
-            notes.push("Negative Conversion applies to RAW and rendered files separately".into());
+            if from.negative != to.negative {
+                notes.push(
+                    "Negative Conversion applies to RAW and rendered files separately".into(),
+                );
+            }
         } else {
             // In the decoded values of the photo it comes from, which a linear scan
             // (`NegativeConversion::transferred`) mustn't take for an earlier

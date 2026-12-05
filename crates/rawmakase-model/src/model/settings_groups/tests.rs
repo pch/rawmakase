@@ -1419,6 +1419,46 @@ fn a_conversion_moves_between_rendered_scans_in_the_light_it_was_measured_in() {
     assert_eq!(moved(&ordinary, &ordinary), measured);
 }
 
+/// Between a RAW and a rendered file the target keeps its own conversion even when
+/// the two are equal: the same saved values are in light the two don't share, so a
+/// linear scan's isn't carried onto the RAW and the RAW's isn't marked as of the
+/// scan's current decode. Equal, there is nothing to say.
+#[test]
+fn a_raw_and_a_rendered_file_keep_their_own_conversions_even_when_equal() {
+    use crate::model::negative::{FilmType, NegativeConversion};
+    let raw = camera("Fujifilm", "X100F");
+    let linear = Metadata {
+        linear_scan: true,
+        ..jpeg()
+    };
+    let mut selection = GroupSelection::none();
+    selection.set(SettingGroup::NegativeConversion, GroupInclusion::Included);
+    let n = NegativeConversion::from_levels(FilmType::Colour, [0.4; 3], [1.4; 3]);
+    let recipe = Recipe {
+        negative: Some(n.clone()),
+        ..Default::default()
+    };
+    for (source, target) in [(&linear, &raw), (&raw, &linear)] {
+        let out = transfer(
+            from(&recipe, source),
+            &recipe,
+            &selection,
+            Target {
+                metadata: target,
+                profiles: &[],
+            },
+            &crate::lens::lensfun::installed::Handle::none(),
+        );
+        assert_eq!(
+            out.recipe.negative,
+            Some(n.clone()),
+            "{}",
+            target.linear_scan
+        );
+        assert!(out.notes.is_empty(), "{:?}", out.notes);
+    }
+}
+
 /// What a colour negative conversion turned on over RAWmakase Color brings another
 /// photo (`Recipe::set_negative_film`): the conversion and RAWmakase Standard.
 fn colour_conversion_step(
