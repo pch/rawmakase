@@ -22,6 +22,9 @@ public final class DevelopViewportNSView: NSView {
     private var windowObservers: [NSObjectProtocol] = []
     private var lastHdrCurrent: Float = 1.0
     private var lastHdrPotential: Float = 1.0
+    private var dragOrigin: NSPoint?
+    private var lastDragPoint: NSPoint?
+    private var didDrag: Bool = false
 
     public var hasActiveEdrTimer: Bool {
         edrTimer != nil
@@ -116,12 +119,72 @@ public final class DevelopViewportNSView: NSView {
 
     public override func mouseDown(with event: NSEvent) {
         runtime?.hostState.pointerDown = true
+        let pt = convert(event.locationInWindow, from: nil)
+        dragOrigin = pt
+        lastDragPoint = pt
+        didDrag = false
         super.mouseDown(with: event)
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        if let origin = dragOrigin, hypot(pt.x - origin.x, pt.y - origin.y) > 3 {
+            didDrag = true
+        }
+        if didDrag, let prev = lastDragPoint, let runtime, runtime.latestSnapshot?.develop.zoomOn == true {
+            let scale = window?.backingScaleFactor ?? 2.0
+            let dx = Float((pt.x - prev.x) * scale)
+            let dy = Float(-(pt.y - prev.y) * scale)
+            runtime.dispatchCommand(["type": "pan_zoom", "dx_px": dx, "dy_px": dy])
+        }
+        lastDragPoint = pt
+        super.mouseDragged(with: event)
     }
 
     public override func mouseUp(with event: NSEvent) {
         runtime?.hostState.pointerDown = false
+        if !didDrag, event.clickCount == 1, let runtime, bounds.width > 0, bounds.height > 0 {
+            let pt = convert(event.locationInWindow, from: nil)
+            let nx = Float(max(0, min(1, pt.x / bounds.width)))
+            let ny = Float(max(0, min(1, 1.0 - pt.y / bounds.height)))
+            runtime.dispatchCommand(["type": "toggle_zoom", "x": nx, "y": ny])
+        }
+        dragOrigin = nil
+        lastDragPoint = nil
+        didDrag = false
         super.mouseUp(with: event)
+    }
+
+    public override func magnify(with event: NSEvent) {
+        guard let runtime else { return }
+        let current = runtime.latestSnapshot?.develop.zoomLevel ?? 1.0
+        let zoomed = runtime.latestSnapshot?.develop.zoomOn ?? false
+        let base: Float = zoomed ? current : 0.5
+        let next = base * Float(1.0 + event.magnification)
+        if next <= 0.25 {
+            runtime.dispatchCommand(["type": "set_zoom", "level": Float(0.0)])
+        } else {
+            runtime.dispatchCommand(["type": "set_zoom", "level": min(max(next, 0.25), 8.0)])
+        }
+    }
+
+    public override func scrollWheel(with event: NSEvent) {
+        guard let runtime else {
+            super.scrollWheel(with: event)
+            return
+        }
+        if event.modifierFlags.contains(.option) || event.modifierFlags.contains(.command) {
+            if abs(event.scrollingDeltaY) > 0.5 {
+                runtime.dispatchCommand(["type": "step_zoom", "up": event.scrollingDeltaY > 0])
+            }
+        } else if runtime.latestSnapshot?.develop.zoomOn == true {
+            let scale = window?.backingScaleFactor ?? 2.0
+            let dx = Float(event.scrollingDeltaX * scale)
+            let dy = Float(event.scrollingDeltaY * scale)
+            runtime.dispatchCommand(["type": "pan_zoom", "dx_px": dx, "dy_px": dy])
+        } else {
+            super.scrollWheel(with: event)
+        }
     }
 
     public func attachIfNeeded() {

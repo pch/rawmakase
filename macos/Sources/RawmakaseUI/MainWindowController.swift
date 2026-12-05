@@ -4,14 +4,18 @@ import RawmakaseCore
 import RawmakaseViewport
 
 /// Primary native macOS application window controller owning the unified dark
-/// top bar, Welcome / Library / Develop content switcher, dynamic `NSMenu`
-/// synchronized to `AppCore::keymap`, and sheet-safe close-guard coordination.
+/// top bar, Welcome / Library / Develop content switcher, shared
+/// `DevelopViewportNSView` (mounted into Library Loupe or Develop with zero
+/// layer contention), dynamic `NSMenu` synchronized to `AppCore::keymap`,
+/// global keyboard shortcut routing with strict `textFocused` guarding, and
+/// sheet-safe close-guard coordination.
 @MainActor
 public final class MainWindowController: NSWindowController,
     NSWindowDelegate,
     AppRuntimeObserver
 {
     public let runtime: AppRuntime
+    public let sharedViewportView: DevelopViewportNSView
     public let welcomeView = WelcomeView(frame: .zero)
     public let libraryController: LibraryGridViewController
     public let developController: DevelopViewController
@@ -63,6 +67,9 @@ public final class MainWindowController: NSWindowController,
     private var menuItemsByAction: [String: NSMenuItem] = [:]
     private var terminationPendingReply = false
     private var activeScreenMode: String = ""
+    private var viewportMountTarget: String = ""
+    nonisolated(unsafe) private var keyEventMonitor: Any?
+
     /// Optional hook for tests to observe `NSApp.reply(toApplicationShouldTerminate:)`
     /// without terminating the `xctest` host process.
     public var onTerminateReply: ((Bool) -> Void)?
@@ -70,10 +77,11 @@ public final class MainWindowController: NSWindowController,
     /// `NSApp.terminate(nil)`.
     public var onWindowExit: (() -> Void)?
 
-    public init(runtime: AppRuntime, frame: NSRect = NSRect(x: 0, y: 0, width: 1280, height: 820)) {
+    public init(runtime: AppRuntime, frame: NSRect = NSRect(x: 0, y: 0, width: 1360, height: 840)) {
         self.runtime = runtime
+        self.sharedViewportView = DevelopViewportNSView(runtime: runtime)
         self.libraryController = LibraryGridViewController(runtime: runtime)
-        self.developController = DevelopViewController(runtime: runtime)
+        self.developController = DevelopViewController(runtime: runtime, viewportView: sharedViewportView)
         self.libraryModeButton = StudioButton(title: "Library", style: .primary)
         self.developModeButton = StudioButton(title: "Develop", style: .secondary)
 
@@ -89,7 +97,7 @@ public final class MainWindowController: NSWindowController,
         window.isMovableByWindowBackground = false
         window.appearance = DesignTokens.darkAppearance()
         window.backgroundColor = DesignTokens.Tone.window
-        window.minSize = NSSize(width: 900, height: 600)
+        window.minSize = NSSize(width: 960, height: 640)
         window.isReleasedWhenClosed = false
 
         super.init(window: window)
@@ -100,12 +108,19 @@ public final class MainWindowController: NSWindowController,
         setupLayout(in: window)
         setupActions()
         installMainMenu()
+        installKeyboardMonitor()
         runtime.tickNow()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        if let keyEventMonitor {
+            NSEvent.removeMonitor(keyEventMonitor)
+        }
     }
 
     private func setupLayout(in window: NSWindow) {
@@ -127,21 +142,12 @@ public final class MainWindowController: NSWindowController,
 
         root.addSubview(topBar)
         root.addSubview(contentContainer)
-
-        let libView = libraryController.view
-        libView.translatesAutoresizingMaskIntoConstraints = false
-        let devView = developController.view
-        devView.translatesAutoresizingMaskIntoConstraints = false
-
-        for sub in [welcomeView, libView, devView] {
-            contentContainer.addSubview(sub)
-            NSLayoutConstraint.activate([
-                sub.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
-                sub.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
-                sub.topAnchor.constraint(equalTo: contentContainer.topAnchor),
-                sub.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
-            ])
-        }
+        contentContainer.frame = NSRect(
+            x: 0,
+            y: 0,
+            width: max(root.bounds.width, 960),
+            height: max(root.bounds.height - 44, 600)
+        )
 
         NSLayoutConstraint.activate([
             topBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -174,6 +180,21 @@ public final class MainWindowController: NSWindowController,
             contentContainer.topAnchor.constraint(equalTo: topBar.bottomAnchor),
             contentContainer.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
+
+        let libView = libraryController.view
+        libView.translatesAutoresizingMaskIntoConstraints = false
+        let devView = developController.view
+        devView.translatesAutoresizingMaskIntoConstraints = false
+
+        for sub in [welcomeView, libView, devView] {
+            contentContainer.addSubview(sub)
+            NSLayoutConstraint.activate([
+                sub.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
+                sub.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
+                sub.topAnchor.constraint(equalTo: contentContainer.topAnchor),
+                sub.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
+            ])
+        }
     }
 
     private func setupActions() {
@@ -190,6 +211,97 @@ public final class MainWindowController: NSWindowController,
         developModeButton.target = self
         developModeButton.action = #selector(switchToDevelop)
         developModeButton.setAccessibilityIdentifier("topbar.develop")
+    }
+
+    /// Mounts the single shared `DevelopViewportNSView` into either Develop or
+    /// Library Loupe so only one `CAMetalLayer` is ever bound to `ViewportPresenter`.
+    private func mountViewport(target: String) {
+        guard viewportMountTarget != target else { return }
+        viewportMountTarget = target
+        sharedViewportView.removeFromSuperview()
+        let hostContainer: NSView? = switch target {
+        case "develop": developController.stageContainer
+        case "loupe": libraryController.loupeContainer
+        default: nil
+        }
+        if let container = hostContainer {
+            sharedViewportView.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(sharedViewportView)
+            NSLayoutConstraint.activate([
+                sharedViewportView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                sharedViewportView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                sharedViewportView.topAnchor.constraint(equalTo: container.topAnchor),
+                sharedViewportView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            ])
+            sharedViewportView.setActiveForDevelop(true)
+            sharedViewportView.attachIfNeeded()
+            sharedViewportView.presentNow()
+        } else {
+            sharedViewportView.setActiveForDevelop(false)
+        }
+    }
+
+    // MARK: - Authoritative Keyboard Shortcut Routing (via AppCore::keymap)
+
+    private func installKeyboardMonitor() {
+        keyEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let eventWindowNumber = event.windowNumber
+            let keyName = Self.mapKeyName(event)
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let handled = MainActor.assumeIsolated { () -> Bool in
+                guard let self,
+                      let window = self.window,
+                      window.windowNumber == eventWindowNumber,
+                      self.activeCloseGuardSheet == nil,
+                      let keyName
+                else {
+                    return false
+                }
+                self.runtime.syncTextFocus(from: window)
+                return self.runtime.dispatchKey(
+                    name: keyName,
+                    cmd: mods.contains(.command),
+                    ctrl: mods.contains(.control),
+                    alt: mods.contains(.option),
+                    shift: mods.contains(.shift)
+                )
+            }
+            return handled ? nil : event
+        }
+    }
+
+    public nonisolated static func mapKeyName(_ event: NSEvent) -> String? {
+        switch event.keyCode {
+        case 36, 76: return "enter"
+        case 48: return "tab"
+        case 49: return "space"
+        case 51: return "backspace"
+        case 53: return "escape"
+        case 117: return "delete"
+        case 123: return "left"
+        case 124: return "right"
+        case 125: return "down"
+        case 126: return "up"
+        case 115: return "home"
+        case 119: return "end"
+        case 116: return "page_up"
+        case 121: return "page_down"
+        case 122: return "f1"
+        case 120: return "f2"
+        case 99: return "f3"
+        case 118: return "f4"
+        case 96: return "f5"
+        case 97: return "f6"
+        case 98: return "f7"
+        case 100: return "f8"
+        case 101: return "f9"
+        case 109: return "f10"
+        case 103: return "f11"
+        case 111: return "f12"
+        default:
+            guard let chars = event.charactersIgnoringModifiers, !chars.isEmpty else { return nil }
+            return String(chars.prefix(1))
+        }
     }
 
     // MARK: - Dynamic NSMenu synced to AppCore::keymap
@@ -235,6 +347,12 @@ public final class MainWindowController: NSWindowController,
         let viewMenu = NSMenu(title: "View")
         viewMenu.addItem(makeActionItem("Library", actionId: "library", defaultKey: ""))
         viewMenu.addItem(makeActionItem("Develop", actionId: "develop", defaultKey: ""))
+        viewMenu.addItem(.separator())
+        viewMenu.addItem(makeActionItem("Show Left Panel", actionId: "sidebar", defaultKey: ""))
+        viewMenu.addItem(makeActionItem("Show Right Panel", actionId: "inspector", defaultKey: ""))
+        viewMenu.addItem(makeActionItem("Show Filmstrip", actionId: "filmstrip", defaultKey: ""))
+        viewMenu.addItem(.separator())
+        viewMenu.addItem(makeActionItem("Show Vectorscope", actionId: "vectorscope", defaultKey: ""))
         viewItem.submenu = viewMenu
         mainMenu.addItem(viewItem)
 
@@ -289,17 +407,23 @@ public final class MainWindowController: NSWindowController,
             nextScreen = "library"
         }
 
+        let desiredViewportTarget: String
+        if nextScreen == "develop" {
+            desiredViewportTarget = "develop"
+        } else if nextScreen == "library" && snapshot.libraryView == "loupe" {
+            desiredViewportTarget = "loupe"
+        } else {
+            desiredViewportTarget = ""
+        }
+
         if nextScreen != activeScreenMode {
             activeScreenMode = nextScreen
             welcomeView.isHidden = (nextScreen != "welcome")
             libraryController.view.isHidden = (nextScreen != "library")
             developController.view.isHidden = (nextScreen != "develop")
-            developController.viewportView.setActiveForDevelop(nextScreen == "develop")
-            if nextScreen == "develop" {
-                developController.viewportView.attachIfNeeded()
-                developController.viewportView.presentNow()
-            }
         }
+
+        mountViewport(target: desiredViewportTarget)
 
         titleLabel.stringValue = snapshot.hasCatalog && !snapshot.catalogName.isEmpty
             ? snapshot.catalogName
@@ -313,15 +437,27 @@ public final class MainWindowController: NSWindowController,
         libraryModeButton.isEnabled = snapshot.hasCatalog && !snapshot.busy
         developModeButton.isEnabled = snapshot.hasCatalog && !snapshot.busy && (snapshot.selectedPhotoId != nil || snapshot.develop.photoId != nil)
 
-        if nextScreen == "library", dirty.contains(.library) || dirty.contains(.libraryThumbs) || dirty.contains(.workspace) {
+        if nextScreen == "library",
+           dirty.contains(.library) || dirty.contains(.libraryThumbs) || dirty.contains(.librarySidebar) || dirty.contains(.workspace)
+        {
             libraryController.reload(
                 snapshot: snapshot,
-                thumbsOnly: dirty.contains(.libraryThumbs) && !dirty.contains(.library) && !dirty.contains(.workspace)
+                thumbsOnly: dirty.contains(.libraryThumbs) && !dirty.contains(.library) && !dirty.contains(.librarySidebar) && !dirty.contains(.workspace),
+                sidebarChanged: dirty.contains(.librarySidebar) || dirty.contains(.library) || dirty.contains(.workspace)
             )
+            if desiredViewportTarget == "loupe" && dirty.contains(.developSurface) {
+                sharedViewportView.presentNow()
+            }
         }
 
-        if nextScreen == "develop", dirty.contains(.developParams) || dirty.contains(.developSurface) || dirty.contains(.workspace) {
-            developController.update(snapshot: snapshot, surfaceChanged: dirty.contains(.developSurface))
+        if nextScreen == "develop",
+           dirty.contains(.developParams) || dirty.contains(.developPanels) || dirty.contains(.developSurface) || dirty.contains(.scopes) || dirty.contains(.workspace) || dirty.contains(.libraryThumbs)
+        {
+            developController.update(
+                snapshot: snapshot,
+                dirty: dirty,
+                surfaceChanged: dirty.contains(.developSurface)
+            )
         }
 
         if dirty.contains(.closeGuard), let sheet = activeCloseGuardSheet {
@@ -343,8 +479,6 @@ public final class MainWindowController: NSWindowController,
 
     public func runtimeDidRequestExitNow() {
         dismissCloseGuardSheet()
-        // Always re-enter `attemptClose` so a late save failure still presents
-        // the save-failed close guard rather than discarding dirty edits.
         _ = attemptClose(fromTerminate: terminationPendingReply)
     }
 
@@ -365,9 +499,6 @@ public final class MainWindowController: NSWindowController,
 
     // MARK: - Sheet-safe close guard & termination
 
-    /// Unified close/quit entry point used by window close button, `Cmd+W`,
-    /// `Cmd+Q`, Dock quit, and macOS logout (`applicationShouldTerminate`).
-    /// Returns `true` when closing may proceed immediately, `false` when deferred.
     @discardableResult
     public func attemptClose(fromTerminate: Bool) -> Bool {
         if runtime.lifecycle != .running {
@@ -382,11 +513,9 @@ public final class MainWindowController: NSWindowController,
         case .allow, .exitNow:
             dismissCloseGuardSheet()
             if terminationPendingReply {
-                // Resolving a previously deferred `.terminateLater`: reply to AppKit.
                 finishExit()
                 return true
             } else if fromTerminate {
-                // Synchronous `.terminateNow` path inside `applicationShouldTerminate`.
                 runtime.terminateCleanly()
                 return true
             } else {
@@ -482,9 +611,9 @@ public final class MainWindowController: NSWindowController,
     public override func showWindow(_ sender: Any?) {
         super.showWindow(sender)
         window?.contentView?.layoutSubtreeIfNeeded()
-        if activeScreenMode == "develop" {
-            developController.viewportView.attachIfNeeded()
-            developController.viewportView.presentNow()
+        if !viewportMountTarget.isEmpty {
+            sharedViewportView.attachIfNeeded()
+            sharedViewportView.presentNow()
         }
     }
 
@@ -496,12 +625,12 @@ public final class MainWindowController: NSWindowController,
 
     public func windowDidBecomeKey(_ notification: Notification) {
         runtime.hostState.focused = true
-        if activeScreenMode == "develop",
+        if !viewportMountTarget.isEmpty,
            let window,
            window.isVisible
         {
-            developController.viewportView.attachIfNeeded()
-            developController.viewportView.presentNow()
+            sharedViewportView.attachIfNeeded()
+            sharedViewportView.presentNow()
         }
         runtime.scheduleImmediateTick()
     }
@@ -515,9 +644,9 @@ public final class MainWindowController: NSWindowController,
         guard let window else { return }
         let visible = window.occlusionState.contains(.visible)
         runtime.hostState.visible = visible
-        if activeScreenMode == "develop", window.isVisible, visible {
-            developController.viewportView.attachIfNeeded()
-            developController.viewportView.presentNow()
+        if !viewportMountTarget.isEmpty, window.isVisible, visible {
+            sharedViewportView.attachIfNeeded()
+            sharedViewportView.presentNow()
         }
         runtime.scheduleImmediateTick()
     }

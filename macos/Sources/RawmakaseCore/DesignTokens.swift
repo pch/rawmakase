@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// Neutral dark studio palette, typography, and 4pt spacing grid matching
 /// `src/app/ui/design.rs`. Forced `.darkAqua` preserves neutral photographic
@@ -38,6 +39,35 @@ public enum DesignTokens {
     public static let accentHover = NSColor(srgbRed: 74.0 / 255.0, green: 104.0 / 255.0, blue: 136.0 / 255.0, alpha: 1.0)
     public static let danger = NSColor(srgbRed: 214.0 / 255.0, green: 120.0 / 255.0, blue: 110.0 / 255.0, alpha: 1.0)
     public static let warning = NSColor(srgbRed: 222.0 / 255.0, green: 184.0 / 255.0, blue: 92.0 / 255.0, alpha: 1.0)
+
+    /// Standard Lightroom-compatible color label sRGB swatches.
+    @MainActor
+    public enum ColorLabel {
+        public static let red = NSColor(srgbRed: 214.0 / 255.0, green: 78.0 / 255.0, blue: 72.0 / 255.0, alpha: 1.0)
+        public static let yellow = NSColor(srgbRed: 224.0 / 255.0, green: 192.0 / 255.0, blue: 68.0 / 255.0, alpha: 1.0)
+        public static let green = NSColor(srgbRed: 92.0 / 255.0, green: 178.0 / 255.0, blue: 106.0 / 255.0, alpha: 1.0)
+        public static let blue = NSColor(srgbRed: 78.0 / 255.0, green: 138.0 / 255.0, blue: 218.0 / 255.0, alpha: 1.0)
+        public static let purple = NSColor(srgbRed: 158.0 / 255.0, green: 104.0 / 255.0, blue: 204.0 / 255.0, alpha: 1.0)
+
+        public static func nsColor(for name: String) -> NSColor? {
+            switch name.lowercased() {
+            case "red": return red
+            case "yellow": return yellow
+            case "green": return green
+            case "blue": return blue
+            case "purple": return purple
+            default: return nil
+            }
+        }
+
+        public static func swiftUIColor(for name: String) -> Color? {
+            nsColor(for: name).map(Color.init(nsColor:))
+        }
+    }
+
+    public static func color(_ nsColor: NSColor) -> Color {
+        Color(nsColor: nsColor)
+    }
 
     public enum Space {
         public static let xs: CGFloat = 4

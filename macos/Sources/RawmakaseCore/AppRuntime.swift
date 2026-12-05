@@ -314,6 +314,16 @@ public final class AppRuntime {
         }
     }
 
+    public func setFilmstripDemand(photoIds: [Int64], targetEdgePx: UInt32 = 240) {
+        withLiveHandle(requeueOnReentrancy: { [weak self] in
+            self?.setFilmstripDemand(photoIds: photoIds, targetEdgePx: targetEdgePx)
+        }) { h in
+            photoIds.withUnsafeBufferPointer { buf in
+                rm_library_set_filmstrip_demand(h, buf.baseAddress, buf.count, targetEdgePx)
+            }
+        }
+    }
+
     public func selectLibraryPhoto(_ photoId: Int64) {
         withLiveHandle { h in
             rm_library_select_photo(h, photoId)
@@ -329,6 +339,130 @@ public final class AppRuntime {
             }
             return status == RM_STATUS_OK ? buf : nil
         }
+    }
+
+    public func screenPreviewImage(slot: UInt32, photoId: Int64, edgePx: UInt32) -> CGImage? {
+        var buf = RmImageBuffer()
+        let status = withLiveHandle { h in
+            rm_library_screen_rgba8(h, slot, photoId, edgePx, &buf)
+        }
+        guard status == RM_STATUS_OK else { return nil }
+        return makeZeroCopyCGImage(from: buf)
+    }
+
+    public func fetchLibrarySidebar() -> LibrarySidebarSnapshot? {
+        var bytes = RmBytes(ptr: nil, len: 0, cap: 0)
+        let status = withLiveHandle { h in
+            rm_library_sidebar_json(h, &bytes)
+        }
+        guard status == RM_STATUS_OK else { return nil }
+        return decodeAndFree(bytes, as: LibrarySidebarSnapshot.self)
+    }
+
+    public func fetchDevelopInspector() -> DevelopInspectorSnapshot? {
+        var bytes = RmBytes(ptr: nil, len: 0, cap: 0)
+        let status = withLiveHandle { h in
+            rm_develop_inspector_json(h, &bytes)
+        }
+        guard status == RM_STATUS_OK else { return nil }
+        return decodeAndFree(bytes, as: DevelopInspectorSnapshot.self)
+    }
+
+    public func fetchDevelopSidebar() -> DevelopSidebarSnapshot? {
+        var bytes = RmBytes(ptr: nil, len: 0, cap: 0)
+        let status = withLiveHandle { h in
+            rm_develop_sidebar_json(h, &bytes)
+        }
+        guard status == RM_STATUS_OK else { return nil }
+        return decodeAndFree(bytes, as: DevelopSidebarSnapshot.self)
+    }
+
+    public func fetchHistogram() -> HistogramSnapshot {
+        var data = RmHistogramData()
+        let status = withLiveHandle { h in rm_develop_histogram(h, &data) }
+        guard status == RM_STATUS_OK else { return .empty }
+        return HistogramSnapshot(ffi: data)
+    }
+
+    public func fetchCurveHistogram() -> HistogramSnapshot {
+        var data = RmHistogramData()
+        let status = withLiveHandle { h in rm_develop_curve_histogram(h, &data) }
+        guard status == RM_STATUS_OK else { return .empty }
+        return HistogramSnapshot(ffi: data)
+    }
+
+    public func vectorscopeImage() -> CGImage? {
+        var buf = RmImageBuffer()
+        let status = withLiveHandle { h in rm_develop_vectorscope_rgba8(h, &buf) }
+        guard status == RM_STATUS_OK else { return nil }
+        return makeZeroCopyCGImage(from: buf)
+    }
+
+    /// Synchronizes `hostState.textFocused` from the active key window's
+    /// first responder so single-key Library/Develop shortcuts never steal
+    /// keystrokes while editing search, metadata, or preset filters.
+    public func syncTextFocus(from window: NSWindow? = nil) {
+        let target = window ?? mainWindow
+        let responder = target?.firstResponder
+        let isEditingText = (responder is NSTextView) || (responder is NSTextField)
+        if hostState.textFocused != isEditingText {
+            hostState.textFocused = isEditingText
+        }
+    }
+
+    @discardableResult
+    public func dispatchCommand(_ payload: [String: Any]) -> Bool {
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8)
+        else { return false }
+        let status = withLiveHandle { h in
+            json.withCString { cJson in rm_dispatch_json(h, cJson) }
+        }
+        if status == RM_STATUS_OK {
+            scheduleImmediateTick()
+            return true
+        }
+        return false
+    }
+
+    @discardableResult
+    public func dispatchKey(
+        name: String,
+        cmd: Bool = false,
+        ctrl: Bool = false,
+        alt: Bool = false,
+        shift: Bool = false
+    ) -> Bool {
+        var handled = false
+        let status = withLiveHandle { h in
+            name.withCString { cName in
+                rm_dispatch_key_event(h, cName, cmd, ctrl, alt, shift, hostState.textFocused, &handled)
+            }
+        }
+        if status == RM_STATUS_OK && handled {
+            scheduleImmediateTick()
+            return true
+        }
+        return false
+    }
+
+    public func setDevelopParam(name: String, value: Float) {
+        withLiveHandle { h in
+            name.withCString { cName in rm_develop_set_param_by_name(h, cName, value) }
+        }
+        scheduleImmediateTick()
+    }
+
+    public func updateDevelopGesture(id: UInt64, name: String, value: Float) {
+        withLiveHandle { h in
+            name.withCString { cName in rm_develop_gesture_update_by_name(h, id, cName, value) }
+        }
+        scheduleImmediateTick()
+    }
+
+    public func setSdrPreview(_ enabled: Bool) {
+        withLiveHandle { h in rm_develop_set_sdr_preview(h, enabled) }
+        scheduleImmediateTick()
     }
 
     public func promptOpenCatalog(origin: UInt32 = RM_DIALOG_ORIGIN_MAIN_WINDOW) {
@@ -690,6 +824,19 @@ public final class AppRuntime {
     public func testSeedSyntheticCatalog(directory: String, photoCount: UInt32 = 8) -> Bool {
         let status = withLiveHandle { h in
             directory.withCString { cDir in rm_test_seed_synthetic_catalog(h, cDir, photoCount) }
+        }
+        return status == RM_STATUS_OK
+    }
+
+    public func testSeedRichCatalog(directory: String, dngSource: String? = nil) -> Bool {
+        let status = withLiveHandle { h in
+            directory.withCString { cDir in
+                if let dngSource {
+                    return dngSource.withCString { cDng in rm_test_seed_rich_catalog(h, cDir, cDng) }
+                } else {
+                    return rm_test_seed_rich_catalog(h, cDir, nil)
+                }
+            }
         }
         return status == RM_STATUS_OK
     }

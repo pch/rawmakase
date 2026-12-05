@@ -12,21 +12,28 @@
 //!   marking a clean exit in `session.lock`.
 #![allow(clippy::missing_safety_doc)]
 
+mod commands;
 mod host;
 mod images;
 mod snapshot;
 mod viewport;
 
+use crate::commands::{
+    MacosCommand, apply_named_param, dispatch_command, dispatch_key_event, set_filmstrip_demand,
+};
 use crate::host::{CoreChangeTracker, DialogOutbox, MonotonicClock, WakeBridge};
 use crate::images::{ThumbnailPixelStore, release_owned_pixels};
 use crate::snapshot::{
     HostDialogCompletionDto, LibraryPhotoRowDto, LibraryRangeDto, MenuItemStateDto, action_name,
-    build_workspace_snapshot, parse_action_name,
+    build_curve_histogram_data, build_develop_inspector_snapshot, build_develop_sidebar_snapshot,
+    build_histogram_data, build_library_sidebar_snapshot, build_workspace_snapshot,
+    parse_action_name, render_vectorscope_rgba8,
 };
 use crate::viewport::ViewportPresenter;
 use rawmakase_app::app::core::{AppCore, BootstrapConfig};
 use rawmakase_app::app::develop::gestures::HoldKind;
 use rawmakase_app::app::driver::{self, HeadlessHost};
+use rawmakase_app::app::library::screen::ScreenSlot;
 use rawmakase_app::app::library::textures::{PreviewSlot, SlotDemand};
 use rawmakase_app::app::preferences::session::Session;
 use rawmakase_app::app::shell::close::{PendingModal, QuitDecision};
@@ -39,7 +46,7 @@ use rawmakase_app::edit_session::GestureId;
 use rawmakase_app::edit_session::history::Step;
 use rawmakase_app::model::params::ParameterId;
 use rawmakase_app::platform::menu::Action as MenuAction;
-use rawmakase_app::session::Module;
+use rawmakase_app::session::{Module, PanelChange, WorkspacePanel};
 use rawmakase_desktop_cli::{DispatchOutcome, GuiLaunch, try_run};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_char, c_void};
@@ -78,6 +85,12 @@ pub const RM_DIRTY_STATUS: u32 = 1 << 5;
 pub const RM_DIRTY_CLOSE_GUARD: u32 = 1 << 6;
 pub const RM_DIRTY_HOST_DIALOGS: u32 = 1 << 7;
 pub const RM_DIRTY_MENUS: u32 = 1 << 8;
+pub const RM_DIRTY_SCOPES: u32 = 1 << 9;
+pub const RM_DIRTY_LIBRARY_SIDEBAR: u32 = 1 << 10;
+pub const RM_DIRTY_DEVELOP_PANELS: u32 = 1 << 11;
+
+pub const RM_SCREEN_SLOT_COMPARE: u32 = 0;
+pub const RM_SCREEN_SLOT_SURVEY: u32 = 1;
 
 pub const RM_DIALOG_ORIGIN_MAIN_WINDOW: u32 = 0;
 pub const RM_DIALOG_ORIGIN_PREFERENCES_WINDOW: u32 = 1;
@@ -109,6 +122,10 @@ pub struct RmAbiLayoutInfo {
     pub image_buffer_off_owner: u32,
     pub viewport_config_size: u32,
     pub viewport_config_align: u32,
+    pub histogram_data_size: u32,
+    pub histogram_data_align: u32,
+    pub histogram_data_off_hdr_bins: u32,
+    pub histogram_data_off_revision: u32,
 }
 
 #[repr(C)]
@@ -194,6 +211,50 @@ pub struct RmViewportConfig {
     pub hdr_potential: f32,
     pub in_live_resize: bool,
     pub _pad0: [u8; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RmHistogramData {
+    pub r: [u32; 256],
+    pub g: [u32; 256],
+    pub b: [u32; 256],
+    pub luma: [u32; 256],
+    pub hdr_r: [u32; 256],
+    pub hdr_g: [u32; 256],
+    pub hdr_b: [u32; 256],
+    pub hdr_luma: [u32; 256],
+    pub hdr_bins: u32,
+    pub hdr_stops: f32,
+    pub hdr_headroom_stops: f32,
+    pub hdr_active: bool,
+    pub shadow_clip: bool,
+    pub highlight_clip: bool,
+    pub _pad0: u8,
+    pub revision: u64,
+}
+
+impl Default for RmHistogramData {
+    fn default() -> Self {
+        Self {
+            r: [0; 256],
+            g: [0; 256],
+            b: [0; 256],
+            luma: [0; 256],
+            hdr_r: [0; 256],
+            hdr_g: [0; 256],
+            hdr_b: [0; 256],
+            hdr_luma: [0; 256],
+            hdr_bins: 0,
+            hdr_stops: 0.0,
+            hdr_headroom_stops: 0.0,
+            hdr_active: false,
+            shadow_clip: false,
+            highlight_clip: false,
+            _pad0: 0,
+            revision: 0,
+        }
+    }
 }
 
 /// Opaque main-thread-affine application handle owned by Swift's `@MainActor AppRuntime`.
@@ -395,6 +456,10 @@ pub unsafe extern "C" fn rm_abi_layout_info(out: *mut RmAbiLayoutInfo) {
             image_buffer_off_owner: std::mem::offset_of!(RmImageBuffer, owner) as u32,
             viewport_config_size: std::mem::size_of::<RmViewportConfig>() as u32,
             viewport_config_align: std::mem::align_of::<RmViewportConfig>() as u32,
+            histogram_data_size: std::mem::size_of::<RmHistogramData>() as u32,
+            histogram_data_align: std::mem::align_of::<RmHistogramData>() as u32,
+            histogram_data_off_hdr_bins: std::mem::offset_of!(RmHistogramData, hdr_bins) as u32,
+            histogram_data_off_revision: std::mem::offset_of!(RmHistogramData, revision) as u32,
         };
     }
 }
@@ -517,6 +582,9 @@ pub unsafe extern "C" fn rm_app_create(
             onboarding_shown,
         });
         boot.core.module = Module::Library;
+        if !isolated_test {
+            boot.core.reload_presets_core();
+        }
 
         // Open CLI path argument, last catalog, or default catalog on first launch.
         if !isolated_test {
@@ -681,6 +749,7 @@ pub unsafe extern "C" fn rm_app_tick(
             let mut host = HeadlessHost(&mut app.core);
             driver::tick(&mut host, state)
         };
+        app.core.poll_headless_scopes();
         app.active_gestures
             .retain(|_, id| app.core.gestures.contains(*id));
         app.presenter.poll_completed();
@@ -792,6 +861,7 @@ pub unsafe extern "C" fn rm_library_fetch_range_json(
             .saturating_add(limit as usize)
             .min(library.visible.len());
         let mut items = Vec::with_capacity(end.saturating_sub(start));
+        let active_id = library.selected();
         for &idx in &library.visible[start..end] {
             if let Some(photo) = photos.get(idx) {
                 let id = photo.id;
@@ -800,14 +870,42 @@ pub unsafe extern "C" fn rm_library_fetch_range_json(
                     .file_name()
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_default();
+                let stack_count = photo.stack.as_ref().map_or(0, |s| s.count as u32);
+                let stack_collapsed = photo.stack.as_ref().is_some_and(|s| s.collapsed);
+                let cell_details = if let Some(Some(info)) = library.cell_info.get(&id) {
+                    let mut parts = Vec::new();
+                    if let Some(dim) = info.dimensions_text() {
+                        parts.push(dim);
+                    }
+                    if let Some(exp) = info.exposure_text() {
+                        parts.push(exp);
+                    }
+                    parts.join(" · ")
+                } else {
+                    let mut parts = Vec::new();
+                    if !photo.format.is_empty() {
+                        parts.push(photo.format.to_ascii_uppercase());
+                    }
+                    if !photo.captured.is_empty() {
+                        parts.push(photo.capture_text());
+                    }
+                    parts.join(" · ")
+                };
                 items.push(LibraryPhotoRowDto {
                     id: id.0,
                     file_name,
                     rating: photo.rating.clamp(0, 5) as u8,
                     flag: photo.flag.clamp(-1, 1) as i8,
+                    label: photo.label.clone(),
+                    copy_name: photo.copy_name.clone(),
                     selected: library.is_selected(id),
-                    has_edits: library.cache.has_edited(id),
+                    active: active_id == Some(id),
+                    has_edits: library.cache.has_edited(id) || photo.has_lightroom_edits,
                     missing: !library.is_available(&photo.path),
+                    stack_count,
+                    stack_collapsed,
+                    is_virtual_copy: photo.master.is_some(),
+                    cell_details,
                 });
             }
         }
@@ -867,8 +965,27 @@ pub unsafe extern "C" fn rm_library_set_grid_demand(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_library_set_filmstrip_demand(
+    app: *mut RmApp,
+    photo_ids: *const i64,
+    count: usize,
+    _target_edge_px: u32,
+) -> i32 {
+    with_app(app, false, |app| {
+        let ids = if count == 0 || photo_ids.is_null() {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(photo_ids, count) }
+        };
+        set_filmstrip_demand(&mut app.core, &mut app.thumbs, ids);
+        RM_STATUS_OK
+    })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rm_library_select_photo(app: *mut RmApp, photo_id: i64) -> i32 {
     with_app(app, false, |app| {
+        let mut loupe_target = None;
         if let Some(library) = &mut app.core.library {
             let target = if photo_id > 0 {
                 Some(PhotoId(photo_id))
@@ -876,6 +993,17 @@ pub unsafe extern "C" fn rm_library_select_photo(app: *mut RmApp, photo_id: i64)
                 None
             };
             library.select(target);
+            if library.loupe_open()
+                && let Some(id) = library.selected()
+                && let Some(photo) = library.photo(id)
+            {
+                loupe_target = Some((id, photo.path.clone()));
+            }
+        }
+        if let Some((id, path)) = loupe_target
+            && app.core.document.catalog_photo != Some(id)
+        {
+            let _ = app.core.load_raw_headless(path, Some(id));
         }
         RM_STATUS_OK
     })
@@ -903,6 +1031,48 @@ pub unsafe extern "C" fn rm_library_thumbnail_rgba8(
             }
         }
         RM_STATUS_OK
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_library_screen_rgba8(
+    app: *mut RmApp,
+    slot: u32,
+    photo_id: i64,
+    edge_px: u32,
+    out_buf: *mut RmImageBuffer,
+) -> i32 {
+    if out_buf.is_null() {
+        return RM_STATUS_NULL_ARG;
+    }
+    let screen_slot = match slot {
+        RM_SCREEN_SLOT_SURVEY => ScreenSlot::Survey,
+        _ => ScreenSlot::Compare,
+    };
+    with_app(app, false, |app| {
+        unsafe {
+            *out_buf = RmImageBuffer::default();
+        }
+        let Some(library) = &mut app.core.library else {
+            return RM_STATUS_OK;
+        };
+        if let Some(owned) =
+            app.thumbs
+                .get_screen_for_photo(library, screen_slot, PhotoId(photo_id), edge_px)
+        {
+            unsafe {
+                *out_buf = owned.into_ffi_buffer();
+            }
+        }
+        RM_STATUS_OK
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_library_sidebar_json(app: *mut RmApp, out_json: *mut RmBytes) -> i32 {
+    with_app(app, false, |app| {
+        let dto = build_library_sidebar_snapshot(&mut app.core);
+        write_json_out(&dto, out_json)
     })
 }
 
@@ -1103,6 +1273,49 @@ pub unsafe extern "C" fn rm_develop_redo(app: *mut RmApp) -> i32 {
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_develop_set_param_by_name(
+    app: *mut RmApp,
+    name_utf8: *const c_char,
+    value: f32,
+) -> i32 {
+    let Some(name) = (unsafe { cstr_to_string(name_utf8) }) else {
+        return RM_STATUS_NULL_ARG;
+    };
+    if crate::commands::parse_param_name(&name).is_none() || !value.is_finite() {
+        return RM_STATUS_ERROR;
+    }
+    with_app(app, false, |app| {
+        let _ = apply_named_param(&mut app.core, &mut app.active_gestures, &name, value, None);
+        RM_STATUS_OK
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_develop_gesture_update_by_name(
+    app: *mut RmApp,
+    gesture_id: u64,
+    name_utf8: *const c_char,
+    value: f32,
+) -> i32 {
+    let Some(name) = (unsafe { cstr_to_string(name_utf8) }) else {
+        return RM_STATUS_NULL_ARG;
+    };
+    if crate::commands::parse_param_name(&name).is_none() || !value.is_finite() {
+        return RM_STATUS_ERROR;
+    }
+    with_app(app, false, |app| {
+        let _ = apply_named_param(
+            &mut app.core,
+            &mut app.active_gestures,
+            &name,
+            value,
+            Some(gesture_id),
+        );
+        RM_STATUS_OK
+    })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rm_develop_set_sdr_preview(app: *mut RmApp, enabled: bool) -> i32 {
     with_app(app, false, |app| {
         if app.core.preview.sdr_preview != enabled {
@@ -1110,6 +1323,141 @@ pub unsafe extern "C" fn rm_develop_set_sdr_preview(app: *mut RmApp, enabled: bo
             if app.core.module == Module::Develop && app.core.document.full().is_some() {
                 app.core.schedule_headless(false);
             }
+        }
+        RM_STATUS_OK
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_develop_inspector_json(app: *mut RmApp, out_json: *mut RmBytes) -> i32 {
+    with_app(app, false, |app| {
+        let dto = build_develop_inspector_snapshot(&app.core);
+        write_json_out(&dto, out_json)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_develop_sidebar_json(app: *mut RmApp, out_json: *mut RmBytes) -> i32 {
+    with_app(app, false, |app| {
+        let dto = build_develop_sidebar_snapshot(&app.core);
+        write_json_out(&dto, out_json)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_develop_histogram(
+    app: *mut RmApp,
+    out_data: *mut RmHistogramData,
+) -> i32 {
+    if out_data.is_null() {
+        return RM_STATUS_NULL_ARG;
+    }
+    with_app(app, false, |app| {
+        let data = build_histogram_data(&mut app.core);
+        unsafe {
+            *out_data = data;
+        }
+        RM_STATUS_OK
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_develop_curve_histogram(
+    app: *mut RmApp,
+    out_data: *mut RmHistogramData,
+) -> i32 {
+    if out_data.is_null() {
+        return RM_STATUS_NULL_ARG;
+    }
+    with_app(app, false, |app| {
+        let data = build_curve_histogram_data(&mut app.core);
+        unsafe {
+            *out_data = data;
+        }
+        RM_STATUS_OK
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_develop_vectorscope_rgba8(
+    app: *mut RmApp,
+    out_buf: *mut RmImageBuffer,
+) -> i32 {
+    if out_buf.is_null() {
+        return RM_STATUS_NULL_ARG;
+    }
+    with_app(app, false, |app| {
+        unsafe {
+            *out_buf = RmImageBuffer::default();
+        }
+        if let Some(owned) = render_vectorscope_rgba8(&mut app.core) {
+            unsafe {
+                *out_buf = owned.into_ffi_buffer();
+            }
+        }
+        RM_STATUS_OK
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_dispatch_json(
+    app: *mut RmApp,
+    command_json_utf8: *const c_char,
+) -> i32 {
+    let Some(json) = (unsafe { cstr_to_string(command_json_utf8) }) else {
+        return RM_STATUS_NULL_ARG;
+    };
+    with_app(app, false, |app| {
+        let Ok(cmd) = serde_json::from_str::<MacosCommand>(&json) else {
+            *app.last_error.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(format!("invalid command json: {json}"));
+            return RM_STATUS_ERROR;
+        };
+        match dispatch_command(
+            &mut app.core,
+            &mut app.thumbs,
+            &mut app.active_gestures,
+            cmd,
+        ) {
+            Ok(_) => RM_STATUS_OK,
+            Err(err) => {
+                *app.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err);
+                RM_STATUS_ERROR
+            }
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_dispatch_key_event(
+    app: *mut RmApp,
+    key_name_utf8: *const c_char,
+    cmd: bool,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    text_focused: bool,
+    out_handled: *mut bool,
+) -> i32 {
+    if out_handled.is_null() {
+        return RM_STATUS_NULL_ARG;
+    }
+    let Some(key_name) = (unsafe { cstr_to_string(key_name_utf8) }) else {
+        return RM_STATUS_NULL_ARG;
+    };
+    with_app(app, false, |app| {
+        let handled = dispatch_key_event(
+            &mut app.core,
+            &key_name,
+            None,
+            shift,
+            cmd,
+            alt,
+            ctrl,
+            text_focused,
+        );
+        unsafe {
+            *out_handled = handled;
         }
         RM_STATUS_OK
     })
@@ -1215,8 +1563,8 @@ pub unsafe extern "C" fn rm_menu_state_json(
             onboarding_visible: false,
             can_undo_extra: false,
             can_redo_extra: false,
-            histogram_shown: false,
-            vectorscope_shown: false,
+            histogram_shown: app.core.module == Module::Develop,
+            vectorscope_shown: app.core.preview.vectorscope_shown,
             fullscreen,
         };
         let keyed = app.core.menu_keys_core();
@@ -1277,6 +1625,22 @@ pub unsafe extern "C" fn rm_menu_invoke(app: *mut RmApp, action_name_utf8: *cons
                 {
                     app.core.open_catalog_photo_headless(id);
                 }
+            }
+            MenuAction::Sidebar => {
+                app.core
+                    .change_panels_headless(PanelChange::Toggle(WorkspacePanel::Left));
+            }
+            MenuAction::Inspector => {
+                app.core
+                    .change_panels_headless(PanelChange::Toggle(WorkspacePanel::Right));
+            }
+            MenuAction::Filmstrip => {
+                app.core
+                    .change_panels_headless(PanelChange::Toggle(WorkspacePanel::Filmstrip));
+            }
+            MenuAction::Vectorscope => {
+                let shown = !app.core.preview.vectorscope_shown;
+                app.core.set_vectorscope_shown_headless(shown);
             }
             MenuAction::Close => {
                 app.core.close.request_host_close();
@@ -1471,7 +1835,7 @@ pub unsafe extern "C" fn rm_test_seed_synthetic_catalog(
         if std::fs::create_dir_all(&photos_dir).is_err() {
             return RM_STATUS_ERROR;
         }
-        let count = photo_count.clamp(1, 300);
+        let count = photo_count.clamp(1, 10_000);
         let names = [
             "ALPINE_001.png",
             "COASTLINE_002.png",
@@ -1494,7 +1858,7 @@ pub unsafe extern "C" fn rm_test_seed_synthetic_catalog(
                     .get(i as usize)
                     .copied()
                     .map(str::to_owned)
-                    .unwrap_or_else(|| format!("STUDIO_{:03}.png", i + 1));
+                    .unwrap_or_else(|| format!("STUDIO_{:05}.png", i + 1));
                 let path = photos_dir.join(&name);
                 let img = render_synthetic_scene(i, 480, 320);
                 if img.save(&path).is_err() {
@@ -1513,7 +1877,7 @@ pub unsafe extern "C" fn rm_test_seed_synthetic_catalog(
             }
             let png_bytes = png_bytes.into_inner();
             for i in 0..count {
-                let path = photos_dir.join(format!("STUDIO_{:03}.png", i + 1));
+                let path = photos_dir.join(format!("STUDIO_{:05}.png", i + 1));
                 if std::fs::write(&path, &png_bytes).is_err() {
                     return RM_STATUS_ERROR;
                 }
@@ -1593,6 +1957,194 @@ pub unsafe extern "C" fn rm_test_seed_synthetic_catalog(
         app.core.replace_library_core(library);
         app.core.module = Module::Library;
         app.core.messages.note(format!("{count} photos"));
+        RM_STATUS_OK
+    })
+}
+
+/// Seeds a rich catalog with nested folders (Alpine, Coastline, Studio Portraits),
+/// long filenames, color labels, ratings, flags, collections, a stack, and an
+/// optional copied synthetic DNG for full Library + Develop + HDR verification.
+#[cfg(any(test, feature = "test-probes"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_test_seed_rich_catalog(
+    app: *mut RmApp,
+    dir_utf8: *const c_char,
+    dng_source_utf8: *const c_char,
+) -> i32 {
+    let Some(dir_str) = (unsafe { cstr_to_string(dir_utf8) }) else {
+        return RM_STATUS_NULL_ARG;
+    };
+    let dng_source = unsafe { cstr_to_string(dng_source_utf8) }.filter(|s| !s.is_empty());
+    with_app(app, false, |app| {
+        let dir = PathBuf::from(dir_str);
+        let root = dir.join("Archive");
+        let alpine = root.join("2026-Alpine-Expedition");
+        let coast = root.join("2026-Pacific-Coastline");
+        let portraits = root.join("Studio-Portraits");
+        for p in [&alpine, &coast, &portraits] {
+            if std::fs::create_dir_all(p).is_err() {
+                return RM_STATUS_ERROR;
+            }
+        }
+
+        let specs: &[(&PathBuf, &str, u32, i32, i32, &str)] = &[
+            (
+                &alpine,
+                "ALPINE_SUNRISE_PANORAMA_HIGH_DYNAMIC_RANGE_MASTER_001.png",
+                0,
+                5,
+                1,
+                "Red",
+            ),
+            (
+                &alpine,
+                "GLACIER_RIDGE_MORNING_ALPENGLOW_EXPOSURE_BRACKET_002.png",
+                1,
+                4,
+                1,
+                "Yellow",
+            ),
+            (
+                &alpine,
+                "DOLOMITES_VALLEY_MIST_LONG_EXPOSURE_SERIES_003.png",
+                2,
+                5,
+                1,
+                "Green",
+            ),
+            (&alpine, "SUMMIT_TRAIL_004.png", 3, 3, 0, "Blue"),
+            (
+                &coast,
+                "BIG_SUR_CLIFFS_GOLDEN_HOUR_TELEPHOTO_FRAME_005.png",
+                4,
+                5,
+                1,
+                "Purple",
+            ),
+            (&coast, "PACIFIC_TIDEPOOL_006.png", 5, 4, 0, "Green"),
+            (&coast, "SEA_STACK_DUSK_007.png", 0, 2, -1, ""),
+            (&coast, "HARBOR_FOG_008.png", 1, 3, 0, "Blue"),
+            (
+                &portraits,
+                "STUDIO_PORTRAIT_KEYLIGHT_MEDIUM_FORMAT_TEST_009.png",
+                2,
+                5,
+                1,
+                "Red",
+            ),
+            (&portraits, "STUDIO_RIMLIGHT_010.png", 3, 4, 0, "Yellow"),
+            (&portraits, "MONOCHROME_STUDY_011.png", 4, 4, 1, ""),
+            (&portraits, "COLOR_CHECKER_012.png", 5, 3, 0, ""),
+        ];
+
+        let mut generated = Vec::with_capacity(specs.len());
+        for (folder, name, seed, _, _, _) in specs {
+            let path = folder.join(name);
+            let img = render_synthetic_scene(*seed, 640, 420);
+            if img.save(&path).is_err() {
+                return RM_STATUS_ERROR;
+            }
+            generated.push((path, img));
+        }
+
+        if let Some(src) = dng_source {
+            let src_path = PathBuf::from(src);
+            if src_path.is_file() {
+                let dst = alpine.join("SYNTHETIC_D65_RAW_000.dng");
+                let _ = std::fs::copy(src_path, dst);
+            }
+        }
+
+        let catalog_path = dir.join("Editorial.rawmakase");
+        let Ok(mut catalog) = rawmakase_app::catalog_environment::catalogs().create(&catalog_path)
+        else {
+            return RM_STATUS_ERROR;
+        };
+        let _ = catalog.add_default_smart_collections();
+        if catalog
+            .import_folder(
+                &root,
+                &rawmakase_app::catalog_session::new_photo_defaults(),
+                &[],
+            )
+            .is_err()
+        {
+            return RM_STATUS_ERROR;
+        }
+        let photos = catalog.photos().unwrap_or_default();
+        let mut meta_changes = Vec::new();
+        let mut picks_ids = Vec::new();
+        for photo in &photos {
+            let fname = photo
+                .path
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if let Some((_, _, _, rating, flag, label)) =
+                specs.iter().find(|(_, name, _, _, _, _)| *name == fname)
+            {
+                meta_changes.push((photo.id, *rating, *flag, (*label).to_string()));
+                if *rating >= 5 {
+                    picks_ids.push(photo.id);
+                }
+            } else {
+                meta_changes.push((photo.id, 5, 1, "Red".to_string()));
+                picks_ids.push(photo.id);
+            }
+        }
+        let _ = catalog.set_metadata_of(&meta_changes);
+        let _ = catalog.create_collection_of("Portfolio Selects", None, &picks_ids);
+        let _ = catalog.create_collection(
+            rawmakase_app::catalog::CollectionKind::Collection,
+            "Print Queue",
+            None,
+        );
+        drop(catalog);
+
+        let location = rawmakase_app::catalog::CatalogLocation::File(catalog_path);
+        let Ok(session) = rawmakase_app::catalog_session::CatalogSession::open(&location) else {
+            return RM_STATUS_ERROR;
+        };
+        let ready = rawmakase_app::app::catalog::types::ReadyCatalog::new(session);
+        let mut library = app.core.install_ready_catalog(ready);
+        let by_name: std::collections::HashMap<String, &image::RgbImage> = generated
+            .iter()
+            .filter_map(|(path, img)| {
+                let name = path.file_name()?.to_string_lossy().into_owned();
+                Some((name, img))
+            })
+            .collect();
+        let photo_paths: Vec<PathBuf> = library
+            .session
+            .photos()
+            .iter()
+            .map(|p| p.path.clone())
+            .collect();
+        for photo_path in photo_paths {
+            if let Some(name) = photo_path.file_name().map(|s| s.to_string_lossy())
+                && let Some(img) = by_name.get(name.as_ref())
+            {
+                library.cache.insert_thumb(photo_path, img);
+            }
+        }
+        // Expand root folder so subfolders appear in the sidebar immediately.
+        if let Some(root_folder) = library.session.folders().first() {
+            library
+                .expanded
+                .insert(root_folder.path.to_string_lossy().into_owned());
+        }
+        if let Some(first) = library
+            .visible
+            .first()
+            .and_then(|&idx| library.session.photos().get(idx))
+            .map(|p| p.id)
+        {
+            library.select(Some(first));
+        }
+        let _ = app.thumbs.sync_from_library(&mut library);
+        app.core.replace_library_core(library);
+        app.core.module = Module::Library;
+        app.core.messages.note(format!("{} photos", photos.len()));
         RM_STATUS_OK
     })
 }

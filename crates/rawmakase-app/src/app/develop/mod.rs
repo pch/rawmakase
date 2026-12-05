@@ -4,6 +4,7 @@ pub mod ai_denoise_state;
 pub mod auto_kind;
 pub mod autosave;
 pub mod clipping;
+pub mod controllers;
 pub mod curve_histogram;
 pub mod document;
 pub mod editing_core;

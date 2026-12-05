@@ -76,10 +76,11 @@ mod macos_impl {
     #[repr(C)]
     #[derive(Clone, Copy, Pod, Zeroable)]
     struct BlitParams {
-        scale_x: f32,
-        scale_y: f32,
+        rect: [f32; 4],
         matte: f32,
-        _pad: f32,
+        clip_to_rect: u32,
+        _pad0: u32,
+        _pad1: u32,
     }
 
     struct ImportedTexture {
@@ -102,6 +103,7 @@ mod macos_impl {
         bind_group_layout: wgpu::BindGroupLayout,
         sampler: wgpu::Sampler,
         uniform_buffer: wgpu::Buffer,
+        region_uniform_buffer: wgpu::Buffer,
         sdr_pipeline: wgpu::RenderPipeline,
         hdr_pipeline: wgpu::RenderPipeline,
         snapshot_pipeline: wgpu::RenderPipeline,
@@ -109,6 +111,8 @@ mod macos_impl {
         imported: HashMap<u64, ImportedTexture>,
         cpu_upload_rev: u64,
         cpu_upload_tex: Option<(wgpu::Texture, wgpu::TextureView, [u32; 2])>,
+        region_upload_rev: u64,
+        region_upload_tex: Option<(wgpu::Texture, wgpu::TextureView, [u32; 2])>,
     }
 
     fn metal_device_registry_id(device: &wgpu::Device) -> Option<u64> {
@@ -272,6 +276,12 @@ mod macos_impl {
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
+            let region_uniform_buffer = present_device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("RAWmakase viewport region blit params"),
+                size: std::mem::size_of::<BlitParams>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
 
             Ok((
                 GpuState {
@@ -282,6 +292,7 @@ mod macos_impl {
                     bind_group_layout,
                     sampler,
                     uniform_buffer,
+                    region_uniform_buffer,
                     sdr_pipeline,
                     hdr_pipeline,
                     snapshot_pipeline,
@@ -289,6 +300,8 @@ mod macos_impl {
                     imported: HashMap::new(),
                     cpu_upload_rev: 0,
                     cpu_upload_tex: None,
+                    region_upload_rev: 0,
+                    region_upload_tex: None,
                 },
                 backend,
             ))
@@ -370,6 +383,7 @@ mod macos_impl {
             gpu.attached = None;
             gpu.imported.clear();
             gpu.cpu_upload_tex = None;
+            gpu.region_upload_tex = None;
             let _ = gpu.device.poll(wgpu::PollType::Wait {
                 submission_index: None,
                 timeout: Some(Duration::from_millis(250)),
@@ -484,15 +498,22 @@ mod macos_impl {
 
             let prefer_hdr = color_mode == ColorMode::HdrExtendedSrgb;
             let source = resolve_source_view(gpu, preview, prefer_hdr)?;
+            let region_source = if preview.zoom.on && preview.zoom.level >= 1.0 {
+                resolve_region_view(gpu, preview, prefer_hdr)?
+            } else {
+                None
+            };
             let mut encoder = gpu
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("RAWmakase viewport present"),
                 });
-            let pinned_lease = if let Some((src_view, img_w, img_h, lease)) = source {
-                let params = compute_fit_params(width, height, img_w, img_h);
+            let mut pinned_leases: Vec<TextureLease> = Vec::with_capacity(2);
+            if let Some((src_view, img_w, img_h, lease)) = source {
+                let (base_params, photo_ndc) =
+                    compute_photo_blit_params(width, height, img_w, img_h, preview);
                 gpu.queue
-                    .write_buffer(&gpu.uniform_buffer, 0, bytemuck::bytes_of(&params));
+                    .write_buffer(&gpu.uniform_buffer, 0, bytemuck::bytes_of(&base_params));
                 let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("RAWmakase viewport blit bind group"),
                     layout: &gpu.bind_group_layout,
@@ -511,6 +532,42 @@ mod macos_impl {
                         },
                     ],
                 });
+                let region_bind = if let Some((reg_view, reg_rect, reg_lease)) = region_source {
+                    let reg_params =
+                        compute_region_blit_params(photo_ndc, reg_rect, preview.frame_size);
+                    gpu.queue.write_buffer(
+                        &gpu.region_uniform_buffer,
+                        0,
+                        bytemuck::bytes_of(&reg_params),
+                    );
+                    let bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("RAWmakase viewport region bind group"),
+                        layout: &gpu.bind_group_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(&reg_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(&gpu.sampler),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: gpu.region_uniform_buffer.as_entire_binding(),
+                            },
+                        ],
+                    });
+                    if let Some(rl) = reg_lease {
+                        pinned_leases.push(rl);
+                    }
+                    Some(bg)
+                } else {
+                    None
+                };
+                if let Some(l) = lease {
+                    pinned_leases.push(l);
+                }
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("RAWmakase viewport blit pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -539,7 +596,10 @@ mod macos_impl {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &bind_group, &[]);
                 pass.draw(0..3, 0..1);
-                lease
+                if let Some(reg_bg) = &region_bind {
+                    pass.set_bind_group(0, reg_bg, &[]);
+                    pass.draw(0..3, 0..1);
+                }
             } else {
                 let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("RAWmakase viewport matte clear"),
@@ -562,13 +622,12 @@ mod macos_impl {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                None
             };
 
             gpu.queue.submit([encoder.finish()]);
-            if let Some(lease) = pinned_lease {
+            if !pinned_leases.is_empty() {
                 gpu.queue.on_submitted_work_done(move || {
-                    drop(lease);
+                    drop(pinned_leases);
                 });
             }
             gpu.queue.present(frame);
@@ -605,7 +664,8 @@ mod macos_impl {
                     view_formats: &[],
                 });
                 let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
-                let params = compute_fit_params(width, height, img_w, img_h);
+                let (params, photo_ndc) =
+                    compute_photo_blit_params(width, height, img_w, img_h, preview);
                 gpu.queue
                     .write_buffer(&gpu.uniform_buffer, 0, bytemuck::bytes_of(&params));
                 let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -626,6 +686,47 @@ mod macos_impl {
                         },
                     ],
                 });
+                let region_source = if preview.zoom.on && preview.zoom.level >= 1.0 {
+                    resolve_region_view(gpu, preview, false).ok().flatten()
+                } else {
+                    None
+                };
+                let mut pinned: Vec<TextureLease> = Vec::with_capacity(2);
+                if let Some(l) = lease {
+                    pinned.push(l);
+                }
+                let region_bg = if let Some((reg_view, reg_rect, reg_lease)) = region_source {
+                    let reg_params =
+                        compute_region_blit_params(photo_ndc, reg_rect, preview.frame_size);
+                    gpu.queue.write_buffer(
+                        &gpu.region_uniform_buffer,
+                        0,
+                        bytemuck::bytes_of(&reg_params),
+                    );
+                    if let Some(rl) = reg_lease {
+                        pinned.push(rl);
+                    }
+                    Some(gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("RAWmakase snapshot region bind group"),
+                        layout: &gpu.bind_group_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(&reg_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(&gpu.sampler),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: gpu.region_uniform_buffer.as_entire_binding(),
+                            },
+                        ],
+                    }))
+                } else {
+                    None
+                };
                 let bytes_per_row =
                     (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
                 let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -664,6 +765,10 @@ mod macos_impl {
                     pass.set_pipeline(&gpu.snapshot_pipeline);
                     pass.set_bind_group(0, &bind_group, &[]);
                     pass.draw(0..3, 0..1);
+                    if let Some(rbg) = &region_bg {
+                        pass.set_bind_group(0, rbg, &[]);
+                        pass.draw(0..3, 0..1);
+                    }
                 }
                 encoder.copy_texture_to_buffer(
                     target.as_image_copy(),
@@ -682,8 +787,8 @@ mod macos_impl {
                     },
                 );
                 let _sub = gpu.queue.submit([encoder.finish()]);
-                if let Some(l) = lease {
-                    gpu.queue.on_submitted_work_done(move || drop(l));
+                if !pinned.is_empty() {
+                    gpu.queue.on_submitted_work_done(move || drop(pinned));
                 }
                 let (tx, rx) = std::sync::mpsc::channel();
                 staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
@@ -716,23 +821,181 @@ mod macos_impl {
         }
     }
 
-    fn compute_fit_params(vp_w: u32, vp_h: u32, img_w: u32, img_h: u32) -> BlitParams {
-        let vp_aspect = (vp_w.max(1) as f32) / (vp_h.max(1) as f32);
-        let img_aspect = (img_w.max(1) as f32) / (img_h.max(1) as f32);
-        let (scale_x, scale_y) = if img_aspect > vp_aspect {
-            (1.0, (vp_aspect / img_aspect).clamp(1e-4, 1.0))
+    fn compute_photo_blit_params(
+        vp_w: u32,
+        vp_h: u32,
+        img_w: u32,
+        img_h: u32,
+        preview: &PreviewCoordinator,
+    ) -> (BlitParams, [f32; 4]) {
+        let vw = vp_w.max(1) as f32;
+        let vh = vp_h.max(1) as f32;
+        let frame_w = if preview.frame_size[0] > 1 {
+            preview.frame_size[0] as f32
         } else {
-            ((img_aspect / vp_aspect).clamp(1e-4, 1.0), 1.0)
+            img_w.max(1) as f32
         };
+        let frame_h = if preview.frame_size[1] > 1 {
+            preview.frame_size[1] as f32
+        } else {
+            img_h.max(1) as f32
+        };
+        let area = rawmakase_app::app::image_buffer::Rect2::from_min_size([0.0, 0.0], [vw, vh]);
+        let rect = preview.zoom.photo_rect(area, [frame_w, frame_h], 1.0);
+        // Convert screen pixel coordinates (top-left origin) to NDC (-1..+1, +Y up).
+        let min_x = (rect.min[0] / vw) * 2.0 - 1.0;
+        let max_x = (rect.max[0] / vw) * 2.0 - 1.0;
+        let max_y = 1.0 - (rect.min[1] / vh) * 2.0;
+        let min_y = 1.0 - (rect.max[1] / vh) * 2.0;
+        let ndc = [min_x, min_y, max_x, max_y];
+        (
+            BlitParams {
+                rect: ndc,
+                matte: MATTE_SRGB,
+                clip_to_rect: 0,
+                _pad0: 0,
+                _pad1: 0,
+            },
+            ndc,
+        )
+    }
+
+    fn compute_region_blit_params(
+        photo_ndc: [f32; 4],
+        region_rect: [u32; 4],
+        frame_size: [u32; 2],
+    ) -> BlitParams {
+        let fw = frame_size[0].max(1) as f32;
+        let fh = frame_size[1].max(1) as f32;
+        let u0 = (region_rect[0] as f32 / fw).clamp(0.0, 1.0);
+        let v0 = (region_rect[1] as f32 / fh).clamp(0.0, 1.0);
+        let u1 = ((region_rect[0] + region_rect[2]) as f32 / fw).clamp(0.0, 1.0);
+        let v1 = ((region_rect[1] + region_rect[3]) as f32 / fh).clamp(0.0, 1.0);
+        let pw = photo_ndc[2] - photo_ndc[0];
+        let ph = photo_ndc[3] - photo_ndc[1];
+        let min_x = photo_ndc[0] + u0 * pw;
+        let max_x = photo_ndc[0] + u1 * pw;
+        let max_y = photo_ndc[3] - v0 * ph;
+        let min_y = photo_ndc[3] - v1 * ph;
         BlitParams {
-            scale_x,
-            scale_y,
+            rect: [min_x, min_y, max_x, max_y],
             matte: MATTE_SRGB,
-            _pad: 0.0,
+            clip_to_rect: 1,
+            _pad0: 0,
+            _pad1: 0,
         }
     }
 
     type ResolvedSource = (wgpu::TextureView, u32, u32, Option<TextureLease>);
+    type ResolvedRegion = (wgpu::TextureView, [u32; 4], Option<TextureLease>);
+
+    fn resolve_region_view(
+        gpu: &mut GpuState,
+        preview: &PreviewCoordinator,
+        prefer_hdr: bool,
+    ) -> Result<Option<ResolvedRegion>> {
+        let (Some(surface), Some(rect)) = (&preview.region_surface, preview.region_rect) else {
+            return Ok(None);
+        };
+        match surface {
+            PreviewSurface::GpuLease { sdr, hdr, .. } => {
+                let lease = if prefer_hdr && let Some(hdr) = hdr {
+                    &hdr.texture
+                } else {
+                    sdr
+                };
+                let view = resolve_lease_view(gpu, lease)?;
+                Ok(Some((view, rect, Some(lease.clone()))))
+            }
+            PreviewSurface::CpuRgb8 {
+                image, display_rgb, ..
+            } => {
+                let view = upload_region_rgb(
+                    gpu,
+                    preview.surface_revision,
+                    image.width,
+                    image.height,
+                    display_rgb,
+                );
+                Ok(Some((view, rect, None)))
+            }
+            PreviewSurface::ReadbackRgba8 {
+                width,
+                height,
+                rgba,
+            } => {
+                let view = upload_region_rgba(gpu, preview.surface_revision, *width, *height, rgba);
+                Ok(Some((view, rect, None)))
+            }
+        }
+    }
+
+    fn upload_region_rgb(
+        gpu: &mut GpuState,
+        rev: u64,
+        w: u32,
+        h: u32,
+        rgb: &[u8],
+    ) -> wgpu::TextureView {
+        if gpu.region_upload_rev == rev
+            && let Some((_, view, size)) = &gpu.region_upload_tex
+            && *size == [w, h]
+        {
+            return view.clone();
+        }
+        let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
+        for px in rgb.as_chunks::<3>().0.iter().take(w as usize * h as usize) {
+            rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+        }
+        upload_region_rgba(gpu, rev, w, h, &rgba)
+    }
+
+    fn upload_region_rgba(
+        gpu: &mut GpuState,
+        rev: u64,
+        w: u32,
+        h: u32,
+        rgba: &[u8],
+    ) -> wgpu::TextureView {
+        if gpu.region_upload_rev == rev
+            && let Some((_, view, size)) = &gpu.region_upload_tex
+            && *size == [w, h]
+        {
+            return view.clone();
+        }
+        let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("RAWmakase CPU region upload"),
+            size: wgpu::Extent3d {
+                width: w.max(1),
+                height: h.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        gpu.queue.write_texture(
+            tex.as_image_copy(),
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 4),
+                rows_per_image: Some(h),
+            },
+            wgpu::Extent3d {
+                width: w.max(1),
+                height: h.max(1),
+                depth_or_array_layers: 1,
+            },
+        );
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        gpu.region_upload_rev = rev;
+        gpu.region_upload_tex = Some((tex, view.clone(), [w, h]));
+        view
+    }
 
     fn resolve_source_view(
         gpu: &mut GpuState,

@@ -130,10 +130,19 @@ pub struct PreviewCoordinator {
     pub(crate) last_hdr: Option<f32>,
     pub(crate) mode: TextureMode,
     pub(crate) region_frame: [u32; 2],
+    pub frame_size: [u32; 2],
+    pub region_rect: Option<[u32; 4]>,
     pub(crate) crop: Option<[f32; 4]>,
     pub(crate) straighten: Option<f32>,
     pub(crate) region_straighten: Option<f32>,
     pub histogram: Histogram,
+    pub histogram_revision: u64,
+    pub scope_frame: Option<crate::app::develop::vectorscope::Frame>,
+    pub vectorscope_shown: bool,
+    pub vectorscope_revision: u64,
+    pub curve_histogram_shown: bool,
+    hdr_histogram_settled: bool,
+    curve_histogram_settled: bool,
     pub status: String,
     pub failed: bool,
     pub zoom: Zoom,
@@ -169,10 +178,19 @@ impl Default for PreviewCoordinator {
             last_hdr: None,
             mode: TextureMode::Whole,
             region_frame: [1, 1],
+            frame_size: [1, 1],
+            region_rect: None,
             crop: None,
             straighten: None,
             region_straighten: None,
             histogram: Histogram::EMPTY,
+            histogram_revision: 0,
+            scope_frame: None,
+            vectorscope_shown: false,
+            vectorscope_revision: 0,
+            curve_histogram_shown: false,
+            hdr_histogram_settled: false,
+            curve_histogram_settled: false,
             status: String::new(),
             failed: false,
             zoom: Zoom::default(),
@@ -257,15 +275,21 @@ impl PreviewCoordinator {
         self.last_hdr = None;
         self.mode = TextureMode::Whole;
         self.region_frame = [1, 1];
+        self.frame_size = [1, 1];
+        self.region_rect = None;
         self.crop = None;
         self.straighten = None;
         self.region_straighten = None;
         self.histogram = Histogram::EMPTY;
+        self.histogram_revision = self.histogram_revision.wrapping_add(1);
+        self.scope_frame = None;
+        self.vectorscope_revision = self.vectorscope_revision.wrapping_add(1);
         self.status.clear();
         self.failed = false;
         self.whole_surface = None;
         self.region_surface = None;
         self.embedded = None;
+        self.zoom.fit();
         self.surface_revision = self.surface_revision.wrapping_add(1);
     }
 
@@ -676,13 +700,36 @@ impl AppCore {
             recipe = recipe.as_rendered().into_owned();
         }
         let geometry = Geometry::new(&image, &recipe, 0);
+        self.preview.frame_size = [geometry.width, geometry.height];
         let max_edge = (self.preview.viewport_size[0]
             .max(self.preview.viewport_size[1])
             .ceil() as u32)
             .clamp(256, 4096);
-        let region = None;
+        // Only render a 1:1 region once a whole-photo base exists so the
+        // viewport always has a fitted base layer underneath.
+        let region = if self.preview.whole_surface.is_some() {
+            self.preview.zoom.render_region(
+                self.preview.viewport_size,
+                geometry.width,
+                geometry.height,
+                self.preview.last_region,
+            )
+        } else {
+            None
+        };
+        if region.is_none() {
+            self.preview.region_surface = None;
+            self.preview.region_rect = None;
+        }
         self.preview.last_region = region;
         self.preview.last_fit_edge = max_edge;
+        self.request_ai_denoise_core(&image, &geometry, region);
+        let ai = self.shown_ai_source_core(&image, &recipe.ai_denoise);
+        let rendered_ai = match &ai {
+            None => RenderedAi::None,
+            Some(_) if self.document.ai.complete => RenderedAi::Complete,
+            Some(_) => RenderedAi::Partial,
+        };
         let view = RenderView {
             image: Arc::downgrade(&image),
             path: self.document.path.clone(),
@@ -699,40 +746,228 @@ impl AppCore {
         self.preview.last_view = Some(view);
         let hdr = self.preview.hdr_headroom_due(&recipe);
         self.preview.last_hdr = hdr;
+        let mode = match region {
+            Some(r) => TextureMode::Region(r),
+            None => TextureMode::Whole,
+        };
         let (id, cancel) = self.preview.start(
             let_finish,
             Pending {
                 full_size: !image.fast,
                 recipe: Some(recipe.clone()),
-                mode: TextureMode::Whole,
+                mode,
                 frame: [geometry.width, geometry.height],
                 crop: geometry.crop(),
-                ai: RenderedAi::None,
+                ai: rendered_ai,
                 alt_view: false,
             },
         );
-        let thumbnail = self.library.is_some() && self.document.catalog_photo.is_some();
+        let thumbnail =
+            region.is_none() && self.library.is_some() && self.document.catalog_photo.is_some();
         let replaced = self.renderer.submit(RenderJob {
             pane: Pane::After,
             max_edge,
             cancel,
             id,
-            image,
-            recipe,
+            image: image.clone(),
+            recipe: recipe.clone(),
             region,
             monitor: self.preview.monitor_profile.clone(),
             clipping: Default::default(),
             navigator: false,
             thumbnail,
             samples: false,
-            scope: false,
+            scope: self.preview.vectorscope_shown,
             overlay: Overlay::None,
-            ai: None,
+            ai: ai.clone(),
             hdr,
             measure_crop: None,
         });
         if let Some(replaced) = replaced {
             self.preview.replaced(replaced);
+        }
+        // Keep HDR histogram and Tone Curve input histogram workers in sync.
+        if recipe.hdr.enabled && !self.preview.sdr_preview && recipe.checked().is_ok() {
+            let key = crate::app::develop::hdr_histogram::Key::new(&image, &recipe, ai.as_ref());
+            self.hdr_histogram.request(key, image.clone());
+            self.preview.hdr_histogram_settled = false;
+        } else {
+            self.hdr_histogram.release();
+            self.preview.hdr_histogram_settled = false;
+        }
+        if self.preview.curve_histogram_shown {
+            let key = crate::app::develop::curve_histogram::Key::new(&image, &recipe, ai.as_ref());
+            let _ = self.curve_histogram.shown(key, image);
+            self.preview.curve_histogram_settled = false;
+        }
+    }
+
+    /// Sets explicit Develop zoom (`0.0` = Fit, `1.0` = 100%, `2.0` = 200%, etc.).
+    pub fn set_zoom_headless(&mut self, level: f32) {
+        let vp = self.preview.viewport_size;
+        let frame = [
+            self.preview.frame_size[0].max(1) as f32,
+            self.preview.frame_size[1].max(1) as f32,
+        ];
+        let fit = (vp[0] / frame[0]).min(vp[1] / frame[1]);
+        self.preview.zoom.set_transient(level, fit);
+        if !self.preview.zoom.on || self.preview.zoom.level < 1.0 {
+            self.preview.region_surface = None;
+            self.preview.region_rect = None;
+            self.preview.last_region = None;
+        }
+        self.preview.surface_revision = self.preview.surface_revision.wrapping_add(1);
+        if self.module == Module::Develop && self.document.full().is_some() {
+            self.schedule_headless(false);
+        }
+    }
+
+    /// Toggles between Fit and the remembered zoom level (default 100%).
+    pub fn toggle_zoom_headless(&mut self, anchor_norm: Option<[f32; 2]>) {
+        if self.preview.zoom.on {
+            self.preview.zoom.fit();
+            self.preview.region_surface = None;
+            self.preview.region_rect = None;
+            self.preview.last_region = None;
+        } else {
+            self.preview.zoom.on = true;
+            if let Some([ax, ay]) = anchor_norm {
+                self.preview.zoom.pan = [ax.clamp(0.0, 1.0), ay.clamp(0.0, 1.0)];
+            } else {
+                self.preview.zoom.pan = [0.5, 0.5];
+            }
+        }
+        self.preview.surface_revision = self.preview.surface_revision.wrapping_add(1);
+        if self.module == Module::Develop && self.document.full().is_some() {
+            self.schedule_headless(false);
+        }
+    }
+
+    /// Steps zoom in (`up == true`) or out (`up == false`) using `Zoom::stepped`.
+    pub fn step_zoom_headless(&mut self, up: bool) {
+        let vp = self.preview.viewport_size;
+        let frame = [
+            self.preview.frame_size[0].max(1) as f32,
+            self.preview.frame_size[1].max(1) as f32,
+        ];
+        let fit = (vp[0] / frame[0]).min(vp[1] / frame[1]).max(1e-4);
+        let current = if self.preview.zoom.on {
+            self.preview.zoom.level
+        } else {
+            fit
+        };
+        let next = crate::app::view::zoom::stepped(current, fit, up);
+        self.set_zoom_headless(next);
+    }
+
+    /// Pans the zoomed photo by `(dx_px, dy_px)` screen pixels.
+    pub fn pan_zoom_headless(&mut self, dx_px: f32, dy_px: f32) {
+        if !self.preview.zoom.on {
+            return;
+        }
+        let frame_w = (self.preview.frame_size[0].max(1) as f32) * self.preview.zoom.level;
+        let frame_h = (self.preview.frame_size[1].max(1) as f32) * self.preview.zoom.level;
+        if frame_w > 1.0 {
+            self.preview.zoom.pan[0] = (self.preview.zoom.pan[0] - dx_px / frame_w).clamp(0.0, 1.0);
+        }
+        if frame_h > 1.0 {
+            self.preview.zoom.pan[1] = (self.preview.zoom.pan[1] - dy_px / frame_h).clamp(0.0, 1.0);
+        }
+        self.preview.surface_revision = self.preview.surface_revision.wrapping_add(1);
+        if self.module == Module::Develop && self.document.full().is_some() {
+            let next_region = self.preview.zoom.render_region(
+                self.preview.viewport_size,
+                self.preview.frame_size[0].max(1),
+                self.preview.frame_size[1].max(1),
+                self.preview.last_region,
+            );
+            if next_region != self.preview.last_region {
+                self.schedule_headless(false);
+            }
+        }
+    }
+
+    /// Sets whether the Develop vectorscope card is shown, cancelling its worker
+    /// and releasing its frame when hidden.
+    pub fn set_vectorscope_shown_headless(&mut self, shown: bool) {
+        if self.preview.vectorscope_shown == shown {
+            return;
+        }
+        self.preview.vectorscope_shown = shown;
+        self.vectorscope.set_shown(shown);
+        if !shown {
+            self.preview.scope_frame = None;
+        } else if self.module == Module::Develop && self.document.full().is_some() {
+            self.schedule_headless(false);
+        }
+        self.preview.vectorscope_revision = self.preview.vectorscope_revision.wrapping_add(1);
+    }
+
+    /// Sets whether the Tone Curve panel's input histogram is shown, cancelling
+    /// its worker when hidden.
+    pub fn set_curve_histogram_shown_headless(&mut self, shown: bool) {
+        if self.preview.curve_histogram_shown == shown {
+            return;
+        }
+        self.preview.curve_histogram_shown = shown;
+        self.curve_histogram.set_shown(shown);
+        if shown && let Some(image) = self.document.full().cloned() {
+            let recipe = self.document.edit.recipe().clone();
+            let ai = self.shown_ai_source_core(&image, &recipe.ai_denoise);
+            let key = crate::app::develop::curve_histogram::Key::new(&image, &recipe, ai.as_ref());
+            let _ = self.curve_histogram.shown(key, image);
+        }
+        self.preview.histogram_revision = self.preview.histogram_revision.wrapping_add(1);
+    }
+
+    /// Sets whether Presets preview thumbnails are shown (`false` cancels worker).
+    pub fn set_preset_thumbnails_shown_headless(&mut self, shown: bool) {
+        self.preset_thumbnails.set_shown(shown);
+    }
+
+    /// Sets whether Looks preview thumbnails are shown (`false` cancels worker).
+    pub fn set_look_thumbnails_shown_headless(&mut self, shown: bool) {
+        self.look_thumbnails.set_shown(shown);
+    }
+
+    /// Polls background scope workers (HDR histogram, curve input histogram,
+    /// vectorscope) and pending B&W treatment conversions for headless frontends.
+    pub fn poll_headless_scopes(&mut self) {
+        let _ = self.finish_pending_treatment_headless();
+        if self.module != Module::Develop {
+            return;
+        }
+        let Some(image) = self.document.full().cloned() else {
+            return;
+        };
+        let recipe = self.document.edit.recipe().clone();
+        let ai = self.shown_ai_source_core(&image, &recipe.ai_denoise);
+        if recipe.hdr.enabled && !self.preview.sdr_preview && !self.preview.hdr_histogram_settled {
+            let key = crate::app::develop::hdr_histogram::Key::new(&image, &recipe, ai.as_ref());
+            if let crate::app::develop::hdr_histogram::Shown::Current(_) =
+                self.hdr_histogram.shown(&key)
+            {
+                self.preview.hdr_histogram_settled = true;
+                self.preview.histogram_revision = self.preview.histogram_revision.wrapping_add(1);
+            }
+        }
+        if self.preview.curve_histogram_shown && !self.preview.curve_histogram_settled {
+            let key = crate::app::develop::curve_histogram::Key::new(&image, &recipe, ai.as_ref());
+            if self.curve_histogram.shown(key, image.clone()).is_some() {
+                self.preview.curve_histogram_settled = true;
+                self.preview.histogram_revision = self.preview.histogram_revision.wrapping_add(1);
+            }
+        }
+        if self.preview.vectorscope_shown {
+            let key = match &self.preview.scope_frame {
+                Some(frame) => crate::app::develop::vectorscope::Key::of_frame(frame),
+                None => crate::app::develop::vectorscope::Key::new(&image, &recipe, ai.as_ref()),
+            };
+            if let Some(measured) = self.vectorscope.shown(Some((key, image)))
+                && measured.attempt() != self.preview.vectorscope_revision
+            {
+                self.preview.vectorscope_revision = measured.attempt();
+            }
         }
     }
 
@@ -820,6 +1055,7 @@ impl AppCore {
         for event in events {
             self.handle_headless_event(event);
         }
+        self.poll_headless_scopes();
     }
 
     fn handle_headless_event(&mut self, event: Event) {
@@ -910,6 +1146,45 @@ impl AppCore {
                 if self.document.full().is_some() {
                     self.schedule_headless(false);
                 }
+                let _ = self.refresh_preset_support_core();
+            }
+            Event::XmpLibrary { scan, library } => {
+                if self.presets.is_latest(scan) {
+                    self.presets.library = library;
+                    self.presets.scanned = true;
+                    let _ = self.refresh_preset_support_core();
+                }
+            }
+            Event::PresetScanFailed { scan, error } => {
+                if self.presets.is_latest(scan) {
+                    self.presets.scanned = true;
+                    self.messages.fail(format!("Presets not read: {error}"));
+                }
+            }
+            Event::Auto {
+                id, kind, result, ..
+            } if id == self.document.load_id() => {
+                self.apply_auto_ready_headless(kind, result);
+            }
+            Event::Upright {
+                id,
+                generation,
+                analysed,
+                result,
+            } if id == self.document.load_id() => {
+                if self.apply_upright_ready_core(generation, &analysed, result) {
+                    self.schedule_headless(false);
+                }
+            }
+            Event::AiDenoise(update) => {
+                if self.ai_denoise_update_core(*update) {
+                    self.schedule_headless(false);
+                }
+            }
+            Event::AiDenoiseStored(path) => {
+                if self.ai_result_stored_core(&path) {
+                    self.schedule_headless(false);
+                }
             }
             Event::Embedded { id, image } if id == self.document.load_id() => {
                 if self.preview.whole_surface.is_none() {
@@ -938,6 +1213,7 @@ impl AppCore {
                 preview,
                 histogram,
                 thumbnail,
+                scope,
                 stage,
                 status,
                 ..
@@ -946,12 +1222,30 @@ impl AppCore {
                     return;
                 };
                 self.preview.showing(id);
-                let region = matches!(request.mode, TextureMode::Region(_));
+                let region_rect = match request.mode {
+                    TextureMode::Region(r) => Some(r),
+                    TextureMode::Whole => None,
+                };
+                let region = region_rect.is_some();
                 if !region && !request.alt_view {
                     self.preview.histogram = *histogram;
+                    self.preview.histogram_revision =
+                        self.preview.histogram_revision.wrapping_add(1);
+                }
+                if let Some(scope_pixels) = scope
+                    && !request.alt_view
+                    && let Some(image) = self.document.full()
+                    && let Some(recipe) = &request.recipe
+                {
+                    self.preview.scope_frame = Some(crate::app::develop::vectorscope::Frame::new(
+                        image,
+                        recipe.clone(),
+                        scope_pixels,
+                    ));
                 }
                 if region {
                     self.preview.region_surface = Some(preview);
+                    self.preview.region_rect = region_rect;
                 } else {
                     self.preview.whole_surface = Some(preview);
                     self.preview.embedded = None;
@@ -1004,6 +1298,8 @@ impl AppCore {
                     && !request.alt_view
                 {
                     self.preview.histogram = *histogram;
+                    self.preview.histogram_revision =
+                        self.preview.histogram_revision.wrapping_add(1);
                 }
             }
             Event::Failed {

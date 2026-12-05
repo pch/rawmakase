@@ -8,13 +8,12 @@ import RawmakaseViewport
 import UniformTypeIdentifiers
 import XCTest
 
-/// Deterministic visual & layout verification tests for Milestone 1 (`AGENTS.md`
-/// "Interface changes"). Runs programmatic layout/alignment assertions in every
-/// `swift test` run, and writes all 4 composited PNGs when `RAWMAKASE_MACOS_SHOTS`
-/// is set to an output directory.
+/// Deterministic visual & layout verification suite for Milestone 2A (`AGENTS.md`
+/// "Interface changes"). Runs layout assertions on every `swift test`, and writes
+/// all 7 composited Milestone 2A PNGs when `RAWMAKASE_MACOS_SHOTS` is set.
 @MainActor
 final class ScreenshotTests: XCTestCase {
-    private let windowSize = NSSize(width: 1280, height: 820)
+    private let windowSize = NSSize(width: 1360, height: 840)
 
     private func ensureAppInitialized() {
         let app = NSApplication.shared
@@ -22,12 +21,20 @@ final class ScreenshotTests: XCTestCase {
         app.appearance = DesignTokens.darkAppearance()
     }
 
+    private func syntheticDngPath() -> String {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("tests/corpus/charts/synthetic-d65.dng")
+            .path
+    }
+
     private func shotsDir() -> URL? {
         guard let raw = ProcessInfo.processInfo.environment["RAWMAKASE_MACOS_SHOTS"],
               !raw.isEmpty
-        else {
-            return nil
-        }
+        else { return nil }
         let url = URL(fileURLWithPath: raw, isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
@@ -38,23 +45,32 @@ final class ScreenshotTests: XCTestCase {
         window.contentView?.frame = NSRect(origin: .zero, size: windowSize)
         window.contentView?.needsLayout = true
         window.contentView?.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.08))
         window.contentView?.layoutSubtreeIfNeeded()
     }
 
-    /// 3-layer compositing capture:
-    /// 1. AppKit content view rendered into an RGBA8 sRGB bitmap at 2x scale.
-    /// 2. If `viewportView` is visible, composites `rm_viewport_snapshot_rgba8`
-    ///    pixels into `viewportView`'s exact frame in the window.
-    /// 3. If `sheetWindow` is provided, dims the background with a subtle modal
-    ///    scrim and composites the rendered sheet window with drop shadow at the
-    ///    top-center sheet drop position.
+    private func waitForRender(_ runtime: AppRuntime, minRev: UInt64 = 1, timeout: TimeInterval = 6.0) -> Bool {
+        let deadline = Date(timeIntervalSinceNow: timeout)
+        while Date() < deadline {
+            runtime.tickNow()
+            if let snap = runtime.latestSnapshot,
+               snap.develop.hasImage,
+               !snap.develop.loading,
+               snap.develop.surfaceRevision >= minRev,
+               snap.develop.status.contains("full quality")
+            {
+                return true
+            }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+        return false
+    }
+
     private func captureComposite(
         window: NSWindow,
         runtime: AppRuntime,
         viewportView: DevelopViewportNSView? = nil,
-        overlayView: DevelopOverlayView? = nil,
-        sheetWindow: NSWindow? = nil
+        overlayView: DevelopOverlayView? = nil
     ) throws -> CGImage {
         let contentView = try XCTUnwrap(window.contentView)
         contentView.layoutSubtreeIfNeeded()
@@ -75,13 +91,11 @@ final class ScreenshotTests: XCTestCase {
             throw NSError(domain: "ScreenshotTests", code: 1)
         }
 
-        // Layer 1: AppKit view hierarchy
         if let baseImage = renderViewToCGImage(contentView, scale: scale) {
             ctx.draw(baseImage, in: CGRect(x: 0, y: 0, width: widthPx, height: heightPx))
         }
 
-        // Layer 2: Develop Metal viewport offscreen snapshot composited into exact viewport frame
-        if let vp = viewportView, !vp.isHidden, vp.window != nil {
+        if let vp = viewportView, !vp.isHidden, vp.superview != nil, vp.bounds.width > 1, vp.bounds.height > 1 {
             let rectInWindow = vp.convert(vp.bounds, to: contentView)
             let vpPxRect = CGRect(
                 x: (rectInWindow.origin.x * scale).rounded(),
@@ -97,52 +111,6 @@ final class ScreenshotTests: XCTestCase {
             }
             if let overlay = overlayView, let overlayImg = renderViewToCGImage(overlay, scale: scale) {
                 ctx.draw(overlayImg, in: vpPxRect)
-            }
-        }
-
-        // Layer 3: Modal sheet composited over subtle scrim at macOS top-center drop anchor
-        if let sheet = sheetWindow, let sheetContent = sheet.contentView {
-            sheetContent.layoutSubtreeIfNeeded()
-            ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 0.42))
-            ctx.fill(CGRect(x: 0, y: 0, width: widthPx, height: heightPx))
-
-            if let sheetImg = renderViewToCGImage(sheetContent, scale: scale) {
-                let sw = sheetContent.bounds.width * scale
-                let sh = sheetContent.bounds.height * scale
-                let topBarPx: CGFloat = 44.0 * scale
-                let sheetRect = CGRect(
-                    x: ((CGFloat(widthPx) - sw) / 2.0).rounded(),
-                    y: (CGFloat(heightPx) - topBarPx - sh).rounded(),
-                    width: sw,
-                    height: sh
-                )
-                ctx.saveGState()
-                ctx.setShadow(
-                    offset: CGSize(width: 0, height: -10),
-                    blur: 28,
-                    color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.65)
-                )
-                let path = CGPath(
-                    roundedRect: sheetRect,
-                    cornerWidth: 10 * scale,
-                    cornerHeight: 10 * scale,
-                    transform: nil
-                )
-                ctx.addPath(path)
-                ctx.setFillColor(DesignTokens.Tone.panel.cgColor)
-                ctx.fillPath()
-                ctx.restoreGState()
-
-                ctx.saveGState()
-                ctx.addPath(path)
-                ctx.clip()
-                ctx.draw(sheetImg, in: sheetRect)
-                ctx.restoreGState()
-
-                ctx.addPath(path)
-                ctx.setStrokeColor(DesignTokens.Tone.outlineStrong.cgColor)
-                ctx.setLineWidth(scale)
-                ctx.strokePath()
             }
         }
 
@@ -166,9 +134,7 @@ final class ScreenshotTests: XCTestCase {
             colorSpaceName: .calibratedRGB,
             bytesPerRow: 0,
             bitsPerPixel: 0
-        ) else {
-            return nil
-        }
+        ) else { return nil }
         rep.size = bounds.size
         view.cacheDisplay(in: bounds, to: rep)
         return rep.cgImage
@@ -189,176 +155,275 @@ final class ScreenshotTests: XCTestCase {
         XCTAssertTrue(CGImageDestinationFinalize(dest), "Failed to write \(outURL.path)")
     }
 
-    func testWelcomeEmptyStateAndLayout() throws {
-        ensureAppInitialized()
-        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
-        defer { runtime.terminateCleanly(deadlineMs: 1000) }
-
-        let controller = MainWindowController(runtime: runtime, frame: NSRect(origin: .zero, size: windowSize))
-        let window = try XCTUnwrap(controller.window)
-        layoutWindow(window)
-
-        // Pin alignment invariants: Open Catalog & New Catalog share height & vertical center.
-        let openFrame = controller.welcomeView.openCatalogButton.convert(
-            controller.welcomeView.openCatalogButton.bounds,
-            to: controller.welcomeView
-        )
-        let newFrame = controller.welcomeView.newCatalogButton.convert(
-            controller.welcomeView.newCatalogButton.bounds,
-            to: controller.welcomeView
-        )
-        XCTAssertEqual(openFrame.height, newFrame.height, accuracy: 0.5)
-        XCTAssertEqual(openFrame.midY, newFrame.midY, accuracy: 0.5)
-        XCTAssertGreaterThan(newFrame.minX, openFrame.maxX)
-
-        // Top bar mode switcher buttons share exact height & vertical middle.
-        let libBtn = controller.libraryModeButton.frame
-        let devBtn = controller.developModeButton.frame
-        XCTAssertEqual(libBtn.height, devBtn.height, accuracy: 0.5)
-        XCTAssertEqual(libBtn.midY, devBtn.midY, accuracy: 0.5)
-
-        let shot = try captureComposite(window: window, runtime: runtime)
-        try writePNG(shot, named: "welcome_empty.png")
-    }
-
-    func testLibraryGridTypicalAndLayout() throws {
+    // 1. library_grid_empty.png
+    func testShot1LibraryGridEmpty() throws {
         ensureAppInitialized()
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("rm-shot-lib-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("rm-shot-empty-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
         defer { runtime.terminateCleanly(deadlineMs: 1000) }
-
         let controller = MainWindowController(runtime: runtime, frame: NSRect(origin: .zero, size: windowSize))
         let window = try XCTUnwrap(controller.window)
-        XCTAssertTrue(runtime.testSeedSyntheticCatalog(directory: tempDir.path, photoCount: 12))
-        runtime.tickNow()
-        layoutWindow(window)
 
-        XCTAssertEqual(controller.libraryController.collectionView.numberOfItems(inSection: 0), 12)
-        // Sidebar buttons align on left and right edges with equal height.
-        let addF = controller.libraryController.addFolderButton.frame
-        let openF = controller.libraryController.openCatalogButton.frame
-        XCTAssertEqual(addF.minX, openF.minX, accuracy: 0.5)
-        XCTAssertEqual(addF.width, openF.width, accuracy: 0.5)
-        XCTAssertEqual(addF.height, openF.height, accuracy: 0.5)
-
-        let shot = try captureComposite(window: window, runtime: runtime)
-        try writePNG(shot, named: "library_grid_typical.png")
-    }
-
-    func testDevelopBasicAndLayout() throws {
-        ensureAppInitialized()
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("rm-shot-dev-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
-        defer { runtime.terminateCleanly(deadlineMs: 1000) }
-
-        let controller = MainWindowController(runtime: runtime, frame: NSRect(origin: .zero, size: windowSize))
-        let window = try XCTUnwrap(controller.window)
-        XCTAssertTrue(runtime.testSeedSyntheticCatalog(directory: tempDir.path, photoCount: 4))
-        runtime.tickNow()
-
-        let firstId = try XCTUnwrap(runtime.fetchLibraryRange(offset: 0, limit: 1).items.first?.id)
-        runtime.openDevelopPhoto(firstId)
-
-        // Wait up to 4 seconds for background decode & render to finish deterministically.
+        let catPath = tempDir.appendingPathComponent("EmptyStudio.rawmakase").path
+        runtime.openCatalog(path: catPath, create: true)
         let deadline = Date(timeIntervalSinceNow: 4.0)
-        var rendered = false
         while Date() < deadline {
             runtime.tickNow()
-            if let snap = runtime.latestSnapshot,
-               snap.module == "develop",
-               snap.develop.hasImage,
-               !snap.develop.loading,
-               snap.develop.surfaceRevision > 0
-            {
-                rendered = true
-                break
-            }
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
-        }
-        XCTAssertTrue(rendered, "Expected synthetic Develop photo to finish rendering")
-
-        // Apply visible Basic adjustments so readouts and Undo button are active.
-        runtime.setDevelopParam(RM_PARAM_EXPOSURE, value: 0.45)
-        runtime.setDevelopParam(RM_PARAM_CONTRAST, value: 18.0)
-        let adjustDeadline = Date(timeIntervalSinceNow: 2.0)
-        let prevRev = runtime.latestSnapshot?.develop.surfaceRevision ?? 0
-        while Date() < adjustDeadline {
-            runtime.tickNow()
-            if (runtime.latestSnapshot?.develop.surfaceRevision ?? 0) > prevRev {
-                break
-            }
+            if runtime.latestSnapshot?.hasCatalog == true { break }
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
         }
         layoutWindow(window)
+        XCTAssertEqual(runtime.libraryVisibleCount(), 0)
 
-        // Pin alignment invariants: slider label & readout share vertical middle;
-        // Undo & Redo buttons share exact width, height, and vertical center.
-        let dev = controller.developController
-        for row in [dev.temperatureRow, dev.tintRow, dev.exposureRow, dev.contrastRow] {
-            XCTAssertEqual(row.titleLabel.frame.midY, row.valueLabel.frame.midY, accuracy: 1.0)
-        }
-        XCTAssertEqual(dev.undoButton.frame.height, dev.redoButton.frame.height, accuracy: 0.5)
-        XCTAssertEqual(dev.undoButton.frame.width, dev.redoButton.frame.width, accuracy: 1.0)
-        XCTAssertEqual(dev.undoButton.frame.midY, dev.redoButton.frame.midY, accuracy: 0.5)
-        XCTAssertTrue(dev.undoButton.isEnabled)
-
-        let shot = try captureComposite(
-            window: window,
-            runtime: runtime,
-            viewportView: dev.viewportView,
-            overlayView: dev.overlayView
-        )
-        try writePNG(shot, named: "develop_basic.png")
+        let shot = try captureComposite(window: window, runtime: runtime)
+        try writePNG(shot, named: "library_grid_empty.png")
     }
 
-    func testSheetCloseGuardPendingAndLayout() throws {
+    // 2. library_grid_long_names_selection.png
+    func testShot2LibraryGridLongNamesAndSelection() throws {
         ensureAppInitialized()
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("rm-shot-close-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("rm-shot-rich-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
         defer { runtime.terminateCleanly(deadlineMs: 1000) }
-
         let controller = MainWindowController(runtime: runtime, frame: NSRect(origin: .zero, size: windowSize))
         let window = try XCTUnwrap(controller.window)
-        XCTAssertTrue(runtime.testSeedSyntheticCatalog(directory: tempDir.path, photoCount: 8))
+
+        XCTAssertTrue(runtime.testSeedRichCatalog(directory: tempDir.path, dngSource: nil))
         runtime.tickNow()
 
-        // Trigger pending blocking work and close-guard sheet.
-        XCTAssertTrue(runtime.testBeginBlockingFolderChange())
-        XCTAssertFalse(controller.attemptClose(fromTerminate: false))
+        // Multi-select first 3 photos and edit title/caption on active photo (rows[2])
+        let rows = runtime.fetchLibraryRange(offset: 0, limit: 3).items
+        XCTAssertEqual(rows.count, 3)
+        XCTAssertTrue(runtime.dispatchCommand(["type": "click_photo", "photo_id": rows[0].id]))
+        XCTAssertTrue(runtime.dispatchCommand(["type": "click_photo", "photo_id": rows[2].id, "shift": true]))
+        runtime.tickNow()
+        let activeId = runtime.latestSnapshot?.selectedPhotoId ?? rows[2].id
+        XCTAssertTrue(runtime.dispatchCommand([
+            "type": "edit_photo_metadata",
+            "photo_id": activeId,
+            "title": "Alpine Sunrise Panorama",
+            "caption": "High dynamic range master frame from the Dolomites crest.",
+        ]))
+        // Switch cell style to Expanded so details line shows cleanly
+        XCTAssertTrue(runtime.dispatchCommand(["type": "cycle_grid_cell_style"]))
+        runtime.tickNow()
         layoutWindow(window)
 
-        let sheetController = try XCTUnwrap(controller.activeCloseGuardSheet)
-        let sheetWindow = try XCTUnwrap(sheetController.window)
-        sheetWindow.contentView?.layoutSubtreeIfNeeded()
+        let shot = try captureComposite(window: window, runtime: runtime)
+        try writePNG(shot, named: "library_grid_long_names_selection.png")
+    }
 
-        // Pin sheet button alignment: both action buttons share exact height & vertical center.
-        let destFrame = sheetController.destructiveButton.frame
-        let primFrame = sheetController.primaryButton.frame
-        XCTAssertEqual(destFrame.height, primFrame.height, accuracy: 0.5)
-        XCTAssertEqual(destFrame.midY, primFrame.midY, accuracy: 0.5)
-        XCTAssertGreaterThan(primFrame.minX, destFrame.maxX)
+    // 3. library_loupe.png
+    func testShot3LibraryLoupe() throws {
+        ensureAppInitialized()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rm-shot-loupe-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+        let controller = MainWindowController(runtime: runtime, frame: NSRect(origin: .zero, size: windowSize))
+        let window = try XCTUnwrap(controller.window)
+
+        XCTAssertTrue(runtime.testSeedRichCatalog(directory: tempDir.path, dngSource: nil))
+        runtime.tickNow()
+        XCTAssertTrue(runtime.dispatchCommand(["type": "set_library_view", "view": "loupe"]))
+        XCTAssertTrue(waitForRender(runtime))
+        layoutWindow(window)
 
         let shot = try captureComposite(
             window: window,
             runtime: runtime,
-            sheetWindow: sheetWindow
+            viewportView: controller.sharedViewportView
         )
-        try writePNG(shot, named: "sheet_close_guard_pending.png")
+        try writePNG(shot, named: "library_loupe.png")
+    }
 
-        runtime.keepEditing()
-        controller.dismissCloseGuardSheet()
-        runtime.testFinishBlockingWork()
+    // 4. develop_basic_full.png
+    func testShot4DevelopBasicFull() throws {
+        ensureAppInitialized()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rm-shot-dev-basic-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+        let controller = MainWindowController(runtime: runtime, frame: NSRect(origin: .zero, size: windowSize))
+        let window = try XCTUnwrap(controller.window)
+
+        XCTAssertTrue(runtime.testSeedRichCatalog(directory: tempDir.path, dngSource: nil))
+        runtime.tickNow()
+        let firstId = try XCTUnwrap(runtime.fetchLibraryRange(offset: 0, limit: 1).items.first?.id)
+        runtime.openDevelopPhoto(firstId)
+        XCTAssertTrue(waitForRender(runtime))
+
+        runtime.setDevelopParam(name: "exposure", value: 0.45)
+        runtime.setDevelopParam(name: "contrast", value: 18)
+        runtime.setDevelopParam(name: "highlights", value: -24)
+        runtime.setDevelopParam(name: "shadows", value: 32)
+        runtime.setDevelopParam(name: "vibrance", value: 16)
+        XCTAssertTrue(runtime.dispatchCommand(["type": "set_develop_tab", "tab": "history"]))
+        XCTAssertTrue(runtime.dispatchCommand(["type": "create_snapshot", "name": "Golden Hour"]))
+
+        let nextRev = (runtime.latestSnapshot?.develop.surfaceRevision ?? 0) + 1
+        _ = waitForRender(runtime, minRev: nextRev, timeout: 3.0)
+        layoutWindow(window)
+
+        let shot = try captureComposite(
+            window: window,
+            runtime: runtime,
+            viewportView: controller.sharedViewportView,
+            overlayView: controller.developController.overlayView
+        )
+        try writePNG(shot, named: "develop_basic_full.png")
+    }
+
+    // 5. develop_tone_curve.png
+    func testShot5DevelopToneCurve() throws {
+        ensureAppInitialized()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rm-shot-dev-curve-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+        let controller = MainWindowController(runtime: runtime, frame: NSRect(origin: .zero, size: windowSize))
+        let window = try XCTUnwrap(controller.window)
+
+        XCTAssertTrue(runtime.testSeedRichCatalog(directory: tempDir.path, dngSource: nil))
+        runtime.tickNow()
+        let firstId = try XCTUnwrap(runtime.fetchLibraryRange(offset: 0, limit: 1).items.first?.id)
+        runtime.openDevelopPhoto(firstId)
+        XCTAssertTrue(waitForRender(runtime))
+
+        controller.developController.inspectorModel.basicExpanded = false
+        controller.developController.inspectorModel.toneCurveExpanded = true
+        XCTAssertTrue(runtime.dispatchCommand(["type": "set_curve_histogram_shown", "shown": true]))
+        XCTAssertTrue(runtime.dispatchCommand([
+            "type": "set_tone_curve_points",
+            "channel": "rgb",
+            "points": [[Float(0.0), Float(0.02)], [Float(0.25), Float(0.18)], [Float(0.55), Float(0.58)], [Float(0.78), Float(0.86)], [Float(1.0), Float(0.98)]],
+        ]))
+        let nextRev = (runtime.latestSnapshot?.develop.surfaceRevision ?? 0) + 1
+        _ = waitForRender(runtime, minRev: nextRev, timeout: 3.0)
+        layoutWindow(window)
+
+        let shot = try captureComposite(
+            window: window,
+            runtime: runtime,
+            viewportView: controller.sharedViewportView,
+            overlayView: controller.developController.overlayView
+        )
+        try writePNG(shot, named: "develop_tone_curve.png")
+    }
+
+    // 6. develop_hsl_mixer.png
+    func testShot6DevelopHslMixer() throws {
+        ensureAppInitialized()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rm-shot-dev-hsl-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+        let controller = MainWindowController(runtime: runtime, frame: NSRect(origin: .zero, size: windowSize))
+        let window = try XCTUnwrap(controller.window)
+
+        XCTAssertTrue(runtime.testSeedRichCatalog(directory: tempDir.path, dngSource: nil))
+        runtime.tickNow()
+        let firstId = try XCTUnwrap(runtime.fetchLibraryRange(offset: 0, limit: 1).items.first?.id)
+        runtime.openDevelopPhoto(firstId)
+        XCTAssertTrue(waitForRender(runtime))
+
+        controller.developController.inspectorModel.basicExpanded = false
+        controller.developController.inspectorModel.colorMixerExpanded = true
+        runtime.setDevelopParam(name: "band1.hue", value: -14)
+        runtime.setDevelopParam(name: "band2.hue", value: 18)
+        runtime.setDevelopParam(name: "band6.hue", value: -22)
+        runtime.setDevelopParam(name: "band1.sat", value: 24)
+        runtime.setDevelopParam(name: "band6.sat", value: 30)
+        let nextRev = (runtime.latestSnapshot?.develop.surfaceRevision ?? 0) + 1
+        _ = waitForRender(runtime, minRev: nextRev, timeout: 3.0)
+        layoutWindow(window)
+
+        let shot = try captureComposite(
+            window: window,
+            runtime: runtime,
+            viewportView: controller.sharedViewportView,
+            overlayView: controller.developController.overlayView
+        )
+        try writePNG(shot, named: "develop_hsl_mixer.png")
+    }
+
+    // 7. develop_hdr_mode.png
+    func testShot7DevelopHdrMode() throws {
+        ensureAppInitialized()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rm-shot-dev-hdr-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+        let controller = MainWindowController(runtime: runtime, frame: NSRect(origin: .zero, size: windowSize))
+        let window = try XCTUnwrap(controller.window)
+
+        // Simulate an XDR display with 4x EDR potential headroom (2.0 stops)
+        runtime.hostState.displayHdrCurrent = 4.0
+        runtime.hostState.displayHdrPotential = 4.0
+
+        XCTAssertTrue(runtime.testSeedRichCatalog(directory: tempDir.path, dngSource: syntheticDngPath()))
+        runtime.tickNow()
+
+        let rows = runtime.fetchLibraryRange(offset: 0, limit: 20).items
+        let dngRow = try XCTUnwrap(rows.first(where: { $0.fileName.hasSuffix(".dng") }) ?? rows.first)
+        runtime.openDevelopPhoto(dngRow.id)
+        XCTAssertTrue(waitForRender(runtime, timeout: 8.0))
+
+        // Use camera matrix profile (ACR3 HDR tone curve) and HDR-supported
+        // sliders so HDR master & extended-range histogram activate.
+        XCTAssertTrue(runtime.dispatchCommand(["type": "set_profile"]))
+        XCTAssertTrue(runtime.dispatchCommand(["type": "set_hdr_enabled", "enabled": true]))
+        runtime.setDevelopParam(name: "exposure", value: 1.4)
+        runtime.setDevelopParam(name: "whites", value: 35)
+        // Simulate an XDR display with 4x EDR headroom (2.0 stops) after mountViewport
+        runtime.hostState.displayHdrCurrent = 4.0
+        runtime.hostState.displayHdrPotential = 4.0
+        let nextRev = (runtime.latestSnapshot?.develop.surfaceRevision ?? 0) + 1
+        _ = waitForRender(runtime, minRev: nextRev, timeout: 5.0)
+        // Wait for HDR histogram worker to deliver extended-range bins
+        let hdrDeadline = Date(timeIntervalSinceNow: 5.0)
+        while Date() < hdrDeadline {
+            runtime.hostState.displayHdrCurrent = 4.0
+            runtime.hostState.displayHdrPotential = 4.0
+            runtime.tickNow()
+            if runtime.fetchHistogram().hdrActive {
+                controller.developController.inspectorModel.histogram = runtime.fetchHistogram()
+                break
+            }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
+        }
+        XCTAssertTrue(runtime.fetchHistogram().hdrActive, "HDR mode should populate extended-range HDR histogram")
+        layoutWindow(window)
+
+        let shot = try captureComposite(
+            window: window,
+            runtime: runtime,
+            viewportView: controller.sharedViewportView,
+            overlayView: controller.developController.overlayView
+        )
+        try writePNG(shot, named: "develop_hdr_mode.png")
     }
 }

@@ -43,5 +43,16 @@ final class AbiLayoutTests: XCTestCase {
 
         XCTAssertEqual(Int(info.viewport_config_size), MemoryLayout<RmViewportConfig>.size)
         XCTAssertEqual(Int(info.viewport_config_align), MemoryLayout<RmViewportConfig>.alignment)
+
+        XCTAssertEqual(Int(info.histogram_data_size), MemoryLayout<RmHistogramData>.size)
+        XCTAssertEqual(Int(info.histogram_data_align), MemoryLayout<RmHistogramData>.alignment)
+        XCTAssertEqual(
+            Int(info.histogram_data_off_hdr_bins),
+            MemoryLayout<RmHistogramData>.offset(of: \.hdr_bins)
+        )
+        XCTAssertEqual(
+            Int(info.histogram_data_off_revision),
+            MemoryLayout<RmHistogramData>.offset(of: \.revision)
+        )
     }
 }

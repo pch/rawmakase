@@ -38,6 +38,13 @@ extern "C" {
 #define RM_DIRTY_CLOSE_GUARD (1u << 6)
 #define RM_DIRTY_HOST_DIALOGS (1u << 7)
 #define RM_DIRTY_MENUS (1u << 8)
+#define RM_DIRTY_SCOPES (1u << 9)
+#define RM_DIRTY_LIBRARY_SIDEBAR (1u << 10)
+#define RM_DIRTY_DEVELOP_PANELS (1u << 11)
+
+/* ScreenPreview slot selectors. */
+#define RM_SCREEN_SLOT_COMPARE 0u
+#define RM_SCREEN_SLOT_SURVEY 1u
 
 /* DialogOrigin variants. */
 #define RM_DIALOG_ORIGIN_MAIN_WINDOW 0u
@@ -74,6 +81,10 @@ typedef struct RmAbiLayoutInfo {
     uint32_t image_buffer_off_owner;
     uint32_t viewport_config_size;
     uint32_t viewport_config_align;
+    uint32_t histogram_data_size;
+    uint32_t histogram_data_align;
+    uint32_t histogram_data_off_hdr_bins;
+    uint32_t histogram_data_off_revision;
 } RmAbiLayoutInfo;
 
 /* Host snapshot passed into rm_app_tick. */
@@ -132,6 +143,26 @@ typedef struct RmViewportConfig {
     uint8_t _pad0[3];
 } RmViewportConfig;
 
+/* POD histogram payload for Develop Histogram & Tone Curve input histogram. */
+typedef struct RmHistogramData {
+    uint32_t r[256];
+    uint32_t g[256];
+    uint32_t b[256];
+    uint32_t luma[256];
+    uint32_t hdr_r[256];
+    uint32_t hdr_g[256];
+    uint32_t hdr_b[256];
+    uint32_t hdr_luma[256];
+    uint32_t hdr_bins;
+    float hdr_stops;
+    float hdr_headroom_stops;
+    bool hdr_active;
+    bool shadow_clip;
+    bool highlight_clip;
+    uint8_t _pad0;
+    uint64_t revision;
+} RmHistogramData;
+
 /* ABI & lifecycle */
 void rm_abi_layout_info(RmAbiLayoutInfo *out);
 
@@ -171,12 +202,26 @@ int32_t rm_library_set_grid_demand(
     size_t count,
     uint32_t target_edge_px
 );
+int32_t rm_library_set_filmstrip_demand(
+    RmApp *app,
+    const int64_t *photo_ids,
+    size_t count,
+    uint32_t target_edge_px
+);
 int32_t rm_library_select_photo(RmApp *app, int64_t photo_id);
 int32_t rm_library_thumbnail_rgba8(
     RmApp *app,
     int64_t photo_id,
     RmImageBuffer *out_buf
 );
+int32_t rm_library_screen_rgba8(
+    RmApp *app,
+    uint32_t slot,
+    int64_t photo_id,
+    uint32_t edge_px,
+    RmImageBuffer *out_buf
+);
+int32_t rm_library_sidebar_json(RmApp *app, RmBytes *out_json);
 
 /* Catalog & host dialogs */
 int32_t rm_catalog_prompt_open(RmApp *app, uint32_t origin);
@@ -201,11 +246,38 @@ int32_t rm_develop_gesture_update(
     uint32_t param,
     float value
 );
+int32_t rm_develop_set_param_by_name(
+    RmApp *app,
+    const char *name_utf8,
+    float value
+);
+int32_t rm_develop_gesture_update_by_name(
+    RmApp *app,
+    uint64_t gesture_id,
+    const char *name_utf8,
+    float value
+);
 int32_t rm_develop_gesture_end(RmApp *app, uint64_t gesture_id);
 int32_t rm_develop_gesture_cancel(RmApp *app, uint64_t gesture_id);
 int32_t rm_develop_undo(RmApp *app);
 int32_t rm_develop_redo(RmApp *app);
 int32_t rm_develop_set_sdr_preview(RmApp *app, bool enabled);
+int32_t rm_develop_inspector_json(RmApp *app, RmBytes *out_json);
+int32_t rm_develop_sidebar_json(RmApp *app, RmBytes *out_json);
+int32_t rm_develop_histogram(RmApp *app, RmHistogramData *out_data);
+int32_t rm_develop_curve_histogram(RmApp *app, RmHistogramData *out_data);
+int32_t rm_develop_vectorscope_rgba8(RmApp *app, RmImageBuffer *out_buf);
+int32_t rm_dispatch_json(RmApp *app, const char *command_json_utf8);
+int32_t rm_dispatch_key_event(
+    RmApp *app,
+    const char *key_name_utf8,
+    bool cmd,
+    bool ctrl,
+    bool alt,
+    bool shift,
+    bool text_focused,
+    bool *out_handled
+);
 int32_t rm_viewport_attach_layer(RmApp *app, void *ca_metal_layer);
 int32_t rm_viewport_detach_layer(RmApp *app);
 int32_t rm_viewport_configure_and_present(
@@ -249,6 +321,11 @@ int32_t rm_test_seed_synthetic_catalog(
     RmApp *app,
     const char *dir_utf8,
     uint32_t photo_count
+);
+int32_t rm_test_seed_rich_catalog(
+    RmApp *app,
+    const char *dir_utf8,
+    const char *dng_source_utf8
 );
 int32_t rm_test_begin_blocking_folder_change(RmApp *app);
 int32_t rm_test_finish_blocking_work(RmApp *app);

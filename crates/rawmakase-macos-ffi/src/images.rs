@@ -1,7 +1,9 @@
 //! Zero-copy RGBA8 pixel buffers shared with Swift (`CGDataProvider`) via
 //! `Arc<OwnedPixels>` and `Send + Sync` `rm_buffer_release`.
 use crate::RmImageBuffer;
-use rawmakase_app::app::library::core::LibraryCore;
+use rawmakase_app::app::library::core::{LibraryCore, edit_source};
+use rawmakase_app::app::library::previews::source::EditSource;
+use rawmakase_app::app::library::screen::{self, ScreenSlot, Shown};
 use rawmakase_app::catalog::PhotoId;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -86,21 +88,27 @@ pub(crate) unsafe fn release_owned_pixels(owner: *mut c_void) {
 pub(crate) struct ThumbnailPixelStore {
     thumbs: HashMap<PathBuf, Arc<OwnedPixels>>,
     edited: HashMap<PhotoId, Arc<OwnedPixels>>,
+    screen: HashMap<screen::Key, Arc<OwnedPixels>>,
     last_revision: u64,
+    last_screen_revision: u64,
 }
 
 impl ThumbnailPixelStore {
     pub(crate) fn clear(&mut self) {
         self.thumbs.clear();
         self.edited.clear();
+        self.screen.clear();
         self.last_revision = 0;
+        self.last_screen_revision = 0;
     }
 
     /// Consumes newly decoded `RgbBuffer` payloads from `library.cache` and
-    /// prunes entries evicted by `PreviewTextures`. Returns true if anything changed.
+    /// prunes entries evicted by `PreviewTextures` / `ScreenPreviews`. Returns
+    /// true if anything changed.
     pub(crate) fn sync_from_library(&mut self, library: &mut LibraryCore) -> bool {
         let rev = library.cache.revision();
-        let mut changed = rev != self.last_revision;
+        let screen_rev = library.screen.revision();
+        let mut changed = rev != self.last_revision || screen_rev != self.last_screen_revision;
         for (path, buf) in library.cache.iter_thumbs_mut() {
             if let Some(rgb) = buf.take_pixels() {
                 let [w, h] = buf.usize_size();
@@ -117,7 +125,7 @@ impl ThumbnailPixelStore {
                 changed = true;
             }
         }
-        // Mirror PreviewTextures eviction so memory stays bounded.
+        // Mirror PreviewTextures & ScreenPreviews eviction so memory stays bounded.
         self.thumbs.retain(|path, owned| {
             library
                 .cache
@@ -125,7 +133,10 @@ impl ThumbnailPixelStore {
         });
         self.edited
             .retain(|id, owned| library.cache.has_edited_gen(*id, owned.generation));
+        self.screen
+            .retain(|key, owned| library.screen.has_image_gen(key, owned.generation));
         self.last_revision = rev;
+        self.last_screen_revision = screen_rev;
         changed
     }
 
@@ -139,5 +150,38 @@ impl ThumbnailPixelStore {
         }
         let photo = library.photo(id)?;
         self.thumbs.get(&photo.path).map(Arc::clone)
+    }
+
+    /// Requests (or retrieves) a full screen-resolution preview for Compare /
+    /// Survey via [`LibraryCore::screen`], falling back to the cached grid
+    /// thumbnail while the worker renders.
+    pub(crate) fn get_screen_for_photo(
+        &mut self,
+        library: &mut LibraryCore,
+        slot: ScreenSlot,
+        id: PhotoId,
+        edge_px: u32,
+    ) -> Option<Arc<OwnedPixels>> {
+        let photo = library.photo(id)?.clone();
+        let stamp = library.session.catalog().edit_stamp(id).unwrap_or(0);
+        let edge = edge_px.clamp(256, 4096);
+        let (catalog, defaults) = (library.session.catalog(), &library.defaults);
+        let edit =
+            || edit_source(catalog, id).or_else(|| Some(EditSource::Defaults(defaults.clone())));
+        match library.screen.get_in(slot, &photo, edge, stamp, edit) {
+            Shown::Ready(key, buf) => {
+                if let Some(rgb) = buf.take_pixels() {
+                    let [w, h] = buf.usize_size();
+                    let owned = OwnedPixels::from_rgb8(w as u32, h as u32, &rgb, buf.generation());
+                    self.screen.insert(key, Arc::clone(&owned));
+                    return Some(owned);
+                }
+                if let Some(cached) = self.screen.get(&key) {
+                    return Some(Arc::clone(cached));
+                }
+                self.get_for_photo(library, id)
+            }
+            Shown::Loading | Shown::Failed => self.get_for_photo(library, id),
+        }
     }
 }

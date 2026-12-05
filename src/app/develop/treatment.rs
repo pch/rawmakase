@@ -3,43 +3,14 @@
 use crate::app::{Editor, history::Step};
 use crate::develop::black_white::TreatmentChoice;
 use crate::model::recipe::{Recipe, Treatment};
-use crate::{
-    camera_data::Metadata,
-    develop::{AutoMix, ColorSpread},
-};
 
 pub(in crate::app) use crate::app::preferences::session::FirstConversion;
-
-/// What Auto black & white measures for the open photo: its colors and camera.
-pub(in crate::app) struct PhotoColors {
-    spread: ColorSpread,
-    metadata: Metadata,
-}
-
-impl PhotoColors {
-    pub(in crate::app) fn auto_mix(&self) -> AutoMix<'_> {
-        AutoMix {
-            spread: &self.spread,
-            metadata: &self.metadata,
-        }
-    }
-}
+pub(in crate::app) use rawmakase_app::app::develop::controllers::PhotoColors;
 
 impl Editor {
     /// The open photo's colors, once it is decoded.
     pub(in crate::app) fn photo_colors(&self) -> Option<PhotoColors> {
-        Some(PhotoColors {
-            spread: self.core.document.color_spread()?,
-            metadata: self.core.document.metadata.clone()?,
-        })
-    }
-
-    /// The Auto mix a first conversion applies: none while the preference is off.
-    pub(in crate::app) fn first_conversion_colors(&self) -> Option<PhotoColors> {
-        match self.core.session.first_conversion {
-            FirstConversion::AutoMix => self.photo_colors(),
-            FirstConversion::KeepMix => None,
-        }
+        self.core.photo_colors_core()
     }
 
     /// Lightroom's Treatment switcher, and V: converting to black & white applies
@@ -137,14 +108,7 @@ impl Editor {
         recipe: &mut Recipe,
         old: Option<&crate::camera_profiles::CameraProfile>,
     ) {
-        // Measured only for a first conversion by a black & white profile.
-        let converts = crate::model::recipe::is_monochrome(recipe.profile.as_deref())
-            && !crate::model::recipe::is_monochrome(old)
-            && !recipe.effects.monochrome
-            && recipe.effects.gray_mix == [0.; 8];
-        let colors = converts.then(|| self.first_conversion_colors()).flatten();
-        let first = colors.as_ref().map(PhotoColors::auto_mix);
-        recipe.follow_profile_treatment(old, first);
+        self.core.apply_profile_treatment_core(recipe, old);
     }
 
     /// Keeps the Treatment with a newly chosen profile as a standalone edit.

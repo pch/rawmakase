@@ -3,17 +3,21 @@
 //! per-tick dirty-mask tracker.
 use crate::snapshot::HostDialogRequestDto;
 use crate::{
-    RM_DIRTY_CLOSE_GUARD, RM_DIRTY_DEVELOP_PARAMS, RM_DIRTY_DEVELOP_SURFACE, RM_DIRTY_HOST_DIALOGS,
-    RM_DIRTY_LIBRARY, RM_DIRTY_LIBRARY_THUMBS, RM_DIRTY_MENUS, RM_DIRTY_STATUS, RM_DIRTY_WORKSPACE,
+    RM_DIRTY_CLOSE_GUARD, RM_DIRTY_DEVELOP_PANELS, RM_DIRTY_DEVELOP_PARAMS,
+    RM_DIRTY_DEVELOP_SURFACE, RM_DIRTY_HOST_DIALOGS, RM_DIRTY_LIBRARY, RM_DIRTY_LIBRARY_SIDEBAR,
+    RM_DIRTY_LIBRARY_THUMBS, RM_DIRTY_MENUS, RM_DIRTY_SCOPES, RM_DIRTY_STATUS, RM_DIRTY_WORKSPACE,
     RmWakeCallback,
 };
 use rawmakase_app::app::core::AppCore;
+use rawmakase_app::app::library::core::View as LibraryView;
 use rawmakase_app::app::shell::host::{DialogRunner, HostDialogResult, Wake};
 use rawmakase_app::catalog::{CatalogLocation, PhotoId};
-use rawmakase_app::model::params::ParameterId;
-use rawmakase_app::session::Module;
+use rawmakase_app::model::recipe::Recipe;
+use rawmakase_app::session::{DevelopTab, Module, WorkspacePanel};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -279,19 +283,37 @@ pub(crate) struct CoreChangeTracker {
     catalog_generation: u64,
     catalog_name: String,
     visible_count: usize,
+    shown_version: u64,
     selected_photo: Option<PhotoId>,
+    selected_count: usize,
+    library_view: Option<LibraryView>,
+    cell_style: u8,
+    compare_pair: (Option<PhotoId>, Option<PhotoId>, bool),
+    selected_ids_hash: u64,
+    expanded_folders_hash: u64,
+    selected_folders_hash: u64,
+    selected_collection: Option<i64>,
+    filter_hash: u64,
     thumb_revision: u64,
+    screen_revision: u64,
+    panels: (bool, bool, bool),
+    develop_tab: Option<DevelopTab>,
     develop_photo: Option<PhotoId>,
     develop_is_rendered: bool,
-    develop_exposure: u32,
-    develop_temp: u32,
-    develop_tint: u32,
-    develop_contrast: u32,
+    develop_recipe: Option<Box<Recipe>>,
+    develop_edit_fingerprint: (u64, u64, usize, u64, bool),
+    develop_hdr_enabled: bool,
+    develop_sdr_preview: bool,
     develop_hdr_due: bool,
     develop_can_undo: bool,
     develop_can_redo: bool,
     develop_loading: bool,
+    develop_zoom: (bool, u32, u32, u32),
+    develop_ai_status: (bool, u32),
+    presets_hash: u64,
     surface_revision: u64,
+    histogram_revision: u64,
+    vectorscope_revision: u64,
     status_line: String,
     close_asking: bool,
     close_confirming: bool,
@@ -311,8 +333,11 @@ impl CoreChangeTracker {
             RM_DIRTY_WORKSPACE
                 | RM_DIRTY_LIBRARY
                 | RM_DIRTY_LIBRARY_THUMBS
+                | RM_DIRTY_LIBRARY_SIDEBAR
                 | RM_DIRTY_DEVELOP_PARAMS
                 | RM_DIRTY_DEVELOP_SURFACE
+                | RM_DIRTY_DEVELOP_PANELS
+                | RM_DIRTY_SCOPES
                 | RM_DIRTY_STATUS
                 | RM_DIRTY_CLOSE_GUARD
                 | RM_DIRTY_MENUS
@@ -332,11 +357,104 @@ impl CoreChangeTracker {
             .map(|l| l.session.catalog().location().name())
             .unwrap_or_default();
         let visible_count = core.library.as_ref().map_or(0, |l| l.shown_count());
+        let shown_version = core.library.as_ref().map_or(0, |l| l.shown_version);
         let selected_photo = core.library.as_ref().and_then(|l| l.selected());
+        let selected_ids_vec = core
+            .library
+            .as_ref()
+            .map(|l| l.selected_ids())
+            .unwrap_or_default();
+        let selected_count = selected_ids_vec.len();
+        let selected_ids_hash = {
+            let mut h = DefaultHasher::new();
+            for id in &selected_ids_vec {
+                id.0.hash(&mut h);
+            }
+            h.finish()
+        };
+        let library_view = core.library.as_ref().map(|l| l.view);
+        let cell_style = core.library.as_ref().map_or(0, |l| l.cell_style);
+        let compare_pair = core.library.as_ref().map_or((None, None, false), |l| {
+            (
+                l.compare_select,
+                l.compare_candidate,
+                l.compare_active_candidate,
+            )
+        });
+        let expanded_folders_hash = core.library.as_ref().map_or(0, |l| {
+            let mut keys: Vec<&str> = l.expanded.iter().map(String::as_str).collect();
+            keys.sort_unstable();
+            let mut h = DefaultHasher::new();
+            keys.hash(&mut h);
+            h.finish()
+        });
+        let selected_folders_hash = core.library.as_ref().map_or(0, |l| {
+            let mut keys: Vec<&str> = l
+                .selected_folders
+                .keys()
+                .iter()
+                .map(String::as_str)
+                .collect();
+            keys.sort_unstable();
+            let mut h = DefaultHasher::new();
+            keys.hash(&mut h);
+            h.finish()
+        });
+        let selected_collection = core
+            .library
+            .as_ref()
+            .and_then(|l| l.filters.collection.map(|id| id.0));
+        let filter_hash = core.library.as_ref().map_or(0, |l| {
+            let mut h = DefaultHasher::new();
+            l.filters.enabled.hash(&mut h);
+            l.filters.members.len().hash(&mut h);
+            l.filters.previous_import.hash(&mut h);
+            let mut flags: Vec<i32> = l.filters.flags.iter().copied().collect();
+            flags.sort_unstable();
+            flags.hash(&mut h);
+            l.filters.rating.hash(&mut h);
+            l.filters.query.hash(&mut h);
+            let mut labels: Vec<String> = l
+                .filters
+                .labels
+                .iter()
+                .map(|lbl| format!("{lbl:?}"))
+                .collect();
+            labels.sort_unstable();
+            labels.hash(&mut h);
+            let mut meta_entries: Vec<(String, Vec<Option<&str>>)> = l
+                .filters
+                .metadata
+                .iter()
+                .map(|(attr, vals)| {
+                    let mut v: Vec<Option<&str>> = vals.iter().map(|s| s.as_deref()).collect();
+                    v.sort_unstable();
+                    (format!("{attr:?}"), v)
+                })
+                .collect();
+            meta_entries.sort_unstable();
+            meta_entries.hash(&mut h);
+            format!("{:?}", l.filters.sort).hash(&mut h);
+            l.filters.reverse.hash(&mut h);
+            h.finish()
+        });
         let thumb_revision = core.library.as_ref().map_or(0, |l| l.cache.revision());
+        let screen_revision = core.library.as_ref().map_or(0, |l| l.screen.revision());
+        let panels = (
+            core.panel_shown_core(WorkspacePanel::Left),
+            core.panel_shown_core(WorkspacePanel::Right),
+            core.panel_shown_core(WorkspacePanel::Filmstrip),
+        );
+        let develop_tab = Some(core.panels.develop_tab);
         let busy = core.activity.is_busy();
 
-        if self.module != Some(core.module) || self.has_library != has_library || self.busy != busy
+        if self.module != Some(core.module)
+            || self.has_library != has_library
+            || self.busy != busy
+            || self.panels != panels
+            || self.develop_tab != develop_tab
+            || self.library_view != library_view
+            || self.cell_style != cell_style
         {
             mask |= RM_DIRTY_WORKSPACE | RM_DIRTY_MENUS;
         }
@@ -344,42 +462,116 @@ impl CoreChangeTracker {
             || self.catalog_generation != catalog_generation
             || self.catalog_name != catalog_name
             || self.visible_count != visible_count
+            || self.shown_version != shown_version
             || self.selected_photo != selected_photo
+            || self.selected_count != selected_count
+            || self.selected_ids_hash != selected_ids_hash
+            || self.compare_pair != compare_pair
+            || self.cell_style != cell_style
         {
-            mask |= RM_DIRTY_LIBRARY | RM_DIRTY_WORKSPACE | RM_DIRTY_MENUS;
+            mask |=
+                RM_DIRTY_LIBRARY | RM_DIRTY_LIBRARY_SIDEBAR | RM_DIRTY_WORKSPACE | RM_DIRTY_MENUS;
         }
-        if thumbs_changed || self.thumb_revision != thumb_revision {
+        if self.expanded_folders_hash != expanded_folders_hash
+            || self.selected_folders_hash != selected_folders_hash
+            || self.selected_collection != selected_collection
+            || self.filter_hash != filter_hash
+        {
+            mask |= RM_DIRTY_LIBRARY_SIDEBAR | RM_DIRTY_LIBRARY;
+        }
+        if thumbs_changed
+            || self.thumb_revision != thumb_revision
+            || self.screen_revision != screen_revision
+        {
             mask |= RM_DIRTY_LIBRARY_THUMBS;
         }
 
         let recipe = core.document.edit.recipe();
         let meta = core.document.metadata.as_ref();
         let is_rendered = meta.is_some_and(|m| m.is_rendered());
-        let temp_id = ParameterId::Temperature.for_photo(meta);
-        let tint_id = ParameterId::Tint.for_photo(meta);
-        let exp = ParameterId::Exposure.value(recipe).to_bits();
-        let temp = temp_id.value(recipe).to_bits();
-        let tint = tint_id.value(recipe).to_bits();
-        let contrast = ParameterId::Contrast.value(recipe).to_bits();
+        let recipe_changed = self.develop_recipe.as_deref() != Some(recipe);
+        let hdr_enabled = recipe.hdr.enabled;
+        let sdr_preview = core.preview.sdr_preview;
         let hdr_due = core.preview.hdr_headroom_due(recipe).is_some();
         let can_undo = core.can_undo_core();
         let can_redo = core.can_redo_core();
         let loading = core.document.loading();
+        let (history_rows, history_idx) = core.document.edit.history().steps();
+        let snapshots_hash = {
+            let mut h = DefaultHasher::new();
+            for s in &core.document.snapshots.list {
+                s.id.hash(&mut h);
+                s.name.hash(&mut h);
+            }
+            h.finish()
+        };
+        let develop_edit_fingerprint = (
+            core.automation.revision,
+            history_idx as u64,
+            history_rows.len(),
+            snapshots_hash,
+            core.document.edit.save_state().needs_save(),
+        );
+        let develop_zoom = (
+            core.preview.zoom.on,
+            core.preview.zoom.level.to_bits(),
+            core.preview.zoom.pan[0].to_bits(),
+            core.preview.zoom.pan[1].to_bits(),
+        );
+        let develop_ai_status = match core.document.ai.status() {
+            Some(rawmakase_app::ai_denoise::State::Queued) => (true, 0u32),
+            Some(rawmakase_app::ai_denoise::State::Running(p)) => (true, p.to_bits()),
+            Some(rawmakase_app::ai_denoise::State::Partial(_)) => (true, 1u32),
+            Some(rawmakase_app::ai_denoise::State::Ready(_)) => (false, 2u32),
+            Some(rawmakase_app::ai_denoise::State::Failed(_)) => (false, 3u32),
+            None => (false, 0u32),
+        };
+        let presets_hash = {
+            let mut h = DefaultHasher::new();
+            core.presets.library.presets.len().hash(&mut h);
+            core.presets.filter.hash(&mut h);
+            core.looks.filter.hash(&mut h);
+            core.presets.scanned.hash(&mut h);
+            let mut favs: Vec<&str> = core
+                .presets
+                .favorites()
+                .iter()
+                .map(String::as_str)
+                .collect();
+            favs.sort_unstable();
+            favs.hash(&mut h);
+            h.finish()
+        };
+
         if self.develop_photo != core.document.catalog_photo
             || self.develop_is_rendered != is_rendered
-            || self.develop_exposure != exp
-            || self.develop_temp != temp
-            || self.develop_tint != tint
-            || self.develop_contrast != contrast
+            || recipe_changed
+            || self.develop_edit_fingerprint != develop_edit_fingerprint
+            || self.develop_hdr_enabled != hdr_enabled
+            || self.develop_sdr_preview != sdr_preview
             || self.develop_hdr_due != hdr_due
             || self.develop_can_undo != can_undo
             || self.develop_can_redo != can_redo
             || self.develop_loading != loading
+            || self.develop_ai_status != develop_ai_status
         {
-            mask |= RM_DIRTY_DEVELOP_PARAMS | RM_DIRTY_MENUS;
+            mask |= RM_DIRTY_DEVELOP_PARAMS | RM_DIRTY_DEVELOP_PANELS | RM_DIRTY_MENUS;
         }
-        if self.surface_revision != core.preview.surface_revision {
+        if self.presets_hash != presets_hash || self.develop_zoom != develop_zoom {
+            mask |= RM_DIRTY_DEVELOP_PANELS | RM_DIRTY_WORKSPACE;
+        }
+        if self.surface_revision != core.preview.surface_revision
+            || self.develop_zoom != develop_zoom
+        {
             mask |= RM_DIRTY_DEVELOP_SURFACE;
+        }
+        if self.histogram_revision != core.preview.histogram_revision
+            || self.vectorscope_revision != core.preview.vectorscope_revision
+            || self.surface_revision != core.preview.surface_revision
+            || self.develop_hdr_enabled != hdr_enabled
+            || self.develop_sdr_preview != sdr_preview
+        {
+            mask |= RM_DIRTY_SCOPES;
         }
 
         let status_line = core.messages.line().to_string();
@@ -406,19 +598,39 @@ impl CoreChangeTracker {
         self.catalog_generation = catalog_generation;
         self.catalog_name = catalog_name;
         self.visible_count = visible_count;
+        self.shown_version = shown_version;
         self.selected_photo = selected_photo;
+        self.selected_count = selected_count;
+        self.selected_ids_hash = selected_ids_hash;
+        self.library_view = library_view;
+        self.cell_style = cell_style;
+        self.compare_pair = compare_pair;
+        self.expanded_folders_hash = expanded_folders_hash;
+        self.selected_folders_hash = selected_folders_hash;
+        self.selected_collection = selected_collection;
+        self.filter_hash = filter_hash;
         self.thumb_revision = thumb_revision;
+        self.screen_revision = screen_revision;
+        self.panels = panels;
+        self.develop_tab = develop_tab;
         self.develop_photo = core.document.catalog_photo;
         self.develop_is_rendered = is_rendered;
-        self.develop_exposure = exp;
-        self.develop_temp = temp;
-        self.develop_tint = tint;
-        self.develop_contrast = contrast;
+        if recipe_changed {
+            self.develop_recipe = Some(Box::new(recipe.clone()));
+        }
+        self.develop_edit_fingerprint = develop_edit_fingerprint;
+        self.develop_hdr_enabled = hdr_enabled;
+        self.develop_sdr_preview = sdr_preview;
         self.develop_hdr_due = hdr_due;
         self.develop_can_undo = can_undo;
         self.develop_can_redo = can_redo;
         self.develop_loading = loading;
+        self.develop_zoom = develop_zoom;
+        self.develop_ai_status = develop_ai_status;
+        self.presets_hash = presets_hash;
         self.surface_revision = core.preview.surface_revision;
+        self.histogram_revision = core.preview.histogram_revision;
+        self.vectorscope_revision = core.preview.vectorscope_revision;
         self.status_line = status_line;
         self.close_asking = asking;
         self.close_confirming = confirming;

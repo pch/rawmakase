@@ -73,6 +73,12 @@ pub struct LibraryCore {
     pub external_editors: std::sync::Arc<[String]>,
     /// Active Library view mode (Grid, Loupe, Compare, or Survey).
     pub view: View,
+    /// Grid cell style (0 = Compact, 1 = Expanded, 2 = Minimal; cycled by `J`).
+    pub cell_style: u8,
+    /// Active Compare view select/candidate pair for headless frontends.
+    pub compare_select: Option<PhotoId>,
+    pub compare_candidate: Option<PhotoId>,
+    pub compare_active_candidate: bool,
     /// Whether the Auto-Stack modal is currently open in the frontend (pauses
     /// automatic import stacking while open).
     pub auto_stack_modal_open: bool,
@@ -207,6 +213,10 @@ impl LibraryCore {
             selection: Default::default(),
             external_editors: std::sync::Arc::from(Vec::new()),
             view: View::Grid,
+            cell_style: 0,
+            compare_select: None,
+            compare_candidate: None,
+            compare_active_candidate: false,
             auto_stack_modal_open: false,
             grid_columns: 1,
             grid_page_rows: 1,
@@ -324,6 +334,96 @@ impl LibraryCore {
         if self.selected_or_first().is_some() {
             self.view = View::Loupe;
             self.scroll_to_active = true;
+        }
+    }
+    /// Headless switch to Compare view (`C`): active photo as Select, next
+    /// selected or next visible photo as Candidate.
+    pub fn open_compare_view(&mut self) {
+        let Some(select) = self.selected_or_first() else {
+            return;
+        };
+        let others: Vec<PhotoId> = self
+            .selected_ids()
+            .into_iter()
+            .filter(|id| *id != select)
+            .collect();
+        let candidate = others
+            .first()
+            .copied()
+            .or_else(|| self.navigate(select, 1))
+            .or_else(|| self.navigate(select, -1));
+        self.compare_select = Some(select);
+        self.compare_candidate = candidate;
+        self.compare_active_candidate = false;
+        self.view = View::Compare;
+    }
+    /// Headless switch to Survey view (`N`) on the selected photos.
+    pub fn open_survey_view(&mut self) {
+        if self.selected_or_first().is_some() {
+            self.view = View::Survey;
+        }
+    }
+    /// Moves the Compare candidate by `delta` visible photos, skipping Select.
+    pub fn compare_step_candidate(&mut self, delta: i32) {
+        let Some(select) = self.compare_select else {
+            return;
+        };
+        let mut cur = self.compare_candidate.unwrap_or(select);
+        for _ in 0..2 {
+            let Some(next) = self.navigate(cur, delta) else {
+                return;
+            };
+            if next != select {
+                self.compare_candidate = Some(next);
+                if self.compare_active_candidate {
+                    self.make_active(next);
+                }
+                return;
+            }
+            cur = next;
+        }
+    }
+    /// Swaps Compare's Select and Candidate photos.
+    pub fn compare_swap(&mut self) {
+        if self.compare_select.is_some() && self.compare_candidate.is_some() {
+            std::mem::swap(&mut self.compare_select, &mut self.compare_candidate);
+            let active = if self.compare_active_candidate {
+                self.compare_candidate
+            } else {
+                self.compare_select
+            };
+            if let Some(id) = active {
+                self.make_active(id);
+            }
+        }
+    }
+    /// Promotes Compare's Candidate to Select and advances Candidate.
+    pub fn compare_make_select(&mut self) {
+        let Some(cand) = self.compare_candidate else {
+            return;
+        };
+        self.compare_select = Some(cand);
+        self.compare_candidate = self.navigate(cand, 1).or_else(|| self.navigate(cand, -1));
+        self.compare_active_candidate = false;
+        self.make_active(cand);
+    }
+    /// Cycles grid cell style (0 = Compact, 1 = Expanded, 2 = Minimal; `J`).
+    pub fn cycle_cell_style(&mut self) {
+        self.cell_style = (self.cell_style + 1) % 3;
+    }
+    /// Selects All Photographs (clears folder/collection/previous-import scope).
+    pub fn select_all_photographs(&mut self) {
+        self.selected_folders.clear();
+        self.filters.folder_scope = None;
+        self.filters.collection = None;
+        self.filters.previous_import = false;
+        self.filters.only_missing = false;
+        self.filter();
+    }
+    /// Selects Quick Collection if present in the catalog.
+    pub fn select_quick_collection(&mut self) {
+        if let Some(id) = self.quick() {
+            self.select_collection(id);
         }
     }
     /// The offline photo the Loupe shows that a stored preview can stand in for:

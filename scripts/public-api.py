@@ -35,9 +35,10 @@ APP_LISTING = ROOT / "crates/rawmakase-app/public-api.txt"
 # Budget ceiling for `rawmakase-app`'s owned public items; tightened to the
 # measured count (+ small cross-platform margin for OS-specific `platform`
 # items) so it acts as a ratchet as internal submodules narrow behind frontend
-# adapters. Bumped in macOS Native UI M1 for promoted `AppCore::bootstrap`,
-# `driver`/`FrontendHost`, `menu_core`, and `PreviewCoordinator`.
-APP_ITEM_BUDGET = 4260
+# adapters. Bumped in macOS Native UI M1 (4260) and M2A (4350) for promoted
+# headless Develop controllers (`app::develop::controllers`), zoom/region/scope
+# preview coordination, and Library Compare/Survey/cell-style helpers.
+APP_ITEM_BUDGET = 4350
 # A path into a crate under the library, as rustdoc prints a re-exported type.
 FOREIGN = re.compile(r"\b((?:rawmakase_(?!core\b)[a-z_]+|wgpu[a-z_]*)(?:::[A-Za-z0-9_]+)+)")
 FORBIDDEN_APP_API_PREFIXES = (

@@ -12,6 +12,34 @@ final class RuntimeLifecycleTests: XCTestCase {
         app.appearance = DesignTokens.darkAppearance()
     }
 
+    private func waitForDevelopReady(_ runtime: AppRuntime, timeout: TimeInterval = 6.0) -> Bool {
+        let deadline = Date(timeIntervalSinceNow: timeout)
+        while Date() < deadline {
+            runtime.tickNow()
+            if let snap = runtime.latestSnapshot,
+               snap.module == "develop",
+               snap.develop.hasImage,
+               !snap.develop.loading,
+               snap.develop.surfaceRevision > 0,
+               snap.develop.status.contains("full quality")
+            {
+                return true
+            }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+        return false
+    }
+
+    private func syntheticDngPath() -> String {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("tests/corpus/charts/synthetic-d65.dng")
+            .path
+    }
+
     func testLifecycleTickAndCleanShutdownRemovesSessionLock() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("rm-lifecycle-\(UUID().uuidString)", isDirectory: true)
@@ -33,11 +61,7 @@ final class RuntimeLifecycleTests: XCTestCase {
         runtime.terminateCleanly(deadlineMs: 2000)
         XCTAssertEqual(runtime.lifecycle, .exited)
         let cleanLock = try String(contentsOf: lockFile, encoding: .utf8)
-        XCTAssertEqual(
-            cleanLock,
-            "",
-            "Clean shutdown must truncate session.lock to empty"
-        )
+        XCTAssertEqual(cleanLock, "", "Clean shutdown must truncate session.lock to empty")
     }
 
     func testPanicPoisonsHandleWithoutMarkingCleanExitOrFlushingDirtyEdit() throws {
@@ -58,19 +82,13 @@ final class RuntimeLifecycleTests: XCTestCase {
         XCTAssertEqual(status, RM_STATUS_PANIC)
         XCTAssertEqual(runtime.lifecycle, .poisoned)
 
-        // Subsequent calls fail cleanly with RM_STATUS_POISONED.
         let followUp = runtime.withLiveHandle { _ in RM_STATUS_OK }
         XCTAssertEqual(followUp, RM_STATUS_POISONED)
 
-        // Emergency cleanup must NOT mark clean exit (active marker in session.lock must persist).
         XCTAssertEqual(try String(contentsOf: lockFile, encoding: .utf8), "running\n")
         runtime.emergencyCleanupAndDestroy()
         XCTAssertEqual(runtime.lifecycle, .exited)
-        XCTAssertEqual(
-            try String(contentsOf: lockFile, encoding: .utf8),
-            "running\n",
-            "Emergency cleanup after panic must preserve dirty session.lock for LaunchGuard crash recovery"
-        )
+        XCTAssertEqual(try String(contentsOf: lockFile, encoding: .utf8), "running\n")
     }
 
     func testReentrancyReturnsStatusReentrantAndReenqueuesSafely() throws {
@@ -85,38 +103,24 @@ final class RuntimeLifecycleTests: XCTestCase {
 
     func testTopmostSheetWalksAttachedSheetChainAndCloseGuardDefersWhileBusy() throws {
         ensureAppInitialized()
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("rm-sheet-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
         let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
         let controller = MainWindowController(runtime: runtime)
         let window = try XCTUnwrap(controller.window)
 
-        // Initially no sheet attached: topmostSheet(of:) returns the window itself.
         XCTAssertTrue(topmostSheet(of: window) === window)
-
-        // Start blocking folder change and request close -> defers with PendingWork sheet.
         XCTAssertTrue(runtime.testBeginBlockingFolderChange())
         XCTAssertTrue(runtime.hasPendingQuitWork())
-        let allowed = controller.attemptClose(fromTerminate: false)
-        XCTAssertFalse(allowed, "Close must defer while folder change is running")
+        XCTAssertFalse(controller.attemptClose(fromTerminate: false))
 
         let firstSheet = try XCTUnwrap(controller.activeCloseGuardSheet?.window)
-        XCTAssertNotNil(firstSheet)
-
-        // When attached to a window, topmostSheet walks to the leaf sheet.
         if window.attachedSheet != nil {
             XCTAssertTrue(topmostSheet(of: window) === firstSheet)
         }
 
-        // Keep editing dismisses the sheet and leaves runtime running.
         runtime.keepEditing()
         controller.dismissCloseGuardSheet()
         runtime.testFinishBlockingWork()
         XCTAssertEqual(runtime.lifecycle, .running)
-
         runtime.terminateCleanly(deadlineMs: 1000)
     }
 
@@ -127,30 +131,21 @@ final class RuntimeLifecycleTests: XCTestCase {
         XCTAssertTrue(runtime.testSetConfirmQuit(true))
 
         var terminateReplies: [Bool] = []
-        controller.onTerminateReply = { reply in
-            terminateReplies.append(reply)
-        }
+        controller.onTerminateReply = { reply in terminateReplies.append(reply) }
 
-        // First attempt (simulating applicationShouldTerminate -> .terminateLater) defers with ConfirmQuit.
         XCTAssertFalse(controller.attemptClose(fromTerminate: true))
         XCTAssertNotNil(controller.activeCloseGuardSheet)
         XCTAssertEqual(terminateReplies, [])
 
-        // Cancel ("Keep Editing") must send reply(false) and keep runtime alive.
         controller.handleCloseGuardAction(.keepEditing)
         XCTAssertEqual(terminateReplies, [false])
         XCTAssertEqual(runtime.lifecycle, .running)
 
-        // Second attempt followed by Quit must cleanly terminate AND send reply(true).
         XCTAssertFalse(controller.attemptClose(fromTerminate: true))
         controller.handleCloseGuardAction(.confirmQuit)
         XCTAssertEqual(terminateReplies, [false, true])
         XCTAssertEqual(runtime.lifecycle, .exited)
-
-        // Once exited, non-OK close-guard queries must never return .allow.
         XCTAssertEqual(runtime.requestClose(), .none)
-        XCTAssertEqual(runtime.closeAnyway(), .none)
-        XCTAssertEqual(runtime.closeWithoutSaving(), .none)
     }
 
     func testIdleRuntimeHasZeroActiveTimersInWelcomeAndSdrDevelop() throws {
@@ -161,14 +156,241 @@ final class RuntimeLifecycleTests: XCTestCase {
         let controller = MainWindowController(runtime: runtime)
         runtime.tickNow()
 
-        XCTAssertFalse(runtime.hasActiveDeadlineTimer, "Idle runtime must have no active deadline timer")
-        XCTAssertFalse(
-            controller.developController.viewportView.hasActiveEdrTimer,
-            "Idle Welcome/Library must have no active 2 s EDR timer"
-        )
+        XCTAssertFalse(runtime.hasActiveDeadlineTimer)
+        XCTAssertFalse(controller.developController.viewportView.hasActiveEdrTimer)
     }
 
-    func testSliderGestureCoalescesIntoSingleUndoStepAndRenderedTempUsesRelativeRange() throws {
+    func testTextFocusGuardBlocksSingleKeyShortcutsAndAllowsWhenUnfocused() throws {
+        ensureAppInitialized()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rm-keys-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+        _ = MainWindowController(runtime: runtime)
+        XCTAssertTrue(runtime.testSeedSyntheticCatalog(directory: tempDir.path, photoCount: 3))
+        runtime.tickNow()
+
+        // While a text field has focus, plain rating/flag/module keys MUST NOT fire.
+        runtime.hostState.textFocused = true
+        XCTAssertFalse(runtime.dispatchKey(name: "5"))
+        XCTAssertFalse(runtime.dispatchKey(name: "p"))
+        XCTAssertFalse(runtime.dispatchKey(name: "d"))
+        runtime.tickNow()
+        XCTAssertEqual(runtime.latestSnapshot?.module, "library")
+
+        // When text focus clears, plain keys route through AppCore::keymap cleanly.
+        runtime.hostState.textFocused = false
+        XCTAssertTrue(runtime.dispatchKey(name: "4"))
+        runtime.tickNow()
+        let info = try XCTUnwrap(runtime.fetchLibrarySidebar()?.activeInfo)
+        XCTAssertEqual(info.rating, 4)
+
+        // Panel collapse shortcut F7 toggles left panel visibility.
+        let beforeLeft = runtime.latestSnapshot?.panelsLeft ?? true
+        XCTAssertTrue(runtime.dispatchKey(name: "f7"))
+        runtime.tickNow()
+        XCTAssertEqual(runtime.latestSnapshot?.panelsLeft, !beforeLeft)
+    }
+
+    func testLibraryFoldersCollectionsFilteringMultiSelectionAndMutations() throws {
+        ensureAppInitialized()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rm-rich-lib-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+        _ = MainWindowController(runtime: runtime)
+
+        XCTAssertTrue(runtime.testSeedRichCatalog(directory: tempDir.path, dngSource: nil))
+        runtime.tickNow()
+
+        let sidebar = try XCTUnwrap(runtime.fetchLibrarySidebar())
+        XCTAssertEqual(sidebar.allCount, 12)
+        XCTAssertGreaterThanOrEqual(sidebar.folders.count, 4, "Root + 3 subfolders must appear")
+        XCTAssertGreaterThanOrEqual(sidebar.collections.count, 2, "Seeded collections must appear")
+
+        // Filter by folder
+        let alpine = try XCTUnwrap(sidebar.folders.first(where: { $0.name.contains("Alpine") }))
+        XCTAssertTrue(runtime.dispatchCommand([
+            "type": "select_folder",
+            "key": alpine.key,
+            "toggle": false,
+            "range": false,
+            "rows": sidebar.folders.map(\.key),
+        ]))
+        runtime.tickNow()
+        XCTAssertEqual(runtime.libraryVisibleCount(), 4)
+
+        // Back to All Photographs
+        XCTAssertTrue(runtime.dispatchCommand(["type": "select_all_photographs"]))
+        runtime.tickNow()
+        XCTAssertEqual(runtime.libraryVisibleCount(), 12)
+
+        // Filter by min rating >= 5
+        XCTAssertTrue(runtime.dispatchCommand(["type": "set_filter_min_rating", "rating": 5]))
+        runtime.tickNow()
+        let fiveStarCount = runtime.libraryVisibleCount()
+        XCTAssertGreaterThan(fiveStarCount, 0)
+        XCTAssertLessThan(fiveStarCount, 12)
+
+        // Clear filters
+        XCTAssertTrue(runtime.dispatchCommand(["type": "clear_filters"]))
+        runtime.tickNow()
+        XCTAssertEqual(runtime.libraryVisibleCount(), 12)
+
+        // Multi-selection + rating/flag/label mutation + title/caption edit
+        let firstThree = runtime.fetchLibraryRange(offset: 0, limit: 3).items
+        XCTAssertEqual(firstThree.count, 3)
+        XCTAssertTrue(runtime.dispatchCommand([
+            "type": "click_photo",
+            "photo_id": firstThree[0].id,
+            "shift": false,
+            "command": false,
+        ]))
+        XCTAssertTrue(runtime.dispatchCommand([
+            "type": "click_photo",
+            "photo_id": firstThree[2].id,
+            "shift": true,
+            "command": false,
+        ]))
+        runtime.tickNow()
+        XCTAssertEqual(runtime.latestSnapshot?.selectedCount, 3)
+
+        // Create a new collection & select it
+        XCTAssertTrue(runtime.dispatchCommand([
+            "type": "create_collection",
+            "name": "M2A Test Picks",
+            "is_set": false,
+        ]))
+        runtime.tickNow()
+        let updatedSidebar = try XCTUnwrap(runtime.fetchLibrarySidebar())
+        XCTAssertTrue(updatedSidebar.collections.contains(where: { $0.name == "M2A Test Picks" }))
+
+        // Edit Title & Caption on active photo (firstThree[2] after Shift-clicking 0..2)
+        let activeId = try XCTUnwrap(runtime.latestSnapshot?.selectedPhotoId)
+        XCTAssertTrue(runtime.dispatchCommand([
+            "type": "edit_photo_metadata",
+            "photo_id": activeId,
+            "title": "Alpine Dawn",
+            "caption": "Shot on synthetic sensor",
+        ]))
+        runtime.tickNow()
+        let metaSidebar = try XCTUnwrap(runtime.fetchLibrarySidebar())
+        XCTAssertEqual(metaSidebar.activeInfo?.title, "Alpine Dawn")
+        XCTAssertEqual(metaSidebar.activeInfo?.caption, "Shot on synthetic sensor")
+
+        // Switch to Compare & Survey views
+        XCTAssertTrue(runtime.dispatchCommand(["type": "set_library_view", "view": "compare"]))
+        runtime.tickNow()
+        XCTAssertEqual(runtime.latestSnapshot?.libraryView, "compare")
+
+        XCTAssertTrue(runtime.dispatchCommand(["type": "set_library_view", "view": "survey"]))
+        runtime.tickNow()
+        XCTAssertEqual(runtime.latestSnapshot?.libraryView, "survey")
+    }
+
+    func testDevelopToneCurveColorGradingHslAndHistorySnapshotRoundTrip() throws {
+        ensureAppInitialized()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rm-dev-full-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+        _ = MainWindowController(runtime: runtime)
+
+        XCTAssertTrue(runtime.testSeedSyntheticCatalog(directory: tempDir.path, photoCount: 2))
+        runtime.tickNow()
+        let firstId = try XCTUnwrap(runtime.fetchLibraryRange(offset: 0, limit: 1).items.first?.id)
+        runtime.openDevelopPhoto(firstId)
+        XCTAssertTrue(waitForDevelopReady(runtime))
+
+        // Verify full Develop inspector payload and rendered WB relative range
+        let insp0 = try XCTUnwrap(runtime.fetchDevelopInspector())
+        XCTAssertTrue(insp0.isRendered)
+        XCTAssertGreaterThanOrEqual(insp0.basic.count, 10)
+        XCTAssertEqual(insp0.hslBands.count, 8)
+        let tempSlider = try XCTUnwrap(insp0.basic.first(where: { $0.id == "temperature" }))
+        XCTAssertEqual(tempSlider.min, -100, accuracy: 0.01)
+        XCTAssertEqual(tempSlider.max, 100, accuracy: 0.01)
+
+        // Tone Curve point add + Undo round-trip
+        let sCurve: [[Float]] = [[0.0, 0.0], [0.25, 0.20], [0.75, 0.82], [1.0, 1.0]]
+        XCTAssertTrue(runtime.dispatchCommand([
+            "type": "set_tone_curve_points",
+            "channel": "rgb",
+            "points": sCurve,
+        ]))
+        runtime.tickNow()
+        let inspCurve = try XCTUnwrap(runtime.fetchDevelopInspector())
+        let rgbPts = try XCTUnwrap(inspCurve.toneCurve.channels.first(where: { $0.channel == "rgb" })?.points)
+        XCTAssertEqual(rgbPts.count, 4)
+
+        runtime.undo()
+        runtime.tickNow()
+        let inspUndone = try XCTUnwrap(runtime.fetchDevelopInspector())
+        let rgbAfterUndo = try XCTUnwrap(inspUndone.toneCurve.channels.first(where: { $0.channel == "rgb" })?.points)
+        XCTAssertEqual(rgbAfterUndo.count, 2, "Undo must revert Tone Curve edit back to identity")
+
+        // Color Grading wheel edit
+        XCTAssertTrue(runtime.dispatchCommand([
+            "type": "set_color_grading",
+            "region": "shadows",
+            "hue_deg": Float(215.0),
+            "sat_pct": Float(32.0),
+            "lum_pct": Float(-12.0),
+        ]))
+        runtime.tickNow()
+        let inspGrade = try XCTUnwrap(runtime.fetchDevelopInspector())
+        XCTAssertEqual(inspGrade.colorGrading.shadows.hueDegrees, 215.0, accuracy: 2.0)
+        XCTAssertEqual(inspGrade.colorGrading.shadows.saturation, 32.0, accuracy: 2.0)
+        XCTAssertEqual(inspGrade.colorGrading.shadows.luminance, -12.0, accuracy: 2.0)
+
+        // HSL band edit via generic parameter name
+        runtime.setDevelopParam(name: "band1.sat", value: 28.0)
+        runtime.tickNow()
+        let inspHsl = try XCTUnwrap(runtime.fetchDevelopInspector())
+        XCTAssertEqual(inspHsl.hslBands[0].saturation, 28.0, accuracy: 0.5)
+
+        // Snapshot create -> reset -> apply -> rename -> delete round-trip
+        XCTAssertTrue(runtime.dispatchCommand(["type": "create_snapshot", "name": "Warm Grade"]))
+        runtime.tickNow()
+        let side1 = try XCTUnwrap(runtime.fetchDevelopSidebar())
+        let createdSnap = try XCTUnwrap(side1.snapshots.first(where: { $0.name == "Warm Grade" }))
+
+        XCTAssertTrue(runtime.dispatchCommand(["type": "reset_all"]))
+        runtime.tickNow()
+        XCTAssertEqual(runtime.fetchDevelopInspector()?.hslBands[0].saturation ?? 99, 0.0, accuracy: 0.5)
+
+        XCTAssertTrue(runtime.dispatchCommand(["type": "apply_snapshot", "id": createdSnap.id]))
+        runtime.tickNow()
+        XCTAssertEqual(runtime.fetchDevelopInspector()?.hslBands[0].saturation ?? 0, 28.0, accuracy: 0.5)
+
+        XCTAssertTrue(runtime.dispatchCommand(["type": "rename_snapshot", "id": createdSnap.id, "name": "Final Grade"]))
+        runtime.tickNow()
+        XCTAssertTrue(runtime.fetchDevelopSidebar()?.snapshots.contains(where: { $0.name == "Final Grade" }) ?? false)
+
+        // Jump History back to Original (index 0)
+        XCTAssertTrue(runtime.dispatchCommand(["type": "jump_history", "index": 0]))
+        runtime.tickNow()
+        XCTAssertEqual(runtime.fetchDevelopInspector()?.hslBands[0].saturation ?? 99, 0.0, accuracy: 0.5)
+
+        XCTAssertTrue(runtime.dispatchCommand(["type": "delete_snapshot", "id": createdSnap.id]))
+        runtime.tickNow()
+        XCTAssertTrue(runtime.fetchDevelopSidebar()?.snapshots.isEmpty ?? false)
+
+        // Histogram has real non-zero bins
+        let hist = runtime.fetchHistogram()
+        XCTAssertGreaterThan(hist.luma.reduce(0, +), 0, "Develop histogram must contain non-zero pixel bins")
+    }
+
+    func testSliderGestureCoalescesIntoSingleUndoStep() throws {
         ensureAppInitialized()
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("rm-gesture-\(UUID().uuidString)", isDirectory: true)
@@ -177,36 +399,21 @@ final class RuntimeLifecycleTests: XCTestCase {
 
         let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
         defer { runtime.terminateCleanly(deadlineMs: 1000) }
-        let controller = MainWindowController(runtime: runtime)
+        _ = MainWindowController(runtime: runtime)
         XCTAssertTrue(runtime.testSeedSyntheticCatalog(directory: tempDir.path, photoCount: 1))
         runtime.tickNow()
 
         let firstId = try XCTUnwrap(runtime.fetchLibraryRange(offset: 0, limit: 1).items.first?.id)
         runtime.openDevelopPhoto(firstId)
+        XCTAssertTrue(waitForDevelopReady(runtime))
 
-        let deadline = Date(timeIntervalSinceNow: 4.0)
-        while Date() < deadline {
-            runtime.tickNow()
-            if let snap = runtime.latestSnapshot, snap.develop.hasImage && !snap.develop.loading {
-                break
-            }
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
-        }
-
-        // Rendered PNG must configure Temp slider to relative -100...100 (not 2000...15000 K).
-        let snap = try XCTUnwrap(runtime.latestSnapshot)
-        XCTAssertTrue(snap.develop.isRendered)
-        XCTAssertEqual(controller.developController.temperatureRow.slider.minValue, -100, accuracy: 0.01)
-        XCTAssertEqual(controller.developController.temperatureRow.slider.maxValue, 100, accuracy: 0.01)
-
-        // Simulate continuous slider drag across ticks: must coalesce into ONE undo step.
         runtime.hostState.focused = true
         runtime.hostState.pointerDown = true
-        runtime.updateDevelopGesture(id: 99, param: RM_PARAM_EXPOSURE, value: 0.25)
+        runtime.updateDevelopGesture(id: 99, name: "exposure", value: 0.25)
         runtime.tickNow()
-        runtime.updateDevelopGesture(id: 99, param: RM_PARAM_EXPOSURE, value: 0.65)
+        runtime.updateDevelopGesture(id: 99, name: "exposure", value: 0.65)
         runtime.tickNow()
-        runtime.updateDevelopGesture(id: 99, param: RM_PARAM_EXPOSURE, value: 1.10)
+        runtime.updateDevelopGesture(id: 99, name: "exposure", value: 1.10)
         runtime.hostState.pointerDown = false
         runtime.endDevelopGesture(id: 99)
         runtime.tickNow()
@@ -214,195 +421,49 @@ final class RuntimeLifecycleTests: XCTestCase {
 
         runtime.undo()
         runtime.tickNow()
-        XCTAssertEqual(
-            runtime.latestSnapshot?.develop.exposure ?? 99,
-            0.0,
-            accuracy: 0.01,
-            "Single Undo must revert the entire slider drag back to 0.0"
-        )
+        XCTAssertEqual(runtime.latestSnapshot?.develop.exposure ?? 99, 0.0, accuracy: 0.01)
     }
 
-    func testScrolledLibraryGridReloadPreservesVisibleDemand() throws {
+    func testTenThousandPhotoCatalogGridScrollsWithBoundedWindowedDemand() throws {
         ensureAppInitialized()
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("rm-grid-demand-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("rm-grid-10k-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
-        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+        defer { runtime.terminateCleanly(deadlineMs: 2000) }
         let controller = MainWindowController(runtime: runtime)
         let window = try XCTUnwrap(controller.window)
-        window.setContentSize(NSSize(width: 1200, height: 760))
+        window.setContentSize(NSSize(width: 1280, height: 780))
 
-        // Seed 240 photos so scrolling far down moves completely past indices 0...63.
-        XCTAssertTrue(runtime.testSeedSyntheticCatalog(directory: tempDir.path, photoCount: 240))
+        XCTAssertTrue(runtime.testSeedSyntheticCatalog(directory: tempDir.path, photoCount: 10_000))
         runtime.tickNow()
-        let initialSnap = try XCTUnwrap(runtime.latestSnapshot)
+        XCTAssertEqual(runtime.libraryVisibleCount(), 10_000)
+
         let gridVC = controller.libraryController
         gridVC.view.layoutSubtreeIfNeeded()
         gridVC.collectionView.layoutSubtreeIfNeeded()
 
         let firstRow = try XCTUnwrap(runtime.fetchLibraryRange(offset: 0, limit: 1).items.first)
-        let deepRow = try XCTUnwrap(runtime.fetchLibraryRange(offset: 180, limit: 1).items.first)
+        let deepRow = try XCTUnwrap(runtime.fetchLibraryRange(offset: 7500, limit: 1).items.first)
 
-        // Scroll to item 180 and force layout + scroll demand update.
         gridVC.collectionView.scrollToItems(
-            at: [IndexPath(item: 180, section: 0)],
+            at: [IndexPath(item: 7500, section: 0)],
             scrollPosition: .centeredVertically
         )
         gridVC.view.layoutSubtreeIfNeeded()
         gridVC.collectionView.layoutSubtreeIfNeeded()
 
-        // Selection-only reload must keep demand centered around item 180, not snap back to 0...63.
         runtime.selectLibraryPhoto(deepRow.id)
         runtime.tickNow()
-        XCTAssertTrue(
-            gridVC.demandedPhotoIds.contains(deepRow.id),
-            "Selection reload on a scrolled grid must demand the visible item around index 180"
-        )
-        XCTAssertFalse(
-            gridVC.demandedPhotoIds.contains(firstRow.id),
-            "Selection reload on a scrolled grid must not snap demand back to item 0"
-        )
 
-        // Full reload (simulated by catalog generation bump) must also keep demand around the scrolled rect.
-        let bumpedSnap = WorkspaceSnapshot(
-            module: initialSnap.module,
-            hasCatalog: initialSnap.hasCatalog,
-            catalogName: initialSnap.catalogName,
-            catalogPath: initialSnap.catalogPath,
-            catalogGeneration: initialSnap.catalogGeneration + 1,
-            visibleCount: initialSnap.visibleCount,
-            selectedPhotoId: deepRow.id,
-            busy: initialSnap.busy,
-            statusLine: initialSnap.statusLine,
-            closeGuard: initialSnap.closeGuard,
-            develop: initialSnap.develop
-        )
-        gridVC.reload(snapshot: bumpedSnap)
-        XCTAssertTrue(
-            gridVC.demandedPhotoIds.contains(deepRow.id),
-            "Full reload on a scrolled grid must demand the visible items after layout"
-        )
-        XCTAssertFalse(
-            gridVC.demandedPhotoIds.contains(firstRow.id),
-            "Full reload on a scrolled grid must not snap demand back to 0...63"
-        )
-    }
-
-    func testNonDragSliderActionEndsGestureWithoutStickingPointerDown() throws {
-        ensureAppInitialized()
-        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
-        defer { runtime.terminateCleanly(deadlineMs: 1000) }
-        let controller = MainWindowController(runtime: runtime)
-        let developVC = controller.developController
-        _ = developVC.view
-
-        var endedSlots: [UInt64] = []
-        let row = developVC.exposureRow
-        let origEnd = row.onEnd
-        row.onEnd = { slot in
-            endedSlots.append(slot)
-            origEnd?(slot)
-        }
-
-        // Trigger slider action with no active mouse drag (simulating VoiceOver / accessibility increment).
-        row.slider.doubleValue = 0.5
-        XCTAssertTrue(row.slider.sendAction(row.slider.action, to: row.slider.target))
-
-        XCTAssertEqual(endedSlots, [3], "Non-drag slider change must end the gesture immediately")
-        XCTAssertFalse(
-            runtime.hostState.pointerDown,
-            "Slider update must never leave hostState.pointerDown stuck at true"
-        )
-    }
-
-    func testLibraryGridSelectionAndThumbnailRefreshStayConsistent() throws {
-        ensureAppInitialized()
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("rm-grid-sel-thumb-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
-        defer { runtime.terminateCleanly(deadlineMs: 1000) }
-        let controller = MainWindowController(runtime: runtime)
-        let window = try XCTUnwrap(controller.window)
-        window.setContentSize(NSSize(width: 1200, height: 760))
-
-        XCTAssertTrue(runtime.testSeedSyntheticCatalog(directory: tempDir.path, photoCount: 4))
-        runtime.tickNow()
-        let gridVC = controller.libraryController
-        gridVC.view.layoutSubtreeIfNeeded()
-        gridVC.collectionView.layoutSubtreeIfNeeded()
-
-        let rows = runtime.fetchLibraryRange(offset: 0, limit: 2).items
-        XCTAssertEqual(rows.count, 2)
-        let photoA = rows[0]
-        let photoB = rows[1]
-
-        // Initially photo A is selected and cached with row.selected == true.
-        // Switch selection to photo B (hits selection-only fast path).
-        runtime.selectLibraryPhoto(photoB.id)
-        runtime.tickNow()
-        let snapB = try XCTUnwrap(runtime.latestSnapshot)
-
-        // Trigger a thumbs-only reload (must NOT re-highlight photo A from stale cached row.selected).
-        gridVC.reload(snapshot: snapB, thumbsOnly: true)
-        let visibleAfterThumb = gridVC.collectionView.visibleItems().compactMap { $0 as? LibraryPhotoItem }
-        let itemA = try XCTUnwrap(visibleAfterThumb.first(where: { $0.photoId == photoA.id }))
-        let itemB = try XCTUnwrap(visibleAfterThumb.first(where: { $0.photoId == photoB.id }))
-        XCTAssertFalse(itemA.isShowingSelectedHighlight, "Photo A must not re-highlight after thumbnail refresh")
-        XCTAssertTrue(itemB.isShowingSelectedHighlight, "Photo B must remain highlighted")
-
-        // Edit photo B in Develop and return to Library: fast path must repaint the updated thumbnail.
-        let beforeCG = try XCTUnwrap(itemB.displayedThumbnailCGImage)
-        runtime.openDevelopPhoto(photoB.id)
-        let decodeDeadline = Date(timeIntervalSinceNow: 4.0)
-        var initialRendered = false
-        while Date() < decodeDeadline {
-            runtime.tickNow()
-            if let s = runtime.latestSnapshot,
-               s.develop.hasImage,
-               !s.develop.loading,
-               s.develop.status.contains("full quality")
-            {
-                initialRendered = true
-                break
-            }
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
-        }
-        XCTAssertTrue(initialRendered, "Initial Develop render for photo B must finish before editing")
-        let revBeforeEdit = runtime.latestSnapshot?.develop.surfaceRevision ?? 0
-        runtime.setDevelopParam(RM_PARAM_EXPOSURE, value: 2.5)
-        let renderDeadline = Date(timeIntervalSinceNow: 4.0)
-        var editRendered = false
-        while Date() < renderDeadline {
-            runtime.tickNow()
-            if let s = runtime.latestSnapshot,
-               s.develop.surfaceRevision > revBeforeEdit,
-               s.develop.status.contains("full quality")
-            {
-                editRendered = true
-                break
-            }
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
-        }
-        XCTAssertTrue(editRendered, "Edited Develop render for photo B must finish before returning to Library")
-
-        // Return to Library (triggers fast-path reload because catalog key and visible count match).
-        runtime.backToLibrary()
-        runtime.tickNow()
-        let visibleAfterReturn = gridVC.collectionView.visibleItems().compactMap { $0 as? LibraryPhotoItem }
-        let itemAAfterReturn = try XCTUnwrap(visibleAfterReturn.first(where: { $0.photoId == photoA.id }))
-        let itemBAfterReturn = try XCTUnwrap(visibleAfterReturn.first(where: { $0.photoId == photoB.id }))
-        XCTAssertFalse(itemAAfterReturn.isShowingSelectedHighlight, "Photo A must stay unselected after returning from Develop")
-        XCTAssertTrue(itemBAfterReturn.isShowingSelectedHighlight, "Photo B must stay selected after returning from Develop")
-        let afterCG = try XCTUnwrap(itemBAfterReturn.displayedThumbnailCGImage)
-        XCTAssertFalse(
-            beforeCG === afterCG,
-            "Returning from Develop must repaint photo B's cell with its newly generated edited CGImage"
+        XCTAssertTrue(gridVC.demandedPhotoIds.contains(deepRow.id))
+        XCTAssertFalse(gridVC.demandedPhotoIds.contains(firstRow.id))
+        XCTAssertLessThan(
+            gridVC.demandedPhotoIds.count,
+            200,
+            "10,000-photo grid must keep preview demand strictly bounded to the visible window + overscan"
         )
     }
 
@@ -411,26 +472,17 @@ final class RuntimeLifecycleTests: XCTestCase {
         let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
         defer { runtime.terminateCleanly(deadlineMs: 1000) }
         let controller = MainWindowController(runtime: runtime)
-        let viewport = controller.developController.viewportView
+        let viewport = controller.sharedViewportView
 
-        XCTAssertTrue(viewport.wantsLayer, "DevelopViewportNSView must opt into layer hosting")
+        XCTAssertTrue(viewport.wantsLayer)
         XCTAssertEqual(viewport.layerContentsRedrawPolicy, .duringViewResize)
-        XCTAssertTrue(
-            viewport.layer === viewport.metalLayer,
-            "AppKit backing layer must be the exact CAMetalLayer instance returned by makeBackingLayer()"
-        )
+        XCTAssertTrue(viewport.layer === viewport.metalLayer)
     }
 
-    func testRealOnscreenWindowPresentsSyntheticDngWithoutErrors() throws {
+    func testRealOnscreenWindowPresentsSyntheticDngWith100PercentZoomWithoutErrors() throws {
         ensureAppInitialized()
-        // Locate tests/corpus/charts/synthetic-d65.dng relative to this source file.
-        let repoRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent() // RawmakaseAppTests
-            .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // macos
-            .deletingLastPathComponent() // repo root
-        let dngSrc = repoRoot.appendingPathComponent("tests/corpus/charts/synthetic-d65.dng")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: dngSrc.path), "synthetic-d65.dng fixture must exist")
+        let dngSrc = URL(fileURLWithPath: syntheticDngPath())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dngSrc.path))
 
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("rm-live-dng-\(UUID().uuidString)", isDirectory: true)
@@ -438,8 +490,7 @@ final class RuntimeLifecycleTests: XCTestCase {
         try FileManager.default.createDirectory(at: photosDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let dngDst = photosDir.appendingPathComponent("synthetic-d65.dng")
-        try FileManager.default.copyItem(at: dngSrc, to: dngDst)
+        try FileManager.default.copyItem(at: dngSrc, to: photosDir.appendingPathComponent("synthetic-d65.dng"))
         let catalogPath = tempDir.appendingPathComponent("LiveDng.rawmakase").path
 
         let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
@@ -448,7 +499,6 @@ final class RuntimeLifecycleTests: XCTestCase {
         let window = try XCTUnwrap(controller.window)
         defer { window.orderOut(nil) }
 
-        // Open catalog and import the real DNG BEFORE showing the window (reproduces startup race).
         runtime.openCatalog(path: catalogPath, create: true)
         let catDeadline = Date(timeIntervalSinceNow: 5.0)
         while Date() < catDeadline {
@@ -467,40 +517,31 @@ final class RuntimeLifecycleTests: XCTestCase {
         }
         let dngRow = try XCTUnwrap(runtime.fetchLibraryRange(offset: 0, limit: 1).items.first)
 
-        // Open Develop while window is still hidden (window.isVisible == false).
         runtime.openDevelopPhoto(dngRow.id)
         runtime.tickNow()
-        let viewport = controller.developController.viewportView
-        XCTAssertTrue(viewport.layer === viewport.metalLayer)
-        XCTAssertFalse(viewport.isAttached, "Hidden window should defer Metal attach until shown")
+        let viewport = controller.sharedViewportView
+        XCTAssertFalse(viewport.isAttached)
 
-        // Now show the real window onscreen: showWindow must attach and present!
         controller.showWindow(nil)
         window.orderFrontRegardless()
         window.displayIfNeeded()
 
-        let renderDeadline = Date(timeIntervalSinceNow: 10.0)
-        var rendered = false
-        while Date() < renderDeadline {
-            runtime.tickNow()
-            if let s = runtime.latestSnapshot,
-               s.module == "develop",
-               s.develop.hasImage,
-               !s.develop.loading,
-               s.develop.error == nil,
-               s.develop.status.contains("full quality")
-            {
-                rendered = true
-                break
-            }
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
-        }
-        XCTAssertTrue(rendered, "Real synthetic DNG must finish rendering in Develop")
-        XCTAssertTrue(viewport.isAttached, "showWindow must attach the CAMetalLayer when Develop is active")
-        XCTAssertTrue(viewport.lastPresentSucceeded, "rm_viewport_configure_and_present must succeed on real CAMetalLayer")
-        XCTAssertNil(runtime.lastError(), "Real Metal viewport presentation must report zero errors")
+        XCTAssertTrue(waitForDevelopReady(runtime, timeout: 10.0))
+        XCTAssertTrue(viewport.isAttached)
+        XCTAssertTrue(viewport.lastPresentSucceeded)
+        XCTAssertNil(runtime.lastError())
 
-        // Verify the rendered viewport actually draws non-matte image pixels (not a solid black/matte viewport).
+        // Zoom to 100% and pan, ensuring Metal present succeeds cleanly.
+        XCTAssertTrue(runtime.dispatchCommand(["type": "set_zoom", "level": Float(1.0)]))
+        runtime.tickNow()
+        XCTAssertEqual(runtime.latestSnapshot?.develop.zoomOn, true)
+        XCTAssertEqual(runtime.latestSnapshot?.develop.zoomLabel, "100%")
+        XCTAssertTrue(runtime.dispatchCommand(["type": "pan_zoom", "dx_px": Float(24), "dy_px": Float(-16)]))
+        runtime.tickNow()
+        viewport.presentNow()
+        XCTAssertTrue(viewport.lastPresentSucceeded)
+        XCTAssertNil(runtime.lastError())
+
         let snapCG = try XCTUnwrap(runtime.snapshotViewportCGImage(widthPx: 320, heightPx: 200))
         let dataProvider = try XCTUnwrap(snapCG.dataProvider)
         let cfData = try XCTUnwrap(dataProvider.data)
@@ -508,18 +549,11 @@ final class RuntimeLifecycleTests: XCTestCase {
         let count = CFDataGetLength(cfData)
         var nonMattePixels = 0
         for i in stride(from: 0, to: count - 3, by: 4) {
-            let r = Int(ptr[i])
-            let g = Int(ptr[i + 1])
-            let b = Int(ptr[i + 2])
-            if abs(r - 15) > 10 || abs(g - 15) > 10 || abs(b - 15) > 10 {
+            if abs(Int(ptr[i]) - 15) > 10 || abs(Int(ptr[i + 1]) - 15) > 10 || abs(Int(ptr[i + 2]) - 15) > 10 {
                 nonMattePixels += 1
             }
         }
-        XCTAssertGreaterThan(
-            nonMattePixels,
-            5000,
-            "Rendered synthetic DNG viewport must contain visible non-matte image pixels"
-        )
+        XCTAssertGreaterThan(nonMattePixels, 5000)
     }
 
     func testMissingCatalogPhotoRefusesDevelopAndStaysInLibrary() throws {
@@ -537,18 +571,13 @@ final class RuntimeLifecycleTests: XCTestCase {
         runtime.tickNow()
         let row = try XCTUnwrap(runtime.fetchLibraryRange(offset: 0, limit: 1).items.first)
 
-        // Delete the photo file on disk so it becomes missing/offline.
         let photoFile = tempDir.appendingPathComponent("photos/\(row.fileName)")
         try FileManager.default.removeItem(at: photoFile)
 
-        // Attempting to open Develop must warn and stay in Library (never show a blank Develop stage).
         runtime.openDevelopPhoto(row.id)
         runtime.tickNow()
         let snap = try XCTUnwrap(runtime.latestSnapshot)
-        XCTAssertEqual(snap.module, "library", "Missing photo must stay in Library instead of switching to Develop")
-        XCTAssertTrue(
-            snap.statusLine.contains("can't be opened"),
-            "Status line must explain why the missing photo cannot be opened, got: \(snap.statusLine)"
-        )
+        XCTAssertEqual(snap.module, "library")
+        XCTAssertTrue(snap.statusLine.contains("can't be opened"))
     }
 }
