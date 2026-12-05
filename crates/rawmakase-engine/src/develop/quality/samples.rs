@@ -22,6 +22,18 @@ pub fn recovered(im: &CameraImage, cancel: Cancel<'_>) -> Result<Arc<CameraImage
     });
     Ok(im.recovered.get_or_init(|| recovered).clone())
 }
+/// The image every stage of a render of `r` starts from: the [`recovered`] image,
+/// with Infrared Dust Removal's healing when `r` asks for it and the photo has an
+/// infrared plane (`retouch::infrared`), which is kept with the recovered image. The
+/// same image as [`recovered`]'s otherwise.
+pub(crate) fn source_recovered(
+    im: &CameraImage,
+    r: &Recipe,
+    cancel: Cancel<'_>,
+) -> Result<Arc<CameraImage>> {
+    let recovered = recovered(im, cancel)?;
+    develop::retouch::infrared::cleaned(&recovered, &r.infrared_dust, cancel)
+}
 /// `image` with its highlight-recovered image made, which [`recovered`] then returns,
 /// the two holding one buffer between them: for whoever owns a decode before it
 /// is shared. Highlights are recovered in the decode's own buffer, which becomes
@@ -98,7 +110,7 @@ pub(crate) fn retouched_with_backend(
     backend: Option<&mut develop::preview_renderer::Backend>,
     keep_resident: bool,
 ) -> Result<Retouched> {
-    let recovered = recovered(im, cancel)?;
+    let recovered = source_recovered(im, r, cancel)?;
     let ops = develop::retouch::Retouching::of(r);
     let denoise = r.denoise_with(ai.filter(|a| a.fits(im)));
     let (base, image) = match cache {

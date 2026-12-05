@@ -659,7 +659,7 @@ impl ExportBackend {
         // Prepare highlight recovery and optional AI Denoise blend on CPU (neither mutates
         // `image`). Color NR, Luminance NR, measurement box-reduction and Texture run on
         // the GPU inside `execute_on_gpu` so fallback never duplicates pyramid work.
-        let recovered = quality::recovered(image, cancel)?;
+        let recovered = quality::source_recovered(image, r, cancel)?;
         cancel.check("Render superseded")?;
 
         let denoise = r.denoise_with(ai.filter(|a| a.fits(image)));
@@ -820,7 +820,7 @@ impl ExportBackend {
         base.sharpening = 0.;
         base.validate()?;
 
-        let recovered = quality::recovered(scene_img, cancel)?;
+        let recovered = quality::source_recovered(scene_img, r, cancel)?;
         cancel.check("Render superseded")?;
 
         let denoise = r.denoise_with(effective_ai.filter(|a| a.fits(scene_img)));
@@ -1012,7 +1012,7 @@ impl ExportBackend {
         base_sdr.sharpening = 0.;
         base_sdr.validate()?;
 
-        let recovered = quality::recovered(image, cancel)?;
+        let recovered = quality::source_recovered(image, r_sdr, cancel)?;
         cancel.check("Render superseded")?;
         let ai_base = match hdr_denoise.as_ref().and_then(|d| d.ai.as_ref()) {
             Some(ai_blend) => ai_blend.apply(&recovered),
