@@ -36,6 +36,8 @@ pub(in crate::app) struct RetouchTool {
     /// Visualize Spots (A) and its threshold.
     pub(in crate::app) visualize: bool,
     pub(in crate::app) threshold: f32,
+    /// Infrared Dust Removal's Show Detected Dust: the view's, not the photo's.
+    pub(in crate::app) show_dust: bool,
     drag: Drag,
     /// Sources already offered for the selected spot, so `/` moves on to new ones.
     tried: TriedSources,
@@ -51,6 +53,7 @@ impl Default for RetouchTool {
             hide_pins: false,
             visualize: false,
             threshold: 0.5,
+            show_dust: false,
             drag: Drag::None,
             tried: TriedSources::default(),
             generator: None,
@@ -273,6 +276,21 @@ impl Editor {
             }
             if !tool.hide_pins {
                 overlay::pin(&painter, to_screen(op.pin()), selected);
+            }
+        }
+        // Infrared Dust Removal's regions, where the photo's last render found them.
+        if !generating && tool.show_dust && recipe.infrared_dust.enabled {
+            match crate::develop::retouch::infrared::found(&im, &recipe.infrared_dust) {
+                Some(found) => crate::app::develop::tools::infrared_dust::draw_regions(
+                    &painter,
+                    &found,
+                    to_screen,
+                    radius_on_screen,
+                ),
+                // Still being found: shown once the render has it.
+                None => ui
+                    .ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(250)),
             }
         }
         if let Drag::Stroke(stroke) = &tool.drag {
@@ -703,6 +721,7 @@ impl Editor {
                 self.ai_controls(ui, &offer, why);
             }
         } else {
+            self.infrared_dust_section(ui);
             control_label(ui, "Mode", |ui| {
                 // What a stroke now makes, or the selected spot's mode, which
                 // Mode changes.
