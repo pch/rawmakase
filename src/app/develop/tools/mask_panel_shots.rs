@@ -1,0 +1,425 @@
+//! Shots of the Masking drawer in the states people meet ([`crate::app::ui::shots`]).
+use crate::app::Editor;
+use crate::app::develop::state::Tool;
+use crate::app::ui::shots;
+use crate::model::masks::{MaskComponent, MaskGroup, MaskOp, MaskShape};
+use eframe::egui;
+
+/// The adjustments panel's usual width, less its frame.
+const WIDTH: f32 = 320.;
+
+fn brush() -> MaskComponent {
+    MaskComponent::new(MaskShape::Brush { strokes: vec![] })
+}
+fn linear() -> MaskComponent {
+    MaskComponent::new(MaskShape::Linear {
+        from: [0.5, 0.2],
+        to: [0.5, 0.6],
+    })
+}
+fn radial() -> MaskComponent {
+    MaskComponent::new(MaskShape::Radial {
+        center: [0.5, 0.5],
+        radii: [0.2, 0.3],
+        angle: 0.,
+        feather: 0.5,
+    })
+}
+fn luminance() -> MaskComponent {
+    MaskComponent::new(MaskShape::LuminanceRange {
+        low: 0.5,
+        high: 1.,
+        falloff: [0.15, 0.],
+    })
+}
+fn color_range() -> MaskComponent {
+    MaskComponent::new(MaskShape::ColorRange {
+        samples: vec![crate::model::masks::ColorSample::Point([0.7, 0.05, 0.08])],
+        amount: 0.5,
+    })
+}
+fn group(name: &str, components: Vec<MaskComponent>) -> MaskGroup {
+    MaskGroup {
+        name: name.into(),
+        components,
+        ..Default::default()
+    }
+}
+/// The usual photo's masks: a brushed face with a gradient taken out, a sky
+/// and a vignette, the last hidden.
+fn masks() -> Vec<MaskGroup> {
+    let mut minus = linear();
+    minus.op = MaskOp::Subtract;
+    let mut vignette = group("Vignette", vec![radial()]);
+    vignette.hidden = true;
+    vec![
+        group("Face", vec![brush(), minus]),
+        group(
+            "Bright sky",
+            vec![linear(), {
+                let mut l = luminance();
+                l.op = MaskOp::Intersect;
+                l
+            }],
+        ),
+        vignette,
+    ]
+}
+fn drawer(name: &str, height: f32, setup: impl FnOnce(&mut Editor)) {
+    drawer_after(name, height, setup, |_| {});
+}
+/// Draws the Masking drawer inside a fixed-height panel matching Develop's
+/// right-hand adjustments panel.
+fn draw_drawer(e: &mut Editor, ctx: &egui::Context, height: f32) {
+    let fill = crate::app::ui::theme::palette(ctx).tone(crate::app::ui::design::Tone::WINDOW);
+    egui::Area::new(egui::Id::new("shot-panel"))
+        .fixed_pos(egui::Pos2::ZERO)
+        .show(ctx, |ui| {
+            egui::Frame::side_top_panel(&ctx.global_style())
+                .fill(fill)
+                .show(ui, |ui| {
+                    let size = egui::Vec2::new(WIDTH, height);
+                    ui.set_min_size(size);
+                    ui.set_max_size(size);
+                    // As the adjustments panel holds a drawer.
+                    let _side = crate::app::ui::widgets::SectionSide::enter(
+                        ui,
+                        crate::app::ui::widgets::SectionGroup::DevelopRight,
+                    );
+                    let _labels = crate::app::ui::widgets::LabelColumn::enter(
+                        ui,
+                        crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+                    );
+                    e.tool_drawer(ui);
+                    e.reconcile_view();
+                });
+        });
+}
+/// As [`drawer`], once `act` has driven it, as by clicking a menu open.
+fn drawer_after(
+    name: &str,
+    height: f32,
+    setup: impl FnOnce(&mut Editor),
+    act: impl FnOnce(&mut egui_kittest::Harness<'_, Option<Editor>>),
+) {
+    shots::shot_after(
+        name,
+        egui::Vec2::new(WIDTH + 20., height),
+        |e, _| {
+            e.core.module = crate::app::Module::Develop;
+            e.view.set_tool(Tool::Mask);
+            setup(e);
+        },
+        move |e, ctx| draw_drawer(e, ctx, height),
+        act,
+    );
+}
+
+#[test]
+fn shots_mask_panel() {
+    drawer("mask-panel-empty", 360., |_| {});
+    drawer("mask-panel-brush", 1250., |e| {
+        e.core.document.edit.setup_mut().masks = masks();
+        e.select_mask(Some(0), Some(0));
+    });
+    drawer("mask-panel-brush-erase", 1250., |e| {
+        e.core.document.edit.setup_mut().masks = masks();
+        e.select_mask(Some(0), Some(0));
+        e.view.masking.set_brush(2);
+    });
+    drawer("mask-panel-subtracted-gradient", 1150., |e| {
+        e.core.document.edit.setup_mut().masks = masks();
+        e.select_mask(Some(0), Some(1));
+    });
+    drawer("mask-panel-luminance", 1250., |e| {
+        e.core.document.edit.setup_mut().masks = masks();
+        e.select_mask(Some(1), Some(1));
+    });
+    // Luminance range with a midtone band and independent falloff on both sides.
+    drawer("mask-panel-luminance-midtones", 640., |e| {
+        let mid = MaskComponent::new(MaskShape::LuminanceRange {
+            low: 0.35,
+            high: 0.72,
+            falloff: [0.15, 0.12],
+        });
+        e.core.document.edit.setup_mut().masks = vec![group("Midtones", vec![mid])];
+        e.select_mask(Some(0), Some(0));
+    });
+    // Zero falloff and narrow range: range grips and falloff pins stay distinct.
+    drawer("mask-panel-luminance-hard-edge", 640., |e| {
+        let hard = MaskComponent::new(MaskShape::LuminanceRange {
+            low: 0.42,
+            high: 0.58,
+            falloff: [0., 0.],
+        });
+        e.core.document.edit.setup_mut().masks = vec![group("Hard band", vec![hard])];
+        e.select_mask(Some(0), Some(0));
+    });
+    // A mask of one part, as most are.
+    drawer("mask-panel-single-gradient", 900., |e| {
+        e.core.document.edit.setup_mut().masks = vec![group("", vec![linear()])];
+        e.select_mask(Some(0), Some(0));
+    });
+    drawer("mask-panel-single-brush", 1150., |e| {
+        e.core.document.edit.setup_mut().masks = vec![group("", vec![brush()])];
+        e.select_mask(Some(0), Some(0));
+    });
+    drawer("mask-panel-none-selected", 500., |e| {
+        e.core.document.edit.setup_mut().masks = masks();
+        e.select_mask(None, None);
+    });
+    let sky_without_red = |e: &mut Editor| {
+        let mut minus = color_range();
+        minus.op = MaskOp::Subtract;
+        e.core.document.edit.setup_mut().masks = vec![group("Sky", vec![linear(), minus])];
+    };
+    drawer("mask-panel-subtracted-color-range", 1300., |e| {
+        sky_without_red(e);
+        e.select_mask(Some(0), Some(1));
+    });
+    drawer("mask-panel-gradient-part", 1300., |e| {
+        sky_without_red(e);
+        e.select_mask(Some(0), Some(0));
+    });
+    drawer("mask-panel-long-names", 520., |e| {
+        let mut masks = masks();
+        masks[0].name = "Face and hands of the woman on the left, warmer".into();
+        masks[2].name = "A vignette with a very long name that goes on".into();
+        e.core.document.edit.setup_mut().masks = masks;
+        e.select_mask(Some(0), Some(0));
+    });
+    drawer("mask-panel-renaming", 520., |e| {
+        e.core.document.edit.setup_mut().masks = masks();
+        e.select_mask(Some(1), Some(0));
+        let id = e.core.document.edit.mask_id(1).expect("a mask");
+        e.view.masking.renaming = Some(super::Renaming {
+            mask: id,
+            name: "Bright sky".into(),
+            focused: false,
+            shown: 0,
+        });
+    });
+    drawer("mask-panel-waiting-gradient", 520., |e| {
+        e.core.document.edit.setup_mut().masks = masks();
+        e.create_mask(super::Kind::Linear, None);
+    });
+    drawer("mask-panel-waiting-radial", 520., |e| {
+        e.core.document.edit.setup_mut().masks = masks();
+        e.create_mask(super::Kind::Radial, None);
+    });
+    drawer("mask-panel-waiting-color-range", 520., |e| {
+        e.core.document.edit.setup_mut().masks = masks();
+        e.create_mask(super::Kind::Color, None);
+    });
+    drawer("mask-panel-waiting-no-masks", 360., |e| {
+        e.create_mask(super::Kind::Linear, None);
+    });
+    // A fuller list showing every kind's icon on closed rows, including
+    // single-part and multi-part masks.
+    drawer("mask-panel-all-kinds", 640., |e| {
+        use crate::model::masks::{
+            BITMAP_SAMPLING, BitmapMask, BitmapSource, FEATURE_SKY, FEATURE_SUBJECT,
+        };
+        let bitmap = |feature: &str, invert: bool| {
+            let mut c = MaskComponent::new(MaskShape::Bitmap(BitmapMask {
+                id: "shot".into(),
+                width: 8,
+                height: 6,
+                source: Some(BitmapSource {
+                    feature: feature.into(),
+                    model: "shot".into(),
+                    input: "auto".into(),
+                }),
+                sampling: BITMAP_SAMPLING,
+            }));
+            c.invert = invert;
+            c
+        };
+        let mut minus = linear();
+        minus.op = MaskOp::Subtract;
+        let mut vignette = group("Vignette", vec![radial()]);
+        vignette.hidden = true;
+        e.core.document.edit.setup_mut().masks = vec![
+            group("Subject", vec![bitmap(FEATURE_SUBJECT, false)]),
+            group("Sky", vec![bitmap(FEATURE_SKY, false)]),
+            group("Background", vec![bitmap(FEATURE_SUBJECT, true)]),
+            group("Face", vec![brush(), minus]),
+            group("Grass", vec![color_range()]),
+            group("Shadows", vec![luminance()]),
+            group("Horizon burn", vec![linear()]),
+            vignette,
+        ];
+        e.select_mask(Some(3), Some(0));
+    });
+    drawer_after(
+        "mask-panel-create-menu",
+        700.,
+        |e| {
+            e.core.document.edit.setup_mut().masks = masks();
+            e.select_mask(Some(0), Some(0));
+        },
+        |h| {
+            use egui_kittest::kittest::Queryable;
+            h.get_by_label("Create New Mask").click();
+            h.run_steps(4);
+        },
+    );
+    drawer_after(
+        "mask-panel-add-menu",
+        900.,
+        |e| {
+            e.core.document.edit.setup_mut().masks = masks();
+            e.select_mask(Some(0), Some(0));
+        },
+        |h| {
+            use egui_kittest::kittest::Queryable;
+            h.get_by_label_contains("Subtract").click();
+            h.run_steps(4);
+        },
+    );
+    shots::shot_clicking(
+        "mask-panel-mask-menu",
+        egui::Vec2::new(WIDTH + 20., 700.),
+        &["Face mask options"],
+        None,
+        |e, _| {
+            e.core.module = crate::app::Module::Develop;
+            e.view.set_tool(Tool::Mask);
+            let mut m = masks();
+            m[0].adjust.exposure = 0.5;
+            e.core.document.edit.setup_mut().masks = m;
+            e.select_mask(Some(0), Some(0));
+        },
+        |e, ctx| draw_drawer(e, ctx, 700.),
+    );
+    drawer_after(
+        "mask-panel-part-menu",
+        700.,
+        |e| {
+            e.core.document.edit.setup_mut().masks = masks();
+            e.select_mask(Some(0), Some(1));
+        },
+        |h| {
+            use egui_kittest::kittest::Queryable;
+            h.get_by_label("− Linear Gradient options").click();
+            h.run_steps(4);
+        },
+    );
+    drawer("mask-panel-stacked-gradients", 900., |e| {
+        let mut second = linear();
+        second.invert = true;
+        let mut m = group("", vec![linear(), second]);
+        m.invert = true;
+        e.core.document.edit.setup_mut().masks = vec![m];
+        e.select_mask(Some(0), Some(1));
+    });
+    drawer("mask-panel-long-inverted", 520., |e| {
+        let mut masks = masks();
+        masks[0].name = "Face and hands of the woman on the left, warmer".into();
+        masks[0].invert = true;
+        e.core.document.edit.setup_mut().masks = masks;
+        e.select_mask(Some(0), Some(0));
+    });
+    // Realistic right-panel height with adjustments scrolled underneath the
+    // pinned mask list and Luminance Range card.
+    drawer_after(
+        "mask-panel-pinned-scrolled",
+        680.,
+        |e| {
+            e.core.document.edit.setup_mut().masks = masks();
+            e.select_mask(Some(1), Some(1));
+        },
+        |h| {
+            h.hover_at(egui::Pos2::new(WIDTH / 2., 560.));
+            h.run_steps(2);
+            h.input_mut().events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::new(0., -360.),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run_steps(4);
+        },
+    );
+    // Pinned part settings card collapsed to its header row.
+    drawer("mask-panel-part-collapsed", 680., |e| {
+        e.core.document.edit.setup_mut().masks = masks();
+        e.select_mask(Some(0), Some(0));
+        e.view.masking.part_collapsed = true;
+    });
+    // Short drawer: unpins so mask list, part settings and sliders scroll together.
+    drawer("mask-panel-short-unpinned", 380., |e| {
+        e.core.document.edit.setup_mut().masks = masks();
+        e.select_mask(Some(1), Some(1));
+    });
+    // Realistic height with a Linear Gradient (no part settings card) scrolled
+    // under the pinned mask list.
+    drawer_after(
+        "mask-panel-gradient-scrolled",
+        600.,
+        |e| {
+            e.core.document.edit.setup_mut().masks = masks();
+            e.select_mask(Some(0), Some(1));
+        },
+        |h| {
+            h.hover_at(egui::Pos2::new(WIDTH / 2., 420.));
+            h.run_steps(2);
+            h.input_mut().events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::new(0., -240.),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run_steps(4);
+        },
+    );
+    // Realistic height with many masks: the pinned list caps its height and
+    // scrolls internally so the inspector stays reachable below.
+    drawer("mask-panel-many-masks-pinned", 680., |e| {
+        e.core.document.edit.setup_mut().masks = (1..=10)
+            .map(|i| group(&format!("Mask {i}"), vec![linear()]))
+            .collect();
+        e.select_mask(Some(0), Some(0));
+    });
+    // Color subsection expanded with active edits so chromatic rails (Temp,
+    // Tint, Hue, Color Hue, Color Sat) and Tone's collapsed edited indicator
+    // are all visible together.
+    drawer_after(
+        "mask-panel-color-section",
+        740.,
+        |e| {
+            let mut mask = group("Sky", vec![linear()]);
+            mask.adjust.exposure = -0.5;
+            mask.adjust.highlights = -0.35;
+            mask.adjust.temperature = 0.25;
+            mask.adjust.tint = -0.15;
+            mask.adjust.hue = 30.;
+            mask.adjust.color = [0.62, 0.45];
+            e.core.document.edit.setup_mut().masks = vec![mask];
+            e.select_mask(Some(0), Some(0));
+        },
+        |h| {
+            super::MaskTool::set_group_collapsed(&h.ctx, 0, true);
+            h.run_steps(4);
+        },
+    );
+    // All four adjustment subsections collapsed, showing edited indicators and
+    // per-group reset buttons only on the modified groups (Tone and Presence).
+    drawer_after(
+        "mask-panel-groups-collapsed",
+        460.,
+        |e| {
+            let mut mask = group("Portrait", vec![linear()]);
+            mask.adjust.exposure = 0.4;
+            mask.adjust.clarity = 0.25;
+            e.core.document.edit.setup_mut().masks = vec![mask];
+            e.select_mask(Some(0), Some(0));
+        },
+        |h| {
+            for g in 0..4 {
+                super::MaskTool::set_group_collapsed(&h.ctx, g, true);
+            }
+            h.run_steps(4);
+        },
+    );
+}

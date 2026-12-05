@@ -383,7 +383,7 @@ pub mod bindings {
     const fn rating(command: &'static str, defaults: &'static [Default]) -> Binding {
         b(command, Everywhere, defaults).variant(SHIFT)
     }
-    /// Develop's Delete and the panel keys stop with a menu open as well;
+    /// Develop's Delete, Masking's and the panel keys stop with a menu open as well;
     /// the panel keys also while a control has the focus, where Tab moves it.
     const NO_POPUP: Guards = Guards::TYPING
         .with(Guards::POPUP)
@@ -861,22 +861,22 @@ pub mod bindings {
         ]);
         MASK_SMALLER = b("brush:smaller", Context::Tool(Tool::Mask), &[
             d(OPEN_BRACKETS, NONE).rejecting(ALT).off_card(),
-        ]).variant(SHIFT);
+        ]).variant(SHIFT).guarded(NO_POPUP);
         MASK_LARGER = b("brush:larger", Context::Tool(Tool::Mask), &[
             d(CLOSE_BRACKETS, NONE).rejecting(ALT).off_card(),
-        ]).variant(SHIFT);
+        ]).variant(SHIFT).guarded(NO_POPUP);
         MASK_BACK = b("mask:back", Context::Tool(Tool::Mask), &[
             d(&[Key::Escape], NONE).off_card(),
-        ]);
+        ]).guarded(NO_POPUP);
         MASK_OVERLAY = b("mask:overlay", Context::Tool(Tool::Mask), &[
             d(&[Key::O], NONE).off_card(),
-        ]);
+        ]).guarded(NO_POPUP);
         MASK_SWITCH_BRUSH = b("mask:switch_brush", Context::Tool(Tool::Mask), &[
             d(SLASHES, NONE).rejecting(ALT).off_card(),
-        ]);
+        ]).guarded(NO_POPUP);
         MASK_DELETE = b("tool:delete", Context::Tool(Tool::Mask), &[
             d(DELETE_KEYS, NONE).off_card(),
-        ]);
+        ]).guarded(NO_POPUP);
         GUIDED_DELETE = b("tool:delete", Context::Tool(Tool::Guided), &[
             d(DELETE_KEYS, NONE).off_card(),
         ]);

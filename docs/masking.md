@@ -123,25 +123,48 @@ model's; removing the sky model removes it.
 
 ## Using it
 
-- **Create:** the drawer's Create row, or **K** (Brush), **M** (Linear Gradient),
-  **Shift+M** (Radial Gradient), **Shift+J** (Color Range). Gradients are drawn by
+- **The drawer**, top to bottom: **New Mask** tiles when the photo has no masks
+  yet; once masks exist, a pinned top section holding the list of masks
+  (scrolling on its own once it grows tall), the compact **New mask** menu and
+  **Overlay** switch beneath the list, and a collapsible tool settings card for
+  the selected part, above an independently scrolling pane of the selected
+  mask's adjustment sliders. When the drawer is too short to leave room for the
+  sliders, it unpins and scrolls as one column. **Done** closes Masking.
+- **Create:** the New Mask tiles, or **K** (Brush), **M** (Linear Gradient),
+  **Shift+M** (Radial Gradient), **Shift+J** (Color Range); what a waiting tool
+  wants is said, briefly, beside Overlay (in full on hover). Gradients are drawn by
   dragging on the photo. Color Range samples the color you click, or the colors in a
   box you drag over an object; with a Color Range selected, a click or box picks
   again, and with **Shift** adds a sample, up to five, as in Lightroom (a sixth is
   refused, keeping the five). Luminance
   Range starts at the brightest half and has Range and Falloff sliders; click a
   tone to select tones like it, or drag a box to select the tones in it.
-- **Mask list:** click to select, click the selected mask again to select none
-  (a clear view of the photo without leaving Masking), double-click to rename, the
-  eye hides a mask's effect. The selected mask shows its components with **Add**,
-  **Subtract** and **Intersect** menus, **Invert**, **Duplicate** and **Delete**;
-  a shape waiting to be added to it is dropped when another mask, or none, is
-  selected.
-- **Brush:** drag to paint; hold **Option/Alt** (or pick Erase) to erase. Size,
-  Feather, Flow and Density per brush, brushes **A** and **B** (**/** switches),
-  **Auto Mask** keeps the brush to colors like the one under its centre, **[ ]**
-  or the mouse wheel over the photo size (with **Option/Alt**, the Erase brush),
-  **Shift+[ ]** or Shift-scroll feather.
+- **Mask list:** opens with the first mask selected when the photo already has
+  masks. Click to select, click the selected mask again to select none (a clear
+  view of the photo without leaving Masking), double-click to rename, the eye
+  hides a mask's effect. The selected mask expands inline with its parts
+  (components) connected below its chevron by a tree rail, each showing how it combines (`+`,
+  `−`, `∩`) and its own **⋯** menu to invert or delete it, followed by the
+  **Add**, **Subtract** and **Intersect** menus; the mask's **⋯** menu renames,
+  duplicates, inverts, resets edits on, or deletes it. Closed mask rows show their primary part's
+  kind icon (and part count when a mask has more than one) in place of a
+  chevron, switching to a chevron once opened so the icon is not repeated above
+  its parts. A shape waiting to be added
+  to a mask is dropped when another mask, or none, is selected.
+- **Part settings and adjustments:** when the selected part has settings
+  of its own (a brush, radial gradient's feather, color or luminance range, or
+  an AI selection's Regenerate / Refine), they appear in a collapsible card
+  pinned below **New mask**; click its header to collapse or re-expand it. A
+  Linear Gradient has no settings of its own, so no card is shown. Below the
+  divider, **Amount** and the local adjustment sliders scroll independently and
+  keep their scroll position when switching masks.
+- **Brush:** **Paint** or **Erase**; drag to paint, and hold **Option/Alt** to
+  erase while painting. There are two painting brushes, **A** and **B**, each
+  keeping its own Size, Feather, Flow and Density (say a large soft one and a small
+  hard one; **/** switches), and Erase keeps its own; Paint goes back to the one
+  last painted with. **Auto Mask** keeps the brush to colors like the one under
+  its centre. **[ ]** or the mouse wheel over the photo sizes the brush (with
+  **Option/Alt**, the Erase brush); **Shift+[ ]** or Shift-scroll sets its feather.
 - **Gradients**, as in Lightroom: drag a linear gradient's pin, or anywhere
   between its outer lines, to move it, either outer line across it to widen or
   narrow that side, and its middle line to turn it. Drag a radial gradient's
@@ -153,15 +176,17 @@ model's; removing the sky model removes it.
   linear gradient straight across or down the photo, or a radial one that is a
   circle.
 - **O** toggles the selected mask's red overlay, which is on by default. Painting
-  and erasing keep the choice made with **O** or **Show Overlay**. Moving one of the
-  mask's sliders (or Reset Sliders) hides the overlay, as in Lightroom, so the change
+  and erasing keep the choice made with **O** or the Show overlay switch. Moving one of the
+  mask's sliders (or its Reset) hides the overlay, as in Lightroom, so the change
   shows; **O** brings it back, as does selecting or making another mask, and
   hovering the mask's pin or row still shows it. An overlay turned off with **O**
   stays off.
-- Sliders follow Lightroom's order: Amount; Temp, Tint; Exposure, Contrast,
-  Highlights, Shadows, Whites, Blacks; Texture, Clarity, Dehaze; Hue, Saturation;
-  Sharpness, Noise; Color (hue and saturation). History names them like
-  "Mask 2: Exposure".
+- Adjustments sit under **Amount** in four collapsible subsections—**Tone**
+  (Exposure, Contrast, Highlights, Shadows, Whites, Blacks), **Color** (Temp,
+  Tint, Hue, Saturation, Color Hue, Color Sat), **Presence** (Texture, Clarity,
+  Dehaze), and **Detail** (Sharpness, Noise)—following Develop's Solo Mode,
+  with an active indicator and per-group Reset on modified headers. History
+  names them like "Mask 2: Exposure" or "Mask 2: Reset Tone".
 - Clicks that no mask shape needs still zoom and pan; hold **Space** to pan while
   painting.
 

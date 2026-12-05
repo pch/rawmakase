@@ -18,7 +18,7 @@ pub(in crate::app) use rawmakase_app::app::develop::tools::subject_mask::worker;
 
 pub(crate) use types::{Done, Failure, Generated};
 pub(in crate::app) use types::{Feature, Target, feature_of};
-pub(in crate::app) use ui::{Said, paint_feature_icon};
+pub(in crate::app) use ui::{Said, paint_feature_icon_scaled};
 pub(in crate::app) use worker::Worker;
 
 use crate::app::Editor;

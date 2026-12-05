@@ -230,7 +230,7 @@ pub(in crate::app) fn set_edit_context(ui: &egui::Ui, title: &str) {
     ui.ctx()
         .data_mut(|d| d.insert_temp(egui::Id::new("rawmakase-edit-context"), title.to_string()));
 }
-fn edit_context(ui: &egui::Ui) -> String {
+pub(in crate::app) fn edit_context(ui: &egui::Ui) -> String {
     ui.ctx()
         .data(|d| d.get_temp(egui::Id::new("rawmakase-edit-context")))
         .unwrap_or_default()
@@ -383,6 +383,44 @@ fn set_open(ui: &egui::Ui, title: &str, open: bool) {
             } else {
                 set.insert(title.to_string());
             }
+        }
+    });
+}
+/// Whether the default-open section `key` is currently expanded in egui's
+/// session-backed section cache.
+pub(in crate::app) fn section_is_open(ui: &egui::Ui, key: &str) -> bool {
+    !ui.ctx().data(|d| {
+        d.get_temp::<std::collections::BTreeSet<String>>(collapsed_sections_id())
+            .is_some_and(|set| set.contains(key))
+    })
+}
+/// Sets whether the default-open section `key` is expanded in egui's
+/// session-backed section cache.
+pub(in crate::app) fn set_section_open(ui: &egui::Ui, key: &str, open: bool) {
+    set_open(ui, key, open);
+}
+/// Whether the UI is currently inside a [`SectionSide`].
+pub(in crate::app) fn in_section_side(ui: &egui::Ui) -> bool {
+    current_group(ui).is_some()
+}
+/// Whether the enclosing [`SectionSide`] is in Solo Mode.
+pub(in crate::app) fn solo_mode_active(ui: &egui::Ui) -> bool {
+    current_group(ui).is_some_and(|g| solo(ui, g))
+}
+/// Turns Solo Mode on or off for the enclosing [`SectionSide`]. Does not close
+/// other panels on that side; callers managing their own subsection group close
+/// their siblings.
+pub(in crate::app) fn set_solo_mode(ui: &egui::Ui, on: bool) {
+    let Some(group) = current_group(ui) else {
+        return;
+    };
+    ui.ctx().data_mut(|d| {
+        let set =
+            d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(solo_sections_id());
+        if on {
+            set.insert(group.to_string());
+        } else {
+            set.remove(group);
         }
     });
 }
@@ -1480,6 +1518,58 @@ pub(in crate::app) fn slider_drag_cancelled(ctx: &egui::Context) -> bool {
     let pass = ctx.cumulative_pass_nr();
     ctx.data(|d| d.get_temp::<u64>(slider_cancelled_id())) == Some(pass)
 }
+/// Registers a custom control drag with [`take_slider_escape`] so pressing
+/// Escape cancels the drag instead of leaking to tool/panel Escape handlers.
+pub(in crate::app) fn register_escape_drag(ctx: &egui::Context, id: egui::Id) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            slider_drag_id(),
+            SliderDrag {
+                slider: id,
+                from: 0.,
+                at: 0.,
+                pointer: 0.,
+                fine: false,
+                pass,
+                cancel: DragCancel::No,
+            },
+        );
+    });
+}
+/// Clears a custom control drag registered with [`register_escape_drag`] when
+/// it ends normally.
+pub(in crate::app) fn clear_escape_drag(ctx: &egui::Context, id: egui::Id) {
+    ctx.data_mut(|d| {
+        if d.get_temp::<SliderDrag>(slider_drag_id())
+            .is_some_and(|drag| drag.slider == id && drag.cancel == DragCancel::No)
+        {
+            d.remove::<SliderDrag>(slider_drag_id());
+        }
+    });
+}
+/// Checks whether Escape cancelled a custom control drag registered under `id`.
+/// Returns `(just_cancelled_this_pass, suppress_pointer_until_release)`.
+pub(in crate::app) fn check_escape_drag(ctx: &egui::Context, id: egui::Id) -> (bool, bool) {
+    let pass = ctx.cumulative_pass_nr();
+    let Some(mut drag) = ctx
+        .data(|d| d.get_temp::<SliderDrag>(slider_drag_id()))
+        .filter(|d| d.slider == id && d.cancel != DragCancel::No)
+    else {
+        return (false, false);
+    };
+    let just_cancelled = drag.cancel == DragCancel::Asked && drag.pass + 1 == pass;
+    if just_cancelled {
+        ctx.data_mut(|d| d.insert_temp(slider_cancelled_id(), pass));
+    }
+    drag.cancel = DragCancel::Done;
+    if ctx.input(|i| i.pointer.primary_down()) {
+        ctx.data_mut(|d| d.insert_temp(slider_drag_id(), drag));
+    } else {
+        ctx.data_mut(|d| d.remove::<SliderDrag>(slider_drag_id()));
+    }
+    (just_cancelled, true)
+}
 /// How much of the pointer's movement a Shift-dragged slider follows.
 const SLIDER_FINE_DRAG: f32 = 0.1;
 /// Lightroom-style slider. Normalized ranges within ±1 display as integers
@@ -1664,7 +1754,7 @@ struct FillOrigin {
 /// zero, a colored one like Temp, or one with a neutral point like Levels' Midtone
 /// or Scale) fills from its default and marks it.
 fn fill_origin(start: f32, default: f32, coloured: bool) -> FillOrigin {
-    if start != 0. || coloured {
+    if start != 0. || (coloured && default != start) {
         FillOrigin {
             value: default,
             tick: Tick::Shown,
@@ -1733,6 +1823,15 @@ pub(in crate::app) struct SliderStyle<'a> {
     /// (Option), for its tooltip: a tone slider's clipping, a Sharpening slider's
     /// grayscale view ([`SliderEvent::AltHeld`]).
     pub alt_view: Option<&'a str>,
+}
+/// The muted RGB color for a hue `h` (0–1) on a slider rail.
+fn hue_rail_color(h: f32) -> Color32 {
+    let c = crate::develop::color::hue_rgb(h);
+    Color32::from_rgb(
+        (c[0] * 180.) as u8,
+        (c[1] * 180.) as u8,
+        (c[2] * 180.) as u8,
+    )
 }
 /// The Temp slider's rail, blue to yellow.
 pub(in crate::app) const TEMPERATURE_GRADIENT: (Color32, Color32) = (
@@ -1810,7 +1909,9 @@ pub(in crate::app) fn alt_view(id: ParameterId) -> Option<&'static str> {
     }
 }
 /// The slider for a mask's adjustment, as its descriptor describes it: its
-/// label stands out while `selected`, the slider Slider Keys moves.
+/// label stands out while `selected`, the slider Slider Keys moves. `color_hue`
+/// (0–1) tints [`LocalParameterId::ColorSaturation`]'s rail to match the mask's
+/// chosen tint color.
 pub(in crate::app) fn local_setting_slider(
     ui: &mut egui::Ui,
     step: &mut StepName,
@@ -1818,12 +1919,18 @@ pub(in crate::app) fn local_setting_slider(
     value: &mut f32,
     default: f32,
     selected: bool,
+    color_hue: f32,
 ) -> SliderEvent {
     let gradient = match id {
         LocalParameterId::Temperature => Some(TEMPERATURE_GRADIENT),
         LocalParameterId::Tint => Some(TINT_GRADIENT),
+        LocalParameterId::ColorSaturation => Some((
+            theme::palette(ui.ctx()).tone(Tone::OUTLINE_STRONG),
+            hue_rail_color(color_hue),
+        )),
         _ => None,
     };
+    let hue_rail = matches!(id, LocalParameterId::Hue | LocalParameterId::ColorHue);
     descriptor_slider(
         ui,
         step,
@@ -1831,6 +1938,7 @@ pub(in crate::app) fn local_setting_slider(
         value,
         default,
         gradient,
+        hue_rail,
         selected,
         false,
     )
@@ -1843,10 +1951,14 @@ fn descriptor_slider<Id>(
     value: &mut f32,
     default: f32,
     gradient: Option<(Color32, Color32)>,
+    hue_rail: bool,
     selected: bool,
     auto: bool,
 ) -> SliderEvent {
-    let style = descriptor_style(d, gradient, selected, auto);
+    let style = SliderStyle {
+        hue_rail,
+        ..descriptor_style(d, gradient, selected, auto)
+    };
     slider_styled(
         ui,
         step,
@@ -2192,27 +2304,19 @@ pub(in crate::app) fn slider_styled(
         let travel = rail.shrink2(Vec2::new(SLIDER_KNOB_HOVERED, 0.));
         if hue_rail {
             let mut mesh = egui::Mesh::default();
-            let color = |h| {
-                let c = crate::develop::color::hue_rgb(h);
-                Color32::from_rgb(
-                    (c[0] * 180.) as u8,
-                    (c[1] * 180.) as u8,
-                    (c[2] * 180.) as u8,
-                )
-            };
             // The hues lie where the knob's centre picks them; the ends past its
             // travel continue red, where the circle closes.
             for cap in [
                 Rect::from_x_y_ranges(rail.left()..=travel.left(), rail.y_range()),
                 Rect::from_x_y_ranges(travel.right()..=rail.right(), rail.y_range()),
             ] {
-                ui.painter().rect_filled(cap, 0., color(0.));
+                ui.painter().rect_filled(cap, 0., hue_rail_color(0.));
             }
             for sector in 0..6 {
                 let left = egui::lerp(travel.left()..=travel.right(), sector as f32 / 6.);
                 let right = egui::lerp(travel.left()..=travel.right(), (sector + 1) as f32 / 6.);
-                let a = color(sector as f32 / 6.);
-                let b = color((sector + 1) as f32 / 6.);
+                let a = hue_rail_color(sector as f32 / 6.);
+                let b = hue_rail_color((sector + 1) as f32 / 6.);
                 let first = mesh.vertices.len() as u32;
                 mesh.colored_vertex(Pos2::new(left, rail.top()), a);
                 mesh.colored_vertex(Pos2::new(right, rail.top()), b);
@@ -2329,7 +2433,7 @@ pub(in crate::app) fn slider_styled(
             event = SliderEvent::AltHeld;
         }
         let x = to_rail(*value, travel);
-        if gradient.is_none() {
+        if gradient.is_none() && !hue_rail {
             // A fill from a range end starts at the rail's end, not where the
             // knob's travel does, so no gap shows there.
             let from = if neutral <= travel.left() {
@@ -2894,7 +2998,8 @@ pub(in crate::app) fn menu_item(
     enabled: bool,
     checked: bool,
 ) -> bool {
-    menu_row(ui, None, label, label, shortcut, enabled, checked)
+    let response = menu_row(ui, None, label, label, shortcut, enabled, checked);
+    enabled && response.clicked()
 }
 /// A [`menu_item`] with `icon` between its check mark and its label, for
 /// choices told apart at a glance by their shape, such as layouts. `name` is
@@ -2909,7 +3014,33 @@ pub(in crate::app) fn menu_item_with_icon(
     enabled: bool,
     checked: bool,
 ) -> bool {
-    menu_row(ui, Some(icon), label, name, shortcut, enabled, checked)
+    let paint = |painter: &egui::Painter, c: Pos2, color: Color32, _hovered: bool| {
+        icons::paint_at(painter, icon, c, 15., color);
+    };
+    let response = menu_row(ui, Some(&paint), label, name, shortcut, enabled, checked);
+    enabled && response.clicked()
+}
+/// A [`menu_item`] with a custom-painted icon in the icon column, returning
+/// its response so callers can attach hover tips (such as why an item is
+/// disabled).
+pub(in crate::app) fn menu_item_with_custom_icon(
+    ui: &mut egui::Ui,
+    label: &str,
+    name: &str,
+    shortcut: &str,
+    enabled: bool,
+    checked: bool,
+    paint_icon: impl Fn(&egui::Painter, Pos2, Color32, bool),
+) -> egui::Response {
+    menu_row(
+        ui,
+        Some(&paint_icon),
+        label,
+        name,
+        shortcut,
+        enabled,
+        checked,
+    )
 }
 /// A heading over the menu items after it, which it groups: in small
 /// secondary text, lined up with their icons.
@@ -2933,16 +3064,22 @@ pub(in crate::app) fn menu_heading(ui: &mut egui::Ui, heading: &str) {
         Color32::PLACEHOLDER,
     );
 }
+#[allow(clippy::type_complexity)]
 fn menu_row(
     ui: &mut egui::Ui,
-    icon: Option<Icon>,
+    paint_icon: Option<&dyn Fn(&egui::Painter, Pos2, Color32, bool)>,
     label: &str,
     name: &str,
     shortcut: &str,
     enabled: bool,
     checked: bool,
-) -> bool {
-    let inset = MENU_LABEL_INSET + if icon.is_some() { MENU_ICON_ROOM } else { 0. };
+) -> egui::Response {
+    let inset = MENU_LABEL_INSET
+        + if paint_icon.is_some() {
+            MENU_ICON_ROOM
+        } else {
+            0.
+        };
     let palette = theme::palette(ui.ctx());
     let label_galley = ui.painter().layout_no_wrap(
         label.to_owned(),
@@ -2976,12 +3113,19 @@ fn menu_row(
         },
     );
     fit_menu_row(ui, rect, needed);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
-    if enabled && response.hovered() {
+    response.widget_info(|| {
+        if checked {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, true, name)
+        } else {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name)
+        }
+    });
+    let hot = enabled && (response.hovered() || response.has_focus());
+    if hot {
         ui.painter()
             .rect_filled(rect, radius::CONTROL, palette.accent());
     }
-    let color = if enabled && response.hovered() {
+    let color = if hot {
         palette.on_accent_text(Tone::BRIGHT)
     } else {
         palette.tone(if enabled { Tone::TEXT } else { Tone::DISABLED })
@@ -2990,9 +3134,9 @@ fn menu_row(
         let c = rect.left_center() + Vec2::new(11., 0.);
         icons::paint_at(ui.painter(), Icon::Check, c, 13., color);
     }
-    if let Some(icon) = icon {
+    if let Some(paint_icon) = paint_icon {
         let c = rect.left_center() + Vec2::new(MENU_LABEL_INSET + MENU_ICON_ROOM / 2. - 4., 0.);
-        icons::paint_at(ui.painter(), icon, c, 15., color);
+        paint_icon(ui.painter(), c, color, hot);
     }
     let y = rect.center().y - label_galley.size().y / 2.;
     ui.painter().galley_with_override_text_color(
@@ -3007,7 +3151,7 @@ fn menu_row(
         );
         ui.painter().galley(at, galley, Color32::PLACEHOLDER);
     }
-    enabled && response.clicked()
+    response
 }
 /// A menu row's label from the row's left edge, past the check mark.
 const MENU_LABEL_INSET: f32 = 22.;
@@ -3015,6 +3159,27 @@ const MENU_LABEL_INSET: f32 = 22.;
 const MENU_ICON_ROOM: f32 = 26.;
 /// A menu row's shortcut from the row's right edge.
 const MENU_SHORTCUT_INSET: f32 = 10.;
+/// A quiet line under a menu's rows, lined up with their labels: why the
+/// rows above it are disabled, say, which a disabled row can't show on hover.
+pub(in crate::app) fn menu_note(ui: &mut egui::Ui, note: &str) {
+    let palette = theme::palette(ui.ctx());
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: MENU_LABEL_INSET as i8,
+            right: MENU_SHORTCUT_INSET as i8,
+            ..Default::default()
+        })
+        .show(ui, |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(note)
+                        .size(text::SMALL)
+                        .color(palette.tone(Tone::MUTED)),
+                )
+                .wrap(),
+            );
+        });
+}
 pub(in crate::app) fn menu_separator(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 9.), Sense::hover());
     ui.painter().line_segment(
@@ -3652,6 +3817,14 @@ mod slider_tests {
             FillOrigin {
                 value: 5500.,
                 tick: Tick::Shown
+            }
+        );
+        // Color Sat, 0–100 with 0 as its default: colored rail, no left-edge mark.
+        assert_eq!(
+            fill_origin(0., 0., true),
+            FillOrigin {
+                value: 0.,
+                tick: Tick::Hidden
             }
         );
     }

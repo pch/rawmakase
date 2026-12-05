@@ -140,7 +140,7 @@ impl Editor {
             let t = &mut self.view.masking;
             let brush = match scroll.brush {
                 MaskBrush::Erase => &mut t.brushes[2],
-                MaskBrush::Current => &mut t.brushes[t.brush],
+                MaskBrush::Current => &mut t.brushes[t.brush()],
             };
             match scroll.adjust {
                 Adjust::Size => brush.size = scroll.steps().scale(brush.size).clamp(0.002, 0.5),

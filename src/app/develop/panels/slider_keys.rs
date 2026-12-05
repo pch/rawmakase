@@ -29,6 +29,7 @@ use crate::app::shell::commands::Param;
 use crate::app::shell::commands::registry::bindings;
 use crate::app::shell::frame_keys::{FrameKeys, key_from_egui, mods_from_egui, press_from_egui};
 use crate::app::shell::keymap::{Binding, Context, KeyCode, Mods, Press};
+use crate::model::masks::MaskId;
 use crate::model::params::{KeyStep, ParameterId};
 use eframe::egui;
 #[cfg(test)]
@@ -80,6 +81,14 @@ pub(in crate::app) struct SliderKeys {
     interrupted: bool,
     /// What the History step under way moves, once a step has moved it.
     moving: Option<Target>,
+    /// A mask's slider a step moved, and the mask's identity, kept until the
+    /// Masking drawer opens its folded subsection: a letter let go in the
+    /// frame of its step ends [`Self::moving`] before the drawer draws again.
+    /// Forgotten with the photo and when Masking is left
+    /// ([`Self::forget_reveal`]), so that a step taken with the drawer hidden
+    /// opens nothing later; kept by identity, so that a mask taking its place
+    /// doesn't take it up either.
+    reveal: Option<(ParameterId, MaskId)>,
     /// A trackpad's scroll short of a step, in steps.
     scrolled: f32,
     /// The slider's name and value, shown over the photo while it moves.
@@ -132,6 +141,27 @@ impl SliderKeys {
     /// The slider a held letter is moving, to light in its panel.
     pub(in crate::app) fn moved(&self) -> Option<ParameterId> {
         self.moving.map(|t| t.id)
+    }
+    /// The slider a step last moved on the mask `mask`, for its folded
+    /// subsection to open; taken once. One left for another mask is dropped.
+    pub(in crate::app) fn take_reveal(&mut self, mask: Option<MaskId>) -> Option<ParameterId> {
+        self.reveal
+            .take()
+            .filter(|&(_, of)| Some(of) == mask)
+            .map(|(id, _)| id)
+    }
+    /// Forgets the slider a step left to reveal.
+    pub(in crate::app) fn forget_reveal(&mut self) {
+        self.reveal = None;
+    }
+    #[cfg(test)]
+    pub(in crate::app) fn set_moving_for_test(&mut self, id: ParameterId) {
+        self.moving = Some(Target {
+            id,
+            photo: None,
+            mask: Some(0),
+            hold: 0,
+        });
     }
 }
 
@@ -494,8 +524,12 @@ impl Editor {
                 self.view.masking.adjusted();
             }
         }
+        let mask = target.mask.and_then(|m| self.core.document.edit.mask_id(m));
         let keys = &mut self.view.slider_keys;
         keys.moving = Some(target);
+        if let Some(mask) = mask {
+            keys.reveal = Some((target.id, mask));
+        }
         keys.shown = Some((outcome.label, outcome.text));
         self.core.wake_now();
     }
