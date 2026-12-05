@@ -121,6 +121,10 @@ pub struct Document {
     pub point_color_pick: Task,
     /// The Targeted Adjustment Tool sampling the photo where a drag started.
     pub targeted_pick: Task,
+    /// Infrared Dust Removal healing the photo, off the UI thread, for a range
+    /// sample that found it not yet healed at its sensitivity, and that threshold.
+    pub infrared_heal: Task,
+    pub infrared_heal_for: Option<u32>,
     /// What the running estimate measures: the recipe without the settings Auto sets.
     pub auto_input: Option<Recipe>,
     /// The recipe as Auto last left it; while it is unchanged, Auto has nothing to do.

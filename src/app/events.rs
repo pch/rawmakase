@@ -174,6 +174,14 @@ impl Editor {
                 {
                     self.targeted_sample_ready(&sampled, result)
                 }
+                Event::InfraredHealed { id, generation }
+                    if id == self.core.document.load_id()
+                        && self.core.document.infrared_heal.id() == generation =>
+                {
+                    self.core.document.infrared_heal.finish(generation);
+                    self.core.document.infrared_heal_for = None;
+                    self.context.request_repaint();
+                }
                 Event::Upright {
                     id,
                     generation,

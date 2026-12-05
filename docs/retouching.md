@@ -275,14 +275,17 @@ input a selection model (Select Subject, Sky) is given. A photo renders identica
 with the switch on or off when it has no plane. Auto, Auto White Balance and
 Negative's Auto levels measure the scan as decoded, before healing: the dust is a
 fraction of a percent of the frame, and a toggle must not move the saved levels.
-So does the camera look's fit, which only RAWs have. A range mask's box sample
-reads the healed image a render has already made for the current sensitivity
+So does the camera look's fit, which only RAWs have. A range mask's sample, a box's
+or a click's, reads the healed image a render has already made for the current sensitivity
 (`retouch::infrared::source_now`), since it runs on the interface's thread, which
-never heals a scan itself; until that render has made it, a box samples nothing and
-says so. A click's sample renders its few pixels from the full photo, healed. AI Denoise works on RAW mosaics only, so it never meets
-a scan with an infrared plane. AI Remove's and a selection's results are dropped
-when the switch or the sensitivity changed while they ran, as for a spot added
-meanwhile.
+never heals a scan itself. Until a render has made it, a box or a click samples
+nothing, says so, and has the scan healed off that thread (a render of another
+sensitivity, such as Before's, replaces the healed image, and a frame from the cache
+makes none), so the same sample made again then takes it; a new Color Range keeps
+waiting for its first sample meanwhile. AI Denoise works on RAW mosaics only, so it
+never meets a scan with an infrared plane. AI Remove's and a selection's results are
+dropped when the switch or the sensitivity changed while they ran, as for a spot
+added meanwhile.
 
 **Kept, and when it is made again.** The analysis is kept with the decoded photo's
 recovered image, and the mask and the healed image for the last sensitivity asked:
