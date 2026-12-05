@@ -90,9 +90,10 @@ pub struct Zoom {
     pub level: f32,
     /// The centre of the view, as a fraction of the photo's width and height.
     pub pan: [f32; 2],
-    /// The click-to-zoom level to restore on returning to Fit after stepping or
-    /// dragging below Fit, so `Cmd+-` then `Cmd+=` does not hijack click-to-zoom
-    /// or overwrite the saved session level.
+    /// The click-to-zoom level to restore on returning to Fit after pinching or
+    /// stepping or dragging below Fit, so pinching back out near Fit or
+    /// `Cmd+-` then `Cmd+=` does not hijack click-to-zoom or overwrite the
+    /// saved session level.
     return_level: Option<f32>,
 }
 
@@ -120,7 +121,8 @@ impl Zoom {
         }
     }
     /// The click-to-zoom level kept in the session: the restored level while
-    /// temporarily stepped or dragged below Fit, otherwise [`Self::level`].
+    /// zoomed by a pinch or temporarily stepped or dragged below Fit,
+    /// otherwise [`Self::level`].
     pub fn saved_level(&self) -> f32 {
         self.return_level.unwrap_or(self.level)
     }
@@ -239,8 +241,101 @@ impl Zoom {
             self.on = true;
         }
     }
+    /// Moves the photo `delta` points, as a hand drag or a two-finger scroll
+    /// moves it, when it is drawn `drawn` points in size in a view `area`
+    /// points in size. The pan stops where the photo's edge meets the view's,
+    /// so moving back moves the photo at once; along a side the photo fits,
+    /// it stays centred.
+    pub fn pan_by(&mut self, delta: [f32; 2], drawn: [f32; 2], area: [f32; 2]) {
+        for d in 0..2 {
+            if !drawn[d].is_finite()
+                || drawn[d] <= 0.
+                || !area[d].is_finite()
+                || !delta[d].is_finite()
+            {
+                continue;
+            }
+            let half = (area[d].max(0.) / drawn[d] / 2.).min(0.5);
+            self.pan[d] = (self.pan[d] - delta[d] / drawn[d]).clamp(half, 1. - half);
+        }
+    }
+    /// A pinch by `factor` (above 1 spreads) with the pointer at `pos`: zooms
+    /// from the level `rect` is drawn at, keeping the point of the photo
+    /// under the pointer there. `rect` is where the photo of `size` image
+    /// pixels is drawn in `area` now; `fit` is the level it fits at. Goes as
+    /// close and as far out as the slider, past Fit, so the photo can be seen
+    /// small, from afar. Preserves the prior click-to-zoom level across every
+    /// pinch level so returning to Fit restores it. Returns whether the zoom
+    /// changed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pinch(
+        &mut self,
+        factor: f32,
+        pos: [f32; 2],
+        rect: Rect2,
+        area: Rect2,
+        size: [f32; 2],
+        ppp: f32,
+        fit: f32,
+    ) -> bool {
+        let rect_size = rect.size();
+        if !factor.is_finite()
+            || factor <= 0.
+            || !ppp.is_finite()
+            || ppp <= 0.
+            || !fit.is_finite()
+            || fit <= 0.
+            || !pos[0].is_finite()
+            || !pos[1].is_finite()
+            || !size[0].is_finite()
+            || !size[1].is_finite()
+            || size[0] <= 0.
+            || size[1] <= 0.
+            || !rect_size[0].is_finite()
+            || !rect_size[1].is_finite()
+            || rect_size[0] <= 0.
+            || rect_size[1] <= 0.
+        {
+            return false;
+        }
+        // The level shown, from the size the photo is drawn at: while a zoom
+        // still glides there, not the level it glides to.
+        let current = rect_size[0] * ppp / size[0];
+        if !current.is_finite() || current <= 0. {
+            return false;
+        }
+        let level = (current * factor).clamp(min_level(fit), max_level(fit));
+        let target = if self.on { self.level } else { fit };
+        let same = |a: f32, b: f32| (a - b).abs() <= a * 1e-6;
+        // Nothing to do only where the zoom already shows, and is to stay,
+        // at this level: at a limit, a glide away from it just begun still
+        // gives way to the pinch.
+        if !level.is_finite() || (same(level, current) && same(level, target)) {
+            return false;
+        }
+        let point = [
+            (pos[0] - rect.min[0]) / rect_size[0],
+            (pos[1] - rect.min[1]) / rect_size[1],
+        ];
+        // Keep the prior click-to-zoom level across every pinch level so
+        // pinching back out near Fit never leaves click-to-zoom / Z stuck
+        // there or overwrites the saved session level.
+        self.return_level.get_or_insert(self.level);
+        self.on = true;
+        self.level = level;
+        let scale = level / ppp;
+        let drawn = [size[0] * scale, size[1] * scale];
+        let origin = [pos[0] - point[0] * drawn[0], pos[1] - point[1] * drawn[1]];
+        let center = area.center();
+        self.pan = [
+            (center[0] - origin[0]) / drawn[0],
+            (center[1] - origin[1]) / drawn[1],
+        ];
+        self.pan_by([0., 0.], drawn, area.size());
+        true
+    }
     /// Returns to Fit, restoring the prior click-to-zoom level when this zoom
-    /// was entered by stepping or dragging below Fit.
+    /// was entered by a pinch or by stepping or dragging below Fit.
     pub fn fit(&mut self) {
         self.on = false;
         if let Some(level) = self.return_level.take() {
@@ -342,6 +437,91 @@ impl ZoomChoice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pinch goes as far out as a step does and back in past Fit, and,
+    /// fitted, out from there; the click-to-zoom level is preserved across
+    /// every pinch level (including ending just above Fit) and restored on
+    /// returning to Fit.
+    #[test]
+    fn a_pinch_goes_where_steps_go() {
+        let area = Rect2::from_min_size([0., 0.], [200., 200.]);
+        let size = [400., 400.];
+        let fit = 0.5;
+        let mut zoom = Zoom::from_session(Some(2.));
+        zoom.set_transient(0.25, fit);
+        let rect = zoom.photo_rect(area, size, 1.);
+        assert!(zoom.pinch(0.01, [100., 100.], rect, area, size, 1., fit));
+        assert!(zoom.on);
+        assert_eq!(zoom.level, min_level(fit));
+        assert_eq!(zoom.saved_level(), 2.);
+        // Out of the photo's middle, it stays in the middle.
+        assert_eq!(zoom.pan, [0.5, 0.5]);
+        let rect = zoom.photo_rect(area, size, 1.);
+        assert!(zoom.pinch(64., [100., 100.], rect, area, size, 1., fit));
+        assert!((zoom.level - 4.).abs() < 1e-4, "{}", zoom.level);
+        assert_eq!(zoom.saved_level(), 2.);
+        let rect = zoom.photo_rect(area, size, 1.);
+        assert!(zoom.pinch(0.01, [100., 100.], rect, area, size, 1., fit));
+        assert!(zoom.on);
+        assert_eq!(zoom.level, min_level(fit));
+        // Returning to Fit restores the original click-to-zoom level.
+        zoom.fit();
+        assert_eq!(zoom.level, 2.);
+        // Fitted, a pinch in and back out to just above Fit still keeps the
+        // original click-to-zoom level instead of overwriting it.
+        let rect = zoom.photo_rect(area, size, 1.);
+        assert!(zoom.pinch(3., [100., 100.], rect, area, size, 1., fit));
+        let rect = zoom.photo_rect(area, size, 1.);
+        assert!(zoom.pinch(0.52 / 1.5, [100., 100.], rect, area, size, 1., fit));
+        assert!(zoom.on && zoom.level > fit && zoom.level < 0.55);
+        assert_eq!(zoom.saved_level(), 2.);
+        zoom.fit();
+        assert_eq!(zoom.level, 2.);
+        // Fitted, a pinch out shrinks the photo below Fit, keeping that level.
+        let rect = zoom.photo_rect(area, size, 1.);
+        assert!(zoom.pinch(0.5, [100., 100.], rect, area, size, 1., fit));
+        assert!(zoom.on);
+        assert!((zoom.level - 0.25).abs() < 1e-4, "{}", zoom.level);
+        assert_eq!(zoom.saved_level(), 2.);
+        zoom.fit();
+        assert_eq!(zoom.level, 2.);
+    }
+
+    /// Degenerate geometry or factors never poison pan with NaN or snap the
+    /// zoom, and a no-op pinch while already at Fit stays at Fit.
+    #[test]
+    fn pan_by_and_pinch_ignore_degenerate_inputs_and_noop_pinch_at_fit() {
+        let area = Rect2::from_min_size([0., 0.], [200., 200.]);
+        let size = [400., 400.];
+        let fit = 0.5;
+        let mut zoom = Zoom {
+            on: true,
+            level: 1.,
+            pan: [0.4, 0.6],
+            ..Zoom::default()
+        };
+        zoom.pan_by([0., 0.], [0., 400.], [200., 200.]);
+        zoom.pan_by([10., 10.], [-100., f32::NAN], [200., 200.]);
+        zoom.pan_by([10., f32::NAN], [400., 400.], [-20., f32::NAN]);
+        assert!(zoom.pan[0].is_finite() && (0. ..=1.).contains(&zoom.pan[0]));
+        assert!(zoom.pan[1].is_finite() && (0. ..=1.).contains(&zoom.pan[1]));
+
+        let mut fitted = Zoom::from_session(Some(2.));
+        let rect = fitted.photo_rect(area, size, 1.);
+        for bad_factor in [0., -2., f32::NAN, f32::INFINITY] {
+            let before = fitted;
+            assert!(!fitted.pinch(bad_factor, [100., 100.], rect, area, size, 1., fit));
+            assert_eq!(fitted, before);
+        }
+        let zero_rect = Rect2::from_min_size([0., 0.], [0., 0.]);
+        let before = fitted;
+        assert!(!fitted.pinch(2., [100., 100.], zero_rect, area, size, 1., fit));
+        assert_eq!(fitted, before);
+        // Already at Fit with no glide active: a factor of 1 leaves Fit alone.
+        assert!(!fitted.pinch(1., [100., 100.], rect, area, size, 1., fit));
+        assert!(!fitted.on);
+        assert_eq!(fitted, before);
+    }
 
     /// A minimap drag eases the view to where it points, frame by frame, and
     /// gives way to anything else moving it.

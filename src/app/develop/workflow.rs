@@ -432,6 +432,8 @@ impl Editor {
         self.view.last_scheduled_view = (self.render_modes(), self.overlay());
         let image = self.core.document.full().cloned();
         if let Some(image) = image {
+            // Rendering at the current zoom now, so any deferred pinch render is satisfied.
+            self.view.pinch_render = None;
             self.yield_sides();
             self.yield_magnifier();
             let region = self.region();

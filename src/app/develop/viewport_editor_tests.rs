@@ -1798,3 +1798,641 @@ fn the_straighten_rulers_grid_stays_upright_after_a_turned_spiral() {
         e.view.crop_guides.lines([300., 170.])
     );
 }
+
+/// A two-finger scroll of `delta` points over the viewport, as a trackpad
+/// sends it.
+fn swipe(delta: Vec2) -> egui::Event {
+    egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta,
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+/// Frames with no input until egui's smoothed scroll has all been handed out
+/// and a zoom has glided to its level.
+fn let_scroll_settle(ctx: &egui::Context, e: &mut Editor, size: Vec2) {
+    for _ in 0..120 {
+        viewport_frame(ctx, e, size, vec![]);
+    }
+}
+
+/// Zoomed in, a two-finger scroll moves the photo under the fingers both ways
+/// at once, as a hand drag does, and edits nothing. At Fit it does nothing.
+#[test]
+fn a_two_finger_scroll_pans_a_zoomed_in_photo() {
+    let ctx = egui::Context::default();
+    let mut e = editor_in_develop(&ctx);
+    let size = Vec2::splat(200.);
+    let over = egui::Event::PointerMoved(Pos2::new(100., 100.));
+    viewport_frame(&ctx, &mut e, size, vec![over.clone()]);
+    let recipe = e.core.document.edit.recipe().clone();
+    viewport_frame(&ctx, &mut e, size, vec![swipe(Vec2::new(30., -20.))]);
+    let_scroll_settle(&ctx, &mut e, size);
+    assert!(!e.view.zoom.on);
+    assert_eq!(e.view.zoom.pan, [0.5, 0.5]);
+    // At 100% the 400-pixel photo is 400 points across.
+    e.view.zoom.set(1.);
+    viewport_frame(&ctx, &mut e, size, vec![over]);
+    // Once the zoom's glide in has ended.
+    let_scroll_settle(&ctx, &mut e, size);
+    viewport_frame(&ctx, &mut e, size, vec![swipe(Vec2::new(30., -20.))]);
+    let_scroll_settle(&ctx, &mut e, size);
+    let [x, y] = e.view.zoom.pan;
+    assert!((x - (0.5 - 30. / 400.)).abs() < 1e-4, "{x}");
+    assert!((y - (0.5 + 20. / 400.)).abs() < 1e-4, "{y}");
+    assert_eq!(&recipe, e.core.document.edit.recipe());
+}
+
+/// A scroll past the photo's edge stops there, so scrolling back moves the
+/// photo at once rather than first taking up the overshoot.
+#[test]
+fn a_scroll_past_the_edge_moves_back_at_once() {
+    let ctx = egui::Context::default();
+    let mut e = editor_in_develop(&ctx);
+    let size = Vec2::splat(200.);
+    e.view.zoom.set(1.);
+    viewport_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![egui::Event::PointerMoved(Pos2::new(100., 100.))],
+    );
+    viewport_frame(&ctx, &mut e, size, vec![swipe(Vec2::new(1000., 0.))]);
+    let_scroll_settle(&ctx, &mut e, size);
+    // The view's centre is half its width, 100 of the photo's 400 points, from
+    // the photo's left edge.
+    assert!((e.view.zoom.pan[0] - 0.25).abs() < 1e-4);
+    viewport_frame(&ctx, &mut e, size, vec![swipe(Vec2::new(-40., 0.))]);
+    let_scroll_settle(&ctx, &mut e, size);
+    assert!((e.view.zoom.pan[0] - 0.35).abs() < 1e-4);
+}
+
+/// With a brush open the wheel sizes the brush, as before, and doesn't pan;
+/// holding Space for the Hand tool, it pans.
+#[test]
+fn with_a_brush_open_a_scroll_sizes_it_and_space_scroll_pans() {
+    use crate::app::develop::state::Tool;
+    let ctx = egui::Context::default();
+    let mut e = editor_in_develop(&ctx);
+    let size = Vec2::splat(200.);
+    e.view.zoom.set(1.);
+    e.view.set_tool(Tool::Remove);
+    let brush = e.view.retouch.brush.size;
+    viewport_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![egui::Event::PointerMoved(Pos2::new(100., 100.))],
+    );
+    viewport_frame(&ctx, &mut e, size, vec![swipe(Vec2::new(0., 80.))]);
+    let_scroll_settle(&ctx, &mut e, size);
+    assert!(e.view.retouch.brush.size > brush);
+    assert_eq!(e.view.zoom.pan, [0.5, 0.5]);
+    let space = |pressed| egui::Event::Key {
+        key: egui::Key::Space,
+        physical_key: Some(egui::Key::Space),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    viewport_frame(&ctx, &mut e, size, vec![space(true)]);
+    let brush = e.view.retouch.brush.size;
+    viewport_frame(&ctx, &mut e, size, vec![swipe(Vec2::new(0., 40.))]);
+    let_scroll_settle(&ctx, &mut e, size);
+    assert!(
+        (e.view.zoom.pan[1] - 0.4).abs() < 1e-4,
+        "{:?}",
+        e.view.zoom.pan
+    );
+    assert_eq!(e.view.retouch.brush.size, brush);
+}
+
+/// A pinch zooms about the pointer, keeping the point of the photo under it
+/// where it is; pinching back out goes on past Fit, to see the photo small,
+/// as far as the slider goes.
+#[test]
+fn a_pinch_zooms_about_the_pointer_and_out_past_fit() {
+    let ctx = egui::Context::default();
+    let mut e = editor_in_develop(&ctx);
+    let size = Vec2::splat(200.);
+    // Fitted, the 400-pixel photo is 200 points across: 50% fits.
+    let at = Pos2::new(50., 100.);
+    viewport_frame(&ctx, &mut e, size, vec![egui::Event::PointerMoved(at)]);
+    let recipe = e.core.document.edit.recipe().clone();
+    viewport_frame(&ctx, &mut e, size, vec![egui::Event::Zoom(2.)]);
+    assert!(e.view.zoom.on);
+    assert!(
+        (e.view.zoom.level - 1.).abs() < 1e-4,
+        "{}",
+        e.view.zoom.level
+    );
+    // A quarter of the way across, under the pointer, at 400 points across:
+    // the photo's left edge 100 points left of it, its centre 150 points left
+    // of the view's.
+    viewport_frame(&ctx, &mut e, size, vec![]);
+    let shown = e.view.shown_rect.unwrap();
+    assert!((shown.left() - -50.).abs() < 0.5, "{shown:?}");
+    assert!((shown.center().y - 100.).abs() < 0.5, "{shown:?}");
+    assert_eq!(&recipe, e.core.document.edit.recipe());
+    // Far closer than the slider goes stops where it stops.
+    viewport_frame(&ctx, &mut e, size, vec![egui::Event::Zoom(1000.)]);
+    assert!(
+        (e.view.zoom.level - 16.).abs() < 1e-3,
+        "{}",
+        e.view.zoom.level
+    );
+    // Pinched out past Fit, the photo goes on shrinking, to 6.25%.
+    viewport_frame(&ctx, &mut e, size, vec![egui::Event::Zoom(0.001)]);
+    assert!(e.view.zoom.on);
+    assert!(
+        (e.view.zoom.level - 1. / 16.).abs() < 1e-4,
+        "{}",
+        e.view.zoom.level
+    );
+    viewport_frame(&ctx, &mut e, size, vec![]);
+    e.set_zoom(0.);
+    assert!(!e.view.zoom.on);
+    let_scroll_settle(&ctx, &mut e, size);
+    // Fitted, a pinch out shrinks it from there.
+    viewport_frame(&ctx, &mut e, size, vec![egui::Event::Zoom(0.5)]);
+    assert!(e.view.zoom.on);
+    assert!(
+        (e.view.zoom.level - 0.25).abs() < 1e-4,
+        "{}",
+        e.view.zoom.level
+    );
+}
+
+/// In Crop, which needs the whole photo in view, a pinch zooms nothing.
+#[test]
+fn a_pinch_leaves_crop_open() {
+    use crate::app::develop::state::Tool;
+    let ctx = egui::Context::default();
+    let mut e = editor_in_develop(&ctx);
+    let size = Vec2::splat(200.);
+    e.view.set_tool(Tool::Crop);
+    viewport_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![egui::Event::PointerMoved(Pos2::new(100., 100.))],
+    );
+    viewport_frame(&ctx, &mut e, size, vec![egui::Event::Zoom(2.)]);
+    assert!(!e.view.zoom.on);
+    assert!(e.view.is(Tool::Crop));
+}
+
+/// A pinch while the zoom still glides to a new level starts from the level
+/// shown: pinching in as it glides out to Fit zooms in from there, never out.
+#[test]
+fn a_pinch_mid_glide_starts_from_the_level_shown() {
+    let ctx = egui::Context::default();
+    let mut e = editor_in_develop(&ctx);
+    let size = Vec2::splat(200.);
+    e.view.zoom.set(4.);
+    viewport_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![egui::Event::PointerMoved(Pos2::new(100., 100.))],
+    );
+    let_scroll_settle(&ctx, &mut e, size);
+    e.set_zoom(0.);
+    // Two frames into the glide out, from 400% towards Fit's 50%.
+    viewport_frame(&ctx, &mut e, size, vec![]);
+    viewport_frame(&ctx, &mut e, size, vec![]);
+    viewport_frame(&ctx, &mut e, size, vec![egui::Event::Zoom(1.1)]);
+    // Where the photo was drawn in the frame the pinch came in.
+    let shown = e.view.shown_rect.unwrap().width() / 400.;
+    assert!(shown > 1., "{shown}");
+    assert!(e.view.zoom.on);
+    assert!(
+        (e.view.zoom.level - shown * 1.1).abs() < 0.02 * shown,
+        "{} from {shown}",
+        e.view.zoom.level
+    );
+}
+
+/// A pinch while the zoom glides back up to Fit from below it follows the
+/// fingers from the level shown, out or in, rather than leaving the glide on.
+#[test]
+fn a_pinch_gliding_up_to_fit_from_below_follows_the_fingers() {
+    for factor in [0.9, 1.1] {
+        let ctx = egui::Context::default();
+        let mut e = editor_in_develop(&ctx);
+        let size = Vec2::splat(200.);
+        viewport_frame(
+            &ctx,
+            &mut e,
+            size,
+            vec![egui::Event::PointerMoved(Pos2::new(100., 100.))],
+        );
+        // 25%, below Fit's 50%.
+        e.set_zoom_transient(0.25, Some(0.5));
+        let_scroll_settle(&ctx, &mut e, size);
+        e.set_zoom(0.);
+        viewport_frame(&ctx, &mut e, size, vec![]);
+        viewport_frame(&ctx, &mut e, size, vec![egui::Event::Zoom(factor)]);
+        let shown = e.view.shown_rect.unwrap().width() / 400.;
+        assert!(shown < 0.5, "{shown}");
+        assert!(e.view.zoom.on, "{factor}");
+        assert!(
+            (e.view.zoom.level - shown * factor).abs() < 0.02 * shown,
+            "{} from {shown} by {factor}",
+            e.view.zoom.level
+        );
+    }
+}
+
+/// Pinching out while the zoom glides down to Fit follows the fingers at
+/// once, from the level shown, instead of leaving the glide to finish.
+#[test]
+fn a_pinch_out_gliding_down_to_fit_follows_at_once() {
+    let ctx = egui::Context::default();
+    let mut e = editor_in_develop(&ctx);
+    let size = Vec2::splat(200.);
+    viewport_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![egui::Event::PointerMoved(Pos2::new(100., 100.))],
+    );
+    e.set_zoom(2.);
+    let_scroll_settle(&ctx, &mut e, size);
+    e.set_zoom(0.);
+    viewport_frame(&ctx, &mut e, size, vec![]);
+    viewport_frame(&ctx, &mut e, size, vec![egui::Event::Zoom(0.2)]);
+    assert!(e.view.zoom_anim.is_none());
+    let shown = e.view.shown_rect.unwrap().width() / 400.;
+    assert!(shown > 0.5, "{shown}");
+    assert!(
+        (e.view.zoom.level - shown * 0.2).abs() < 0.02 * shown,
+        "{} from {shown}",
+        e.view.zoom.level
+    );
+}
+
+/// At the closest or farthest level, a pinch toward it in the first frame of
+/// a glide away keeps the photo there instead of letting the glide go on.
+#[test]
+fn a_pinch_at_a_limit_stops_a_glide_just_begun() {
+    // At 1600%, gliding out to 200%, pinched in.
+    let ctx = egui::Context::default();
+    let mut e = editor_in_develop(&ctx);
+    let size = Vec2::splat(200.);
+    viewport_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![egui::Event::PointerMoved(Pos2::new(100., 100.))],
+    );
+    e.set_zoom(16.);
+    let_scroll_settle(&ctx, &mut e, size);
+    e.set_zoom(2.);
+    viewport_frame(&ctx, &mut e, size, vec![egui::Event::Zoom(1.1)]);
+    assert!(e.view.zoom_anim.is_none());
+    assert!(
+        (e.view.zoom.level - 16.).abs() < 1e-3,
+        "{}",
+        e.view.zoom.level
+    );
+    // At 6.25%, below Fit's 50%, gliding back to Fit, pinched out.
+    let ctx = egui::Context::default();
+    let mut e = editor_in_develop(&ctx);
+    viewport_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![egui::Event::PointerMoved(Pos2::new(100., 100.))],
+    );
+    e.set_zoom_transient(1. / 16., Some(0.5));
+    let_scroll_settle(&ctx, &mut e, size);
+    e.set_zoom(0.);
+    viewport_frame(&ctx, &mut e, size, vec![egui::Event::Zoom(0.9)]);
+    assert!(e.view.zoom_anim.is_none());
+    assert!(e.view.zoom.on);
+    assert!(
+        (e.view.zoom.level - 1. / 16.).abs() < 1e-4,
+        "{}",
+        e.view.zoom.level
+    );
+}
+
+/// While a pinch goes on, the photo already drawn is scaled rather than a
+/// render started (and cancelled) every frame; the render for the level it
+/// ends at starts once the fingers rest.
+#[test]
+fn a_pinch_renders_once_the_fingers_rest() {
+    let ctx = egui::Context::default();
+    let mut e = editor_in_develop(&ctx);
+    let size = Vec2::splat(200.);
+    viewport_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![egui::Event::PointerMoved(Pos2::new(100., 100.))],
+    );
+    e.set_zoom(1.);
+    let_scroll_settle(&ctx, &mut e, size);
+    let rendered = e.preview.last_region;
+    assert!(rendered.is_some());
+    for _ in 0..3 {
+        viewport_frame(&ctx, &mut e, size, vec![egui::Event::Zoom(1.2)]);
+        assert_eq!(e.preview.last_region, rendered);
+    }
+    assert_ne!(e.region(), rendered);
+    let_scroll_settle(&ctx, &mut e, size);
+    assert_eq!(e.preview.last_region, e.region());
+}
+
+/// A frame drawn before a pinch's render is due, as egui's delayed repaint
+/// may draw one a little early, asks for another, so the render never waits
+/// for input that may not come.
+#[test]
+fn a_frame_before_a_pinchs_render_asks_for_another() {
+    let ctx = egui::Context::default();
+    let mut e = editor_in_develop(&ctx);
+    let size = Vec2::splat(200.);
+    let frame_at = |e: &mut Editor, time: f64, events: Vec<egui::Event>| {
+        let mut causes = Vec::new();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                causes = ui.ctx().repaint_causes();
+                e.reference_and_viewport_ui(ui);
+            },
+        );
+        output.textures_delta.clear();
+        causes
+    };
+    frame_at(
+        &mut e,
+        1.,
+        vec![egui::Event::PointerMoved(Pos2::new(100., 100.))],
+    );
+    e.set_zoom(1.);
+    for i in 0..120 {
+        frame_at(&mut e, 1. + f64::from(i) / 60., vec![]);
+    }
+    frame_at(&mut e, 4., vec![egui::Event::Zoom(1.2)]);
+    let due = e.view.pinch_render.unwrap();
+    // Woken a little early: not rendered yet, and another frame asked for.
+    frame_at(&mut e, due - 0.02, vec![]);
+    assert!(e.view.pinch_render.is_some());
+    let causes = frame_at(&mut e, due - 0.01, vec![]);
+    assert!(
+        causes.iter().any(|c| c.file.ends_with("viewport.rs")),
+        "{causes:?}"
+    );
+}
+
+/// With Masking open on a non-brush component (such as a Linear Gradient),
+/// scrolling pans the zoomed-in photo; once a brush component is selected,
+/// scrolling sizes the brush instead unless Space holds the Hand tool.
+#[test]
+fn a_scroll_pans_with_a_non_brush_mask_open_and_sizes_when_a_brush_is_shown() {
+    use crate::app::develop::state::Tool;
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    let ctx = egui::Context::default();
+    let mut e = editor_in_develop(&ctx);
+    let size = Vec2::splat(200.);
+    e.view.zoom.set(1.);
+    e.view.set_tool(Tool::Mask);
+    e.core.document.edit.setup_mut().masks = vec![MaskGroup {
+        components: vec![
+            MaskComponent::new(MaskShape::Linear {
+                from: [0.2, 0.2],
+                to: [0.8, 0.8],
+            }),
+            MaskComponent::new(MaskShape::Brush {
+                strokes: Vec::new(),
+            }),
+        ],
+        ..Default::default()
+    }];
+    e.select_mask(Some(0), Some(0));
+    assert!(!e.mask_brush_shown());
+    viewport_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![egui::Event::PointerMoved(Pos2::new(100., 100.))],
+    );
+    let_scroll_settle(&ctx, &mut e, size);
+    viewport_frame(&ctx, &mut e, size, vec![swipe(Vec2::new(40., 0.))]);
+    let_scroll_settle(&ctx, &mut e, size);
+    assert!(
+        (e.view.zoom.pan[0] - 0.4).abs() < 1e-4,
+        "non-brush mask should pan: {:?}",
+        e.view.zoom.pan
+    );
+    // Switching to the brush component gives scroll back to brush sizing.
+    e.select_mask(Some(0), Some(1));
+    assert!(e.mask_brush_shown());
+    let brush = e.view.masking.brushes[0].size;
+    let pan = e.view.zoom.pan;
+    viewport_frame(&ctx, &mut e, size, vec![swipe(Vec2::new(0., 80.))]);
+    let_scroll_settle(&ctx, &mut e, size);
+    assert!(e.view.masking.brushes[0].size > brush);
+    assert_eq!(e.view.zoom.pan, pan);
+}
+
+/// Clicking the photo to return to Fit while a pinch render is pending clears
+/// the pending timer so sides and HDR are not held back and the render is not
+/// scheduled a second time when the timer would have fired.
+#[test]
+fn a_click_to_fit_while_pinch_render_waits_clears_the_timer() {
+    let ctx = egui::Context::default();
+    let mut e = editor_in_develop(&ctx);
+    let size = Vec2::splat(200.);
+    let at = Pos2::new(100., 100.);
+    viewport_frame(&ctx, &mut e, size, vec![egui::Event::PointerMoved(at)]);
+    viewport_frame(&ctx, &mut e, size, vec![egui::Event::Zoom(2.)]);
+    assert!(e.view.zoom.on);
+    assert!(e.view.pinch_render.is_some());
+    viewport_frame(&ctx, &mut e, size, vec![primary(at, true)]);
+    viewport_frame(&ctx, &mut e, size, vec![primary(at, false)]);
+    assert!(!e.view.zoom.on);
+    assert!(e.view.pinch_render.is_none());
+}
+
+/// Pinching and scrolling cancel an active minimap glide (even when pan stays
+/// clamped at the same value) and ignore input while a pointer button is down.
+#[test]
+fn scroll_and_pinch_end_minimap_glide_and_ignore_active_pointer_press() {
+    let ctx = egui::Context::default();
+    let mut e = editor_in_develop(&ctx);
+    let size = Vec2::splat(200.);
+    let at = Pos2::new(100., 100.);
+    e.view.zoom.set(1.);
+    viewport_frame(&ctx, &mut e, size, vec![egui::Event::PointerMoved(at)]);
+    let_scroll_settle(&ctx, &mut e, size);
+    // Start a minimap glide away from centre, then pinch at the centre so pan
+    // stays at [0.5, 0.5]: the glide must still end.
+    e.inspect([0.75, 0.75]);
+    assert!(e.view.glide.is_some());
+    viewport_frame(&ctx, &mut e, size, vec![egui::Event::Zoom(1.5)]);
+    assert!(e.view.glide.is_none());
+    // While a pointer button is held down, neither scroll nor pinch changes zoom or pan.
+    let_scroll_settle(&ctx, &mut e, size);
+    let zoom_before = e.view.zoom;
+    viewport_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![
+            primary(at, true),
+            swipe(Vec2::new(40., 0.)),
+            egui::Event::Zoom(1.5),
+        ],
+    );
+    assert_eq!(e.view.zoom.level, zoom_before.level);
+    assert_eq!(e.view.zoom.pan, zoom_before.pan);
+}
+
+/// Scrolling while a zoom-in ease is still growing the photo clamps against
+/// the destination size rather than the in-between rect, so an axis that has
+/// not yet grown past the viewport is not recentered.
+#[test]
+fn scrolling_mid_zoom_ease_does_not_recenter_the_other_axis() {
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.core.module = Module::Develop;
+    let (_, image) = photo_of(600, 300, false);
+    e.core.document.set_image(image);
+    e.preview.texture = Some(
+        ctx.load_texture(
+            "photo",
+            egui::ColorImage::filled([300, 150], egui::Color32::GRAY),
+            egui::TextureOptions::LINEAR,
+        )
+        .into(),
+    );
+    let size = Vec2::splat(200.);
+    let frame_at = |e: &mut Editor, time: f64, events: Vec<egui::Event>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| e.reference_and_viewport_ui(ui),
+        );
+        output.textures_delta.clear();
+    };
+    frame_at(
+        &mut e,
+        1.,
+        vec![egui::Event::PointerMoved(Pos2::new(100., 100.))],
+    );
+    // Target is 600×300 (overflows both axes of 200×200; vertical pan range is
+    // [1/3, 2/3]), panned vertically near the bottom edge.
+    e.view.zoom.pan = [0.5, 0.65];
+    e.set_zoom(1.);
+    // Start the ease at t = 1.02 (from Fit 200×100 toward 600×300).
+    frame_at(&mut e, 1.02, vec![]);
+    // Slightly into the ease: width > 200 (zoomed_in) while height is still < 200.
+    frame_at(&mut e, 1.04, vec![swipe(Vec2::new(10., 0.))]);
+    let shown = e.view.shown_rect.unwrap();
+    assert!(shown.width() > 200.5 && shown.height() < 200., "{shown:?}");
+    assert!(
+        e.view.zoom.pan[0] < 0.5,
+        "horizontal scroll should apply mid-ease: {:?}",
+        e.view.zoom.pan
+    );
+    assert!(
+        (e.view.zoom.pan[1] - 0.65).abs() < 1e-4,
+        "vertical pan should stay at 0.65: {:?}",
+        e.view.zoom.pan
+    );
+}
+
+/// In Side-by-Side Before/After where Before's own Transform makes it smaller
+/// than the edit, scrolling over Before clamps against the edit's size rather
+/// than recentering the edit on an axis where Before fits.
+#[test]
+fn scrolling_over_a_smaller_before_pane_does_not_recenter_the_edit() {
+    use crate::app::develop::before_after::{Axis, Compare};
+    let ctx = egui::Context::default();
+    let mut e = editor_in_develop(&ctx);
+    let mut before = crate::model::recipe::Recipe {
+        constrain_crop: true,
+        ..Default::default()
+    };
+    before.transform.scale = 0.4;
+    e.set_before(before);
+    e.view.compare = Compare::SideBySide(Axis::LeftRight);
+    let size = Vec2::new(400., 200.);
+    // At 100%: edit is 400×400 (overflows 196×180 pane on both axes),
+    // while Before is 160×160 (fits inside its pane on both axes).
+    e.view.zoom.set(1.);
+    e.view.zoom.pan = [0.7, 0.7];
+    // Hover over Before's pane on the left half.
+    let on_before = Pos2::new(100., 110.);
+    viewport_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![egui::Event::PointerMoved(on_before)],
+    );
+    let_scroll_settle(&ctx, &mut e, size);
+    viewport_frame(&ctx, &mut e, size, vec![swipe(Vec2::new(16., 0.))]);
+    let_scroll_settle(&ctx, &mut e, size);
+    // Vertical pan stays at 0.7 (not recentered to 0.5), and horizontal pan moves by 16/160 = 0.1.
+    assert!(
+        (e.view.zoom.pan[1] - 0.7).abs() < 1e-4,
+        "edit vertical pan should not recenter: {:?}",
+        e.view.zoom.pan
+    );
+    assert!(
+        (e.view.zoom.pan[0] - 0.6).abs() < 1e-3,
+        "horizontal pan should follow Before's scale: {:?}",
+        e.view.zoom.pan
+    );
+}
+
+/// Conversely, when the edit's Transform makes it smaller than Before,
+/// scrolling over Before still reaches Before's own edges.
+#[test]
+fn scrolling_over_a_larger_before_pane_reaches_its_edges() {
+    use crate::app::develop::before_after::{Axis, Compare};
+    let ctx = egui::Context::default();
+    let mut e = editor_in_develop(&ctx);
+    let edit = e.core.document.edit.setup_mut();
+    edit.constrain_crop = true;
+    edit.transform.scale = 0.4;
+    e.set_before(crate::model::recipe::Recipe::default());
+    e.view.compare = Compare::SideBySide(Axis::LeftRight);
+    let size = Vec2::new(400., 200.);
+    // At 200%: edit is 320×320 (pan range [0.306, 0.694] in 196×180 pane),
+    // while Before is 800×800 (pan range [0.1225, 0.8775]).
+    e.view.zoom.set(2.);
+    let on_before = Pos2::new(100., 110.);
+    viewport_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![egui::Event::PointerMoved(on_before)],
+    );
+    let_scroll_settle(&ctx, &mut e, size);
+    viewport_frame(&ctx, &mut e, size, vec![swipe(Vec2::new(1000., 0.))]);
+    let_scroll_settle(&ctx, &mut e, size);
+    // Reaches Before's left edge (196 / 800 / 2 = 0.1225), past the edit's 0.306 clamp.
+    assert!(
+        (e.view.zoom.pan[0] - 196. / 800. / 2.).abs() < 1e-3,
+        "Before should reach its own left edge: {:?}",
+        e.view.zoom.pan
+    );
+}
