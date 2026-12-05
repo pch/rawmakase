@@ -34,6 +34,14 @@ pub(crate) fn source_recovered(
     let recovered = recovered(im, cancel)?;
     develop::retouch::infrared::cleaned(&recovered, &r.infrared_dust, cancel)
 }
+/// Makes the image a render of `r` starts from and keeps it with `im`'s recovered
+/// image ([`source_recovered`]), healing a scan's dust as `r` asks, so that
+/// [`develop::retouch::infrared::source_now`] finds it: for work off the interface's
+/// thread that needs it when no render has made it, or another sensitivity's
+/// render has replaced it. Stops with an error once `cancel` is set.
+pub fn prepare_source(im: &CameraImage, r: &Recipe, cancel: Cancel<'_>) -> Result<()> {
+    source_recovered(im, r, cancel).map(drop)
+}
 /// `im` reduced to `max` as [`develop::preview`] reduces it, from the image a render
 /// of `r` starts from: healed by Infrared Dust Removal when `r` asks and `im` has a
 /// plane ([`source_recovered`]), since the reduced copy has no plane to heal from.

@@ -4835,3 +4835,117 @@ fn a_box_over_healed_dust_samples_the_healed_photo() {
         assert!(low > 0.7 && high > 0.9, "{width}: clicked ({low}, {high})");
     }
 }
+
+/// An editor in Masking on a speckled scan, Infrared Dust Removal on at
+/// `sensitivity`, with `masks`; nothing healed yet.
+fn masking_on_scan(
+    ctx: &egui::Context,
+    width: u32,
+    height: u32,
+    sensitivity: f32,
+    masks: Vec<crate::model::masks::MaskGroup>,
+) -> (Editor, Arc<CameraImage>, crate::model::recipe::Recipe) {
+    let mut editor = masking_on(ctx, vec![[0.5; 3]; 400 * 400], striped_metadata(), vec![]);
+    let image = speckled_scan(width, height, 5.);
+    editor.core.document.metadata = Some(image.metadata.clone());
+    editor.core.document.set_image(image.clone());
+    let mut recipe = crate::model::recipe::Recipe::for_rendered(&image.metadata);
+    recipe.infrared_dust = crate::model::infrared_dust::InfraredDust::new(true, sensitivity);
+    recipe.masks = masks;
+    editor.change_edit(None, |r| *r = recipe.clone());
+    photo_frame(&mut editor, vec![]);
+    (editor, image, recipe)
+}
+
+/// A click at the photo's middle, where the specks are.
+fn click_middle(editor: &mut Editor) {
+    let at = Pos2::new(100., 100.);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    photo_frame(editor, vec![egui::Event::PointerMoved(at)]);
+    photo_frame(editor, vec![button(true)]);
+    photo_frame(editor, vec![button(false)]);
+    photo_frame(editor, vec![]);
+}
+
+/// A sample that finds the scan not healed at its sensitivity, though nothing will
+/// render it again (Before rendered another sensitivity, which replaced the healed
+/// image, and After's frame came from its cache), has it healed off the interface's
+/// thread: sampled again once that is done, it takes the healed tones.
+#[test]
+fn a_sample_waiting_for_the_heal_has_it_made() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    let ctx = egui::Context::default();
+    let range = MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::LuminanceRange {
+            low: 0.,
+            high: 0.05,
+            falloff: [0.15, 0.],
+        })],
+        ..Default::default()
+    };
+    let (mut editor, image, after) = masking_on_scan(&ctx, 1600, 1200, 80., vec![range]);
+    editor.select_mask(Some(0), Some(0));
+    let mut before = after.clone();
+    before.infrared_dust.sensitivity = 50.;
+    for r in [&after, &before] {
+        crate::develop::render_fitted(&image, r, 64, rawmakase_cancel::Cancel::NEVER).unwrap();
+    }
+    let range =
+        |editor: &Editor| match editor.core.document.edit.recipe().masks[0].components[0].shape {
+            MaskShape::LuminanceRange { low, high, .. } => (low, high),
+            _ => unreachable!(),
+        };
+    let (a, b) = (Pos2::new(96., 96.), Pos2::new(104., 104.));
+    drag_box(&mut editor, a, b, egui::Modifiers::NONE);
+    assert_eq!(range(&editor), (0., 0.05), "sampled before the heal");
+    let started = std::time::Instant::now();
+    while editor.core.document.infrared_heal.is_running() {
+        assert!(started.elapsed().as_secs() < 60, "the heal never finished");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        editor.events(&ctx);
+    }
+    drag_box(&mut editor, a, b, egui::Modifiers::NONE);
+    let (low, high) = range(&editor);
+    assert!(low > 0.75 && high > 0.75, "sampled again ({low}, {high})");
+}
+
+/// A new Color Range whose first sample waits for the scan's dust to be healed is
+/// still waiting for it after, so the same box or click made again once the scan
+/// is healed makes it.
+#[test]
+fn a_new_color_range_waits_for_the_heal_and_is_made_after() {
+    use crate::app::develop::tools::mask_tool::Kind;
+    let made: Vec<usize> = [true, false]
+        .into_iter()
+        .map(|boxed| {
+            let ctx = egui::Context::default();
+            let (mut editor, image, recipe) = masking_on_scan(&ctx, 1600, 1200, 50., vec![]);
+            in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Color, None));
+            let sample = |editor: &mut Editor| match boxed {
+                true => drag_box(
+                    editor,
+                    Pos2::new(96., 96.),
+                    Pos2::new(104., 104.),
+                    egui::Modifiers::NONE,
+                ),
+                false => click_middle(editor),
+            };
+            sample(&mut editor);
+            assert!(editor.core.document.edit.recipe().masks.is_empty());
+            assert!(
+                editor.waiting_shape().is_some(),
+                "boxed {boxed}: gave up waiting"
+            );
+            crate::develop::render_fitted(&image, &recipe, 64, rawmakase_cancel::Cancel::NEVER)
+                .unwrap();
+            sample(&mut editor);
+            editor.core.document.edit.recipe().masks.len()
+        })
+        .collect();
+    assert_eq!(made, [1, 1]);
+}
