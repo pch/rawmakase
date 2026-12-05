@@ -42,7 +42,7 @@ unicode-normalization.workspace = true
 # upgrade is reviewed (docs/dependencies.md). Without its default features it
 # leaves out two of its three metric crates and the experimental splines; the
 # SIMD paths are chosen at run time.
-jixel = { version = "=0.5.13", default-features = false, features = ["neon", "sse", "avx"] }
+jixel = { version = "=0.5.14", default-features = false, features = ["neon", "sse", "avx"] }
 
 [dev-dependencies]
 # An independent decoder for JPEG XL exports.
