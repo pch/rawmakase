@@ -1750,9 +1750,11 @@ struct FillOrigin {
     tick: Tick,
 }
 /// A slider from zero up fills from zero, as Lightroom's Feather, Amount and Opacity
-/// do, so a default in the middle doesn't make it look centred. Any other (one below
-/// zero, a colored one like Temp, or one with a neutral point like Levels' Midtone
-/// or Scale) fills from its default and marks it.
+/// do, so a default in the middle doesn't make it look centred; a colored slider
+/// whose default is its start (like Color Sat) needs no mark at the edge either. Any
+/// other (one below zero, a colored one whose default lies inside its range like Temp,
+/// or one with a neutral point like Levels' Midtone or Scale) fills from its default
+/// and marks it.
 fn fill_origin(start: f32, default: f32, coloured: bool) -> FillOrigin {
     if start != 0. || (coloured && default != start) {
         FillOrigin {

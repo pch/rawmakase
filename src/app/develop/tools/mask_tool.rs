@@ -1609,11 +1609,16 @@ impl Editor {
                 });
             return;
         }
+        let drawer_id = ui.id();
         let avail = ui.available_height();
+        let status_est = self.selection_status_card_height();
         let part_est = self.estimated_part_height();
-        let min_pinned_avail =
-            MIN_PINNED_LIST + CREATE_BAR_HEIGHT + part_est + MIN_INSPECTOR_HEIGHT;
-        let pin = self.selected_mask().is_none() || avail >= min_pinned_avail;
+        let min_pinned_avail = if self.selected_mask().is_some() {
+            MIN_PINNED_LIST + CREATE_BAR_HEIGHT + status_est + part_est + MIN_INSPECTOR_HEIGHT
+        } else {
+            MIN_PINNED_LIST + CREATE_BAR_HEIGHT + status_est + 90.
+        };
+        let pin = avail >= min_pinned_avail;
         if !pin {
             // Short drawer: scroll everything together so adjustments are not
             // squeezed into a narrow slit beneath the pinned controls.
@@ -1624,7 +1629,7 @@ impl Editor {
                     let said = self.selection_status_block(ui);
                     let top_pad = if said_any(said) { space::XS } else { space::M };
                     let shifted_rename = panel_inset(top_pad, space::XS)
-                        .show(ui, |ui| self.mask_list(ui))
+                        .show(ui, |ui| self.mask_list(ui, drawer_id))
                         .inner;
                     panel_inset(space::XS, space::XS).show(ui, |ui| {
                         if shifted_rename {
@@ -1634,7 +1639,7 @@ impl Editor {
                         self.create_mask_button(ui);
                     });
                     if let Some(m) = self.selected_mask() {
-                        self.part_settings_card(ui, m, shifted_rename, said);
+                        self.part_settings_card(ui, drawer_id, m, shifted_rename, said);
                         let palette = theme::palette(ui.ctx());
                         let (rule, _) = ui.allocate_exact_size(
                             Vec2::new(ui.available_width(), 1.),
@@ -1650,6 +1655,17 @@ impl Editor {
                             if let Some(m) = self.selected_mask() {
                                 self.adjustment_sliders(ui, m);
                             }
+                            self.masking_done(ui);
+                        });
+                    } else {
+                        panel_inset(space::XS, space::L).show(ui, |ui| {
+                            let idle = self.waiting_shape().is_none();
+                            ui.scope(|ui| {
+                                if !idle {
+                                    ui.set_invisible();
+                                }
+                                note(ui, "Select a mask, or click its pin on the photo.");
+                            });
                             self.masking_done(ui);
                         });
                     }
@@ -1678,7 +1694,7 @@ impl Editor {
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 panel_inset(list_top, space::XS).show(ui, |ui| {
-                    shifted_rename = self.mask_list(ui);
+                    shifted_rename = self.mask_list(ui, drawer_id);
                 });
             });
         let palette = theme::palette(ui.ctx());
@@ -1725,7 +1741,7 @@ impl Editor {
             });
             return;
         };
-        self.part_settings_card(ui, selected, shifted_rename, said);
+        self.part_settings_card(ui, drawer_id, selected, shifted_rename, said);
         // Zero vertical spacing between the divider and the scroll area so
         // scrolled adjustments clip cleanly right against the rule.
         ui.scope(|ui| {
@@ -2079,7 +2095,7 @@ impl Editor {
                         key,
                         true,
                         false,
-                        |painter, c, _, hot| kind_icon(painter, c, kind, hot),
+                        |painter, c, color, _| kind_icon_colored(painter, c, kind, color),
                     );
                     if response.clicked() {
                         self.create_mask(kind, None);
@@ -2094,7 +2110,7 @@ impl Editor {
     /// parts plus Add, Subtract and Intersect buttons connected beneath its
     /// chevron by a tree rail. Returns `true` when a shifted double-click
     /// opened rename on this frame so controls below suppress that click.
-    fn mask_list(&mut self, ui: &mut egui::Ui) -> bool {
+    fn mask_list(&mut self, ui: &mut egui::Ui, drawer_id: egui::Id) -> bool {
         self.egui_views.mask_panel = true;
         // Each row drawn under the pointer sets this again.
         self.view.masking.set_hovered_row(None);
@@ -2133,11 +2149,11 @@ impl Editor {
             ui.spacing_mut().item_spacing.y = space::XXS;
             for (i, mask) in masks.iter().enumerate() {
                 let active = selected == Some(i);
-                act = act.or(self.mask_row(ui, i, mask, active, room, suppress_clicks));
+                act = act.or(self.mask_row(ui, drawer_id, i, mask, active, room, suppress_clicks));
                 if active {
                     let rail_x = ui.cursor().left() + CHEVRON_X;
                     let rail_top = ui.cursor().top();
-                    act = act.or(self.component_rows(ui, i, mask, suppress_clicks));
+                    act = act.or(self.component_rows(ui, drawer_id, i, mask, suppress_clicks));
                     let ops_bottom = self.operation_buttons(ui, i, suppress_clicks);
                     let rail_stroke = Stroke::new(1., palette.tone(Tone::OUTLINE));
                     ui.painter().line_segment(
@@ -2247,9 +2263,11 @@ impl Editor {
     }
     /// Mask `i`'s row: its chevron (or closed-row kind icon), its name (or the
     /// field renaming it), its menu on hover or right-click, and its eye.
+    #[expect(clippy::too_many_arguments)]
     fn mask_row(
         &mut self,
         ui: &mut egui::Ui,
+        drawer_id: egui::Id,
         i: usize,
         mask: &MaskGroup,
         active: bool,
@@ -2260,6 +2278,7 @@ impl Editor {
         let palette = theme::palette(ui.ctx());
         let (rect, response) = row(
             ui,
+            drawer_id,
             Vec2::new(ui.available_width(), size::MENU),
             ("mask-row", mask.id),
         );
@@ -2271,7 +2290,7 @@ impl Editor {
         let eye =
             Rect::from_center_size(rect.right_center() - Vec2::new(12., 0.), Vec2::splat(20.));
         let more = eye.translate(Vec2::new(-24., 0.));
-        let more_response = ui.interact(more, ui.id().with(("mask-more", mask.id)), click_sense);
+        let more_response = ui.interact(more, drawer_id.with(("mask-more", mask.id)), click_sense);
         more_response.widget_info(|| {
             egui::WidgetInfo::labeled(
                 egui::WidgetType::Button,
@@ -2385,7 +2404,7 @@ impl Editor {
             let edit = ui.put(
                 name_rect,
                 egui::TextEdit::singleline(&mut renaming.name)
-                    .id_salt(("mask-name", renaming.mask))
+                    .id(drawer_id.with(("mask-name", renaming.mask)))
                     .font(egui::FontId::proportional(text::LABEL)),
             );
             renaming.shown = pass;
@@ -2427,7 +2446,7 @@ impl Editor {
                 ink,
             );
         }
-        let eye_response = ui.interact(eye, ui.id().with(("mask-eye", mask.id)), Sense::click());
+        let eye_response = ui.interact(eye, drawer_id.with(("mask-eye", mask.id)), Sense::click());
         eye_response.widget_info(|| {
             egui::WidgetInfo::selected(
                 egui::WidgetType::Checkbox,
@@ -2527,15 +2546,15 @@ impl Editor {
     fn component_rows(
         &mut self,
         ui: &mut egui::Ui,
+        drawer_id: egui::Id,
         m: usize,
         mask: &MaskGroup,
         suppress_clicks: bool,
     ) -> Option<RowAct> {
-        let list_id = ui.id();
         let mut act = None;
         for (k, c) in mask.components.iter().enumerate() {
             let active = self.view.masking.component == Some(k);
-            let row_act = self.component_row(ui, list_id, m, k, mask, c, active, suppress_clicks);
+            let row_act = self.component_row(ui, drawer_id, m, k, mask, c, active, suppress_clicks);
             act = act.or(row_act);
         }
         act
@@ -2700,6 +2719,7 @@ impl Editor {
     fn part_settings_card(
         &mut self,
         ui: &mut egui::Ui,
+        drawer_id: egui::Id,
         m: usize,
         suppress_clicks: bool,
         said: crate::app::develop::tools::subject_mask::Said,
@@ -2751,7 +2771,7 @@ impl Editor {
                             ui.allocate_space(Vec2::new(ui.available_width(), size::HEADER));
                         let response = ui.interact(
                             rect,
-                            ui.id().with(("part-settings-toggle", mask_id, k)),
+                            drawer_id.with(("part-settings-toggle", mask_id, k)),
                             click_sense,
                         );
                         response.widget_info(|| {
@@ -2930,7 +2950,7 @@ impl Editor {
                             "",
                             true,
                             false,
-                            |painter, c, _, hot| kind_icon(painter, c, kind, hot),
+                            |painter, c, color, _| kind_icon_colored(painter, c, kind, color),
                         );
                         if response.clicked() {
                             self.create_mask(kind, Some(op));
@@ -3410,17 +3430,18 @@ pub(super) fn focus_ring(ui: &egui::Ui, rect: Rect, response: &egui::Response) {
         );
     }
 }
-/// Room for a row that takes clicks, known by `salt`, which names its mask
-/// and not its place: an Undo that moves masks must not hand an open menu or
-/// the keyboard to another one. An automatic id would change whenever
-/// something above the row came or went.
+/// Room for a row that takes clicks, known by `base_id` and `salt`, which name
+/// its drawer and mask rather than its place or scroll container: an Undo that
+/// moves masks or a pinned/unpinned transition must not hand an open menu or
+/// drop keyboard focus.
 fn row(
     ui: &mut egui::Ui,
+    base_id: egui::Id,
     size: Vec2,
     salt: impl std::hash::Hash + std::fmt::Debug,
 ) -> (Rect, egui::Response) {
     let (_, rect) = ui.allocate_space(size);
-    let id = ui.id().with(salt);
+    let id = base_id.with(salt);
     (rect, ui.interact(rect, id, Sense::click()))
 }
 /// A row's name for assistive technology, with the note [`row_label`] paints.
@@ -3751,8 +3772,12 @@ pub(super) fn kind_icon(painter: &egui::Painter, c: Pos2, kind: Kind, strong: bo
 }
 /// [`kind_icon`] painted in `tone`.
 fn kind_icon_tone(painter: &egui::Painter, c: Pos2, kind: Kind, tone: Tone) {
-    let palette = theme::palette(painter.ctx());
-    let color = palette.tone(tone);
+    let color = theme::palette(painter.ctx()).tone(tone);
+    kind_icon_colored(painter, c, kind, color);
+}
+/// [`kind_icon`] painted in an explicit `color` (such as a menu row's enabled,
+/// disabled, or on-accent ink).
+pub(super) fn kind_icon_colored(painter: &egui::Painter, c: Pos2, kind: Kind, color: Color32) {
     match kind {
         Kind::Brush => {
             icons::paint_at(painter, Icon::Brush, c, 14., color);

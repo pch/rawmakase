@@ -3003,3 +3003,65 @@ fn a_rows_menu_stays_open_as_a_selection_ends() {
         assert!(h.query_by_label(item).is_some(), "{row}");
     }
 }
+
+/// An active AI selection status card (such as the setup prompt) counts toward
+/// the pinned layout budget so a moderately tall drawer unpins instead of
+/// squeezing the adjustment sliders into a narrow slit.
+#[test]
+fn status_card_unpins_drawer_instead_of_squeezing_adjustments() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    use egui_kittest::kittest::Queryable;
+
+    let mut f = fixture(0.42);
+    let e = &mut f.editor;
+    e.core.document.edit.setup_mut().masks = vec![MaskGroup {
+        name: "Midtones".into(),
+        components: vec![MaskComponent::new(MaskShape::LuminanceRange {
+            low: 0.5,
+            high: 1.,
+            falloff: [0.15, 0.],
+        })],
+        ..Default::default()
+    }];
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+    e.select_mask(Some(0), Some(0));
+    let req = subject(e);
+    e.selection.prompt = Some(Prompt::Setup {
+        request: req,
+        setup: NeedsSetup {
+            what: "the Subject selection model".into(),
+            bytes: 271_000_000,
+        },
+        guard: Guard::of(&e.core.document.edit, Target::NewMask),
+        then: Resume::Select,
+    });
+    // 620 pt tall: Luminance Range alone pins (needs ~529 pt), but with a tall
+    // setup card above the list there isn't enough room for both pinned list
+    // and the adjustments pane.
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(320., 620.))
+        .with_step_dt(0.05)
+        .build_ui_state(
+            |ui, f: &mut Fixture| {
+                f.editor.mask_panel(ui);
+                f.editor.reconcile_view();
+            },
+            f,
+        );
+    h.run_steps(4);
+    let midtones_before = h.get_by_label("Midtones").rect();
+    h.hover_at(egui::Pos2::new(160., 300.));
+    h.run_steps(2);
+    h.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::Vec2::new(0., -200.),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(4);
+    let midtones_after = h.get_by_label("Midtones").rect();
+    assert!(
+        midtones_after.top() < midtones_before.top() - 80.,
+        "setup card should unpin the drawer so mask list and adjustments scroll together (before={midtones_before:?}, after={midtones_after:?})"
+    );
+}

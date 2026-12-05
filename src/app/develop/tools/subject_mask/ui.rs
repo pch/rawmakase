@@ -35,6 +35,21 @@ impl Editor {
             || self.selection.prompt.is_some()
             || self.selection.failure.is_some()
     }
+    /// Estimated height of the active selection status card above the mask
+    /// list, for deciding whether a short drawer should unpin.
+    pub(in crate::app) fn selection_status_card_height(&self) -> f32 {
+        if self.selection.running().is_some() {
+            56.
+        } else if self.selection.prompting.is_some() {
+            190.
+        } else if self.selection.prompt.is_some() {
+            210.
+        } else if self.selection.failure.is_some() {
+            100.
+        } else {
+            0.
+        }
+    }
     /// The Select Subject and Select Background actions, with whatever the running or
     /// failed selection has to say. While the first use is being set up, the actions
     /// give way to a card that says what is needed, in order, and does it. When
@@ -533,9 +548,11 @@ impl Editor {
                 "",
                 enabled,
                 false,
-                |painter, c, color, hot| match kind {
+                |painter, c, color, _| match kind {
                     Some(kind) => {
-                        crate::app::develop::tools::mask_tool::kind_icon(painter, c, kind, hot);
+                        crate::app::develop::tools::mask_tool::kind_icon_colored(
+                            painter, c, kind, color,
+                        );
                     }
                     None => paint_generator_icon_scaled(painter, c, color, 0.62),
                 },

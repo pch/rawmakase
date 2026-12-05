@@ -4609,3 +4609,77 @@ fn a_waiting_tool_moves_nothing_without_a_selected_mask() {
         }
     }
 }
+
+/// Toggling a tall part settings card or switching masks across the
+/// pinned/unpinned height threshold keeps keyboard focus on the activated
+/// control.
+#[test]
+fn keyboard_toggle_across_pin_threshold_preserves_focus() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    use egui_kittest::kittest::Queryable;
+
+    let linear = MaskGroup {
+        name: "Sky".into(),
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.5, 0.2],
+            to: [0.5, 0.6],
+        })],
+        ..Default::default()
+    };
+    let mut masks = Some(vec![brush_mask("Face"), linear]);
+    // 620 pt tall: Brush expanded (needs ~694 pt) unpins, while Brush
+    // collapsed (~380 pt) and Linear (~344 pt) pin.
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::Vec2::new(320., 620.))
+        .with_step_dt(0.05)
+        .build_ui_state(
+            move |ui, editor: &mut Option<Editor>| {
+                let editor = editor.get_or_insert_with(|| {
+                    let mut e = Editor::with_context(ui.ctx(), None, Default::default(), None);
+                    e.core.document.edit.setup_mut().masks = masks.take().unwrap_or_default();
+                    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+                    e.select_mask(Some(0), Some(0));
+                    e
+                });
+                editor.mask_panel(ui);
+                editor.reconcile_view();
+            },
+            None,
+        );
+    h.run_steps(4);
+    assert!(h.query_by_label("Size").is_some());
+
+    // Focus "Brush settings" in the unpinned layout, collapse with Space
+    // (crossing into the pinned layout), then re-expand with Space without
+    // refocusing.
+    h.get_by_label("Brush settings").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Space);
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("Size").is_none(),
+        "first Space should collapse Brush settings"
+    );
+    h.key_press(egui::Key::Space);
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("Size").is_some(),
+        "second Space should re-expand Brush settings because focus survived the unpinned->pinned switch"
+    );
+
+    // Focus "Sky" (Linear, pinned) while Face (Brush, unpinned) is selected,
+    // press Space to select Sky (unpinned -> pinned), then press Space again to
+    // deselect Sky without refocusing.
+    h.get_by_label("Sky").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Space);
+    h.run_steps(4);
+    assert_eq!(h.state().as_ref().unwrap().selected_mask(), Some(1));
+    h.key_press(egui::Key::Space);
+    h.run_steps(4);
+    assert_eq!(
+        h.state().as_ref().unwrap().selected_mask(),
+        None,
+        "second Space on Sky should deselect it because focus survived the unpinned->pinned switch"
+    );
+}

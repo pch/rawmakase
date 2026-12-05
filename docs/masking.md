@@ -132,7 +132,8 @@ model's; removing the sky model removes it.
   sliders, it unpins and scrolls as one column. **Done** closes Masking.
 - **Create:** the New Mask tiles, or **K** (Brush), **M** (Linear Gradient),
   **Shift+M** (Radial Gradient), **Shift+J** (Color Range); what a waiting tool
-  wants is said, briefly, beside Overlay (in full on hover). Gradients are drawn by
+  wants is said, briefly, under the tiles when empty or beside Overlay once masks
+  exist (in full on hover). Gradients are drawn by
   dragging on the photo. Color Range samples the color you click, or the colors in a
   box you drag over an object; with a Color Range selected, a click or box picks
   again, and with **Shift** adds a sample, up to five, as in Lightroom (a sixth is

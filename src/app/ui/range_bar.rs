@@ -253,6 +253,15 @@ pub(in crate::app) fn range_bar(
 
     // Keyboard nudging when the range bar itself has focus.
     if response.has_focus() {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
         let pass = ui.ctx().cumulative_pass_nr();
         ui.ctx()
             .data_mut(|d| d.insert_temp(egui::Id::new(FOCUSED_ID_KEY), (response.id, pass)));
@@ -300,7 +309,16 @@ pub(in crate::app) fn range_bar(
     // Paint the well, histogram silhouette, trapezoid, ramp, probe, and handles.
     let painter = ui.painter();
     paint_well(
-        painter, well, plot, ramp, *values, cfg, &palette, &x_of, shown_part,
+        painter,
+        well,
+        plot,
+        ramp,
+        *values,
+        cfg,
+        &palette,
+        &x_of,
+        shown_part,
+        response.has_focus(),
     );
     paint_falloff_rail(painter, ramp, rail, *values, &palette, &x_of, shown_part);
 
@@ -501,6 +519,7 @@ fn paint_well(
     palette: &theme::Palette,
     x_of: &impl Fn(f32) -> f32,
     active: Option<Part>,
+    focused: bool,
 ) {
     // 1. Recessed well background (matching histogram's crisp small radius).
     painter.rect_filled(well, radius::SMALL, palette.tone(Tone::WELL));
@@ -685,7 +704,14 @@ fn paint_well(
     painter.rect_stroke(
         well,
         radius::SMALL,
-        Stroke::new(1., palette.tone(Tone::OUTLINE)),
+        Stroke::new(
+            1.,
+            palette.tone(if focused {
+                Tone::OUTLINE_STRONG
+            } else {
+                Tone::OUTLINE
+            }),
+        ),
         StrokeKind::Inside,
     );
 
@@ -1296,6 +1322,69 @@ mod tests {
             (h.state().0.low - 0.49).abs() < 1e-4,
             "ArrowDown from 51 twice should step to 49, got {}",
             h.state().0.low
+        );
+    }
+
+    #[test]
+    fn arrow_keys_keep_focus_on_range_bar_beside_another_focusable_widget() {
+        use egui_kittest::kittest::Queryable;
+        let initial = RangeValues {
+            low: 0.40,
+            high: 0.70,
+            falloff: [0.10, 0.10],
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(500., 120.))
+            .build_ui_state(
+                move |ui, (values, step): &mut (RangeValues, StepName)| {
+                    ui.horizontal(|ui| {
+                        // A focusable neighbour to the left, like Develop's photo
+                        // viewport beside the Masking drawer.
+                        let (_, vp) =
+                            ui.allocate_exact_size(Vec2::new(200., 100.), Sense::click_and_drag());
+                        vp.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Other,
+                                true,
+                                "Photo viewport",
+                            )
+                        });
+                        ui.vertical(|ui| {
+                            ui.set_width(200. + 2. * PAD_X);
+                            let cfg = RangeBar {
+                                label: "Luminance Range",
+                                ramp: &luminance_ramp,
+                                histogram: None,
+                                probe: None,
+                                end_labels: None,
+                                defaults: initial,
+                            };
+                            range_bar(ui, step, values, &cfg);
+                        });
+                    });
+                },
+                (initial, StepName::default()),
+            );
+        h.run();
+
+        h.get_by_label_contains("Luminance Range:").focus();
+        h.run_steps(2);
+        assert!(has_focus(&h.ctx));
+
+        h.key_press(Key::ArrowLeft);
+        h.run_steps(2);
+        assert!(
+            has_focus(&h.ctx),
+            "ArrowLeft must keep keyboard focus on RangeBar instead of moving it to the neighbour"
+        );
+        h.key_press(Key::ArrowLeft);
+        h.run_steps(2);
+        assert!(has_focus(&h.ctx));
+        assert!(
+            (h.state().0.low - 0.38).abs() < 1e-4 && (h.state().0.high - 0.68).abs() < 1e-4,
+            "two ArrowLeft presses should nudge twice, got ({}, {})",
+            h.state().0.low,
+            h.state().0.high
         );
     }
 }
