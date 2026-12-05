@@ -66,7 +66,7 @@ objc2-image-io = { version = "0.3", default-features = false, features = ["std",
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_System_Threading"] }
 # HEIC decoded by Windows Imaging Component, a COM API windows-sys has no
 # vtables for; the version the app builds.
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com"] }
