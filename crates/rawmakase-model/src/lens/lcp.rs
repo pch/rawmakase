@@ -1366,22 +1366,52 @@ mod tests {
         );
         assert!((*d.values.last().unwrap() - *Radial::VALUES.start()).abs() < 1e-6);
 
-        // A table that is still rising at r = 1.0 (slope = -0.7: g(1) + 1*slope = +0.15 > 0)
-        // folds back on the extended segment at r = (1 + 0.85 / 0.7) / 2 ≈ 1.107, so
-        // fill_scale stops before the fold (and earlier at amount = 2.0).
+        // A table whose corrected radius r * g(r) still grows at the corner but folds
+        // back on the extended segment: 0.78 - 0.7 (r - 1) makes r * g(r) peak at
+        // r = 1.48 / 1.4. The edges alone would let the profile zoom out to 1 / 0.85
+        // (the flat centre), and so would the table held flat past the corner, which
+        // never folds; the extension stops the fill at the fold instead.
         m.lens_stand_in = Some(LensCorrection {
             source: LensCorrection::SONY_BUILTIN.into(),
-            distortion: Some(Radial::new(vec![0., 0.9, 1.], vec![1., 0.92, 0.85]).unwrap()),
+            distortion: Some(Radial::new(vec![0., 0.9, 1.], vec![0.85, 0.85, 0.78]).unwrap()),
             ..Default::default()
         });
         let c_fold = correction(&entries, &m).expect("a correction");
-        let fill_1 = c_fold.fill_scale(1., size, [0., 0., size[0], size[1]]);
-        let fill_2 = c_fold.fill_scale(2., size, [0., 0., size[0], size[1]]);
-        assert!(fill_1 > 1.05 && fill_1 < 1.11, "{fill_1}");
-        assert!((fill_2 - 1.).abs() < 1e-6, "folded at amount=2: {fill_2}");
+        let frame = [0., 0., size[0], size[1]];
+        let fill_1 = c_fold.fill_scale(1., size, frame);
+        assert!((fill_1 - 1.48 / 1.4).abs() < 1e-3, "{fill_1}");
+        let held = LensCorrection {
+            distortion: Some(Radial::new(vec![0., 0.9, 1.], vec![0.85, 0.85, 0.78]).unwrap()),
+            ..c_fold.clone()
+        };
         assert!(
-            (c_fold.fill_scale(0., size, [0., 0., size[0], size[1]]) - 1.).abs() < 1e-6,
+            held.fill_scale(1., size, frame) > 1.17,
+            "held flat, no fold"
+        );
+        assert!(
+            (c_fold.fill_scale(0., size, frame) - 1.).abs() < 1e-6,
             "identity at amount=0"
+        );
+
+        // An off-centre camera centre reaches past 1: the extension ends at that
+        // reach times the profile's largest zoom out.
+        let centre = [0.45, 0.53];
+        let reach = crate::optics::reach(centre, size);
+        assert!(reach > 1.01, "{reach}");
+        let knots: Vec<f32> = (0..=32).map(|i| i as f32 / 32. * reach).collect();
+        let values = knots.iter().map(|r| 1. - 0.05 * r * r).collect();
+        m.lens_stand_in = Some(LensCorrection {
+            source: LensCorrection::SONY_BUILTIN.into(),
+            distortion: Some(Radial::new(knots, values).unwrap()),
+            centre,
+            ..Default::default()
+        });
+        let c_off = correction(&entries, &m).expect("a correction");
+        assert_eq!(c_off.centre, centre);
+        let last = *c_off.distortion.as_ref().unwrap().knots.last().unwrap();
+        assert!(
+            (last - reach * LensCorrection::ADOBE_MAX_FILL).abs() < 1e-5,
+            "{last}"
         );
 
         // Boundary guards: upper bound (5.0), flat slope, MAX_KNOTS, and malformed lengths.

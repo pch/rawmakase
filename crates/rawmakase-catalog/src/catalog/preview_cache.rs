@@ -50,7 +50,9 @@ const VERSION: i64 = 1;
 //     exposure its photos had none of before.
 // 18: an imported Adobe profile without chromatic models keeps the lateral CA the
 //     file always carries (Sony's, a DNG's opcodes), which saved edits with Enable
-//     Profile Corrections on render with.
+//     Profile Corrections on render with; and a profile that keeps the camera's
+//     distortion (PreferMetadataDistort) continues that table past the corner when it
+//     zooms out.
 const GENERATION: i64 = 18;
 // 3: a JPEG, PNG or TIFF is converted from its embedded ICC profile.
 // 4: the one engine, as `GENERATION` 3.
@@ -146,7 +148,8 @@ impl Previews {
 // 13: a half-size decode's noise reduction, as `GENERATION` 14.
 // 14: OpcodeList3 FixVignetteRadial, as `GENERATION` 15.
 // 15: the EOS Rebel T8i as the EOS 850D, as `GENERATION` 17.
-// 16: the file's lateral CA beside an imported Adobe profile, as `GENERATION` 18.
+// 16: the file's lateral CA and the camera's distortion past the corner beside an
+//     imported Adobe profile, as `GENERATION` 18.
 const SIZED_GENERATION: i64 = 16;
 const SIZED_QUALITY: u8 = 85;
 /// Tables added after version 1, created on open so older builds, which ignore
