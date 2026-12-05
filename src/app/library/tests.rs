@@ -2830,9 +2830,9 @@ fn a_mouse_wheel_over_the_filmstrip_scrolls_it_sideways() -> Result<()> {
     let ctx = egui::Context::default();
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200., 800.));
     let over_strip = egui::Event::PointerMoved(egui::Pos2::new(600., 780.));
-    let wheel = |y: f32| egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Line,
-        delta: Vec2::new(0., y),
+    let wheel = |unit, delta| egui::Event::MouseWheel {
+        unit,
+        delta,
         phase: egui::TouchPhase::Move,
         modifiers: egui::Modifiers::NONE,
     };
@@ -2864,13 +2864,117 @@ fn a_mouse_wheel_over_the_filmstrip_scrolls_it_sideways() -> Result<()> {
         }
         egui::scroll_area::State::load(&ctx, strip.get().unwrap()).map_or(0., |s| s.offset.x)
     };
-    assert_eq!(frames(&mut library, vec![over_strip.clone()]), 0.);
-    // Rolling the wheel down moves on through the strip, and up moves back.
-    let on = frames(&mut library, vec![over_strip.clone(), wheel(-3.)]);
-    assert!(on > 0.);
-    assert!(frames(&mut library, vec![over_strip, wheel(1.)]) < on);
+    assert_eq!(frames(&mut library, vec![over_strip]), 0.);
+    // The regular mouse wheel is routed sideways over the filmstrip.
+    let on = frames(
+        &mut library,
+        vec![wheel(egui::MouseWheelUnit::Line, Vec2::new(0., -1.))],
+    );
+    assert!((on - 80.).abs() < 1., "one notch scrolled {on} points");
+    // High-resolution horizontal input uses the same multiplier.
+    let back = frames(
+        &mut library,
+        vec![wheel(egui::MouseWheelUnit::Point, Vec2::new(18., 0.))],
+    );
+    assert!(
+        (on - back - 36.).abs() < 1.,
+        "pan moved {} points",
+        on - back
+    );
     Ok(())
 }
+
+#[test]
+fn the_metadata_strip_doubles_horizontal_travel() -> Result<()> {
+    use super::facets::Attribute;
+
+    let (_directory, mut library) = library_of(&["a.RAF"])?;
+    library.ui.metadata_bar.open = true;
+    let ctx = egui::Context::default();
+    let mut time = 0.;
+    // A narrow view makes the four columns overflow horizontally.
+    let mut frame = |events| {
+        time += 1. / 60.;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(580., 280.),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| library.metadata_strip(ui));
+            },
+        );
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == Attribute::Lens.name() => Some(t.pos.x),
+                _ => None,
+            })
+            .unwrap()
+    };
+    frame(vec![]);
+    let start = frame(vec![egui::Event::PointerMoved(egui::Pos2::new(270., 55.))]);
+    frame(vec![egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(-18., 0.),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    let end = (0..45).fold(start, |_, _| frame(vec![]));
+    let travel = start - end;
+    assert!(
+        (travel - 36.).abs() < 1.,
+        "metadata scrolled {travel} points"
+    );
+    Ok(())
+}
+
+#[test]
+fn one_vertical_wheel_notch_moves_the_library_grid_eighty_points() -> Result<()> {
+    let names: Vec<_> = (0..60).map(|n| format!("{n:02}.RAF")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let (_directory, mut library) = library_of(&names)?;
+    let ctx = egui::Context::default();
+    let mut time = 0.;
+    let mut frame = |events| {
+        time += 1. / 60.;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(1000., 700.),
+                )),
+                events,
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| {
+                library.grid(ui, &mut Default::default(), true, None, Default::default());
+            },
+        );
+        output.textures_delta.clear();
+        library.ui.grid_offset
+    };
+    frame(vec![]);
+    let start = frame(vec![egui::Event::PointerMoved(egui::Pos2::new(500., 300.))]);
+    frame(vec![egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: Vec2::new(0., -1.),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    let end = (0..45).fold(start, |_, _| frame(vec![]));
+    let travel = end - start;
+    assert!((travel - 80.).abs() < 1., "grid scrolled {travel} points");
+    Ok(())
+}
+
 #[test]
 fn the_filmstrip_follows_a_change_made_after_it_was_drawn() -> Result<()> {
     let (_directory, mut library) = library_of(&["a.RAF", "b.RAF"])?;

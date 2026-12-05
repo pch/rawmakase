@@ -6,6 +6,7 @@ use crate::app::shell::dialogs::{CatalogDialog, FileDialog};
 use crate::app::ui::design::{Tone, button, radius, size, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
+use crate::app::ui::widgets::vertical_scroll;
 use crate::app::ui::widgets::{form_row, modal_frame, plural, pretty_path, primary_button};
 use crate::catalog::CatalogLocation;
 use crate::catalog::preview_cache::PreviewKind;
@@ -314,7 +315,7 @@ impl Editor {
                 content.spacing_mut().button_padding = Vec2::new(space::L, space::S);
                 content.spacing_mut().interact_size.y = size::FIELD;
                 // A test can draw a long page scrolled down.
-                let scroll = egui::ScrollArea::vertical().auto_shrink(false);
+                let scroll = vertical_scroll().auto_shrink(false);
                 #[cfg(test)]
                 let scroll = match self.preferences.scroll_for_tests {
                     Some(y) => scroll.vertical_scroll_offset(y),
@@ -328,19 +329,19 @@ impl Editor {
                         scroll.show(&mut content, |ui| cards(ui, |ui| self.catalog_page(ui)));
                     }
                     Tab::Profiles => {
-                        egui::ScrollArea::vertical()
+                        vertical_scroll()
                             .auto_shrink(false)
                             .show(&mut content, |ui| cards(ui, |ui| self.profiles_page(ui)));
                     }
                     // Taller than the window while a chosen folder is missing.
                     Tab::Performance => {
-                        egui::ScrollArea::vertical()
+                        vertical_scroll()
                             .auto_shrink(false)
                             .show(&mut content, |ui| cards(ui, |ui| self.performance_page(ui)));
                     }
                     Tab::Display => cards(&mut content, |ui| self.display_page(ui)),
                     Tab::ExternalEditing => {
-                        egui::ScrollArea::vertical()
+                        vertical_scroll()
                             .auto_shrink(false)
                             .show(&mut content, |ui| {
                                 cards(ui, |ui| self.external_editing_page(ui))
@@ -348,7 +349,7 @@ impl Editor {
                     }
                     Tab::Shortcuts => self.shortcuts_page(&mut content),
                     Tab::Extensions => {
-                        egui::ScrollArea::vertical()
+                        vertical_scroll()
                             .auto_shrink(false)
                             .show(&mut content, |ui| cards(ui, |ui| self.extensions_page(ui)));
                     }
@@ -538,6 +539,48 @@ impl Editor {
     }
 
     fn general_page(&mut self, ui: &mut egui::Ui) {
+        group(ui, "Develop");
+        let mut compact = self.core.session.compact_develop_controls;
+        form_row(ui, "Control spacing", |ui| {
+            use crate::app::ui::widgets::{dropdown, named_menu};
+            named_menu(
+                dropdown(ui, "develop-control-spacing")
+                    .width(120.)
+                    .selected_text(if compact { "Compact" } else { "Standard" })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut compact, false, "Standard");
+                        ui.selectable_value(&mut compact, true, "Compact");
+                    }),
+                "Control spacing",
+            );
+        });
+        if compact != self.core.session.compact_develop_controls {
+            self.core.session.compact_develop_controls = compact;
+            if let Err(e) = self.save_session() {
+                self.core.session.compact_develop_controls = !compact;
+                self.core
+                    .messages
+                    .fail(format!("Control spacing not saved: {e:#}"));
+            }
+        }
+        form_row(ui, "Crop", |ui| {
+            if ui
+                .checkbox(
+                    &mut self.view.remember_aspect,
+                    "Crop uncropped photos to the last aspect chosen",
+                )
+                .changed()
+            {
+                let _ = self.save_session();
+            }
+        });
+        form_row(ui, "", |ui| {
+            hint(
+                ui,
+                "Opening the Crop tool on an uncropped photo crops it to the aspect last picked from its menu. Moving to another photo with the tool open never crops it.",
+            );
+        });
+        gap(ui);
         group(ui, "About");
         form_row(ui, "RAWmakase", |ui| {
             value(ui, crate::updates::config().current_version);
@@ -563,25 +606,6 @@ impl Editor {
                 ui.add(egui::Label::new(egui::RichText::new(credit).size(text::SMALL)).wrap());
             });
         }
-        gap(ui);
-        group(ui, "Develop");
-        form_row(ui, "Crop", |ui| {
-            if ui
-                .checkbox(
-                    &mut self.view.remember_aspect,
-                    "Crop uncropped photos to the last aspect chosen",
-                )
-                .changed()
-            {
-                let _ = self.save_session();
-            }
-        });
-        form_row(ui, "", |ui| {
-            hint(
-                ui,
-                "Opening the Crop tool on an uncropped photo crops it to the aspect last picked from its menu. Moving to another photo with the tool open never crops it.",
-            );
-        });
         gap(ui);
         group(ui, "Locations");
         let data = crate::environment::data_dir();
@@ -1637,6 +1661,105 @@ mod tests {
     use super::*;
 
     #[test]
+    fn one_vertical_wheel_notch_moves_the_preferences_page_eighty_points() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
+        editor.preferences.open = true;
+        let mut time = 0.;
+        let mut frame = |events| {
+            time += 1. / 60.;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(1100., 900.),
+                    )),
+                    events,
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| editor.preferences_window(ui.ctx()),
+            );
+            out.textures_delta.clear();
+            out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "About" => Some(text.pos),
+                _ => None,
+            })
+        };
+        for _ in 0..5 {
+            frame(vec![]);
+        }
+        let about = frame(vec![]).unwrap();
+        frame(vec![egui::Event::PointerMoved(about + Vec2::new(250., 0.))]);
+        frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0., -1.),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let end = (0..45).fold(None, |_, _| frame(vec![])).unwrap();
+        let travel = about.y - end.y;
+        assert!(
+            (travel - 80.).abs() < 1.,
+            "preferences scrolled {travel} points"
+        );
+    }
+
+    #[test]
+    fn develop_control_spacing_applies_and_survives_restarting() {
+        use crate::app::preferences::session::Session;
+        use egui_kittest::kittest::Queryable;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let ctx = egui::Context::default();
+        let old_session = serde_json::from_str(r#"{"future_preference":42}"#).unwrap();
+        let mut editor = Editor::with_context(&ctx, None, old_session, None);
+        assert!(!editor.core.session.compact_develop_controls);
+        editor.core.session.set_file(Some(path.clone()));
+        editor.preferences.open = true;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1100., 900.))
+            .build_ui_state(|ui, e| e.preferences_window(ui.ctx()), editor);
+        harness.run_steps(6);
+        harness.get_by_label("Control spacing").click();
+        harness.run_steps(2);
+        harness.get_by_label("Compact").click();
+        harness.run_steps(2);
+        assert!(harness.state().core.session.compact_develop_controls);
+
+        let saved = std::fs::read(&path).unwrap();
+        let session: Session = serde_json::from_slice(&saved).unwrap();
+        let restarted = Editor::with_context(&ctx, None, session, None);
+        assert!(restarted.core.session.compact_develop_controls);
+        let json: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(json["future_preference"], 42);
+
+        harness.get_by_label("Control spacing").click();
+        harness.run_steps(2);
+        harness.get_by_label("Standard").click();
+        harness.run_steps(2);
+        assert!(!harness.state().core.session.compact_develop_controls);
+        let saved: Session = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert!(!saved.compact_develop_controls);
+    }
+
+    #[test]
+    fn shots_develop_control_spacing_preference() {
+        crate::app::ui::shots::shot_clicking(
+            "preferences-control-spacing",
+            Vec2::new(1100., 900.),
+            &["Control spacing"],
+            None,
+            |e, _| {
+                e.preferences.open = true;
+                e.core.session.compact_develop_controls = true;
+            },
+            |e, ctx| e.preferences_window(ctx),
+        );
+    }
+
+    #[test]
     fn decoded_cache_preference_is_loaded_and_saved_with_the_session() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.json");
@@ -2047,9 +2170,7 @@ mod tests {
                 Vec2::new(1100., 900.),
                 move |e, _| {
                     if tab == Tab::General {
-                        // Scrolled down to the Develop group.
                         e.view.remember_aspect = true;
-                        e.preferences.scroll_for_tests = Some(330.);
                     }
                     if name == "preferences-performance-neural-engine" {
                         e.core.ai_denoise().set_neural_engine(true);

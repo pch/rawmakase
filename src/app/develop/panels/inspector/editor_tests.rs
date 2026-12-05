@@ -5,6 +5,107 @@ use crate::camera_data::Metadata;
 use eframe::egui::{Pos2, Rect, Vec2};
 
 #[test]
+fn a_wheel_notch_scrolls_the_develop_adjustments_by_eighty_points() {
+    let ctx = egui::Context::default();
+    let (mut editor, _) = editor_with_blue_photo(&ctx, Default::default(), true);
+    let mut time = 0.;
+    let mut frame = |events| {
+        time += 1. / 60.;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 850.))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| editor.develop_right_panel(ui),
+        );
+        out.textures_delta.clear();
+        out.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Exposure" => Some(t.pos.y),
+            _ => None,
+        })
+    };
+    frame(vec![]);
+    let at = Pos2::new(750., 500.);
+    let start = frame(vec![egui::Event::PointerMoved(at)]).unwrap();
+    frame(vec![egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: Vec2::new(0., -1.),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    let settled = (0..60).fold(None, |_, _| frame(vec![])).unwrap();
+    let traveled = start - settled;
+    assert!(
+        (traveled - 80.).abs() < 1.,
+        "one notch scrolled {traveled} points"
+    );
+}
+
+#[test]
+fn compact_develop_controls_reduce_slider_pitch() {
+    let draw = |compact| {
+        let ctx = egui::Context::default();
+        let (mut editor, _) = editor_with_blue_photo(
+            &ctx,
+            crate::app::preferences::session::Session {
+                compact_develop_controls: compact,
+                ..Default::default()
+            },
+            true,
+        );
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 850.))),
+                ..Default::default()
+            },
+            |ui| editor.develop_right_panel(ui),
+        );
+        out.textures_delta.clear();
+        ["Exposure", "Contrast"].map(|label| {
+            out.shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos.y),
+                    _ => None,
+                })
+                .unwrap()
+        })
+    };
+    let [exposure, contrast] = draw(false);
+    let [compact_exposure, compact_contrast] = draw(true);
+    let standard = contrast - exposure;
+    let compact = compact_contrast - compact_exposure;
+    assert!(
+        standard - compact >= 10.,
+        "standard {standard}, compact {compact}"
+    );
+}
+
+#[test]
+fn shots_develop_control_spacing() {
+    for (name, compact) in [("develop-standard", false), ("develop-compact", true)] {
+        crate::app::ui::shots::shot(
+            name,
+            Vec2::new(360., 690.),
+            move |e, _| {
+                let image = blue_image();
+                e.core.document.metadata = Some(image.metadata.clone());
+                e.core.document.set_image(image);
+                e.core.session.compact_develop_controls = compact;
+            },
+            |e, ctx| {
+                crate::app::ui::shots::panel(ctx, 340., |ui| {
+                    ui.set_height(670.);
+                    e.develop_right_panel(ui);
+                });
+            },
+        );
+    }
+}
+
+#[test]
 fn double_clicking_a_defringe_hue_resets_it_to_its_colors_default() {
     let ctx = egui::Context::default();
     let mut effects = crate::model::effects::Effects {
@@ -498,18 +599,23 @@ fn the_tone_curve_toolbar_fits_the_narrowest_panel() {
 /// `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]).
 #[test]
 fn shots_of_the_crop_drawer() {
-    crate::app::ui::shots::shot(
-        "crop-drawer",
-        Vec2::new(340., 330.),
-        |e, _| e.view.set_tool(crate::app::develop::state::Tool::Crop),
-        |e, ctx| {
-            crate::app::ui::shots::panel(ctx, 320., |ui| {
-                e.ensure_aspect_read();
-                e.tool_drawer(ui);
-                e.reconcile_view();
-            });
-        },
-    );
+    for (name, compact) in [("crop-drawer", false), ("crop-drawer-compact", true)] {
+        crate::app::ui::shots::shot(
+            name,
+            Vec2::new(340., 330.),
+            move |e, _| {
+                e.view.set_tool(crate::app::develop::state::Tool::Crop);
+                e.core.session.compact_develop_controls = compact;
+            },
+            |e, ctx| {
+                crate::app::ui::shots::panel(ctx, 320., |ui| {
+                    e.ensure_aspect_read();
+                    e.tool_drawer(ui);
+                    e.reconcile_view();
+                });
+            },
+        );
+    }
 }
 
 /// A photo whose file carries the lens correction `lens`, for the Lens Corrections

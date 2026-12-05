@@ -12,6 +12,7 @@ use crate::app::shell::messages::Topic;
 use crate::app::shell::panels::WorkspacePanel;
 use crate::app::ui::design::{self, Tone, inset, space, text};
 use crate::app::ui::theme;
+use crate::app::ui::widgets::vertical_scroll;
 use crate::app::ui::widgets::{TOP_BAR_SEGMENTS, segment_bar};
 use crate::app::work::{AUTO_SYNC, FILE_CHANGE, FOLDER_CHANGE, OUTPUT, SENDING, SIDECAR_SAVE};
 use crate::catalog::PhotoId;
@@ -2610,16 +2611,14 @@ impl Editor {
                             self.with_peek(ui, |e, ui| e.tool_drawer(ui))
                         });
                     } else {
-                        egui::ScrollArea::vertical()
-                            .id_salt("tool-drawer")
-                            .show(ui, |ui| {
-                                ui.add_enabled_ui(enabled, |ui| {
-                                    self.with_peek(ui, |e, ui| e.tool_drawer(ui))
-                                });
+                        vertical_scroll().id_salt("tool-drawer").show(ui, |ui| {
+                            ui.add_enabled_ui(enabled, |ui| {
+                                self.with_peek(ui, |e, ui| e.tool_drawer(ui))
                             });
+                        });
                     }
                 } else {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
+                    vertical_scroll().show(ui, |ui| {
                         ui.add_enabled_ui(enabled, |ui| self.with_peek(ui, |e, ui| e.controls(ui)));
                     });
                 }

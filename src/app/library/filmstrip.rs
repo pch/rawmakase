@@ -9,6 +9,7 @@ use super::{Action, cell};
 use crate::app::develop::settings_transfer::{ButtonSize, TransferButtons, TransferClick};
 use crate::app::ui::design::{Tone, inset, radius, space, text};
 use crate::app::ui::theme;
+use crate::app::ui::widgets::horizontal_scroll;
 use crate::catalog::{Photo, PhotoId};
 use eframe::egui::{self, Color32, Vec2};
 
@@ -334,7 +335,7 @@ impl<
         let only_direction =
             std::mem::replace(&mut ui.style_mut().always_scroll_the_only_direction, true);
         self.begin_preview_slot(super::PreviewSlot::Filmstrip);
-        egui::ScrollArea::horizontal()
+        horizontal_scroll()
             .id_salt(ID)
             .auto_shrink(false)
             .show_viewport(ui, |ui, viewport| {

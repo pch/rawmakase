@@ -13,6 +13,7 @@ use crate::app::Editor;
 use crate::app::shell::shortcuts::icon_button;
 use crate::app::ui::design::{self, Tone, button, inset, radius, space, text};
 use crate::app::ui::theme;
+use crate::app::ui::widgets::vertical_scroll;
 use crate::app::ui::widgets::{modal_frame, primary_button};
 use crate::app::worker::Event;
 use crate::diagnostics::{self, Build, System};
@@ -309,7 +310,7 @@ fn system_info(
         .inner_margin(inset::CARD)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            egui::ScrollArea::vertical()
+            vertical_scroll()
                 .max_height(height)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {

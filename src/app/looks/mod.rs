@@ -10,6 +10,7 @@ use crate::app::ui::design::{self, Tone, inset, radius, space};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::named;
+use crate::app::ui::widgets::vertical_scroll;
 use crate::camera_profiles::CameraProfile;
 use eframe::egui::{self, Sense, Vec2};
 use std::sync::Arc;
@@ -49,7 +50,7 @@ impl Editor {
         let mut manage = false;
         let mut view_chosen = None;
         ui.spacing_mut().item_spacing.y = 0.;
-        egui::ScrollArea::vertical()
+        vertical_scroll()
             .id_salt("look-list")
             .auto_shrink([false; 2])
             .show(ui, |ui| {

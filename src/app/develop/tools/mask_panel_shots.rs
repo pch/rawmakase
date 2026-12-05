@@ -116,6 +116,15 @@ fn drawer_after(
 }
 
 #[test]
+fn shots_compact_mask_controls() {
+    drawer("mask-controls-compact", 850., |e| {
+        e.core.session.compact_develop_controls = true;
+        e.core.document.edit.setup_mut().masks = masks();
+        e.select_mask(Some(0), Some(0));
+    });
+}
+
+#[test]
 fn shots_mask_panel() {
     drawer("mask-panel-empty", 360., |_| {});
     drawer("mask-panel-brush", 1250., |e| {

@@ -9,6 +9,7 @@ use crate::app::shell::dialogs::FileDialog;
 use crate::app::ui::design::{self, Tone, button, inset, radius, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
+use crate::app::ui::widgets::vertical_scroll;
 use crate::app::ui::widgets::{destructive_choice, modal_frame, plural, primary_button};
 use crate::app::worker::Event;
 use crate::import::ImportKind;
@@ -154,7 +155,7 @@ impl Editor {
                     .corner_radius(radius::CARD)
                     .inner_margin(design::margin_same(space::XS))
                     .show(ui, |ui| {
-                        egui::ScrollArea::vertical()
+                        vertical_scroll()
                             .max_height((ctx.content_rect().height() - 260.).clamp(160., 460.))
                             .auto_shrink([false, true])
                             .show(ui, |ui| {

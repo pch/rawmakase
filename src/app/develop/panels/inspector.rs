@@ -7,7 +7,7 @@ use crate::app::develop::state::Tool;
 use crate::app::develop::step_name::StepName;
 use crate::app::develop::tools::crop_tool::{Guide, GuideShow, Ruler};
 use crate::app::shell::dialogs::FileDialog;
-use crate::app::ui::design::{Tone, button, inset, radius, size, space, text};
+use crate::app::ui::design::{DevelopSpacing, Tone, button, inset, radius, size, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{
@@ -409,10 +409,12 @@ impl Editor {
         let Some(name) = self.drawer_caption() else {
             return;
         };
+        let _spacing = DevelopSpacing::enter(ui, self.core.session.compact_develop_controls);
+        let item_gap = DevelopSpacing::pick(ui, space::S, space::XXS);
         let header = crate::app::ui::widgets::panel_caption(ui, &name);
         let drawer = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
-            drawer_frame().show(ui, |ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::S);
+            drawer_frame(ui).show(ui, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(space::XS, item_gap);
                 add(ui)
             });
         };
@@ -429,7 +431,6 @@ impl Editor {
             }
             Tool::Mask => {
                 experimental_tag(ui, header, UNMEASURED);
-                ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::S);
                 return self.mask_panel(ui);
             }
             Tool::Crop => {}
@@ -461,8 +462,8 @@ impl Editor {
         crate::app::ui::widgets::take_peeked(ui);
         let r = &mut draft;
         let step = &mut step;
-        drawer_frame().show(ui, |ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::S);
+        drawer_frame(ui).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(space::XS, item_gap);
             // Every control one height, centred on its label, at the Develop
             // panels' text size.
             ui.spacing_mut().button_padding = Vec2::new(space::M, space::XXS);
@@ -672,11 +673,13 @@ impl Editor {
         }
     }
     pub(in crate::app) fn controls(&mut self, ui: &mut egui::Ui) {
+        let _spacing = DevelopSpacing::enter(ui, self.core.session.compact_develop_controls);
         let palette = theme::palette(ui.ctx());
-        ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::XS);
+        let item_gap = DevelopSpacing::pick(ui, space::XS, space::XXS);
+        ui.spacing_mut().item_spacing = Vec2::new(space::XS, item_gap);
         ui.spacing_mut().button_padding = button::COMPACT;
         ui.spacing_mut().interact_size.y = size::ROW;
-        ui.add_space(space::S);
+        ui.add_space(DevelopSpacing::pick(ui, space::S, space::XXS));
         // Lensfun's database as the Lens Corrections panel shows it this frame.
         let lensfun_view = lensfun::View {
             db: self.core.lensfun.database(),
@@ -852,7 +855,7 @@ impl Editor {
         }
         self.egui_views.detail = true;
         self.egui_views.curve_histogram |= curve_histogram_drawn;
-        ui.add_space(space::XXL);
+        ui.add_space(DevelopSpacing::pick(ui, space::XXL, space::L));
         let peeked = crate::app::ui::widgets::take_peeked(ui);
         let mut profile_changed = false;
         if peeked {
@@ -1183,7 +1186,7 @@ fn targeted_shortcut(key: &str) -> String {
 /// Group heading with space separating it from the previous adjustments.
 fn subheading(ui: &mut egui::Ui, text: &str) -> Rect {
     crate::app::ui::widgets::set_edit_context(ui, text);
-    ui.add_space(space::XXL);
+    ui.add_space(DevelopSpacing::pick(ui, space::XXL, space::L));
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.), Sense::hover());
     ui.painter().text(
         rect.left_center(),
@@ -1192,7 +1195,7 @@ fn subheading(ui: &mut egui::Ui, text: &str) -> Rect {
         egui::FontId::proportional(text::LARGE),
         theme::palette(ui.ctx()).tone(Tone::BRIGHT),
     );
-    ui.add_space(space::M);
+    ui.add_space(DevelopSpacing::pick(ui, space::M, space::XS));
     rect
 }
 /// Where a tool button, such as a color selector, sits on a [`subheading`]'s
@@ -1205,7 +1208,7 @@ fn subheading_tool_rect(row: Rect) -> Rect {
 }
 /// A caption above a full-width control, such as a drop-down, on the slider grid.
 fn stacked_control<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.add_space(space::M);
+    ui.add_space(DevelopSpacing::pick(ui, space::M, space::XXS));
     let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 50.), Sense::hover());
     ui.painter().text(
         row.left_top() + Vec2::new(0., 9.),
@@ -1450,12 +1453,12 @@ fn crop_icon_button(ui: &mut egui::Ui, icon: Icon, width: f32, hover: &str) -> e
     response.on_hover_text(hover)
 }
 /// A tool drawer's contents, at the adjustments sections' margins.
-fn drawer_frame() -> egui::Frame {
+fn drawer_frame(ui: &egui::Ui) -> egui::Frame {
     egui::Frame::new().inner_margin(egui::Margin {
         left: inset::PANEL as i8,
         right: inset::PANEL as i8,
-        top: space::M as i8,
-        bottom: space::L as i8,
+        top: DevelopSpacing::pick(ui, space::M, space::XS) as i8,
+        bottom: DevelopSpacing::pick(ui, space::L, space::S) as i8,
     })
 }
 /// Whether `tool` has a drawer in place of the adjustments.

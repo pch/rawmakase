@@ -165,6 +165,7 @@ pub struct SessionState {
     pub sync_groups: Option<crate::model::settings_groups::GroupSelection>,
     pub auto_sync: bool,
     pub first_conversion: FirstConversion,
+    pub compact_develop_controls: bool,
     /// The zoom level, as last saved; see [`Session::zoom_level`].
     pub zoom_level: Option<f32>,
 }
@@ -214,6 +215,7 @@ impl SessionState {
             } else {
                 FirstConversion::AutoMix
             },
+            compact_develop_controls: session.compact_develop_controls,
             zoom_level: session.zoom_level,
         }
     }
@@ -272,6 +274,7 @@ impl SessionState {
                 demosaic: self.demosaic,
                 auto_advance: self.auto_advance,
                 no_auto_black_white_mix: self.first_conversion == FirstConversion::KeepMix,
+                compact_develop_controls: self.compact_develop_controls,
                 pause_checksums: self.checksums_paused,
                 library_layout: self.layout.clone(),
                 copy_groups: Some(self.copy_groups.clone()),

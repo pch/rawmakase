@@ -11,7 +11,9 @@ use super::filter::toggle;
 use crate::app::ui::design::{Tone, radius, size, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
-use crate::app::ui::widgets::{menu_item, toolbar_action_sized};
+use crate::app::ui::widgets::{
+    horizontal_scroll, menu_item, toolbar_action_sized, vertical_scroll,
+};
 use eframe::egui::{self, Vec2};
 use std::collections::HashMap;
 
@@ -153,7 +155,7 @@ impl<
                 // app's floating ones.
                 let floating = ui.spacing().scroll;
                 ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-                egui::ScrollArea::horizontal()
+                horizontal_scroll()
                     .id_salt("metadata-strip")
                     .show(ui, |ui| {
                         ui.spacing_mut().scroll = floating;
@@ -325,7 +327,7 @@ impl<
                 })
             })
             .collect();
-        egui::ScrollArea::vertical()
+        vertical_scroll()
             .id_salt(("metadata-values", attribute, width as u32))
             .max_height(height)
             .show_rows(ui, size::ROW, shown.len(), |ui, rows| {

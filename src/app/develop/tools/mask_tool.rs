@@ -11,9 +11,10 @@ use crate::app::develop::tools::mask_gradient::{
 use crate::app::develop::tools::overlay;
 use crate::app::develop::tools::spent_press::SpentPress;
 use crate::app::image_buffer::Rect2;
-use crate::app::ui::design::{Tone, inset, radius, size, space, text};
+use crate::app::ui::design::{DevelopSpacing, Tone, inset, radius, size, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
+use crate::app::ui::widgets::vertical_scroll;
 use crate::app::ui::widgets::{
     self, local_setting_slider, segmented, set_edit_context, slider_with,
 };
@@ -1575,7 +1576,8 @@ impl Editor {
     pub(in crate::app) fn mask_panel(&mut self, ui: &mut egui::Ui) {
         // Nor does the panel show its card.
         self.end_aiming_off_mask();
-        ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::S);
+        let item_gap = DevelopSpacing::pick(ui, space::S, space::XXS);
+        ui.spacing_mut().item_spacing = Vec2::new(space::XS, item_gap);
         if self.view.masking.auto_select {
             self.view.masking.auto_select = false;
             if self.selected_mask().is_none()
@@ -1588,7 +1590,7 @@ impl Editor {
         }
         let has_masks = !self.core.document.edit.recipe().masks.is_empty();
         if !has_masks {
-            egui::ScrollArea::vertical()
+            vertical_scroll()
                 .id_salt("mask-empty")
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
@@ -1622,7 +1624,7 @@ impl Editor {
         if !pin {
             // Short drawer: scroll everything together so adjustments are not
             // squeezed into a narrow slit beneath the pinned controls.
-            egui::ScrollArea::vertical()
+            vertical_scroll()
                 .id_salt("mask-unpinned")
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
@@ -1688,7 +1690,7 @@ impl Editor {
             (list_avail - 120.).max(80.)
         };
         let mut shifted_rename = false;
-        let list_out = egui::ScrollArea::vertical()
+        let list_out = vertical_scroll()
             .id_salt("mask-list")
             .max_height(list_max)
             .auto_shrink([false, true])
@@ -1750,12 +1752,12 @@ impl Editor {
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.), Sense::hover());
             ui.painter()
                 .rect_filled(rule, 0., palette.tone(Tone::OUTLINE));
-            let inspector_out = egui::ScrollArea::vertical()
+            let inspector_out = vertical_scroll()
                 .id_salt("mask-inspector")
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     panel_inset(space::M, space::L).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::S);
+                        ui.spacing_mut().item_spacing = Vec2::new(space::XS, item_gap);
                         if shifted_rename {
                             // Suppress the second click of a shifted row
                             // double-click without a one-frame dim flash, so
@@ -3281,7 +3283,7 @@ impl Editor {
             Some((100., 0)),
             None,
         );
-        ui.add_space(space::M);
+        ui.add_space(DevelopSpacing::pick(ui, space::M, space::XS));
 
         let a = &mut mask.adjust;
         // If Slider Keys moved a slider in a folded subsection, open that
@@ -3298,7 +3300,12 @@ impl Editor {
         let mut prev_open = false;
         for (g, group) in LOCAL_GROUPS.iter().enumerate() {
             if g > 0 {
-                ui.add_space(if prev_open { space::M } else { space::XS });
+                let gap = if prev_open {
+                    DevelopSpacing::pick(ui, space::M, space::XS)
+                } else {
+                    DevelopSpacing::pick(ui, space::XS, space::XXS)
+                };
+                ui.add_space(gap);
             }
             let mut open = widgets::section_is_open(ui, group.key);
             let edited = group
