@@ -11,6 +11,7 @@ use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{collapsed_adjustment_section, segmented, toolbar_action_sized};
 use crate::app::worker::AutoKind;
+use crate::camera_data::Metadata;
 use crate::model::negative::{FilmType, UNPICKED_BASE, grey_before};
 use crate::model::recipe::Recipe;
 use eframe::egui::{self, Sense, Vec2};
@@ -58,6 +59,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
     step: &mut StepName,
     r: &mut Recipe,
     view: &mut ViewState,
+    metadata: Option<&Metadata>,
     facts: &View,
     palette: &theme::Palette,
 ) -> Vec<Action> {
@@ -76,6 +78,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 Film::Colour => Some(FilmType::Colour),
                 Film::BlackWhite => Some(FilmType::BlackWhite),
             };
+            // Carry an earlier-release conversion into this photo's decode before
+            // switching film, so channel averaging and levels stay in linear light.
+            if let (Some(m), Some(_), Some(n)) = (metadata, kind, r.negative.as_mut()) {
+                *n = n.for_photo(m);
+            }
             r.set_negative_film(kind);
             step.name(STEP.into(), film.label().into());
         }
@@ -101,8 +108,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
                             "Clear the picked base: the frame's thinnest film is black again",
                         );
                     if clear.clicked() {
+                        // Carry an earlier-release conversion into this photo's decode
+                        // first, so clearing the base keeps the midtones in linear light.
+                        let current = metadata.map_or_else(|| n.clone(), |m| n.for_photo(m));
                         r.negative =
-                            Some(n.with_base(UNPICKED_BASE, grey_before(r.camera_exposure)));
+                            Some(current.with_base(UNPICKED_BASE, grey_before(r.camera_exposure)));
                         step.name(STEP.into(), "Film Base".into());
                     }
                 }

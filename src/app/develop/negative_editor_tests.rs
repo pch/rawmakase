@@ -1313,3 +1313,82 @@ fn the_picker_and_auto_carry_an_edit_saved_before_into_the_linear_decode() {
         assert_eq!(editor.core.document.edit.recipe().negative, Some(saved));
     }
 }
+
+/// Clearing a picked film base or switching film type on an edit saved before on a
+/// linear scan carries it into the linear decode first, as one History step each,
+/// rather than clearing or averaging in the old sRGB-stretched densities. Undo gives
+/// back the edit as it was saved.
+#[test]
+fn clearing_the_base_and_switching_film_carry_an_edit_saved_before() {
+    use crate::model::negative::{ScanDecode, UNPICKED_BASE};
+    let ctx = egui::Context::default();
+    let now = linear_scan(true);
+    let saved = saved_before(true);
+
+    // Clearing the picked base carries into the linear decode first, keeping midtones.
+    let mut editor = editor_with_edit_saved_before(&ctx, saved.clone());
+    let before = mean_brightness(&editor);
+    click(&ctx, &mut editor, "Clear film base");
+    let cleared = editor.core.document.edit.recipe().negative.clone().unwrap();
+    assert_eq!(cleared.decode, ScanDecode::Current);
+    assert!(!cleared.base_picked());
+    assert_eq!(
+        cleared,
+        saved
+            .for_photo(&now.metadata)
+            .with_base(UNPICKED_BASE, MID_GREY)
+    );
+    let after = mean_brightness(&editor);
+    assert!(
+        (after / before - 1.).abs() < 0.1,
+        "clearing base shifted brightness: {before} -> {after}"
+    );
+    assert_eq!(
+        last_step(&editor),
+        ("Negative".into(), "Film Base".into(), 1)
+    );
+    assert!(editor.core.document.edit.save_state().needs_save());
+    editor.undo();
+    assert_eq!(
+        editor.core.document.edit.recipe().negative,
+        Some(saved.clone())
+    );
+
+    // Switching Color -> B&W carries first so channel averaging happens in linear light.
+    let mut editor = editor_with_edit_saved_before(&ctx, saved.clone());
+    click(&ctx, &mut editor, "B&W");
+    let bw = editor.core.document.edit.recipe().negative.clone().unwrap();
+    assert_eq!(bw.decode, ScanDecode::Current);
+    assert_eq!(
+        bw,
+        saved
+            .for_photo(&now.metadata)
+            .with_film(FilmType::BlackWhite)
+    );
+    assert_eq!(last_step(&editor), ("Negative".into(), "B&W".into(), 1));
+    assert!(editor.core.document.edit.save_state().needs_save());
+    editor.undo();
+    assert_eq!(editor.core.document.edit.recipe().negative, Some(saved));
+
+    // Switching B&W -> Color on a tinted picked base carries first so channels stay equal.
+    let saved_bw = NegativeConversion {
+        film: FilmType::BlackWhite,
+        base: [0.82, 0.41, 0.2],
+        dmin: [1.1; 3],
+        dmax: [2.2; 3],
+        decode: ScanDecode::Earlier,
+    };
+    let mut editor = editor_with_edit_saved_before(&ctx, saved_bw.clone());
+    click(&ctx, &mut editor, "Color");
+    let colour = editor.core.document.edit.recipe().negative.clone().unwrap();
+    assert_eq!(colour.decode, ScanDecode::Current);
+    assert_eq!(
+        colour,
+        saved_bw
+            .for_photo(&now.metadata)
+            .with_film(FilmType::Colour)
+    );
+    assert_eq!(last_step(&editor), ("Negative".into(), "Color".into(), 1));
+    editor.undo();
+    assert_eq!(editor.core.document.edit.recipe().negative, Some(saved_bw));
+}
