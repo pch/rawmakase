@@ -39,6 +39,9 @@ fn embedded_frame(m: &crate::camera_data::Metadata, size: Vec2) -> [f32; 4] {
     }
 }
 
+/// How long, in seconds, a pinch rests before the level it reached renders.
+const PINCH_REST: f64 = 0.12;
+
 impl Editor {
     /// Constrains the crop to [`Self::crop_constraint`]; a Free crop is left as it is.
     pub(in crate::app) fn fit_aspect(&mut self) {
@@ -277,6 +280,8 @@ impl Editor {
         }
     }
     fn after_zoom_change(&mut self) {
+        // Rendered now, so not again when a pinch before it rests.
+        self.view.pinch_render = None;
         // A JPEG, TIFF or PNG in the Loupe zooms on its own; the document
         // behind it is not rendered again.
         let raster_loupe = self.core.module == Module::Library
@@ -358,6 +363,16 @@ impl Editor {
     pub(in crate::app) fn viewport_ui(&mut self, ui: &mut egui::Ui) -> egui::Response {
         let (whole, response) =
             ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        if let Some(at) = self.view.pinch_render {
+            let left = at - ui.input(|i| i.time);
+            if left <= 0. {
+                self.after_zoom_change();
+            } else {
+                // egui may draw a delayed repaint a little early: ask again.
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(left));
+            }
+        }
         ui.painter().rect_filled(
             whole,
             0.,
@@ -417,8 +432,9 @@ impl Editor {
             }
         }
         // Before's own size can need a new render when the edit's does not, e.g. a
-        // Transform of its own; each side renders only when its job changes.
-        if self.two_up() {
+        // Transform of its own; each side renders only when its job changes. Not
+        // while a pinch goes on, as for the edit.
+        if self.two_up() && self.view.pinch_render.is_none() {
             self.schedule_sides();
         }
         let region_texture = match self.preview.mode {
@@ -702,9 +718,62 @@ impl Editor {
                 .interact_pointer_pos()
                 .is_some_and(|p| on_after(p) != p);
             let dragged = before_rect.filter(|_| on_before).unwrap_or(rect);
-            let pan = &mut self.view.zoom.pan;
-            pan[0] = (pan[0] - delta.x / dragged.width()).clamp(0., 1.);
-            pan[1] = (pan[1] - delta.y / dragged.height()).clamp(0., 1.);
+            self.view
+                .zoom
+                .pan_by(delta.into(), dragged.size().into(), area.size().into());
+        }
+        // Two fingers on a trackpad (or a mouse wheel) pan a zoomed-in photo,
+        // unless the wheel sizes the open brush, spot or red eye circle; with
+        // Space held for the Hand tool they pan then too.
+        let sizes_tool = self.tool_has_size() && !hand_held && !self.view.compare.shows_before();
+        let scrolled = ui.input(|i| i.smooth_scroll_delta);
+        if zoomed_in
+            && scrolled != Vec2::ZERO
+            && response.hovered()
+            && !sizes_tool
+            && !self.view.is(Tool::Crop)
+        {
+            let on_before = response.hover_pos().is_some_and(|p| on_after(p) != p);
+            let under = before_rect.filter(|_| on_before).unwrap_or(rect);
+            self.view
+                .zoom
+                .pan_by(scrolled.into(), under.size().into(), area.size().into());
+        }
+        // A pinch zooms about the pointer. Not in Crop, which needs the whole
+        // photo in view and would close.
+        let pinched: f32 = ui.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Zoom(factor) => Some(*factor),
+                    _ => None,
+                })
+                .product()
+        });
+        if pinched != 1.
+            && response.hovered()
+            && !self.view.is(Tool::Crop)
+            && let (Some(fit), Some(g)) = (self.fit_level(), zoomed.as_ref())
+        {
+            let at = response.hover_pos().map_or(area.center(), on_after);
+            let size = [g.width as f32, g.height as f32];
+            if self.view.zoom.pinch(
+                pinched,
+                at.into(),
+                navigator::rect_to_plain(rect),
+                navigator::rect_to_plain(area),
+                size,
+                ppp,
+                fit,
+            ) {
+                // Followed as it goes, as the slider is: no glide from level to level.
+                self.view.zoom_key = (self.view.zoom.on, self.view.zoom.level);
+                self.view.zoom_anim = None;
+                let now = ui.input(|i| i.time);
+                self.view.pinch_render = Some(now + PINCH_REST);
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(PINCH_REST));
+            }
         }
         if response.hovered() && hand && !self.view.is(Tool::Crop) {
             ui.ctx().set_cursor_icon(if zoomed_in {
@@ -1060,7 +1129,10 @@ impl Editor {
                 self.view.set_tool(Tool::None);
             }
         }
-        if self.view.zoom.on && self.region() != self.preview.last_region {
+        if self.view.zoom.on
+            && self.view.pinch_render.is_none()
+            && self.region() != self.preview.last_region
+        {
             self.schedule_pan();
         }
         response
@@ -1659,9 +1731,13 @@ impl crate::app::Editor {
             Part::Whole(_) => (Slot::OverlayWhole, Slot::OverlayRegion),
         };
         self.egui_views.hdr_slots[slot.lane()] = true;
-        self.core
-            .hdr_preview
-            .request(slot, due.key.clone(), due.image.clone());
+        // Not while a pinch goes on: as for the photo, its level renders once
+        // the fingers rest.
+        if self.view.pinch_render.is_none() {
+            self.core
+                .hdr_preview
+                .request(slot, due.key.clone(), due.image.clone());
+        }
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
         let shown = self
             .core
@@ -1820,9 +1896,13 @@ impl crate::app::Editor {
         }
         let (slot, other) = due.slots(side);
         self.egui_views.hdr_slots[slot.lane()] = true;
-        self.core
-            .hdr_preview
-            .request(slot, due.key.clone(), due.image.clone());
+        // Not while a pinch goes on: as for the photo, its level renders once
+        // the fingers rest.
+        if self.view.pinch_render.is_none() {
+            self.core
+                .hdr_preview
+                .request(slot, due.key.clone(), due.image.clone());
+        }
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
         // The SDR rendition's own region is drawn over its whole photo; an HDR one
         // under it would hide it. So the whole photo's preview shows under a region

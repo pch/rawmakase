@@ -468,6 +468,11 @@ pub(in crate::app) struct ViewState {
     /// next photo's size is not yet known.
     pub(in crate::app) last_fit: Option<f32>,
     pub(in crate::app) zoom_anim: Option<(f64, egui::Rect)>,
+    /// While a pinch goes on, the time (egui's, in seconds) the render for the
+    /// level it reached is due. Until then the photo already drawn is scaled:
+    /// a render started and cancelled every frame of the pinch kept the GPU
+    /// from drawing the frames.
+    pub(in crate::app) pinch_render: Option<f64>,
     pub(in crate::app) shown_rect: Option<egui::Rect>,
     /// Where a minimap click or drag is moving the view.
     pub(in crate::app) glide: Option<crate::app::view::navigator::Glide>,
@@ -540,6 +545,7 @@ impl Default for ViewState {
             zoom_key: (false, 1.),
             last_fit: None,
             zoom_anim: None,
+            pinch_render: None,
             shown_rect: None,
             glide: None,
             last_scheduled_view: Default::default(),
@@ -830,6 +836,7 @@ impl ViewState {
         self.zoom.fit();
         self.last_fit = None;
         self.zoom_anim = None;
+        self.pinch_render = None;
         self.glide = None;
         self.shown_rect = None;
         self.set_tool(Tool::None);
