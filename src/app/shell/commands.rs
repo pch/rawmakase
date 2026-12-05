@@ -8,8 +8,10 @@ use rawmakase_app::app::shell::commands::preset;
 pub(in crate::app) use rawmakase_app::app::shell::commands::registry;
 pub(in crate::app) use rawmakase_app::app::shell::commands::reply;
 pub(in crate::app) use rawmakase_app::app::shell::commands::types;
+pub(in crate::app) use reply::Outcome;
+#[cfg(test)]
+pub(in crate::app) use reply::Reply;
 use reply::{Capabilities, CurveCapabilities, PhotoIdentity, PhotoSummary, State};
-pub(in crate::app) use reply::{Outcome, Reply};
 pub(in crate::app) use types::{
     Action, Command, Error, Operation, PROTOCOL, Param, PhotoTarget, Result, Source, Target, Until,
 };

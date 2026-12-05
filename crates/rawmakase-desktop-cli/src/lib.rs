@@ -56,7 +56,7 @@ pub struct GuiLaunch {
     pub libraries: libraries::Libraries,
 }
 
-/// Outcome of [`try_run`] / [`try_run_args`].
+/// Outcome of [`try_run`] / [`try_run_launch`].
 pub enum DispatchOutcome {
     /// A CLI subcommand ran to completion and succeeded (exit code 0).
     Handled,
@@ -65,7 +65,7 @@ pub enum DispatchOutcome {
     Exited(i32),
     /// No subcommand was given: initialize and run the desktop GUI with this
     /// launch context.
-    LaunchGui(GuiLaunch),
+    LaunchGui(Box<GuiLaunch>),
 }
 
 /// Desktop `rawmakase render` options: all file-only options of
@@ -296,7 +296,7 @@ enum Command {
         #[arg(long)]
         drop_matrix: bool,
         /// For a regression check: write each accepted fit's comparison with its JPEG
-        /// to <DIR>/<file name>/ (16-bit PNGs of the fitted render, the render it
+        /// to `DIR/<file name>/` (16-bit PNGs of the fitted render, the render it
         /// replaces, the JPEG lined up on them and the look table's input, and the
         /// table as floats).
         #[arg(long, value_name = "DIR")]
@@ -320,7 +320,7 @@ enum ExtensionsCommand {
     /// The extensions installed, with their version, source and state.
     List,
     /// Install an extension from a package file (.rmext) or from a GitHub
-    /// repository's releases (https://github.com/owner/repository). Asks first,
+    /// repository's releases (<https://github.com/owner/repository>). Asks first,
     /// unless --yes: an extension runs with your permissions, and nothing
     /// installed this way has been reviewed.
     Install {
@@ -860,11 +860,11 @@ pub fn try_run_launch(
             );
         }
         None => {
-            return Ok(DispatchOutcome::LaunchGui(GuiLaunch {
+            return Ok(DispatchOutcome::LaunchGui(Box::new(GuiLaunch {
                 path: a.path,
                 launch,
                 libraries,
-            }));
+            })));
         }
     }
     Ok(DispatchOutcome::Handled)

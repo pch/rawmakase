@@ -1,14 +1,15 @@
 //! Build Standard-Sized Previews orchestration and progress bar UI (worker and
 //! queue state live in [`super::preview_build_worker`]).
 #[cfg(test)]
+pub(in crate::app) use super::preview_build_worker::PreviewBuilds;
+#[cfg(test)]
 use super::preview_build_worker::{
     Builder, Item, JPEG_LIMIT, Outcome, build_one, develop, item_recipe, needs_full, render,
 };
 #[cfg(not(test))]
 use super::preview_build_worker::{Builder, Item, Outcome};
 pub(in crate::app) use super::preview_build_worker::{
-    DISCARD_CHOICES, PreviewBuilds, Progress, Queued, STANDARD_SIZES, converts_a_negative,
-    has_edit, identity,
+    DISCARD_CHOICES, Progress, Queued, STANDARD_SIZES, converts_a_negative, has_edit, identity,
 };
 use super::preview_build_worker::{Files, Op};
 use crate::app::Editor;

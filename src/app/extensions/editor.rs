@@ -356,7 +356,7 @@ impl Editor {
     /// what its manifest says it applies to, read now: the target and the
     /// input are one job's inputs, captured together. Photos not open are
     /// read on a worker, and the command is sent once they are
-    /// ([`Host::finish_read`]); until then it is running, and Stop or
+    /// (`Host::finish_read`); until then it is running, and Stop or
     /// disabling the extension cancels it.
     pub(in crate::app) fn send_extension_command(
         &mut self,

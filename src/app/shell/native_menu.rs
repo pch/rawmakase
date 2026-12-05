@@ -11,7 +11,9 @@ use crate::platform::menu::{Action, KeyEquivalent};
 use eframe::egui;
 use rawmakase_app::app::shell::menu_core::{self, MenuContext};
 
-pub(in crate::app) use rawmakase_app::app::shell::menu_core::{KEYED, command_of, menu_chord};
+#[cfg(test)]
+pub(in crate::app) use rawmakase_app::app::shell::menu_core::command_of;
+pub(in crate::app) use rawmakase_app::app::shell::menu_core::{KEYED, menu_chord};
 
 impl Editor {
     /// Each keyed menu item's key equivalent in the key map in effect.

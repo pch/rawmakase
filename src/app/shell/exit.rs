@@ -3,6 +3,7 @@
 //! sequence (`docs/shutdown.md`).
 use crate::app::{Editor, task};
 use rawmakase_app::app::driver;
+#[cfg(test)]
 use std::time::Instant;
 
 impl Editor {
@@ -23,6 +24,7 @@ impl Editor {
     /// The exit sequence, done by `until`. The workers wind down while the edit saves.
     ///
     /// Hosts invoke this (or [`Self::exit`]) before tearing down the GPU device.
+    #[cfg(test)]
     pub(in crate::app) fn exit_by(&mut self, until: Instant) -> task::Waited {
         driver::exit_by(self, until)
     }

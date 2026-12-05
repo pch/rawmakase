@@ -24,6 +24,7 @@ pub(in crate::app) use rawmakase_app::app::develop::hdr_preview;
 pub(in crate::app) use rawmakase_app::app::develop::lensfun;
 #[cfg(test)]
 mod lensfun_editor_tests;
+#[cfg(test)]
 pub(in crate::app) use rawmakase_app::app::develop::model_installer;
 pub(in crate::app) mod negative;
 #[cfg(test)]

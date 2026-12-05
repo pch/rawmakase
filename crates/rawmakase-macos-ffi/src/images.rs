@@ -40,7 +40,7 @@ impl OwnedPixels {
     pub(crate) fn from_rgb8(width: u32, height: u32, rgb: &[u8], generation: u64) -> Arc<Self> {
         let count = width as usize * height as usize;
         let mut rgba = Vec::with_capacity(count * 4);
-        for px in rgb.chunks_exact(3).take(count) {
+        for px in rgb.as_chunks::<3>().0.iter().take(count) {
             rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
         }
         rgba.resize(count * 4, 255);

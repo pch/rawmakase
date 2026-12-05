@@ -8,6 +8,7 @@
 //! File formats, persistence and pixel processing belong in the domain modules.
 //! See `docs/code-map.md` for panel, library and worker implementation locations.
 use crate::app::ui::design::{Tone, button, space, text};
+#[cfg(test)]
 use crate::app::worker::Event;
 use crate::catalog::{CatalogLocation, PhotoId};
 #[cfg(test)]

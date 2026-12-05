@@ -1,9 +1,11 @@
 //! Community camera profile downloads orchestration on `Editor` (state lives in
 //! [`super::profile_download_state`]).
-pub(in crate::app) use super::profile_download_state::{Downloads, Offer, OfferAction, Offered};
+#[cfg(test)]
+pub(in crate::app) use super::profile_download_state::Downloads;
 use super::profile_download_state::{Job, Measured, Origin, camera_key};
 #[cfg(test)]
 use super::profile_download_state::{Listed, measure_key};
+pub(in crate::app) use super::profile_download_state::{Offer, OfferAction, Offered};
 use crate::app::{Editor, task, worker::Event};
 #[cfg(test)]
 use crate::camera_data::Metadata;

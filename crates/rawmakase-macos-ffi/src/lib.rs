@@ -420,7 +420,7 @@ pub unsafe extern "C" fn rm_app_create(
     let result = catch_unwind(AssertUnwindSafe(|| {
         let now = Instant::now();
         let wake = WakeBridge::new(wake_cb, wake_ctx);
-        let wake_fn = wake.into_wake();
+        let wake_fn = wake.wake();
         let dialogs = DialogOutbox::new_shared();
         let dialog_runner = DialogOutbox::make_runner(Arc::clone(&dialogs), wake_fn.clone());
 
@@ -1508,7 +1508,8 @@ pub unsafe extern "C" fn rm_test_mark_dirty_edit(app: *mut RmApp, exposure: f32)
 /// mountain silhouettes, sun glow) so visual screenshot tests never depend on
 /// private RAW files while clearly exercising thumbnails and Develop rendering.
 fn render_synthetic_scene(seed: u32, w: u32, h: u32) -> image::RgbImage {
-    let palettes: &[([f32; 3], [f32; 3], [f32; 3], [f32; 3])] = &[
+    type ScenePalette = ([f32; 3], [f32; 3], [f32; 3], [f32; 3]);
+    let palettes: &[ScenePalette] = &[
         (
             [24., 46., 82.],
             [218., 138., 84.],

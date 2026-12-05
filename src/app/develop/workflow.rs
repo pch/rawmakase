@@ -11,8 +11,11 @@ use crate::{
     develop::Geometry,
 };
 use eframe::egui::{self, Vec2};
-use std::{path::PathBuf, sync::Arc, time::Instant};
+#[cfg(test)]
+use std::time::Instant;
+use std::{path::PathBuf, sync::Arc};
 
+#[cfg(test)]
 pub(in crate::app) use crate::app::work_core::Flushed;
 
 /// What a render is scheduled for, which decides whether the one running is
@@ -268,6 +271,7 @@ impl Editor {
     /// Saves the edit as [`flush`](Self::flush) does, but on the autosave thread,
     /// giving up at `until`: a catalog on a stalled network share must not hold up
     /// closing. A save still running then goes on, and the edit stays unsaved.
+    #[cfg(test)]
     pub(in crate::app) fn flush_by(&mut self, until: Instant) -> Flushed {
         rawmakase_app::app::driver::flush_by(self, until)
     }

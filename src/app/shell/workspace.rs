@@ -394,6 +394,7 @@ impl Editor {
     ) -> crate::app::shell::host::TickSchedule {
         rawmakase_app::app::driver::tick(self, host)
     }
+    #[cfg(test)]
     fn tick_with_ctx(
         &mut self,
         host: crate::app::shell::host::HostState,

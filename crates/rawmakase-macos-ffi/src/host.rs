@@ -124,7 +124,7 @@ impl WakeBridge {
         }
     }
 
-    pub(crate) fn into_wake(&self) -> Wake {
+    pub(crate) fn wake(&self) -> Wake {
         let bridge = self.clone();
         Arc::new(move || bridge.signal())
     }
@@ -159,9 +159,9 @@ impl WakeBridge {
     }
 }
 
-/// Shared outbox capturing [`HostRequest`]s initiated by `AppCore::run_dialog`
-/// and pairing them with their completion callbacks so Swift can present
-/// sheet-anchored `NSOpenPanel`/`NSSavePanel` dialogs asynchronously.
+/// Shared outbox capturing [`DialogRunner`] requests initiated by `AppCore::run_dialog` and pairing them with their completion
+/// callbacks so Swift can present sheet-anchored `NSOpenPanel`/`NSSavePanel`
+/// dialogs asynchronously.
 pub(crate) struct DialogOutbox {
     next_id: u64,
     queued: VecDeque<HostDialogRequestDto>,

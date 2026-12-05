@@ -22,12 +22,15 @@ use crate::app::Editor;
 use crate::app::Module;
 use crate::app::shell::commands::{self, Command};
 use eframe::egui;
+#[cfg(test)]
+pub(in crate::app) use hub::Hub;
 use hub::{DeviceOp, Msg, action_operation};
-pub(in crate::app) use hub::{Hub, LocalAccess, action_supported};
+pub(in crate::app) use hub::{LocalAccess, action_supported};
 #[cfg(test)]
 use rawmakase_app::app::shell::automation::socket;
 use rawmakase_extensions::protocol::method::{AdapterOperate, Operated};
 use rawmakase_extensions::protocol::{ErrorCode, RemoteError};
+#[cfg(test)]
 use std::time::Instant;
 
 #[cfg(test)]
@@ -52,6 +55,7 @@ impl Editor {
     pub(in crate::app) fn control_commands(&mut self, ctx: &egui::Context) {
         self.control_commands_at(Instant::now(), ctx);
     }
+    #[cfg(test)]
     pub(in crate::app) fn control_commands_at(&mut self, now: Instant, _ctx: &egui::Context) {
         rawmakase_app::app::driver::control_commands_at(self, now);
     }

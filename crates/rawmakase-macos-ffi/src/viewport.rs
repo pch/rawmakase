@@ -5,7 +5,7 @@
 //! handles with [`rawmakase_engine::develop::gpu::required_limits`], verifies
 //! their `MTLDevice::registryID()` matches, and hands the dedicated compute
 //! device to `AppCore::bootstrap` via `RenderBackend::GpuDedicatedDevice`.
-//! Finished [`TextureLease`] frames are imported zero-copy via
+//! Finished [`rawmakase_engine::develop::gpu::TextureLease`] frames are imported zero-copy via
 //! `wgpu_hal::metal::Device::texture_from_raw` and pinned across blit completion
 //! via `Queue::on_submitted_work_done`. If split setup fails or registry IDs
 //! diverge, startup cleanly falls back to `RenderBackend::GpuShared` (guarded
@@ -715,11 +715,13 @@ mod macos_impl {
         }
     }
 
+    type ResolvedSource = (wgpu::TextureView, u32, u32, Option<TextureLease>);
+
     fn resolve_source_view(
         gpu: &mut GpuState,
         preview: &PreviewCoordinator,
         prefer_hdr: bool,
-    ) -> Result<Option<(wgpu::TextureView, u32, u32, Option<TextureLease>)>> {
+    ) -> Result<Option<ResolvedSource>> {
         if let Some(surface) = &preview.whole_surface {
             match surface {
                 PreviewSurface::GpuLease { sdr, hdr, .. } => {
@@ -853,7 +855,7 @@ mod macos_impl {
             return view.clone();
         }
         let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
-        for px in rgb.chunks_exact(3).take(w as usize * h as usize) {
+        for px in rgb.as_chunks::<3>().0.iter().take(w as usize * h as usize) {
             rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
         }
         upload_cpu_rgba(gpu, rev, w, h, &rgba)
@@ -961,7 +963,7 @@ pub(crate) fn cpu_fallback_snapshot(
     let w = width.max(1) as usize;
     let h = height.max(1) as usize;
     let mut out = vec![15u8; w * h * 4];
-    for px in out.chunks_exact_mut(4) {
+    for px in out.as_chunks_mut::<4>().0 {
         px[3] = 255;
     }
     let src: Option<(u32, u32, Vec<u8>, usize)> = match preview.whole_surface.as_ref() {
