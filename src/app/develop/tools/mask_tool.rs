@@ -1920,11 +1920,16 @@ impl Editor {
                 ui.set_width(WIDTH);
                 let palette_id = ui.id();
                 self.create_mask_button(ui);
-                egui::ScrollArea::vertical()
+                let shifted_rename = egui::ScrollArea::vertical()
                     .id_salt("palette-masks")
                     .max_height((room.height() * 0.60).min(300.))
                     .auto_shrink([false, true])
-                    .show(ui, |ui| self.mask_list(ui, palette_id));
+                    .show(ui, |ui| self.mask_list(ui, palette_id))
+                    .inner;
+                if shifted_rename {
+                    // The row's old position can now be on the photo below the palette.
+                    self.view.masking.spent.spend(ui.ctx());
+                }
             });
     }
     /// Active selection progress, prompting, setup or failure card above the

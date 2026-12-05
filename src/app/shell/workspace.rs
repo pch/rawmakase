@@ -2485,7 +2485,7 @@ impl Editor {
                 // the previous layout for this pass and repaint at the threshold.
                 let stage = ui.available_rect_before_wrap();
                 let fits = stage.width() >= 500. && stage.height() >= 320.;
-                let floating = self.mask_palette_shown() && fits;
+                let floating = self.mask_palette_shown();
                 if floating && self.mask_brush_shown() {
                     let frame = egui::Frame::side_top_panel(ui.style())
                         .fill(theme::palette(ui.ctx()).tone(Tone::WINDOW));
