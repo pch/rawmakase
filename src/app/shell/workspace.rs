@@ -2025,7 +2025,7 @@ impl Editor {
                         ][i]
                     });
             }
-            if transfer.is_none() {
+            if transfer.is_none() && !crate::app::ui::range_bar::has_focus(ctx) {
                 if self.keys(ctx).take(&b::NEXT).is_some() {
                     self.navigate(1);
                 } else if self.keys(ctx).take(&b::PREVIOUS).is_some() {
@@ -2603,13 +2603,21 @@ impl Editor {
                         ui,
                         crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
                     );
-                    egui::ScrollArea::vertical()
-                        .id_salt("tool-drawer")
-                        .show(ui, |ui| {
-                            ui.add_enabled_ui(enabled, |ui| {
-                                self.with_peek(ui, |e, ui| e.tool_drawer(ui))
-                            });
+                    if crate::app::develop::panels::inspector::drawer_scrolls_itself(
+                        self.view.tool(),
+                    ) {
+                        ui.add_enabled_ui(enabled, |ui| {
+                            self.with_peek(ui, |e, ui| e.tool_drawer(ui))
                         });
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt("tool-drawer")
+                            .show(ui, |ui| {
+                                ui.add_enabled_ui(enabled, |ui| {
+                                    self.with_peek(ui, |e, ui| e.tool_drawer(ui))
+                                });
+                            });
+                    }
                 } else {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         ui.add_enabled_ui(enabled, |ui| self.with_peek(ui, |e, ui| e.controls(ui)));

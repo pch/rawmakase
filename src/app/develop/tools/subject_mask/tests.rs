@@ -1175,13 +1175,21 @@ fn a_setup_resumes_as_its_request_was_made() {
 
 /// One frame of the Masking panel with `events`, as its accessibility tree.
 fn masking_panel_tree(e: &mut Editor, events: Vec<egui::Event>) -> egui::accesskit::TreeUpdate {
+    masking_panel_tree_at(e, 400., events)
+}
+/// As [`masking_panel_tree`], the panel `width` points wide.
+fn masking_panel_tree_at(
+    e: &mut Editor,
+    width: f32,
+    events: Vec<egui::Event>,
+) -> egui::accesskit::TreeUpdate {
     let ctx = e.context.clone();
     ctx.enable_accesskit();
     let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(400., 900.),
+                egui::vec2(width, 900.),
             )),
             events,
             ..Default::default()
@@ -2866,4 +2874,194 @@ fn the_real_model_selects_through_the_extension_and_the_mask_changes_the_render(
     assert!((0.01..0.9).contains(&share), "mask covers {share}");
     // And it survives a save.
     assert!(e.flush());
+}
+
+/// No control of the Masking drawer reaches past its column, at the narrowest
+/// the adjustments column goes and at the usual width, whatever a selection
+/// has to say: a failed or running one's row wraps instead. Ported from #1512.
+#[test]
+fn the_masking_drawer_fits_its_column() {
+    type Situate = fn(&mut Editor);
+    let masked: Situate = |_| {};
+    let failed: Situate = |e| {
+        e.selection.failure = Some(Failed {
+            request: subject(e),
+            failure: Failure::NoSubject,
+            guard: Guard::of(&e.core.document.edit, Target::NewMask),
+            input: None,
+            aimed: false,
+        });
+    };
+    let running: Situate = |e| {
+        begin(e, subject(e));
+    };
+    let aiming: Situate = |e| {
+        let request = subject(e);
+        e.begin_aiming(request);
+    };
+    let setup: Situate = |e| {
+        e.selection.prompt = Some(Prompt::Setup {
+            request: subject(e),
+            setup: NeedsSetup {
+                what: "the very detailed foreground and people model".into(),
+                bytes: 176_000_000,
+            },
+            guard: Guard::of(&e.core.document.edit, Target::NewMask),
+            then: Resume::Select,
+        });
+    };
+    for column in [crate::app::shell::workspace::ADJUSTMENTS_MIN, 360.] {
+        for (what, situate, extra) in [
+            ("masks", masked, "Intersect"),
+            ("a failed selection", failed, "Dismiss"),
+            ("a running selection", running, "Cancel"),
+            ("aiming", aiming, "Start over"),
+            ("a setup", setup, "Not now"),
+        ] {
+            let mut f = fixture(0.31);
+            let e = &mut f.editor;
+            let g = begin(e, sky(e));
+            finish(e, g, Ok(generated(31)));
+            e.change_edit(None, |r| {
+                r.masks[0]
+                    .components
+                    .push(crate::model::masks::MaskComponent {
+                        op: crate::model::masks::MaskOp::Intersect,
+                        ..crate::model::masks::MaskComponent::new(
+                            crate::model::masks::MaskShape::Linear {
+                                from: [0.5, 0.05],
+                                to: [0.5, 0.55],
+                            },
+                        )
+                    });
+            });
+            e.select_mask(Some(0), Some(0));
+            situate(e);
+            masking_panel_tree_at(e, column, vec![]);
+            let tree = masking_panel_tree_at(e, column, vec![]);
+            assert!(
+                crate::app::testing::labelled(&tree, extra).is_some(),
+                "{what} at {column}: no {extra}"
+            );
+            for (_, node) in &tree.nodes {
+                let (Some(label), Some(b)) = (node.label(), node.bounds()) else {
+                    continue;
+                };
+                assert!(
+                    b.x1 as f32 <= column + 0.5,
+                    "{what} at {column}: {label} ends at {}",
+                    b.x1
+                );
+            }
+        }
+    }
+}
+
+/// A row's right-click menu stays open when a selection ends and its card
+/// above the rows goes. Ported from #1512.
+#[test]
+fn a_rows_menu_stays_open_as_a_selection_ends() {
+    use egui_kittest::kittest::Queryable;
+    for (row, item) in [("Sky", "Duplicate"), ("− Brush", "Remove Brush")] {
+        let mut f = fixture(0.49);
+        let e = &mut f.editor;
+        let g = begin(e, sky(e));
+        finish(e, g, Ok(generated(49)));
+        e.change_edit(None, |r| {
+            r.masks[0]
+                .components
+                .push(crate::model::masks::MaskComponent {
+                    op: crate::model::masks::MaskOp::Subtract,
+                    ..crate::model::masks::MaskComponent::new(
+                        crate::model::masks::MaskShape::Brush {
+                            strokes: Vec::new(),
+                        },
+                    )
+                });
+        });
+        e.select_mask(Some(0), Some(0));
+        let request = subject(e);
+        begin(e, request);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(360., 1400.))
+            .with_step_dt(0.05)
+            .build_ui_state(
+                |ui, f: &mut Fixture| {
+                    f.editor.mask_panel(ui);
+                    f.editor.reconcile_view();
+                },
+                f,
+            );
+        h.run_steps(4);
+        assert!(h.query_by_label("Cancel").is_some(), "a selection runs");
+        h.get_by_label(row).click_secondary();
+        h.run_steps(4);
+        h.get_by_label(item);
+        h.state_mut().editor.cancel_selection();
+        h.run_steps(4);
+        assert!(h.query_by_label("Cancel").is_none(), "the selection ended");
+        assert!(h.query_by_label(item).is_some(), "{row}");
+    }
+}
+
+/// An active AI selection status card (such as the setup prompt) counts toward
+/// the pinned layout budget so a moderately tall drawer unpins instead of
+/// squeezing the adjustment sliders into a narrow slit.
+#[test]
+fn status_card_unpins_drawer_instead_of_squeezing_adjustments() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    use egui_kittest::kittest::Queryable;
+
+    let mut f = fixture(0.42);
+    let e = &mut f.editor;
+    e.core.document.edit.setup_mut().masks = vec![MaskGroup {
+        name: "Midtones".into(),
+        components: vec![MaskComponent::new(MaskShape::LuminanceRange {
+            low: 0.5,
+            high: 1.,
+            falloff: [0.15, 0.],
+        })],
+        ..Default::default()
+    }];
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+    e.select_mask(Some(0), Some(0));
+    let req = subject(e);
+    e.selection.prompt = Some(Prompt::Setup {
+        request: req,
+        setup: NeedsSetup {
+            what: "the Subject selection model".into(),
+            bytes: 271_000_000,
+        },
+        guard: Guard::of(&e.core.document.edit, Target::NewMask),
+        then: Resume::Select,
+    });
+    // 620 pt tall: Luminance Range alone pins (needs ~529 pt), but with a tall
+    // setup card above the list there isn't enough room for both pinned list
+    // and the adjustments pane.
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(320., 620.))
+        .with_step_dt(0.05)
+        .build_ui_state(
+            |ui, f: &mut Fixture| {
+                f.editor.mask_panel(ui);
+                f.editor.reconcile_view();
+            },
+            f,
+        );
+    h.run_steps(4);
+    let midtones_before = h.get_by_label("Midtones").rect();
+    h.hover_at(egui::Pos2::new(160., 300.));
+    h.run_steps(2);
+    h.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::Vec2::new(0., -200.),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(4);
+    let midtones_after = h.get_by_label("Midtones").rect();
+    assert!(
+        midtones_after.top() < midtones_before.top() - 80.,
+        "setup card should unpin the drawer so mask list and adjustments scroll together (before={midtones_before:?}, after={midtones_after:?})"
+    );
 }

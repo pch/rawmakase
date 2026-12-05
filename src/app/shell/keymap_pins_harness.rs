@@ -772,12 +772,12 @@ impl Fixture {
             ),
         );
         let m = &view.masking;
-        let brush = &m.brushes[m.brush];
+        let brush = &m.brushes[m.brush()];
         put(
             "mask",
             format!(
                 "brush {} size {} feather {} overlay {} selected {:?}/{:?} placing {}",
-                m.brush,
+                m.brush(),
                 brush.size,
                 brush.feather,
                 m.overlay,

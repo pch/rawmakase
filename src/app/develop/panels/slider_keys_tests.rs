@@ -1396,3 +1396,141 @@ fn eframe_runs_the_hook_before_egui_reads_a_frame_and_winit_gives_each_key_event
         "a press and a release are each a Key event: {keyboard}"
     );
 }
+
+/// A mask on a photo with Masking open, its Tone subsection folded, ready
+/// for Slider Keys.
+fn masking_with_tone_folded() -> Editor {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    let mut e = develop();
+    e.view.slider_keys.on = true;
+    e.core.document.edit.setup_mut().masks = vec![MaskGroup {
+        name: "Face".into(),
+        components: vec![MaskComponent::new(MaskShape::Brush { strokes: vec![] })],
+        ..Default::default()
+    }];
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+    e.select_mask(Some(0), Some(0));
+    e.context.data_mut(|d| {
+        d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(
+            crate::app::ui::widgets::collapsed_sections_id(),
+        )
+        .insert("Mask: Tone".into());
+    });
+    e
+}
+
+/// A step taken while the drawer is hidden doesn't open a subsection after
+/// the photo changes or Masking is left: what it would reveal was that
+/// photo's, and that visit's.
+#[test]
+fn a_hidden_step_opens_nothing_after_the_photo_or_masking_changes() {
+    for (n, leave) in [
+        // Another photo, which closes Masking, then Masking opened again.
+        (|e: &mut Editor| {
+            e.view.clear_document();
+            e.view.set_tool(crate::app::develop::state::Tool::Mask);
+            e.select_mask(Some(0), Some(0));
+        }) as fn(&mut Editor),
+        |e: &mut Editor| {
+            e.view.set_tool(crate::app::develop::state::Tool::None);
+            e.view.set_tool(crate::app::develop::state::Tool::Mask);
+            e.select_mask(Some(0), Some(0));
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut e = masking_with_tone_folded();
+        frame(&mut e, vec![press(Key::F8, Modifiers::NONE)]);
+        frame(&mut e, vec![release(Key::F8)]);
+        assert!(!e.panel_shown(crate::app::shell::panels::WorkspacePanel::Right));
+        frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
+        frame(
+            &mut e,
+            vec![press(Key::ArrowUp, Modifiers::NONE), release(Key::E)],
+        );
+        frame(&mut e, vec![]);
+        assert!(close(
+            e.core.document.edit.recipe().masks[0].adjust.exposure,
+            0.1
+        ));
+        leave(&mut e);
+        frame(&mut e, vec![press(Key::F8, Modifiers::NONE)]);
+        let texts = frame(&mut e, vec![release(Key::F8)]);
+        assert!(e.panel_shown(crate::app::shell::panels::WorkspacePanel::Right));
+        assert!(drawn(&texts, "New mask"), "the drawer is drawn, case {n}");
+        assert!(!drawn(&texts, "Exposure"), "Tone stays folded, case {n}");
+    }
+}
+
+/// A step's reveal is its mask's, not its place's: once that mask is
+/// deleted, the mask now in its place doesn't open the subsection.
+#[test]
+fn a_hidden_step_opens_nothing_for_the_mask_taking_its_place() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    let mut e = masking_with_tone_folded();
+    e.core.document.edit.setup_mut().masks.push(MaskGroup {
+        name: "Sky".into(),
+        components: vec![MaskComponent::new(MaskShape::Brush { strokes: vec![] })],
+        ..Default::default()
+    });
+    e.select_mask(Some(0), Some(0));
+    frame(&mut e, vec![press(Key::F8, Modifiers::NONE)]);
+    frame(&mut e, vec![release(Key::F8)]);
+    frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
+    frame(
+        &mut e,
+        vec![press(Key::ArrowUp, Modifiers::NONE), release(Key::E)],
+    );
+    frame(&mut e, vec![]);
+    assert!(close(
+        e.core.document.edit.recipe().masks[0].adjust.exposure,
+        0.1
+    ));
+    // Face goes; Sky takes its place, and is selected.
+    e.change_edit(None, |r| {
+        r.masks.remove(0);
+    });
+    e.select_mask(Some(0), Some(0));
+    frame(&mut e, vec![press(Key::F8, Modifiers::NONE)]);
+    let texts = frame(&mut e, vec![release(Key::F8)]);
+    assert_eq!(e.core.document.edit.recipe().masks[0].name, "Sky");
+    assert!(drawn(&texts, "New mask"), "the drawer is drawn");
+    assert!(!drawn(&texts, "Exposure"), "Tone stays folded");
+}
+
+/// A quick step on a mask's slider in a folded subsection opens it, though
+/// the letter is let go in the frame its arrow came in, before the drawer
+/// draws again.
+#[test]
+fn a_quick_step_opens_the_masks_folded_subsection() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    let mut e = develop();
+    e.view.slider_keys.on = true;
+    e.core.document.edit.setup_mut().masks = vec![MaskGroup {
+        name: "Face".into(),
+        components: vec![MaskComponent::new(MaskShape::Brush { strokes: vec![] })],
+        ..Default::default()
+    }];
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+    e.select_mask(Some(0), Some(0));
+    e.context.data_mut(|d| {
+        d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(
+            crate::app::ui::widgets::collapsed_sections_id(),
+        )
+        .insert("Mask: Tone".into());
+    });
+    let texts = frame(&mut e, vec![]);
+    assert!(!drawn(&texts, "Exposure"), "Tone starts folded");
+    frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
+    frame(
+        &mut e,
+        vec![press(Key::ArrowUp, Modifiers::NONE), release(Key::E)],
+    );
+    let texts = frame(&mut e, vec![]);
+    assert!(close(
+        e.core.document.edit.recipe().masks[0].adjust.exposure,
+        0.1
+    ));
+    assert!(drawn(&texts, "Exposure"), "Tone opened for the step");
+}

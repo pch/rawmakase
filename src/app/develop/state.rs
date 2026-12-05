@@ -739,6 +739,7 @@ impl ViewState {
     pub(in crate::app) fn set_tool(&mut self, tool: Tool) {
         if self.tool_slot.tool == Tool::Mask && tool != Tool::Mask {
             self.masking.left();
+            self.slider_keys.forget_reveal();
         }
         // A crop drag or turn ends with the tool, even with the button still held: only
         // the Crop tool's frame lets go of it, and one left over would hold the overlay
@@ -845,6 +846,7 @@ impl ViewState {
         self.retouch.clear_document();
         self.red_eye.clear_document();
         self.masking.clear_document();
+        self.slider_keys.forget_reveal();
         self.guided.clear_document();
         // The point marks a place on this photo; the next one has its own.
         self.sample_points.clear_document();

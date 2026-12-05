@@ -56,6 +56,8 @@ const FIXED: &[(&str, &str, usize)] = &[
     // drag without also closing a tool, when it came before the button's release.
     ("ui/widgets.rs", "consume_key(", 1),
     ("ui/widgets.rs", "Event::Key {", 3),
+    // RangeBar: focused graph's Backspace/Delete reset and Left/Right nudging.
+    ("ui/range_bar.rs", "consume_key(", 4),
     // Any key stops the grid's glide or cancels a pending wheel or rail click.
     ("library/kinetic.rs", "Event::Key {", 1),
     ("develop/tools/brush_scroll.rs", "Event::Key {", 1),

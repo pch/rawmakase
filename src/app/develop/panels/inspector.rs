@@ -409,7 +409,7 @@ impl Editor {
         let Some(name) = self.drawer_caption() else {
             return;
         };
-        crate::app::ui::widgets::panel_caption(ui, &name);
+        let header = crate::app::ui::widgets::panel_caption(ui, &name);
         let drawer = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
             drawer_frame().show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::S);
@@ -418,24 +418,19 @@ impl Editor {
         };
         match self.view.tool() {
             Tool::Remove => {
-                return drawer(ui, &mut |ui| {
-                    experimental(ui, UNMEASURED);
-                    self.retouch_panel(ui)
-                });
+                experimental_tag(ui, header, UNMEASURED);
+                return drawer(ui, &mut |ui| self.retouch_panel(ui));
             }
             // An extension's tool: what it says of itself is its panel's.
             Tool::AiRetouch => return drawer(ui, &mut |ui| self.retouch_panel(ui)),
             Tool::RedEye => {
-                return drawer(ui, &mut |ui| {
-                    experimental(ui, RED_EYE_NOTE);
-                    self.red_eye_panel(ui)
-                });
+                experimental_tag(ui, header, RED_EYE_NOTE);
+                return drawer(ui, &mut |ui| self.red_eye_panel(ui));
             }
             Tool::Mask => {
-                return drawer(ui, &mut |ui| {
-                    experimental(ui, UNMEASURED);
-                    self.mask_panel(ui)
-                });
+                experimental_tag(ui, header, UNMEASURED);
+                ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::S);
+                return self.mask_panel(ui);
             }
             Tool::Crop => {}
             _ => return,
@@ -1375,16 +1370,31 @@ const UNMEASURED: &str = "Not yet measured against Lightroom. Spots and masks ar
      from the rest of the edit, so older RAWmakase releases open the photo without them.";
 const RED_EYE_NOTE: &str = "Fitted to Camera Raw on synthetic eyes. Corrections are saved apart \
      from the rest of the edit, so older RAWmakase releases open the photo without them.";
-fn experimental(ui: &mut egui::Ui, note: &str) {
-    ui.horizontal(|ui| {
-        ui.add_space(label_column(ui));
-        ui.label(
-            egui::RichText::new("Experimental · early version")
-                .size(text::MICRO)
-                .color(theme::palette(ui.ctx()).warning()),
+/// Draws a quiet `Experimental · early version` tag on the right side of a
+/// drawer's caption band, keeping the tooltip without spending a separate row
+/// above the content.
+fn experimental_tag(ui: &mut egui::Ui, header: Rect, note: &str) {
+    let palette = theme::palette(ui.ctx());
+    let galley = ui.painter().layout_no_wrap(
+        "Experimental · early version".into(),
+        egui::FontId::proportional(text::MICRO),
+        palette.warning(),
+    );
+    let pos = Pos2::new(
+        header.right() - space::M - galley.size().x,
+        header.center().y - galley.size().y / 2.,
+    );
+    let rect = Rect::from_min_size(pos, galley.size()).expand(space::XS);
+    ui.painter().galley(pos, galley, palette.warning());
+    let response = ui.interact(rect, ui.id().with("experimental-tag"), Sense::hover());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Label,
+            true,
+            "Experimental · early version",
         )
-        .on_hover_text(note);
     });
+    response.on_hover_text(note);
 }
 /// The app's tools whose drawers open in place of Develop's adjustments, as
 /// the rail lists them, with their tooltips and the drawer's caption. Red
@@ -1450,6 +1460,11 @@ fn drawer_frame() -> egui::Frame {
 /// Whether `tool` has a drawer in place of the adjustments.
 pub(in crate::app) fn has_drawer(tool: Tool) -> bool {
     tool == Tool::AiRetouch || DRAWER_TOOLS.iter().any(|(t, ..)| *t == tool)
+}
+/// Whether `tool`'s drawer manages its own vertical scrolling, so part of it
+/// (Masking's mask list) can stay pinned while the controls below scroll.
+pub(in crate::app) fn drawer_scrolls_itself(tool: Tool) -> bool {
+    tool == Tool::Mask
 }
 /// A drawer tool's icon on the rail, a Lucide outline as its tabs' are.
 pub(in crate::app) fn tool_icon(tool: Tool) -> Icon {

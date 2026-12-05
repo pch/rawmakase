@@ -161,7 +161,7 @@ fn a_stroke_drawn_as_painted_matches_its_render() {
         let mut editor = editor(&ctx);
         let b = &mut editor.view.masking.brushes[brush];
         (b.size, b.feather, b.flow, b.density) = (0.06, feather, flow, density);
-        editor.view.masking.brush = brush;
+        editor.view.masking.set_brush(brush);
         paint(
             &ctx,
             &mut editor,
@@ -201,7 +201,7 @@ fn an_erasing_stroke_drawn_as_painted_matches_its_render() {
     assert_eq!(drawn(&editor), 0);
     let e = &mut editor.view.masking.brushes[2];
     (e.size, e.feather, e.flow) = (0.05, 0.5, 0.8);
-    editor.view.masking.brush = 2;
+    editor.view.masking.set_brush(2);
     paint(
         &ctx,
         &mut editor,
