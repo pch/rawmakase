@@ -46,7 +46,13 @@ pub fn healed_preview(
     cancel: Cancel<'_>,
 ) -> Result<CameraImage> {
     match develop::retouch::infrared::applies(im, &r.infrared_dust) {
-        Some(_) => Ok(develop::preview(&*source_recovered(im, r, cancel)?, max)),
+        Some(_) => {
+            let mut copy = develop::preview(&*source_recovered(im, r, cancel)?, max);
+            // Already healed: a copy at the photo's own size would otherwise keep
+            // the plane and heal again.
+            copy.infrared = Default::default();
+            Ok(copy)
+        }
         None => Ok(develop::preview(im, max)),
     }
 }
