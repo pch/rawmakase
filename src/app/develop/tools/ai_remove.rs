@@ -53,8 +53,8 @@ pub(in crate::app) const STALE: &str = "The photo changed while removing; paint 
 /// the editor when the request starts and again at completion.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) struct Guard {
-    /// The spots, red eye, camera exposure and the Spot Removal and Red Eye
-    /// panels' state ([`subject_mask::content`]).
+    /// The spots, red eye, Infrared Dust Removal, camera exposure and the Spot
+    /// Removal and Red Eye panels' state ([`subject_mask::content`]).
     ///
     /// [`subject_mask::content`]: crate::app::develop::tools::subject_mask::content
     content: u64,
