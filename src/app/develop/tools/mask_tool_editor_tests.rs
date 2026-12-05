@@ -3300,7 +3300,10 @@ fn mask_and_part_invert_are_apart() {
     let invert = h.get_by_label("Invert mask").rect();
     let brush = h.get_by_label("Brush").rect();
     assert!(row.bottom() <= invert.top() && invert.bottom() <= brush.top());
-    assert_eq!(h.get_by_label("Add").rect().center().y, invert.center().y);
+    for label in ["Add", "Subtract", "Intersect"] {
+        let action = h.get_by_label(label).rect();
+        assert_eq!(action.y_range(), invert.y_range());
+    }
     h.get_by_label("Invert mask").click();
     h.run_steps(4);
     assert!(mask(&h).invert);
@@ -3316,6 +3319,28 @@ fn mask_and_part_invert_are_apart() {
     h.run_steps(4);
     assert!(!mask(&h).invert);
     assert!(mask(&h).components[0].invert);
+}
+
+#[test]
+fn the_intersect_icon_opens_the_menu_for_the_selected_mask() {
+    use crate::model::masks::{MaskComponent, MaskOp, MaskShape};
+    use egui_kittest::kittest::Queryable;
+    let mut mask = brush_mask("Subject light");
+    mask.components = vec![MaskComponent::new(MaskShape::Linear {
+        from: [0.4, 0.],
+        to: [0.6, 1.],
+    })];
+    let mut h = masking_harness(vec![mask]);
+    h.get_by_label("Intersect").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Intersect mask").is_some());
+    h.get_by_label("Brush").click();
+    h.run_steps(4);
+    let editor = h.state().as_ref().unwrap();
+    let components = &editor.core.document.edit.recipe().masks[0].components;
+    assert_eq!(components.len(), 2);
+    assert_eq!(components[1].op, MaskOp::Intersect);
+    assert!(matches!(components[1].shape, MaskShape::Brush { .. }));
 }
 
 #[test]
