@@ -13,7 +13,7 @@
 use crate::RmViewportConfig;
 use crate::images::OwnedPixels;
 use rawmakase_app::app::develop::preview_coordinator::PreviewCoordinator;
-use rawmakase_app::app::worker::{PreviewSurface, RenderBackend, SharedGpuDevice};
+use rawmakase_app::app::worker::{PreviewSurface, RenderBackend};
 use std::ffi::c_void;
 use std::sync::Arc;
 
@@ -29,6 +29,7 @@ mod macos_impl {
     use objc2_core_graphics::{CGColorSpace, kCGColorSpaceExtendedSRGB, kCGColorSpaceSRGB};
     use objc2_metal::{MTLDevice, MTLTextureType};
     use objc2_quartz_core::CAMetalLayer;
+    use rawmakase_app::app::worker::SharedGpuDevice;
     use rawmakase_engine::develop::gpu::{TextureLease, WeakTextureId};
     use std::collections::HashMap;
     use std::time::Duration;
