@@ -1269,6 +1269,7 @@ fn reduced_camera_image(
         scale_factor: base.scale_factor,
         scale_clipped: base.scale_clipped,
         hdr: Default::default(),
+        infrared: Default::default(),
     }
 }
 

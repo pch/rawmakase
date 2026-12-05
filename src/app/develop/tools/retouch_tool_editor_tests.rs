@@ -35,6 +35,7 @@ fn remove_tool_adds_spots_paints_brushes_and_edits_the_selection() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     editor.core.document.set_image(image);
     editor.preview.texture = Some(
@@ -244,6 +245,7 @@ fn painting_takes_the_keyboard_from_a_text_field() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     editor.core.document.set_image(image);
     editor.preview.texture = Some(

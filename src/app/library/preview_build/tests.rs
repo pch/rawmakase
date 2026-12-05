@@ -645,6 +645,7 @@ fn synthetic(width: u32, height: u32) -> crate::camera_data::CameraImage {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }
 }
 
@@ -711,6 +712,7 @@ fn profiled(width: u32, height: u32) -> (crate::camera_data::CameraImage, Recipe
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let recipe = Recipe {
         profile: Some(Arc::new(profile)),

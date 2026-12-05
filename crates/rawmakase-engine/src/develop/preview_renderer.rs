@@ -1187,6 +1187,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         }
     }
     /// The GPU renders the HDR master of what the CPU's master renders, no more: a look's

@@ -61,6 +61,7 @@ fn with_wb(im: &CameraImage, wb: Rgb) -> CameraImage {
         scale_factor: im.scale_factor,
         scale_clipped: im.scale_clipped,
         hdr: Default::default(),
+        infrared: Default::default(),
     }
 }
 
@@ -105,6 +106,7 @@ fn scene_of(
         scale_factor: im.scale_factor,
         scale_clipped: im.scale_clipped,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let mut recipe = pairing_recipe(&sim.metadata, Some(base.clone()));
     recipe.lens_builtin = false;

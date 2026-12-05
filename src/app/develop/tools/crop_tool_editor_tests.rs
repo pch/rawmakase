@@ -27,6 +27,7 @@ fn crop_tool_reads_each_photos_own_aspect() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     editor.core.document.set_image(image);
     let open = |editor: &mut Editor, crop: [f32; 4]| {
@@ -82,6 +83,7 @@ fn crop_tool_stays_open_from_photo_to_photo() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     // Another photo, opened while Crop is: the tool stays and reads it as if
     // opened on it.
@@ -162,6 +164,7 @@ fn by_default_an_uncropped_photo_opens_at_its_own_aspect() -> anyhow::Result<()>
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     let full = [0., 0., 1., 1.];
     let open = |editor: &mut Editor| {
@@ -214,6 +217,7 @@ fn choosing_the_photos_own_aspect_leaves_an_uncropped_photo_alone() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     editor.view.toggle(crate::app::develop::state::Tool::Crop);
     editor.ensure_aspect_read();
@@ -246,6 +250,7 @@ fn fitting_a_crop_dragged_to_its_smallest_keeps_it_valid() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     editor.view.set_tool(crate::app::develop::state::Tool::Crop);
     editor.view.aspect = -1.;
@@ -283,6 +288,7 @@ fn the_chosen_aspect_is_its_own_edit_before_the_next_operation() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     editor
         .core
@@ -342,6 +348,7 @@ fn the_chosen_aspect_ends_a_held_slider_drag_first() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     // Exposure dragged to +1.25, the button still held as R opens Crop.
     editor.edit_gesture(
@@ -381,6 +388,7 @@ fn a_remembered_aspect_crops_uncropped_photos_as_the_tool_opens() -> anyhow::Res
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     let new_editor = |s: crate::app::preferences::session::Session| {
         let mut editor = Editor::with_context(&ctx, None, s, None);
@@ -478,6 +486,7 @@ fn crop_keys_swap_and_cycle_the_overlay_but_not_while_typing() -> anyhow::Result
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     let crop = [0.1, 0.2, 0.5, 0.6];
     e.core.document.edit.setup_mut().crop = crop;
@@ -609,6 +618,7 @@ fn editor_for_crop_drags(ctx: &egui::Context, crop_aspect: &str) -> Editor {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     editor.preview.texture = Some(
         ctx.load_texture(
@@ -2135,6 +2145,7 @@ fn remembered_aspect_before_change_edit_records_crop_first_without_frame_or_tick
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     // Open Crop, then run `change_edit` with no edit frame and no `tick`.
     editor.view.toggle(crate::app::develop::state::Tool::Crop);
@@ -2187,6 +2198,7 @@ fn remembered_aspect_ignored_by_state_request_and_refused_command() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     editor.view.toggle(crate::app::develop::state::Tool::Crop);
 
@@ -2240,6 +2252,7 @@ fn browsing_with_crop_open_through_tick_never_crops_uncropped_photos() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     let full = [0., 0., 1., 1.];
     let now = Instant::now();
@@ -2292,6 +2305,7 @@ fn remembered_aspect_survives_auto_whole_recipe_change_edit() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     // Open Crop, then deliver an Auto Settings whole-recipe result before any
     // frame or visible tick runs.

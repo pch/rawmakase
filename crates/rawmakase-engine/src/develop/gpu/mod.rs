@@ -1606,6 +1606,7 @@ fn camera_image_with_pixels(
         scale_factor: meta.scale_factor,
         scale_clipped: meta.scale_clipped,
         hdr: Default::default(),
+        infrared: Default::default(),
     }
 }
 

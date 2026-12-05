@@ -712,6 +712,7 @@ mod sampling_tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         };
         im.metadata.width = im.width;
         im.metadata.height = im.height;
