@@ -150,9 +150,10 @@ model's; removing the sky model removes it.
   view of the photo without leaving Masking), double-click to rename, the eye
   hides a mask's effect. The selected mask expands inline with **Add**,
   **Subtract**, **Intersect** (the overlapping squares) and **Invert** immediately
-  below its name. Invert flips the combined mask. The parts below those controls
-  each show how they combine (`+`, `−`, `∩`) and have a **⋯** menu to invert or
-  delete them.
+  below its name. Invert flips the combined mask. Add, Subtract and Intersect
+  apply to the selection as it appears when the part is added. The parts below
+  those controls each show how they combine (`+`, `−`, `∩`) and have a **⋯** menu
+  to invert or delete them.
   The mask's **⋯** menu renames,
   duplicates, inverts, resets edits on, or deletes it. Closed mask rows show their primary part's
   kind icon (and part count when a mask has more than one) in place of a
@@ -206,8 +207,10 @@ model's; removing the sky model removes it.
 - Masks are stored as parameters beside the recipe, like spots (see
   [retouching](retouching.md)), in image space, so they follow crop, straighten, Transform and lens
   corrections. Components combine in order: Add takes the larger weight, Subtract
-  removes (not below zero), Intersect takes the smaller; each component and the
-  whole mask can be inverted.
+  removes (not below zero), Intersect takes the smaller. Each component and the
+  whole mask can be inverted. An operation added while the mask is inverted
+  records that choice in the recipe (schema 17). Inverting the whole mask again
+  flips the entire result, including that part.
 - For every rendered pixel the weight of each mask is evaluated at its image
   position: gradients analytically, brushes from an image-space raster (at least four
   pixels per brush radius, up to 2048 on the long side, cached by the strokes), and

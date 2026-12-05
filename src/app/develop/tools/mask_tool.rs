@@ -3552,9 +3552,9 @@ fn component_kind(c: &MaskComponent) -> (&'static str, bool) {
 fn component_name(k: usize, c: &MaskComponent) -> String {
     let op = match (k, c.op) {
         (0, _) => "",
-        (_, MaskOp::Add) => "+ ",
-        (_, MaskOp::Subtract) => "− ",
-        (_, MaskOp::Intersect) => "∩ ",
+        (_, MaskOp::Add | MaskOp::AddToInverse) => "+ ",
+        (_, MaskOp::Subtract | MaskOp::SubtractFromInverse) => "− ",
+        (_, MaskOp::Intersect | MaskOp::IntersectWithInverse) => "∩ ",
     };
     let (kind, inverted) = component_kind(c);
     row_name(&format!("{op}{kind}"), inverted)
@@ -3991,18 +3991,18 @@ pub(super) fn kind_icon_colored(painter: &egui::Painter, c: Pos2, kind: Kind, co
 /// overlapping-squares intersect), drawn in a shared 9×9 box so they align.
 fn op_icon(painter: &egui::Painter, c: Pos2, op: MaskOp, color: Color32) {
     match op {
-        MaskOp::Add => {
+        MaskOp::Add | MaskOp::AddToInverse => {
             let stroke = Stroke::new(1.25, color);
             let r = 3.5;
             painter.line_segment([c - Vec2::new(r, 0.), c + Vec2::new(r, 0.)], stroke);
             painter.line_segment([c - Vec2::new(0., r), c + Vec2::new(0., r)], stroke);
         }
-        MaskOp::Subtract => {
+        MaskOp::Subtract | MaskOp::SubtractFromInverse => {
             let stroke = Stroke::new(1.25, color);
             let r = 3.5;
             painter.line_segment([c - Vec2::new(r, 0.), c + Vec2::new(r, 0.)], stroke);
         }
-        MaskOp::Intersect => {
+        MaskOp::Intersect | MaskOp::IntersectWithInverse => {
             let a = Rect::from_min_size(c + Vec2::new(-4.5, -4.5), Vec2::splat(6.));
             let b = Rect::from_min_size(c + Vec2::new(-1.5, -1.5), Vec2::splat(6.));
             let overlap = a.intersect(b);

@@ -167,6 +167,19 @@ struct Group {
     invert: bool,
     components: Vec<Component>,
 }
+
+// Operations added to an inverted mask store 1 - combine(1 - m, v). The
+// group still inverts after the fold, so toggling it flips the entire result.
+fn combine(op: MaskOp, m: f32, v: f32) -> f32 {
+    match op {
+        MaskOp::Add => m.max(v),
+        MaskOp::Subtract => (m - v).max(0.),
+        MaskOp::Intersect => m.min(v),
+        MaskOp::AddToInverse => m.min(1. - v),
+        MaskOp::SubtractFromInverse => (m + v).min(1.),
+        MaskOp::IntersectWithInverse => m.max(1. - v),
+    }
+}
 /// Evaluates the recipe's masks at image-space positions.
 pub(crate) struct Weigher {
     space: LongEdge,
@@ -302,11 +315,7 @@ impl Weigher {
             if let Shape::Bitmap(raster) = &c.shape {
                 let inside = raster.as_ref().and_then(|r| raster_coverage(r, p));
                 let v = inside.map_or(0., |v| if c.invert { 1. - v } else { v }) * c.opacity;
-                m = match c.op {
-                    MaskOp::Add => m.max(v),
-                    MaskOp::Subtract => (m - v).max(0.),
-                    MaskOp::Intersect => m.min(v),
-                };
+                m = combine(c.op, m, v);
                 continue;
             }
             let v = match &c.shape {
@@ -335,11 +344,7 @@ impl Weigher {
                 Shape::Bitmap(_) => unreachable!("handled above"),
             };
             let v = if c.invert { 1. - v } else { v } * c.opacity;
-            m = match c.op {
-                MaskOp::Add => m.max(v),
-                MaskOp::Subtract => (m - v).max(0.),
-                MaskOp::Intersect => m.min(v),
-            };
+            m = combine(c.op, m, v);
         }
         if g.invert { 1. - m } else { m }
     }
