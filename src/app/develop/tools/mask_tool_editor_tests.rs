@@ -4773,14 +4773,7 @@ fn a_box_over_healed_dust_samples_the_healed_photo() {
             })],
             ..Default::default()
         };
-        let mut editor = masking_on(&ctx, vec![[0.5; 3]; 400 * 400], striped_metadata(), vec![]);
-        let image = speckled_scan(width, height, 5.);
-        editor.core.document.metadata = Some(image.metadata.clone());
-        editor.core.document.set_image(image.clone());
-        let mut recipe = crate::model::recipe::Recipe::for_rendered(&image.metadata);
-        recipe.infrared_dust = crate::model::infrared_dust::InfraredDust::new(true, 50.);
-        recipe.masks = vec![range];
-        editor.change_edit(None, |r| *r = recipe.clone());
+        let (mut editor, image, recipe) = masking_on_scan(&ctx, width, height, 50., vec![range]);
         editor.select_mask(Some(0), Some(0));
         photo_frame(&mut editor, vec![]);
         let range =
@@ -4840,7 +4833,9 @@ fn a_box_over_healed_dust_samples_the_healed_photo() {
 }
 
 /// An editor in Masking on a speckled scan, Infrared Dust Removal on at
-/// `sensitivity`, with `masks`; nothing healed yet.
+/// `sensitivity`, with `masks`; nothing healed yet. Its preview renders nothing, so
+/// only what a test renders, and the heal a sample starts, heal the scan: a
+/// render the edit schedules can't heal it before a sample that must wait.
 fn masking_on_scan(
     ctx: &egui::Context,
     width: u32,
@@ -4849,6 +4844,9 @@ fn masking_on_scan(
     masks: Vec<crate::model::masks::MaskGroup>,
 ) -> (Editor, Arc<CameraImage>, crate::model::recipe::Recipe) {
     let mut editor = masking_on(ctx, vec![[0.5; 3]; 400 * 400], striped_metadata(), vec![]);
+    // Each job taken and let go of at once, unrendered.
+    let (_, release) = std::sync::mpsc::channel::<()>();
+    editor.core.renderer = crate::app::worker::holding(std::sync::mpsc::channel().0, release);
     let image = speckled_scan(width, height, 5.);
     editor.core.document.metadata = Some(image.metadata.clone());
     editor.core.document.set_image(image.clone());
