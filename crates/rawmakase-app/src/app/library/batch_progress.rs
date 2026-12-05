@@ -89,6 +89,16 @@ impl BatchProgress {
     pub fn cancelled(&self) -> bool {
         self.state.load(Ordering::Acquire) == CANCELLED
     }
+    pub(super) fn serial(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.cancel_after.is_some()
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    }
     /// From now on Cancel is refused; false if it came first.
     pub fn begin_saving(&self) -> bool {
         self.state

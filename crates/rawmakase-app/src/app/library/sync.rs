@@ -28,7 +28,10 @@ use crate::{
 use anyhow::{Context, Result};
 use rawmakase_cancel::Cancel;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 
 /// A photo settings are synchronized to.
 #[derive(Clone, Debug)]
@@ -160,21 +163,89 @@ pub fn synchronize(
         result.notes.clear();
         result
     };
+    let records: Vec<Result<edits::EditRecord>> = targets
+        .iter()
+        .map(|target| catalog.edit_record(target.id))
+        .collect();
+    let cancel = Cancel::new(&progress.stop);
+    let raw_outcomes: Vec<Option<Result<PreparedWithoutHistory>>> =
+        if targets.len() <= 1 || progress.serial() || change.measures_photo() {
+            let mut out = Vec::with_capacity(targets.len());
+            for (target, record) in targets.iter().zip(records) {
+                if progress.cancelled() {
+                    return cancelled(result);
+                }
+                progress.preparing(&target.name);
+                let prepared = record.and_then(|record| {
+                    prepare_record(
+                        &record, source, change, target, defaults, decoding, None, cancel,
+                    )
+                });
+                out.push(Some(prepared));
+                progress.prepared();
+            }
+            out
+        } else {
+            let slots: Vec<Mutex<Option<Result<PreparedWithoutHistory>>>> =
+                (0..targets.len()).map(|_| Mutex::new(None)).collect();
+            let decode_gate = Mutex::new(());
+            let next = AtomicUsize::new(0);
+            let workers = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+                .clamp(1, 8)
+                .min(targets.len());
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    scope.spawn(|| {
+                        loop {
+                            if progress.cancelled() {
+                                break;
+                            }
+                            let index = next.fetch_add(1, Ordering::Relaxed);
+                            if index >= targets.len() {
+                                break;
+                            }
+                            let target = &targets[index];
+                            progress.preparing(&target.name);
+                            let prepared = match &records[index] {
+                                Ok(record) => prepare_record(
+                                    record,
+                                    source,
+                                    change,
+                                    target,
+                                    defaults,
+                                    decoding,
+                                    Some(&decode_gate),
+                                    cancel,
+                                ),
+                                Err(e) => Err(anyhow::anyhow!("{e:#}")),
+                            };
+                            if let Ok(mut slot) = slots[index].lock() {
+                                *slot = Some(prepared);
+                            }
+                            progress.prepared();
+                        }
+                    });
+                }
+            });
+            if progress.cancelled() {
+                return cancelled(result);
+            }
+            slots
+                .into_iter()
+                .map(|slot| slot.into_inner().ok().flatten())
+                .collect()
+        };
     let mut prepared = Vec::new();
-    for target in targets {
+    for (target, outcome) in targets.iter().zip(raw_outcomes) {
         if progress.cancelled() {
             return cancelled(result);
         }
-        progress.preparing(&target.name);
-        match prepare(
-            catalog,
-            source,
-            change,
-            target,
-            defaults,
-            decoding,
-            Cancel::new(&progress.stop),
-        ) {
+        let Some(outcome) = outcome else {
+            continue;
+        };
+        match outcome.and_then(|p| finish_prepared(catalog, change, p)) {
             Ok(p) => {
                 result.notes.extend(p.notes.iter().map(|note| SyncNote {
                     name: target.name.clone(),
@@ -187,7 +258,6 @@ pub fn synchronize(
                 reason: format!("{e:#}"),
             }),
         }
-        progress.prepared();
     }
     // A file replaced since it was read gets nothing: its settings were worked out
     // for the file that was there.
@@ -441,6 +511,24 @@ impl Opened {
     }
 }
 
+/// A target's new edit before its History is loaded from the catalog.
+struct PreparedEditWithoutHistory {
+    id: PhotoId,
+    path: PathBuf,
+    before: EditBefore,
+    after: Recipe,
+    identity: crate::storage::Identity,
+    name: String,
+    export: ExportOptions,
+}
+
+/// [`Prepared`] before loading History from the catalog, so it can run off the
+/// catalog's connection in parallel across targets.
+struct PreparedWithoutHistory {
+    edit: Option<PreparedEditWithoutHistory>,
+    notes: Vec<String>,
+}
+
 fn prepare(
     catalog: &Catalog,
     source: Option<&Settings>,
@@ -450,56 +538,171 @@ fn prepare(
     decoding: &Decoding,
     cancel: Cancel<'_>,
 ) -> Result<Prepared> {
+    let record = catalog.edit_record(target.id)?;
+    let prepared = prepare_record(
+        &record, source, change, target, defaults, decoding, None, cancel,
+    )?;
+    finish_prepared(catalog, change, prepared)
+}
+
+fn finish_prepared(
+    catalog: &Catalog,
+    change: &BatchChange,
+    prepared: PreparedWithoutHistory,
+) -> Result<Prepared> {
+    let Some(edit) = prepared.edit else {
+        return Ok(Prepared {
+            edit: None,
+            notes: prepared.notes,
+        });
+    };
+    let before_recipe = edit.before.recipe().clone();
+    // A History this release can't read is not replaced.
+    let saved = catalog
+        .load_history(edit.id)
+        .readable()?
+        .unwrap_or_else(|| SavedHistory {
+            origin: before_recipe.clone(),
+            steps: Vec::new(),
+            applied: 0,
+        });
+    let history_before = saved.clone();
+    let mut history = History::restored(saved, &before_recipe);
+    let mut current = before_recipe;
+    history.set(&edit.after, &mut current, change.step());
+    Ok(Prepared {
+        edit: Some(PreparedEdit {
+            synced: Synced {
+                id: edit.id,
+                path: edit.path,
+                before: edit.before,
+                after: edit.after,
+                history: history.saved(&current),
+                history_before,
+                identity: edit.identity,
+            },
+            name: edit.name,
+            export: edit.export,
+        }),
+        notes: prepared.notes,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_record(
+    record: &edits::EditRecord,
+    source: Option<&Settings>,
+    change: &BatchChange,
+    target: &SyncTarget,
+    defaults: &DevelopDefaults,
+    decoding: &Decoding,
+    decode_gate: Option<&Mutex<()>>,
+    cancel: Cancel<'_>,
+) -> Result<PreparedWithoutHistory> {
     // Read first, so a file replaced while its settings are worked out is noticed.
     let identity = crate::storage::Identity::read(&target.path)?;
-    // A proposal, a Sync or a turn sets settings and measures nothing: a RAW's
-    // header is all it reads, unless an Upright or Straighten Auto has to be
-    // analysed.
+    // A saved edit already holds its recipe and export settings; only an edit
+    // that falls back to Lightroom/defaults, or a change that depends on the
+    // target's camera or profiles, needs to read the file's header or profiles.
+    let saved_edit = record.saved_for(&identity)?;
+    let (needs_metadata, needs_profiles) = match (&saved_edit, change) {
+        (None, _) => (true, true),
+        (Some(_), BatchChange::Settings(groups)) => (
+            groups.needs_target_metadata(),
+            groups.needs_target_profiles(),
+        ),
+        (Some(_), BatchChange::AutoSync(c)) if c.measure.is_none() => (
+            c.groups.needs_target_metadata(),
+            c.groups.needs_target_profiles(),
+        ),
+        (
+            Some(_),
+            BatchChange::AutoSync(_)
+            | BatchChange::AutoSettings
+            | BatchChange::NegativeLevels
+            | BatchChange::Turn(_),
+        ) => (false, false),
+        (Some(_), BatchChange::MatchTotalExposures | BatchChange::Proposed(_)) => (true, false),
+        (Some(_), BatchChange::Preset(_)) => (true, true),
+    };
+    // A proposal, a Sync, Match Total Exposures or a turn sets settings and
+    // measures nothing: a file's header is all it reads, unless an Upright or
+    // Straighten Auto has to be analysed.
     let sets_only = match change {
-        BatchChange::Proposed(_) | BatchChange::Settings(_) | BatchChange::Turn(_) => true,
+        BatchChange::Proposed(_)
+        | BatchChange::Settings(_)
+        | BatchChange::Turn(_)
+        | BatchChange::MatchTotalExposures => true,
         BatchChange::AutoSync(c) => c.measure.is_none(),
         _ => false,
     };
-    let header = (sets_only && crate::storage::is_raw(&target.path))
-        .then(|| crate::photo::header_metadata(&target.path, &decoding.libraries.lenses).ok())
-        .flatten();
-    let (metadata, opened) = match header {
-        Some(metadata) => (metadata, None),
-        None => {
-            let opened =
-                crate::photo::open_source(&target.path, &decoding.libraries.lenses, Cancel::NEVER)
-                    .with_context(|| format!("{} can't be read", target.name))?;
-            (opened.metadata().clone(), Some(opened))
+    let (metadata, opened) = if needs_metadata {
+        let header = sets_only
+            .then(|| crate::photo::source_metadata(&target.path, &decoding.libraries.lenses).ok())
+            .flatten();
+        match header {
+            Some(metadata) => (metadata, None),
+            None => {
+                // Serialize full-file opens/decodes across parallel workers and
+                // release any decoded pixels before dropping the gate when only
+                // metadata is needed, bounding peak memory to one decode at a time.
+                let _decode =
+                    decode_gate.map(|gate| gate.lock().unwrap_or_else(|e| e.into_inner()));
+                let opened =
+                    crate::photo::open_source(&target.path, &decoding.libraries.lenses, cancel)
+                        .with_context(|| format!("{} can't be read", target.name))?;
+                let metadata = opened.metadata().clone();
+                if decode_gate.is_some() {
+                    drop(opened);
+                    (metadata, None)
+                } else {
+                    (metadata, Some(opened))
+                }
+            }
         }
+    } else {
+        (crate::camera_data::Metadata::default(), None)
     };
     let mut photo = Opened {
         path: target.path.clone(),
         opened,
         image: None,
     };
-    let (profiles, _) = decoding.libraries.profiles.installed(&metadata);
-    let profiles = crate::camera_look::with_default(
-        &target.path,
-        &decoding.libraries.lenses,
-        &decoding.libraries.fits,
-        &metadata,
-        profiles,
-        cancel,
-    );
-    let record = catalog.edit_record(target.id)?;
-    let resolved = edits::resolve(&record, &target.path, &metadata, &profiles, defaults)?;
-    let starting_warnings = starting_warnings(resolved.origin, resolved.warnings);
-    let export = resolved.export;
-    let before = match resolved.origin {
-        Origin::Saved => EditBefore::Saved(Box::new(resolved.recipe)),
-        _ => EditBefore::None {
-            starting: Box::new(resolved.recipe),
-        },
+    let profiles = if needs_profiles {
+        let (profiles, _) = decoding.libraries.profiles.installed(&metadata);
+        crate::camera_look::with_default(
+            &target.path,
+            &decoding.libraries.lenses,
+            &decoding.libraries.fits,
+            &metadata,
+            profiles,
+            cancel,
+        )
+    } else {
+        Vec::new()
+    };
+    let (before, export, starting_warnings) = match saved_edit {
+        Some(saved) => (
+            EditBefore::Saved(Box::new(saved.recipe)),
+            saved.export,
+            Vec::new(),
+        ),
+        None => {
+            let resolved = edits::resolve(record, &target.path, &metadata, &profiles, defaults)?;
+            let warnings = starting_warnings(resolved.origin, resolved.warnings);
+            let before = match resolved.origin {
+                Origin::Saved => EditBefore::Saved(Box::new(resolved.recipe)),
+                _ => EditBefore::None {
+                    starting: Box::new(resolved.recipe),
+                },
+            };
+            (before, resolved.export, warnings)
+        }
     };
     // Auto Negative Levels has nothing to measure on a photo without a conversion:
     // it is left as it is, and not decoded.
     if *change == BatchChange::NegativeLevels && before.recipe().negative.is_none() {
-        return Ok(Prepared {
+        return Ok(PreparedWithoutHistory {
             edit: None,
             notes: Vec::new(),
         });
@@ -508,12 +711,7 @@ fn prepare(
     // A change that measures the photo measures it as Develop would: an Upright or
     // Straighten Auto the saved edit still had to analyse is analysed first, as
     // opening the photo does before its Auto can run. Undo still returns `before`.
-    let measures = match change {
-        BatchChange::AutoSettings | BatchChange::NegativeLevels => true,
-        BatchChange::AutoSync(c) => c.measure.is_some(),
-        BatchChange::Preset(p) => p.preset.measures_photo(),
-        _ => false,
-    };
+    let measures = change.measures_photo();
     let mut start = before.recipe().clone();
     if measures && (start.upright.needs_analysis() || start.straighten_pending()) {
         crate::develop::upright::complete(&mut start, photo.image(decoding, cancel)?);
@@ -703,41 +901,27 @@ fn prepare(
     // open photo's editor does it on Paste, and here the photo is developed for it.
     // Guided solves this photo's own guides beside that analysis.
     if after.upright.needs_analysis() || after.straighten_pending() {
+        let _decode = decode_gate.map(|gate| gate.lock().unwrap_or_else(|e| e.into_inner()));
         let image = photo.image(decoding, cancel)?;
         if let Some(issue) = crate::develop::upright::complete(&mut after, image)
             && after.upright.mode == crate::model::transform::UprightMode::Guided
         {
             notes.push(issue.message().into());
         }
+        if decode_gate.is_some() {
+            photo.image = None;
+        }
     }
-    let before_recipe = before.recipe().clone();
-    if after == before_recipe {
-        return Ok(Prepared { edit: None, notes });
+    if after == *before.recipe() {
+        return Ok(PreparedWithoutHistory { edit: None, notes });
     }
-    // A History this release can't read is not replaced.
-    let saved = catalog
-        .load_history(target.id)
-        .readable()?
-        .unwrap_or_else(|| SavedHistory {
-            origin: before_recipe.clone(),
-            steps: Vec::new(),
-            applied: 0,
-        });
-    let history_before = saved.clone();
-    let mut history = History::restored(saved, &before_recipe);
-    let mut current = before_recipe;
-    history.set(&after, &mut current, change.step());
-    Ok(Prepared {
-        edit: Some(PreparedEdit {
-            synced: Synced {
-                id: target.id,
-                path: target.path.clone(),
-                before,
-                after,
-                history: history.saved(&current),
-                history_before,
-                identity,
-            },
+    Ok(PreparedWithoutHistory {
+        edit: Some(PreparedEditWithoutHistory {
+            id: target.id,
+            path: target.path.clone(),
+            before,
+            after,
+            identity,
             name: target.name.clone(),
             export,
         }),
@@ -773,9 +957,23 @@ fn photo_settings(
     defaults: &DevelopDefaults,
     libraries: &crate::libraries::Libraries,
 ) -> Result<(Settings, Vec<String>)> {
-    let opened = crate::photo::open_source(&photo.path, &libraries.lenses, Cancel::NEVER)
-        .with_context(|| format!("{} can't be read", photo.name))?;
-    let metadata = opened.metadata().clone();
+    let metadata = match crate::photo::source_metadata(&photo.path, &libraries.lenses) {
+        Ok(metadata) => metadata,
+        Err(_) => crate::photo::open_source(&photo.path, &libraries.lenses, Cancel::NEVER)
+            .with_context(|| format!("{} can't be read", photo.name))?
+            .metadata()
+            .clone(),
+    };
+    let record = catalog.edit_record(photo.id)?;
+    if let Some(saved) = record.saved(&photo.path)? {
+        return Ok((
+            Settings {
+                recipe: saved.recipe,
+                metadata,
+            },
+            Vec::new(),
+        ));
+    }
     let (profiles, _) = libraries.profiles.installed(&metadata);
     let profiles = crate::camera_look::with_default(
         &photo.path,
@@ -785,7 +983,6 @@ fn photo_settings(
         profiles,
         Cancel::NEVER,
     );
-    let record = catalog.edit_record(photo.id)?;
     let resolved = edits::resolve(&record, &photo.path, &metadata, &profiles, defaults)?;
     let warnings = starting_warnings(resolved.origin, resolved.warnings);
     Ok((
@@ -815,12 +1012,9 @@ pub fn starting_recipe(
     if let edits::Start::Saved(saved) = start {
         return Ok(saved.recipe);
     }
-    let header = crate::storage::is_raw(&target.path)
-        .then(|| crate::photo::header_metadata(&target.path, &libraries.lenses).ok())
-        .flatten();
-    let metadata = match header {
-        Some(metadata) => metadata,
-        None => crate::photo::open_source(&target.path, &libraries.lenses, cancel)
+    let metadata = match crate::photo::source_metadata(&target.path, &libraries.lenses) {
+        Ok(metadata) => metadata,
+        Err(_) => crate::photo::open_source(&target.path, &libraries.lenses, cancel)
             .with_context(|| format!("{} can't be read", target.name))?
             .metadata()
             .clone(),

@@ -1564,3 +1564,90 @@ fn a_profile_change_that_is_not_only_colors_look_works_out_baseline_and_white_ba
         assert_ne!(out.profile.as_ref().unwrap().name, open::COLOR);
     }
 }
+
+#[test]
+fn needs_target_metadata_and_profiles_match_transfer() {
+    let raw_target = Metadata {
+        width: 4000,
+        height: 3000,
+        flip: 6,
+        wb: [2.1, 1.0, 1.6],
+        ..camera("Fujifilm", "X100F")
+    };
+    let rendered_target = Metadata {
+        width: 4000,
+        height: 3000,
+        source: crate::camera_data::Source::Rendered,
+        ..Default::default()
+    };
+    let default_target = Metadata::default();
+    let profiles = crate::camera_profiles::ProfileLibrary::none()
+        .installed(&raw_target)
+        .0;
+    let source_meta = camera("Sony", "ILCE-7M4");
+    let source_recipe = Recipe {
+        exposure: 1.25,
+        contrast: 15.0,
+        highlights: -20.0,
+        shadows: 30.0,
+        whites: 10.0,
+        blacks: -10.0,
+        vibrance: 8.0,
+        saturation: -5.0,
+        ..Default::default()
+    };
+    let to = Recipe::default();
+    let lensfun = crate::lens::lensfun::installed::Handle::none();
+    for group in SettingGroup::ALL {
+        let mut selection = GroupSelection::none();
+        selection.set(group, GroupInclusion::Included);
+        if !selection.needs_target_metadata() {
+            let expected = transfer(
+                from(&source_recipe, &source_meta),
+                &to,
+                &selection,
+                Target {
+                    metadata: &default_target,
+                    profiles: &[],
+                },
+                &lensfun,
+            );
+            for meta in [&raw_target, &rendered_target] {
+                let actual = transfer(
+                    from(&source_recipe, &source_meta),
+                    &to,
+                    &selection,
+                    Target {
+                        metadata: meta,
+                        profiles: &profiles,
+                    },
+                    &lensfun,
+                );
+                assert_eq!(actual, expected, "{group:?} depended on target metadata");
+            }
+        }
+        if !selection.needs_target_profiles() {
+            let without = transfer(
+                from(&source_recipe, &source_meta),
+                &to,
+                &selection,
+                Target {
+                    metadata: &raw_target,
+                    profiles: &[],
+                },
+                &lensfun,
+            );
+            let with = transfer(
+                from(&source_recipe, &source_meta),
+                &to,
+                &selection,
+                Target {
+                    metadata: &raw_target,
+                    profiles: &profiles,
+                },
+                &lensfun,
+            );
+            assert_eq!(with, without, "{group:?} depended on target profiles");
+        }
+    }
+}
