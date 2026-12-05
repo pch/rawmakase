@@ -166,6 +166,20 @@ pub fn header_metadata(path: &Path, lenses: &LensProfiles) -> Result<crate::came
     Ok(metadata)
 }
 
+/// The metadata [`open_source`] gives the photo at `path`, from its header
+/// alone without decoding its pixels: [`header_metadata`] for a RAW, and
+/// [`raster::metadata`] for a rendered file. An unlisted TIFF (`.ori`, `.sti`)
+/// only succeeds when [`header_metadata`] reads it as a RAW; otherwise it
+/// returns an error so the caller falls back to [`open_source`] (which tries a
+/// full RAW open before treating it as rendered).
+pub fn source_metadata(path: &Path, lenses: &LensProfiles) -> Result<crate::camera_data::Metadata> {
+    match source(path) {
+        Source::Raw => header_metadata(path, lenses),
+        Source::Rendered if unlisted_tiff(path) => header_metadata(path, lenses),
+        Source::Rendered => raster::metadata(path),
+    }
+}
+
 /// Whether `metadata` has any of ISO, shutter speed and aperture.
 fn has_exposure(metadata: &crate::camera_data::Metadata) -> bool {
     metadata.iso > 0. || metadata.shutter > 0. || metadata.aperture > 0.
@@ -1092,6 +1106,103 @@ mod tests {
                 );
             }
             super::Opened::Raw(_) => panic!("a PNG must open as rendered"),
+        }
+    }
+
+    #[test]
+    fn source_metadata_matches_open_source_for_rendered_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("photo.png");
+        image::RgbImage::from_pixel(5, 3, image::Rgb([100, 120, 140]))
+            .save(&png)
+            .unwrap();
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/formats");
+        let lenses = crate::photo::LensProfiles::none();
+        let mut paths = vec![
+            png,
+            fixtures.join("corners.png"),
+            fixtures.join("rotated.webp"),
+            fixtures.join("rotated.avif"),
+            fixtures.join("exif-rotated.jxl"),
+            fixtures.join("metadata.jxl"),
+        ];
+        if !cfg!(windows) && crate::raster::heif_decoder().is_ok() {
+            paths.push(fixtures.join("rotated.heic"));
+        }
+        for path in paths {
+            let opened = super::open_source(&path, &lenses, Cancel::NEVER).unwrap();
+            let meta = super::source_metadata(&path, &lenses).unwrap();
+            let expected = opened.metadata();
+            assert_eq!(meta.source, expected.source, "{}", path.display());
+            assert_eq!(
+                (meta.width, meta.height, meta.raw_width, meta.raw_height),
+                (
+                    expected.width,
+                    expected.height,
+                    expected.raw_width,
+                    expected.raw_height
+                ),
+                "{}",
+                path.display()
+            );
+            assert_eq!(
+                (
+                    &meta.make,
+                    &meta.model,
+                    meta.iso,
+                    meta.shutter,
+                    meta.aperture,
+                    meta.focal
+                ),
+                (
+                    &expected.make,
+                    &expected.model,
+                    expected.iso,
+                    expected.shutter,
+                    expected.aperture,
+                    expected.focal
+                ),
+                "{}",
+                path.display()
+            );
+            assert_eq!(meta.hdr_source, expected.hdr_source, "{}", path.display());
+            assert_eq!(meta.linear_scan, expected.linear_scan, "{}", path.display());
+        }
+        // Refused rendered formats stay refused by `source_metadata` too.
+        for refused in [
+            "animated.avif",
+            "animated.webp",
+            "animated.jxl",
+            "tiled.avif",
+        ] {
+            let path = fixtures.join(refused);
+            assert!(
+                super::source_metadata(&path, &lenses).is_err(),
+                "{refused} must be refused"
+            );
+        }
+        if crate::raster::heif_decoder().is_err() {
+            assert!(
+                super::source_metadata(&fixtures.join("rotated.heic"), &lenses).is_err(),
+                "HEIC must fail without a system decoder"
+            );
+        }
+    }
+
+    #[test]
+    fn source_metadata_defers_hdr_files_to_open_source() {
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/formats");
+        let lenses = crate::photo::LensProfiles::none();
+        for name in ["pq.avif", "ultrahdr.jpg"] {
+            let path = fixtures.join(name);
+            assert!(
+                super::source_metadata(&path, &lenses).is_err(),
+                "{name} must fall back to open_source so hdr_source peak is measured"
+            );
+            let opened = super::open_source(&path, &lenses, Cancel::NEVER).unwrap();
+            assert!(opened.metadata().hdr_source.is_some(), "{name}");
         }
     }
 

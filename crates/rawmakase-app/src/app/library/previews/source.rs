@@ -77,6 +77,13 @@ impl EditSource {
         libraries: &crate::libraries::Libraries,
         cancel: Cancel<'_>,
     ) -> anyhow::Result<Recipe> {
+        let start = match edit {
+            Some(Self::Recipe(saved)) => return Ok((*saved.recipe).clone()),
+            Some(Self::Unreadable(why)) => anyhow::bail!("{why}"),
+            Some(Self::Lightroom(text)) => Start::Lightroom(text.clone()),
+            Some(Self::Defaults(defaults)) => Start::Defaults(defaults.develop.clone()),
+            None => Start::AdobeDefault,
+        };
         let (profiles, _) = libraries.profiles.installed(m);
         let profiles = crate::camera_look::with_default(
             path,
@@ -86,13 +93,6 @@ impl EditSource {
             profiles,
             cancel,
         );
-        let start = match edit {
-            Some(Self::Recipe(saved)) => Start::Recipe(saved.recipe.clone()),
-            Some(Self::Unreadable(why)) => anyhow::bail!("{why}"),
-            Some(Self::Lightroom(text)) => Start::Lightroom(text.clone()),
-            Some(Self::Defaults(defaults)) => Start::Defaults(defaults.develop.clone()),
-            None => Start::AdobeDefault,
-        };
         Ok(start.resolve(m, &profiles)?.recipe)
     }
     /// Identifies this edit, developed by this build's RAW decoder

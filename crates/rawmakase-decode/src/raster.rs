@@ -64,6 +64,7 @@ fn sniff(head: &[u8]) -> Kind {
 /// be read, and why Develop must not edit it when it must not.
 struct Prepared {
     decoder: Box<dyn ImageDecoder>,
+    kind: Kind,
     orientation: image::metadata::Orientation,
     profile: Option<ColorProfile>,
     /// A scan whose samples are linear light though it has no profile
@@ -605,6 +606,7 @@ fn prepare_reaching(path: &Path, reaching: Option<u32>) -> Result<Prepared> {
     };
     Ok(Prepared {
         decoder,
+        kind,
         orientation,
         profile,
         linear_scan,
@@ -700,17 +702,69 @@ fn png_facts(path: &Path) -> Result<Option<PngFacts>> {
     Ok(Some(facts))
 }
 
+/// The metadata [`open`] gives the rendered image at `path`, from its header
+/// and EXIF alone without decoding its pixels. Refuses files [`open`] refuses
+/// (CMYK, animated, unsupported HDR, etc.), and returns an error for HDR and
+/// gain-map files whose `Metadata::hdr_source` peak must be measured from
+/// decoded pixels so callers fall back to [`open`].
+pub(crate) fn metadata(path: &Path) -> Result<Metadata> {
+    let prepared = prepare(path)?;
+    if let Some(refused) = prepared.refused {
+        return Err(refused.into());
+    }
+    if prepared.kind == Kind::Heic {
+        heic::decoder().map_err(anyhow::Error::msg)?;
+    }
+    if prepared.hdr.is_some() || prepared.gain_map.is_some() {
+        anyhow::bail!("HDR and gain-map metadata requires decoding pixels");
+    }
+    if let Some(profile) = &prepared.profile {
+        layout(profile, prepared.decoder.color_type())?;
+    }
+    let (w, h) = prepared.decoder.dimensions();
+    let (width, height) = oriented_dimensions(w, h, prepared.orientation);
+    Ok(rendered_metadata(path, width, height, prepared.linear_scan))
+}
+
+fn oriented_dimensions(w: u32, h: u32, orientation: Orientation) -> (u32, u32) {
+    use Orientation::*;
+    match orientation {
+        Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH => (h, w),
+        _ => (w, h),
+    }
+}
+
+fn rendered_metadata(path: &Path, width: u32, height: u32, linear_scan: bool) -> Metadata {
+    let info = rawmakase_interop::exif::photo_info(path).unwrap_or_default();
+    let (make, model) = rawmakase_interop::exif::camera_names(path).unwrap_or_default();
+    let number = |v: Option<f64>| v.map_or(0., |v| v as f32);
+    Metadata {
+        make,
+        model,
+        width,
+        height,
+        raw_width: width,
+        raw_height: height,
+        iso: number(info.iso),
+        shutter: number(info.exposure),
+        aperture: number(info.aperture),
+        focal: number(info.focal),
+        wb: [1.; 3],
+        daylight_wb: [1.; 3],
+        matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        source: Source::Rendered,
+        linear_scan,
+        ..Default::default()
+    }
+}
+
 /// The size of the image at `path` as shown, after its orientation, from its
 /// header alone; `None` when it can't be read.
 pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
     let mut decoder = open_decoder(path).ok()?.decoder;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let (w, h) = decoder.dimensions();
-    use Orientation::*;
-    Some(match orientation {
-        Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH => (h, w),
-        _ => (w, h),
-    })
+    Some(oriented_dimensions(w, h, orientation))
 }
 
 /// The image at `path` decoded, turned upright and converted from its embedded
@@ -899,27 +953,7 @@ pub(crate) fn open(path: &Path, cancel: Cancel<'_>) -> Result<CameraImage> {
             (None, linear.apply(image, cancel)?)
         }
     };
-    let info = rawmakase_interop::exif::photo_info(path).unwrap_or_default();
-    let (make, model) = rawmakase_interop::exif::camera_names(path).unwrap_or_default();
-    let number = |v: Option<f64>| v.map_or(0., |v| v as f32);
-    let metadata = Metadata {
-        make,
-        model,
-        width,
-        height,
-        raw_width: width,
-        raw_height: height,
-        iso: number(info.iso),
-        shutter: number(info.exposure),
-        aperture: number(info.aperture),
-        focal: number(info.focal),
-        wb: [1.; 3],
-        daylight_wb: [1.; 3],
-        matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
-        source: Source::Rendered,
-        linear_scan,
-        ..Default::default()
-    };
+    let metadata = rendered_metadata(path, width, height, linear_scan);
     let image = CameraImage {
         width,
         height,

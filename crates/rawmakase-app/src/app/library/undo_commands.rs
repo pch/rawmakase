@@ -449,6 +449,17 @@ impl BatchChange {
             BatchChange::Settings(_) | BatchChange::MatchTotalExposures | BatchChange::AutoSync(_)
         )
     }
+    /// Whether preparing each target may decode its full-size pixels to measure
+    /// it. Such batches prepare serially so peak memory stays bounded to one
+    /// full-size decode at a time.
+    pub(super) fn measures_photo(&self) -> bool {
+        match self {
+            BatchChange::AutoSettings | BatchChange::NegativeLevels => true,
+            BatchChange::AutoSync(c) => c.measure.is_some(),
+            BatchChange::Preset(p) => p.preset.measures_photo(),
+            _ => false,
+        }
+    }
 }
 
 /// Pending Library undoable changes queued until drained into [`crate::app::shell::undo_log::UndoLog`].

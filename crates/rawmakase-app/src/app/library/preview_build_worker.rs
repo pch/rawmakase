@@ -225,16 +225,21 @@ pub fn render(
 ) -> anyhow::Result<image::RgbImage> {
     let opened = crate::photo::open_source(&item.path, &item.libraries.lenses, cancel)
         .with_context(|| format!("{} can't be read", item.path.display()))?;
-    let (profiles, _) = item.libraries.profiles.installed(opened.metadata());
-    let profiles = crate::camera_look::with_default(
-        &item.path,
-        &item.libraries.lenses,
-        &item.libraries.fits,
-        opened.metadata(),
-        profiles,
-        cancel,
-    );
-    let mut recipe = item_recipe(item, opened.metadata(), &profiles)?;
+    let mut recipe = match item.record.saved(&item.path)? {
+        Some(saved) => saved.recipe,
+        None => {
+            let (profiles, _) = item.libraries.profiles.installed(opened.metadata());
+            let profiles = crate::camera_look::with_default(
+                &item.path,
+                &item.libraries.lenses,
+                &item.libraries.fits,
+                opened.metadata(),
+                profiles,
+                cancel,
+            );
+            item_recipe(item, opened.metadata(), &profiles)?
+        }
+    };
     let image = match opened {
         Opened::Raw(raw) if needs_full(&recipe, &raw.metadata, item.edge) => {
             crate::export::job::decode_full(

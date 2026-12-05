@@ -119,6 +119,12 @@ fn expected(s: [u16; 3], linear: bool) -> [f32; 3] {
 fn max_error(path: &Path, linear: bool) -> f32 {
     let im = open(path, Cancel::NEVER).unwrap();
     assert_eq!(im.metadata.linear_scan, linear, "{}", path.display());
+    assert_eq!(
+        super::metadata(path).unwrap().linear_scan,
+        linear,
+        "{}",
+        path.display()
+    );
     let mut worst = 0f32;
     for (i, p) in im.pixels.iter().enumerate() {
         let up = u16::from(i as u32 % WIDTH >= WIDTH / 2);

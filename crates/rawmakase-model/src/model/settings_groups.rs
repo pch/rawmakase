@@ -509,6 +509,20 @@ impl GroupSelection {
     pub fn add(&mut self, other: &Self) {
         self.0.extend(other.groups());
     }
+    /// Whether [`transfer`] reads the target photo's [`Metadata`].
+    pub fn needs_target_metadata(&self) -> bool {
+        self.contains(SettingGroup::AiDenoise)
+            || self.contains(SettingGroup::LensProfileCorrections)
+            || self.contains(SettingGroup::WhiteBalance)
+            || self.contains(SettingGroup::TreatmentAndProfile)
+            || self.contains(SettingGroup::NegativeConversion)
+            || self.contains(SettingGroup::TransformAdjustments)
+            || self.contains(SettingGroup::ProcessVersion)
+    }
+    /// Whether [`transfer`] reads the target photo's installed camera profiles.
+    pub fn needs_target_profiles(&self) -> bool {
+        self.contains(SettingGroup::TreatmentAndProfile)
+    }
 }
 
 /// Whether a group is part of a selection.
