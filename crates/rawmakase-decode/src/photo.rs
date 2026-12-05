@@ -583,6 +583,17 @@ mod tests {
         height: u32,
         samples: &[u16],
     ) -> (tempfile::TempDir, std::path::PathBuf) {
+        linear_rgb_dng_with(width, height, samples, Vec::new(), "linear.dng")
+    }
+
+    /// [`linear_rgb_dng`] with the tags `extra` too, named `name`.
+    fn linear_rgb_dng_with(
+        width: u32,
+        height: u32,
+        samples: &[u16],
+        extra: Vec<(u16, u16, u32, Vec<u8>)>,
+        name: &str,
+    ) -> (tempfile::TempDir, std::path::PathBuf) {
         let short = |v: u16| v.to_le_bytes().to_vec();
         let shorts = |v: &[u16]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
         let long = |v: u32| v.to_le_bytes().to_vec();
@@ -614,8 +625,49 @@ mod tests {
             ),
             (50778, 3, 1, short(21)),
         ];
+        let mut entries: Vec<_> = entries.into_iter().chain(extra).collect();
+        entries.sort_by_key(|e| e.0);
         let data: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
-        dng_file(entries, data, "linear.dng")
+        dng_file(entries, data, name)
+    }
+
+    /// A RAW never takes a rendered scan's rule (`raster::linear_scan`): a linear
+    /// DNG with SilverFast's software and its declaration of linear samples opens as
+    /// the RAW it is, named as a DNG or as a TIFF, with the pixels of the same DNG
+    /// without them.
+    #[test]
+    fn a_dng_with_silverfasts_declaration_opens_as_the_raw_it_is() {
+        use rawmakase_model::camera_data::Decode;
+        let rgb: Vec<u16> = (0..4 * 2 * 3)
+            .map(|i| (300 + i * 331 % 3500) as u16)
+            .collect();
+        let xmp = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:Silverfast="LSI/" Silverfast:HDRScan="Yes" Silverfast:Gamma="1" Silverfast:GammaMakernotes="1"/></rdf:RDF></x:xmpmeta>"#.to_vec();
+        let software = b"SilverFast 9.2.9\0".to_vec();
+        let marks = || {
+            vec![
+                (305, 2, software.len() as u32, software.clone()),
+                (700, 1, xmp.len() as u32, xmp.clone()),
+            ]
+        };
+        let (_plain_dir, plain) = linear_rgb_dng(4, 2, &rgb);
+        let (_dng_dir, dng) = linear_rgb_dng_with(4, 2, &rgb, marks(), "marked.dng");
+        let (_tif_dir, tif) = linear_rgb_dng_with(4, 2, &rgb, marks(), "marked.tif");
+        let developed = |opened: super::Opened| match opened {
+            super::Opened::Raw(raw) => raw
+                .develop(Decode::Full(Default::default()), Cancel::NEVER)
+                .unwrap(),
+            super::Opened::Rendered(_) => panic!("opened as a rendered file"),
+        };
+        let lenses = crate::photo::LensProfiles::none();
+        let want = developed(super::open_source(&plain, &lenses, Cancel::NEVER).unwrap());
+        for opened in [
+            super::open_source(&dng, &lenses, Cancel::NEVER).unwrap(),
+            super::open_by_content(&tif, &lenses, Cancel::NEVER).unwrap(),
+        ] {
+            let got = developed(opened);
+            assert!(!got.metadata.linear_scan);
+            assert_eq!(got.pixels[..], want.pixels[..]);
+        }
     }
 
     /// An image that is not a mosaic develops at full size in the reduced mode
@@ -1115,6 +1167,7 @@ mod tests {
                 path.display()
             );
             assert_eq!(meta.hdr_source, expected.hdr_source, "{}", path.display());
+            assert_eq!(meta.linear_scan, expected.linear_scan, "{}", path.display());
         }
         // Refused rendered formats stay refused by `source_metadata` too.
         for refused in [

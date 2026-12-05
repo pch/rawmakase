@@ -119,15 +119,28 @@ impl Editor {
                             self.core.document.metadata.as_ref().ok_or_else(|| {
                                 anyhow::anyhow!("Open a photo to apply a preset to")
                             })?;
-                        Ok(crate::presets::applied_to(
-                            preset,
-                            self.core.document.edit.recipe(),
-                            m,
-                            &self.core.libraries.lensfun,
+                        let left_out = preset.leaves_out_conversion(m);
+                        Ok((
+                            crate::presets::applied_to(
+                                preset,
+                                self.core.document.edit.recipe(),
+                                m,
+                                &self.core.libraries.lensfun,
+                            ),
+                            left_out,
                         ))
                     });
                     match loaded {
-                        Ok(r) => self.replace_edit(r, None),
+                        Ok((r, left_out)) => {
+                            self.replace_edit(r, None);
+                            if left_out {
+                                self.core.messages.warn(
+                                    "Preset applied without its negative conversion: it \
+                                     doesn't say which decode of a scan its levels are in, \
+                                     so they may not fit this SilverFast linear scan",
+                                );
+                            }
+                        }
                         Err(e) => self.core.messages.fail(e.to_string()),
                     }
                 }

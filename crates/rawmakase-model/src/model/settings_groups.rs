@@ -604,12 +604,24 @@ pub fn transfer(
     // A conversion's film base is in the decoded values of its scan, which a RAW's
     // camera RGB and a rendered file's linear ProPhoto RGB don't share: between them,
     // the target keeps its own.
-    if selection.contains(SettingGroup::NegativeConversion)
-        && source.metadata.is_rendered() != m.is_rendered()
-        && from.negative != to.negative
-    {
-        recipe.negative = to.negative.clone();
-        notes.push("Negative Conversion applies to RAW and rendered files separately".into());
+    if selection.contains(SettingGroup::NegativeConversion) {
+        // Kept even when equal: the same values are in light the two don't share.
+        if source.metadata.is_rendered() != m.is_rendered() {
+            recipe.negative = to.negative.clone();
+            if from.negative != to.negative {
+                notes.push(
+                    "Negative Conversion applies to RAW and rendered files separately".into(),
+                );
+            }
+        } else {
+            // In the decoded values of the photo it comes from, which a linear scan
+            // (`NegativeConversion::transferred`) mustn't take for an earlier
+            // release's and carry again.
+            recipe.negative = from
+                .negative
+                .as_ref()
+                .map(|n| n.transferred(source.metadata, m));
+        }
     }
     // Masks made from a selection are rasters of the photo they were made on: the
     // source's do not come along, and the target keeps its own.

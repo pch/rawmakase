@@ -364,11 +364,42 @@ Auto refuses a blank or flat frame.
   A rendered file's decoded values are its pseudo-scene (`develop::rendered`), so the
   conversion reads the file's own linear values from it; such a photo renders its
   conversion on the CPU. RAWs render it on the GPU too.
-- Native JSON presets carry it with the rest of the recipe. XMP doesn't: Lightroom has
+- **Scanner TIFFs** convert from the light their samples hold. A scanner's TIFF with
+  an ICC profile is converted through it, and one without is taken as sRGB, as any
+  rendered file is. SilverFast's HDR and HDRi scans are raw scanner RGB with no
+  profile, and say so in their XMP (in SilverFast's `LSI/` namespace, `HDRScan` Yes
+  and `Gamma` 1): a 16-bit RGB TIFF that SilverFast wrote (its `Software` tag) with
+  that declaration, and no ICC profile tag at all (even one whose bytes don't read),
+  decodes as linear light in sRGB's primaries
+  (`raster::linear_scan`), not through sRGB's curve. That curve stretched the scan's
+  densities differently in each channel, which Auto can't take back: on a scan of a
+  bus, the midtone greys came out cyan-blue and the sky a spike of blue. Only the
+  file's own facts count, in the packet's top-level `rdf:RDF`; the snapshot of scan
+  settings SilverFast embeds (`OriginalScanFrame`) contradicts them and is never
+  read. A `Software` or XMP tag larger than SilverFast writes (1 KB, 1 MiB) is
+  refused by its size before it is read. An HDRi file's infrared,
+  a page of its own or a fourth sample, is ignored. The scanner's own primaries are
+  unknown, so sRGB's are assumed: colours can still differ from SilverFast's own
+  positive. Every other TIFF, 8-bit scans and greyscale ones included, decodes as
+  before.
+- Native JSON presets carry it with the rest of the recipe. One saved from a rendered
+  scan keeps its conversion in this release's decode of that scan, marked as such
+  (`NegativeConversion::resolved`), so it applies to a SilverFast linear scan as it
+  is. A native preset that doesn't say (one saved before linear scans decoded as
+  linear light, or on a RAW) isn't applied to a linear scan's conversion: its levels
+  could be an ordinary scan's or an earlier release's of a linear scan, and either
+  guess renders some such presets far too bright or almost black, so the scan keeps
+  its own conversion and Develop says so. On any other photo it applies as before.
+  XMP doesn't carry the conversion: Lightroom has
   no such setting, so exports' XMP, XMP presets and New Develop Preset leave it out,
   and applying an XMP preset keeps the photo's conversion as it was.
-- Between a RAW and a rendered file, Paste and Sync keep the target's conversion: the
-  base is in decoded values, which the two don't share.
+- Between a RAW and a rendered file, Paste and Sync keep the target's conversion, even
+  an equal one: the base is in decoded values, which the two don't share.
+- Between rendered files, Paste, Sync and Auto Sync move a conversion in the light it
+  was measured in (`NegativeConversion::transferred`): one an earlier release saved on
+  a SilverFast linear scan is carried on that scan first, and one measured on an
+  ordinary TIFF reaches a linear scan as it is, marked as of its current decode, not
+  taken for an earlier release's levels and carried again.
 
 ## Limits
 
@@ -461,10 +492,37 @@ edit at all. The fields keep their meaning where they can:
   its own), rendered as a photo (brighter midtones, through the profile's tone curve),
   and the photo's highlights pinned at 1.0. Nothing is refused or lost.
 
+**SilverFast's linear scans** (see [Where it applies](#where-it-applies)) decoded
+through sRGB's curve in earlier releases, and their conversions' base and levels are
+in that decode's values: read as they are on the linear decode, they render the frame
+almost black.
+
+- **Their conversions saved before this release** are carried into the linear decode
+  wherever they are used, in Develop, Library previews and exports alike
+  (`NegativeConversion::for_photo`), without changing the saved edit: a picked base is
+  the same patch of film, and the black point and the white (`dmin` and `dmax`) the same
+  densities of film. The midtones move with the linear decode's shorter density range,
+  and the colour is the corrected decode's: on six such scans the frame rendered about
+  L* 4 to 6 brighter than before (Auto measured afresh on the linear decode renders
+  it about L* 4 to 8 darker than before). Opening such an edit changes nothing and
+  leaves nothing to save. Press **Auto** for levels measured on the linear decode, or
+  pick the base again: either is one History step, which Undo takes back, and saves
+  the conversion in the linear decode.
+- **Their conversions measured in this release** are saved with a copy of the
+  conversion beside it at the recipe's top level (`negative_linear_scan`), which marks
+  them as of the linear decode. 0.10.0 and 0.11.0 read the conversion, keep the copy as
+  a setting they don't know and write it back. They decode the scan through sRGB's
+  curve, on which these levels render the frame almost white. A conversion those
+  releases change (their Auto) no longer matches its copy, and reads here as one of
+  theirs, carried as above.
+
 The Library's previews of a converted negative made by an earlier rendering (0.10.0's,
 the one before the print, or 0.11.0's print before its toe and upper lift) are made
 again: their thumbnails' tag and their Standard and 1:1 previews' identity include the
-conversion's rendering, `develop::negatives_rendered`. Other photos keep theirs.
+conversion's rendering, `develop::negatives_rendered`. Other photos keep theirs. A
+TIFF's thumbnails and Standard and 1:1 previews are made again once, for the linear
+scans: which TIFFs are such scans only the file says, and a preview's freshness is
+told without reading it.
 
 Picking the base after Auto in 0.10.0 moved every density but not the levels, so an
 edit saved that way rendered stops too dark in 0.10.0, and renders so here too; press

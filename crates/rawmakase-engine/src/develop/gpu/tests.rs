@@ -1014,6 +1014,7 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
         // Valid extreme channel range whose dark pixels hit the exponent clamp.
         recipes.push(Recipe {
             negative: Some(NegativeConversion {
+                decode: Default::default(),
                 film: FilmType::Colour,
                 base: [1.; 3],
                 dmin: [0.; 3],
@@ -1050,6 +1051,7 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
     // their prints have no lift.
     let dim = Recipe {
         negative: Some(crate::model::negative::NegativeConversion {
+            decode: Default::default(),
             film: crate::model::negative::FilmType::Colour,
             base: [1.25; 3],
             dmin: [0.05; 3],

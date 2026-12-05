@@ -323,3 +323,35 @@ pub(in crate::app) fn built_program(name: &str) -> Option<std::path::PathBuf> {
 pub(in crate::app) use crate::app::library::sync::{
     negative_scan_png, save_conversion, synced_conversion,
 };
+
+/// [`negative_scan_png`]'s negative as a scan SilverFast declares linear: a 16-bit RGB
+/// TIFF without a profile holding the film's transmitted light as linear samples, with
+/// SilverFast's `Software` and XMP declaration (`raster::linear_scan`).
+pub(in crate::app) fn linear_scan_tif(
+    path: &std::path::Path,
+    thin: f32,
+    dense: f32,
+) -> anyhow::Result<()> {
+    use tiff::encoder::{TiffEncoder, colortype};
+    use tiff::tags::Tag;
+    let (width, height) = (96u32, 64u32);
+    let samples: Vec<u16> = (0..width * height)
+        .flat_map(|i| {
+            let (x, y) = (i % width, i / width);
+            let t = 0.8 * x as f32 / 95. + 0.2 * y as f32 / 63.;
+            let v = 0.85 * 10f32.powf(-(thin + (dense - thin) * t));
+            [1., 0.7, 0.45].map(|tint: f32| (65535. * v * tint) as u16)
+        })
+        .collect();
+    let xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:Silverfast="LSI/" Silverfast:HDRScan="Yes" Silverfast:Gamma="1" Silverfast:GammaMakernotes="1" Silverfast:Negative="Yes"/></rdf:RDF></x:xmpmeta>"#;
+    let mut tiff = TiffEncoder::new(std::fs::File::create(path)?)?;
+    let mut image = tiff.new_image::<colortype::RGB16>(width, height)?;
+    image
+        .encoder()
+        .write_tag(Tag::Software, "SilverFast 9.2.9")?;
+    image
+        .encoder()
+        .write_tag(Tag::Unknown(700), xmp.as_bytes())?;
+    image.write_data(&samples)?;
+    Ok(())
+}

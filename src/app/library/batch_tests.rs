@@ -546,7 +546,10 @@ fn negatives_catalog(
     let photos = d.path().join("photos");
     std::fs::create_dir(&photos)?;
     for (name, thin, dense, _) in frames {
-        crate::app::testing::negative_scan_png(&photos.join(name), *thin, *dense)?;
+        match name.ends_with(".tif") {
+            true => crate::app::testing::linear_scan_tif(&photos.join(name), *thin, *dense)?,
+            false => crate::app::testing::negative_scan_png(&photos.join(name), *thin, *dense)?,
+        }
     }
     let path = d.path().join("test.rawmakase");
     let mut catalog = crate::catalog::Catalog::create(&path)?;
@@ -693,6 +696,45 @@ fn quick_develops_auto_negative_levels_levels_each_converted_frame() -> anyhow::
     for photo in &photos[..2] {
         assert_eq!(saved(&e, photo).unwrap().negative, Some(shared.clone()));
     }
+    Ok(())
+}
+
+/// Auto Negative Levels on a scan SilverFast declares linear whose conversion an
+/// earlier release saved, its base picked in that release's decode: the frame is
+/// levelled as Develop's Auto levels it, on the linear decode with the base carried
+/// into it, and saved as of that decode.
+#[test]
+fn auto_negative_levels_carries_a_linear_scans_earlier_conversion() -> anyhow::Result<()> {
+    use crate::model::negative::ScanDecode;
+    let (_d, mut e, photos) =
+        editor_with_negatives(&[("a.png", 0.1, 0.8, true), ("scan.tif", 0.2, 1.4, true)])?;
+    let ids: Vec<PhotoId> = photos.iter().map(|p| p.0).collect();
+    select(&mut e, &ids);
+    assert!(negative_levels_button(&mut e, true));
+    finish_batch(&mut e);
+    let shared = crate::app::testing::synced_conversion();
+    let opened = crate::photo::open_source(
+        &photos[1].1,
+        &crate::photo::LensProfiles::none(),
+        rawmakase_cancel::Cancel::NEVER,
+    )?;
+    let crate::photo::Opened::Rendered(image) = opened else {
+        panic!("a TIFF opens rendered");
+    };
+    assert!(image.metadata.linear_scan);
+    let levelled = saved(&e, &photos[1]).unwrap();
+    let want = crate::develop::auto_negative(&image, &levelled, rawmakase_cancel::Cancel::NEVER)?
+        .conversion;
+    let got = levelled.negative.unwrap();
+    assert_eq!(got.decode, ScanDecode::Current);
+    assert_eq!(got.base, shared.for_photo(&image.metadata).base);
+    assert_eq!(got, want);
+    // The ordinary frame is levelled as before, in its own decode.
+    let ordinary = saved(&e, &photos[0]).unwrap().negative.unwrap();
+    assert_eq!(
+        (ordinary.base, ordinary.decode),
+        (shared.base, ScanDecode::Earlier)
+    );
     Ok(())
 }
 

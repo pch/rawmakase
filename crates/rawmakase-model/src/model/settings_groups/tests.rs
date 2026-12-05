@@ -1360,6 +1360,105 @@ fn the_negative_conversion_group_moves_the_conversion_and_nothing_else() {
     );
 }
 
+/// A conversion moves between rendered scans in the light it was measured in. One
+/// measured on an ordinary TIFF (as sRGB) and pasted onto a scan SilverFast declares
+/// linear renders the same decoded light the same there, rather than being taken for
+/// an earlier release's levels and carried again; one an earlier release saved on a
+/// linear scan is carried on its own photo before it goes to an ordinary TIFF, and
+/// once only onto another linear scan. Between ordinary photos it moves as it is.
+#[test]
+fn a_conversion_moves_between_rendered_scans_in_the_light_it_was_measured_in() {
+    use crate::model::negative::{FilmType, NegativeConversion};
+    let ordinary = jpeg();
+    let linear = Metadata {
+        linear_scan: true,
+        ..jpeg()
+    };
+    let mut selection = GroupSelection::none();
+    selection.set(SettingGroup::NegativeConversion, GroupInclusion::Included);
+    let measured = NegativeConversion::from_levels(FilmType::Colour, [0.4; 3], [1.4; 3]);
+    let source = Recipe {
+        negative: Some(measured.clone()),
+        ..Default::default()
+    };
+    let moved = |from_m: &Metadata, to_m: &Metadata| {
+        transfer(
+            from(&source, from_m),
+            &Recipe::for_rendered(to_m),
+            &selection,
+            Target {
+                metadata: to_m,
+                profiles: &[],
+            },
+            &crate::lens::lensfun::installed::Handle::none(),
+        )
+        .recipe
+        .negative
+        .unwrap()
+    };
+    // What decoded light renders at through a conversion on its photo.
+    let light = [0.1053029f32; 3];
+    let rendered = |n: &NegativeConversion, m: &Metadata| {
+        let n = n.for_photo(m);
+        n.levels()
+            .render(std::array::from_fn(|c| (n.base[c] / light[c]).log10()))
+    };
+    let was = rendered(&measured, &ordinary);
+    let pasted = moved(&ordinary, &linear);
+    let is = rendered(&pasted, &linear);
+    assert!(
+        (0..3).all(|c| (is[c] - was[c]).abs() < 1e-4),
+        "{was:?} -> {is:?}: {pasted:?}"
+    );
+    // An earlier release's levels on a linear scan, onto an ordinary TIFF.
+    assert_eq!(moved(&linear, &ordinary), measured.for_photo(&linear));
+    // Onto another linear scan: carried once.
+    let twice = moved(&linear, &linear);
+    assert_eq!(twice.for_photo(&linear), measured.for_photo(&linear));
+    // Between ordinary photos, as it is.
+    assert_eq!(moved(&ordinary, &ordinary), measured);
+}
+
+/// Between a RAW and a rendered file the target keeps its own conversion even when
+/// the two are equal: the same saved values are in light the two don't share, so a
+/// linear scan's isn't carried onto the RAW and the RAW's isn't marked as of the
+/// scan's current decode. Equal, there is nothing to say.
+#[test]
+fn a_raw_and_a_rendered_file_keep_their_own_conversions_even_when_equal() {
+    use crate::model::negative::{FilmType, NegativeConversion};
+    let raw = camera("Fujifilm", "X100F");
+    let linear = Metadata {
+        linear_scan: true,
+        ..jpeg()
+    };
+    let mut selection = GroupSelection::none();
+    selection.set(SettingGroup::NegativeConversion, GroupInclusion::Included);
+    let n = NegativeConversion::from_levels(FilmType::Colour, [0.4; 3], [1.4; 3]);
+    let recipe = Recipe {
+        negative: Some(n.clone()),
+        ..Default::default()
+    };
+    for (source, target) in [(&linear, &raw), (&raw, &linear)] {
+        let out = transfer(
+            from(&recipe, source),
+            &recipe,
+            &selection,
+            Target {
+                metadata: target,
+                profiles: &[],
+            },
+            &crate::lens::lensfun::installed::Handle::none(),
+        );
+        assert_eq!(
+            out.recipe.negative,
+            Some(n.clone()),
+            "{}",
+            target.linear_scan
+        );
+        assert!(out.notes.is_empty(), "{:?}", out.notes);
+    }
+}
+
 /// What a colour negative conversion turned on over RAWmakase Color brings another
 /// photo (`Recipe::set_negative_film`): the conversion and RAWmakase Standard.
 fn colour_conversion_step(

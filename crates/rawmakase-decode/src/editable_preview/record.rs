@@ -391,6 +391,8 @@ impl Record {
             dng_matrix_profile_signature: self.dng_matrix_profile_signature.clone(),
             source: Source::Raw,
             hdr_source: None,
+            // A copy is of a RAW, never of a rendered file.
+            linear_scan: false,
             levels: self.levels,
             lens_profiles: d.lens_profiles,
             lateral_ca,
