@@ -140,10 +140,16 @@ fn prepare_preset_for_lut(preset: &Preset) -> (Preset, Vec<String>) {
     ] {
         if let Some(raw) = clean.settings.remove(key) {
             if let Ok(v) = raw.trim().parse::<f32>()
+                && v.is_finite()
                 && v != 0.
             {
                 push_unique(&mut skipped, format!("{label} ({v:.0})"));
-            } else if raw.trim().parse::<f32>().is_err() {
+            } else if raw
+                .trim()
+                .parse::<f32>()
+                .ok()
+                .is_none_or(|v| !v.is_finite())
+            {
                 push_unique(&mut skipped, label.to_string());
             }
         }
@@ -220,7 +226,9 @@ fn prepare_preset_for_lut(preset: &Preset) -> (Preset, Vec<String>) {
         clean.settings.remove("WhiteBalance");
     }
     // Lightroom catalogs store `-999999` placeholders in tone keys when AutoTone is
-    // enabled but not yet measured.
+    // enabled but not yet measured. Keep `AutoTone` in `clean.settings` so `apply.rs`
+    // recognizes those placeholders as unmeasured rather than out of range; with
+    // `image = None`, `apply_auto_tone` is a no-op.
     let exposure_measured = clean.settings.get("Exposure2012").is_some_and(|v| {
         v.trim()
             .parse::<f32>()
@@ -229,7 +237,6 @@ fn prepare_preset_for_lut(preset: &Preset) -> (Preset, Vec<String>) {
     });
     if is_true_flag(&clean.settings, "AutoTone") && !exposure_measured {
         push_unique(&mut skipped, "AutoTone (photo-dependent)".into());
-        clean.settings.remove("AutoTone");
     }
     if is_true_flag(&clean.settings, "AutoGrayscaleMix")
         && is_true_flag(&clean.settings, "ConvertToGrayscale")
@@ -542,7 +549,7 @@ mod tests {
     #[test]
     fn unmeasured_auto_tone_placeholder_is_reported_as_skipped() -> Result<()> {
         let xml = xmp_doc(
-            r#"crs:AutoTone="True" crs:Exposure2012="-999999" crs:Contrast2012="-999999""#,
+            r#"crs:AutoTone="True" crs:Exposure2012="-999999" crs:Contrast2012="-999999" crs:Saturation="-50""#,
             "",
         );
         let exported = export_xmp_lut(
@@ -553,6 +560,7 @@ mod tests {
                 title: None,
             },
         )?;
+        assert!(exported.warnings.is_empty(), "{:?}", exported.warnings);
         assert!(
             exported
                 .lut
@@ -563,6 +571,12 @@ mod tests {
             exported.lut.skipped
         );
         assert!(exported.cube.contains("AutoTone (photo-dependent)"));
+        // Real non-placeholder Basic settings in the same preset still apply.
+        let red_out = exported.lut.at(4, 0, 0);
+        assert!(
+            red_out[1] > 0.10,
+            "Saturation -50 should still apply beside unmeasured AutoTone: {red_out:?}"
+        );
         Ok(())
     }
 }
