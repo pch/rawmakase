@@ -289,6 +289,10 @@ impl SessionState {
                     self.copy_groups
                         .contains(crate::model::settings_groups::SettingGroup::NegativeConversion),
                 ),
+                copy_infrared_dust: Some(
+                    self.copy_groups
+                        .contains(crate::model::settings_groups::SettingGroup::InfraredDustRemoval),
+                ),
                 zoom_level: self.zoom_level,
                 unknown: self.unknown.clone(),
                 ..owned

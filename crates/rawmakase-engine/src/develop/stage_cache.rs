@@ -304,6 +304,8 @@ fn stage_recipes(r: &Recipe) -> StageRecipes {
         highlights: _,
         retouch: _,
         red_eye: _,
+        // Infrared Dust Removal changes the source image too (`retouch::infrared`).
+        infrared_dust: _,
         contrast: _,
         whites: _,
         blacks: _,
