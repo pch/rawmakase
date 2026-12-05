@@ -3,8 +3,8 @@
 //! until the user turns it on there, as each tile asked for tells the server
 //! roughly where the photos are. Fetching is in [`fetch`], the map's
 //! geometry in [`tiles`].
-mod fetch;
-pub(in crate::app) mod tiles;
+use rawmakase_app::app::library::map::fetch;
+pub(in crate::app) use rawmakase_app::app::library::map::tiles;
 
 use crate::app::ui::design::{Tone, radius, size, space, text};
 use crate::app::ui::theme;

@@ -28,7 +28,7 @@ impl Editor {
             ));
         }
         let asked = (title.is_some(), caption.is_some(), note.is_some());
-        let library = self.library.as_mut().expect("checked above");
+        let library = self.core.library.as_mut().expect("checked above");
         let trimmed = |text: String| text.trim_end().to_string();
         let texts = [(TextField::Title, title), (TextField::Caption, caption)]
             .into_iter()

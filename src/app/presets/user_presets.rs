@@ -70,10 +70,10 @@ impl Editor {
     /// A photo is open and loaded, so its settings are the ones shown, not the
     /// defaults a document holds while the next photo loads.
     fn settings_ready(&self) -> bool {
-        self.document.full().is_some() && !self.document.loading()
+        self.core.document.full().is_some() && !self.core.document.loading()
     }
     fn create_preset_in(&mut self, user: &UserPresets, form: &PresetForm, groups: &GroupSelection) {
-        let shown = self.document.full().map(|im| im.metadata.clone());
+        let shown = self.core.document.full().map(|im| im.metadata.clone());
         let (true, Some(shown)) = (self.settings_ready(), shown) else {
             self.core
                 .messages
@@ -100,7 +100,7 @@ impl Editor {
             return;
         }
         let groups = &groups;
-        match user.create(self.document.edit.recipe(), &shown, &info, groups) {
+        match user.create(self.core.document.edit.recipe(), &shown, &info, groups) {
             Ok(_) => {
                 self.core
                     .messages
@@ -117,20 +117,20 @@ impl Editor {
     pub(in crate::app) fn preset_action(&mut self, action: PresetAction) {
         let library = self.core.presets.library.clone();
         let user = UserPresets::in_data_dir(&crate::environment::data_dir());
-        let result = match action {
-            PresetAction::Update(_) if !self.settings_ready() => {
-                self.core
-                    .messages
-                    .warn("Preset not updated: no photo is open");
-                return;
-            }
-            PresetAction::Update(i) => {
-                library
+        let result =
+            match action {
+                PresetAction::Update(_) if !self.settings_ready() => {
+                    self.core
+                        .messages
+                        .warn("Preset not updated: no photo is open");
+                    return;
+                }
+                PresetAction::Update(i) => library
                     .presets
                     .get(i)
-                    .zip(self.document.full())
+                    .zip(self.core.document.full())
                     .map(|(p, im)| {
-                        user.update(p, self.document.edit.recipe(), &im.metadata)
+                        user.update(p, self.core.document.edit.recipe(), &im.metadata)
                             .map(|backup| match backup {
                                 None => format!("Preset {} updated", p.name),
                                 Some(b) => format!(
@@ -139,43 +139,42 @@ impl Editor {
                                     b.display()
                                 ),
                             })
+                    }),
+                PresetAction::Delete(i) => library.presets.get(i).map(|p| {
+                    user.delete(p).map(|()| {
+                        // A new preset later saved at the same place starts unfavored.
+                        if self.core.presets.remove_favorite(&p.id) {
+                            let _ = self
+                                .core
+                                .libraries
+                                .presets
+                                .save_favorites(self.core.presets.favorites());
+                        }
+                        format!("Preset {} deleted", p.name)
                     })
-            }
-            PresetAction::Delete(i) => library.presets.get(i).map(|p| {
-                user.delete(p).map(|()| {
-                    // A new preset later saved at the same place starts unfavored.
-                    if self.core.presets.remove_favorite(&p.id) {
-                        let _ = self
-                            .core
-                            .libraries
-                            .presets
-                            .save_favorites(self.core.presets.favorites());
+                }),
+                PresetAction::Reveal(i) => {
+                    if let Some(Err(e)) = library
+                        .presets
+                        .get(i)
+                        .map(|p| crate::platform::reveal::reveal(&p.path))
+                    {
+                        self.core
+                            .messages
+                            .fail(format!("Couldn't show the preset: {e:#}"));
                     }
-                    format!("Preset {} deleted", p.name)
-                })
-            }),
-            PresetAction::Reveal(i) => {
-                if let Some(Err(e)) = library
-                    .presets
-                    .get(i)
-                    .map(|p| crate::platform::reveal::reveal(&p.path))
-                {
-                    self.core
-                        .messages
-                        .fail(format!("Couldn't show the preset: {e:#}"));
+                    return;
                 }
-                return;
-            }
-            PresetAction::StartRename(i) => {
-                if let Some(p) = library.presets.get(i) {
-                    self.modal = Some(crate::app::Modal::RenamePreset(PresetRename {
-                        path: p.path.clone(),
-                        name: p.name.clone(),
-                    }));
+                PresetAction::StartRename(i) => {
+                    if let Some(p) = library.presets.get(i) {
+                        self.modal = Some(crate::app::Modal::RenamePreset(PresetRename {
+                            path: p.path.clone(),
+                            name: p.name.clone(),
+                        }));
+                    }
+                    return;
                 }
-                return;
-            }
-        };
+            };
         match result {
             Some(Ok(status)) => {
                 self.core.messages.done(status);
@@ -322,7 +321,8 @@ mod tests {
             "{}",
             e.core.messages.line()
         );
-        e.document
+        e.core
+            .document
             .set_image(std::sync::Arc::new(crate::camera_data::CameraImage {
                 recovered: Default::default(),
                 width: 4,
@@ -334,7 +334,7 @@ mod tests {
                 scale_clipped: 0,
                 hdr: Default::default(),
             }));
-        e.document.edit.setup_mut().exposure = 0.7;
+        e.core.document.edit.setup_mut().exposure = 0.7;
         let mut groups = GroupSelection::none();
         groups.set(SettingGroup::Exposure, GroupInclusion::Included);
         e.create_preset_in(&user, &form, &groups);
@@ -390,7 +390,7 @@ mod tests {
             crate::app::preferences::session::Session::default(),
             None,
         );
-        let before = e.session.copy_groups.clone();
+        let before = e.core.session.copy_groups.clone();
         e.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::NewPreset);
         let mut narrow = GroupSelection::none();
         narrow.set(SettingGroup::Exposure, GroupInclusion::Included);
@@ -399,7 +399,7 @@ mod tests {
         };
         dialog.groups = narrow;
         e.close_copy_dialog(crate::app::develop::settings_transfer::CopyChoice::Confirm);
-        assert_eq!(e.session.copy_groups, before);
+        assert_eq!(e.core.session.copy_groups, before);
     }
 
     #[test]

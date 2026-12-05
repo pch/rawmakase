@@ -28,7 +28,7 @@ fn press(e: &mut crate::app::Editor, key: Key, modifiers: Modifiers) {
 fn correcting_one_cameras_time_moves_its_photos_and_undo_takes_it_back() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF", "d.RAF"])?;
     let [a, b, c, d] = ids[..] else { panic!() };
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library
         .session
         .catalog_mut_for_tests()
@@ -47,10 +47,10 @@ fn correcting_one_cameras_time_moves_its_photos_and_undo_takes_it_back() -> anyh
     library.select_range_to(d);
     library.select(Some(c));
     library.edit_capture_time(vec![c, d]);
-    let dialog = library.capture_time.as_mut().unwrap();
+    let dialog = library.ui.capture_time.as_mut().unwrap();
     assert_eq!(dialog.typed, "2024-05-01 10:02:00");
     dialog.typed = "2024-05-01 09:57:00".into();
-    let dialog = library.capture_time.take().unwrap();
+    let dialog = library.ui.capture_time.take().unwrap();
     library.change_capture_time(&dialog)?;
     assert_eq!(library.shown(), [c, a, d, b]);
     assert_eq!(
@@ -62,9 +62,9 @@ fn correcting_one_cameras_time_moves_its_photos_and_undo_takes_it_back() -> anyh
         "2024-05-01T10:00:30.000"
     );
     e.undo();
-    assert_eq!(e.library.as_ref().unwrap().shown(), [a, b, c, d]);
+    assert_eq!(e.core.library.as_ref().unwrap().shown(), [a, b, c, d]);
     e.redo();
-    assert_eq!(e.library.as_ref().unwrap().shown(), [c, a, d, b]);
+    assert_eq!(e.core.library.as_ref().unwrap().shown(), [c, a, d, b]);
     Ok(())
 }
 
@@ -72,7 +72,7 @@ fn correcting_one_cameras_time_moves_its_photos_and_undo_takes_it_back() -> anyh
 fn the_typed_time_is_taken_from_the_photos_time_when_changed() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
     let a = ids[0];
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library
         .session
         .catalog_mut_for_tests()
@@ -86,7 +86,7 @@ fn the_typed_time_is_taken_from_the_photos_time_when_changed() -> anyhow::Result
         .catalog_mut_for_tests()
         .shift_capture(&[a], 3600)?;
     library.session.reload()?;
-    let mut dialog = library.capture_time.take().unwrap();
+    let mut dialog = library.ui.capture_time.take().unwrap();
     dialog.typed = "2024-05-01 12:00:00".into();
     library.change_capture_time(&dialog)?;
     assert_eq!(
@@ -100,7 +100,7 @@ fn the_typed_time_is_taken_from_the_photos_time_when_changed() -> anyhow::Result
 fn shifting_by_hours_needs_no_time_and_keys_wait_behind_the_window() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
     let [a, b] = ids[..] else { panic!() };
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library
         .session
         .catalog_mut_for_tests()
@@ -111,14 +111,14 @@ fn shifting_by_hours_needs_no_time_and_keys_wait_behind_the_window() -> anyhow::
     library.select(Some(a));
     // The active photo has no time: only whole hours can be given.
     library.edit_capture_time(vec![a, b]);
-    let dialog = library.capture_time.as_mut().unwrap();
+    let dialog = library.ui.capture_time.as_mut().unwrap();
     assert!(dialog.by_hours);
     dialog.hours = "-2".into();
     assert!(e.capture_time_open());
     press(&mut e, Key::Num3, Modifiers::NONE);
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     assert_eq!(library.photo(a).unwrap().rating, 0);
-    let dialog = library.capture_time.take().unwrap();
+    let dialog = library.ui.capture_time.take().unwrap();
     library.change_capture_time(&dialog)?;
     assert_eq!(library.photo(a).unwrap().captured, "");
     assert_eq!(
@@ -156,11 +156,11 @@ fn shots_of_edit_capture_time() -> anyhow::Result<()> {
         library.select(Some(ids[0]));
         library.edit_capture_time(ids);
         if hours {
-            let dialog = library.capture_time.as_mut().unwrap();
+            let dialog = library.ui.capture_time.as_mut().unwrap();
             dialog.by_hours = true;
             dialog.hours = "-2".into();
         }
-        e.library = Some(Box::new(library));
+        e.set_library(library);
     };
     for (name, hours) in [
         ("edit-capture-time", false),
@@ -171,7 +171,7 @@ fn shots_of_edit_capture_time() -> anyhow::Result<()> {
             name,
             egui::vec2(640., 480.),
             move |e, ctx| open(e, ctx, hours),
-            |e, ctx| e.library.as_mut().unwrap().capture_time_window(ctx),
+            |e, ctx| e.library_host().unwrap().capture_time_window(ctx),
         );
     }
     crate::app::ui::shots::shot(
@@ -179,12 +179,12 @@ fn shots_of_edit_capture_time() -> anyhow::Result<()> {
         egui::vec2(320., 900.),
         move |e, ctx| {
             open(e, ctx, false);
-            e.library.as_mut().unwrap().capture_time = None;
+            e.library_host().unwrap().ui.capture_time = None;
         },
         |e, ctx| {
             crate::app::ui::shots::panel(ctx, 300., |ui| {
                 ui.set_height(880.);
-                e.library.as_mut().unwrap().info_panel(ui, |_| {});
+                e.library_host().unwrap().info_panel(ui, |_| {});
             });
         },
     );
@@ -197,7 +197,7 @@ fn shots_of_edit_capture_time() -> anyhow::Result<()> {
 #[test]
 fn the_windows_times_and_fields_share_a_left_edge() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library
         .session
         .catalog_mut_for_tests()
@@ -215,7 +215,7 @@ fn the_windows_times_and_fields_share_a_left_edge() -> anyhow::Result<()> {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200., 800.))),
                     ..Default::default()
                 },
-                |ui| e.library.as_mut().unwrap().capture_time_window(ui.ctx()),
+                |ui| e.library_host().unwrap().capture_time_window(ui.ctx()),
             )
         };
         frame(e).textures_delta.clear();
@@ -224,7 +224,7 @@ fn the_windows_times_and_fields_share_a_left_edge() -> anyhow::Result<()> {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200., 800.))),
                 ..Default::default()
             },
-            |ui| e.library.as_mut().unwrap().capture_time_window(ui.ctx()),
+            |ui| e.library_host().unwrap().capture_time_window(ui.ctx()),
         );
         output.textures_delta.clear();
         let update = output.platform_output.accesskit_update.expect("on");
@@ -246,9 +246,9 @@ fn the_windows_times_and_fields_share_a_left_edge() -> anyhow::Result<()> {
         (original - corrected - inset).abs() < 1.,
         "{original} {corrected}"
     );
-    e.library
-        .as_mut()
+    e.library_host()
         .unwrap()
+        .ui
         .capture_time
         .as_mut()
         .unwrap()

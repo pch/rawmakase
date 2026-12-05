@@ -24,15 +24,15 @@ impl Editor {
         // full-size image's arrival asks again ([`Self::ensure_analysis`]). A
         // photo opened from its editable preview has only the copy, which is
         // final.
-        let Some(im) = self.document.largest().cloned() else {
+        let Some(im) = self.core.document.largest().cloned() else {
             return;
         };
-        let (generation, _) = self.document.upright.start();
-        let id = self.document.load_id();
-        let base = self.document.edit.recipe().clone();
+        let (generation, _) = self.core.document.upright.start();
+        let id = self.core.document.load_id();
+        let base = self.core.document.edit.recipe().clone();
         let analysed = base.clone();
         crate::app::task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let result = Ok(crate::develop::upright::analyse(&im, &base));
@@ -67,15 +67,15 @@ impl Editor {
     /// Guided's guides are solved once the other modes' corrections are there to sit
     /// beside its own.
     pub(in crate::app) fn ensure_upright(&mut self) {
-        let u = &self.document.edit.recipe().upright;
-        if !u.needs_analysis() || self.document.upright.is_running() {
+        let u = &self.core.document.edit.recipe().upright;
+        if !u.needs_analysis() || self.core.document.upright.is_running() {
             return;
         }
         if u.mode == UprightMode::Guided && u.corrections.len() == UprightMode::Guided.code() {
             // Solved for the photo as shown, which saves it with no step.
-            if let Some(im) = self.document.full().cloned() {
+            if let Some(im) = self.core.document.full().cloned() {
                 let mut issue = None;
-                self.document.edit.store_analysis(|r, shown| {
+                self.core.document.edit.store_analysis(|r, shown| {
                     if shown {
                         issue = crate::develop::guided::store(r, &im.metadata);
                     }
@@ -98,17 +98,17 @@ impl Editor {
         analysed: &Recipe,
         result: Result<Vec<[f32; 9]>, String>,
     ) {
-        if generation != self.document.upright.id() {
+        if generation != self.core.document.upright.id() {
             return;
         }
-        self.document.upright.finish(generation);
+        self.core.document.upright.finish(generation);
         // Settings applied meanwhile (a preset, a History step) may bring their own
         // corrections; those win.
-        if self.document.edit.recipe().upright.corrections != analysed.upright.corrections {
+        if self.core.document.edit.recipe().upright.corrections != analysed.upright.corrections {
             self.ensure_upright();
             return;
         }
-        if inputs(analysed) != inputs(self.document.edit.recipe()) {
+        if inputs(analysed) != inputs(self.core.document.edit.recipe()) {
             self.start_upright();
             return;
         }
@@ -126,7 +126,7 @@ impl Editor {
         let fits = |r: &Recipe| {
             inputs(r) == inputs(analysed) && r.upright.corrections == analysed.upright.corrections
         };
-        let metadata = self.document.full().map(|im| im.metadata.clone());
+        let metadata = self.core.document.full().map(|im| im.metadata.clone());
         let mut issue = None;
         let mut store = |r: &mut Recipe, shown: bool| {
             if !fits(r) {
@@ -139,9 +139,9 @@ impl Editor {
             }
             true
         };
-        self.document.edit.store_analysis(&mut store);
+        self.core.document.edit.store_analysis(&mut store);
         // A Before copied from the edit before the analysis arrived.
-        if let Some(before) = &mut self.document.before {
+        if let Some(before) = &mut self.core.document.before {
             store(before, false);
         }
         if let Some(issue) = issue {

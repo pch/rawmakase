@@ -10,24 +10,20 @@
 # all of them, so only this check keeps an app module from using one.
 # Catalog-free headless layer: `environment`, `render_command`, `thumbnail`,
 # `commands`, and `preferences` live in `crates/rawmakase-cli` (enforced by
-# Cargo, `scripts/deps-crates.txt`, and `scripts/crate-closures.sh`); `session`
-# and `denoise_command` stay in the root crate and remain catalog- and GUI-free.
-session never app window_platform platform catalog catalog_command catalog_environment catalog_session edit_session library render_command commands
+# Cargo, `scripts/deps-crates.txt`, and `scripts/crate-closures.sh`); `session`,
+# `platform`, `catalog_environment`, `catalog_session`, `merge_hdr`,
+# `merge_pano`, `diagnostics`, `updates`, and the headless desktop core live in
+# `crates/rawmakase-app`. `denoise_command` stays in the root crate and remains
+# catalog- and GUI-free.
 denoise_command never app window_platform platform catalog catalog_command catalog_environment catalog_session edit_session
-# Window-free catalog layer (zero GUI, links `rawmakase-catalog`, shared by the
-# desktop app and desktop CLI subcommands).
-catalog_environment never app window_platform platform catalog_session edit_session library
-catalog_session never app window_platform library
+# Window-free catalog CLI commands (zero GUI, links `rawmakase-catalog`).
 catalog_command never app window_platform platform catalog_session edit_session library
 merge_command never app window_platform platform catalog_session edit_session library
 pano_command never app window_platform platform catalog_session edit_session library
-merge_hdr never app window_platform platform catalog_session edit_session library
-merge_pano never app window_platform platform catalog_session edit_session library
 # The desktop shares the crates under the library, not the library: it
 # presents frames as textures and keeps its own scheduling
 # (docs/embedding-plan.md, "Its users in the tree"). Only the command line's
 # `render` and `render-batch`, which make their context from the values the
 # environment reads, are written over it.
 app never library render_command commands
-platform never app window_platform catalog_command catalog_environment catalog_session edit_session library
 window_platform never app library

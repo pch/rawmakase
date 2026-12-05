@@ -64,7 +64,7 @@ impl ReportIssue {
             gpu,
             system: None,
             task: Default::default(),
-            probe: Arc::new(System::probe),
+            probe: Arc::new(|| System::probe_with_display(crate::linux_display_server())),
             open_url: Arc::new(crate::platform::web::open),
         }
     }
@@ -113,7 +113,7 @@ impl Editor {
             let (generation, _) = report.task.start();
             let probe = report.probe.clone();
             crate::app::task::spawn(
-                self.tx.clone(),
+                self.core.tx.clone(),
                 self.core.wake.clone(),
                 move |events| {
                     let system = Box::new(probe());
@@ -155,7 +155,7 @@ impl Editor {
                 &self.view.monitor,
                 self.view.system_display.display(),
             ),
-            catalog: self.library.as_ref().map(|library| {
+            catalog: self.core.library.as_ref().map(|library| {
                 (
                     library.session.photos().len(),
                     library.session.folders().len(),
@@ -764,7 +764,7 @@ mod tests {
         // The catalog changes behind the open dialog (a catalog opened
         // in the background); the dialog keeps the facts it opened with.
         let (_other, other, _) = editor_with_catalog(&["a.ARW", "b.ARW", "c.ARW"])?;
-        e.library = other.library;
+        e.core.library = other.core.library;
         answer.send(system("Probed OS"))?;
         settle(&mut e);
         let shown = text(&e);
@@ -797,8 +797,8 @@ mod tests {
             crate::app::preferences::session::Session::default(),
             None,
         );
-        e.library = Some(Box::new(crate::app::library::Library::load(&path, ctx)?));
-        e.module = Module::Library;
+        e.set_library(crate::app::library::Library::load(&path, ctx)?);
+        e.core.module = Module::Library;
         e.onboarding.visible = false;
         let icc = home.path().join(user).join("My Calibrated Display.icc");
         e.view.monitor = crate::app::preferences::monitor::MonitorProfile::Custom(icc);
@@ -889,7 +889,7 @@ mod tests {
     fn keys_go_to_the_dialog_not_the_photo_behind_it() -> anyhow::Result<()> {
         let (_dir, mut e, ids) = editor_with_catalog(&["one.ARW"])?;
         e.onboarding.visible = false;
-        e.library.as_mut().unwrap().select(Some(ids[0]));
+        e.core.library.as_mut().unwrap().select(Some(ids[0]));
         e.report_issue.probe = Arc::new(|| system("Test OS"));
         e.open_report_issue();
         assert!(e.workspace_modal() && e.command_modal());
@@ -906,7 +906,7 @@ mod tests {
         };
         tap(&mut e, egui::Key::Num5);
         tap(&mut e, egui::Key::P);
-        let photo = e.library.as_ref().unwrap().photo(ids[0]).unwrap();
+        let photo = e.core.library.as_ref().unwrap().photo(ids[0]).unwrap();
         assert_eq!(photo.rating, 0);
         assert_eq!(photo.flag, 0);
         assert!(e.report_issue.is_open());
@@ -914,7 +914,16 @@ mod tests {
         tap(&mut e, egui::Key::Escape);
         assert!(!e.report_issue.is_open());
         tap(&mut e, egui::Key::Num5);
-        assert_eq!(e.library.as_ref().unwrap().photo(ids[0]).unwrap().rating, 5);
+        assert_eq!(
+            e.core
+                .library
+                .as_ref()
+                .unwrap()
+                .photo(ids[0])
+                .unwrap()
+                .rating,
+            5
+        );
         Ok(())
     }
 }

@@ -15,13 +15,13 @@ use eframe::egui::{self, Sense, Vec2};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub(in crate::app) mod choice;
-pub(in crate::app) mod data;
-pub(in crate::app) mod profile_layout;
 pub(in crate::app) use choice::{chosen, same};
 #[cfg(test)]
 pub(in crate::app) use data::{MATRIX, tile_key};
 pub(in crate::app) use data::{Section, SectionCache, SectionId, Tile, favorite_key, sections};
+pub(in crate::app) use rawmakase_app::app::looks::choice;
+pub(in crate::app) use rawmakase_app::app::looks::data;
+pub(in crate::app) use rawmakase_app::app::looks::profile_layout;
 
 fn group_open_id(id: &SectionId) -> egui::Id {
     egui::Id::new(("look-group", id))
@@ -39,11 +39,12 @@ struct Asked {
 impl Editor {
     pub(in crate::app) fn looks_ui(&mut self, ui: &mut egui::Ui) {
         let matrix = self
+            .core
             .document
             .metadata
             .as_ref()
             .is_some_and(|m| !m.is_rendered());
-        let enabled = self.document.full().is_some() && self.document.metadata.is_some();
+        let enabled = self.core.document.full().is_some() && self.core.document.metadata.is_some();
         let mut asked = Asked::default();
         let mut manage = false;
         let mut view_chosen = None;
@@ -145,11 +146,11 @@ impl Editor {
     /// Reuses the cached sections and active tile key while the photo's
     /// profiles, groups, favorites, current profile and filter are unchanged.
     fn cached_look_sections(&mut self, matrix: bool) -> (Arc<Vec<Section>>, Option<String>) {
-        let current = self.document.edit.recipe().profile.as_ref();
+        let current = self.core.document.edit.recipe().profile.as_ref();
         let hit = self.core.looks.cache.as_ref().is_some_and(|c| {
             c.matches(
-                &self.document.profiles,
-                &self.document.profile_groups,
+                &self.core.document.profiles,
+                &self.core.document.profile_groups,
                 &self.core.profile_menu,
                 matrix,
                 current,
@@ -158,8 +159,8 @@ impl Editor {
         });
         if !hit {
             self.core.looks.cache = Some(SectionCache::build(
-                &self.document.profiles,
-                &self.document.profile_groups,
+                &self.core.document.profiles,
+                &self.core.document.profile_groups,
                 &self.core.profile_menu,
                 matrix,
                 current,
@@ -187,7 +188,7 @@ impl Editor {
         let inputs = grid
             .then(|| {
                 look_inputs(
-                    &self.document,
+                    &self.core.document,
                     &self.core.libraries.lensfun,
                     self.view.display_profile(),
                 )
@@ -354,7 +355,7 @@ impl Editor {
         // The photo's own look again changes nothing, its Amount included, as
         // choosing it again in the menu does.
         if same(
-            self.document.edit.recipe().profile.as_ref(),
+            self.core.document.edit.recipe().profile.as_ref(),
             profile.as_ref(),
         ) {
             if previewed {
@@ -362,8 +363,8 @@ impl Editor {
             }
             return;
         }
-        let m = self.document.metadata.clone();
-        let mut draft = self.document.edit.recipe().clone();
+        let m = self.core.document.metadata.clone();
+        let mut draft = self.core.document.edit.recipe().clone();
         let old = draft.choose_profile(profile, m.as_ref());
         if m.is_some() {
             self.apply_profile_treatment(&mut draft, old.as_deref());
@@ -389,7 +390,7 @@ impl Editor {
         let active = match &self.core.looks.cache {
             Some(cache) => cache.selected_key.as_deref() == Some(key.as_str()),
             None => same(
-                self.document.edit.recipe().profile.as_ref(),
+                self.core.document.edit.recipe().profile.as_ref(),
                 profile.as_ref(),
             ),
         };
@@ -416,9 +417,12 @@ impl Editor {
             // Woken when the hover has lasted long enough to preview.
             Some(left) => ctx.request_repaint_after(left + Duration::from_millis(10)),
             None if self.core.presets.preview.is_none() => {
-                if let Some(m) = &self.document.metadata {
-                    self.core.presets.preview =
-                        Some(chosen(self.document.edit.recipe(), profile.as_ref(), m));
+                if let Some(m) = &self.core.document.metadata {
+                    self.core.presets.preview = Some(chosen(
+                        self.core.document.edit.recipe(),
+                        profile.as_ref(),
+                        m,
+                    ));
                     self.schedule();
                 }
             }
@@ -433,8 +437,9 @@ impl Editor {
         self.open_develop_tabs();
         // The tab panel was laid out before this click; draw it now.
         self.core.wake_now();
-        let profile = self.document.edit.recipe().profile.clone();
+        let profile = self.core.document.edit.recipe().profile.clone();
         let matrix = self
+            .core
             .document
             .metadata
             .as_ref()
@@ -443,8 +448,8 @@ impl Editor {
         // From the last section: a favorite is in its group too, and only in
         // Favorites when its group is hidden.
         self.core.looks.reveal = sections(
-            &self.document.profiles,
-            &self.document.profile_groups,
+            &self.core.document.profiles,
+            &self.core.document.profile_groups,
             &self.core.profile_menu,
             matrix,
             profile.as_ref(),
@@ -473,7 +478,7 @@ impl Editor {
     ) {
         // The photo's own profile previews as the edit already shows it.
         if same(
-            self.document.edit.recipe().profile.as_ref(),
+            self.core.document.edit.recipe().profile.as_ref(),
             profile.as_ref(),
         ) {
             self.end_menu_profile_hover();
@@ -498,9 +503,12 @@ impl Editor {
             // Woken when the hover has lasted long enough to preview.
             Some(left) => ctx.request_repaint_after(left + Duration::from_millis(10)),
             None if self.core.presets.preview.is_none() => {
-                if let Some(m) = &self.document.metadata {
-                    self.core.presets.preview =
-                        Some(chosen(self.document.edit.recipe(), profile.as_ref(), m));
+                if let Some(m) = &self.core.document.metadata {
+                    self.core.presets.preview = Some(chosen(
+                        self.core.document.edit.recipe(),
+                        profile.as_ref(),
+                        m,
+                    ));
                     self.schedule();
                 }
             }

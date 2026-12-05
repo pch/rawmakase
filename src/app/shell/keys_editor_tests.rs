@@ -61,7 +61,7 @@ fn library_editor(
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let (d, mut e, ids) = editor_with_catalog(&names)?;
     e.onboarding.visible = false;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     frame(&mut e, vec![]);
     Ok((d, e, ids))
 }
@@ -69,14 +69,14 @@ fn library_editor(
 #[test]
 fn a_rating_key_leaves_the_frames_other_library_keys_working() -> anyhow::Result<()> {
     let (_d, mut e, ids) = library_editor(3)?;
-    let next = e.library.as_ref().unwrap().navigate(ids[0], 1);
+    let next = e.core.library.as_ref().unwrap().navigate(ids[0], 1);
     assert!(next.is_some());
     // A rating and a move arriving in one frame, as a fast typist sends them.
     let mut events = typed(Key::Num3, Key::Num3, Modifiers::NONE);
     events.extend(typed(Key::ArrowRight, Key::ArrowRight, Modifiers::NONE));
     frame(&mut e, events);
     assert_eq!(rating(&e, ids[0]), 3);
-    assert_eq!(e.library.as_ref().unwrap().selected(), next);
+    assert_eq!(e.core.library.as_ref().unwrap().selected(), next);
     Ok(())
 }
 
@@ -85,7 +85,7 @@ fn a_key_typing_a_letter_is_never_also_the_key_at_its_place() -> anyhow::Result<
     // Dvorak types G on the U key: Library, not unflag.
     let (_d, mut e, ids) = library_editor(2)?;
     tap(&mut e, Key::P, Modifiers::NONE);
-    let flag = |e: &Editor| e.library.as_ref().unwrap().photo(ids[0]).unwrap().flag;
+    let flag = |e: &Editor| e.core.library.as_ref().unwrap().photo(ids[0]).unwrap().flag;
     assert_eq!(flag(&e), 1);
     tap_typed(&mut e, Key::G, Key::U, Modifiers::NONE);
     assert_eq!(flag(&e), 1, "G@U leaves the flag alone");
@@ -104,7 +104,7 @@ fn f_typed_on_the_y_key_hides_the_chrome_without_comparing() {
     frame(&mut e, vec![]);
     let compare = e.view.compare;
     tap_typed(&mut e, Key::F, Key::Y, Modifiers::NONE);
-    assert!(e.core.chrome.hidden(e.module));
+    assert!(e.core.chrome.hidden(e.core.module));
     assert!(e.view.compare == compare, "F@Y is no Before/After");
 }
 
@@ -143,9 +143,9 @@ fn escape_in_masking_first_drops_the_mask_not_yet_drawn() {
 fn a_keypad_arrow_moves_without_labelling() -> anyhow::Result<()> {
     // With Num Lock off the keypad's 6 types ArrowRight at the place of Num6.
     let (_d, mut e, ids) = library_editor(3)?;
-    let next = e.library.as_ref().unwrap().navigate(ids[0], 1);
+    let next = e.core.library.as_ref().unwrap().navigate(ids[0], 1);
     tap_typed(&mut e, Key::ArrowRight, Key::Num6, Modifiers::NONE);
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert_eq!(library.selected(), next);
     assert!(
         library.photo(ids[0]).unwrap().label.is_empty(),
@@ -174,9 +174,9 @@ fn a_label_typed_as_a_symbol_is_not_also_that_symbols_key() -> anyhow::Result<()
     // German Shift+7 types `/` on the 7 key: Yellow and on to the next photo,
     // not also `/`, which deselects in the grid.
     let (_d, mut e, ids) = library_editor(3)?;
-    let next = e.library.as_ref().unwrap().navigate(ids[0], 1);
+    let next = e.core.library.as_ref().unwrap().navigate(ids[0], 1);
     tap_typed(&mut e, Key::Slash, Key::Num7, Modifiers::SHIFT);
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert_eq!(library.photo(ids[0]).unwrap().label, "Yellow");
     assert_eq!(library.selected(), next);
     Ok(())

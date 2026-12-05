@@ -1,130 +1,14 @@
-//! State owned by the document, preview, viewport and preset browser.
-use crate::catalog::PhotoId;
-use crate::{
-    camera_data::{CameraImage, Metadata},
-    export_settings::ExportOptions,
-    model::recipe::Recipe,
+//! State owned by the preview and viewport, re-exporting the headless
+//! [`Document`] and render-metadata types from [`super::document`].
+pub(in crate::app) use super::document::{
+    AltView, Document, EditOrigin, NegativeHolder, Orientation, Pending, PendingTreatment,
+    PhotoColorSource, RenderView, RenderedAi, TextureMode,
 };
+use crate::catalog::PhotoId;
+use crate::model::recipe::Recipe;
 use eframe::egui::{self, Vec2};
 use std::{path::PathBuf, sync::Arc};
 
-#[derive(Default)]
-pub(in crate::app) struct Document {
-    /// The photo's load: started when it opens, ended when it closes, and invalidated
-    /// alone when the photo stays but what its load would bring no longer counts
-    /// (quitting, or the file moving while it loads). Only [`Document::open`],
-    /// [`Document::close`] and [`Document::invalidate_load`] change it with the document.
-    load: crate::app::task::Task,
-    /// The settings, their History and whether they still need saving.
-    pub(in crate::app) edit: crate::edit_session::EditSession,
-    pub(in crate::app) path: Option<PathBuf>,
-    pub(in crate::app) metadata: Option<Metadata>,
-    image: Option<Arc<CameraImage>>,
-    /// How the decoded photo's colors spread, for Auto black & white, and the
-    /// negative conversion they were measured through; measured on first use, and
-    /// again for another conversion.
-    color_spread: ColorSpreadCell,
-    /// A conversion to black & white waiting for the photo to decode, for its
-    /// Auto mix.
-    pub(in crate::app) pending_treatment: Option<PendingTreatment>,
-    /// The photo's own export options, as read with its edit: nothing changes
-    /// them while it is open, and a save writes them back with the edit.
-    pub(in crate::app) export: ExportOptions,
-    pub(in crate::app) catalog_photo: Option<PhotoId>,
-    /// Why opening the photo failed: no image is coming.
-    pub(in crate::app) failed: Option<String>,
-    pub(in crate::app) lightroom_notice: String,
-    /// Lightroom's history for the open catalog photo, oldest first.
-    pub(in crate::app) lightroom_history: Vec<crate::catalog::HistoryStep>,
-    /// What Before shows when not the photo's starting settings: a History step,
-    /// snapshot or the edit copied to it. Not saved, as in Lightroom.
-    pub(in crate::app) before: Option<Recipe>,
-    /// The open catalog photo's Snapshots.
-    pub(in crate::app) snapshots: crate::app::develop::panels::snapshots::Snapshots,
-    /// The photo's Lightroom settings, as read with its edit, to apply once its
-    /// profiles arrive.
-    pub(in crate::app) pending_lightroom: Option<String>,
-    /// The photo's file as it was when it was opened: what an export of the edit
-    /// shown checks it still has. For a photo opened from its editable preview,
-    /// the original's identity the catalog recorded for the copy.
-    pub(in crate::app) file: Option<crate::storage::Identity>,
-    /// What the photo was opened from, once its header arrived: its original, or
-    /// its editable preview, until the photo opens again. Only the loader's
-    /// header sets it.
-    pub(in crate::app) from: crate::app::worker::OpenedFrom,
-    /// Where the edit on screen started from.
-    pub(in crate::app) origin: EditOrigin,
-    /// The raw defaults for this photo, once its profiles are known: what Reset
-    /// returns to and Before shows.
-    pub(in crate::app) defaults: Option<crate::raw_defaults::Resolved>,
-    pub(in crate::app) profiles: Vec<Arc<crate::camera_profiles::CameraProfile>>,
-    pub(in crate::app) profile_errors: Vec<String>,
-    /// Where the Profile menu lists each of `profiles`.
-    pub(in crate::app) profile_groups: crate::camera_profiles::Groups,
-    /// The file as it was before the decoded image was made from it (the loader's
-    /// reading, not the header's): what AI Denoise's result and an export of it must be
-    /// made from. `None` when not known.
-    pub(in crate::app) image_file: Option<crate::storage::Identity>,
-    /// AI Denoise's result for the decoded image and what the Detail panel says of it.
-    pub(in crate::app) ai: crate::app::develop::ai_denoise::Photo,
-    /// The Auto estimate for this photo; dropping it with the document cancels it.
-    pub(in crate::app) auto: crate::app::task::Task,
-    /// Point Color's dropper sampling the photo, off the UI thread.
-    pub(in crate::app) point_color_pick: crate::app::task::Task,
-    /// The Targeted Adjustment Tool sampling the photo where a drag started.
-    pub(in crate::app) targeted_pick: crate::app::task::Task,
-    /// What the running estimate measures: the recipe without the settings Auto sets.
-    pub(in crate::app) auto_input: Option<Recipe>,
-    /// The recipe as Auto last left it; while it is unchanged, Auto has nothing to do.
-    pub(in crate::app) auto_applied: Option<Recipe>,
-    /// The last Auto tone estimate computed for the current image and its basis
-    /// ([`crate::develop::auto_tone_basis`]), so Auto or a Shift-double-click again
-    /// with the same basis skips measuring the photo. The estimate still arrives as
-    /// [`crate::app::worker::Event::Auto`], applied via [`Editor::change_edit`].
-    ///
-    /// [`Editor::change_edit`]: crate::app::Editor::change_edit
-    pub(in crate::app) auto_tone_cache: Option<(Recipe, crate::develop::AutoTone)>,
-    /// Incremented whenever [`Self::set_image`] installs a new image, and captured when
-    /// an Auto job starts, so an estimate from an earlier decode (such as half-size) is
-    /// not cached against a later one.
-    pub(in crate::app) image_generation: u64,
-    pub(in crate::app) auto_started_image: Option<u64>,
-    /// The recipe [`Editor::auto_in_effect`] last answered for, and its answer, so the
-    /// Basic panel does not rebuild what Auto measures on every frame.
-    ///
-    /// [`Editor::auto_in_effect`]: crate::app::Editor::auto_in_effect
-    pub(in crate::app) auto_effect: std::cell::RefCell<Option<(Recipe, bool)>>,
-    /// The Transform panel's Upright analysis for this photo.
-    pub(in crate::app) upright: crate::app::task::Task,
-    /// The Crop panel's Auto straighten analysis for this photo.
-    pub(in crate::app) straighten: crate::app::task::Task,
-    /// Profile → Fit Camera Look for this photo.
-    pub(in crate::app) camera_look: crate::app::task::Task,
-    /// The camera thumbnail view's image for this photo, or why there is none, once read.
-    pub(in crate::app) camera_thumbnail:
-        Option<Result<crate::app::develop::camera_thumbnail::Thumbnail, String>>,
-    pub(in crate::app) camera_thumbnail_task: crate::app::task::Task,
-}
-
-/// Where a photo's edit in Develop started from.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(in crate::app) enum EditOrigin {
-    /// No edit: the raw defaults, which follow Preferences until it is edited.
-    #[default]
-    Defaults,
-    /// The catalog's RAWmakase edit.
-    Saved,
-    /// The photo's Lightroom edit, converted from Adobe Default.
-    Lightroom,
-}
-
-/// What the latest render showed: the whole photo, or a 1:1 region of it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(in crate::app) enum TextureMode {
-    #[default]
-    Whole,
-    Region([u32; 4]),
-}
 /// An HDR master's preview registered with `egui` and backed by an owned GPU lease.
 #[derive(Clone)]
 pub(in crate::app) struct PresentedHdr {
@@ -261,111 +145,7 @@ impl From<egui::TextureHandle> for Picture {
         }
     }
 }
-/// A recipe's quarter turns and flips, as the photo is shown.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) struct Orientation {
-    pub(in crate::app) turns: u8,
-    pub(in crate::app) flip_x: bool,
-    pub(in crate::app) flip_y: bool,
-}
-impl Orientation {
-    pub(in crate::app) fn of(r: &Recipe) -> Self {
-        Self {
-            turns: r.rotation,
-            flip_x: r.flip_x,
-            flip_y: r.flip_y,
-        }
-    }
-    /// The clockwise quarter turns, as the photo is shown, from `self` to `now`;
-    /// None when the flips differ too.
-    pub(in crate::app) fn turns_to(self, now: Self) -> Option<u8> {
-        if (self.flip_x, self.flip_y) != (now.flip_x, now.flip_y) {
-            return None;
-        }
-        let turns = (now.turns + 4 - self.turns % 4) % 4;
-        // The flips apply after the turns: under a single mirror a turn of the
-        // recorded photo shows the other way round.
-        Some(if now.flip_x != now.flip_y {
-            (4 - turns) % 4
-        } else {
-            turns
-        })
-    }
-}
 
-/// What a render was asked for, which its result is shown with.
-#[derive(Clone)]
-pub(in crate::app) struct Pending {
-    /// The render is of the photo's full-size image, not of its half-size draft.
-    pub(in crate::app) full_size: bool,
-    /// What the pixels are rendered with, Visualize Range included, so a picker
-    /// never takes a gray preview for the photo.
-    pub(in crate::app) recipe: Option<Recipe>,
-    pub(in crate::app) mode: TextureMode,
-    /// The size of the (cropped) photo whose pixels a region counts, as
-    /// [`PreviewState::region_frame`].
-    pub(in crate::app) frame: [u32; 2],
-    pub(in crate::app) crop: [f32; 4],
-    /// The AI Denoise result the render was given.
-    pub(in crate::app) ai: RenderedAi,
-    /// A slider's Alt view ([`AltView`]): not the photo, so it must not overwrite
-    /// the edit's histogram, vectorscope or samples.
-    pub(in crate::app) alt_view: bool,
-}
-/// What a slider held with Alt (Option) shows in place of the photo, as in
-/// Lightroom.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum AltView {
-    /// A Sharpening slider's grayscale view.
-    Sharpening(crate::develop::sharpening::SharpeningPreview),
-    /// A Basic tone slider's threshold view of one end of the range
-    /// ([`crate::app::develop::clipping::threshold_side`]).
-    Threshold(crate::rendered::ClipSide),
-}
-impl Default for Pending {
-    fn default() -> Self {
-        Self {
-            full_size: false,
-            recipe: None,
-            mode: TextureMode::Whole,
-            frame: [1, 1],
-            crop: [0., 0., 1., 1.],
-            ai: RenderedAi::None,
-            alt_view: false,
-        }
-    }
-}
-/// The AI Denoise result a render was given: none, the tiles done so far, or the
-/// final one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum RenderedAi {
-    None,
-    Partial,
-    Complete,
-}
-/// The document, photo, region and size a render shows.
-pub(in crate::app) struct RenderView {
-    pub(in crate::app) image: std::sync::Weak<CameraImage>,
-    pub(in crate::app) path: Option<PathBuf>,
-    pub(in crate::app) photo: Option<PhotoId>,
-    pub(in crate::app) region: Option<[u32; 4]>,
-    pub(in crate::app) max_edge: u32,
-}
-impl RenderView {
-    pub(in crate::app) fn same(&self, other: &Self) -> bool {
-        self.same_photo(other) && self.region == other.region
-    }
-    /// The same view panned at 100% or more: only the region it shows moved.
-    pub(in crate::app) fn panned(&self, other: &Self) -> bool {
-        self.same_photo(other) && self.region.is_some() && other.region.is_some()
-    }
-    fn same_photo(&self, other: &Self) -> bool {
-        self.image.ptr_eq(&other.image)
-            && self.path == other.path
-            && self.photo == other.photo
-            && self.max_edge == other.max_edge
-    }
-}
 pub(in crate::app) struct PreviewState {
     pub(in crate::app) task: crate::app::task::Task,
     /// The last whole-photo render, always drawn so zooming never shows a gap.
@@ -449,6 +229,9 @@ pub(in crate::app) struct PreviewState {
     pub(in crate::app) stand_in: Option<Picture>,
     /// `texture` is the camera's embedded JPEG, not a render.
     pub(in crate::app) embedded: bool,
+    /// Uploaded `egui` texture for `Document::camera_thumbnail`.
+    pub(in crate::app) camera_thumbnail_texture:
+        Option<crate::app::develop::camera_thumbnail::ThumbnailTexture>,
 }
 impl Default for PreviewState {
     fn default() -> Self {
@@ -487,6 +270,7 @@ impl Default for PreviewState {
             magnifier: Default::default(),
             stand_in: None,
             embedded: false,
+            camera_thumbnail_texture: None,
         }
     }
 }
@@ -518,82 +302,6 @@ pub(in crate::app) enum Tool {
     Guided,
     /// The Targeted Adjustment Tool of the Tone Curve, the Color Mixer or B&W.
     Targeted(crate::develop::targeted::Target),
-}
-/// The crop, geometry and lens-distortion settings that decide which scan pixels
-/// [`crate::develop::auto_negative`] and [`crate::develop::ColorSpread::for_recipe`]
-/// sample.
-#[derive(Clone, Debug, PartialEq)]
-pub(in crate::app) struct NegativeFrame {
-    crop: [f32; 4],
-    rotation: u8,
-    straighten: f32,
-    constrain_crop: bool,
-    flip_x: bool,
-    flip_y: bool,
-    transform: crate::model::transform::Transform,
-    upright: crate::model::transform::Upright,
-    lens_builtin: bool,
-    lens_file_correction: bool,
-    lens_profile: bool,
-    lens_profile_choice: crate::lens::choice::LensProfileChoice,
-    lens_distortion: f32,
-    lens_manual_distortion: f32,
-    lens_ca: bool,
-    lens_panel: crate::model::panels::PanelState,
-    transform_panel: crate::model::panels::PanelState,
-}
-impl NegativeFrame {
-    pub(in crate::app) fn of(r: &Recipe) -> Self {
-        Self {
-            crop: r.crop,
-            rotation: r.rotation,
-            straighten: r.straighten,
-            constrain_crop: r.constrain_crop,
-            flip_x: r.flip_x,
-            flip_y: r.flip_y,
-            transform: r.transform,
-            upright: r.upright.clone(),
-            lens_builtin: r.lens_builtin,
-            lens_file_correction: r.lens_file_correction,
-            lens_profile: r.lens_profile,
-            lens_profile_choice: r.lens_profile_choice.clone(),
-            lens_distortion: r.lens_distortion,
-            lens_manual_distortion: r.lens_manual_distortion,
-            lens_ca: r.lens_ca,
-            lens_panel: r.panels.state(crate::model::panels::Panel::LensCorrections),
-            transform_panel: r.panels.state(crate::model::panels::Panel::Transform),
-        }
-    }
-}
-/// Where the Negative panel's Auto found part of the film holder: the photo's load,
-/// the crop/geometry it measured and the conversion it set.
-#[derive(Clone, Debug, PartialEq)]
-pub(in crate::app) struct NegativeHolder {
-    load: u64,
-    frame: NegativeFrame,
-    conversion: crate::model::negative::NegativeConversion,
-}
-impl NegativeHolder {
-    pub(in crate::app) fn new(
-        load: u64,
-        r: &Recipe,
-        conversion: crate::model::negative::NegativeConversion,
-    ) -> Self {
-        Self {
-            load,
-            frame: NegativeFrame::of(r),
-            conversion,
-        }
-    }
-    /// Whether the note still speaks of the photo loaded as `load`, edited as `r`: the
-    /// same photo, crop/geometry and conversion as Auto measured. Undoing that Auto,
-    /// another film base, a pasted conversion, or changing crop/straighten/rotation/
-    /// transform/lens distortion ends it.
-    pub(in crate::app) fn holds(&self, load: u64, r: &crate::model::recipe::Recipe) -> bool {
-        self.load == load
-            && self.frame == NegativeFrame::of(r)
-            && r.negative.as_ref() == Some(&self.conversion)
-    }
 }
 /// The tool open, kept where only [`ViewState`]'s methods reach it, and
 /// how many times a tool was taken up.
@@ -843,119 +551,6 @@ impl Default for ViewState {
 
 pub(in crate::app) use crate::app::presets::data::PresetBrowser;
 
-impl Document {
-    /// No photo open, with the edit keeping its changes for the editor's one
-    /// undo log across Library and Develop.
-    pub(in crate::app) fn with_undo_log() -> Self {
-        Self {
-            edit: crate::edit_session::EditSession::with_undo_log(
-                crate::app::shell::undo::sequence,
-            ),
-            ..Self::default()
-        }
-    }
-    /// Follows the open photo's file to `path`, where a synchronization
-    /// found it moved and verified, keeping the edit, its History and
-    /// whether it still needs saving; a save that failed on the old path is
-    /// tried again on the new one.
-    pub(in crate::app) fn relink(&mut self, path: PathBuf) {
-        // Opened from its editable preview with nothing at the new path either
-        // (its folder moved, say), the recorded identity stays what saves are
-        // checked against.
-        let recorded = self
-            .from
-            .editable_preview()
-            .filter(|_| crate::edits::Original::is_absent(&path))
-            .map(|copy| copy.original.clone());
-        self.file = crate::storage::Identity::read(&path).ok().or(recorded);
-        self.path = Some(path);
-        self.edit.retry_save_now();
-    }
-    /// What the open photo's edit is loaded and saved against: its file at
-    /// `path`, and for a photo opened from its editable preview, the identity
-    /// the catalog recorded for the copy, which stands in for the file only
-    /// while nothing is at `path` ([`crate::edits::Original`]).
-    pub(in crate::app) fn original<'a>(
-        &'a self,
-        path: &'a std::path::Path,
-    ) -> crate::edits::Original<'a> {
-        match self.from.editable_preview() {
-            Some(copy) => crate::edits::Original::recorded(path, &copy.original),
-            None => crate::edits::Original::file(path),
-        }
-    }
-    /// Whether the photo was opened from its editable preview.
-    pub(in crate::app) fn opened_from_copy(&self) -> bool {
-        self.from.editable_preview().is_some()
-    }
-    /// Stands in for opening the file at `path`: its path and its identity as
-    /// read now, which saves are checked against.
-    #[cfg(test)]
-    pub(in crate::app) fn opened_at(&mut self, path: PathBuf) {
-        self.file = crate::storage::Identity::read(&path).ok();
-        self.path = Some(path);
-    }
-    /// Opens the document of catalog photo `photo` (or of a file outside the catalog,
-    /// with none) and starts its load: what earlier loads bring no longer counts.
-    pub(in crate::app) fn open(
-        &mut self,
-        photo: Option<PhotoId>,
-    ) -> (u64, Arc<std::sync::atomic::AtomicBool>) {
-        self.replace(photo);
-        self.load.start()
-    }
-    /// Closes the document: its load no longer counts, and no photo is open.
-    pub(in crate::app) fn close(&mut self) {
-        self.load.invalidate();
-        self.replace(None);
-    }
-    /// What the load under way brings no longer counts; the document stays, its edit,
-    /// History and save state with it (to save it on quitting, or to open it again where
-    /// its file moved).
-    pub(in crate::app) fn invalidate_load(&mut self) {
-        self.load.invalidate();
-    }
-    /// The latest load's id, which its results carry.
-    pub(in crate::app) fn load_id(&self) -> u64 {
-        self.load.id()
-    }
-    /// Whether the latest load is still under way.
-    pub(in crate::app) fn loading(&self) -> bool {
-        self.load.is_running()
-    }
-    /// Whether a result of load `id` still counts.
-    #[cfg(test)]
-    pub(in crate::app) fn load_counts(&self, id: u64) -> bool {
-        self.load.counts(id)
-    }
-    /// Load `id` is done (its first image arrived, or it failed); a later one's results
-    /// still count.
-    pub(in crate::app) fn finish_load(&mut self, id: u64) {
-        self.load.finish(id);
-    }
-    /// A fresh document for `photo`, its load kept, so the next one's id follows on,
-    /// and its edit still keeping the undo log if it kept one.
-    fn replace(&mut self, catalog_photo: Option<PhotoId>) {
-        let load = std::mem::take(&mut self.load);
-        let edit = self.edit.fresh();
-        *self = Self {
-            catalog_photo,
-            load,
-            edit,
-            ..Default::default()
-        };
-    }
-    /// For tests: a fresh document for `catalog_photo`, with no load started.
-    #[cfg(test)]
-    pub(crate) fn reset(&mut self, catalog_photo: Option<PhotoId>) {
-        self.replace(catalog_photo);
-    }
-    /// For tests: starts a load for the document as it is.
-    #[cfg(test)]
-    pub(in crate::app) fn start_load(&mut self) -> (u64, Arc<std::sync::atomic::AtomicBool>) {
-        self.load.start()
-    }
-}
 impl PreviewState {
     /// Starts the render of a change, cancelling the running one; with `edit`, an
     /// edit of the same view, lets it finish and show on the way.
@@ -1038,6 +633,7 @@ impl PreviewState {
         self.samples_requested = false;
         self.stand_in = None;
         self.embedded = false;
+        self.camera_thumbnail_texture = None;
     }
     /// Starts keeping the shown pixels, and whether a render must be asked for
     /// them: not when those kept from an earlier hover still match what is shown,
@@ -1262,102 +858,3 @@ impl ViewState {
         }
     }
 }
-
-impl Document {
-    pub(crate) fn full(&self) -> Option<&Arc<CameraImage>> {
-        self.image.as_ref()
-    }
-    /// The image analyses that need the photo at its largest run on: the
-    /// full-size image, or the editable preview a photo opened from (reduced,
-    /// and final, with nothing larger after it). `None` while only an
-    /// original's half-size draft is here.
-    pub(crate) fn largest(&self) -> Option<&Arc<CameraImage>> {
-        self.full().filter(|im| !im.fast || self.opened_from_copy())
-    }
-    /// What applying XMP or Lightroom settings measures for Auto, on the full-size
-    /// image when it is decoded.
-    pub(crate) fn measures(&self) -> Option<crate::develop::Measures<'_>> {
-        self.full()
-            .map(|image| crate::develop::Measures(image.as_ref()))
-    }
-    pub(crate) fn set_image(&mut self, full: Arc<CameraImage>) {
-        self.image = Some(full);
-        self.image_generation += 1;
-        self.auto_tone_cache = None;
-        self.color_spread = Default::default();
-        // A result belongs to the image it was made for, as does the file it came from.
-        self.ai = Default::default();
-        self.image_file = None;
-    }
-    /// The AI Denoise source a render of `image` with `setting` uses: the latest result,
-    /// partial or final, when the setting renders AI Denoise and `image` is this
-    /// document's own (never another photo's, such as Reference View's).
-    pub(crate) fn ai_source(
-        &self,
-        image: &Arc<CameraImage>,
-        setting: &crate::model::ai_denoise::AiDenoise,
-    ) -> Option<crate::develop::AiSource> {
-        let own = self.image.as_ref().is_some_and(|i| Arc::ptr_eq(i, image));
-        (own && setting.renders())
-            .then(|| self.ai.source().cloned())
-            .flatten()
-    }
-    /// How the decoded photo's colors spread, through its edit's conversion and crop,
-    /// once it is decoded.
-    pub(in crate::app) fn color_spread(&self) -> Option<crate::develop::ColorSpread> {
-        self.colors().spread(self.edit.recipe())
-    }
-    /// What the photo's colors are measured from, borrowed so a panel can
-    /// measure them only when it needs them.
-    pub(in crate::app) fn colors(&self) -> PhotoColorSource<'_> {
-        PhotoColorSource {
-            image: self.image.as_ref(),
-            spread: &self.color_spread,
-            metadata: self.metadata.as_ref(),
-        }
-    }
-}
-
-/// A Treatment asked for while the photo decodes, and the recipe it was asked for:
-/// once the recipe changes otherwise (Reset, Undo, a preset), the request lapses.
-#[derive(Clone)]
-pub(in crate::app) struct PendingTreatment {
-    pub(in crate::app) treatment: crate::model::recipe::Treatment,
-    pub(in crate::app) recipe: Recipe,
-}
-
-/// The decoded photo and its measured colors, for Auto black & white.
-#[derive(Clone, Copy)]
-pub(in crate::app) struct PhotoColorSource<'a> {
-    image: Option<&'a Arc<CameraImage>>,
-    spread: &'a ColorSpreadCell,
-    pub(in crate::app) metadata: Option<&'a Metadata>,
-}
-impl PhotoColorSource<'_> {
-    /// How the photo's colors spread for `r`, measured on first use once it is decoded,
-    /// and again when a negative conversion or its crop/geometry changes.
-    pub(in crate::app) fn spread(&self, r: &Recipe) -> Option<crate::develop::ColorSpread> {
-        let im = self.image?;
-        let key = r
-            .negative
-            .as_ref()
-            .map(|n| (n.clone(), NegativeFrame::of(r)));
-        let mut cell = self.spread.borrow_mut();
-        if let Some((measured, spread)) = &*cell
-            && *measured == key
-        {
-            return Some(*spread);
-        }
-        let spread = crate::develop::ColorSpread::for_recipe(im, r);
-        *cell = Some((key, spread));
-        Some(spread)
-    }
-}
-/// The photo's color spread and the negative conversion + crop/geometry it was measured
-/// through (`None` when no negative conversion is active).
-type ColorSpreadCell = std::cell::RefCell<
-    Option<(
-        Option<(crate::model::negative::NegativeConversion, NegativeFrame)>,
-        crate::develop::ColorSpread,
-    )>,
->;

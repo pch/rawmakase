@@ -16,26 +16,28 @@ fn stale_preview_results_are_discarded() {
     );
     let (old, _) = e.preview.task.start();
     e.preview.task.start();
-    e.tx.send(Event::Rendered {
-        id: old,
-        pane: worker::Pane::After,
-        preview: worker::PreviewSurface::CpuRgb8 {
-            image: crate::rendered::Rendered {
-                width: 1,
-                height: 1,
-                pixels: vec![[1.; 3]],
+    e.core
+        .tx
+        .send(Event::Rendered {
+            id: old,
+            pane: worker::Pane::After,
+            preview: worker::PreviewSurface::CpuRgb8 {
+                image: crate::rendered::Rendered {
+                    width: 1,
+                    height: 1,
+                    pixels: vec![[1.; 3]],
+                },
+                display_rgb: vec![255; 3],
+                navigator: None,
             },
-            display_rgb: vec![255; 3],
-            navigator: None,
-        },
-        histogram: Box::new(crate::rendered::Histogram::EMPTY),
-        thumbnail: None,
-        samples: None,
-        scope: None,
-        stage: worker::RenderStage::Fit,
-        status: "stale".into(),
-    })
-    .unwrap();
+            histogram: Box::new(crate::rendered::Histogram::EMPTY),
+            thumbnail: None,
+            samples: None,
+            scope: None,
+            stage: worker::RenderStage::Fit,
+            status: "stale".into(),
+        })
+        .unwrap();
     e.events(&ctx);
     assert!(e.preview.texture.is_none());
 }
@@ -95,13 +97,13 @@ fn a_render_overtaken_by_an_edit_still_shows_with_its_own_settings() {
         stage: worker::RenderStage::Fit,
         status: status.into(),
     };
-    e.tx.send(rendered(first, "first")).unwrap();
+    e.core.tx.send(rendered(first, "first")).unwrap();
     e.events(&ctx);
     assert_eq!(e.preview.status, "first");
     // Pickers sample it as what it is: the edit before the change.
     assert_eq!(e.preview.samples_recipe.as_ref(), Some(&first_recipe));
     assert!(e.preview.task.is_running());
-    e.tx.send(rendered(second, "second")).unwrap();
+    e.core.tx.send(rendered(second, "second")).unwrap();
     e.events(&ctx);
     assert_eq!(e.preview.status, "second");
     assert_eq!(
@@ -110,19 +112,22 @@ fn a_render_overtaken_by_an_edit_still_shows_with_its_own_settings() {
     );
     assert!(!e.preview.task.is_running());
     // An earlier frame arriving late never replaces a later one.
-    e.tx.send(rendered(first, "late")).unwrap();
+    e.core.tx.send(rendered(first, "late")).unwrap();
     e.events(&ctx);
     assert_eq!(e.preview.status, "second");
     // A render for anything but an edit, a new view say, cancels what runs.
     e.schedule();
-    e.tx.send(rendered(second, "cancelled")).unwrap();
+    e.core.tx.send(rendered(second, "cancelled")).unwrap();
     e.events(&ctx);
     assert_eq!(e.preview.status, "second");
     // So does an edit of another document of the same decoded photo.
     let running = e.preview.task.id();
-    e.document.catalog_photo = Some(PhotoId(7));
+    e.core.document.catalog_photo = Some(PhotoId(7));
     e.change_edit(None, |r| r.exposure = 2.);
-    e.tx.send(rendered(running, "another document")).unwrap();
+    e.core
+        .tx
+        .send(rendered(running, "another document"))
+        .unwrap();
     e.events(&ctx);
     assert_eq!(e.preview.status, "second");
 }
@@ -154,9 +159,9 @@ fn only_the_latest_render_becomes_the_library_thumbnail() -> anyhow::Result<()> 
     e.core.renderer = worker::holding(taken_tx, release);
     let library = library::Library::load(&path, ctx.clone())?;
     let photo = library.session.photos()[0].id;
-    e.library = Some(Box::new(library));
-    e.document.catalog_photo = Some(photo);
-    e.document.opened_at(photos.join("a.RAF"));
+    e.set_library(library);
+    e.core.document.catalog_photo = Some(photo);
+    e.core.document.opened_at(photos.join("a.RAF"));
     e.view.viewport = Vec2::new(40., 40.);
     e.schedule();
     let first = e.preview.task.id();
@@ -185,12 +190,12 @@ fn only_the_latest_render_becomes_the_library_thumbnail() -> anyhow::Result<()> 
         stage: worker::RenderStage::Fit,
         status: status.into(),
     };
-    let cached = |e: &Editor| e.library.as_ref().unwrap().has_edited_thumbnail(photo);
-    e.tx.send(rendered(first, "first")).unwrap();
+    let cached = |e: &Editor| e.core.library.as_ref().unwrap().has_edited_thumbnail(photo);
+    e.core.tx.send(rendered(first, "first")).unwrap();
     e.events(&ctx);
     assert_eq!(e.preview.status, "first");
     assert!(!cached(&e));
-    e.tx.send(rendered(second, "second")).unwrap();
+    e.core.tx.send(rendered(second, "second")).unwrap();
     e.events(&ctx);
     assert_eq!(e.preview.status, "second");
     assert!(cached(&e));
@@ -225,39 +230,41 @@ fn develop_renders_with_ai_denoise_are_kept_apart_from_plain_previews() -> anyho
     let mut library = library::Library::load(&path, ctx.clone())?;
     let sent = library.detach_edited_previews();
     let photo = library.session.photos()[0].id;
-    e.library = Some(Box::new(library));
-    e.document.catalog_photo = Some(photo);
-    e.document.opened_at(photos.join("a.RAF"));
-    e.document.image_file = e.document.file.clone();
+    e.set_library(library);
+    e.core.document.catalog_photo = Some(photo);
+    e.core.document.opened_at(photos.join("a.RAF"));
+    e.core.document.image_file = e.core.document.file.clone();
     e.view.viewport = Vec2::new(40., 40.);
     e.change_edit(None, |r| r.switch_ai_denoise(true));
     let source = develop::AiSource::recover((*image).clone(), rawmakase_cancel::Cancel::NEVER)?;
     let render = |e: &mut Editor| {
         e.schedule();
         let id = e.preview.task.id();
-        e.tx.send(Event::Rendered {
-            id,
-            pane: worker::Pane::After,
-            preview: worker::PreviewSurface::CpuRgb8 {
-                image: crate::rendered::Rendered {
-                    width: 1,
-                    height: 1,
-                    pixels: vec![[0.5; 3]],
+        e.core
+            .tx
+            .send(Event::Rendered {
+                id,
+                pane: worker::Pane::After,
+                preview: worker::PreviewSurface::CpuRgb8 {
+                    image: crate::rendered::Rendered {
+                        width: 1,
+                        height: 1,
+                        pixels: vec![[0.5; 3]],
+                    },
+                    display_rgb: vec![128; 3],
+                    navigator: None,
                 },
-                display_rgb: vec![128; 3],
-                navigator: None,
-            },
-            histogram: Box::new(crate::rendered::Histogram::EMPTY),
-            thumbnail: Some(image::RgbImage::new(4, 4)),
-            samples: None,
-            scope: None,
-            stage: worker::RenderStage::Fit,
-            status: "rendered".into(),
-        })
-        .unwrap();
+                histogram: Box::new(crate::rendered::Histogram::EMPTY),
+                thumbnail: Some(image::RgbImage::new(4, 4)),
+                samples: None,
+                scope: None,
+                stage: worker::RenderStage::Fit,
+                status: "rendered".into(),
+            })
+            .unwrap();
         e.events(&ctx);
     };
-    e.document.ai.begin_test_request(&image);
+    e.core.document.ai.begin_test_request(&image);
     e.ai_denoise_update(Update {
         plain: Arc::downgrade(&image),
         state: State::Partial(source.clone()),
@@ -272,7 +279,7 @@ fn develop_renders_with_ai_denoise_are_kept_apart_from_plain_previews() -> anyho
         state: State::Ready(source),
     });
     render(&mut e);
-    let source = library::EditSource::saved(e.document.edit.recipe().clone());
+    let source = library::EditSource::saved(e.core.document.edit.recipe().clone());
     let stored = sent.stored_tags();
     assert_eq!(stored.len(), 1, "{stored:?}");
     assert_ne!(
@@ -321,7 +328,7 @@ fn before_and_after_renders_go_to_their_own_side() {
         stage: worker::RenderStage::Fit,
         status: "rendered".into(),
     };
-    e.tx.send(rendered(Pane::Before, 10)).unwrap();
+    e.core.tx.send(rendered(Pane::Before, 10)).unwrap();
     e.events(&ctx);
     assert!(e.preview.texture.is_none());
     assert!(e.preview.before.texture.is_some());
@@ -329,7 +336,7 @@ fn before_and_after_renders_go_to_their_own_side() {
     assert!(e.preview.task.is_running());
     assert!(e.preview.reference.texture.is_none());
     assert!(e.preview.reference.task.is_running());
-    e.tx.send(rendered(Pane::Reference, 90)).unwrap();
+    e.core.tx.send(rendered(Pane::Reference, 90)).unwrap();
     e.events(&ctx);
     assert!(e.preview.reference.texture.is_some());
     assert!(!e.preview.reference.task.is_running());
@@ -339,7 +346,7 @@ fn before_and_after_renders_go_to_their_own_side() {
         "each its own texture"
     );
     assert!(e.preview.task.is_running());
-    e.tx.send(rendered(Pane::After, 200)).unwrap();
+    e.core.tx.send(rendered(Pane::After, 200)).unwrap();
     e.events(&ctx);
     assert!(e.preview.texture.is_some());
     assert!(!e.preview.task.is_running());
@@ -358,7 +365,7 @@ fn a_failed_before_render_leaves_the_edit_untouched_and_does_not_retry_before() 
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.document.set_image(Arc::new(CameraImage {
+    e.core.document.set_image(Arc::new(CameraImage {
         recovered: Default::default(),
         width: 2,
         height: 2,
@@ -387,12 +394,14 @@ fn a_failed_before_render_leaves_the_edit_untouched_and_does_not_retry_before() 
         egui::ColorImage::filled([2, 2], egui::Color32::GRAY),
     );
     let before = e.preview.before.task.id();
-    e.tx.send(Event::Failed {
-        id: before,
-        task: TaskKind::Render(Pane::Before),
-        error: "Rendering failed".into(),
-    })
-    .unwrap();
+    e.core
+        .tx
+        .send(Event::Failed {
+            id: before,
+            task: TaskKind::Render(Pane::Before),
+            error: "Rendering failed".into(),
+        })
+        .unwrap();
     e.events(&ctx);
     assert_eq!(e.preview.task.id(), after);
     assert!(!e.preview.task.is_running());
@@ -414,7 +423,7 @@ fn a_failed_magnifier_render_leaves_edit_and_sides_untouched() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     let image = Arc::new(CameraImage {
         recovered: Default::default(),
         width: 2,
@@ -430,7 +439,7 @@ fn a_failed_magnifier_render_leaves_edit_and_sides_untouched() {
         scale_clipped: 0,
         hdr: Default::default(),
     });
-    e.document.set_image(image.clone());
+    e.core.document.set_image(image.clone());
     e.view.viewport = Vec2::new(40., 40.);
     e.show_reference(PhotoId(9), image, Default::default());
     e.set_compare(Compare::SideBySide(Axis::LeftRight));
@@ -448,12 +457,14 @@ fn a_failed_magnifier_render_leaves_edit_and_sides_untouched() {
         e.preview.reference.task.id(),
     );
     let (magnifier, _) = e.preview.magnifier.task.start();
-    e.tx.send(Event::Failed {
-        id: magnifier,
-        task: TaskKind::Render(Pane::Magnifier),
-        error: "Rendering failed".into(),
-    })
-    .unwrap();
+    e.core
+        .tx
+        .send(Event::Failed {
+            id: magnifier,
+            task: TaskKind::Render(Pane::Magnifier),
+            error: "Rendering failed".into(),
+        })
+        .unwrap();
     e.events(&ctx);
     assert_eq!(e.preview.task.id(), after);
     assert_eq!(e.preview.before.task.id(), before);
@@ -473,7 +484,7 @@ fn a_failed_edit_render_leaves_before_untouched() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.document.set_image(Arc::new(CameraImage {
+    e.core.document.set_image(Arc::new(CameraImage {
         recovered: Default::default(),
         width: 2,
         height: 2,
@@ -496,12 +507,14 @@ fn a_failed_edit_render_leaves_before_untouched() {
     let before = e.preview.before.task.id();
     e.preview.before.task.finish(before);
     let after = e.preview.task.id();
-    e.tx.send(Event::Failed {
-        id: after,
-        task: TaskKind::Render(Pane::After),
-        error: "Rendering failed".into(),
-    })
-    .unwrap();
+    e.core
+        .tx
+        .send(Event::Failed {
+            id: after,
+            task: TaskKind::Render(Pane::After),
+            error: "Rendering failed".into(),
+        })
+        .unwrap();
     e.events(&ctx);
     assert_eq!(e.preview.before.task.id(), before);
     assert!(!e.preview.before.task.is_running());
@@ -519,9 +532,10 @@ fn worker_failures_are_scoped_and_render_stages_do_not_depend_on_status_text() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    let (load_id, _) = editor.document.start_load();
+    let (load_id, _) = editor.core.document.start_load();
     let (render_id, _) = editor.preview.task.start();
     editor
+        .core
         .tx
         .send(Event::Failed {
             id: render_id,
@@ -530,11 +544,12 @@ fn worker_failures_are_scoped_and_render_stages_do_not_depend_on_status_text() {
         })
         .unwrap();
     editor.events(&ctx);
-    assert!(editor.document.loading());
+    assert!(editor.core.document.loading());
     assert!(!editor.preview.task.is_running());
 
     let (current, _) = editor.preview.task.start();
     editor
+        .core
         .tx
         .send(Event::Failed {
             id: render_id,
@@ -543,6 +558,7 @@ fn worker_failures_are_scoped_and_render_stages_do_not_depend_on_status_text() {
         })
         .unwrap();
     editor
+        .core
         .tx
         .send(Event::Failed {
             id: load_id,
@@ -551,13 +567,14 @@ fn worker_failures_are_scoped_and_render_stages_do_not_depend_on_status_text() {
         })
         .unwrap();
     editor.events(&ctx);
-    assert!(!editor.document.loading());
+    assert!(!editor.core.document.loading());
     assert!(editor.preview.task.is_running());
     for (stage, status, running) in [
         (RenderStage::Draft, "localized preview text", true),
         (RenderStage::Fit, "Draft is just text here", false),
     ] {
         editor
+            .core
             .tx
             .send(Event::Rendered {
                 id: current,
@@ -602,16 +619,17 @@ fn catalog_header_keeps_the_recipe_resolved_by_the_loader() -> anyhow::Result<()
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(library::Library::load(&path, ctx.clone())?));
-    editor.document.catalog_photo = Some(id);
+    editor.set_library(library::Library::load(&path, ctx.clone())?);
+    editor.core.document.catalog_photo = Some(id);
     let opened = crate::storage::Identity::read(&raw)?;
     std::fs::write(&raw, b"replaced before the header arrived")?;
-    let (generation, _) = editor.document.start_load();
+    let (generation, _) = editor.core.document.start_load();
     let recipe = Recipe {
         exposure: 0.75,
         ..Default::default()
     };
     editor
+        .core
         .tx
         .send(Event::Header(Box::new(LoadedHeader {
             from: Default::default(),
@@ -625,10 +643,10 @@ fn catalog_header_keeps_the_recipe_resolved_by_the_loader() -> anyhow::Result<()
         })))
         .unwrap();
     editor.events(&ctx);
-    assert_eq!(*editor.document.edit.recipe(), recipe);
+    assert_eq!(*editor.core.document.edit.recipe(), recipe);
     // The file as the loader read it before opening it, which saves are checked
     // against, not as it is when the header arrives.
-    assert_eq!(editor.document.file, Some(opened));
+    assert_eq!(editor.core.document.file, Some(opened));
     Ok(())
 }
 
@@ -657,11 +675,12 @@ fn a_photo_that_failed_to_open_is_not_shown_loading() {
     let ctx = egui::Context::default();
     let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
     editor.onboarding.visible = false;
-    editor.module = Module::Develop;
-    editor.document.reset(Some(PhotoId(1)));
-    let (load_id, _) = editor.document.start_load();
+    editor.core.module = Module::Develop;
+    editor.core.document.reset(Some(PhotoId(1)));
+    let (load_id, _) = editor.core.document.start_load();
     assert!(painted_texts(&mut editor, &ctx).contains(&"Loading photo…".to_string()));
     editor
+        .core
         .tx
         .send(Event::Failed {
             id: load_id,
@@ -677,8 +696,8 @@ fn a_photo_that_failed_to_open_is_not_shown_loading() {
         "{texts:?}"
     );
     // Opening it again shows it loading again.
-    editor.document.reset(Some(PhotoId(1)));
-    editor.document.start_load();
+    editor.core.document.reset(Some(PhotoId(1)));
+    editor.core.document.start_load();
     assert!(painted_texts(&mut editor, &ctx).contains(&"Loading photo…".to_string()));
 }
 
@@ -762,12 +781,12 @@ fn a_region_overtaken_by_a_pan_still_shows_where_it_was_rendered() {
         stage: worker::RenderStage::Region,
         status: status.into(),
     };
-    e.tx.send(rendered(first, "first")).unwrap();
+    e.core.tx.send(rendered(first, "first")).unwrap();
     e.events(&ctx);
     assert_eq!(e.preview.status, "first");
     assert_eq!(e.preview.mode, TextureMode::Region(first_region));
     assert!(e.preview.task.is_running());
-    e.tx.send(rendered(last, "last")).unwrap();
+    e.core.tx.send(rendered(last, "last")).unwrap();
     e.events(&ctx);
     assert_eq!(e.preview.status, "last");
     assert_eq!(e.preview.mode, TextureMode::Region(e.region().unwrap()));
@@ -779,7 +798,7 @@ fn a_region_overtaken_by_a_pan_still_shows_where_it_was_rendered() {
     assert!(panned > last && e.preview.task.is_running());
     e.view.zoom.level = 8.;
     frame(&mut e);
-    e.tx.send(rendered(panned, "another level")).unwrap();
+    e.core.tx.send(rendered(panned, "another level")).unwrap();
     e.events(&ctx);
     assert_eq!(e.preview.status, "last");
 }
@@ -797,13 +816,15 @@ fn ai_denoise_model_events_reach_its_own_installer() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.tx.send(Event::ModelInstalled(Err(InstallError::Failed(
-        "timed out".into(),
-    ))))
-    .unwrap();
+    e.core
+        .tx
+        .send(Event::ModelInstalled(Err(InstallError::Failed(
+            "timed out".into(),
+        ))))
+        .unwrap();
     e.events(&ctx);
     assert_eq!(e.core.ai_denoise_model.failure(), Some("timed out"));
-    e.tx.send(Event::ModelRemoved(Ok(()))).unwrap();
+    e.core.tx.send(Event::ModelRemoved(Ok(()))).unwrap();
     e.events(&ctx);
     assert_eq!(e.core.messages.line(), "AI Denoise model removed");
 }
@@ -856,7 +877,7 @@ fn editor_with_a_neighbour_waiting(
         std::time::Duration::from_secs(5),
     );
     e.core.loader = worker::Loader::new(
-        e.tx.clone(),
+        e.core.tx.clone(),
         e.core.wake.clone(),
         cache.clone(),
         crate::libraries::Libraries {
@@ -872,10 +893,10 @@ fn editor_with_a_neighbour_waiting(
     let (hold, release) = std::sync::mpsc::channel();
     e.core.renderer = worker::holding(taken, release);
     e.view.viewport = Vec2::new(40., 40.);
-    let cached = crate::decode::FullSize::with_cache(&chart, e.session.demosaic, cache);
+    let cached = crate::decode::FullSize::with_cache(&chart, e.core.session.demosaic, cache);
     e.core
         .neighbour_prefetch
-        .open(Some(chart), e.session.demosaic);
+        .open(Some(chart), e.core.session.demosaic);
     (e, image, cached, hold)
 }
 
@@ -898,27 +919,33 @@ fn the_neighbour_is_decoded_ahead_after_the_first_full_size_render() {
     let dir = tempfile::tempdir().unwrap();
     let (mut e, image, cached, _hold) = editor_with_a_neighbour_waiting(&ctx, dir.path());
     // The half-size draft's render is not the one waited for.
-    e.document.set_image(Arc::new(CameraImage {
+    e.core.document.set_image(Arc::new(CameraImage {
         fast: true,
         ..(*image).clone()
     }));
     e.schedule();
-    e.tx.send(after_render(e.preview.task.id(), worker::RenderStage::Fit))
+    e.core
+        .tx
+        .send(after_render(e.preview.task.id(), worker::RenderStage::Fit))
         .unwrap();
     e.events(&ctx);
     assert!(e.core.neighbour_prefetch.waiting().is_some());
     // Nor is a reduced render of the full-size image that comes before its
     // own: the image's noise reduction is still to run.
-    e.document.set_image(image);
+    e.core.document.set_image(image);
     e.schedule();
     let full = e.preview.task.id();
-    e.tx.send(after_render(full, worker::RenderStage::Draft))
+    e.core
+        .tx
+        .send(after_render(full, worker::RenderStage::Draft))
         .unwrap();
     e.events(&ctx);
     assert!(e.core.neighbour_prefetch.waiting().is_some());
     assert!(!cached.is_cached());
     // The full-size image's own render starts it, once.
-    e.tx.send(after_render(full, worker::RenderStage::Fit))
+    e.core
+        .tx
+        .send(after_render(full, worker::RenderStage::Fit))
         .unwrap();
     e.events(&ctx);
     assert!(e.core.neighbour_prefetch.waiting().is_none());
@@ -933,12 +960,14 @@ fn the_neighbour_is_decoded_ahead_when_the_first_full_size_render_fails() {
     let dir = tempfile::tempdir().unwrap();
     let (mut e, _, cached, _hold) = editor_with_a_neighbour_waiting(&ctx, dir.path());
     e.schedule();
-    e.tx.send(Event::Failed {
-        id: e.preview.task.id(),
-        task: worker::TaskKind::Render(worker::Pane::After),
-        error: "no memory".into(),
-    })
-    .unwrap();
+    e.core
+        .tx
+        .send(Event::Failed {
+            id: e.preview.task.id(),
+            task: worker::TaskKind::Render(worker::Pane::After),
+            error: "no memory".into(),
+        })
+        .unwrap();
     e.events(&ctx);
     assert!(e.core.neighbour_prefetch.waiting().is_none());
     assert!(decoded_ahead(&cached));
@@ -959,8 +988,10 @@ fn a_render_of_the_photo_left_starts_no_prefetch() {
     e.preview.clear_document();
     e.core
         .neighbour_prefetch
-        .open(job_of_the_photo_left, e.session.demosaic);
-    e.tx.send(after_render(left, worker::RenderStage::Fit))
+        .open(job_of_the_photo_left, e.core.session.demosaic);
+    e.core
+        .tx
+        .send(after_render(left, worker::RenderStage::Fit))
         .unwrap();
     e.events(&ctx);
     assert!(e.core.neighbour_prefetch.waiting().is_some());
@@ -989,26 +1020,28 @@ fn a_turned_photo_shows_its_last_render_turned_until_the_new_one_lands() {
     e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(400., 400.);
     e.schedule();
-    e.tx.send(Event::Rendered {
-        id: e.preview.task.id(),
-        pane: worker::Pane::After,
-        preview: worker::PreviewSurface::CpuRgb8 {
-            image: crate::rendered::Rendered {
-                width: 32,
-                height: 24,
-                pixels: vec![[0.5; 3]; 32 * 24],
+    e.core
+        .tx
+        .send(Event::Rendered {
+            id: e.preview.task.id(),
+            pane: worker::Pane::After,
+            preview: worker::PreviewSurface::CpuRgb8 {
+                image: crate::rendered::Rendered {
+                    width: 32,
+                    height: 24,
+                    pixels: vec![[0.5; 3]; 32 * 24],
+                },
+                display_rgb: vec![128; 32 * 24 * 3],
+                navigator: None,
             },
-            display_rgb: vec![128; 32 * 24 * 3],
-            navigator: None,
-        },
-        histogram: Box::new(crate::rendered::Histogram::EMPTY),
-        thumbnail: None,
-        samples: None,
-        scope: None,
-        stage: worker::RenderStage::Fit,
-        status: "landscape".into(),
-    })
-    .unwrap();
+            histogram: Box::new(crate::rendered::Histogram::EMPTY),
+            thumbnail: None,
+            samples: None,
+            scope: None,
+            stage: worker::RenderStage::Fit,
+            status: "landscape".into(),
+        })
+        .unwrap();
     e.events(&ctx);
     let texture = e.preview.texture.as_ref().expect("rendered").id();
     // The render for the turn is held: the landscape render is all there is.
@@ -1086,7 +1119,10 @@ fn a_region_rendered_after_a_turn_shows_at_once() {
     };
     e.view.viewport = Vec2::new(400., 400.);
     e.schedule();
-    e.tx.send(rendered(e.preview.task.id(), 32, 24)).unwrap();
+    e.core
+        .tx
+        .send(rendered(e.preview.task.id(), 32, 24))
+        .unwrap();
     e.events(&ctx);
     // 100% in a view smaller than the photo: renders are regions.
     let frame = |e: &mut Editor| {
@@ -1117,7 +1153,10 @@ fn a_region_rendered_after_a_turn_shows_at_once() {
         ),
         "a region is asked for"
     );
-    e.tx.send(rendered(e.preview.task.id(), 16, 16)).unwrap();
+    e.core
+        .tx
+        .send(rendered(e.preview.task.id(), 16, 16))
+        .unwrap();
     e.events(&ctx);
     let region = e.preview.region.as_ref().expect("the region landed").id();
     let output = frame(&mut e);
@@ -1168,26 +1207,28 @@ fn a_region_alone_is_drawn_turned_until_the_one_for_the_turn_lands() {
     e.view.viewport = Vec2::new(400., 400.);
     e.set_zoom(1.);
     frame(&mut e);
-    e.tx.send(Event::Rendered {
-        id: e.preview.task.id(),
-        pane: worker::Pane::After,
-        preview: worker::PreviewSurface::CpuRgb8 {
-            image: crate::rendered::Rendered {
-                width: 16,
-                height: 16,
-                pixels: vec![[0.5; 3]; 16 * 16],
+    e.core
+        .tx
+        .send(Event::Rendered {
+            id: e.preview.task.id(),
+            pane: worker::Pane::After,
+            preview: worker::PreviewSurface::CpuRgb8 {
+                image: crate::rendered::Rendered {
+                    width: 16,
+                    height: 16,
+                    pixels: vec![[0.5; 3]; 16 * 16],
+                },
+                display_rgb: vec![128; 16 * 16 * 3],
+                navigator: None,
             },
-            display_rgb: vec![128; 16 * 16 * 3],
-            navigator: None,
-        },
-        histogram: Box::new(crate::rendered::Histogram::EMPTY),
-        thumbnail: None,
-        samples: None,
-        scope: None,
-        stage: worker::RenderStage::Fit,
-        status: String::new(),
-    })
-    .unwrap();
+            histogram: Box::new(crate::rendered::Histogram::EMPTY),
+            thumbnail: None,
+            samples: None,
+            scope: None,
+            stage: worker::RenderStage::Fit,
+            status: String::new(),
+        })
+        .unwrap();
     e.events(&ctx);
     let region = e.preview.region.as_ref().expect("the region landed").id();
     assert!(e.preview.texture.is_none(), "no whole render");
@@ -1234,26 +1275,28 @@ fn the_minimap_turns_its_picture_from_before_a_turn() {
     e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(400., 400.);
     e.schedule();
-    e.tx.send(Event::Rendered {
-        id: e.preview.task.id(),
-        pane: worker::Pane::After,
-        preview: worker::PreviewSurface::CpuRgb8 {
-            image: crate::rendered::Rendered {
-                width: 32,
-                height: 24,
-                pixels: vec![[0.5; 3]; 32 * 24],
+    e.core
+        .tx
+        .send(Event::Rendered {
+            id: e.preview.task.id(),
+            pane: worker::Pane::After,
+            preview: worker::PreviewSurface::CpuRgb8 {
+                image: crate::rendered::Rendered {
+                    width: 32,
+                    height: 24,
+                    pixels: vec![[0.5; 3]; 32 * 24],
+                },
+                display_rgb: vec![128; 32 * 24 * 3],
+                navigator: Some(image::RgbImage::new(32, 24)),
             },
-            display_rgb: vec![128; 32 * 24 * 3],
-            navigator: Some(image::RgbImage::new(32, 24)),
-        },
-        histogram: Box::new(crate::rendered::Histogram::EMPTY),
-        thumbnail: None,
-        samples: None,
-        scope: None,
-        stage: worker::RenderStage::Fit,
-        status: String::new(),
-    })
-    .unwrap();
+            histogram: Box::new(crate::rendered::Histogram::EMPTY),
+            thumbnail: None,
+            samples: None,
+            scope: None,
+            stage: worker::RenderStage::Fit,
+            status: String::new(),
+        })
+        .unwrap();
     e.events(&ctx);
     e.set_zoom(2.);
     e.change_edit(None, |r| {
@@ -1302,7 +1345,10 @@ fn a_flip_leaves_the_region_drawn() {
     };
     e.view.viewport = Vec2::new(400., 400.);
     e.schedule();
-    e.tx.send(rendered(e.preview.task.id(), 32, 24)).unwrap();
+    e.core
+        .tx
+        .send(rendered(e.preview.task.id(), 32, 24))
+        .unwrap();
     e.events(&ctx);
     let frame = |e: &mut Editor| {
         let mut output = ctx.run_ui(
@@ -1322,7 +1368,10 @@ fn a_flip_leaves_the_region_drawn() {
     };
     e.set_zoom(1.);
     frame(&mut e);
-    e.tx.send(rendered(e.preview.task.id(), 16, 16)).unwrap();
+    e.core
+        .tx
+        .send(rendered(e.preview.task.id(), 16, 16))
+        .unwrap();
     e.events(&ctx);
     let region = e.preview.region.as_ref().expect("the region landed").id();
     e.change_edit(None, |r| {
@@ -1367,48 +1416,52 @@ fn the_minimap_thumbnail_counts_turns_from_the_edit_opened() {
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
     e.core.renderer = worker::holding(taken_tx, release);
-    let (generation, _) = e.document.start_load();
+    let (generation, _) = e.core.document.start_load();
     let opened = Recipe {
         rotation: 1,
         ..Default::default()
     };
-    e.tx.send(Event::Header(Box::new(worker::LoadedHeader {
-        from: Default::default(),
-        id: generation,
-        file: None,
-        path: std::path::PathBuf::from("blue.dng"),
-        metadata: image.metadata.clone(),
-        recipe: opened.clone(),
-        export: Default::default(),
-        status: String::new(),
-    })))
-    .unwrap();
+    e.core
+        .tx
+        .send(Event::Header(Box::new(worker::LoadedHeader {
+            from: Default::default(),
+            id: generation,
+            file: None,
+            path: std::path::PathBuf::from("blue.dng"),
+            metadata: image.metadata.clone(),
+            recipe: opened.clone(),
+            export: Default::default(),
+            status: String::new(),
+        })))
+        .unwrap();
     e.events(&ctx);
     e.change_edit(None, |r| {
         crate::model::orientation::turn(r, crate::model::orientation::QuarterTurn::Right)
     });
     e.view.viewport = Vec2::new(400., 400.);
     e.schedule();
-    e.tx.send(Event::Rendered {
-        id: e.preview.task.id(),
-        pane: worker::Pane::After,
-        preview: worker::PreviewSurface::CpuRgb8 {
-            image: crate::rendered::Rendered {
-                width: 24,
-                height: 32,
-                pixels: vec![[0.5; 3]; 24 * 32],
+    e.core
+        .tx
+        .send(Event::Rendered {
+            id: e.preview.task.id(),
+            pane: worker::Pane::After,
+            preview: worker::PreviewSurface::CpuRgb8 {
+                image: crate::rendered::Rendered {
+                    width: 24,
+                    height: 32,
+                    pixels: vec![[0.5; 3]; 24 * 32],
+                },
+                display_rgb: vec![128; 24 * 32 * 3],
+                navigator: None,
             },
-            display_rgb: vec![128; 24 * 32 * 3],
-            navigator: None,
-        },
-        histogram: Box::new(crate::rendered::Histogram::EMPTY),
-        thumbnail: None,
-        samples: None,
-        scope: None,
-        stage: worker::RenderStage::Fit,
-        status: String::new(),
-    })
-    .unwrap();
+            histogram: Box::new(crate::rendered::Histogram::EMPTY),
+            thumbnail: None,
+            samples: None,
+            scope: None,
+            stage: worker::RenderStage::Fit,
+            status: String::new(),
+        })
+        .unwrap();
     e.events(&ctx);
     assert_eq!(
         e.preview.opened_orientation,
@@ -1443,37 +1496,39 @@ fn a_turn_with_the_crop_tool_open_renders_the_library_thumbnail() -> anyhow::Res
     let mut library = library::Library::load(&path, ctx.clone())?;
     let sent = library.detach_edited_previews();
     let photo = library.session.photos()[0].id;
-    e.library = Some(Box::new(library));
-    e.document.catalog_photo = Some(photo);
-    e.document.opened_at(photos.join("a.RAF"));
+    e.set_library(library);
+    e.core.document.catalog_photo = Some(photo);
+    e.core.document.opened_at(photos.join("a.RAF"));
     e.view.viewport = Vec2::new(40., 40.);
     // As the header's arrival records it: the thumbnail shows the edit opened.
-    e.preview.library_thumbnail = Some(e.document.edit.recipe().clone());
+    e.preview.library_thumbnail = Some(e.core.document.edit.recipe().clone());
     e.view.set_tool(crate::app::develop::state::Tool::Crop);
     let render = |e: &mut Editor| {
         e.schedule();
         let id = e.preview.task.id();
-        e.tx.send(Event::Rendered {
-            id,
-            pane: worker::Pane::After,
-            preview: worker::PreviewSurface::CpuRgb8 {
-                image: crate::rendered::Rendered {
-                    width: 1,
-                    height: 1,
-                    pixels: vec![[0.5; 3]],
+        e.core
+            .tx
+            .send(Event::Rendered {
+                id,
+                pane: worker::Pane::After,
+                preview: worker::PreviewSurface::CpuRgb8 {
+                    image: crate::rendered::Rendered {
+                        width: 1,
+                        height: 1,
+                        pixels: vec![[0.5; 3]],
+                    },
+                    display_rgb: vec![128; 3],
+                    navigator: None,
                 },
-                display_rgb: vec![128; 3],
-                navigator: None,
-            },
-            histogram: Box::new(crate::rendered::Histogram::EMPTY),
-            // Develop asks for no thumbnail while the Crop tool is open.
-            thumbnail: None,
-            samples: None,
-            scope: None,
-            stage: worker::RenderStage::Fit,
-            status: "rendered".into(),
-        })
-        .unwrap();
+                histogram: Box::new(crate::rendered::Histogram::EMPTY),
+                // Develop asks for no thumbnail while the Crop tool is open.
+                thumbnail: None,
+                samples: None,
+                scope: None,
+                stage: worker::RenderStage::Fit,
+                status: "rendered".into(),
+            })
+            .unwrap();
         e.events(&ctx);
     };
     render(&mut e);
@@ -1482,7 +1537,7 @@ fn a_turn_with_the_crop_tool_open_renders_the_library_thumbnail() -> anyhow::Res
         crate::model::orientation::turn(r, crate::model::orientation::QuarterTurn::Right)
     });
     render(&mut e);
-    let turned = library::EditSource::saved(e.document.edit.recipe().clone());
+    let turned = library::EditSource::saved(e.core.document.edit.recipe().clone());
     assert_eq!(sent.render_tags(), vec![(photo, turned.tag())]);
     render(&mut e);
     assert_eq!(sent.render_tags().len(), 1, "asked for once");
@@ -1542,24 +1597,26 @@ fn the_vectorscope_follows_the_previews_frames() {
         stage: worker::RenderStage::Draft,
         status: String::new(),
     };
-    e.tx.send(rendered(id, Some(frame(0.2)))).unwrap();
+    e.core.tx.send(rendered(id, Some(frame(0.2)))).unwrap();
     e.events(&ctx);
     let kept = e.preview.scope.clone().expect("the frame kept");
     let key = e.vectorscope_due().unwrap().0;
     assert!(key == crate::app::develop::vectorscope::Key::of_frame(&kept));
     // At 100%, the whole photo's frame comes with its histogram.
-    e.tx.send(Event::Histogram {
-        id,
-        histogram: Box::new(crate::rendered::Histogram::EMPTY),
-        scope: Some(frame(0.4)),
-    })
-    .unwrap();
+    e.core
+        .tx
+        .send(Event::Histogram {
+            id,
+            histogram: Box::new(crate::rendered::Histogram::EMPTY),
+            scope: Some(frame(0.4)),
+        })
+        .unwrap();
     e.events(&ctx);
     let whole = e.vectorscope_due().unwrap().0;
     assert!(whole != key, "the newer frame");
     // A render overtaken by a view change is stale: its frame is dropped.
     e.schedule();
-    e.tx.send(rendered(id, Some(frame(0.9)))).unwrap();
+    e.core.tx.send(rendered(id, Some(frame(0.9)))).unwrap();
     e.events(&ctx);
     assert!(
         e.vectorscope_due().unwrap().0 == whole,
@@ -1567,7 +1624,7 @@ fn the_vectorscope_follows_the_previews_frames() {
     );
     // The scope hidden, a whole render brings none, and none stays.
     e.toggle_vectorscope();
-    e.tx.send(rendered(e.preview.task.id(), None)).unwrap();
+    e.core.tx.send(rendered(e.preview.task.id(), None)).unwrap();
     e.events(&ctx);
     assert!(e.vectorscope_due().is_none());
 }
@@ -1688,7 +1745,7 @@ fn leaving_develop_mid_view_renders_the_photo_again() {
         taken.recv_timeout(std::time::Duration::from_secs(5)),
         Ok(view)
     );
-    e.module = Module::Library;
+    e.core.module = Module::Library;
     e.left_develop();
     assert_eq!(e.view.alt_view, None);
     assert_eq!(e.overlay(), worker::Overlay::None);
@@ -1741,7 +1798,10 @@ fn an_alt_views_whole_frame_goes_under_the_photos_first_region() {
         status: String::new(),
     };
     let land = |e: &mut Editor, stage| {
-        e.tx.send(rendered(e.preview.task.id(), stage)).unwrap();
+        e.core
+            .tx
+            .send(rendered(e.preview.task.id(), stage))
+            .unwrap();
         e.events(&ctx);
     };
     let held = Some(AltView::Threshold(ClipSide::Highlights));
@@ -1836,35 +1896,39 @@ fn a_failed_render_after_an_alt_view_leaves_none_of_its_frames() {
     e.core.renderer = worker::holding(taken_tx, release);
     e.view.viewport = Vec2::new(40., 40.);
     let land = |e: &mut Editor, stage| {
-        e.tx.send(Event::Rendered {
-            id: e.preview.task.id(),
-            pane: worker::Pane::After,
-            preview: worker::PreviewSurface::CpuRgb8 {
-                image: crate::rendered::Rendered {
-                    width: 1,
-                    height: 1,
-                    pixels: vec![[0.; 3]],
+        e.core
+            .tx
+            .send(Event::Rendered {
+                id: e.preview.task.id(),
+                pane: worker::Pane::After,
+                preview: worker::PreviewSurface::CpuRgb8 {
+                    image: crate::rendered::Rendered {
+                        width: 1,
+                        height: 1,
+                        pixels: vec![[0.; 3]],
+                    },
+                    display_rgb: vec![0; 3],
+                    navigator: None,
                 },
-                display_rgb: vec![0; 3],
-                navigator: None,
-            },
-            histogram: Box::new(crate::rendered::Histogram::EMPTY),
-            thumbnail: None,
-            samples: None,
-            scope: None,
-            stage,
-            status: String::new(),
-        })
-        .unwrap();
+                histogram: Box::new(crate::rendered::Histogram::EMPTY),
+                thumbnail: None,
+                samples: None,
+                scope: None,
+                stage,
+                status: String::new(),
+            })
+            .unwrap();
         e.events(&ctx);
     };
     let fail = |e: &mut Editor| {
-        e.tx.send(Event::Failed {
-            id: e.preview.task.id(),
-            task: worker::TaskKind::Render(worker::Pane::After),
-            error: "failed".into(),
-        })
-        .unwrap();
+        e.core
+            .tx
+            .send(Event::Failed {
+                id: e.preview.task.id(),
+                task: worker::TaskKind::Render(worker::Pane::After),
+                error: "failed".into(),
+            })
+            .unwrap();
         e.events(&ctx);
     };
     let held = Some(AltView::Threshold(ClipSide::Shadows));
@@ -1910,7 +1974,7 @@ fn a_failed_render_after_an_alt_view_leaves_none_of_its_frames() {
         fast: true,
         ..(*crate::app::testing::blue_image()).clone()
     });
-    e.document.set_image(fast);
+    e.core.document.set_image(fast);
     e.change_edit(None, |r| r.exposure = 0.5);
     fail(&mut e);
     assert_eq!(
@@ -1919,7 +1983,7 @@ fn a_failed_render_after_an_alt_view_leaves_none_of_its_frames() {
         "the full-size photo is coming"
     );
     // A frame of the photo ends it.
-    e.document.set_image(crate::app::testing::blue_image());
+    e.core.document.set_image(crate::app::testing::blue_image());
     e.change_edit(None, |r| r.exposure = 0.6);
     fail(&mut e);
     assert!(e.placeholder_failure().is_some());

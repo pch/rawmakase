@@ -49,11 +49,11 @@ impl Editor {
         ids: &[PhotoId],
         kind: PreviewKind,
     ) -> Result<Queued, String> {
-        if self.library.is_none() {
+        if self.core.library.is_none() {
             return Err("No catalog is open".into());
         }
         if self
-            .document
+            .core.document
             .catalog_photo
             .is_some_and(|open| ids.contains(&open))
             // Unsaved, the build would show the open photo's edit as last saved.
@@ -66,6 +66,7 @@ impl Editor {
         }
         let (items, skipped) = self.build_items(ids, kind, Files::Check)?;
         let catalog = self
+            .core
             .library
             .as_ref()
             .expect("checked above")
@@ -104,7 +105,7 @@ impl Editor {
         kind: PreviewKind,
         files: Files,
     ) -> Result<(Vec<Item>, usize), String> {
-        let Some(library) = &self.library else {
+        let Some(library) = &self.core.library else {
             return Err("No catalog is open".into());
         };
         let catalog = library.session.catalog().location().clone();
@@ -154,13 +155,13 @@ impl Editor {
                     &record.edit,
                     self.core.raw_defaults(),
                     self.core.profile_library(),
-                    self.session.demosaic,
+                    self.core.session.demosaic,
                 ),
                 ticket: edited.then(|| library.edited_ticket(photo)).flatten(),
                 record: record.edit,
                 path,
                 defaults: self.core.raw_defaults().clone(),
-                demosaic: self.session.demosaic,
+                demosaic: self.core.session.demosaic,
                 decode_cache: self.core.libraries.decoded.clone(),
                 libraries: libraries.clone(),
                 kind,
@@ -173,7 +174,7 @@ impl Editor {
     /// Edits of `ids` were saved: the photos whose previews were asked for, and
     /// are no longer fresh, are built again with their new edits.
     pub(in crate::app) fn refresh_previews(&mut self, ids: &[PhotoId]) {
-        let Some(library) = &self.library else {
+        let Some(library) = &self.core.library else {
             return;
         };
         let catalog = library.session.catalog().location().clone();
@@ -193,9 +194,9 @@ impl Editor {
     /// or in Develop the Filmstrip's when the open photo is part of it, else the
     /// open photo.
     pub(in crate::app) fn preview_command_scope(&self) -> Vec<PhotoId> {
-        let open = self.document.catalog_photo;
-        match &self.library {
-            Some(l) if self.module == crate::app::Module::Library => l.selected_photos(),
+        let open = self.core.document.catalog_photo;
+        match &self.core.library {
+            Some(l) if self.core.module == crate::app::Module::Library => l.selected_photos(),
             Some(l) => match open {
                 Some(open) if l.is_selected(open) => l.selected_photos(),
                 Some(open) => vec![open],
@@ -216,7 +217,7 @@ impl Editor {
     /// Discard 1:1 Previews, or Standard and 1:1: the files' built previews of
     /// `kinds` and the photos' requests go, and their builds not yet started.
     pub(in crate::app) fn discard_previews(&mut self, ids: &[PhotoId], kinds: &[PreviewKind]) {
-        let Some(library) = &self.library else {
+        let Some(library) = &self.core.library else {
             return;
         };
         let catalog = library.session.catalog().location().clone();
@@ -264,7 +265,7 @@ impl Editor {
     /// A photo leaving the catalog takes its requests along, so a later photo
     /// given its id starts without any.
     pub(in crate::app) fn forget_preview_intent(&mut self, id: PhotoId) {
-        let Some(library) = &self.library else {
+        let Some(library) = &self.core.library else {
             return;
         };
         let catalog = library.session.catalog().location().clone();
@@ -308,6 +309,7 @@ impl Editor {
     /// the last one, and their late results are dropped.
     pub(in crate::app) fn poll_preview_builds(&mut self) {
         let current = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone());
@@ -346,7 +348,10 @@ impl Editor {
     /// texture ticket it was given is current, and the photo's edit is still the
     /// one it was built from.
     fn show_built(&mut self, item: &Item, thumbnail: &image::RgbImage) {
-        let Some(library) = &mut self.library else {
+        let raw_defaults = self.core.raw_defaults().clone();
+        let profile_library = self.core.profile_library().to_string();
+        let demosaic = self.core.session.demosaic;
+        let Some(library) = &mut self.core.library else {
             return;
         };
         // A relinked folder reloads the Library, whose tickets start again: the
@@ -361,15 +366,12 @@ impl Editor {
         let Ok(record) = library.session.catalog().edit_record(item.photo) else {
             return;
         };
-        if identity(
-            &record,
-            self.core.raw_defaults(),
-            self.core.profile_library(),
-            self.session.demosaic,
-        ) == item.identity
-        {
+        if identity(&record, &raw_defaults, &profile_library, demosaic) == item.identity {
             library.show_built_preview(item.photo, thumbnail);
-            library.sync_textures(&self.context);
+            let ctx = self.context.clone();
+            if let Some(mut host) = self.library_host() {
+                host.sync_textures(&ctx);
+            }
         }
     }
 

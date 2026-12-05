@@ -92,8 +92,8 @@ fn fixture() -> Fixture {
     let library = crate::app::library::Library::load(&catalog, ctx).unwrap();
     let a = &library.session.photos()[0];
     let photo = (a.id, a.path.clone());
-    editor.library = Some(Box::new(library));
-    editor.module = Module::Library;
+    editor.set_library(library);
+    editor.core.module = Module::Library;
     editor.onboarding.visible = false;
     let folder = dir.path().join("sources");
     std::fs::create_dir(&folder).unwrap();
@@ -242,7 +242,7 @@ fn a_source_turned_on_for_the_catalog_adds_what_it_reports_in_its_scope() {
         json!([{"path": missing, "reason": "not_found"},
                {"path": outside, "reason": "outside_folder"}])
     );
-    let library = f.editor.library.as_ref().unwrap();
+    let library = f.editor.core.library.as_ref().unwrap();
     assert!(library.session.previous_import().contains(&c_id));
     assert!(library.session.previous_import().contains(&d_id));
     assert!(
@@ -253,7 +253,17 @@ fn a_source_turned_on_for_the_catalog_adds_what_it_reports_in_its_scope() {
     let again = report(&mut f, std::slice::from_ref(&c), false, None);
     assert_eq!(again["added"], json!(0));
     assert_eq!(again["photos"], json!([{"path": c, "photo": c_id.0}]));
-    assert_eq!(f.editor.library.as_ref().unwrap().session.photos().len(), 3);
+    assert_eq!(
+        f.editor
+            .core
+            .library
+            .as_ref()
+            .unwrap()
+            .session
+            .photos()
+            .len(),
+        3
+    );
 }
 
 #[test]
@@ -263,17 +273,17 @@ fn a_report_leaves_the_photo_open_in_develop_as_it_was_until_one_asks_to_be_show
     hear(&mut f.editor, "started 1 test");
     let e = &mut f.editor;
     let ctx = e.context.clone();
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     e.open_raw(f.photo.1.clone(), Some(f.photo.0));
     let until = Instant::now() + Duration::from_secs(30);
-    while e.document.loading() || e.document.full().is_none() {
+    while e.core.document.loading() || e.core.document.full().is_none() {
         assert!(Instant::now() < until, "the photo never opened");
         e.events(&ctx);
         std::thread::sleep(Duration::from_millis(5));
     }
-    let old = e.document.edit.replace(crate::model::recipe::Recipe {
+    let old = e.core.document.edit.replace(crate::model::recipe::Recipe {
         exposure: 0.4,
-        ..e.document.edit.recipe().clone()
+        ..e.core.document.edit.recipe().clone()
     });
     e.commit_edit(old, None);
     let c = f.captures.join("c.png");
@@ -281,8 +291,8 @@ fn a_report_leaves_the_photo_open_in_develop_as_it_was_until_one_asks_to_be_show
     let reply = report(&mut f, std::slice::from_ref(&c), false, None);
     assert_eq!(reply["added"], json!(1), "{reply}");
     let e = &f.editor;
-    assert_eq!(e.document.catalog_photo, Some(f.photo.0), "still open");
-    assert!((e.document.edit.recipe().exposure - 0.4).abs() < 1e-6);
+    assert_eq!(e.core.document.catalog_photo, Some(f.photo.0), "still open");
+    assert!((e.core.document.edit.recipe().exposure - 0.4).abs() < 1e-6);
     assert!(photo_at(e, &c).is_some());
     // Shown, as a tethered capture is: Develop saves its edit and opens it.
     let d = f.captures.join("d.png");
@@ -291,9 +301,9 @@ fn a_report_leaves_the_photo_open_in_develop_as_it_was_until_one_asks_to_be_show
     assert_eq!(reply["added"], json!(1), "{reply}");
     let d_id = photo_at(&f.editor, &d).unwrap();
     pump(&mut f.editor, "d to open", |e, _| {
-        e.document.catalog_photo == Some(d_id)
+        e.core.document.catalog_photo == Some(d_id)
     });
-    let library = f.editor.library.as_ref().unwrap();
+    let library = f.editor.core.library.as_ref().unwrap();
     let saved = library
         .session
         .catalog()
@@ -312,9 +322,9 @@ fn a_shown_report_selects_its_photo_in_the_library() {
     picture(&c, 120);
     report(&mut f, std::slice::from_ref(&c), true, None);
     let c_id = photo_at(&f.editor, &c).unwrap();
-    let library = f.editor.library.as_ref().unwrap();
+    let library = f.editor.core.library.as_ref().unwrap();
     assert_eq!(library.selected_photos(), [c_id]);
-    assert_eq!(f.editor.module, Module::Library);
+    assert_eq!(f.editor.core.module, Module::Library);
     // A file the catalog had is listed, but only the one added is shown,
     // wherever it is in the report.
     let d = f.captures.join("d.png");
@@ -323,12 +333,18 @@ fn a_shown_report_selects_its_photo_in_the_library() {
     assert_eq!(reply["added"], json!(1), "{reply}");
     assert_eq!(reply["photos"].as_array().unwrap().len(), 2, "{reply}");
     let d_id = photo_at(&f.editor, &d).unwrap();
-    assert_eq!(f.editor.library.as_ref().unwrap().selected_photos(), [d_id]);
+    assert_eq!(
+        f.editor.core.library.as_ref().unwrap().selected_photos(),
+        [d_id]
+    );
     // A report adding nothing, a source reporting again after it
     // reconnected, leaves the selection alone.
     let reply = report(&mut f, std::slice::from_ref(&c), true, None);
     assert_eq!(reply["added"], json!(0), "{reply}");
-    assert_eq!(f.editor.library.as_ref().unwrap().selected_photos(), [d_id]);
+    assert_eq!(
+        f.editor.core.library.as_ref().unwrap().selected_photos(),
+        [d_id]
+    );
 }
 
 #[test]
@@ -336,14 +352,14 @@ fn a_copy_name_being_typed_is_saved_before_a_report_reads_the_catalog_again() {
     let mut f = fixture();
     turn_on(&mut f.editor);
     hear(&mut f.editor, "started 1 test");
-    let library = f.editor.library.as_mut().unwrap();
+    let mut library = f.editor.library_host().unwrap();
     let copy = library.create_virtual_copy(f.photo.0).unwrap().value;
     library.set_copy_name_draft(copy, "Typed name");
     let c = f.captures.join("c.png");
     picture(&c, 120);
     let reply = report(&mut f, std::slice::from_ref(&c), false, None);
     assert_eq!(reply["added"], json!(1), "{reply}");
-    let library = f.editor.library.as_ref().unwrap();
+    let library = f.editor.library_host_ref().unwrap();
     assert!(photo_at(&f.editor, &c).is_some(), "the new photo is shown");
     assert_eq!(library.photo(copy).unwrap().copy_name, "Typed name");
     assert!(!library.has_drafts());
@@ -354,7 +370,7 @@ fn a_keyword_being_typed_stays_through_a_report() {
     let mut f = fixture();
     turn_on(&mut f.editor);
     hear(&mut f.editor, "started 1 test");
-    let library = f.editor.library.as_mut().unwrap();
+    let mut library = f.editor.library_host().unwrap();
     library.show(f.photo.0);
     library.type_keyword_for_tests("Studio");
     let c = f.captures.join("c.png");
@@ -362,7 +378,7 @@ fn a_keyword_being_typed_stays_through_a_report() {
     let reply = report(&mut f, std::slice::from_ref(&c), false, None);
     assert_eq!(reply["added"], json!(1), "{reply}");
     assert!(photo_at(&f.editor, &c).is_some(), "the new photo is shown");
-    let library = f.editor.library.as_mut().unwrap();
+    let mut library = f.editor.library_host().unwrap();
     assert_eq!(library.selected_photos(), [f.photo.0]);
     assert_eq!(library.keyword_entry_for_tests(), "Studio");
     // Shown, the new photo takes the selection: what was typed for the
@@ -370,7 +386,7 @@ fn a_keyword_being_typed_stays_through_a_report() {
     let d = f.captures.join("d.png");
     picture(&d, 180);
     report(&mut f, std::slice::from_ref(&d), true, None);
-    let library = f.editor.library.as_mut().unwrap();
+    let mut library = f.editor.library_host().unwrap();
     assert_eq!(library.keyword_entry_for_tests(), "");
 }
 
@@ -398,7 +414,7 @@ fn a_scope_stops_when_its_source_is_turned_off_or_its_catalog_closes() {
         .unwrap();
     hear(&mut f.editor, "started 2 test");
     // The catalog closes: its scope stops, and its reports are refused.
-    f.editor.library = None;
+    f.editor.core.library = None;
     hear(&mut f.editor, "stopped 2");
     let reply = report(&mut f, std::slice::from_ref(&c), false, Some(2));
     assert_eq!(reply, json!({"error": "not_admitted"}));

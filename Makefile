@@ -73,9 +73,11 @@ check: check-python check-tools check-msrv check-embed
 	scripts/crate-closures.sh
 	cargo fmt --check
 	cargo clippy --locked --workspace --all-targets -- -D warnings
+	cargo clippy --locked --all-targets -p rawmakase --no-default-features -- -D warnings
 	cargo build --locked -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks
-	$(TEST_ENV) cargo test --locked $(TEST_TARGETS) -p rawmakase -p rawmakase-cli -p rawmakase-decode -p rawmakase-denoise -p rawmakase-export -p rawmakase-hdr-merge
-	$(TEST_ENV) cargo test --locked --doc -p rawmakase -p rawmakase-cli -p rawmakase-decode -p rawmakase-denoise -p rawmakase-export -p rawmakase-hdr-merge
+	$(TEST_ENV) cargo test --locked $(TEST_TARGETS) -p rawmakase -p rawmakase-app -p rawmakase-cli -p rawmakase-decode -p rawmakase-denoise -p rawmakase-export -p rawmakase-hdr-merge
+	$(TEST_ENV) cargo test --locked --doc -p rawmakase -p rawmakase-app -p rawmakase-cli -p rawmakase-decode -p rawmakase-denoise -p rawmakase-export -p rawmakase-hdr-merge
+	$(TEST_ENV) cargo test --locked --lib --bins -p rawmakase --no-default-features
 	cargo clippy --locked --all-targets -p rawmakase-cancel -p rawmakase-pack -p rawmakase-s3 -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-model -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi -- -D warnings
 	$(TEST_ENV) cargo test --locked $(TEST_TARGETS) -p rawmakase-model --all-features
 	$(TEST_ENV) cargo test --locked --doc -p rawmakase-model --all-features
@@ -115,10 +117,14 @@ check-msrv:
 	@test -n "$(MSRV)" || { echo "Cargo.toml declares no rust-version"; exit 1; }
 ifeq ($(MSRV_BIN),)
 	cargo +$(MSRV) check --locked --all-targets
+	cargo +$(MSRV) check --locked -p rawmakase-app --all-targets
+	cargo +$(MSRV) check --locked -p rawmakase --no-default-features --all-targets
 	cargo +$(MSRV) check --locked -p rawmakase-cli --all-targets
 else
 	@"$(MSRV_BIN)/rustc" -V | grep -q '^rustc $(MSRV)[. ]' || { echo "$(MSRV_BIN)/rustc is not Rust $(MSRV)"; exit 1; }
 	RUSTC="$(MSRV_BIN)/rustc" "$(MSRV_BIN)/cargo" check --locked --all-targets
+	RUSTC="$(MSRV_BIN)/rustc" "$(MSRV_BIN)/cargo" check --locked -p rawmakase-app --all-targets
+	RUSTC="$(MSRV_BIN)/rustc" "$(MSRV_BIN)/cargo" check --locked -p rawmakase --no-default-features --all-targets
 	RUSTC="$(MSRV_BIN)/rustc" "$(MSRV_BIN)/cargo" check --locked -p rawmakase-cli --all-targets
 endif
 
@@ -140,7 +146,10 @@ check-tools:
 	@if command -v desktop-file-validate >/dev/null; then desktop-file-validate packaging/applications/rawmakase.desktop; \
 	else echo "desktop-file-validate is not installed: the desktop entry is validated only in CI"; fi
 	@if command -v cargo-public-api >/dev/null; then python3 scripts/public-api.py; \
-	else echo "cargo-public-api is not installed: the library's public items are compared only in CI"; fi
+	elif rustup toolchain list 2>/dev/null | grep -q '^nightly-2026-11-02'; then \
+		echo "cargo-public-api is not installed: checking rawmakase-app's public API only"; \
+		python3 scripts/public-api.py --app-only; \
+	else echo "cargo-public-api is not installed: public API checks run only in CI"; fi
 
 # Install does not rebuild, so `make && sudo make install PREFIX=/usr` never compiles as root.
 install:

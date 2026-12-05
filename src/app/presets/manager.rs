@@ -371,7 +371,7 @@ impl Editor {
         _ctx: &egui::Context,
     ) {
         crate::app::task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let event = Event::PresetsExported(

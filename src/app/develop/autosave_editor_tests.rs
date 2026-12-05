@@ -21,26 +21,26 @@ fn autosave_writes_the_catalog_in_the_background() -> anyhow::Result<()> {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(l));
-    editor.document.catalog_photo = Some(id);
-    editor.document.opened_at(photo.clone());
+    editor.set_library(l);
+    editor.core.document.catalog_photo = Some(id);
+    editor.core.document.opened_at(photo.clone());
     let settled = || {
         save_state::SaveState::Pending(
             std::time::Instant::now() - std::time::Duration::from_secs(1),
         )
     };
-    editor.document.edit.setup_mut().exposure = 0.8;
-    *editor.document.edit.save_state_mut() = settled();
+    editor.core.document.edit.setup_mut().exposure = 0.8;
+    *editor.core.document.edit.save_state_mut() = settled();
     editor.autosave(&ctx);
     assert!(editor.core.autosave.busy());
     // Edited again while that save runs: still unsaved once it finishes.
-    editor.document.edit.setup_mut().exposure = 1.1;
-    editor.document.edit.save_state_mut().mark_changed();
+    editor.core.document.edit.setup_mut().exposure = 1.1;
+    editor.core.document.edit.save_state_mut().mark_changed();
     // On a slow machine the save can outlast the settle delay; keep the loop
     // below from starting the next save before this one is checked.
     if let save_state::SaveState::Saving {
         changed: Some(at), ..
-    } = editor.document.edit.save_state_mut()
+    } = editor.core.document.edit.save_state_mut()
     {
         *at += std::time::Duration::from_secs(3600);
     }
@@ -49,11 +49,11 @@ fn autosave_writes_the_catalog_in_the_background() -> anyhow::Result<()> {
         editor.autosave(&ctx);
     }
     assert!(matches!(
-        editor.document.edit.save_state(),
+        editor.core.document.edit.save_state(),
         save_state::SaveState::Pending(_)
     ));
     let saved = |editor: &Editor| -> anyhow::Result<f32> {
-        let library = editor.library.as_ref().unwrap();
+        let library = editor.core.library.as_ref().unwrap();
         Ok(library
             .session
             .catalog()
@@ -64,13 +64,13 @@ fn autosave_writes_the_catalog_in_the_background() -> anyhow::Result<()> {
     };
     assert_eq!(saved(&editor)?, 0.8);
     // A save before navigation waits for the one in flight, then saves.
-    *editor.document.edit.save_state_mut() = settled();
+    *editor.core.document.edit.save_state_mut() = settled();
     editor.autosave(&ctx);
-    editor.document.edit.setup_mut().exposure = 1.4;
-    editor.document.edit.save_state_mut().mark_changed();
+    editor.core.document.edit.setup_mut().exposure = 1.4;
+    editor.core.document.edit.save_state_mut().mark_changed();
     assert!(editor.flush());
     assert!(!editor.core.autosave.busy());
-    assert!(!editor.document.edit.save_state().needs_save());
+    assert!(!editor.core.document.edit.save_state().needs_save());
     assert_eq!(saved(&editor)?, 1.4);
     Ok(())
 }
@@ -84,6 +84,7 @@ fn an_autosave_tells_the_session_whether_or_not_the_document_takes_it() -> anyho
     let (_d, mut editor, ids) = crate::app::testing::editor_with_catalog(&["a.RAF"])?;
     let ctx = editor.context.clone();
     let path = editor
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -91,18 +92,26 @@ fn an_autosave_tells_the_session_whether_or_not_the_document_takes_it() -> anyho
         .unwrap()
         .path
         .clone();
-    editor.document.catalog_photo = Some(ids[0]);
-    editor.document.opened_at(path);
-    let revision = |editor: &Editor| editor.library.as_ref().unwrap().session.query_revision();
+    editor.core.document.catalog_photo = Some(ids[0]);
+    editor.core.document.opened_at(path);
+    let revision = |editor: &Editor| {
+        editor
+            .core
+            .library
+            .as_ref()
+            .unwrap()
+            .session
+            .query_revision()
+    };
     for taken in [true, false] {
-        editor.document.edit.setup_mut().exposure += 0.2;
-        *editor.document.edit.save_state_mut() = save_state::SaveState::Pending(
+        editor.core.document.edit.setup_mut().exposure += 0.2;
+        *editor.core.document.edit.save_state_mut() = save_state::SaveState::Pending(
             std::time::Instant::now() - std::time::Duration::from_secs(1),
         );
         editor.autosave(&ctx);
         assert!(editor.core.autosave.busy());
         if !taken {
-            editor.document.edit.save_state_mut().saved();
+            editor.core.document.edit.save_state_mut().saved();
         }
         let before = revision(&editor);
         while editor.core.autosave.busy() {
@@ -143,23 +152,24 @@ fn autosave_without_a_saver_fails_and_tries_again() -> anyhow::Result<()> {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(l));
-    editor.document.catalog_photo = Some(id);
-    editor.document.opened_at(photo.clone());
+    editor.set_library(l);
+    editor.core.document.catalog_photo = Some(id);
+    editor.core.document.opened_at(photo.clone());
     editor.core.autosave = crate::app::develop::autosave::Autosave::gone();
-    editor.document.edit.setup_mut().exposure = 0.8;
-    *editor.document.edit.save_state_mut() = save_state::SaveState::Pending(
+    editor.core.document.edit.setup_mut().exposure = 0.8;
+    *editor.core.document.edit.save_state_mut() = save_state::SaveState::Pending(
         std::time::Instant::now() - std::time::Duration::from_secs(1),
     );
     editor.autosave(&ctx);
     assert!(!editor.core.autosave.busy());
     assert!(matches!(
-        editor.document.edit.save_state(),
+        editor.core.document.edit.save_state(),
         save_state::SaveState::Failed { .. }
     ));
     // Once the Copy Name is let go, the retry saves.
-    editor.library.as_mut().unwrap().discard_drafts();
-    if let save_state::SaveState::Failed { retry_after, .. } = editor.document.edit.save_state_mut()
+    editor.library_host().unwrap().discard_drafts();
+    if let save_state::SaveState::Failed { retry_after, .. } =
+        editor.core.document.edit.save_state_mut()
     {
         *retry_after = std::time::Instant::now();
     }
@@ -168,8 +178,8 @@ fn autosave_without_a_saver_fails_and_tries_again() -> anyhow::Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(5));
         editor.autosave(&ctx);
     }
-    assert!(!editor.document.edit.save_state().needs_save());
-    let library = editor.library.as_ref().unwrap();
+    assert!(!editor.core.document.edit.save_state().needs_save());
+    let library = editor.core.library.as_ref().unwrap();
     let saved = library.session.catalog().load_edit(id, &photo)?.unwrap();
     assert_eq!(saved.recipe.exposure, 0.8);
     Ok(())

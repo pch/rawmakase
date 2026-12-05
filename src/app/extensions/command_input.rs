@@ -104,7 +104,7 @@ impl Editor {
         by: RunBy,
     ) -> crate::app::shell::commands::Result<()> {
         use crate::app::shell::commands::Error;
-        if self.module != Module::Develop || self.document.full().is_none() {
+        if self.core.module != Module::Develop || self.core.document.full().is_none() {
             return Err(Error::new("no_document", "Open a photo in Develop first"));
         }
         let lifecycle = self
@@ -128,7 +128,7 @@ impl Editor {
             title,
             kind,
             by,
-            load: self.document.load_id(),
+            load: self.core.document.load_id(),
             lifecycle,
             tools: self.view.tools_taken(),
             input: Collector::default(),
@@ -165,11 +165,11 @@ impl Editor {
         let Some(c) = &self.command_input else {
             return;
         };
-        let stale = self.module != Module::Develop
+        let stale = self.core.module != Module::Develop
             || !self.view.is(Tool::None)
             || self.view.tools_taken() != c.tools
-            || self.document.load_id() != c.load
-            || self.document.full().is_none()
+            || self.core.document.load_id() != c.load
+            || self.core.document.full().is_none()
             || self.core.extensions.lifecycle(&c.extension) != Some(c.lifecycle)
             || self.core.extensions.ready(&c.extension).is_err();
         if stale {
@@ -320,7 +320,7 @@ impl Editor {
         if self.command_input.is_none() {
             return false;
         }
-        let Some(im) = self.document.full().cloned() else {
+        let Some(im) = self.core.document.full().cloned() else {
             return true;
         };
         let recipe = self.effective_recipe();

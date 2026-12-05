@@ -24,7 +24,7 @@ fn catalog_metadata_keys_work_in_both_modules_without_zoom_or_dialog_edits() -> 
     let mut library = crate::app::library::Library::load(&path, ctx.clone())?;
     let ids: Vec<_> = library.session.photos().iter().map(|p| p.id).collect();
     library.select(Some(ids[0]));
-    e.library = Some(Box::new(library));
+    e.set_library(library);
     for (library_mode, key, expected_rating, expected_flag) in [
         (true, egui::Key::Num5, 5, 0),
         (true, egui::Key::P, 5, 1),
@@ -33,12 +33,12 @@ fn catalog_metadata_keys_work_in_both_modules_without_zoom_or_dialog_edits() -> 
         (false, egui::Key::U, 1, 0),
         (false, egui::Key::Num0, 0, 0),
     ] {
-        e.module = if library_mode {
+        e.core.module = if library_mode {
             Module::Library
         } else {
             Module::Develop
         };
-        e.document.catalog_photo = Some(ids[1]);
+        e.core.document.catalog_photo = Some(ids[1]);
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200., 800.))),
@@ -55,7 +55,7 @@ fn catalog_metadata_keys_work_in_both_modules_without_zoom_or_dialog_edits() -> 
         );
         output.textures_delta.clear();
         let id = ids[usize::from(!library_mode)];
-        let photo = e.library.as_ref().unwrap().photo(id).unwrap();
+        let photo = e.core.library.as_ref().unwrap().photo(id).unwrap();
         assert_eq!((photo.rating, photo.flag), (expected_rating, expected_flag));
         assert!(!e.view.zoom.on);
     }
@@ -74,8 +74,26 @@ fn catalog_metadata_keys_work_in_both_modules_without_zoom_or_dialog_edits() -> 
         |ui| e.draw(ui),
     );
     output.textures_delta.clear();
-    assert_eq!(e.library.as_ref().unwrap().photo(ids[1]).unwrap().rating, 0);
-    assert_eq!(e.library.as_ref().unwrap().photo(ids[0]).unwrap().rating, 5);
+    assert_eq!(
+        e.core
+            .library
+            .as_ref()
+            .unwrap()
+            .photo(ids[1])
+            .unwrap()
+            .rating,
+        0
+    );
+    assert_eq!(
+        e.core
+            .library
+            .as_ref()
+            .unwrap()
+            .photo(ids[0])
+            .unwrap()
+            .rating,
+        5
+    );
     let reopened = crate::catalog::Catalog::open(&path)?;
     assert_eq!(
         reopened
@@ -92,8 +110,8 @@ fn catalog_metadata_keys_work_in_both_modules_without_zoom_or_dialog_edits() -> 
 #[test]
 fn double_click_in_the_loupe_goes_back_to_the_grid() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
-    e.library.as_mut().unwrap().open_loupe();
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
+    e.library_host().unwrap().open_loupe();
     let ctx = e.context.clone();
     let at = Pos2::new(600., 300.);
     let click = |pressed| egui::Event::PointerButton {
@@ -120,9 +138,9 @@ fn double_click_in_the_loupe_goes_back_to_the_grid() -> anyhow::Result<()> {
     frame(&mut e, vec![click(true)], 0.2);
     frame(&mut e, vec![click(false)], 0.25);
     frame(&mut e, vec![], 0.3);
-    assert!(!e.library.as_ref().unwrap().loupe_open());
+    assert!(!e.core.library.as_ref().unwrap().loupe_open());
     // A click just before a double-click makes egui count a triple click.
-    e.library.as_mut().unwrap().open_loupe();
+    e.library_host().unwrap().open_loupe();
     for (pressed, time) in [
         (true, 1.0),
         (false, 1.05),
@@ -134,18 +152,18 @@ fn double_click_in_the_loupe_goes_back_to_the_grid() -> anyhow::Result<()> {
         frame(&mut e, vec![click(pressed)], time);
     }
     frame(&mut e, vec![], 1.5);
-    assert!(!e.library.as_ref().unwrap().loupe_open());
+    assert!(!e.core.library.as_ref().unwrap().loupe_open());
     Ok(())
 }
 
 #[test]
 fn preferences_double_click_does_not_close_the_developed_loupe() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
-    e.library.as_mut().unwrap().open_loupe();
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
+    e.library_host().unwrap().open_loupe();
     // Keep the online RAW on the Develop-backed Loupe path without decoding
     // the fixture or racing a background load.
-    e.document.catalog_photo = Some(ids[0]);
+    e.core.document.catalog_photo = Some(ids[0]);
     e.core.set_loupe_tried(Some(ids[0]));
     e.preferences.open = true;
     let ctx = e.context.clone();
@@ -173,7 +191,7 @@ fn preferences_double_click_does_not_close_the_developed_loupe() -> anyhow::Resu
         frame(&mut e, vec![click(pressed)], time);
     }
     assert!(e.preferences.open);
-    assert!(e.library.as_ref().unwrap().loupe_open());
+    assert!(e.core.library.as_ref().unwrap().loupe_open());
     // The same gesture still closes this Loupe once Preferences is gone.
     e.preferences.open = false;
     frame(&mut e, vec![], 1.0);
@@ -181,7 +199,7 @@ fn preferences_double_click_does_not_close_the_developed_loupe() -> anyhow::Resu
     for (pressed, time) in [(true, 1.1), (false, 1.15), (true, 1.2), (false, 1.25)] {
         frame(&mut e, vec![click(pressed)], time);
     }
-    assert!(!e.library.as_ref().unwrap().loupe_open());
+    assert!(!e.core.library.as_ref().unwrap().loupe_open());
     Ok(())
 }
 
@@ -193,9 +211,9 @@ fn preferences_double_click_does_not_close_the_developed_loupe() -> anyhow::Resu
 fn a_double_click_not_on_the_photo_after_a_spent_release_keeps_the_loupe() -> anyhow::Result<()> {
     for over_preferences in [true, false] {
         let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-        e.library.as_mut().unwrap().select(Some(ids[0]));
-        e.library.as_mut().unwrap().open_loupe();
-        e.document.catalog_photo = Some(ids[0]);
+        e.core.library.as_mut().unwrap().select(Some(ids[0]));
+        e.library_host().unwrap().open_loupe();
+        e.core.document.catalog_photo = Some(ids[0]);
         e.core.set_loupe_tried(Some(ids[0]));
         let ctx = e.context.clone();
         // A photo shown, so the viewport follows the spent press.
@@ -233,7 +251,7 @@ fn a_double_click_not_on_the_photo_after_a_spent_release_keeps_the_loupe() -> an
         // As a key leaving Masking with the gradient's press held does.
         e.view.masking.spent.spend_held();
         frame(&mut e, vec![button(primary, false)], 10.1);
-        assert!(e.library.as_ref().unwrap().loupe_open());
+        assert!(e.core.library.as_ref().unwrap().loupe_open());
         let clicked = if over_preferences {
             primary
         } else {
@@ -243,7 +261,7 @@ fn a_double_click_not_on_the_photo_after_a_spent_release_keeps_the_loupe() -> an
             frame(&mut e, vec![button(clicked, pressed)], time);
         }
         assert!(
-            e.library.as_ref().unwrap().loupe_open(),
+            e.core.library.as_ref().unwrap().loupe_open(),
             "{clicked:?}, Preferences open: {over_preferences}"
         );
     }
@@ -255,13 +273,13 @@ fn a_double_click_not_on_the_photo_after_a_spent_release_keeps_the_loupe() -> an
 fn developed_loupe() -> anyhow::Result<(tempfile::TempDir, Editor)> {
     use crate::camera_data::Metadata;
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
-    e.library.as_mut().unwrap().open_loupe();
-    e.document.catalog_photo = Some(ids[0]);
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
+    e.library_host().unwrap().open_loupe();
+    e.core.document.catalog_photo = Some(ids[0]);
     e.core.set_loupe_tried(Some(ids[0]));
     // The photo's facts without a decoded image: no render runs, so only
     // the textures set here are ever drawn.
-    e.document.metadata = Some(Metadata {
+    e.core.document.metadata = Some(Metadata {
         width: 400,
         height: 400,
         wb: [1.; 3],
@@ -315,19 +333,19 @@ fn a_click_counted_around_a_spent_release_is_that_frames_only() -> anyhow::Resul
         editor_frame_at(&mut e, vec![primary_at(at, pressed)], time);
     }
     assert!(
-        !e.library.as_ref().unwrap().loupe_open(),
+        !e.core.library.as_ref().unwrap().loupe_open(),
         "the double-click goes back to the grid"
     );
     editor_frame_at(&mut e, vec![], 10.4);
     // Much later, the Loupe again, its photo not drawn yet: neither the
     // whole photo nor the zoomed-in region the click before left. It isn't
     // loaded again, which would start the photo's tools afresh.
-    e.library.as_mut().unwrap().open_loupe();
-    e.core.set_loupe_tried(e.document.catalog_photo);
+    e.library_host().unwrap().open_loupe();
+    e.core.set_loupe_tried(e.core.document.catalog_photo);
     e.preview.texture = None;
     e.preview.region = None;
     editor_frame_at(&mut e, vec![], 60.0);
-    assert!(e.library.as_ref().unwrap().loupe_open());
+    assert!(e.core.library.as_ref().unwrap().loupe_open());
     editor_frame_at(&mut e, vec![primary_at(at, true)], 60.1);
     editor_frame_at(&mut e, vec![primary_at(at, false)], 60.15);
     assert!(
@@ -335,7 +353,7 @@ fn a_click_counted_around_a_spent_release_is_that_frames_only() -> anyhow::Resul
         "still not drawn"
     );
     assert!(
-        e.library.as_ref().unwrap().loupe_open(),
+        e.core.library.as_ref().unwrap().loupe_open(),
         "a single click keeps it"
     );
     Ok(())
@@ -353,37 +371,44 @@ fn a_spent_release_right_after_a_click_is_no_double_click() -> anyhow::Result<()
     editor_frame_at(&mut e, vec![primary_at(at, true)], 10.15);
     e.view.masking.spent.spend_held();
     editor_frame_at(&mut e, vec![primary_at(at, false)], 10.2);
-    assert!(e.library.as_ref().unwrap().loupe_open());
+    assert!(e.core.library.as_ref().unwrap().loupe_open());
     Ok(())
 }
 
 #[test]
 fn quick_collection_toggles_shows_clears_and_undoes() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.select(Some(ids[0]));
     library.select_range_to(ids[1]);
     press(&mut e, egui::Key::B, egui::Modifiers::NONE);
     press(&mut e, egui::Key::B, egui::Modifiers::COMMAND);
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert_eq!(library.shown(), ids[..2]);
     assert_eq!(library.source_name(), "Quick Collection");
     // B again on photos all in it takes them out.
     press(&mut e, egui::Key::B, egui::Modifiers::NONE);
-    assert!(e.library.as_ref().unwrap().shown().is_empty());
+    assert!(e.core.library.as_ref().unwrap().shown().is_empty());
     e.undo();
-    assert_eq!(e.library.as_ref().unwrap().shown(), ids[..2]);
+    assert_eq!(e.core.library.as_ref().unwrap().shown(), ids[..2]);
     press(
         &mut e,
         egui::Key::B,
         egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
     );
-    assert!(e.library.as_ref().unwrap().shown().is_empty());
+    assert!(e.core.library.as_ref().unwrap().shown().is_empty());
     e.undo();
-    assert_eq!(e.library.as_ref().unwrap().shown(), ids[..2]);
+    assert_eq!(e.core.library.as_ref().unwrap().shown(), ids[..2]);
     // Kept in the catalog.
-    let reopened =
-        crate::catalog::Catalog::open(e.library.as_ref().unwrap().session.catalog().location())?;
+    let reopened = crate::catalog::Catalog::open(
+        e.core
+            .library
+            .as_ref()
+            .unwrap()
+            .session
+            .catalog()
+            .location(),
+    )?;
     let quick = reopened
         .collections()?
         .into_iter()
@@ -450,16 +475,16 @@ fn shift_cmd_c_and_v_reach_develop_though_winit_reads_them_as_the_clipboard() {
     // The C, with its modifiers gone by the frame's end, is not Crop's.
     assert!(editor.view.tool() == crate::app::develop::state::Tool::None);
     editor.close_copy_dialog(crate::app::develop::settings_transfer::CopyChoice::Confirm);
-    let copied = editor.document.edit.recipe().exposure;
-    editor.document.edit.setup_mut().exposure = copied + 1.5;
+    let copied = editor.core.document.edit.recipe().exposure;
+    editor.core.document.edit.setup_mut().exposure = copied + 1.5;
     frame(&mut editor, egui::Event::Paste("text".into()), shift);
     assert_eq!(
-        editor.document.edit.recipe().exposure,
+        editor.core.document.edit.recipe().exposure,
         copied,
         "Shift+Cmd+V pastes"
     );
     // With no text on the system clipboard egui-winit sends the key itself.
-    editor.document.edit.setup_mut().exposure = copied + 1.5;
+    editor.core.document.edit.setup_mut().exposure = copied + 1.5;
     frame(
         &mut editor,
         egui::Event::Key {
@@ -472,13 +497,13 @@ fn shift_cmd_c_and_v_reach_develop_though_winit_reads_them_as_the_clipboard() {
         shift,
     );
     assert_eq!(
-        editor.document.edit.recipe().exposure,
+        editor.core.document.edit.recipe().exposure,
         copied,
         "Shift+Cmd+V pastes with an image or nothing on the clipboard"
     );
     // Plain Cmd+V arrives as a key then too. It stays the text fields': it
     // neither pastes the settings nor is V's Black & White.
-    editor.document.edit.setup_mut().exposure = copied + 1.5;
+    editor.core.document.edit.setup_mut().exposure = copied + 1.5;
     frame(
         &mut editor,
         egui::Event::Key {
@@ -490,12 +515,12 @@ fn shift_cmd_c_and_v_reach_develop_though_winit_reads_them_as_the_clipboard() {
         },
         egui::Modifiers::COMMAND,
     );
-    assert_eq!(editor.document.edit.recipe().exposure, copied + 1.5);
-    assert!(!editor.document.edit.recipe().effects.monochrome);
+    assert_eq!(editor.core.document.edit.recipe().exposure, copied + 1.5);
+    assert!(!editor.core.document.edit.recipe().effects.monochrome);
     // Not V: no Black & White, even with nothing copied to paste.
     editor.core.clipboard = None;
     frame(&mut editor, egui::Event::Paste("text".into()), shift);
-    assert!(!editor.document.edit.recipe().effects.monochrome);
+    assert!(!editor.core.document.edit.recipe().effects.monochrome);
     // Plain Cmd+C stays the clipboard's: no Copy Settings.
     frame(&mut editor, egui::Event::Copy, egui::Modifiers::COMMAND);
     assert!(editor.modal.is_none());
@@ -510,10 +535,10 @@ fn shots_of_the_reference_card_in_develop() {
         "reference-card-develop-slider",
         egui::vec2(1300., 1000.),
         |e, ctx| {
-            e.module = Module::Develop;
+            e.core.module = Module::Develop;
             e.onboarding.visible = false;
-            e.document.metadata = Some(blue_image().metadata.clone());
-            e.document.set_image(blue_image());
+            e.core.document.metadata = Some(blue_image().metadata.clone());
+            e.core.document.set_image(blue_image());
             e.view.shortcuts = true;
             ctx.data_mut(|d| {
                 d.insert_temp(

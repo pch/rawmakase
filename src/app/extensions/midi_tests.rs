@@ -163,8 +163,9 @@ fn editor(dir: &Path) -> (Editor, Vec<PhotoId>) {
         wb: [1.; 3],
         ..Default::default()
     };
-    e.document.metadata = Some(metadata.clone());
-    e.document
+    e.core.document.metadata = Some(metadata.clone());
+    e.core
+        .document
         .set_image(Arc::new(crate::camera_data::CameraImage {
             recovered: Default::default(),
             width: 12,
@@ -192,8 +193,8 @@ fn editor(dir: &Path) -> (Editor, Vec<PhotoId>) {
     for _ in 1..4 {
         ids.push(library.navigate(*ids.last().unwrap(), 1).unwrap());
     }
-    e.library = Some(Box::new(library));
-    e.module = Module::Develop;
+    e.set_library(library);
+    e.core.module = Module::Develop;
     (e, ids)
 }
 
@@ -246,7 +247,7 @@ fn connected(e: &Editor, device: &str, epoch: u64) -> bool {
 }
 
 fn exposure(e: &Editor) -> f32 {
-    e.document.edit.recipe().exposure
+    e.core.document.edit.recipe().exposure
 }
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 1e-4
@@ -344,12 +345,12 @@ fn devices_drive_the_editor_through_the_midi_program() {
     // The photo dial does nothing in the Library grid, and that tick counts
     // for nothing: the first tick in the Loupe moves, then one per detent of
     // two.
-    e.module = Module::Library;
-    let selected = |e: &Editor| e.library.as_ref().unwrap().selected();
+    e.core.module = Module::Library;
+    let selected = |e: &Editor| e.core.library.as_ref().unwrap().selected();
     send(&inputs, "a", &["b0 30 01"]);
     pump_for(&mut e, Duration::from_millis(250));
     assert_eq!(selected(&e), Some(photos[0]), "the grid ignores the dial");
-    e.library.as_mut().unwrap().open_loupe();
+    e.library_host().unwrap().open_loupe();
     send(&inputs, "a", &["b0 30 01"]);
     pump(&mut e, "the first Loupe tick", |e| {
         selected(e) == Some(photos[1])
@@ -362,7 +363,7 @@ fn devices_drive_the_editor_through_the_midi_program() {
     // A gesture, then input queued behind a disconnection and a
     // reconnection: none of it runs, the gesture and the held Shift end.
     // Exposure is at the top of its slider: the dials turn it down.
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     let before = exposure(&e);
     send(&inputs, "a", &["b0 21 7f"]);
     pump(&mut e, "a turn", |e| exposure(e) < before);
@@ -760,7 +761,7 @@ fn end_device_gesture_finishes_open_history_gesture() {
 
     let dir = tempfile::tempdir().unwrap();
     let (mut e, _) = editor(dir.path());
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     let ctx = e.context.clone();
     let source = Source::Device {
         session: 1,
@@ -778,14 +779,14 @@ fn end_device_gesture_finishes_open_history_gesture() {
     .unwrap();
     assert!(e.core.automation.has_turn());
     assert!(
-        e.document.edit.history().in_gesture(),
+        e.core.document.edit.history().in_gesture(),
         "dial turn should open a History gesture"
     );
     // Device 1/1/1 is not current in the inert host, matching a disconnect.
     e.extensions_poll(Instant::now());
     assert!(!e.core.automation.has_turn());
     assert!(
-        !e.document.edit.history().in_gesture(),
+        !e.core.document.edit.history().in_gesture(),
         "ending a disconnected device's turn must also finish the History gesture"
     );
 }

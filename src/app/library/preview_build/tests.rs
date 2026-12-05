@@ -106,7 +106,14 @@ fn editor(names: &[&str]) -> (tempfile::TempDir, Editor, Vec<PhotoId>, PathBuf) 
     (dir, e, ids, cache)
 }
 fn path_of(e: &Editor, id: PhotoId) -> PathBuf {
-    e.library.as_ref().unwrap().photo(id).unwrap().path.clone()
+    e.core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(id)
+        .unwrap()
+        .path
+        .clone()
 }
 /// Polls until every build asked for has ended.
 fn settle(e: &mut Editor) {
@@ -130,6 +137,7 @@ fn settle(e: &mut Editor) {
 }
 fn identity_of(e: &Editor, id: PhotoId) -> String {
     let record = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -141,7 +149,7 @@ fn identity_of(e: &Editor, id: PhotoId) -> String {
         &record,
         e.core.raw_defaults(),
         e.core.profile_library(),
-        e.session.demosaic,
+        e.core.session.demosaic,
     )
 }
 fn fresh(cache: &Path, e: &Editor, id: PhotoId) -> bool {
@@ -161,7 +169,8 @@ fn save_edit(e: &mut Editor, id: PhotoId, exposure: f32) {
         exposure,
         ..Default::default()
     };
-    e.library
+    e.core
+        .library
         .as_mut()
         .unwrap()
         .session
@@ -316,7 +325,7 @@ fn another_catalog_cancels_the_build_and_drops_its_result() {
     e.build_previews(&ids, PreviewKind::Standard).unwrap();
     wait_started(&path);
     let (_other_dir, other, _) = editor_with_catalog(&["x.ARW"]).unwrap();
-    e.library = other.library;
+    e.core.library = other.core.library;
     settle(&mut e);
     assert!(
         !PreviewCache::open(&cache)
@@ -328,13 +337,13 @@ fn another_catalog_cancels_the_build_and_drops_its_result() {
 
 /// The grid's texture for the photo, by id, to tell which image it shows.
 fn shown(e: &Editor, id: PhotoId) -> Option<egui::TextureId> {
-    e.library.as_ref().unwrap().thumbnail(id).map(|t| t.id())
+    e.library_host_ref().unwrap().thumbnail(id).map(|t| t.id())
 }
 /// A photo with a saved edit that the grid shows rendered by Develop.
 fn edited_in_grid(e: &mut Editor, id: PhotoId) {
     save_edit(e, id, 0.5);
     let ctx = e.context.clone();
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     let rendered = crate::storage::Identity::read(&library.photo(id).unwrap().path).ok();
     library.update_edited(
         id,
@@ -345,7 +354,7 @@ fn edited_in_grid(e: &mut Editor, id: PhotoId) {
         image::RgbImage::new(4, 4),
         &Default::default(),
     );
-    library.sync_textures(&ctx);
+    e.library_host().unwrap().sync_textures(&ctx);
 }
 
 #[test]
@@ -393,6 +402,7 @@ fn a_removed_copy_takes_its_requests_and_waiting_builds_along() {
     let (_dir, mut e, ids, cache) = editor(&["slow-copy.ARW"]);
     let master = ids[0];
     let copy = e
+        .core
         .library
         .as_mut()
         .unwrap()
@@ -400,6 +410,7 @@ fn a_removed_copy_takes_its_requests_and_waiting_builds_along() {
         .unwrap()
         .value;
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -429,6 +440,7 @@ fn a_removed_copy_takes_its_requests_and_waiting_builds_along() {
     );
     // A new copy given the removed one's id starts without its request.
     let again = e
+        .core
         .library
         .as_mut()
         .unwrap()
@@ -446,6 +458,7 @@ fn a_removed_copy_takes_its_requests_and_waiting_builds_along() {
 fn discarding_drops_rows_and_requests_of_every_kind() {
     let (_dir, mut e, ids, cache) = editor(&["photo.ARW"]);
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -797,7 +810,7 @@ fn a_build_on_the_gpu_matches_the_cpu_standard_and_one_to_one() {
 fn the_command_builds_what_the_menu_would() {
     use crate::app::shell::commands::{Command, Operation, Outcome as Reply};
     let (_dir, mut e, ids, _) = editor(&["a.ARW", "b.ARW", "c.JPG"]);
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.select(Some(ids[0]));
     library.select_range_to(ids[2]);
     assert_eq!(e.preview_command_scope(), ids);
@@ -844,6 +857,7 @@ fn upkeep_asked_for_before_exit_still_happens() {
     let waited = e.exit_within(Duration::from_secs(3));
     assert_eq!(waited.detached, 0);
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -936,6 +950,7 @@ fn another_copy_or_catalog_of_the_same_file_does_not_inherit_requests() {
     let master = ids[0];
     let path = path_of(&e, master);
     let copy = e
+        .core
         .library
         .as_mut()
         .unwrap()
@@ -955,11 +970,11 @@ fn another_copy_or_catalog_of_the_same_file_does_not_inherit_requests() {
         .unwrap();
     let library = crate::app::library::Library::load(&other, e.context.clone()).unwrap();
     let there = library.session.photos()[0].id;
-    e.document.reset(None);
-    e.library = Some(Box::new(library));
+    e.core.document.reset(None);
+    e.set_library(library);
     open(&mut e, there);
     save_edit(&mut e, there, 2.);
-    e.document.catalog_photo = Some(there);
+    e.core.document.catalog_photo = Some(there);
     e.refresh_previews(&[there]);
     wait_renders(&path, 1);
 }
@@ -1023,6 +1038,7 @@ fn one_to_one_previews_build_at_full_size_and_discard_on_their_own() {
     }
     assert!(has(PreviewKind::Standard));
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -1096,7 +1112,7 @@ fn a_one_to_one_preview_asked_for_is_built_again_after_an_edit() {
 fn the_command_builds_one_to_one_previews_too() {
     use crate::app::shell::commands::{Command, Operation, Outcome as Reply};
     let (_dir, mut e, ids, _) = editor(&["a.ARW"]);
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     let ctx = e.context.clone();
     let reply = e
         .execute_command(
@@ -1237,6 +1253,7 @@ fn a_build_keeps_its_request_through_an_expiry_while_it_waited() {
     let (_dir, mut e, ids, cache) = editor(&["a.ARW"]);
     let path = path_of(&e, ids[0]);
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()

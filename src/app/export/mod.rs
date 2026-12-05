@@ -319,9 +319,9 @@ impl Editor {
     /// and returns `None` when there is nothing to export, or the open photo is
     /// among them and its edit is not final yet.
     fn export_scope(&mut self) -> Option<Scope> {
-        let open = self.document.catalog_photo;
-        let ids = match &self.library {
-            Some(l) if self.module == Module::Library => l.selected_photos(),
+        let open = self.core.document.catalog_photo;
+        let ids = match &self.core.library {
+            Some(l) if self.core.module == Module::Library => l.selected_photos(),
             Some(l) => match open {
                 Some(open) if l.is_selected(open) => l.selected_photos(),
                 Some(open) => vec![open],
@@ -334,10 +334,10 @@ impl Editor {
     /// [`Self::export_scope`] for these catalog photos; with none, the photo
     /// open without a catalog, if any.
     fn export_scope_of(&mut self, ids: Vec<PhotoId>) -> Option<Scope> {
-        let open = self.document.catalog_photo;
-        let shown = self.document.path.is_some() && self.document.full().is_some();
+        let open = self.core.document.catalog_photo;
+        let shown = self.core.document.path.is_some() && self.core.document.full().is_some();
         let mut scope = Scope::default();
-        match &self.library {
+        match &self.core.library {
             Some(l) if !ids.is_empty() => {
                 for id in ids {
                     let Some(photo) = l.photo(id) else {
@@ -367,7 +367,7 @@ impl Editor {
             }
             // A photo opened without a catalog, still where it was opened from.
             _ if shown && open.is_none() => {
-                let source = self.document.path.clone().unwrap_or_default();
+                let source = self.core.document.path.clone().unwrap_or_default();
                 if !source.is_file() {
                     self.core
                         .messages
@@ -419,7 +419,7 @@ impl Editor {
         // What the names are made from, as the catalog has it now, in one
         // reading: the Example and the files named agree whatever changes.
         let ids: Vec<PhotoId> = scope.photos.iter().filter_map(|p| p.id).collect();
-        if let Some(l) = &self.library
+        if let Some(l) = &self.core.library
             && !ids.is_empty()
         {
             match l.session.catalog().name_fields(&ids) {
@@ -479,7 +479,7 @@ impl Editor {
                     .collect();
                 self.exports
                     .read
-                    .start(photos, self.tx.clone(), self.core.wake.clone());
+                    .start(photos, self.core.tx.clone(), self.core.wake.clone());
                 true
             }
             Status::Reading { .. } => true,
@@ -622,7 +622,7 @@ impl Editor {
     /// Why the open photo's edit is not final yet, if it is not: what it shows
     /// would not be what is exported.
     pub(in crate::app) fn open_photo_unready(&self) -> Option<&'static str> {
-        let d = &self.document;
+        let d = &self.core.document;
         if d.metadata.is_none() || d.full().is_none() {
             Some("it is still loading")
         } else if d.pending_lightroom.is_some() {
@@ -652,10 +652,11 @@ impl Editor {
     /// The open photo as it is now, with its catalog rating, label and keywords.
     pub(in crate::app) fn export_photo(&mut self) -> Option<Photo> {
         let catalog = self
+            .core
             .document
             .catalog_photo
-            .and_then(|id| self.library.as_ref()?.photo(id));
-        let values = match (catalog, self.library.as_ref()) {
+            .and_then(|id| self.core.library.as_ref()?.photo(id));
+        let values = match (catalog, self.core.library.as_ref()) {
             (Some(p), Some(library)) => {
                 let read = library
                     .session
@@ -688,17 +689,17 @@ impl Editor {
             }
         };
         Some(Photo {
-            image: self.document.full()?.clone(),
-            source: self.document.path.clone()?,
-            recipe: self.document.edit.recipe().clone(),
+            image: self.core.document.full()?.clone(),
+            source: self.core.document.path.clone()?,
+            recipe: self.core.document.edit.recipe().clone(),
             values,
             watermark: None,
             watermarks: self.watermarks(),
-            demosaic: self.session.demosaic,
+            demosaic: self.core.session.demosaic,
             cache: Some(self.core.libraries.decoded.clone()),
             lenses: self.core.libraries.lenses.clone(),
             ai: self.ai_service(),
-            file: self.document.image_file.clone(),
+            file: self.core.document.image_file.clone(),
         })
     }
 
@@ -761,7 +762,7 @@ impl Editor {
     /// The scope's photos as the catalog has them now, read in one transaction.
     fn batch_photos(&self, scope: &Scope, unsaved: bool) -> anyhow::Result<Vec<BatchPhoto>> {
         let ids: Vec<PhotoId> = scope.photos.iter().filter_map(|p| p.id).collect();
-        let (mut records, mut uuids) = match &self.library {
+        let (mut records, mut uuids) = match &self.core.library {
             Some(l) if !ids.is_empty() => {
                 let catalog = l.session.catalog();
                 (
@@ -796,9 +797,9 @@ impl Editor {
                 photo.place = Some((chosen.place, scope.chosen));
                 if chosen.open {
                     photo.edit = Edit::Shown {
-                        recipe: Box::new(self.document.edit.recipe().clone()),
+                        recipe: Box::new(self.core.document.edit.recipe().clone()),
                         unsaved,
-                        file: self.document.file.clone(),
+                        file: self.core.document.file.clone(),
                     };
                 }
                 photo
@@ -875,7 +876,7 @@ impl Editor {
             settings: pending.settings,
             defaults: self.core.raw_defaults().clone(),
             watermark: pending.watermark,
-            demosaic: self.session.demosaic,
+            demosaic: self.core.session.demosaic,
             cache: self.core.libraries.decoded.clone(),
             lenses: self.core.libraries.lenses.clone(),
             profiles: self.core.libraries.profiles.clone(),
@@ -955,7 +956,7 @@ impl Editor {
     /// The export queue, started with the first export, rendering through the
     /// backend preview builds share.
     fn export_queue(&mut self) -> &Queue {
-        let (tx, ctx) = (self.tx.clone(), self.context.clone());
+        let (tx, ctx) = (self.core.tx.clone(), self.context.clone());
         let repaint = self.context.clone();
         let backend = self.core.export_backend().clone();
         self.exports.queue.get_or_insert_with(|| {

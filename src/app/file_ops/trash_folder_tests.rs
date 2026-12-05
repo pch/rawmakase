@@ -95,7 +95,8 @@ fn confirmed_the_folder_goes_and_the_library_leaves_it() -> anyhow::Result<()> {
     let (a, keep) = (photo(&e, &d, "trip/a.RAF"), photo(&e, &d, "keep.RAF"));
     let r = root(&e);
     // The Library shows the folder put in the Trash.
-    e.library
+    e.core
+        .library
         .as_mut()
         .unwrap()
         .click_folder_for_tests(&format!("root:{r}/trip/sub"));
@@ -110,12 +111,12 @@ fn confirmed_the_folder_goes_and_the_library_leaves_it() -> anyhow::Result<()> {
     );
     assert!(trash.join("trip/sub/b.RAF").is_file());
     assert!(!d.path().join("photos/trip").exists());
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert!(library.photo(a).is_none());
     assert!(library.photo(keep).is_some());
     assert_eq!(folder(&e, "trip"), None);
     assert_eq!(
-        e.library.as_ref().unwrap().source_key(),
+        e.core.library.as_ref().unwrap().source_key(),
         format!("root:{r}"),
         "the selection goes to the folder it was in"
     );
@@ -178,9 +179,10 @@ fn a_root_is_refused_and_an_emptied_root_can_be_removed() -> anyhow::Result<()> 
     settle(&mut e);
     assert!(!d.path().join("photos/2024").exists());
     // The root stays, with nothing in the catalog, and goes when asked.
-    assert_eq!(e.library.as_ref().unwrap().session.roots().len(), 1);
+    assert_eq!(e.core.library.as_ref().unwrap().session.roots().len(), 1);
     e.remove_folders(&crate::app::library::FolderRemoval {
         catalog: e
+            .core
             .library
             .as_ref()
             .unwrap()
@@ -194,7 +196,7 @@ fn a_root_is_refused_and_an_emptied_root_can_be_removed() -> anyhow::Result<()> 
         empty_root: Some(r),
         exported: None,
     });
-    assert!(e.library.as_ref().unwrap().session.roots().is_empty());
+    assert!(e.core.library.as_ref().unwrap().session.roots().is_empty());
     assert!(d.path().join("photos").is_dir(), "its folder stays");
     assert!(
         e.core
@@ -213,7 +215,8 @@ fn delete_after_clicking_a_folder_asks_about_the_selected_photos_never_the_folde
     let (d, mut e, _trash) = editor(&["keep.RAF", "trip/a.RAF", "trip/b.RAF"])?;
     let a = photo(&e, &d, "trip/a.RAF");
     let r = root(&e);
-    e.library
+    e.core
+        .library
         .as_mut()
         .unwrap()
         .click_folder_for_tests(&format!("root:{r}/trip"));

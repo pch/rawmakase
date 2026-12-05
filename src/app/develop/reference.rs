@@ -142,7 +142,7 @@ impl ReferenceView {
 impl Editor {
     /// Reference View is shown: its panel is open beside the photo, in Develop.
     pub(in crate::app) fn reference_view(&self) -> bool {
-        self.reference.open && self.module == crate::app::Module::Develop
+        self.reference.open && self.core.module == crate::app::Module::Develop
     }
     /// Shift+R: opens Reference View in its last layout, or closes it.
     pub(in crate::app) fn toggle_reference_view(&mut self) {
@@ -187,11 +187,11 @@ impl Editor {
                 [side.image.width, side.image.height],
             );
         }
-        let stand_in = self
-            .reference
-            .photo
-            .and_then(|id| self.library.as_ref()?.thumbnail(id))
-            .map(|texture| texture.size_vec2());
+        let stand_in = self.reference.photo.and_then(|id| {
+            self.library_host_ref()?
+                .thumbnail(id)
+                .map(|t| t.size_vec2())
+        });
         match stand_in {
             Some(size) => (size, [0, 0]),
             None => (Vec2::new(3., 2.), [0, 0]),
@@ -201,9 +201,10 @@ impl Editor {
     /// it on the Reference panel or Set as Reference Photo does.
     pub(in crate::app) fn set_reference(&mut self, id: PhotoId) {
         let source = self
+            .core
             .library
             .as_ref()
-            .and_then(|l| l.develop_source(id, self.session.demosaic));
+            .and_then(|l| l.develop_source(id, self.core.session.demosaic));
         let Some(source) = source else {
             return;
         };
@@ -228,7 +229,7 @@ impl Editor {
         let Some(id) = self.reference.photo else {
             return;
         };
-        if self.document.catalog_photo == Some(id) {
+        if self.core.document.catalog_photo == Some(id) {
             // Shown live: open, so whatever kept it from loading is past, and a
             // load still running for it can only bring back a stale error.
             self.reference.error = None;
@@ -236,9 +237,10 @@ impl Editor {
             return;
         }
         let source = self
+            .core
             .library
             .as_ref()
-            .and_then(|l| l.develop_source(id, self.session.demosaic));
+            .and_then(|l| l.develop_source(id, self.core.session.demosaic));
         let source = match source {
             // No longer in the catalog, e.g. a virtual copy removed.
             None => return self.clear_reference(),
@@ -272,7 +274,7 @@ impl Editor {
             path: source.path,
             edit: source.edit,
             cancel,
-            demosaic: self.session.demosaic,
+            demosaic: self.core.session.demosaic,
         });
     }
     /// Develops the reference photo again even when its edit and file are as they
@@ -328,12 +330,12 @@ impl Editor {
         let id = self.reference.photo?;
         // The photo being edited, live, once it is decoded; until then, as it was
         // last developed as the reference.
-        if self.document.catalog_photo == Some(id)
-            && let Some(image) = self.document.full()
+        if self.core.document.catalog_photo == Some(id)
+            && let Some(image) = self.core.document.full()
         {
             return Some(ReferenceSide {
                 image: image.clone(),
-                recipe: self.document.edit.recipe().clone(),
+                recipe: self.core.document.edit.recipe().clone(),
             });
         }
         let loaded = self.reference.loaded.as_ref().filter(|l| l.photo == id)?;
@@ -588,7 +590,8 @@ impl Editor {
     }
     /// The reference's Library preview, fitted, while it is developed.
     fn reference_stand_in(&self, ui: &egui::Ui, pane: Pane, id: PhotoId) {
-        let texture = self.library.as_ref().and_then(|l| l.thumbnail(id));
+        let host = self.library_host_ref();
+        let texture = host.as_ref().and_then(|l| l.thumbnail(id));
         if let Some(texture) = texture {
             let size = texture.size_vec2();
             let k = (pane.area.width() / size.x).min(pane.area.height() / size.y);
@@ -750,9 +753,9 @@ mod tests {
             crate::app::preferences::session::Session::default(),
             None,
         );
-        editor.library = Some(Box::new(library));
-        editor.document.catalog_photo = Some(open);
-        editor.document.opened_at(photos.join("a.dng"));
+        editor.set_library(library);
+        editor.core.document.catalog_photo = Some(open);
+        editor.core.document.opened_at(photos.join("a.dng"));
         editor.view.viewport = eframe::egui::Vec2::new(200., 150.);
         Ok(Fixture {
             _dir: dir,
@@ -769,7 +772,11 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "reference not developed"
             );
-            match editor.rx.recv_timeout(std::time::Duration::from_secs(60)) {
+            match editor
+                .core
+                .rx
+                .recv_timeout(std::time::Duration::from_secs(60))
+            {
                 Ok(Event::Reference { ticket, result }) => editor.reference_ready(ticket, result),
                 Ok(_) => {}
                 Err(e) => panic!("{e}"),
@@ -795,23 +802,23 @@ mod tests {
         let side = editor.reference_side().unwrap();
         assert_eq!(side.recipe.exposure, 1.5);
         // Editing changes the Active photo, never the reference.
-        editor.document.edit.setup_mut().exposure = -0.5;
+        editor.core.document.edit.setup_mut().exposure = -0.5;
         assert_eq!(editor.reference_side().unwrap().recipe.exposure, 1.5);
         // The reference renders in its own lane, from its own photo.
         editor.schedule_sides();
         assert!(editor.preview.reference.task.is_running());
         // Opening the reference photo itself keeps it, shown live as it is edited.
         let image = editor.reference_side().unwrap().image;
-        editor.document.reset(Some(other));
-        editor.document.set_image(image);
+        editor.core.document.reset(Some(other));
+        editor.core.document.set_image(image);
         editor.load_reference();
         assert!(!editor.reference.loading());
-        editor.document.edit.setup_mut().exposure = 0.25;
+        editor.core.document.edit.setup_mut().exposure = 0.25;
         assert_eq!(editor.reference_side().unwrap().recipe.exposure, 0.25);
-        editor.document.reset(Some(open));
+        editor.core.document.reset(Some(open));
         assert_eq!(editor.reference_side().unwrap().recipe.exposure, 1.5);
         // An edit saved to it since develops it again.
-        let library = editor.library.as_mut().unwrap();
+        let library = editor.core.library.as_mut().unwrap();
         let path = library.photo(other).unwrap().path.clone();
         let edit = Recipe {
             exposure: -1.,
@@ -841,7 +848,7 @@ mod tests {
         let editor = &mut fixture.editor;
         editor.set_reference(other);
         assert!(editor.reference.loading());
-        editor.document.reset(Some(other));
+        editor.core.document.reset(Some(other));
         editor.reload_reference();
         assert!(!editor.reference.loading(), "still loading");
         Ok(())
@@ -865,7 +872,7 @@ mod tests {
         editor.develop_catalog_photo(other);
         assert!(!editor.reference.loading());
         editor.reference_ready(stale, Err("stale".into()));
-        assert_eq!(editor.document.catalog_photo, Some(other));
+        assert_eq!(editor.core.document.catalog_photo, Some(other));
         assert!(editor.preview.reference.texture.is_some());
         // Open now, it can't be offline; until it decodes, it shows as developed.
         assert_eq!(editor.reference.error, None);
@@ -887,7 +894,7 @@ mod tests {
         let (open, other) = (fixture.open, fixture.other);
         let editor = &mut fixture.editor;
         // An unedited reference follows the raw defaults, as Develop does.
-        editor.document.reset(Some(other));
+        editor.core.document.reset(Some(other));
         editor.set_reference(open);
         wait_for_reference(editor);
         editor.set_raw_defaults(crate::raw_defaults::RawDefaults {
@@ -898,11 +905,12 @@ mod tests {
         wait_for_reference(editor);
         // A saved edit is checked as Develop checks it: once the file is replaced,
         // the edit is protected and the reference shows the defaults.
-        editor.document.reset(Some(open));
+        editor.core.document.reset(Some(open));
         editor.set_reference(other);
         wait_for_reference(editor);
         assert_eq!(editor.reference_side().unwrap().recipe.exposure, 1.5);
         let path = editor
+            .core
             .library
             .as_ref()
             .unwrap()
@@ -932,6 +940,7 @@ mod tests {
         assert_eq!(editor.reference_side().unwrap().recipe.exposure, 0.);
         // A virtual copy as the reference goes when the copy is removed.
         let copy = editor
+            .core
             .library
             .as_mut()
             .unwrap()
@@ -996,13 +1005,13 @@ mod tests {
         assert!(editor.reference.loading(), "opened, developed again");
         wait_for_reference(editor);
 
-        editor.module = crate::app::Module::Library;
+        editor.core.module = crate::app::Module::Library;
         editor.left_develop();
         assert!(editor.reference_side().is_none(), "out of Develop, freed");
         assert!(!editor.reference.loading());
         editor.load_reference();
         assert!(!editor.reference.loading(), "not developed out of Develop");
-        editor.module = crate::app::Module::Develop;
+        editor.core.module = crate::app::Module::Develop;
         frame(editor);
         assert!(
             editor.reference.loading(),
@@ -1023,7 +1032,7 @@ mod tests {
         let other = fixture.other;
         let editor = &mut fixture.editor;
         editor.set_reference(other);
-        editor.module = crate::app::Module::Library;
+        editor.core.module = crate::app::Module::Library;
         editor.left_develop();
         editor.left_develop();
         assert!(!editor.reference_view(), "not shown outside Develop");
@@ -1032,7 +1041,7 @@ mod tests {
             "its render freed"
         );
         assert_eq!(editor.reference.photo, Some(other));
-        editor.module = crate::app::Module::Develop;
+        editor.core.module = crate::app::Module::Develop;
         assert!(editor.reference_view(), "open again on return");
         assert_eq!(editor.reference.photo, Some(other));
         editor.close_reference_view();
@@ -1058,6 +1067,7 @@ mod tests {
         let other = fixture.other;
         let editor = &mut fixture.editor;
         let path = editor
+            .core
             .library
             .as_ref()
             .unwrap()
@@ -1105,7 +1115,7 @@ mod tests {
     /// beside it, and a radial mask on the edit.
     fn tool_shot_setup(e: &mut Editor, ctx: &egui::Context) {
         use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
-        e.module = crate::app::Module::Develop;
+        e.core.module = crate::app::Module::Develop;
         e.onboarding.visible = false;
         let image = |rgb: [f32; 3]| {
             Arc::new(CameraImage {
@@ -1133,10 +1143,10 @@ mod tests {
             )
             .into()
         };
-        e.document.opened_at("/photos/Harbour.ARW".into());
-        e.document.set_image(image([0.25; 3]));
+        e.core.document.opened_at("/photos/Harbour.ARW".into());
+        e.core.document.set_image(image([0.25; 3]));
         e.preview.texture = Some(texture("photo", Color32::from_rgb(75, 92, 110)));
-        e.document.edit.setup_mut().masks.push(MaskGroup {
+        e.core.document.edit.setup_mut().masks.push(MaskGroup {
             components: vec![MaskComponent::new(MaskShape::Radial {
                 center: [0.5, 0.5],
                 radii: [0.3, 0.25],
@@ -1177,7 +1187,7 @@ mod tests {
             )
             .into()
         };
-        e.document.set_image(upright([0.25; 3]));
+        e.core.document.set_image(upright([0.25; 3]));
         e.preview.texture = Some(texture("photo", Color32::from_rgb(75, 92, 110)));
         let id = e.reference.photo.expect("a reference");
         e.show_reference(id, upright([0.3, 0.25, 0.2]), Recipe::default());
@@ -1199,7 +1209,7 @@ mod tests {
         let library =
             crate::app::library::Library::load(&catalog, ctx.clone()).expect("the library");
         let id = library.session.photos()[0].id;
-        e.library = Some(Box::new(library));
+        e.set_library(library);
         id
     }
     /// As [`crate::app::ui::shots::shot`], drawing into the window's `Ui`, as the
@@ -1550,12 +1560,12 @@ mod tests {
         let mut e = Editor::with_context(&ctx, None, Default::default(), None);
         tool_shot_setup(&mut e, &ctx);
         let size = Vec2::new(900., 700.);
-        e.document.catalog_photo = Some(PhotoId(11));
+        e.core.document.catalog_photo = Some(PhotoId(11));
         viewport_frame_sized(&ctx, &mut e, size, 0.1, vec![]);
         assert_eq!(e.reference.layout.axis(), Axis::TopBottom, "two landscapes");
         let reference = e.reference_side().expect("shown");
         // The next photo opens, and is decoded a few frames later.
-        e.document.reset(Some(PhotoId(12)));
+        e.core.document.reset(Some(PhotoId(12)));
         viewport_frame_sized(&ctx, &mut e, size, 0.15, vec![]);
         assert_eq!(
             e.reference.layout.axis(),
@@ -1583,12 +1593,12 @@ mod tests {
         let size = Vec2::new(900., 700.);
         let reference = e.reference_side().expect("shown");
         portraits(&mut e, &ctx);
-        let portrait = e.document.full().expect("decoded").clone();
+        let portrait = e.core.document.full().expect("decoded").clone();
         e.show_reference(PhotoId(9), reference.image, reference.recipe);
-        e.document.reset(Some(PhotoId(11)));
+        e.core.document.reset(Some(PhotoId(11)));
         viewport_frame_sized(&ctx, &mut e, size, 0.1, vec![]);
         assert_eq!(e.reference.layout.axis(), Axis::TopBottom, "a 3:2 stand-in");
-        e.document.set_image(portrait);
+        e.core.document.set_image(portrait);
         viewport_frame_sized(&ctx, &mut e, size, 0.2, vec![]);
         assert_eq!(e.reference.layout.axis(), Axis::LeftRight, "a portrait");
     }
@@ -1601,7 +1611,7 @@ mod tests {
         ctx.enable_accesskit();
         let mut e = Editor::with_context(&ctx, None, Default::default(), None);
         tool_shot_setup(&mut e, &ctx);
-        e.document.reset(Some(PhotoId(11)));
+        e.core.document.reset(Some(PhotoId(11)));
         viewport_frame_sized(&ctx, &mut e, Vec2::new(900., 700.), 0.1, vec![]);
         assert_eq!(e.reference.layout.axis(), Axis::TopBottom);
         viewport_frame_sized(&ctx, &mut e, Vec2::new(1400., 500.), 0.2, vec![]);
@@ -1617,16 +1627,16 @@ mod tests {
         let mut e = Editor::with_context(&ctx, None, Default::default(), None);
         tool_shot_setup(&mut e, &ctx);
         let size = Vec2::new(900., 700.);
-        let landscape = e.document.full().expect("decoded").clone();
+        let landscape = e.core.document.full().expect("decoded").clone();
         let reference = e.reference_side().expect("shown");
-        e.document.reset(Some(PhotoId(11)));
+        e.core.document.reset(Some(PhotoId(11)));
         viewport_frame_sized(&ctx, &mut e, size, 0.1, vec![]);
         e.show_reference(PhotoId(10), reference.image, reference.recipe);
         viewport_frame_sized(&ctx, &mut e, size, 0.2, vec![]);
         e.flip_reference_layout();
         viewport_frame_sized(&ctx, &mut e, size, 0.3, vec![]);
         assert_eq!(e.reference.layout.axis(), Axis::LeftRight, "flipped");
-        e.document.set_image(landscape);
+        e.core.document.set_image(landscape);
         viewport_frame_sized(&ctx, &mut e, size, 0.4, vec![]);
         assert_eq!(e.reference.layout.axis(), Axis::LeftRight, "still flipped");
     }
@@ -1903,7 +1913,7 @@ mod tests {
             size,
             |e, ctx| {
                 tool_shot_setup(e, ctx);
-                e.document.edit.setup_mut().crop = [0.1, 0.1, 0.9, 0.85];
+                e.core.document.edit.setup_mut().crop = [0.1, 0.1, 0.9, 0.85];
                 e.view.set_tool(Tool::Crop);
             },
             viewport_shot,

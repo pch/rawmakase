@@ -292,11 +292,11 @@ fn every_way_out_sends_nothing() {
         ("Escape", |e, _| frame(e, vec![key(egui::Key::Escape)])),
         ("Cancel", |e, _| e.end_command_input()),
         ("a tool", |e, _| e.view.set_tool(Tool::Crop)),
-        ("Library", |e, _| e.module = Module::Library),
+        ("Library", |e, _| e.core.module = Module::Library),
         ("another photo", |e, photos| open(e, &photos[1])),
     ];
     for (what, leave) in ways {
-        e.module = Module::Develop;
+        e.core.module = Module::Develop;
         e.view.set_tool(Tool::None);
         begin(&mut e, "pick-points");
         e.command_input_click([0.5, 0.5], true);
@@ -363,7 +363,7 @@ fn it_needs_a_photo_in_develop_and_collects_no_brush() {
     let mut e = f.editor;
     // In the Library, and in Develop with nothing open.
     for module in [Module::Library, Module::Develop] {
-        e.module = module;
+        e.core.module = module;
         let error = e
             .run_extension_command(&format!("{ID}/pick-point"), RunBy::Key)
             .unwrap_err();
@@ -499,12 +499,16 @@ fn a_tool_taken_up_in_the_same_frame_gets_the_click_alone() {
     // W opens White Balance in the frame the click is released in: the
     // click is the tool's, and the command isn't sent.
     begin(&mut e, "pick-point");
-    let before = e.document.edit.recipe().clone();
+    let before = e.core.document.edit.recipe().clone();
     click_at(&mut e, middle, vec![key(egui::Key::W)]);
     assert!(e.command_input().is_none());
     nothing_sent(&e);
     // White Balance picked a neutral with it, and put itself away.
-    assert_ne!(*e.document.edit.recipe(), before, "the tool took the click");
+    assert_ne!(
+        *e.core.document.edit.recipe(),
+        before,
+        "the tool took the click"
+    );
     assert!(e.view.is(Tool::None));
     // W with Enter: points aren't sent either, whichever key came first.
     for keys in [

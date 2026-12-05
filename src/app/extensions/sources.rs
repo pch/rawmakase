@@ -43,6 +43,7 @@ impl Editor {
         ticket: u64,
     ) -> Answer {
         let Some(location) = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
@@ -68,7 +69,7 @@ impl Editor {
         #[cfg(test)]
         let hook = self.report_hook.clone();
         crate::app::task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let withdrawn =
@@ -149,6 +150,7 @@ impl Editor {
             }
         };
         let same = self
+            .core
             .library
             .as_ref()
             .is_some_and(|l| *l.session.catalog().location() == catalog);
@@ -158,7 +160,7 @@ impl Editor {
         if same
             && !added.added.is_empty()
             && self.commit_library_drafts()
-            && let Some(library) = &mut self.library
+            && let Some(mut library) = self.library_host()
         {
             match library.reread_after_added() {
                 Ok(()) => library.start_background_reads(),
@@ -220,11 +222,13 @@ impl Editor {
     /// click takes, which saves the open edit first and opens nothing when
     /// that fails; otherwise selected in the Library.
     fn show_reported(&mut self, id: crate::catalog::PhotoId) {
-        if self.module == crate::app::Module::Develop && self.document.catalog_photo.is_some() {
-            if self.document.catalog_photo != Some(id) {
+        if self.core.module == crate::app::Module::Develop
+            && self.core.document.catalog_photo.is_some()
+        {
+            if self.core.document.catalog_photo != Some(id) {
                 self.develop_catalog_photo(id);
             }
-        } else if let Some(library) = &mut self.library {
+        } else if let Some(library) = &mut self.core.library {
             library.show(id);
         }
     }

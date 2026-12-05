@@ -33,8 +33,8 @@ fn editor() -> anyhow::Result<(tempfile::TempDir, Editor, Vec<PhotoId>, egui::Co
     ));
     let library = crate::app::library::Library::load(&catalog, ctx.clone())?;
     let ids = library.session.photos().iter().map(|p| p.id).collect();
-    e.library = Some(Box::new(library));
-    e.module = Module::Library;
+    e.set_library(library);
+    e.core.module = Module::Library;
     Ok((dir, e, ids, ctx))
 }
 /// Small TIFFs in `folder`.
@@ -88,7 +88,7 @@ fn listing(dir: &std::path::Path) -> Vec<String> {
 #[test]
 fn export_acts_on_the_selection_and_reports_what_it_left_out() -> anyhow::Result<()> {
     let (dir, mut e, ids, ctx) = editor()?;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.select(Some(ids[0]));
     library.select_range_to(ids[2]);
     // The second RAW goes offline; the JPEG is exported like the first.
@@ -132,6 +132,7 @@ fn export_acts_on_the_selection_and_reports_what_it_left_out() -> anyhow::Result
 fn an_open_photo_whose_edit_isnt_final_holds_back_only_its_own_export() -> anyhow::Result<()> {
     let (_dir, mut e, ids, _ctx) = editor()?;
     let path = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -140,10 +141,11 @@ fn an_open_photo_whose_edit_isnt_final_holds_back_only_its_own_export() -> anyho
         .path
         .clone();
     // Open in Develop, its Lightroom edit still to be applied.
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.opened_at(path);
-    e.document.metadata = Some(Default::default());
-    e.document
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.opened_at(path);
+    e.core.document.metadata = Some(Default::default());
+    e.core
+        .document
         .set_image(Arc::new(crate::camera_data::CameraImage {
             recovered: Default::default(),
             width: 1,
@@ -155,9 +157,9 @@ fn an_open_photo_whose_edit_isnt_final_holds_back_only_its_own_export() -> anyho
             scale_clipped: 0,
             hdr: Default::default(),
         }));
-    e.document.pending_lightroom = Some("s = {}".into());
-    e.module = Module::Develop;
-    let library = e.library.as_mut().unwrap();
+    e.core.document.pending_lightroom = Some("s = {}".into());
+    e.core.module = Module::Develop;
+    let library = e.core.library.as_mut().unwrap();
     library.select(Some(ids[0]));
     assert!(e.export_scope().is_none());
     assert!(
@@ -169,22 +171,22 @@ fn an_open_photo_whose_edit_isnt_final_holds_back_only_its_own_export() -> anyho
         e.core.messages.line()
     );
     // A Library selection without it goes ahead.
-    e.module = Module::Library;
-    e.library.as_mut().unwrap().select(Some(ids[1]));
+    e.core.module = Module::Library;
+    e.core.library.as_mut().unwrap().select(Some(ids[1]));
     let scope = e.export_scope().expect("the other photo");
     assert_eq!(scope.photos.len(), 1);
     assert!(!scope.photos[0].open);
     // Once final, the open photo is exported as shown.
-    e.document.pending_lightroom = None;
-    e.module = Module::Develop;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.document.pending_lightroom = None;
+    e.core.module = Module::Develop;
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     let scope = e.export_scope().expect("the open photo");
     assert!(scope.photos[0].open);
     let batch = e.batch_photos(&scope, true)?;
     assert!(matches!(&batch[0].edit, Edit::Shown { unsaved: true, .. }));
     // Its file gone offline since it was opened: said before the dialog, as it is
     // decoded again from the file.
-    std::fs::remove_file(e.document.path.clone().unwrap())?;
+    std::fs::remove_file(e.core.document.path.clone().unwrap())?;
     assert!(e.export_scope().is_none());
     assert!(
         e.core.messages.line().contains("can't be exported"),
@@ -211,9 +213,10 @@ fn a_photo_opened_without_a_catalog_is_exported_only_while_its_file_is_there() -
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.document.opened_at(path.clone());
-    e.document.metadata = Some(Default::default());
-    e.document
+    e.core.document.opened_at(path.clone());
+    e.core.document.metadata = Some(Default::default());
+    e.core
+        .document
         .set_image(Arc::new(crate::camera_data::CameraImage {
             recovered: Default::default(),
             width: 1,
@@ -261,7 +264,7 @@ fn show_in_finder_opens_one_window_for_each_folder_exported_to() {
 fn a_cmyk_jpeg_is_exported_and_fails_with_why() -> anyhow::Result<()> {
     use image::ImageEncoder;
     let (dir, mut e, ids, ctx) = editor()?;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     let jpeg = library.photo(ids[2]).unwrap().path.clone();
     let mut encoder = image::codecs::jpeg::JpegEncoder::new(std::fs::File::create(&jpeg)?);
     encoder.set_icc_profile(crate::app::worker::cmyk_profile())?;
@@ -291,7 +294,7 @@ fn a_cmyk_jpeg_is_exported_and_fails_with_why() -> anyhow::Result<()> {
 #[test]
 fn return_exports_from_the_dialog() -> anyhow::Result<()> {
     let (_dir, mut e, ids, ctx) = editor()?;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     let return_key = |e: &mut Editor| {
         let key = |pressed| egui::Event::Key {
             key: egui::Key::Enter,
@@ -359,7 +362,7 @@ fn export_with_previous_keeps_its_colour_space_or_refuses_it() -> anyhow::Result
     use crate::color::OutputSpace;
     let (dir, mut e, ids, ctx) = editor()?;
     e.exports.unsaved_settings = true;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     let out = dir.path().join("out");
     let mut jpeg = settings(&out);
     jpeg.choose_format(Format::Jpeg);
@@ -476,16 +479,21 @@ const MODEL: &str = "{{com.adobe.model}}-{{image_name}}";
 #[test]
 fn names_come_from_the_catalog_as_it_was_when_export_was_chosen() -> anyhow::Result<()> {
     let (dir, mut e, ids, _ctx) = editor()?;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.session.catalog_mut_for_tests().set_text(
         &ids[..1],
         crate::metadata::TextField::Title,
         "Harbour",
     )?;
-    let copy = library.create_virtual_copy(ids[0])?.value;
-    library.select(Some(copy));
-    // Typed, not saved yet.
-    library.set_copy_name_draft(copy, "Night");
+    let copy = {
+        let mut library = e.library_host().unwrap();
+        let copy = library.create_virtual_copy(ids[0])?.value;
+        library.select(Some(copy));
+        // Typed, not saved yet.
+        library.set_copy_name_draft(copy, "Night");
+        copy
+    };
+    let _ = copy;
     let scope = e.export_scope().expect("the copy");
     let fields = &scope.photos[0].fields;
     assert_eq!(
@@ -494,7 +502,13 @@ fn names_come_from_the_catalog_as_it_was_when_export_was_chosen() -> anyhow::Res
     );
     assert_eq!(fields.captured, None);
     // The catalog changes after the dialog opened.
-    let catalog = e.library.as_mut().unwrap().session.catalog_mut_for_tests();
+    let catalog = e
+        .core
+        .library
+        .as_mut()
+        .unwrap()
+        .session
+        .catalog_mut_for_tests();
     catalog.set_text(&[copy], crate::metadata::TextField::Title, "Later")?;
     catalog.fill_capture_times(&[(copy, "2026-04-24T18:43:24.000".into())])?;
     let mut s = settings(&dir.path().join("out"));
@@ -528,7 +542,7 @@ fn the_dialog_reads_the_camera_names_once_a_template_needs_them() -> anyhow::Res
     let (dir, mut e, ids, ctx) = editor()?;
     let (reader, open, read) = gated_reader();
     e.exports.read.set_reader(reader);
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     let out = dir.path().join("out");
     open_dialog(&mut e, settings(&out));
     // Filename needs nothing from the file.
@@ -568,7 +582,7 @@ fn cancelling_the_dialog_drops_its_read() -> anyhow::Result<()> {
     let (dir, mut e, ids, ctx) = editor()?;
     let (reader, open, _read) = gated_reader();
     e.exports.read.set_reader(reader);
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     let mut s = settings(&dir.path().join("out"));
     s.choose_tokens(MODEL);
     open_dialog(&mut e, s.clone());
@@ -608,7 +622,7 @@ fn a_failed_read_is_said_and_exports_without_it() -> anyhow::Result<()> {
     e.exports.read.set_reader(Arc::new(
         |_: &name_read::ToRead| -> Result<FileFields, String> { panic!("disk gone") },
     ));
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     let out = dir.path().join("out");
     let mut s = settings(&out);
     s.choose_tokens(MODEL);
@@ -652,7 +666,7 @@ fn export_with_previous_waits_for_what_its_names_need() -> anyhow::Result<()> {
     let (reader, open, _read) = gated_reader();
     e.exports.read.set_reader(reader);
     e.exports.unsaved_settings = true;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     let out = dir.path().join("out");
     let mut s = settings(&out);
     s.choose_tokens(MODEL);
@@ -698,7 +712,7 @@ fn a_photo_without_a_catalog_reads_its_date_from_its_file() -> anyhow::Result<()
         naming: Some(crate::export_settings::Naming::DateFilename),
         ..Default::default()
     };
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     e.exports.scope = e.export_scope().unwrap();
     assert!(!e.names_wait(&date.name_template()));
     let mut model = ExportSettings::default();
@@ -740,6 +754,7 @@ fn a_photo_without_a_catalog_reads_its_date_from_its_file() -> anyhow::Result<()
 fn the_reader_takes_the_files_own_names() -> anyhow::Result<()> {
     let (dir, e, ids, _ctx) = editor()?;
     let dng = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -931,6 +946,7 @@ fn a_files_software_and_place_names_name_its_photo() -> anyhow::Result<()> {
 fn a_title_only_the_file_has_names_the_export() -> anyhow::Result<()> {
     let (dir, mut e, ids, ctx) = editor()?;
     let source = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -944,7 +960,7 @@ fn a_title_only_the_file_has_names_the_export() -> anyhow::Result<()> {
         <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" dc:title="Harbour"/>
         </rdf:RDF></x:xmpmeta>"#,
     )?;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     let mut s = settings(&dir.path().join("out"));
     s.choose_tokens("{{com.adobe.title}}");
     open_dialog(&mut e, s);
@@ -970,7 +986,7 @@ fn a_title_only_the_file_has_names_the_export() -> anyhow::Result<()> {
 #[test]
 fn return_in_the_template_editor_is_done_and_does_not_export() -> anyhow::Result<()> {
     let (dir, mut e, ids, ctx) = editor()?;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     open_dialog(&mut e, settings(&dir.path().join("out")));
     let mut wrong = name_editor::NameEditor::new(MODEL, Preset::Custom);
     wrong.text.push('{');
@@ -1001,7 +1017,7 @@ fn return_in_the_template_editor_is_done_and_does_not_export() -> anyhow::Result
 #[test]
 fn line_breaks_never_get_into_the_template() -> anyhow::Result<()> {
     let (dir, mut e, ids, ctx) = editor()?;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     open_dialog(&mut e, settings(&dir.path().join("out")));
     let mut typing = name_editor::NameEditor::new("abcd", Preset::Custom);
     typing.text = "abcd".into();
@@ -1057,7 +1073,7 @@ fn line_breaks_never_get_into_the_template() -> anyhow::Result<()> {
 #[test]
 fn escape_closes_the_template_editor_then_the_dialog() -> anyhow::Result<()> {
     let (dir, mut e, ids, ctx) = editor()?;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     open_dialog(&mut e, settings(&dir.path().join("out")));
     frame(&mut e, &ctx, vec![]);
     e.exports.name_editor = Some(name_editor::NameEditor::new(MODEL, Preset::Custom));
@@ -1103,7 +1119,7 @@ fn a_file_that_cant_be_read_fails_the_read_and_keeps_the_others() -> anyhow::Res
                 ..Default::default()
             })
         }));
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.select(Some(ids[0]));
     library.select_range_to(ids[1]);
     let mut s = settings(&dir.path().join("out"));
@@ -1151,7 +1167,7 @@ fn templates_are_saved_updated_and_deleted_from_the_editor() -> anyhow::Result<(
     use crate::export_settings::SavedTemplates;
     let (dir, mut e, ids, ctx) = editor()?;
     let file = dir.path().join("filename_templates.json");
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     open_dialog(&mut e, settings(&dir.path().join("out")));
     e.exports.saved = Library(SavedTemplates::load_from(&file));
     e.exports.name_editor = Some(name_editor::NameEditor::new(MODEL, Preset::Custom));
@@ -1223,7 +1239,7 @@ fn escape_closes_the_presets_question_then_the_editor() -> anyhow::Result<()> {
     use crate::export_settings::SavedTemplates;
     let (dir, mut e, ids, ctx) = editor()?;
     let file = dir.path().join("filename_templates.json");
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     open_dialog(&mut e, settings(&dir.path().join("out")));
     e.exports.saved = Library(SavedTemplates::load_from(&file));
     e.exports.name_editor = Some(name_editor::NameEditor::new(MODEL, Preset::Custom));
@@ -1588,7 +1604,7 @@ fn send_to_sends_each_file_as_it_is_written_and_says_how_each_went() -> anyhow::
         ]
     );
     // A virtual copy of the first photo, with a UUID of its own.
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     let copy = library.create_virtual_copy(ids[0])?.value;
     let uuids = library
         .session
@@ -1637,7 +1653,8 @@ fn send_to_sends_each_file_as_it_is_written_and_says_how_each_went() -> anyhow::
     assert!(rows[1].contains(&format!(" {w} x {h} ")), "{text}");
 
     // A file the destination fails is named with why; the others went.
-    e.library
+    e.core
+        .library
         .as_mut()
         .unwrap()
         .session
@@ -2233,7 +2250,7 @@ fn export_presets_save_list_and_remove_the_settings_shown() -> anyhow::Result<()
 fn ticked_presets_export_the_photos_once_with_each() -> anyhow::Result<()> {
     let (dir, mut e, ids, ctx) = editor()?;
     e.exports.unsaved_settings = true;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     let out = dir.path().join("out");
     let (full, web) = (out.join("Full"), out.join("Exported/Web"));
     e.exports.presets.open(dir.path().join("Export Presets"));
@@ -2295,7 +2312,7 @@ fn ticked_presets_export_the_photos_once_with_each() -> anyhow::Result<()> {
 #[test]
 fn no_export_writes_the_note() -> anyhow::Result<()> {
     let (dir, mut e, ids, ctx) = editor()?;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.edit_descriptive(
         &ids[..1],
         crate::catalog_session::DescriptiveEdit::Fields {

@@ -64,18 +64,18 @@ fn the_switch_is_an_edit_and_a_result_is_not() {
     let ctx = egui::Context::default();
     let mut editor = community_editor(&ctx, "X-T20", false);
     let plain = fixture(Provider::Cpu, Behaviour::default()).plain();
-    editor.document.set_image(plain.clone());
+    editor.core.document.set_image(plain.clone());
     let tree = controls_frame(&ctx, &mut editor, vec![]);
     let switch = labelled(&tree, "AI Denoise").expect("the AI Denoise switch");
     click(&ctx, &mut editor, switch);
-    assert!(editor.document.edit.recipe().ai_denoise.enabled);
-    let (steps, applied) = editor.document.edit.history().steps();
+    assert!(editor.core.document.edit.recipe().ai_denoise.enabled);
+    let (steps, applied) = editor.core.document.edit.history().steps();
     assert_eq!(
         (steps[applied - 1].name.as_str(), applied),
         ("AI Denoise", 1),
         "{steps:?}"
     );
-    assert!(editor.document.edit.save_state().needs_save());
+    assert!(editor.core.document.edit.save_state().needs_save());
     // Without the model the panel says so, and nothing is asked for.
     let tree = controls_frame(&ctx, &mut editor, vec![]);
     assert!(
@@ -87,37 +87,39 @@ fn the_switch_is_an_edit_and_a_result_is_not() {
 
     // A result for the image shown: kept, rendered, no History step.
     let source = AiSource::recover((*plain).clone(), Cancel::NEVER).unwrap();
-    editor.document.ai.begin_test_request(&plain);
+    editor.core.document.ai.begin_test_request(&plain);
     editor.ai_denoise_update(Update {
         plain: Arc::downgrade(&plain),
         state: State::Ready(source.clone()),
     });
     assert_eq!(
         editor
+            .core
             .document
-            .ai_source(&plain, &editor.document.edit.recipe().ai_denoise),
+            .ai_source(&plain, &editor.core.document.edit.recipe().ai_denoise),
         Some(source.clone())
     );
-    assert_eq!(editor.document.edit.history().steps().1, 1);
+    assert_eq!(editor.core.document.edit.history().steps().1, 1);
     // Off: renders without it, the result kept for switching back.
-    assert!(editor.document.edit.undo());
-    assert!(!editor.document.edit.recipe().ai_denoise.enabled);
+    assert!(editor.core.document.edit.undo());
+    assert!(!editor.core.document.edit.recipe().ai_denoise.enabled);
     assert!(
         editor
+            .core
             .document
-            .ai_source(&plain, &editor.document.edit.recipe().ai_denoise)
+            .ai_source(&plain, &editor.core.document.edit.recipe().ai_denoise)
             .is_none()
     );
-    assert!(editor.document.ai.source().is_some());
+    assert!(editor.core.document.ai.source().is_some());
 
     // A result for another image (the photo was replaced): dropped.
     let replaced = Arc::new((*plain).clone());
-    editor.document.set_image(replaced);
+    editor.core.document.set_image(replaced);
     editor.ai_denoise_update(Update {
         plain: Arc::downgrade(&plain),
         state: State::Ready(source),
     });
-    assert!(editor.document.ai.source().is_none());
+    assert!(editor.core.document.ai.source().is_none());
 }
 
 /// A render of another photo (Reference View) never gets this photo's result.
@@ -158,23 +160,23 @@ fn a_failure_after_a_partial_result_drops_it() {
     let ctx = eframe::egui::Context::default();
     let mut editor = community_editor(&ctx, "X-T20", false);
     let plain = fixture(Provider::Cpu, Behaviour::default()).plain();
-    editor.document.set_image(plain.clone());
-    editor.document.edit.setup_mut().ai_denoise.enabled = true;
+    editor.core.document.set_image(plain.clone());
+    editor.core.document.edit.setup_mut().ai_denoise.enabled = true;
     let partial = AiSource::recover((*plain).clone(), Cancel::NEVER).unwrap();
-    editor.document.ai.begin_test_request(&plain);
+    editor.core.document.ai.begin_test_request(&plain);
     editor.ai_denoise_update(Update {
         plain: Arc::downgrade(&plain),
         state: State::Partial(partial),
     });
-    let on = editor.document.edit.recipe().ai_denoise;
-    assert!(editor.document.ai_source(&plain, &on).is_some());
+    let on = editor.core.document.edit.recipe().ai_denoise;
+    assert!(editor.core.document.ai_source(&plain, &on).is_some());
     editor.ai_denoise_update(Update {
         plain: Arc::downgrade(&plain),
         state: State::Failed("the run failed".into()),
     });
-    assert!(editor.document.ai_source(&plain, &on).is_none());
+    assert!(editor.core.document.ai_source(&plain, &on).is_none());
     assert!(matches!(
-        editor.document.ai.status(),
+        editor.core.document.ai.status(),
         Some(State::Failed(_))
     ));
 }
@@ -190,8 +192,9 @@ fn the_decoded_images_file_is_the_loaders_reading() {
     let f = fixture(Provider::Cpu, Behaviour::default());
     let photo = f.photo("a.raw");
     let before = crate::storage::Identity::read(&photo).unwrap();
-    let (generation, _) = editor.document.start_load();
+    let (generation, _) = editor.core.document.start_load();
     editor
+        .core
         .tx
         .send(Event::Ready {
             id: generation,
@@ -201,16 +204,16 @@ fn the_decoded_images_file_is_the_loaders_reading() {
         })
         .unwrap();
     editor.events(&ctx);
-    assert_eq!(editor.document.image_file, Some(before));
+    assert_eq!(editor.core.document.image_file, Some(before));
     // Replaced after decoding: the image's file is still the one decoded.
     std::fs::write(&photo, b"another photo entirely").unwrap();
     assert_ne!(
-        editor.document.image_file,
+        editor.core.document.image_file,
         crate::storage::Identity::read(&photo).ok()
     );
     // A new image forgets it until the loader says.
-    editor.document.set_image(f.plain());
-    assert_eq!(editor.document.image_file, None);
+    editor.core.document.set_image(f.plain());
+    assert_eq!(editor.core.document.image_file, None);
 }
 
 /// Without the file's identity from before decoding (it could not be read), Develop asks
@@ -221,17 +224,17 @@ fn an_image_without_its_files_identity_gets_no_ai_request() {
     let mut editor = crate::app::testing::community_editor(&ctx, "X-T20", false);
     let f = fixture(Provider::Cpu, Behaviour::default());
     let plain = f.plain();
-    editor.document.set_image(plain.clone());
-    editor.document.opened_at(f.photo("a.raw"));
-    editor.document.edit.setup_mut().ai_denoise.enabled = true;
-    assert_eq!(editor.document.image_file, None);
-    let geometry = crate::develop::Geometry::new(&plain, editor.document.edit.recipe(), 0);
+    editor.core.document.set_image(plain.clone());
+    editor.core.document.opened_at(f.photo("a.raw"));
+    editor.core.document.edit.setup_mut().ai_denoise.enabled = true;
+    assert_eq!(editor.core.document.image_file, None);
+    let geometry = crate::develop::Geometry::new(&plain, editor.core.document.edit.recipe(), 0);
     editor.request_ai_denoise(&plain, &geometry, None);
-    assert!(!editor.document.ai.asked_for(&plain));
+    assert!(!editor.core.document.ai.asked_for(&plain));
     assert!(
-        matches!(editor.document.ai.status(), Some(State::Failed(why)) if why.contains("changed")),
+        matches!(editor.core.document.ai.status(), Some(State::Failed(why)) if why.contains("changed")),
         "{:?}",
-        editor.document.ai.status()
+        editor.core.document.ai.status()
     );
 }
 
@@ -244,7 +247,7 @@ fn a_job_under_way_keeps_the_librarys_previews_in_the_background() {
     let mut editor = crate::app::testing::community_editor(&ctx, "X-T20", false);
     let f = fixture(Provider::Cpu, Behaviour::default());
     editor.core.set_ai_denoise_for_test(f.service.clone());
-    editor.module = crate::app::Module::Library;
+    editor.core.module = crate::app::Module::Library;
     assert_eq!(editor.preview_pace(), Pace::Full);
     let plain = f.plain();
     let gate = f.behaviour.gate.lock().unwrap();
@@ -275,7 +278,7 @@ fn a_job_handing_over_its_result_keeps_the_librarys_previews_in_the_background()
     let mut editor = crate::app::testing::community_editor(&ctx, "X-T20", false);
     let f = fixture(Provider::Cpu, Behaviour::default());
     editor.core.set_ai_denoise_for_test(f.service.clone());
-    editor.module = crate::app::Module::Library;
+    editor.core.module = crate::app::Module::Library;
     // The final result's sink waits here, inside the hand-over.
     let handing = Arc::new(Mutex::new(()));
     let held = handing.lock().unwrap();
@@ -344,13 +347,16 @@ fn the_loupe_loads_a_finished_result_of_any_provider_without_running_the_model()
     editor.core.set_ai_denoise_for_test(f.service.clone());
     let path = f.photo("a.raw");
     let plain = f.plain();
-    editor.document.set_image(plain);
-    editor.document.opened_at(path.clone());
-    editor.document.image_file = editor.document.file.clone();
-    editor.module = crate::app::Module::Library;
+    editor.core.document.set_image(plain);
+    editor.core.document.opened_at(path.clone());
+    editor.core.document.image_file = editor.core.document.file.clone();
+    editor.core.module = crate::app::Module::Library;
     editor.change_edit(None, |r| r.switch_ai_denoise(true));
     editor.schedule();
-    assert!(editor.document.ai.source().is_none(), "none stored: plain");
+    assert!(
+        editor.core.document.ai.source().is_none(),
+        "none stored: plain"
+    );
     let layout = PackedBayer::pack(W, H, &mosaic(), [0, 0]).layout;
     let entry = AiEntry {
         layout,
@@ -371,12 +377,12 @@ fn the_loupe_loads_a_finished_result_of_any_provider_without_running_the_model()
         .unwrap();
     editor.ai_result_stored(&path);
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while !editor.document.ai.is_complete() {
+    while !editor.core.document.ai.is_complete() {
         assert!(std::time::Instant::now() < deadline, "never shown");
         std::thread::sleep(Duration::from_millis(10));
         editor.events(&ctx);
     }
-    assert!(editor.document.ai.source().is_some());
+    assert!(editor.core.document.ai.source().is_some());
     assert!(
         f.behaviour.loads.lock().unwrap().is_empty(),
         "the model ran"
@@ -392,23 +398,23 @@ fn a_partial_result_after_the_final_one_is_ignored() {
     let mut editor = crate::app::testing::community_editor(&ctx, "X-T20", false);
     let f = fixture(Provider::Cpu, Behaviour::default());
     let plain = f.plain();
-    editor.document.set_image(plain.clone());
+    editor.core.document.set_image(plain.clone());
     let final_one = AiSource::recover((*plain).clone(), Cancel::NEVER).unwrap();
     let mut other = (*plain).clone();
     other.pixels.iter_mut().for_each(|p| p[0] = 0.9);
     let partial = AiSource::recover(other, Cancel::NEVER).unwrap();
-    editor.document.ai.begin_test_request(&plain);
+    editor.core.document.ai.begin_test_request(&plain);
     editor.ai_denoise_update(Update {
         plain: Arc::downgrade(&plain),
         state: State::Ready(final_one.clone()),
     });
-    editor.document.ai.begin_test_request(&plain);
+    editor.core.document.ai.begin_test_request(&plain);
     editor.ai_denoise_update(Update {
         plain: Arc::downgrade(&plain),
         state: State::Partial(partial),
     });
-    assert!(editor.document.ai.is_complete());
-    assert_eq!(editor.document.ai.source(), Some(&final_one));
+    assert!(editor.core.document.ai.is_complete());
+    assert_eq!(editor.core.document.ai.source(), Some(&final_one));
 }
 
 /// Leaving the photo, or switching AI Denoise off, cancels the Loupe's load of its
@@ -435,17 +441,17 @@ fn a_late_failure_or_progress_after_ready_does_not_overwrite_status() {
     let mut editor = crate::app::testing::community_editor(&ctx, "X-T20", false);
     let f = fixture(Provider::Cpu, Behaviour::default());
     let plain = f.plain();
-    editor.document.set_image(plain.clone());
+    editor.core.document.set_image(plain.clone());
     let final_one = AiSource::recover((*plain).clone(), Cancel::NEVER).unwrap();
 
-    editor.document.ai.begin_test_request(&plain);
+    editor.core.document.ai.begin_test_request(&plain);
     editor.ai_denoise_update(Update {
         plain: Arc::downgrade(&plain),
         state: State::Ready(final_one.clone()),
     });
     // Even if a racing request/load were still active, non-Ready updates must
     // not clobber the completed state or status.
-    editor.document.ai.begin_test_request(&plain);
+    editor.core.document.ai.begin_test_request(&plain);
     editor.ai_denoise_update(Update {
         plain: Arc::downgrade(&plain),
         state: State::Running(0.5),
@@ -454,13 +460,13 @@ fn a_late_failure_or_progress_after_ready_does_not_overwrite_status() {
         plain: Arc::downgrade(&plain),
         state: State::Failed("late failure".into()),
     });
-    assert!(editor.document.ai.is_complete());
-    assert!(!editor.document.ai.failed);
-    assert_eq!(editor.document.ai.source(), Some(&final_one));
+    assert!(editor.core.document.ai.is_complete());
+    assert!(!editor.core.document.ai.failed);
+    assert_eq!(editor.core.document.ai.source(), Some(&final_one));
     assert!(
-        matches!(editor.document.ai.status(), Some(State::Ready(_))),
+        matches!(editor.core.document.ai.status(), Some(State::Ready(_))),
         "status must stay Ready, got {:?}",
-        editor.document.ai.status()
+        editor.core.document.ai.status()
     );
 }
 
@@ -470,11 +476,11 @@ fn updates_after_release_do_not_mutate_photo() {
     let mut editor = crate::app::testing::community_editor(&ctx, "X-T20", false);
     let f = fixture(Provider::Cpu, Behaviour::default());
     let plain = f.plain();
-    editor.document.set_image(plain.clone());
+    editor.core.document.set_image(plain.clone());
     let partial = AiSource::recover((*plain).clone(), Cancel::NEVER).unwrap();
 
-    editor.document.ai.begin_test_request(&plain);
-    editor.document.ai.release();
+    editor.core.document.ai.begin_test_request(&plain);
+    editor.core.document.ai.release();
     editor.ai_denoise_update(Update {
         plain: Arc::downgrade(&plain),
         state: State::Partial(partial),
@@ -483,7 +489,7 @@ fn updates_after_release_do_not_mutate_photo() {
         plain: Arc::downgrade(&plain),
         state: State::Failed("late after release".into()),
     });
-    assert!(!editor.document.ai.failed);
-    assert!(editor.document.ai.source().is_none());
-    assert!(editor.document.ai.status().is_none());
+    assert!(!editor.core.document.ai.failed);
+    assert!(editor.core.document.ai.source().is_none());
+    assert!(editor.core.document.ai.status().is_none());
 }

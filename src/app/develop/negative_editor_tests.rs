@@ -79,11 +79,11 @@ fn editor_with_scan_collapsed(ctx: &egui::Context, flat: bool, decoded: bool) ->
         session.collapsed.insert(title.into());
     }
     let mut editor = Editor::with_context(ctx, None, session, None);
-    editor.module = Module::Develop;
+    editor.core.module = Module::Develop;
     let image = negative_scan(flat);
-    editor.document.metadata = Some(image.metadata.clone());
+    editor.core.document.metadata = Some(image.metadata.clone());
     if decoded {
-        editor.document.set_image(image);
+        editor.core.document.set_image(image);
     }
     editor
 }
@@ -124,7 +124,7 @@ fn click(ctx: &egui::Context, editor: &mut Editor, label: &str) {
 
 /// The last History step applied: its name, value, and how many are applied.
 fn last_step(editor: &Editor) -> (String, String, usize) {
-    let (steps, applied) = editor.document.edit.history().steps();
+    let (steps, applied) = editor.core.document.edit.history().steps();
     match applied {
         0 => (String::new(), String::new(), 0),
         _ => {
@@ -137,7 +137,7 @@ fn last_step(editor: &Editor) -> (String, String, usize) {
 /// Runs the events until no Auto is running.
 fn finish_auto(ctx: &egui::Context, editor: &mut Editor) {
     let start = std::time::Instant::now();
-    while editor.document.auto.is_running() {
+    while editor.core.document.auto.is_running() {
         assert!(start.elapsed().as_secs() < 60, "Auto did not finish");
         std::thread::sleep(std::time::Duration::from_millis(5));
         editor.events(ctx);
@@ -155,14 +155,14 @@ fn each_negative_panel_action_is_one_named_step() {
     assert!(has(&off, "Color") && !has(&off, "Film base picker") && !has(&off, "Auto levels"));
     click(&ctx, &mut editor, "Color");
     let colour = NegativeConversion::new(FilmType::Colour);
-    assert_eq!(editor.document.edit.recipe().negative, Some(colour));
+    assert_eq!(editor.core.document.edit.recipe().negative, Some(colour));
     assert_eq!(last_step(&editor), ("Negative".into(), "Color".into(), 1));
     // The picker: one step, the base read as scanned, and the picker put away.
     click(&ctx, &mut editor, "Film base picker");
     assert!(editor.view.is(crate::app::develop::state::Tool::FilmBase));
     assert_eq!(editor.view.loupe_prompt(), "Click the clear film edge");
     in_edit_frame(&ctx, &mut editor, |e| e.pick_film_base(8. / 64., 0.6));
-    let picked = editor.document.edit.recipe().negative.clone().unwrap();
+    let picked = editor.core.document.edit.recipe().negative.clone().unwrap();
     assert!(
         (0..3).all(|c| (picked.base[c] / BASE[c] - 1.).abs() < 1e-5),
         "{picked:?}"
@@ -175,15 +175,18 @@ fn each_negative_panel_action_is_one_named_step() {
     // Black & white keeps the base.
     click(&ctx, &mut editor, "B&W");
     let bw = picked.with_film(FilmType::BlackWhite);
-    assert_eq!(editor.document.edit.recipe().negative, Some(bw.clone()));
+    assert_eq!(
+        editor.core.document.edit.recipe().negative,
+        Some(bw.clone())
+    );
     assert_eq!(last_step(&editor), ("Negative".into(), "B&W".into(), 3));
     click(&ctx, &mut editor, "B&W");
     assert_eq!(last_step(&editor).2, 3);
     // Auto: the levels alone.
     click(&ctx, &mut editor, "Auto levels");
-    assert!(editor.document.auto.is_running());
+    assert!(editor.core.document.auto.is_running());
     finish_auto(&ctx, &mut editor);
-    let levelled = editor.document.edit.recipe().negative.clone().unwrap();
+    let levelled = editor.core.document.edit.recipe().negative.clone().unwrap();
     assert_eq!(
         NegativeConversion {
             dmin: bw.dmin,
@@ -195,26 +198,26 @@ fn each_negative_panel_action_is_one_named_step() {
     assert_ne!((levelled.dmin, levelled.dmax), (bw.dmin, bw.dmax));
     assert_eq!(last_step(&editor), ("Negative".into(), "Auto".into(), 4));
     click(&ctx, &mut editor, "Off");
-    assert_eq!(editor.document.edit.recipe().negative, None);
+    assert_eq!(editor.core.document.edit.recipe().negative, None);
     assert_eq!(last_step(&editor), ("Negative".into(), "Off".into(), 5));
     editor.undo();
     assert_eq!(
-        editor.document.edit.recipe().negative,
+        editor.core.document.edit.recipe().negative,
         Some(levelled.clone())
     );
     editor.undo();
-    assert_eq!(editor.document.edit.recipe().negative, Some(bw));
+    assert_eq!(editor.core.document.edit.recipe().negative, Some(bw));
     editor.redo();
-    assert_eq!(editor.document.edit.recipe().negative, Some(levelled));
+    assert_eq!(editor.core.document.edit.recipe().negative, Some(levelled));
     // Reset turns it off, as one step of its own, which Undo takes back.
     click(&ctx, &mut editor, "Reset Negative");
-    assert_eq!(editor.document.edit.recipe().negative, None);
+    assert_eq!(editor.core.document.edit.recipe().negative, None);
     assert_eq!(
         last_step(&editor),
         ("Reset Negative".into(), String::new(), 5)
     );
     editor.undo();
-    assert!(editor.document.edit.recipe().negative.is_some());
+    assert!(editor.core.document.edit.recipe().negative.is_some());
 }
 
 /// The photo's own profiles as the loader lists them, with RAWmakase Color chosen as
@@ -224,10 +227,11 @@ fn with_rawmakase_color(
     _ctx: &egui::Context,
     editor: &mut Editor,
 ) -> (Arc<CameraProfile>, Arc<CameraProfile>) {
-    let m = editor.document.metadata.clone().unwrap();
-    editor.document.profiles = crate::camera_profiles::listed_from(&[], &m).profiles;
+    let m = editor.core.document.metadata.clone().unwrap();
+    editor.core.document.profiles = crate::camera_profiles::listed_from(&[], &m).profiles;
     let listed = |name: &str| {
         editor
+            .core
             .document
             .profiles
             .iter()
@@ -272,10 +276,10 @@ fn turning_a_colour_conversion_on_over_rawmakase_color_starts_from_standard() {
     let ctx = egui::Context::default();
     let mut editor = editor_with_scan(&ctx, false, true);
     let (color, standard) = with_rawmakase_color(&ctx, &mut editor);
-    let before = editor.document.edit.recipe().clone();
+    let before = editor.core.document.edit.recipe().clone();
     let steps = last_step(&editor).2;
     click(&ctx, &mut editor, "Color");
-    let r = editor.document.edit.recipe().clone();
+    let r = editor.core.document.edit.recipe().clone();
     assert_eq!(r.negative, Some(NegativeConversion::new(FilmType::Colour)));
     assert_eq!(r.profile, Some(standard.clone()));
     assert_eq!(
@@ -287,10 +291,10 @@ fn turning_a_colour_conversion_on_over_rawmakase_color_starts_from_standard() {
     assert_eq!((r.temperature, r.tint), (before.temperature, before.tint));
     assert_eq!(profile_shown(&ctx, &mut editor), open::STANDARD);
     editor.undo();
-    let undone = editor.document.edit.recipe();
+    let undone = editor.core.document.edit.recipe();
     assert_eq!((&undone.negative, &undone.profile), (&None, &Some(color)));
     editor.redo();
-    let redone = editor.document.edit.recipe();
+    let redone = editor.core.document.edit.recipe();
     assert_eq!(redone.profile, Some(standard));
     assert!(redone.negative.is_some());
 }
@@ -304,13 +308,13 @@ fn rawmakase_color_chosen_again_stays_until_a_colour_conversion_is_turned_on_aga
     let ctx = egui::Context::default();
     let mut editor = editor_with_scan(&ctx, false, true);
     let (color, standard) = with_rawmakase_color(&ctx, &mut editor);
-    let m = editor.document.metadata.clone().unwrap();
+    let m = editor.core.document.metadata.clone().unwrap();
     let choose_color = |_ctx: &egui::Context, editor: &mut Editor| {
         editor.change_edit(None, |r| {
             r.choose_profile(Some(color.clone()), Some(&m));
         });
     };
-    let profile = |editor: &Editor| editor.document.edit.recipe().profile.clone();
+    let profile = |editor: &Editor| editor.core.document.edit.recipe().profile.clone();
     // Black & white over RAWmakase Color keeps it.
     click(&ctx, &mut editor, "B&W");
     assert_eq!(profile(&editor), Some(color.clone()));
@@ -322,6 +326,7 @@ fn rawmakase_color_chosen_again_stays_until_a_colour_conversion_is_turned_on_aga
     finish_auto(&ctx, &mut editor);
     assert!(
         editor
+            .core
             .document
             .edit
             .recipe()
@@ -334,6 +339,7 @@ fn rawmakase_color_chosen_again_stays_until_a_colour_conversion_is_turned_on_aga
     in_edit_frame(&ctx, &mut editor, |e| e.pick_film_base(8. / 64., 0.6));
     assert!(
         editor
+            .core
             .document
             .edit
             .recipe()
@@ -355,16 +361,16 @@ fn rawmakase_color_chosen_again_stays_until_a_colour_conversion_is_turned_on_aga
     click(&ctx, &mut editor, "Off");
     assert_eq!(profile(&editor), Some(color.clone()));
     editor.undo();
-    assert!(editor.document.edit.recipe().negative.is_some());
+    assert!(editor.core.document.edit.recipe().negative.is_some());
     click(&ctx, &mut editor, "Reset Negative");
-    assert_eq!(editor.document.edit.recipe().negative, None);
+    assert_eq!(editor.core.document.edit.recipe().negative, None);
     assert_eq!(profile(&editor), Some(color));
 }
 
 /// The mean of `editor`'s photo rendered with its edit, 0–1.
 fn mean_brightness(editor: &Editor) -> f32 {
-    let image = editor.document.full().unwrap().clone();
-    let r = editor.document.edit.recipe().checked().unwrap();
+    let image = editor.core.document.full().unwrap().clone();
+    let r = editor.core.document.edit.recipe().checked().unwrap();
     let out = crate::develop::render(&image, &r, 64, rawmakase_cancel::Cancel::NEVER).unwrap();
     let rgb = out.rgb8();
     rgb.iter().map(|v| *v as f32).sum::<f32>() / rgb.len() as f32 / 255.
@@ -385,7 +391,7 @@ fn picking_the_base_after_auto_keeps_the_frame_and_the_order_doesnt_matter() {
     after.change_edit(None, |r| r.crop = crop);
     click(&ctx, &mut after, "Auto levels");
     finish_auto(&ctx, &mut after);
-    let auto = after.document.edit.recipe().negative.clone().unwrap();
+    let auto = after.core.document.edit.recipe().negative.clone().unwrap();
     assert!(!auto.base_picked() && auto.levels_measured(), "{auto:?}");
     let before_pick = mean_brightness(&after);
     // The picker reads the photo as shown: the edge, outside the crop, is shown
@@ -393,7 +399,7 @@ fn picking_the_base_after_auto_keeps_the_frame_and_the_order_doesnt_matter() {
     after.change_edit(None, |r| r.crop = [0., 0., 1., 1.]);
     after.pick_film_base(8. / 64., 0.6);
     after.change_edit(None, |r| r.crop = crop);
-    let picked = after.document.edit.recipe().negative.clone().unwrap();
+    let picked = after.core.document.edit.recipe().negative.clone().unwrap();
     assert!(picked.base_picked());
     let after_pick = mean_brightness(&after);
     assert!(
@@ -409,11 +415,14 @@ fn picking_the_base_after_auto_keeps_the_frame_and_the_order_doesnt_matter() {
     first.change_edit(None, |r| r.crop = crop);
     click(&ctx, &mut first, "Auto levels");
     finish_auto(&ctx, &mut first);
-    assert_eq!(first.document.edit.recipe().negative, Some(picked.clone()));
+    assert_eq!(
+        first.core.document.edit.recipe().negative,
+        Some(picked.clone())
+    );
     // Clearing the base: the frame's thin end is black again, one step.
     let steps = last_step(&after).2;
     click(&ctx, &mut after, "Clear film base");
-    let cleared = after.document.edit.recipe().negative.clone().unwrap();
+    let cleared = after.core.document.edit.recipe().negative.clone().unwrap();
     assert_eq!(cleared, picked.with_base(UNPICKED_BASE, MID_GREY));
     assert_eq!(
         last_step(&after),
@@ -433,9 +442,9 @@ fn the_film_base_picker_refuses_a_clipped_patch_and_goes_with_the_conversion() {
     let mut editor = editor_with_scan(&ctx, false, true);
     click(&ctx, &mut editor, "Color");
     click(&ctx, &mut editor, "Film base picker");
-    let before = editor.document.edit.recipe().clone();
+    let before = editor.core.document.edit.recipe().clone();
     in_edit_frame(&ctx, &mut editor, |e| e.pick_film_base(8. / 64., 2. / 48.));
-    assert_eq!(*editor.document.edit.recipe(), before);
+    assert_eq!(*editor.core.document.edit.recipe(), before);
     assert_eq!(last_step(&editor).2, 1);
     assert!(editor.view.is(crate::app::develop::state::Tool::FilmBase));
     assert!(
@@ -462,7 +471,7 @@ fn the_film_base_picker_refuses_a_clipped_patch_and_goes_with_the_conversion() {
     assert!(editor.view.is(crate::app::develop::state::Tool::FilmBase));
     editor.undo();
     in_edit_frame(&ctx, &mut editor, |_| {});
-    assert_eq!(editor.document.edit.recipe().negative, None);
+    assert_eq!(editor.core.document.edit.recipe().negative, None);
     assert!(editor.view.is(crate::app::develop::state::Tool::None));
 }
 
@@ -477,10 +486,10 @@ fn the_film_base_picker_refuses_dense_film() {
     click(&ctx, &mut editor, "Color");
     finish_auto(&ctx, &mut editor);
     click(&ctx, &mut editor, "Film base picker");
-    let before = editor.document.edit.recipe().clone();
+    let before = editor.core.document.edit.recipe().clone();
     let steps = last_step(&editor).2;
     in_edit_frame(&ctx, &mut editor, |e| e.pick_film_base(0.95, 0.9));
-    assert_eq!(*editor.document.edit.recipe(), before);
+    assert_eq!(*editor.core.document.edit.recipe(), before);
     assert_eq!(last_step(&editor).2, steps);
     assert!(editor.view.is(crate::app::develop::state::Tool::FilmBase));
     assert!(
@@ -489,7 +498,7 @@ fn the_film_base_picker_refuses_dense_film() {
         editor.core.messages.line()
     );
     in_edit_frame(&ctx, &mut editor, |e| e.pick_film_base(8. / 64., 0.6));
-    let picked = editor.document.edit.recipe().negative.clone().unwrap();
+    let picked = editor.core.document.edit.recipe().negative.clone().unwrap();
     assert!(picked.base_picked(), "{picked:?}");
 }
 
@@ -516,18 +525,18 @@ fn negative_auto_clears_its_busy_state_whatever_its_end() {
         "the panel says why the picker and Auto are off"
     );
     editor.start_auto(worker::AutoKind::Negative);
-    assert!(!editor.document.auto.is_running());
+    assert!(!editor.core.document.auto.is_running());
 
     // A flat frame: the error, and nothing left running or changed.
     let mut editor = editor_with_scan(&ctx, true, true);
     editor.change_edit(None, |r| {
         r.negative = Some(NegativeConversion::new(FilmType::Colour));
     });
-    let before = editor.document.edit.recipe().clone();
+    let before = editor.core.document.edit.recipe().clone();
     editor.start_auto(worker::AutoKind::Negative);
-    assert!(editor.document.auto.is_running());
+    assert!(editor.core.document.auto.is_running());
     finish_auto(&ctx, &mut editor);
-    assert_eq!(*editor.document.edit.recipe(), before);
+    assert_eq!(*editor.core.document.edit.recipe(), before);
     assert!(
         editor.core.messages.line().contains("too flat"),
         "{}",
@@ -542,12 +551,12 @@ fn negative_auto_clears_its_busy_state_whatever_its_end() {
     });
     editor.start_auto(worker::AutoKind::Negative);
     in_edit_frame(&ctx, &mut editor, |e| e.pick_film_base(8. / 64., 0.6));
-    editor.document.edit.setup_mut().effects.clarity = 0.25;
+    editor.core.document.edit.setup_mut().effects.clarity = 0.25;
     finish_auto(&ctx, &mut editor);
-    let r = editor.document.edit.recipe().clone();
+    let r = editor.core.document.edit.recipe().clone();
     let n = r.negative.clone().unwrap();
     assert!((0..3).all(|c| (n.base[c] / BASE[c] - 1.).abs() < 1e-5));
-    let image = editor.document.full().unwrap().clone();
+    let image = editor.core.document.full().unwrap().clone();
     let want = crate::develop::auto_negative(&image, &r, rawmakase_cancel::Cancel::NEVER)
         .unwrap()
         .conversion;
@@ -555,9 +564,10 @@ fn negative_auto_clears_its_busy_state_whatever_its_end() {
     assert_eq!(r.effects.clarity, 0.25);
     // A result for another photo is dropped.
     editor
+        .core
         .tx
         .send(worker::Event::Auto {
-            id: editor.document.load_id() + 1,
+            id: editor.core.document.load_id() + 1,
             kind: worker::AutoKind::Negative,
             result: Ok(Box::new(crate::model::recipe::Recipe {
                 negative: Some(NegativeConversion::new(FilmType::Colour)),
@@ -567,8 +577,8 @@ fn negative_auto_clears_its_busy_state_whatever_its_end() {
         })
         .unwrap();
     editor.events(&ctx);
-    assert_eq!(*editor.document.edit.recipe(), r);
-    assert!(!editor.document.auto.is_running());
+    assert_eq!(*editor.core.document.edit.recipe(), r);
+    assert!(!editor.core.document.auto.is_running());
 }
 
 /// Auto black & white measures the photo through its conversion, and the colors kept
@@ -577,8 +587,8 @@ fn negative_auto_clears_its_busy_state_whatever_its_end() {
 fn the_auto_mix_colors_follow_the_conversion() {
     let ctx = egui::Context::default();
     let mut editor = editor_with_scan(&ctx, false, true);
-    let image = editor.document.full().unwrap().clone();
-    let plain = editor.document.color_spread().unwrap();
+    let image = editor.core.document.full().unwrap().clone();
+    let plain = editor.core.document.color_spread().unwrap();
     assert_eq!(plain, crate::develop::ColorSpread::measure(&image, None));
     for film in [FilmType::Colour, FilmType::BlackWhite] {
         let n = NegativeConversion {
@@ -586,24 +596,24 @@ fn the_auto_mix_colors_follow_the_conversion() {
             ..NegativeConversion::new(film)
         };
         editor.change_edit(None, |r| r.negative = Some(n.clone()));
-        let converted = editor.document.color_spread().unwrap();
+        let converted = editor.core.document.color_spread().unwrap();
         assert_eq!(
             converted,
-            crate::develop::ColorSpread::for_recipe(&image, editor.document.edit.recipe())
+            crate::develop::ColorSpread::for_recipe(&image, editor.core.document.edit.recipe())
         );
         assert_ne!(converted, plain);
         // Changing the crop re-measures the spread for a converted negative.
         editor.change_edit(None, |r| r.crop = [0.25, 0.2, 0.9, 0.9]);
-        let cropped = editor.document.color_spread().unwrap();
+        let cropped = editor.core.document.color_spread().unwrap();
         assert_eq!(
             cropped,
-            crate::develop::ColorSpread::for_recipe(&image, editor.document.edit.recipe())
+            crate::develop::ColorSpread::for_recipe(&image, editor.core.document.edit.recipe())
         );
         assert_ne!(cropped, converted);
         editor.change_edit(None, |r| r.crop = [0., 0., 1., 1.]);
     }
     editor.change_edit(None, |r| r.negative = None);
-    assert_eq!(editor.document.color_spread().unwrap(), plain);
+    assert_eq!(editor.core.document.color_spread().unwrap(), plain);
 }
 
 /// The colors kept for Auto black & white are the conversion's whatever the camera's
@@ -615,7 +625,7 @@ fn the_auto_mix_colors_follow_the_conversion() {
 fn the_auto_mix_colors_hold_across_a_change_of_baseline_exposure() {
     let ctx = egui::Context::default();
     let mut editor = editor_with_scan(&ctx, false, true);
-    let image = editor.document.full().unwrap().clone();
+    let image = editor.core.document.full().unwrap().clone();
     let n = NegativeConversion {
         film: FilmType::Colour,
         base: [0.7, 0.5, 0.3],
@@ -626,10 +636,10 @@ fn the_auto_mix_colors_hold_across_a_change_of_baseline_exposure() {
         r.negative = Some(n.clone());
         r.camera_exposure = 0.;
     });
-    let before = editor.document.color_spread().unwrap();
+    let before = editor.core.document.color_spread().unwrap();
     editor.change_edit(None, |r| r.camera_exposure = 1.);
-    let after = editor.document.color_spread().unwrap();
-    let fresh = crate::develop::ColorSpread::for_recipe(&image, editor.document.edit.recipe());
+    let after = editor.core.document.color_spread().unwrap();
+    let fresh = crate::develop::ColorSpread::for_recipe(&image, editor.core.document.edit.recipe());
     assert_eq!(after, fresh, "kept {before:?}");
 }
 
@@ -640,7 +650,7 @@ fn the_negative_panel_says_an_hdr_master_has_no_conversion() {
     for hdr_file in [false, true] {
         let ctx = egui::Context::default();
         let mut editor = editor_with_scan(&ctx, false, true);
-        if hdr_file && let Some(m) = editor.document.metadata.as_mut() {
+        if hdr_file && let Some(m) = editor.core.document.metadata.as_mut() {
             m.source = crate::camera_data::Source::Rendered;
             m.hdr_source = Some(crate::camera_data::HdrSource {
                 transfer: crate::color::hdr_output::HdrTransfer::Pq,
@@ -686,7 +696,7 @@ fn says(shown: &egui::accesskit::TreeUpdate, start: &str) -> bool {
 /// Runs the Negative panel's Auto to its end.
 fn run_negative_auto(ctx: &egui::Context, editor: &mut Editor) {
     editor.start_auto(worker::AutoKind::Negative);
-    assert!(editor.document.auto.is_running());
+    assert!(editor.core.document.auto.is_running());
     finish_auto(ctx, editor);
 }
 
@@ -705,7 +715,7 @@ fn negative_auto_says_when_the_crop_holds_the_holder() {
             *p = [0.0005; 3];
         }
     }
-    editor.document.set_image(Arc::new(image));
+    editor.core.document.set_image(Arc::new(image));
     editor.change_edit(None, |r| {
         r.negative = Some(NegativeConversion {
             base: BASE,
@@ -717,8 +727,8 @@ fn negative_auto_says_when_the_crop_holds_the_holder() {
         HOLDER_NOTE
     ));
     run_negative_auto(&ctx, &mut editor);
-    let r = editor.document.edit.recipe().clone();
-    let image = editor.document.full().unwrap().clone();
+    let r = editor.core.document.edit.recipe().clone();
+    let image = editor.core.document.full().unwrap().clone();
     let measured =
         crate::develop::auto_negative(&image, &r, rawmakase_cancel::Cancel::NEVER).unwrap();
     assert!(measured.holder_in_crop);
@@ -732,14 +742,14 @@ fn negative_auto_says_when_the_crop_holds_the_holder() {
         &controls_frame(&ctx, &mut editor, vec![]),
         HOLDER_NOTE
     ));
-    let steps = editor.document.edit.history().steps().1;
+    let steps = editor.core.document.edit.history().steps().1;
     // Another crop: gone, with no step of its own.
     editor.change_edit(None, |r| r.crop = [0.2, 0., 1., 1.]);
     assert!(!says(
         &controls_frame(&ctx, &mut editor, vec![]),
         HOLDER_NOTE
     ));
-    assert_eq!(editor.document.edit.history().steps().1, steps + 1);
+    assert_eq!(editor.core.document.edit.history().steps().1, steps + 1);
     // Auto again, the holder cropped out: no note.
     run_negative_auto(&ctx, &mut editor);
     assert!(!says(
@@ -753,7 +763,7 @@ fn negative_auto_says_when_the_crop_holds_the_holder() {
         &controls_frame(&ctx, &mut editor, vec![]),
         HOLDER_NOTE
     ));
-    assert!(editor.document.edit.recipe().unknown.is_empty());
+    assert!(editor.core.document.edit.recipe().unknown.is_empty());
     click(&ctx, &mut editor, "Off");
     assert!(!says(
         &controls_frame(&ctx, &mut editor, vec![]),
@@ -770,10 +780,10 @@ fn negative_auto_says_when_the_crop_holds_the_holder() {
         &controls_frame(&ctx, &mut editor, vec![]),
         HOLDER_NOTE
     ));
-    editor.document.reset(None);
-    editor.document.start_load();
-    editor.document.metadata = Some(image.metadata.clone());
-    editor.document.set_image(image);
+    editor.core.document.reset(None);
+    editor.core.document.start_load();
+    editor.core.document.metadata = Some(image.metadata.clone());
+    editor.core.document.set_image(image);
     assert!(!says(
         &controls_frame(&ctx, &mut editor, vec![]),
         HOLDER_NOTE
@@ -793,7 +803,7 @@ fn the_holder_note_goes_with_the_conversion_auto_measured() {
             *p = [0.0005; 3];
         }
     }
-    editor.document.set_image(Arc::new(image));
+    editor.core.document.set_image(Arc::new(image));
     editor.change_edit(None, |r| {
         r.negative = Some(NegativeConversion {
             base: BASE,
@@ -805,7 +815,7 @@ fn the_holder_note_goes_with_the_conversion_auto_measured() {
     assert!(shown(&mut editor));
     // Undone: the conversion is on, unlevelled.
     editor.undo();
-    assert!(editor.document.edit.recipe().negative.is_some());
+    assert!(editor.core.document.edit.recipe().negative.is_some());
     assert!(!shown(&mut editor));
     editor.redo();
     assert!(!shown(&mut editor));
@@ -839,7 +849,7 @@ fn geometry_and_lens_edits_clear_the_holder_note() {
                 *p = [0.0005; 3];
             }
         }
-        editor.document.set_image(Arc::new(image));
+        editor.core.document.set_image(Arc::new(image));
         editor.change_edit(None, |r| {
             r.negative = Some(NegativeConversion {
                 base: BASE,
@@ -920,7 +930,7 @@ fn the_picker_and_auto_tell_screen_readers_their_state() {
     assert_eq!(state(&mut editor), [(false, false), (false, false)]);
     click(&ctx, &mut editor, "Film base picker");
     assert_eq!(state(&mut editor), [(false, true), (false, false)]);
-    editor.document.auto.start();
+    editor.core.document.auto.start();
     assert_eq!(state(&mut editor), [(false, true), (true, false)]);
 }
 
@@ -1013,26 +1023,26 @@ fn shots_of_the_negative_panel() {
         }),
         ("negative-not-decoded", colour, false, |_| {}),
         ("negative-auto-running", Some(measured.clone()), true, |e| {
-            e.document.auto.start();
+            e.core.document.auto.start();
         }),
         (
             "negative-holder-in-crop",
             Some(measured.clone()),
             true,
             |e| {
-                let r = e.document.edit.recipe();
+                let r = e.core.document.edit.recipe();
                 e.view.negative_holder = Some(crate::app::develop::state::NegativeHolder::new(
-                    e.document.load_id(),
+                    e.core.document.load_id(),
                     r,
                     r.negative.clone().unwrap(),
                 ));
             },
         ),
         ("negative-hdr-raw", Some(measured.clone()), true, |e| {
-            e.document.edit.setup_mut().hdr.enabled = true;
+            e.core.document.edit.setup_mut().hdr.enabled = true;
         }),
         ("negative-hdr-file", Some(measured), true, |e| {
-            if let Some(m) = e.document.metadata.as_mut() {
+            if let Some(m) = e.core.document.metadata.as_mut() {
                 m.source = crate::camera_data::Source::Rendered;
                 m.hdr_source = Some(crate::camera_data::HdrSource {
                     transfer: crate::color::hdr_output::HdrTransfer::Pq,
@@ -1040,7 +1050,7 @@ fn shots_of_the_negative_panel() {
                     peak: 4.,
                 });
             }
-            e.document.edit.setup_mut().hdr.enabled = true;
+            e.core.document.edit.setup_mut().hdr.enabled = true;
         }),
     ];
     let draw_bottom = |e: &mut Editor, ctx: &egui::Context| {
@@ -1063,11 +1073,11 @@ fn shots_of_the_negative_panel() {
             name,
             egui::Vec2::new(340., 260.),
             move |e, ctx| {
-                e.module = Module::Develop;
+                e.core.module = Module::Develop;
                 let image = negative_scan(false);
-                e.document.metadata = Some(image.metadata.clone());
+                e.core.document.metadata = Some(image.metadata.clone());
                 if decoded {
-                    e.document.set_image(image);
+                    e.core.document.set_image(image);
                 }
                 e.change_edit(None, |r| r.negative = negative);
                 setup(e);
@@ -1082,10 +1092,10 @@ fn shots_of_the_negative_panel() {
         "negative-bottom-collapsed",
         egui::Vec2::new(340., 260.),
         move |e, _ctx| {
-            e.module = Module::Develop;
+            e.core.module = Module::Develop;
             let image = negative_scan(false);
-            e.document.metadata = Some(image.metadata.clone());
-            e.document.set_image(image);
+            e.core.document.metadata = Some(image.metadata.clone());
+            e.core.document.set_image(image);
         },
         draw_bottom,
     );

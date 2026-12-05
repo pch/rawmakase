@@ -5,10 +5,10 @@
 //! or removes it when all have it. The arrow shows the photos with it. Its
 //! menus create, rename and delete keywords and purge the unused ones, each
 //! one step of the shared undo log.
-use super::Library;
 use super::descriptive::DescriptiveEdit;
 use super::facets::Attribute;
 use super::rows::{ROW, VALUE_GRAY, filled_edit, paint_truncated};
+use super::{LibraryCore, LibraryHost, LibraryUi};
 use crate::app::ui::design::text;
 use crate::app::ui::design::{self, Tone, button, inset, size, space};
 use crate::app::ui::theme;
@@ -19,6 +19,7 @@ use crate::metadata::keyword_key;
 use eframe::egui::Color32;
 use eframe::egui::{self, Vec2};
 use std::collections::{HashMap, HashSet};
+use std::ops::DerefMut;
 
 /// How far each level is indented.
 const INDENT: f32 = 12.;
@@ -55,8 +56,6 @@ enum ListDialog {
         detail: String,
     },
 }
-
-pub(crate) use super::undo_commands::KeywordCommand;
 
 /// One row of the tree as drawn.
 #[derive(Debug, PartialEq)]
@@ -174,12 +173,12 @@ fn keyword_menu(ui: &mut egui::Ui, keyword: Option<&ListedKeyword>, clicked: &mu
     }
 }
 
-impl Library {
+impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> LibraryHost<C, U> {
     /// The Keyword List panel's contents.
     pub(super) fn keyword_list(&mut self, ui: &mut egui::Ui) {
         let palette = theme::palette(ui.ctx());
         self.sync_fields();
-        let targets = self.fields.targets.clone();
+        let targets = self.ui.fields.targets.clone();
         ui.add_space(space::XS);
         let (rect, _) = ui.allocate_exact_size(
             Vec2::new(ui.available_width(), size::FIELD),
@@ -191,7 +190,7 @@ impl Library {
                 rect,
                 filled_edit(
                     &palette,
-                    egui::TextEdit::singleline(&mut self.keyword_list.filter),
+                    egui::TextEdit::singleline(&mut self.ui.keyword_list.filter),
                 )
                 .hint_text("Filter Keywords"),
             ),
@@ -204,8 +203,8 @@ impl Library {
         let keywords = self.session.keywords();
         let rows = rows(
             keywords,
-            &self.keyword_list.expanded,
-            &self.keyword_list.filter,
+            &self.ui.keyword_list.expanded,
+            &self.ui.keyword_list.filter,
         );
         if rows.is_empty() {
             let (rect, _) =
@@ -246,7 +245,7 @@ impl Library {
                 }
             }
             // Whether the photos edited have it: all, some or none.
-            let state = self.fields.keyword_state(k.id);
+            let state = self.ui.fields.keyword_state(k.id);
             let mut all = state == Some(true);
             let tick =
                 egui::Rect::from_min_size(egui::pos2(left + 14., rect.top()), Vec2::new(16., ROW));
@@ -309,8 +308,8 @@ impl Library {
         }
         match clicked {
             Some(Clicked::Toggle(id)) => {
-                if !self.keyword_list.expanded.remove(&id) {
-                    self.keyword_list.expanded.insert(id);
+                if !self.ui.keyword_list.expanded.remove(&id) {
+                    self.ui.keyword_list.expanded.insert(id);
                 }
             }
             Some(Clicked::Tick { id, all }) => {
@@ -327,7 +326,7 @@ impl Library {
             Some(Clicked::Show(id)) => self.show_keyword(id),
             Some(Clicked::Create(parent)) => self.ask_to_create_keyword(parent),
             Some(Clicked::Rename(id, name)) => {
-                self.keyword_list.dialog = Some(ListDialog::Rename {
+                self.ui.keyword_list.dialog = Some(ListDialog::Rename {
                     id,
                     name,
                     focused: false,
@@ -342,7 +341,7 @@ impl Library {
     }
     /// Opens Create Keyword Tag, inside `parent` when given.
     pub(super) fn ask_to_create_keyword(&mut self, parent: Option<(i64, String)>) {
-        self.keyword_list.dialog = Some(ListDialog::Create {
+        self.ui.keyword_list.dialog = Some(ListDialog::Create {
             parent,
             name: String::new(),
             focused: false,
@@ -370,60 +369,17 @@ impl Library {
         if detail.is_empty() {
             self.edit_keyword_list(KeywordListEdit::Delete(vec![id]), "Delete Keyword");
         } else {
-            self.keyword_list.dialog = Some(ListDialog::Delete {
+            self.ui.keyword_list.dialog = Some(ListDialog::Delete {
                 id,
                 question: format!("Delete the keyword “{}”?", k.name),
                 detail,
             });
         }
     }
-    /// Makes `edit` to the Keyword List and hands it to the undo log as
-    /// `summary`.
-    pub(super) fn edit_keyword_list(&mut self, edit: KeywordListEdit, summary: &str) {
-        match self.session.edit_keyword_list(edit) {
-            Ok(committed) => {
-                self.filter();
-                self.fields.reload();
-                if committed.value.before != committed.value.after {
-                    self.messages.note(summary.to_string());
-                    self.changes.keyword.push(KeywordCommand {
-                        sequence: crate::app::shell::undo::sequence(),
-                        change: committed.value,
-                        place: self.place(),
-                        summary: summary.to_string(),
-                    });
-                }
-                if let Err(e) = committed.listed {
-                    self.messages
-                        .fail(format!("Keywords could not be read again: {e:#}"));
-                }
-            }
-            Err(e) => self.messages.fail(format!("{summary}: {e:#}")),
-        }
-    }
-    /// Puts the Keyword List back as `rows` has it, for undo and redo.
-    pub(in crate::app) fn restore_keywords(
-        &mut self,
-        rows: &crate::catalog::KeywordRows,
-        other: &crate::catalog::KeywordRows,
-    ) -> anyhow::Result<()> {
-        self.session.restore_keywords(rows, other)?;
-        self.filter();
-        self.fields.reload();
-        Ok(())
-    }
-    /// The Keyword List changes made since the last call, for the undo log.
-    pub(in crate::app) fn take_keyword_done(&mut self) -> Vec<KeywordCommand> {
-        self.changes.take_keyword()
-    }
-    /// Whether one of the panel's windows is open.
-    pub(in crate::app) fn keyword_list_dialog_open(&self) -> bool {
-        self.keyword_list.dialog.is_some()
-    }
     /// The panel's window, while one is open.
     pub(in crate::app) fn keyword_list_window(&mut self, ctx: &egui::Context) {
         let palette = theme::palette(ctx);
-        let Some(dialog) = &mut self.keyword_list.dialog else {
+        let Some(dialog) = &mut self.ui.keyword_list.dialog else {
             return;
         };
         let mut done: Option<bool> = None;
@@ -497,7 +453,7 @@ impl Library {
         }
         match done {
             Some(true) => {
-                let dialog = self.keyword_list.dialog.take();
+                let dialog = self.ui.keyword_list.dialog.take();
                 // A refusal (a name taken) is said; the window has closed.
                 match dialog {
                     Some(ListDialog::Create { parent, name, .. }) => {
@@ -521,56 +477,13 @@ impl Library {
                     None => {}
                 }
             }
-            Some(false) => self.keyword_list.dialog = None,
+            Some(false) => self.ui.keyword_list.dialog = None,
             None => {}
         }
     }
     /// Keeps the keywords chosen in the Metadata filter when their names
     /// change (`Paris` becoming `Paris < France` once another Paris is made,
     /// and back), so it goes on showing the same keywords' photos.
-    pub(super) fn follow_keyword_names(&mut self) {
-        let Some(chosen) = self.filters.metadata.get_mut(&Attribute::Keyword) else {
-            return;
-        };
-        let followed: Vec<(String, String)> = chosen
-            .iter()
-            .flatten()
-            .filter_map(|name| {
-                let now = self.session.current_keyword_label(name)?;
-                (now != name).then(|| (name.clone(), now.to_string()))
-            })
-            .collect();
-        for (old, new) in followed {
-            chosen.remove(&Some(old));
-            chosen.insert(Some(new));
-        }
-    }
-    /// The keywords a filter kept from an earlier release chose by name
-    /// alone (`Paris`) are chosen by the names they now have, which tell
-    /// keywords of one name apart (`Paris < France`, `Paris < Texas`).
-    pub(super) fn translate_kept_keyword_names(&mut self) {
-        let Some(chosen) = self.filters.metadata.get_mut(&Attribute::Keyword) else {
-            return;
-        };
-        let labels = self.session.keyword_labels();
-        let mut add = Vec::new();
-        chosen.retain(|value| {
-            let Some(name) = value else { return true };
-            let of_name: Vec<String> = self
-                .session
-                .keywords()
-                .iter()
-                .filter(|k| k.name == *name)
-                .filter_map(|k| labels.get(&k.id).cloned())
-                .collect();
-            if of_name.is_empty() {
-                return true;
-            }
-            add.extend(of_name.into_iter().map(Some));
-            false
-        });
-        chosen.extend(add);
-    }
     /// Shows every photo in the catalog with keyword `id`, as Lightroom's
     /// arrow does: All Photographs, filtered by it in the Metadata filter,
     /// where a keyword another shares a name with is listed apart.
@@ -588,7 +501,7 @@ impl Library {
             .metadata
             .insert(Attribute::Keyword, [Some(name)].into_iter().collect());
         self.filters.enabled = true;
-        self.metadata_bar.open = true;
+        self.ui.metadata_bar.open = true;
         self.filter();
         self.show_grid();
     }
@@ -616,6 +529,14 @@ fn name_field(
         *done = Some(true);
     }
     named
+}
+
+impl<C: std::ops::Deref<Target = super::LibraryCore>, U: std::ops::Deref<Target = super::LibraryUi>>
+    super::LibraryHost<C, U>
+{
+    pub(in crate::app) fn keyword_list_dialog_open(&self) -> bool {
+        self.ui.keyword_list.dialog.is_some()
+    }
 }
 
 #[cfg(test)]

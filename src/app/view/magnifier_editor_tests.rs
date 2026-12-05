@@ -21,10 +21,10 @@ fn the_librarys_loupe_magnifies_raws_at_fit_and_its_minimap_zooms() -> anyhow::R
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.library = Some(Box::new(library::Library::load(&path, ctx)?));
-    e.module = Module::Library;
-    e.library.as_mut().unwrap().open_loupe();
-    assert!(e.library.as_ref().unwrap().loupe_develops().is_some());
+    e.set_library(library::Library::load(&path, ctx)?);
+    e.core.module = Module::Library;
+    e.library_host().unwrap().open_loupe();
+    assert!(e.core.library.as_ref().unwrap().loupe_develops().is_some());
     assert_eq!(e.magnifier_blocked(), None);
     e.toggle_magnifier();
     assert!(e.view.magnifier.on);

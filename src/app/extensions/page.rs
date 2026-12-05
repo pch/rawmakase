@@ -990,6 +990,7 @@ impl Editor {
         if !m.sources.is_empty() {
             group(ui, "Photo sources");
             let catalog = self
+                .core
                 .library
                 .as_ref()
                 .map(|l| l.session.catalog().location().name());

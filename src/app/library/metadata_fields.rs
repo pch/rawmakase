@@ -3,12 +3,12 @@
 //! Return or when focus leaves, for every photo the panel shows. A field whose
 //! photos differ shows "< mixed >"; typing replaces it on all of them, leaving
 //! it alone changes nothing.
+use super::Place;
 use super::descriptive::{DescriptiveEdit, parse_keywords};
 use super::keyword_entry;
 use super::rows::{
     ROW, VALUE_GRAY, caption_at, field_rect, filled_edit, paint_truncated, panel_edit, value_at,
 };
-use super::{Library, Place};
 use crate::app::ui::design::{size, space, text};
 use crate::app::ui::theme;
 use crate::catalog::PhotoId;
@@ -156,7 +156,11 @@ fn text_of(d: &Descriptive, field: TextField) -> String {
     }
 }
 
-impl Library {
+impl<
+    C: std::ops::DerefMut<Target = super::LibraryCore>,
+    U: std::ops::DerefMut<Target = super::LibraryUi>,
+> super::LibraryHost<C, U>
+{
     /// The photos the Metadata panel edits: every one selected in the Grid,
     /// else the active one.
     fn field_targets(&self) -> Vec<PhotoId> {
@@ -172,9 +176,9 @@ impl Library {
     #[cfg(test)]
     pub(super) fn type_title_draft_for_tests(&mut self, text: &str) {
         self.sync_fields();
-        self.fields.drafts.title = text.into();
-        self.fields.edited.title = true;
-        self.fields.saved = false;
+        self.ui.fields.drafts.title = text.into();
+        self.ui.fields.edited.title = true;
+        self.ui.fields.saved = false;
     }
 
     /// Saves what is being typed, for the photos it was typed for. The
@@ -182,14 +186,14 @@ impl Library {
     pub(super) fn commit_fields(&mut self) -> anyhow::Result<()> {
         // Saved already, and not read again since (an undo may have
         // reversed it meanwhile): nothing to save.
-        if self.fields.saved {
+        if self.ui.fields.saved {
             return Ok(());
         }
-        let targets = self.fields.targets.clone();
-        let untouched = self.fields.untouched();
-        let drafts = self.fields.drafts.clone();
+        let targets = self.ui.fields.targets.clone();
+        let untouched = self.ui.fields.untouched();
+        let drafts = self.ui.fields.drafts.clone();
         let mut edits = Vec::new();
-        let edited = self.fields.edited;
+        let edited = self.ui.fields.edited;
         for (field, now, was, edited) in [
             (
                 TextField::Title,
@@ -228,32 +232,28 @@ impl Library {
         if creators != names(&untouched.creators) || edited.creators {
             edits.push(DescriptiveEdit::Creators(creators));
         }
-        let place = self.fields.place.clone();
+        let place = self.ui.fields.place.clone();
         let saving = !edits.is_empty();
         for edit in edits {
             self.edit_descriptive_at(&targets, edit, place.clone())?;
         }
-        self.fields.edited = Edited::default();
-        self.fields.saved |= saving;
-        self.fields.reload();
+        self.ui.fields.edited = Edited::default();
+        self.ui.fields.saved |= saving;
+        self.ui.fields.reload();
         Ok(())
-    }
-    /// Whether a metadata field holds typing not saved yet, for photos shown.
-    pub(super) fn has_unsaved_fields(&self) -> bool {
-        let f = &self.fields;
-        !f.targets.is_empty() && !f.saved && (f.drafts != f.untouched() || f.edited.any())
     }
     /// Reads the values shown when the photos shown changed or were edited,
     /// first saving what was typed for the ones before.
     pub(super) fn sync_fields(&mut self) {
+        self.sync_ui();
         let targets = self.field_targets();
-        if targets == self.fields.targets && !self.fields.stale {
+        if targets == self.ui.fields.targets && !self.ui.fields.stale {
             return;
         }
-        let moved = targets != self.fields.targets;
+        let moved = targets != self.ui.fields.targets;
         // Drafts not shown (a collapsed section) are saved before the values
         // are read again, never dropped.
-        let f = &self.fields;
+        let f = &self.ui.fields;
         let pending = !f.saved && (f.drafts != f.untouched() || f.edited.any());
         if (moved || pending)
             && let Err(e) = self.commit_fields()
@@ -280,7 +280,7 @@ impl Library {
         };
         let all: Vec<&Descriptive> = targets.iter().filter_map(|id| read.get(id)).collect();
         let place = self.place();
-        let f = &mut self.fields;
+        let f = &mut self.ui.fields;
         if moved {
             // What was typed for other photos never goes to these.
             f.keyword_entry.clear();
@@ -321,9 +321,9 @@ impl Library {
     pub(super) fn metadata_fields(&mut self, ui: &mut egui::Ui) {
         self.sync_fields();
         let mut commit = false;
-        let enabled = !self.fields.targets.is_empty();
+        let enabled = !self.ui.fields.targets.is_empty();
         ui.add_enabled_ui(enabled, |ui| {
-            let f = &mut self.fields;
+            let f = &mut self.ui.fields;
             let title = text_row(ui, "Title", &mut f.drafts.title, &f.title, false, None);
             let caption = text_row(ui, "Caption", &mut f.drafts.caption, &f.caption, true, None);
             let note = text_row(
@@ -361,7 +361,7 @@ impl Library {
             self.messages
                 .fail(format!("Metadata could not be saved: {e}"));
         }
-        let (text, can_clear) = match &self.fields.location {
+        let (text, can_clear) = match &self.ui.fields.location {
             Shared::None | Shared::Same(None) => (String::new(), enabled),
             Shared::Same(Some(Location::At { lat, lon, .. })) => {
                 (format!("{lat:.6}, {lon:.6}"), true)
@@ -384,7 +384,7 @@ impl Library {
         );
         response.on_hover_text(if text.is_empty() {
             "The location in the file, if it has one".to_owned()
-        } else if self.map.is_on() || self.fields.places.is_empty() {
+        } else if self.ui.map.is_on() || self.ui.fields.places.is_empty() {
             text
         } else {
             format!("{text}\nPreferences › General › Map shows it on a map")
@@ -396,14 +396,14 @@ impl Library {
             )
             .on_hover_text("Clear Location: leave it out of exports, the file's included");
         if clear.clicked() && can_clear {
-            let targets = self.fields.targets.clone();
+            let targets = self.ui.fields.targets.clone();
             if let Err(e) = self.edit_descriptive(&targets, DescriptiveEdit::ClearLocation) {
                 self.messages
                     .fail(format!("Location could not be cleared: {e}"));
             }
         }
-        let places = self.fields.places.clone();
-        self.map.show(ui, &places);
+        let places = self.ui.fields.places.clone();
+        self.ui.map.show(ui, &places);
     }
     /// The Keywording panel: the keywords of the photos shown, one per row
     /// (with "*" when only some have it), and a field to add more.
@@ -412,7 +412,7 @@ impl Library {
         self.sync_fields();
         ui.add_space(space::XS);
         let mut remove = None;
-        for (keyword, all) in &self.fields.keywords {
+        for (keyword, all) in &self.ui.fields.keywords {
             let (rect, _) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), egui::Sense::hover());
             let name = format!(
@@ -447,7 +447,7 @@ impl Library {
                 remove = Some(keyword.id);
             }
         }
-        let targets = self.fields.targets.clone();
+        let targets = self.ui.fields.targets.clone();
         if let Some(keyword) = remove
             && let Err(e) = self.edit_descriptive(&targets, DescriptiveEdit::RemoveKeyword(keyword))
         {
@@ -464,17 +464,18 @@ impl Library {
         let suggestions = if focused {
             keyword_entry::suggestions(
                 self.session.keywords(),
-                keyword_entry::current_entry(&self.fields.keyword_entry),
+                keyword_entry::current_entry(&self.ui.fields.keyword_entry),
             )
         } else {
             Vec::new()
         };
         if self
+            .ui
             .fields
             .suggestion
             .is_some_and(|i| i >= suggestions.len())
         {
-            self.fields.suggestion = None;
+            self.ui.fields.suggestion = None;
         }
         // Taken before the field sees them: Tab would move the focus on and
         // the arrows the cursor.
@@ -489,14 +490,15 @@ impl Library {
             });
             let last = suggestions.len() - 1;
             if down {
-                self.fields.suggestion =
-                    Some(self.fields.suggestion.map_or(0, |i| (i + 1).min(last)));
+                self.ui.fields.suggestion =
+                    Some(self.ui.fields.suggestion.map_or(0, |i| (i + 1).min(last)));
             }
             if up {
-                self.fields.suggestion = self.fields.suggestion.and_then(|i| i.checked_sub(1));
+                self.ui.fields.suggestion =
+                    self.ui.fields.suggestion.and_then(|i| i.checked_sub(1));
             }
             if tab {
-                picked = Some(self.fields.suggestion.unwrap_or(0));
+                picked = Some(self.ui.fields.suggestion.unwrap_or(0));
             }
         }
         const HINT: &str = "Add keywords: Child < Parent, …";
@@ -505,23 +507,23 @@ impl Library {
                 rect,
                 filled_edit(
                     &palette,
-                    egui::TextEdit::singleline(&mut self.fields.keyword_entry).id(field_id),
+                    egui::TextEdit::singleline(&mut self.ui.fields.keyword_entry).id(field_id),
                 )
                 .hint_text(HINT),
             )
         });
         let response = crate::app::ui::widgets::named(response, HINT);
         if response.changed() {
-            self.fields.suggestion = None;
+            self.ui.fields.suggestion = None;
         }
         let entered = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if entered && picked.is_none() {
-            picked = self.fields.suggestion;
+            picked = self.ui.fields.suggestion;
         }
         if !suggestions.is_empty()
             && picked.is_none()
             && let Some(clicked) =
-                suggestion_list(ui, response.rect, &suggestions, self.fields.suggestion)
+                suggestion_list(ui, response.rect, &suggestions, self.ui.fields.suggestion)
         {
             picked = Some(clicked);
         }
@@ -530,19 +532,19 @@ impl Library {
             // comma is the one picked, not one found by its name again.
             match self.edit_descriptive(&targets, DescriptiveEdit::AddKeyword(i.id)) {
                 Ok(()) => {
-                    self.fields.keyword_entry =
-                        keyword_entry::without_current_entry(&self.fields.keyword_entry);
+                    self.ui.fields.keyword_entry =
+                        keyword_entry::without_current_entry(&self.ui.fields.keyword_entry);
                 }
                 Err(e) => self.messages.fail(format!("Keyword not added: {e}")),
             }
-            self.fields.suggestion = None;
+            self.ui.fields.suggestion = None;
             response.request_focus();
         } else if entered {
-            let added = parse_keywords(&self.fields.keyword_entry).and_then(|paths| {
+            let added = parse_keywords(&self.ui.fields.keyword_entry).and_then(|paths| {
                 self.edit_descriptive(&targets, DescriptiveEdit::AddKeywords(paths))
             });
             match added {
-                Ok(()) => self.fields.keyword_entry.clear(),
+                Ok(()) => self.ui.fields.keyword_entry.clear(),
                 Err(e) => self.messages.fail(format!("Keywords not added: {e}")),
             }
             response.request_focus();
@@ -775,5 +777,15 @@ fn creator_rows(
         commit,
         added,
         typed,
+    }
+}
+
+impl<C: std::ops::Deref<Target = super::LibraryCore>, U: std::ops::Deref<Target = super::LibraryUi>>
+    super::LibraryHost<C, U>
+{
+    /// Whether a metadata field holds typing not saved yet, for photos shown.
+    pub(super) fn has_unsaved_fields(&self) -> bool {
+        let f = &self.ui.fields;
+        !f.targets.is_empty() && !f.saved && (f.drafts != f.untouched() || f.edited.any())
     }
 }

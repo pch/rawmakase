@@ -79,7 +79,8 @@ fn settle(e: &mut Editor) {
 }
 
 fn listed(e: &Editor, name: &str) -> Option<PhotoId> {
-    e.library
+    e.core
+        .library
         .as_ref()?
         .session
         .photos()
@@ -89,7 +90,14 @@ fn listed(e: &Editor, name: &str) -> Option<PhotoId> {
 }
 
 fn photos_in_catalog(e: &Editor) -> usize {
-    let location = e.library.as_ref().unwrap().session.catalog().location();
+    let location = e
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .session
+        .catalog()
+        .location();
     crate::catalog::Catalog::open(location)
         .unwrap()
         .photos()
@@ -101,12 +109,12 @@ fn photos_in_catalog(e: &Editor) -> usize {
 fn a_merge_is_added_with_its_edit_stacked_on_its_photos_and_selected() -> Result<()> {
     let (_dir, mut e, ids) = editor_with_catalog(&NAMES)?;
     // The active photo names the merge.
-    e.library.as_mut().unwrap().make_active(ids[1]);
+    e.core.library.as_mut().unwrap().make_active(ids[1]);
     merge(&mut e, &ids, true, false, publishing(|_| Ok(())));
     assert_eq!(e.closing_waits_for().as_deref(), Some(MERGE_HDR));
     settle(&mut e);
     let photo = listed(&e, "IMG_2-HDR.dng").expect("the merge is in the Library");
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert_eq!(library.selected(), Some(photo));
     let path = &library.photo(photo).unwrap().path;
     assert_eq!(
@@ -131,7 +139,7 @@ fn a_merge_is_added_with_its_edit_stacked_on_its_photos_and_selected() -> Result
     // Undo takes the stack back; the merge stays in the catalog.
     e.sync_undo();
     e.undo();
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert!(library.photo(photo).unwrap().stack.is_none());
     assert!(
         ids.iter()
@@ -148,7 +156,8 @@ fn without_create_stack_the_merge_is_opened_unstacked() -> Result<()> {
     settle(&mut e);
     let photo = listed(&e, "IMG_1-HDR.dng").unwrap();
     assert!(
-        e.library
+        e.core
+            .library
             .as_ref()
             .unwrap()
             .photo(photo)
@@ -156,8 +165,8 @@ fn without_create_stack_the_merge_is_opened_unstacked() -> Result<()> {
             .stack
             .is_none()
     );
-    assert_eq!(e.module, Module::Develop);
-    assert_eq!(e.document.catalog_photo, Some(photo));
+    assert_eq!(e.core.module, Module::Develop);
+    assert_eq!(e.core.document.catalog_photo, Some(photo));
     Ok(())
 }
 
@@ -180,7 +189,7 @@ fn a_failed_merge_adds_nothing_and_says_why() -> Result<()> {
     settle(&mut e);
     assert_eq!(e.core.messages.line(), format!("Merge to HDR: {why}"));
     assert_eq!(photos_in_catalog(&e), 3);
-    assert_eq!(e.module, Module::Library);
+    assert_eq!(e.core.module, Module::Library);
     Ok(())
 }
 
@@ -278,6 +287,7 @@ fn a_merge_into_a_catalog_closed_meanwhile_is_left_where_it_was_saved() -> Resul
         }),
     );
     let first = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -286,7 +296,7 @@ fn a_merge_into_a_catalog_closed_meanwhile_is_left_where_it_was_saved() -> Resul
         .location()
         .clone();
     let (_other_dir, other, _) = editor_with_catalog(&["other.CR3"])?;
-    e.library = other.library;
+    e.core.library = other.core.library;
     release.send(())?;
     settle(&mut e);
     let line = e.core.messages.line().to_string();
@@ -301,7 +311,7 @@ fn a_merge_into_a_catalog_closed_meanwhile_is_left_where_it_was_saved() -> Resul
 fn a_photo_removed_meanwhile_leaves_the_merge_stacked_with_the_rest() -> Result<()> {
     let (_dir, mut e, ids) = editor_with_catalog(&NAMES)?;
     // A virtual copy of the third, which can go while the merge runs.
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     let copy = library.create_virtual_copy(ids[2])?.value;
     // Making the copy selected it: the first photo names the merge.
     library.make_active(ids[0]);
@@ -322,7 +332,7 @@ fn a_photo_removed_meanwhile_leaves_the_merge_stacked_with_the_rest() -> Result<
     assert!(listed(&e, "IMG_3.CR3").is_some());
     release.send(())?;
     settle(&mut e);
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     let photo = listed(&e, "IMG_1-HDR.dng").unwrap();
     let stack = library.photo(photo).unwrap().stack.expect("stacked");
     assert_eq!(stack.count, 3);
@@ -403,7 +413,7 @@ fn a_merge_the_catalog_refuses_names_where_it_was_saved() -> Result<()> {
         )
     );
     assert_eq!(photos_in_catalog(&e), 3);
-    assert_eq!(e.module, Module::Library);
+    assert_eq!(e.core.module, Module::Library);
     Ok(())
 }
 
@@ -598,7 +608,7 @@ fn the_window_merges_nothing_once_another_catalog_is_open() -> Result<()> {
     let dialog = e.merge_hdr.dialog.take().unwrap();
     // The same ids, other photos.
     let (_other_dir, other, _) = editor_with_catalog(&["A.CR3", "B.CR3", "C.CR3"])?;
-    e.library = other.library;
+    e.core.library = other.core.library;
     e.start_merge_hdr(dialog);
     assert!(e.merge_hdr.running.is_none());
     assert!(
@@ -631,7 +641,7 @@ fn shots_of_merge_to_hdr() -> Result<()> {
         move |e, ctx| {
             let library = crate::app::library::Library::load(&path, ctx.clone()).unwrap();
             let ids: Vec<_> = library.session.photos().iter().map(|p| p.id).collect();
-            e.library = Some(Box::new(library));
+            e.set_library(library);
             e.open_merge_hdr(ids);
         },
         |e, ctx| e.merge_hdr_window(ctx),

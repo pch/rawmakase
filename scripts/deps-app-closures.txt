@@ -1,0 +1,12 @@
+# Modules inside `crates/rawmakase-app/src/` that must never be reached from a
+# module, directly or through others, checked by `scripts/deps.py`.
+# Restores the exact layering rules for the modules extracted from root `src/`.
+build_info never app platform session catalog catalog_environment catalog_session edit_session merge_hdr merge_pano diagnostics updates
+session never app platform catalog catalog_environment catalog_session edit_session merge_hdr merge_pano diagnostics updates
+platform never app catalog_environment catalog_session edit_session merge_hdr merge_pano diagnostics updates
+catalog_environment never app platform catalog_session edit_session merge_hdr merge_pano diagnostics updates
+catalog_session never app merge_hdr merge_pano diagnostics updates
+merge_hdr never app platform catalog_session edit_session diagnostics updates
+merge_pano never app platform catalog_session edit_session diagnostics updates
+diagnostics never app platform catalog catalog_environment catalog_session edit_session merge_hdr merge_pano
+updates never app platform catalog catalog_environment catalog_session edit_session merge_hdr merge_pano diagnostics

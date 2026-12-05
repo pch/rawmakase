@@ -86,7 +86,7 @@ impl Editor {
     /// What made the selected AI spot, above the sliders that change it.
     pub(in crate::app) fn ai_spot_info(&mut self, ui: &mut egui::Ui, selected: Option<usize>) {
         let Some(patch) = selected
-            .and_then(|i| self.document.edit.recipe().retouch.get(i))
+            .and_then(|i| self.core.document.edit.recipe().retouch.get(i))
             .and_then(|op| op.patch.clone())
         else {
             return;
@@ -104,8 +104,9 @@ impl Editor {
             drawer_help(ui, &format!("\u{201c}{summary}\u{201d}"));
         }
         // As rendered: Detail switched off bypasses AI Denoise.
-        let recipe = self.document.edit.recipe();
+        let recipe = self.core.document.edit.recipe();
         let now = self
+            .core
             .document
             .full()
             .map_or(recipe.ai_denoise.renders(), |im| {

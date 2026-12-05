@@ -1,44 +1,12 @@
 //! Explicit Develop edit operations, gesture lease advancement, stale-draft
 //! protection, and view reconciliation for [`Editor`].
 use crate::app::Editor;
+pub(in crate::app) use crate::app::develop::editing_core::EditDraft;
 use crate::app::develop::gestures::HoldKind;
 use crate::app::develop::state::RenderModes;
 use crate::app::shell::host::HostState;
 use crate::edit_session::GestureId;
 use crate::model::recipe::Recipe;
-use std::ops::{Deref, DerefMut};
-
-/// A local working copy of the open photo's [`Recipe`] bound to the document
-/// load, History session, and command revision it was forked from.
-///
-/// [`Editor::commit_pointer_draft`] rejects any draft whose binding no longer
-/// matches the live document, preventing a stale draft from overwriting a newer
-/// edit or another photo.
-pub(in crate::app) struct EditDraft {
-    load_id: u64,
-    history_id: u64,
-    revision: u64,
-    recipe: Recipe,
-}
-
-impl EditDraft {
-    pub(in crate::app) fn into_recipe(self) -> Recipe {
-        self.recipe
-    }
-}
-
-impl Deref for EditDraft {
-    type Target = Recipe;
-    fn deref(&self) -> &Recipe {
-        &self.recipe
-    }
-}
-
-impl DerefMut for EditDraft {
-    fn deref_mut(&mut self) -> &mut Recipe {
-        &mut self.recipe
-    }
-}
 
 impl Editor {
     pub(in crate::app) fn render_modes(&self) -> RenderModes {
@@ -68,24 +36,24 @@ impl Editor {
         // The Guided tool goes with the mode, however it was left: a reset, an undo, a
         // preset, with the Transform panel open or not.
         if self.view.is(crate::app::develop::state::Tool::Guided)
-            && self.document.edit.recipe().upright.mode
+            && self.core.document.edit.recipe().upright.mode
                 != crate::model::transform::UprightMode::Guided
         {
             self.view.set_tool(crate::app::develop::state::Tool::None);
         }
         // Auto's note of the holder in the crop goes with the photo, crop and
         // conversion it measured.
-        if self
-            .view
-            .negative_holder
-            .as_ref()
-            .is_some_and(|h| !h.holds(self.document.load_id(), self.document.edit.recipe()))
-        {
+        if self.view.negative_holder.as_ref().is_some_and(|h| {
+            !h.holds(
+                self.core.document.load_id(),
+                self.core.document.edit.recipe(),
+            )
+        }) {
             self.view.negative_holder = None;
         }
         // The film base picker goes with the conversion: turned off, reset or undone.
         if self.view.is(crate::app::develop::state::Tool::FilmBase)
-            && self.document.edit.recipe().negative.is_none()
+            && self.core.document.edit.recipe().negative.is_none()
         {
             self.view.set_tool(crate::app::develop::state::Tool::None);
         }
@@ -100,9 +68,9 @@ impl Editor {
         self.keep_targeted_tool();
         // A sample still being taken is dropped with the dropper.
         if !self.view.is(crate::app::develop::state::Tool::PointColor)
-            && self.document.point_color_pick.is_running()
+            && self.core.document.point_color_pick.is_running()
         {
-            self.document.point_color_pick.invalidate();
+            self.core.document.point_color_pick.invalidate();
         }
         // Any change but the Amount's own ends the preset Amount, whether or not the
         // Presets panel is open.
@@ -130,7 +98,7 @@ impl Editor {
         before: Recipe,
         step: Option<crate::app::history::Step>,
     ) {
-        if self.document.edit.commit(before, step) {
+        if self.core.document.edit.commit(before, step) {
             self.edited();
         }
         self.reconcile_view_invariants();
@@ -144,19 +112,13 @@ impl Editor {
     /// Clears `automation.turn` if the session's active gesture no longer
     /// matches it (for example because another edit or Undo ended the turn).
     pub(in crate::app) fn sync_turn_state(&mut self) {
-        if let Some(id) = self.core.automation.turn_gesture()
-            && self.document.edit.current_gesture() != Some(id)
-        {
-            self.core.gestures.release(id);
-            self.core.automation.end_turn();
-        }
+        self.core.sync_turn_state();
     }
     /// Explicitly ends any active control-surface dial turn and finishes its
     /// History span if it is still open.
     pub(in crate::app) fn end_command_turn(&mut self) {
-        if let Some(id) = self.core.automation.turn_gesture() {
-            self.core.automation.end_turn();
-            self.release_gesture(id);
+        if self.core.end_command_turn_core() {
+            self.sync_undo();
         }
     }
     /// Ends any timed wheel scroll or control-surface turn on a pointer button
@@ -190,11 +152,7 @@ impl Editor {
         step: Option<crate::app::history::Step>,
     ) {
         self.ensure_aspect_read();
-        let changed = self.document.edit.replace_as_step(recipe, step);
-        if changed {
-            self.edited();
-        }
-        self.sync_turn_state();
+        let changed = self.core.replace_edit_core(recipe, step);
         self.ensure_analysis();
         self.schedule_after_edit(changed);
     }
@@ -206,9 +164,7 @@ impl Editor {
         // so it isn't lost.
         self.finish_wheel_gesture();
         self.end_command_turn();
-        if self.document.edit.jump(at) {
-            self.edited();
-            self.sync_turn_state();
+        if self.core.jump_history_core(at) {
             self.ensure_analysis();
             self.schedule_after_edit(true);
             true
@@ -225,13 +181,7 @@ impl Editor {
         edit: impl FnOnce(&mut Recipe) -> T,
     ) -> T {
         self.ensure_aspect_read();
-        let before = self.document.edit.recipe().clone();
-        let out = self.document.edit.change(step, edit);
-        let changed = *self.document.edit.recipe() != before;
-        if changed {
-            self.edited();
-        }
-        self.sync_turn_state();
+        let (changed, out) = self.core.change_edit_core(step, edit);
         self.schedule_after_edit(changed);
         out
     }
@@ -239,24 +189,8 @@ impl Editor {
     /// gesture spans in [`EditSession`](crate::edit_session::EditSession) and
     /// scheduling the earliest remaining timed deadline.
     pub(in crate::app) fn tick_gestures(&mut self, host: HostState) {
-        let expired = self
-            .core
-            .gestures
-            .tick(host.now, host.focused, host.pointer_down);
-        let mut finished = false;
-        for id in expired {
-            if self.core.automation.turn_gesture() == Some(id) {
-                self.core.automation.end_turn();
-            }
-            if self.document.edit.finish_gesture_if(id) {
-                finished = true;
-            }
-        }
-        if finished {
+        if self.core.tick_gestures_core(host) {
             self.sync_undo();
-        }
-        if let Some(deadline) = self.core.gestures.next_deadline() {
-            self.core.schedule_at(deadline);
         }
     }
     /// Applies an incremental out-of-frame edit belonging to gesture `id`,
@@ -270,18 +204,7 @@ impl Editor {
         edit: impl FnOnce(&mut Recipe) -> T,
     ) -> T {
         self.ensure_aspect_read();
-        let (changed, out) = self.document.edit.edit_gesture(id, step, edit);
-        match hold {
-            HoldKind::Pointer => self.core.gestures.hold_pointer(id),
-            HoldKind::Key => self.core.gestures.hold_key(id),
-            HoldKind::Timed { deadline } => {
-                self.core.hold_timed_gesture(id, deadline);
-            }
-        }
-        self.sync_turn_state();
-        if changed {
-            self.edited();
-        }
+        let (changed, out) = self.core.edit_gesture_core(id, hold, step, edit);
         self.schedule_after_edit(changed);
         out
     }
@@ -296,18 +219,7 @@ impl Editor {
         step: Option<crate::app::history::Step>,
     ) -> bool {
         self.ensure_aspect_read();
-        let changed = self.document.edit.replace_gesture(id, recipe, step);
-        match hold {
-            HoldKind::Pointer => self.core.gestures.hold_pointer(id),
-            HoldKind::Key => self.core.gestures.hold_key(id),
-            HoldKind::Timed { deadline } => {
-                self.core.hold_timed_gesture(id, deadline);
-            }
-        }
-        self.sync_turn_state();
-        if changed {
-            self.edited();
-        }
+        let changed = self.core.replace_gesture_core(id, hold, recipe, step);
         self.schedule_after_edit(changed);
         changed
     }
@@ -315,12 +227,7 @@ impl Editor {
     /// remembered crop aspect has been read and `automation.revision` is synced.
     pub(in crate::app) fn begin_draft(&mut self) -> EditDraft {
         self.ensure_aspect_read();
-        EditDraft {
-            load_id: self.document.load_id(),
-            history_id: self.document.edit.history().id(),
-            revision: self.core.automation.revision,
-            recipe: self.document.edit.recipe().clone(),
-        }
+        self.core.begin_draft_core()
     }
     /// Commits a local `draft` edited by a pointer-driven UI control
     /// (sliders, curves, color grading, tool drawers):
@@ -344,8 +251,8 @@ impl Editor {
         draft: EditDraft,
     ) -> bool {
         self.sync_command_revision();
-        if draft.load_id != self.document.load_id()
-            || draft.history_id != self.document.edit.history().id()
+        if draft.load_id != self.core.document.load_id()
+            || draft.history_id != self.core.document.edit.history().id()
             || draft.revision != self.core.automation.revision
         {
             return false;
@@ -354,11 +261,11 @@ impl Editor {
             return self.cancel_gesture_id(gesture);
         }
         let draft = draft.into_recipe();
-        let changed = draft != *self.document.edit.recipe();
+        let changed = draft != *self.core.document.edit.recipe();
         if changed {
             if primary_down {
                 self.edit_gesture(gesture, HoldKind::Pointer, step, |r| *r = draft);
-            } else if self.document.edit.current_gesture() == Some(gesture) {
+            } else if self.core.document.edit.current_gesture() == Some(gesture) {
                 self.edit_gesture(gesture, HoldKind::Pointer, step, |r| *r = draft);
                 self.release_gesture(gesture);
             } else {
@@ -374,17 +281,14 @@ impl Editor {
     }
     /// Explicitly ends hold `id` and finishes its History span if it is active.
     pub(in crate::app) fn release_gesture(&mut self, id: GestureId) {
-        self.core.gestures.release(id);
-        if self.document.edit.finish_gesture_if(id) {
+        if self.core.release_gesture_core(id) {
             self.sync_undo();
         }
     }
     /// Cancels gesture `id` (as Escape during a drag does), reverting only if
     /// `id` is the session's active gesture span.
     pub(in crate::app) fn cancel_gesture_id(&mut self, id: GestureId) -> bool {
-        self.core.gestures.release(id);
-        if self.document.edit.cancel_gesture_id(id) {
-            self.edited();
+        if self.core.cancel_gesture_id_core(id) {
             self.reconcile_view_invariants();
             self.schedule_edit();
             true
@@ -395,19 +299,12 @@ impl Editor {
     /// What any change to the photo's settings ends or advances, Undo included;
     /// the edit session has marked it for saving.
     fn edited(&mut self) {
-        self.sync_command_revision();
-        // A conversion waiting for the photo lapses with any other edit.
-        self.document.pending_treatment = None;
-        // A hover preview computed against the previous edit is now stale.
-        self.clear_hover_preview();
+        self.core.edited();
     }
     /// Drops any preset or look hover preview without scheduling a render on
     /// its own (the caller renders the new edit).
     pub(in crate::app) fn clear_hover_preview(&mut self) {
-        self.core.presets.preview = None;
-        self.core.presets.hover = None;
-        self.core.looks.hover = None;
-        self.core.looks.menu_hover = None;
+        self.core.clear_hover_preview();
     }
 }
 

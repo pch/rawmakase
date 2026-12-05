@@ -239,7 +239,7 @@ fn settings_of(
 
 impl Editor {
     fn catalog_key(&self) -> Option<(String, u64)> {
-        let library = self.library.as_ref()?;
+        let library = self.core.library.as_ref()?;
         let crate::catalog::CatalogLocation::File(path) = library.session.catalog().location();
         Some((path.display().to_string(), library.session.generation()))
     }
@@ -254,18 +254,18 @@ impl Editor {
     ///
     /// [`EditRecord::saved_for`]: crate::edits::EditRecord::saved_for
     fn develop_as_saved(&self) -> bool {
-        let edit = &self.document.edit;
+        let edit = &self.core.document.edit;
         let (Some(id), Some(file), Some(library)) = (
-            self.document.catalog_photo,
-            self.document.file.as_ref(),
-            self.library.as_ref(),
+            self.core.document.catalog_photo,
+            self.core.document.file.as_ref(),
+            self.core.library.as_ref(),
         ) else {
             return false;
         };
         if edit.save_state().is_protected()
             || edit.save_state().needs_save()
             || edit.history().in_gesture()
-            || self.document.pending_lightroom.is_some()
+            || self.core.document.pending_lightroom.is_some()
         {
             return false;
         }
@@ -295,24 +295,25 @@ impl Editor {
                 format!("A read covers at most {MAX_PHOTOS} photos"),
             ));
         }
-        let library = self.library.as_ref().expect("checked above");
+        let library = self.core.library.as_ref().expect("checked above");
         let mut photos = Vec::new();
         for &id in ids {
             let Some(photo) = library.photo(id) else {
                 continue;
             };
-            if self.document.catalog_photo != Some(id) || self.document.loading() {
+            if self.core.document.catalog_photo != Some(id) || self.core.document.loading() {
                 photos.push(Entry::Closed(sync_target(photo)));
                 continue;
             }
-            let open = Some((self.document.load_id(), self.core.automation.revision));
+            let open = Some((self.core.document.load_id(), self.core.automation.revision));
             // Without its facts, the open photo's load failed: Develop never
             // installed its edit (`header_ready` installs both), so it has no
             // settings to give. Reading its file here would hold up the UI. It
             // carries the load's error, as a photo whose settings can't be read
             // does, and its token refuses any proposal for it.
-            let Some(metadata) = self.document.metadata.as_ref() else {
+            let Some(metadata) = self.core.document.metadata.as_ref() else {
                 let error = self
+                    .core
                     .document
                     .failed
                     .clone()
@@ -326,7 +327,7 @@ impl Editor {
                     },
                     TokenPhoto {
                         id: id.0,
-                        file: self.document.file.clone(),
+                        file: self.core.document.file.clone(),
                         fingerprint: None,
                         open,
                         clean: false,
@@ -343,12 +344,12 @@ impl Editor {
                 Photo {
                     id: id.0,
                     path: photo.path.clone(),
-                    settings: settings_of(self.document.edit.recipe(), metadata.source),
+                    settings: settings_of(self.core.document.edit.recipe(), metadata.source),
                     error: None,
                 },
                 TokenPhoto {
                     id: id.0,
-                    file: self.document.file.clone(),
+                    file: self.core.document.file.clone(),
                     fingerprint,
                     open,
                     clean: self.develop_as_saved(),
@@ -366,7 +367,8 @@ impl Editor {
 
     /// The Library's selection, for [`Editor::begin_read`].
     pub(super) fn selection_ids(&self) -> Vec<PhotoId> {
-        self.library
+        self.core
+            .library
             .as_ref()
             .map(|l| l.selected_photos())
             .unwrap_or_default()
@@ -377,7 +379,7 @@ impl Editor {
     #[cfg(test)]
     pub(super) fn read_photos(&self, ids: &[PhotoId]) -> Result<Snapshot, RemoteError> {
         let reading = self.begin_read(ids)?;
-        let catalog = self.library.as_ref().map(|l| l.session.catalog());
+        let catalog = self.core.library.as_ref().map(|l| l.session.catalog());
         reading.finish(catalog, &std::sync::atomic::AtomicBool::new(false))
     }
 
@@ -390,7 +392,7 @@ impl Editor {
     /// The photo open in Develop, or none, read at once.
     #[cfg(test)]
     pub(super) fn read_open_photo(&self) -> Result<Snapshot, RemoteError> {
-        let ids: Vec<PhotoId> = self.document.catalog_photo.into_iter().collect();
+        let ids: Vec<PhotoId> = self.core.document.catalog_photo.into_iter().collect();
         self.read_photos(&ids)
     }
 
@@ -405,7 +407,7 @@ impl Editor {
         #[cfg(test)]
         let hook = self.read_hook.clone();
         crate::app::task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 #[cfg(test)]
@@ -501,7 +503,7 @@ impl Editor {
                     continue;
                 }
             };
-            if self.document.catalog_photo == Some(PhotoId(change.photo)) {
+            if self.core.document.catalog_photo == Some(PhotoId(change.photo)) {
                 open = Some((read.clone(), settings));
                 continue;
             }
@@ -562,11 +564,11 @@ impl Editor {
     /// The photo open in Develop: admitted only while Develop's state is what
     /// the token saw.
     fn open_as_read(&mut self, read: &TokenPhoto) -> Result<(), ErrorCode> {
-        if self.document.loading() || self.document.full().is_none() {
+        if self.core.document.loading() || self.core.document.full().is_none() {
             return Err(ErrorCode::Busy);
         }
         let as_catalog = |e: &Self| {
-            let Some(library) = e.library.as_ref() else {
+            let Some(library) = e.core.library.as_ref() else {
                 return false;
             };
             let now = library
@@ -579,12 +581,12 @@ impl Editor {
                 && now.is_some()
                 && now == read.fingerprint
                 && read.file.is_some()
-                && read.file == e.document.file
+                && read.file == e.core.document.file
         };
         let same = match read.open {
             Some((load, revision)) => {
                 self.sync_command_revision();
-                (load == self.document.load_id() && revision == self.core.automation.revision)
+                (load == self.core.document.load_id() && revision == self.core.automation.revision)
                     || (read.clean && as_catalog(self))
             }
             None => as_catalog(self),
@@ -620,12 +622,12 @@ impl Editor {
         name: &str,
     ) -> Result<ProposedPhoto, ErrorCode> {
         self.open_as_read(read)?;
-        if self.document.edit.save_state().is_protected() {
+        if self.core.document.edit.save_state().is_protected() {
             return Err(ErrorCode::Other("protected".into()));
         }
-        if self.document.pending_lightroom.is_some()
-            || self.document.auto.is_running()
-            || self.document.straighten.is_running()
+        if self.core.document.pending_lightroom.is_some()
+            || self.core.document.auto.is_running()
+            || self.core.document.straighten.is_running()
         {
             return Err(ErrorCode::Busy);
         }
@@ -633,7 +635,7 @@ impl Editor {
             return Err(ErrorCode::Other("not_saved".into()));
         }
         let id = PhotoId(read.id);
-        let library = self.library.as_ref().ok_or(ErrorCode::StaleTarget)?;
+        let library = self.core.library.as_ref().ok_or(ErrorCode::StaleTarget)?;
         let expected = library
             .session
             .catalog()
@@ -645,7 +647,12 @@ impl Editor {
         Ok(ProposedPhoto {
             target: sync_target(photo),
             expected,
-            identity: self.document.file.clone().ok_or(ErrorCode::StaleTarget)?,
+            identity: self
+                .core
+                .document
+                .file
+                .clone()
+                .ok_or(ErrorCode::StaleTarget)?,
             change: proposed_change(settings, name),
         })
     }
@@ -666,7 +673,7 @@ impl Editor {
         if read.open.is_some() && !read.clean {
             return Err(ErrorCode::StaleTarget);
         }
-        let library = self.library.as_ref().ok_or(ErrorCode::StaleTarget)?;
+        let library = self.core.library.as_ref().ok_or(ErrorCode::StaleTarget)?;
         let photo = library
             .photo(PhotoId(read.id))
             .ok_or(ErrorCode::StaleTarget)?;
@@ -690,6 +697,7 @@ impl Editor {
     ) -> Arc<BatchProgress> {
         let progress = Arc::new(BatchProgress::new(name, photos.len()));
         let catalog = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
@@ -698,7 +706,7 @@ impl Editor {
         debug_assert!(started, "checked idle by the caller");
         let defaults = self.core.raw_defaults().clone();
         let decoding = Decoding {
-            demosaic: self.session.demosaic,
+            demosaic: self.core.session.demosaic,
             cache: Some(self.core.libraries.decoded.clone()),
             libraries: self.core.libraries.clone(),
         };
@@ -717,7 +725,7 @@ impl Editor {
         #[cfg(test)]
         let hook = self.proposal_hook.clone();
         crate::app::task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 #[cfg(test)]
@@ -768,6 +776,7 @@ impl Editor {
         } = finished;
         // Written to a catalog no longer open: its Undo would write this one.
         let open = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location());
@@ -809,6 +818,7 @@ impl Editor {
                         }),
                         ProposedOutcome::Failed(why) => {
                             let file = self
+                                .core
                                 .library
                                 .as_ref()
                                 .and_then(|l| l.photo(PhotoId(photo)))
@@ -838,7 +848,7 @@ impl Editor {
     /// with what was written, and one Undo for them all, as a Sync's.
     fn record_proposed(&mut self, name: &str, changed: Vec<Synced>) {
         let ids: Vec<PhotoId> = changed.iter().map(|s| s.id).collect();
-        if let Some(library) = &mut self.library {
+        if let Some(library) = &mut self.core.library {
             library.edits_changed(ids.iter().copied());
         }
         self.refresh_previews(&ids);

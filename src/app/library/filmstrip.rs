@@ -5,7 +5,7 @@
 use super::grid::filter_caption;
 use super::selection::{Mark, Selection};
 use super::views::View;
-use super::{Action, Library, cell};
+use super::{Action, cell};
 use crate::app::develop::settings_transfer::{ButtonSize, TransferButtons, TransferClick};
 use crate::app::ui::design::{Tone, inset, radius, space, text};
 use crate::app::ui::theme;
@@ -82,7 +82,11 @@ pub(crate) enum Pick {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DraggedPhoto(pub PhotoId);
 
-impl Library {
+impl<
+    C: std::ops::DerefMut<Target = super::LibraryCore>,
+    U: std::ops::DerefMut<Target = super::LibraryUi>,
+> super::LibraryHost<C, U>
+{
     /// The Library's strip: brings the views up to date, draws the strip
     /// with the active photo, and carries out a click as the view shown
     /// takes it. Call before the side panels, so it spans the window.
@@ -110,12 +114,6 @@ impl Library {
             .frame(egui::Frame::new().fill(theme::palette(ui.ctx()).tone(Tone::BAR)))
             .show(ui, |ui| self.filmstrip(ui, current, module, buttons))
             .inner
-    }
-    /// Whether the selection changed after the strip was drawn, as a click
-    /// in the grid below does: the strip then needs another frame to mark
-    /// it and bring it into view.
-    pub(crate) fn filmstrip_behind(&self) -> bool {
-        self.strip.drawn.0 != self.selection || self.strip.drawn.1 != self.shown_version
     }
     /// A filmstrip click in Develop with Cmd or Shift: the photo joins or leaves the
     /// selection, or a range does, as in the grid, while the photo open stays active.
@@ -200,7 +198,7 @@ impl Library {
         let mut transfer = None;
         let library = module == Module::Library;
         if self.filmstrip_behind() {
-            self.strip.drawn = (self.selection.clone(), self.shown_version);
+            self.ui.strip.drawn = (self.selection.clone(), self.shown_version);
         }
         let photo = current.and_then(|id| self.photo(id)).cloned();
         let position = current.and_then(|current| {
@@ -314,8 +312,8 @@ impl Library {
         // or filter moved: a photo already visible, e.g. one just clicked,
         // stays put, and so does a strip scrolled away from it.
         let shown = current.zip(position);
-        let reveal = if shown != self.strip.revealed {
-            self.strip.revealed = shown;
+        let reveal = if shown != self.ui.strip.revealed {
+            self.ui.strip.revealed = shown;
             position
         } else {
             None
@@ -323,14 +321,14 @@ impl Library {
         // The strip was laid out too wide this frame, so bring the photo into view
         // again on the next, at its right width.
         if remeasured {
-            self.strip.revealed = None;
+            self.ui.strip.revealed = None;
         }
         let height = ui.available_height().max(40.);
         let size = Vec2::new(height * 1.25, height);
         if reveal.is_some() {
-            self.strip.kinetic.stop();
+            self.ui.strip.kinetic.stop();
         }
-        let glide = self.strip.kinetic.begin(ui);
+        let glide = self.ui.strip.kinetic.begin(ui);
         // A mouse wheel rolled over the strip scrolls it sideways, with no
         // Shift needed. Only the strip changes this setting.
         let only_direction =
@@ -385,7 +383,7 @@ impl Library {
             });
         self.commit_preview_slot(super::PreviewSlot::Filmstrip, 0);
         ui.style_mut().always_scroll_the_only_direction = only_direction;
-        self.strip.kinetic.end(ui, glide);
+        self.ui.strip.kinetic.end(ui, glide);
         Outcome {
             pick: target,
             metadata_changed: changed,
@@ -495,7 +493,11 @@ impl Library {
     }
 }
 
-impl Library {
+impl<
+    C: std::ops::DerefMut<Target = super::LibraryCore>,
+    U: std::ops::DerefMut<Target = super::LibraryUi>,
+> super::LibraryHost<C, U>
+{
     /// Lets a strip cell be dragged, its preview following the pointer.
     fn drag_source(&self, ui: &egui::Ui, response: &egui::Response, photo: &Photo) {
         response.dnd_set_drag_payload(DraggedPhoto(photo.id));
@@ -613,4 +615,15 @@ fn paint_cell(
         );
     }
     drawn
+}
+
+impl<C: std::ops::Deref<Target = super::LibraryCore>, U: std::ops::Deref<Target = super::LibraryUi>>
+    super::LibraryHost<C, U>
+{
+    /// Whether the selection changed after the strip was drawn, as a click
+    /// in the grid below does: the strip then needs another frame to mark
+    /// it and bring it into view.
+    pub(crate) fn filmstrip_behind(&self) -> bool {
+        self.ui.strip.drawn.0 != self.selection || self.ui.strip.drawn.1 != self.shown_version
+    }
 }

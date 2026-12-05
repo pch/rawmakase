@@ -400,7 +400,7 @@ impl Editor {
     pub(in crate::app) fn places_sample_points(&self) -> bool {
         self.view.sample_points.on
             && self.view.vectorscope.shown
-            && self.module == crate::app::Module::Develop
+            && self.core.module == crate::app::Module::Develop
             && self.view.is(Tool::None)
             && !self.view.compare.shows_before()
             && !self.view.compare.before_only()
@@ -787,7 +787,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (mut e, _) =
             crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
-        e.module = crate::app::Module::Develop;
+        e.core.module = crate::app::Module::Develop;
         assert!(!e.view.vectorscope.shown);
         e.view.set_tool(Tool::Remove);
         e.sample_points_command();

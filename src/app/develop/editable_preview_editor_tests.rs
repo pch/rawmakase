@@ -29,7 +29,7 @@ fn fixture() -> anyhow::Result<Fixture> {
     let (dir, mut e, ids) = testing::editor_with_catalog(&["a.dng"])?;
     let id = ids[0];
     e.core.set_copies_for_test(StandIn::copies());
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     let path = library.photo(id).unwrap().path.clone();
     // A RAW that decodes, for the tests that open the original.
     std::fs::copy(
@@ -67,7 +67,7 @@ fn take_away(path: &Path) -> anyhow::Result<PathBuf> {
 }
 
 fn develop_from(e: &Editor, id: PhotoId) -> Result<OpenedFrom, Refusal> {
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     let photo = library.photo(id).unwrap();
     library.develop_from(photo, photo.path.is_file())
 }
@@ -76,16 +76,16 @@ fn develop_from(e: &Editor, id: PhotoId) -> Result<OpenedFrom, Refusal> {
 fn settle_load(e: &mut Editor) {
     let ctx = e.context.clone();
     let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while e.document.loading() && std::time::Instant::now() < until {
+    while e.core.document.loading() && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(5));
         e.events(&ctx);
     }
-    assert!(!e.document.loading(), "the photo never loaded");
+    assert!(!e.core.document.loading(), "the photo never loaded");
 }
 
 /// The exposure of the edit saved for photo `id` of the original `identity`.
 fn saved_exposure(e: &Editor, id: PhotoId, identity: &Identity) -> Option<f32> {
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     library
         .session
         .catalog()
@@ -102,9 +102,14 @@ fn opened_offline() -> anyhow::Result<(Fixture, PathBuf)> {
     let away = take_away(&f.path)?;
     f.e.develop_catalog_photo(f.id);
     settle_load(&mut f.e);
-    assert_eq!(f.e.module, Module::Develop, "{}", f.e.core.messages.line());
+    assert_eq!(
+        f.e.core.module,
+        Module::Develop,
+        "{}",
+        f.e.core.messages.line()
+    );
     assert!(
-        f.e.document.full().is_some(),
+        f.e.core.document.full().is_some(),
         "{}",
         f.e.core.messages.line()
     );
@@ -142,7 +147,7 @@ fn an_offline_photo_opens_from_its_copy_only_while_the_copy_can_stand_in() -> an
     );
     std::fs::rename(&kept, &f.copy)?;
     // Marked out of date in the catalog.
-    let library = f.e.library.as_mut().unwrap();
+    let library = f.e.core.library.as_mut().unwrap();
     library
         .session
         .catalog_mut_for_tests()
@@ -152,7 +157,7 @@ fn an_offline_photo_opens_from_its_copy_only_while_the_copy_can_stand_in() -> an
         Err(Refusal::Copy(Unusable::OutOfDate))
     );
     // None recorded: offline, as before.
-    let library = f.e.library.as_mut().unwrap();
+    let library = f.e.core.library.as_mut().unwrap();
     library
         .session
         .catalog_mut_for_tests()
@@ -168,15 +173,16 @@ fn opening_an_offline_photo_whose_copy_cant_stand_in_is_refused_with_the_reason(
 -> anyhow::Result<()> {
     let mut f = fixture()?;
     let _away = take_away(&f.path)?;
-    f.e.library
+    f.e.core
+        .library
         .as_mut()
         .unwrap()
         .session
         .catalog_mut_for_tests()
         .mark_editable_preview_out_of_date(f.id)?;
     f.e.develop_catalog_photo(f.id);
-    assert_eq!(f.e.module, Module::Library);
-    assert_eq!(f.e.document.catalog_photo, None);
+    assert_eq!(f.e.core.module, Module::Library);
+    assert_eq!(f.e.core.document.catalog_photo, None);
     assert!(
         f.e.core.messages.line().contains("out of date"),
         "{}",
@@ -189,9 +195,9 @@ fn opening_an_offline_photo_whose_copy_cant_stand_in_is_refused_with_the_reason(
 fn develop_opens_an_offline_photo_from_its_copy_with_its_ai_tools_off() -> anyhow::Result<()> {
     let (mut f, _away) = opened_offline()?;
     let e = &mut f.e;
-    assert!(e.document.opened_from_copy());
+    assert!(e.core.document.opened_from_copy());
     // Its edit is the original's: the identity the catalog recorded.
-    assert_eq!(e.document.file.as_ref(), Some(&f.recorded));
+    assert_eq!(e.core.document.file.as_ref(), Some(&f.recorded));
     assert_eq!(
         e.selection_unavailable(),
         Some("Connect the original to use AI masks")
@@ -206,12 +212,12 @@ fn develop_opens_an_offline_photo_from_its_copy_with_its_ai_tools_off() -> anyho
         Some("Connect the original to use AI Remove")
     );
     // AI Denoise on in the edit stays as saved, and asks for nothing.
-    e.document.edit.setup_mut().ai_denoise.enabled = true;
-    let image = e.document.full().unwrap().clone();
-    let geometry = crate::develop::Geometry::new(&image, e.document.edit.recipe(), 0);
+    e.core.document.edit.setup_mut().ai_denoise.enabled = true;
+    let image = e.core.document.full().unwrap().clone();
+    let geometry = crate::develop::Geometry::new(&image, e.core.document.edit.recipe(), 0);
     e.request_ai_denoise(&image, &geometry, None);
-    assert!(e.document.ai.status().is_none());
-    assert!(e.document.edit.recipe().ai_denoise.enabled);
+    assert!(e.core.document.ai.status().is_none());
+    assert!(e.core.document.edit.recipe().ai_denoise.enabled);
     // Labelled as a preview in Develop's status row.
     let ctx = e.context.clone();
     ctx.enable_accesskit();
@@ -238,21 +244,21 @@ fn develop_opens_an_offline_photo_from_its_copy_with_its_ai_tools_off() -> anyho
 fn edits_save_as_the_originals_while_it_is_absent() -> anyhow::Result<()> {
     let (mut f, away) = opened_offline()?;
     let ctx = f.e.context.clone();
-    f.e.document.edit.setup_mut().exposure = 0.7;
-    f.e.document.edit.save_state_mut().mark_changed();
+    f.e.core.document.edit.setup_mut().exposure = 0.7;
+    f.e.core.document.edit.save_state_mut().mark_changed();
     assert!(f.e.flush(), "{}", f.e.core.messages.line());
     assert_eq!(saved_exposure(&f.e, f.id, &f.recorded), Some(0.7));
     // In the background too.
-    f.e.document.edit.setup_mut().exposure = 0.9;
-    *f.e.document.edit.save_state_mut() = save_state::SaveState::Pending(
+    f.e.core.document.edit.setup_mut().exposure = 0.9;
+    *f.e.core.document.edit.save_state_mut() = save_state::SaveState::Pending(
         std::time::Instant::now() - std::time::Duration::from_secs(1),
     );
     f.e.autosave(&ctx);
-    while f.e.core.autosave.busy() || f.e.document.edit.save_state().needs_save() {
+    while f.e.core.autosave.busy() || f.e.core.document.edit.save_state().needs_save() {
         std::thread::sleep(std::time::Duration::from_millis(5));
         f.e.autosave(&ctx);
         if matches!(
-            f.e.document.edit.save_state(),
+            f.e.core.document.edit.save_state(),
             save_state::SaveState::Failed { .. }
         ) {
             break;
@@ -261,8 +267,8 @@ fn edits_save_as_the_originals_while_it_is_absent() -> anyhow::Result<()> {
     assert_eq!(saved_exposure(&f.e, f.id, &f.recorded), Some(0.9));
     // Back as the same file: checked against it, and still the photo's edit.
     std::fs::rename(&away, &f.path)?;
-    f.e.document.edit.setup_mut().exposure = 1.1;
-    f.e.document.edit.save_state_mut().mark_changed();
+    f.e.core.document.edit.setup_mut().exposure = 1.1;
+    f.e.core.document.edit.save_state_mut().mark_changed();
     assert!(f.e.flush(), "{}", f.e.core.messages.line());
     assert_eq!(saved_exposure(&f.e, f.id, &f.recorded), Some(1.1));
     Ok(())
@@ -274,16 +280,16 @@ fn edits_save_as_the_originals_while_it_is_absent() -> anyhow::Result<()> {
 fn edits_are_refused_once_another_file_is_at_the_originals_path() -> anyhow::Result<()> {
     let (mut f, _away) = opened_offline()?;
     let ctx = f.e.context.clone();
-    f.e.document.edit.setup_mut().exposure = 0.7;
-    f.e.document.edit.save_state_mut().mark_changed();
+    f.e.core.document.edit.setup_mut().exposure = 0.7;
+    f.e.core.document.edit.save_state_mut().mark_changed();
     assert!(f.e.flush());
     std::fs::write(&f.path, b"another photo")?;
-    f.e.document.edit.setup_mut().exposure = 1.5;
-    f.e.document.edit.save_state_mut().mark_changed();
+    f.e.core.document.edit.setup_mut().exposure = 1.5;
+    f.e.core.document.edit.save_state_mut().mark_changed();
     assert!(!f.e.flush());
     assert_eq!(saved_exposure(&f.e, f.id, &f.recorded), Some(0.7));
     // The background save is checked the same way.
-    *f.e.document.edit.save_state_mut() = save_state::SaveState::Pending(
+    *f.e.core.document.edit.save_state_mut() = save_state::SaveState::Pending(
         std::time::Instant::now() - std::time::Duration::from_secs(1),
     );
     f.e.autosave(&ctx);
@@ -291,7 +297,7 @@ fn edits_are_refused_once_another_file_is_at_the_originals_path() -> anyhow::Res
         std::thread::sleep(std::time::Duration::from_millis(5));
         f.e.autosave(&ctx);
     }
-    assert!(f.e.document.edit.save_state().needs_save());
+    assert!(f.e.core.document.edit.save_state().needs_save());
     assert_eq!(saved_exposure(&f.e, f.id, &f.recorded), Some(0.7));
     Ok(())
 }
@@ -307,7 +313,7 @@ fn opening_a_changed_original_puts_its_copy_out_of_date() -> anyhow::Result<()> 
     drop(file);
     f.e.develop_catalog_photo(f.id);
     settle_load(&mut f.e);
-    let library = f.e.library.as_ref().unwrap();
+    let library = f.e.core.library.as_ref().unwrap();
     assert!(library.editable_preview(f.id).unwrap().out_of_date);
     std::fs::remove_file(&f.path)?;
     assert_eq!(
@@ -325,11 +331,11 @@ fn upright_is_analysed_on_the_copy() -> anyhow::Result<()> {
     use crate::model::transform::UprightMode;
     let (mut f, _away) = opened_offline()?;
     let e = &mut f.e;
-    assert!(e.document.full().unwrap().fast, "a reduced image");
-    e.document.edit.setup_mut().upright.mode = UprightMode::Auto;
-    assert!(e.document.edit.recipe().upright.needs_analysis());
+    assert!(e.core.document.full().unwrap().fast, "a reduced image");
+    e.core.document.edit.setup_mut().upright.mode = UprightMode::Auto;
+    assert!(e.core.document.edit.recipe().upright.needs_analysis());
     e.ensure_analysis();
-    assert!(e.document.upright.is_running());
+    assert!(e.core.document.upright.is_running());
     Ok(())
 }
 
@@ -340,7 +346,7 @@ fn upright_is_analysed_on_the_copy() -> anyhow::Result<()> {
 fn a_failed_render_of_a_photo_opened_from_its_copy_says_so() -> anyhow::Result<()> {
     let (mut f, _away) = opened_offline()?;
     let e = &mut f.e;
-    assert!(e.document.opened_from_copy());
+    assert!(e.core.document.opened_from_copy());
     // Renders are taken and held, so none lands to clear the failure below.
     crate::app::task::wait_for(
         vec![e.core.renderer.stop()],
@@ -349,19 +355,22 @@ fn a_failed_render_of_a_photo_opened_from_its_copy_says_so() -> anyhow::Result<(
     let (taken_tx, _taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
     e.core.renderer = crate::app::worker::holding(taken_tx, release);
-    let copy = e.document.full().unwrap().clone();
-    e.document
+    let copy = e.core.document.full().unwrap().clone();
+    e.core
+        .document
         .set_image(std::sync::Arc::new(crate::camera_data::CameraImage {
             fast: true,
             ..(*copy).clone()
         }));
     e.schedule();
-    e.tx.send(crate::app::worker::Event::Failed {
-        id: e.preview.task.id(),
-        task: crate::app::worker::TaskKind::Render(crate::app::worker::Pane::After),
-        error: "failed".into(),
-    })
-    .unwrap();
+    e.core
+        .tx
+        .send(crate::app::worker::Event::Failed {
+            id: e.preview.task.id(),
+            task: crate::app::worker::TaskKind::Render(crate::app::worker::Pane::After),
+            error: "failed".into(),
+        })
+        .unwrap();
     let ctx = e.context.clone();
     e.events(&ctx);
     assert_eq!(e.placeholder_failure(), Some("Couldn't show this photo"));

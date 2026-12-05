@@ -207,7 +207,7 @@ impl Editor {
         let palette = theme::palette(ui.ctx());
         let mut click = None;
         let tool = self.view.tool();
-        let photo = self.document.full().is_some() && !self.view.compare.before_only();
+        let photo = self.core.document.full().is_some() && !self.view.compare.before_only();
         egui::Panel::right("develop-rail")
             .resizable(false)
             .exact_size(RAIL_WIDTH)
@@ -354,7 +354,7 @@ impl Editor {
     }
     /// The History tab: the open photo's Snapshots over its History.
     fn history_tab(&mut self, ui: &mut egui::Ui) {
-        if self.document.metadata.is_none() {
+        if self.core.document.metadata.is_none() {
             ui.add_space(space::M);
             ui.label(
                 egui::RichText::new("Open a photo to see its snapshots and history.")

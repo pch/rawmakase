@@ -114,7 +114,7 @@ impl Editor {
                 .view
                 .retouch
                 .selected
-                .filter(|&i| i < self.document.edit.recipe().retouch.len());
+                .filter(|&i| i < self.core.document.edit.recipe().retouch.len());
             if let Some(i) = selected {
                 let mut brush = self.view.retouch.brush;
                 let deadline = self.now() + GESTURE_PAUSE;

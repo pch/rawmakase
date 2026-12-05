@@ -160,8 +160,13 @@ impl Editor {
                                     "Alt+"
                                 }
                             );
-                            if menu_item(ui, "Auto Sync", &auto_sync, true, self.session.auto_sync)
-                            {
+                            if menu_item(
+                                ui,
+                                "Auto Sync",
+                                &auto_sync,
+                                true,
+                                self.core.session.auto_sync,
+                            ) {
                                 self.toggle_auto_sync();
                                 ui.close();
                             }
@@ -170,6 +175,7 @@ impl Editor {
                             let matchable = targets > 0
                                 && !self.core.activity.is_busy()
                                 && self
+                                    .core
                                     .document
                                     .metadata
                                     .as_ref()
@@ -230,8 +236,12 @@ impl Editor {
                             menu_separator(ui);
                             // The photo open here, its file gone from where
                             // the catalog has it.
-                            let offline = self.document.catalog_photo.filter(|_| {
-                                self.document.path.as_ref().is_some_and(|p| !p.exists())
+                            let offline = self.core.document.catalog_photo.filter(|_| {
+                                self.core
+                                    .document
+                                    .path
+                                    .as_ref()
+                                    .is_some_and(|p| !p.exists())
                             });
                             if menu_item(ui, "Find on Disk…", "", offline.is_some(), false)
                                 && let Some(photo) = offline
@@ -241,7 +251,7 @@ impl Editor {
                             }
                             menu_separator(ui);
                             let (export, previous) = crate::app::library::EXPORT_SHORTCUTS;
-                            let photo = self.document.full().is_some();
+                            let photo = self.core.document.full().is_some();
                             use crate::app::library::PhotoAction;
                             let names = self.edit_in.names();
                             match crate::app::library::edit_in_submenu(ui, photo, &names) {
@@ -279,7 +289,7 @@ impl Editor {
                         });
                         toolbar_divider(ui);
                         self.zoom_controls(ui, 32.);
-                        if self.document.loading() || self.preview.task.is_running() {
+                        if self.core.document.loading() || self.preview.task.is_running() {
                             ui.add_space(space::L);
                             crate::app::ui::widgets::spinner(ui, 14.);
                         }
@@ -776,9 +786,9 @@ mod view_tests {
             scale_clipped: 0,
             hdr: Default::default(),
         });
-        t.editor.document.set_image(photo);
+        t.editor.core.document.set_image(photo);
         t.editor.view.viewport = egui::vec2(640., 480.);
-        t.editor.document.edit.setup_mut().exposure = 1.;
+        t.editor.core.document.edit.setup_mut().exposure = 1.;
         let at = centre(&t.button("Before").expect("Before"));
         let [down, _] = press_and_release(at);
         t.frame(down);

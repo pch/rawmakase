@@ -357,6 +357,7 @@ impl Editor {
             return;
         }
         let Some(location) = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
@@ -372,8 +373,8 @@ impl Editor {
         if !self.core.activity.begin_file_change() {
             return;
         }
-        let pause_gate = self.library.as_ref().map(|l| l.sidecar_pause_gate());
-        if let Some(library) = &mut self.library {
+        let pause_gate = self.core.library.as_ref().map(|l| l.sidecar_pause_gate());
+        if let Some(library) = &mut self.core.library {
             library.suspend_background_reads();
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -383,7 +384,7 @@ impl Editor {
         };
         let failed = (location.clone(), cancel.clone());
         crate::app::task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let ordered = super::wait_for_sidecar_idle(pause_gate.as_deref())
@@ -447,7 +448,11 @@ impl Editor {
                 return;
             }
         };
-        let generation = self.library.as_ref().map_or(0, |l| l.session.generation());
+        let generation = self
+            .core
+            .library
+            .as_ref()
+            .map_or(0, |l| l.session.generation());
         let first = std::path::Path::new(&order.photos()[0].filename);
         let stem = first
             .file_stem()
@@ -507,7 +512,7 @@ impl Editor {
         }
         let reader = r.reader.take();
         crate::app::task::spawn(
-            self.tx.clone(),
+            self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
                 let catalog = match reader {
@@ -570,7 +575,7 @@ impl Editor {
             return None;
         };
         let (request, inputs) = r.planning.clone()?;
-        let catalog = &self.library.as_ref()?.session.catalog();
+        let catalog = &self.core.library.as_ref()?.session.catalog();
         Some(RenamePlanned {
             request,
             reader: None,
@@ -625,7 +630,7 @@ impl Editor {
     /// first photo named by the template being edited, its files read first
     /// if it needs them; Done makes it the dialog's template.
     fn rename_editor_window(&mut self, ctx: &egui::Context) {
-        let (tx, wake) = (self.tx.clone(), self.core.wake.clone());
+        let (tx, wake) = (self.core.tx.clone(), self.core.wake.clone());
         let State::Renaming(r) = &mut self.file_ops.state else {
             return;
         };
@@ -731,7 +736,8 @@ impl Editor {
     /// Rename Photo / Rename Photos: the name or the template, each photo's
     /// new name with what is wrong with it, and Rename.
     pub(super) fn rename_window(&mut self, ctx: &egui::Context) {
-        let (State::Renaming(r), Some(library)) = (&mut self.file_ops.state, &self.library) else {
+        let (State::Renaming(r), Some(library)) = (&mut self.file_ops.state, &self.core.library)
+        else {
             return;
         };
         if library.session.catalog().location() != &r.catalog {
@@ -748,7 +754,7 @@ impl Editor {
         // for it, and the dialog says when it could not be read.
         let template = r.settings.name_template();
         let wake = self.core.wake.clone();
-        r.names_wait(&template, &self.tx, &wake);
+        r.names_wait(&template, &self.core.tx, &wake);
         let read = r.read_status(&template);
         let reading = matches!(read, Some(Status::Reading { .. }));
         let example = r.example(&template);
@@ -1002,6 +1008,7 @@ impl Editor {
             return;
         }
         let Some(catalog) = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone())

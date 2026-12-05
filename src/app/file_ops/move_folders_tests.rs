@@ -45,7 +45,7 @@ fn several_folders_move_into_another_root_with_one_question() -> anyhow::Result<
     let day = folder(&e, "2023/2023-04-21").unwrap();
     let set = chosen(mine, &["2023/2023-04-20", "2023/2023-04-21"]);
     // Both shown, as when chosen in the Folders panel.
-    e.library.as_mut().unwrap().select_folders_for_tests(&[
+    e.core.library.as_mut().unwrap().select_folders_for_tests(&[
         &format!("root:{mine}/2023/2023-04-20"),
         &format!("root:{mine}/2023/2023-04-21"),
     ]);
@@ -75,7 +75,16 @@ fn several_folders_move_into_another_root_with_one_question() -> anyhow::Result<
     assert!(d.path().join("elsewhere/2023-04-20/a.xmp").is_file());
     assert!(d.path().join("elsewhere/2023-04-21/sub/c.RAF").is_file());
     assert!(d.path().join("photos/2023/2023-04-22/d.RAF").is_file());
-    let path = |id| e.library.as_ref().unwrap().photo(id).unwrap().path.clone();
+    let path = |id| {
+        e.core
+            .library
+            .as_ref()
+            .unwrap()
+            .photo(id)
+            .unwrap()
+            .path
+            .clone()
+    };
     assert_eq!(
         path(a).canonicalize()?,
         d.path().join("elsewhere/2023-04-20/a.RAF").canonicalize()?
@@ -89,7 +98,7 @@ fn several_folders_move_into_another_root_with_one_question() -> anyhow::Result<
     assert_eq!(folder(&e, "2023-04-21"), Some(day), "the same folder");
     assert_eq!(e.core.messages.line(), "Moved 2 folders into elsewhere");
     // What was shown still is, where the folders went.
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     let mut shown = library.selected_folder_keys();
     shown.sort();
     assert_eq!(
@@ -224,10 +233,8 @@ fn shots_of_moving_several_folders() -> anyhow::Result<()> {
         &["2023/2023-04-20", "2023/2023-04-21", "2023/2023-04-22"],
     );
     let load = |e: &mut Editor, ctx: &eframe::egui::Context| {
-        e.library = Some(Box::new(
-            crate::app::library::Library::load(&path, ctx.clone()).unwrap(),
-        ));
-        e.module = crate::app::Module::Library;
+        e.set_library(crate::app::library::Library::load(&path, ctx.clone()).unwrap());
+        e.core.module = crate::app::Module::Library;
         e.onboarding.visible = false;
     };
     let size = eframe::egui::Vec2::new(620., 560.);

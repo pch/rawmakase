@@ -34,16 +34,16 @@ impl Editor {
     /// where they were, before Auto or after it. A patch that holds no base changes
     /// nothing and leaves the picker out, and the panel and the status line say why.
     pub(in crate::app) fn pick_film_base(&mut self, u: f32, v: f32) {
-        let Some(im) = self.document.full().cloned() else {
+        let Some(im) = self.core.document.full().cloned() else {
             return;
         };
-        if self.document.edit.recipe().negative.is_none() {
+        if self.core.document.edit.recipe().negative.is_none() {
             self.view.set_tool(Tool::None);
             return;
         }
-        match crate::develop::film_base_pick(&im, self.document.edit.recipe(), u, v) {
+        match crate::develop::film_base_pick(&im, self.core.document.edit.recipe(), u, v) {
             Ok(base) => {
-                let mut draft = self.document.edit.recipe().clone();
+                let mut draft = self.core.document.edit.recipe().clone();
                 let mut changed = false;
                 if let Some(n) = draft.negative.as_mut()
                     && n.base != base

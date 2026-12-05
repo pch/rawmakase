@@ -95,10 +95,10 @@ fn fixture(level: f32) -> Fixture {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(library));
-    editor.document.catalog_photo = Some(id);
-    editor.document.opened_at(photo);
-    editor.document.set_image(image(level));
+    editor.set_library(library);
+    editor.core.document.catalog_photo = Some(id);
+    editor.core.document.opened_at(photo);
+    editor.core.document.set_image(image(level));
     let folder = dir.path().join("remove");
     std::fs::create_dir(&folder).unwrap();
     std::fs::write(
@@ -217,7 +217,8 @@ fn leased(e: &Editor) -> u64 {
     e.core.extensions.mask_ledger(ID).unwrap().in_use()
 }
 fn generated(e: &Editor) -> Vec<RetouchOp> {
-    e.document
+    e.core
+        .document
         .edit
         .recipe()
         .retouch
@@ -240,7 +241,7 @@ fn hold(folder: &Path) {
     let _ = std::fs::remove_file(folder.join("release"));
 }
 fn last_step(e: &Editor) -> String {
-    let (steps, applied) = e.document.edit.history().steps();
+    let (steps, applied) = e.core.document.edit.history().steps();
     steps[applied - 1].name.to_string()
 }
 
@@ -485,7 +486,7 @@ fn a_rail_taller_than_the_window_scrolls() {
     let e = &mut f.editor;
     e.core.extensions.reload();
     assert_eq!(e.rail_generators().len(), 21);
-    e.module = crate::app::Module::Develop;
+    e.core.module = crate::app::Module::Develop;
     e.onboarding.visible = false;
     let ctx = e.context.clone();
     for _ in 0..3 {
@@ -559,7 +560,7 @@ fn ai_retouch_is_its_own_tool_with_its_own_spots() {
 
     // Opened in the same frame as its keys, before anything drew: Delete,
     // [ ] and the wheel still never reach the AI spot it doesn't show.
-    let before = e.document.edit.recipe().retouch[1].clone();
+    let before = e.core.document.edit.recipe().retouch[1].clone();
     e.view.set_tool(Tool::Remove);
     e.step_retouch_size(true, true);
     e.next_source();
@@ -575,8 +576,8 @@ fn ai_retouch_is_its_own_tool_with_its_own_spots() {
         }
     }
     e.reconcile_view();
-    assert_eq!(e.document.edit.recipe().retouch.len(), 2);
-    assert_eq!(e.document.edit.recipe().retouch[1], before);
+    assert_eq!(e.core.document.edit.recipe().retouch.len(), 2);
+    assert_eq!(e.core.document.edit.recipe().retouch[1], before);
     e.view.set_tool(Tool::AiRetouch);
     e.view.retouch.selected = Some(1);
 
@@ -595,7 +596,7 @@ fn ai_retouch_is_its_own_tool_with_its_own_spots() {
     assert!(e.spot_in_tool(0) && !e.spot_in_tool(1));
     // Its Reset removes its own spots only.
     e.reset_tool_spots();
-    let ops = &e.document.edit.recipe().retouch;
+    let ops = &e.core.document.edit.recipe().retouch;
     assert_eq!(ops.len(), 1);
     assert!(ops[0].is_generated());
 
@@ -700,7 +701,7 @@ fn a_result_for_pixels_that_changed_is_dropped_and_other_edits_survive() {
     release(&folder);
     pump(e, "the removal", settled);
     assert_eq!(generated(e).len(), 1, "{}", e.core.messages.line());
-    assert_eq!(e.document.edit.recipe().exposure, 0.5);
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.5);
     // Named after the generator.
     assert_eq!(last_step(e), "Gate");
 
@@ -802,7 +803,7 @@ fn a_worker_that_stops_ends_the_request() {
     let mut f = fixture(0.29);
     let e = &mut f.editor;
     remove_with(e, "local");
-    let (load, generation) = (e.document.load_id(), e.ai_remove.task.id());
+    let (load, generation) = (e.core.document.load_id(), e.ai_remove.task.id());
     // What the worker sends in a job's place when it panics or is gone.
     e.ai_remove_done(Done {
         load,
@@ -1046,7 +1047,7 @@ fn ai_remove_runs_only_on_a_catalog_photo_it_can_change() {
     remove_with(e, "local");
     assert!(settled(e) && e.core.extensions.retouches_sent().is_empty());
     e.change_edit(None, |r| r.hdr.enabled = false);
-    e.document.catalog_photo = None;
+    e.core.document.catalog_photo = None;
     assert_eq!(
         e.ai_remove_unavailable().as_deref(),
         Some("Add this photo to a catalog to use this tool")
@@ -1062,8 +1063,8 @@ fn a_generated_spot_stays_where_its_patch_was_made() {
     let e = &mut f.editor;
     remove_with(e, "local");
     pump(e, "the removal", settled);
-    let i = e.document.edit.recipe().retouch.len() - 1;
-    let before = e.document.edit.recipe().retouch[i].clone();
+    let i = e.core.document.edit.recipe().retouch.len() - 1;
+    let before = e.core.document.edit.recipe().retouch[i].clone();
     assert!(before.is_generated());
     e.view.set_tool(crate::app::develop::state::Tool::AiRetouch);
     e.view.retouch.selected = Some(i);
@@ -1071,7 +1072,7 @@ fn a_generated_spot_stays_where_its_patch_was_made() {
     e.next_source();
     e.choose_retouch_mode(RetouchMode::Heal);
     e.choose_retouch_mode(RetouchMode::Clone);
-    let after = &e.document.edit.recipe().retouch[i];
+    let after = &e.core.document.edit.recipe().retouch[i];
     assert_eq!(
         (after.radius(), after.offset, after.mode),
         (before.radius(), before.offset, RetouchMode::Generate)
@@ -1079,7 +1080,7 @@ fn a_generated_spot_stays_where_its_patch_was_made() {
     assert_eq!(after.shape, before.shape);
     // Feather still changes.
     e.step_retouch_size(true, true);
-    assert!(e.document.edit.recipe().retouch[i].feather > before.feather);
+    assert!(e.core.document.edit.recipe().retouch[i].feather > before.feather);
     // A Heal spot selected stays Heal, and Spot Removal's mode never becomes
     // Generate: that is AI Retouch's.
     e.change_edit(None, |r| {
@@ -1090,18 +1091,18 @@ fn a_generated_spot_stays_where_its_patch_was_made() {
             ..painted()
         })
     });
-    let heal = e.document.edit.recipe().retouch.len() - 1;
+    let heal = e.core.document.edit.recipe().retouch.len() - 1;
     e.view.set_tool(crate::app::develop::state::Tool::Remove);
     e.view.retouch.selected = Some(heal);
     e.choose_retouch_mode(RetouchMode::Generate);
     assert_eq!(
-        e.document.edit.recipe().retouch[heal].mode,
+        e.core.document.edit.recipe().retouch[heal].mode,
         RetouchMode::Heal
     );
     assert_eq!(e.view.retouch.brush.mode, RetouchMode::Clone);
     e.choose_retouch_mode(RetouchMode::Clone);
     assert_eq!(
-        e.document.edit.recipe().retouch[heal].mode,
+        e.core.document.edit.recipe().retouch[heal].mode,
         RetouchMode::Clone
     );
 }
@@ -1116,7 +1117,7 @@ fn a_saved_spot_keeps_its_patch_and_a_missing_one_protects_the_edit() {
     pump(e, "the removal", settled);
     let patch = generated(e)[0].patch.clone().unwrap();
     assert!(e.flush(), "{}", e.core.messages.line());
-    let photo = e.document.catalog_photo.unwrap();
+    let photo = e.core.document.catalog_photo.unwrap();
     let catalog = crate::catalog::Catalog::open(&f.catalog).unwrap();
     assert!(
         catalog
@@ -1134,28 +1135,30 @@ fn a_saved_spot_keeps_its_patch_and_a_missing_one_protects_the_edit() {
         )
         .unwrap();
     drop(catalog);
-    let (generation, _) = e.document.start_load();
-    let path = e.document.path.clone().unwrap();
-    e.tx.send(crate::app::worker::Event::Header(Box::new(
-        crate::app::worker::LoadedHeader {
-            from: Default::default(),
-            id: generation,
-            file: crate::storage::Identity::read(&path).ok(),
-            path,
-            metadata: Metadata::default(),
-            recipe: Recipe::default(),
-            export: Default::default(),
-            status: "Original".into(),
-        },
-    )))
-    .unwrap();
+    let (generation, _) = e.core.document.start_load();
+    let path = e.core.document.path.clone().unwrap();
+    e.core
+        .tx
+        .send(crate::app::worker::Event::Header(Box::new(
+            crate::app::worker::LoadedHeader {
+                from: Default::default(),
+                id: generation,
+                file: crate::storage::Identity::read(&path).ok(),
+                path,
+                metadata: Metadata::default(),
+                recipe: Recipe::default(),
+                export: Default::default(),
+                status: "Original".into(),
+            },
+        )))
+        .unwrap();
     let ctx = e.context.clone();
     e.events(&ctx);
-    assert!(e.document.edit.save_state().is_protected());
+    assert!(e.core.document.edit.save_state().is_protected());
     assert!(
-        e.document.lightroom_notice.contains("generated spot"),
+        e.core.document.lightroom_notice.contains("generated spot"),
         "{}",
-        e.document.lightroom_notice
+        e.core.document.lightroom_notice
     );
 }
 
@@ -1185,17 +1188,17 @@ fn a_removal_finishing_mid_drag_is_its_own_history_step() {
     hold(&folder);
     remove_with(e, "gate");
     started(e, &folder);
-    let start = e.document.edit.recipe().clone();
+    let start = e.core.document.edit.recipe().clone();
     e.edit_gesture(
         crate::app::develop::gestures::id::INSPECTOR,
         crate::app::develop::gestures::HoldKind::Pointer,
         None,
         |r| r.exposure = 0.5,
     );
-    let mid = e.document.edit.recipe().clone();
+    let mid = e.core.document.edit.recipe().clone();
     release(&folder);
     pump(e, "the removal", settled);
-    let with_spot = e.document.edit.recipe().clone();
+    let with_spot = e.core.document.edit.recipe().clone();
     assert_eq!(generated(e).len(), 1, "{}", e.core.messages.line());
     assert_eq!(with_spot.exposure, 0.5);
     e.edit_gesture(
@@ -1206,11 +1209,11 @@ fn a_removal_finishing_mid_drag_is_its_own_history_step() {
     );
     e.release_gesture(crate::app::develop::gestures::id::INSPECTOR);
     e.undo();
-    assert_eq!(*e.document.edit.recipe(), with_spot);
+    assert_eq!(*e.core.document.edit.recipe(), with_spot);
     e.undo();
-    assert_eq!(*e.document.edit.recipe(), mid);
+    assert_eq!(*e.core.document.edit.recipe(), mid);
     e.undo();
-    assert_eq!(*e.document.edit.recipe(), start);
+    assert_eq!(*e.core.document.edit.recipe(), start);
 }
 
 /// Not on the half-size draft shown while the full size decodes; and a
@@ -1221,11 +1224,11 @@ fn drafts_and_a_switched_off_panel_count() {
     let (e, folder) = (&mut f.editor, f.folder.clone());
     let mut draft = (*image(0.43)).clone();
     draft.fast = true;
-    e.document.set_image(Arc::new(draft));
+    e.core.document.set_image(Arc::new(draft));
     assert!(e.ai_remove_unavailable().is_some());
     remove_with(e, "local");
     assert!(settled(e) && e.core.extensions.retouches_sent().is_empty());
-    e.document.set_image(image(0.43));
+    e.core.document.set_image(image(0.43));
     // AI Denoise on waits for its result, unless Detail switched off bypasses it.
     e.change_edit(None, |r| r.ai_denoise.enabled = true);
     assert!(e.ai_remove_unavailable().is_some());
@@ -1591,7 +1594,7 @@ fn undo_and_redo_take_back_and_repaint_the_area_s_strokes() {
     use crate::app::develop::state::Tool;
     let mut f = fixture(0.45);
     let e = &mut f.editor;
-    e.module = crate::app::Module::Develop;
+    e.core.module = crate::app::Module::Develop;
     e.view.set_tool(Tool::AiRetouch);
     // A step in History, which Undo reaches once the area is empty.
     e.change_edit(Some(crate::app::history::Step::new("Exposure", "")), |r| {
@@ -1602,13 +1605,17 @@ fn undo_and_redo_take_back_and_repaint_the_area_s_strokes() {
     e.add_ai_stroke(b.clone());
     e.undo();
     assert_eq!(e.ai_remove.draft, std::slice::from_ref(&a));
-    assert_eq!(e.document.edit.recipe().exposure, 0.5, "History untouched");
+    assert_eq!(
+        e.core.document.edit.recipe().exposure,
+        0.5,
+        "History untouched"
+    );
     e.redo();
     assert_eq!(e.ai_remove.draft, [a.clone(), b.clone()]);
     e.undo();
     e.undo();
     assert!(e.ai_remove.draft.is_empty());
-    assert_eq!(e.document.edit.recipe().exposure, 0.5);
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.5);
     // Redo brings strokes back only until something new is painted.
     e.redo();
     assert_eq!(e.ai_remove.draft, std::slice::from_ref(&a));
@@ -1619,9 +1626,9 @@ fn undo_and_redo_take_back_and_repaint_the_area_s_strokes() {
     e.undo();
     // Empty: Undo is History's again, and Redo with it, as Undo went.
     e.undo();
-    assert_eq!(e.document.edit.recipe().exposure, 0.);
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.);
     e.redo();
-    assert_eq!(e.document.edit.recipe().exposure, 0.5);
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.5);
     assert!(e.ai_remove.draft.is_empty(), "History's Redo, not a stroke");
     e.add_ai_stroke(a);
     e.add_ai_stroke(b);
@@ -1640,7 +1647,7 @@ fn stroke_undo_is_offered_and_never_loses_an_area() {
     use crate::app::develop::state::Tool;
     let mut f = fixture(0.46);
     let e = &mut f.editor;
-    e.module = crate::app::Module::Develop;
+    e.core.module = crate::app::Module::Develop;
     e.view.set_tool(Tool::AiRetouch);
     assert!(!e.can_undo() && !e.can_redo());
     let (a, b) = (vec![[0.3, 0.3]], vec![[0.6, 0.6]]);
@@ -1674,7 +1681,7 @@ fn an_area_coming_back_takes_no_stroke_from_another() {
     use crate::app::develop::state::Tool;
     let mut f = fixture(0.47);
     let e = &mut f.editor;
-    e.module = crate::app::Module::Develop;
+    e.core.module = crate::app::Module::Develop;
     e.view.set_tool(Tool::AiRetouch);
     let fill = offer(e, "fill");
     e.choose_ai_generator(&fill);

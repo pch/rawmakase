@@ -2,9 +2,9 @@
 //! view allows, to narrow a set down. The photos are the selection itself:
 //! a click makes one active (rating, flag and label keys go to it), the
 //! arrows move between them, and a photo's × or Cmd+click takes it out.
+use super::Action;
 use super::grid::filter_caption;
 use super::stage::MARGIN;
-use super::{Action, Library};
 use crate::app::ui::design::{Tone, inset, space, text};
 use crate::app::ui::theme;
 use crate::catalog::PhotoId;
@@ -16,32 +16,29 @@ const MOST: usize = 48;
 /// The shape photos are assumed to have until their previews are in: 3:2.
 const ASPECT: f32 = 1.5;
 
-#[derive(Debug, Default)]
-pub(super) struct Survey {
-    pub open: bool,
-}
-
-impl Library {
-    pub(crate) fn survey_open(&self) -> bool {
-        self.survey.open
-    }
+impl<
+    C: std::ops::DerefMut<Target = super::LibraryCore>,
+    U: std::ops::DerefMut<Target = super::LibraryUi>,
+> super::LibraryHost<C, U>
+{
     /// N: the selected photos side by side; the active one alone if it is
     /// the only one.
     pub(crate) fn open_survey(&mut self) {
         if self.selection.active.is_none() {
-            self.select(self.visible.first().map(|i| self.session.photos()[*i].id));
+            let first = self.visible.first().map(|i| self.session.photos()[*i].id);
+            self.select(first);
         }
         if self.selection.active.is_none() {
             return;
         }
         self.close_loupe();
         self.close_compare();
-        self.survey.open = true;
+        self.core.view = super::core::View::Survey;
     }
     /// Esc or G: back to the grid, the selection as Survey left it.
     pub(crate) fn close_survey(&mut self) {
-        if self.survey.open {
-            self.survey.open = false;
+        if self.survey_open() {
+            self.core.view = super::core::View::Grid;
             self.scroll_to_active = true;
         }
     }

@@ -11,33 +11,26 @@ use crate::app::ui::design::{Tone, button, space, text};
 use crate::app::worker::Event;
 use crate::catalog::{CatalogLocation, PhotoId};
 #[cfg(test)]
+pub(in crate::app) use crate::edit_session::save_state;
+#[cfg(test)]
 use crate::model::recipe::Recipe;
 use eframe::egui::{self, Vec2};
-use std::{
-    path::PathBuf,
-    sync::mpsc::{self, Receiver, Sender},
-};
+use std::{path::PathBuf, sync::mpsc};
 
 pub(crate) struct Editor {
     /// UI-free desktop core state and infrastructure.
-    pub(in crate::app) core: core::AppCore,
+    pub(in crate::app) core: Box<core::AppCore>,
     #[cfg(target_os = "macos")]
     native_menu: bool,
-    view: ViewState,
-    preview: PreviewState,
-    document: Document,
+    view: Box<ViewState>,
+    preview: Box<PreviewState>,
     context: egui::Context,
     /// Continuations for in-flight [`crate::app::shell::host::HostRequest`] dialogs.
     pending_dialogs: crate::app::shell::dialogs::PendingDialogs,
-    /// The session: the preferences it holds, the place it remembers, and its file.
-    session: crate::app::preferences::session::SessionState,
     /// What waits for the next catalog: the launch place, a photo from outside.
     waiting: crate::app::catalog::Waiting,
-    library: Option<Box<crate::app::library::Library>>,
-    /// The module shown: the Library grid, or Develop.
-    module: Module,
-    tx: Sender<Event>,
-    rx: Receiver<Event>,
+    /// `egui`-side Library UI state paired with `self.core.library`.
+    library_ui: Option<Box<crate::app::library::LibraryUi>>,
     /// Develop's Reference View.
     reference: crate::app::develop::reference::ReferenceView,
     /// Tracks which immediate-mode egui panels/views drew during the current
@@ -151,6 +144,74 @@ impl Editor {
     /// The saved watermarks, the data folder's, and their fonts.
     pub(in crate::app) fn watermarks(&self) -> crate::watermark::Watermarks {
         self.core.watermarks()
+    }
+    /// Ensures `self.library_ui` matches `self.core.library` (resetting when
+    /// the catalog closes or a new catalog opens) and drains deferred UI
+    /// invalidation signals from [`library::LibraryCore`].
+    pub(in crate::app) fn sync_library_ui(&mut self) {
+        let Some((instance_id, wake)) = self
+            .core
+            .library
+            .as_ref()
+            .map(|core| (core.instance_id, core.wake.clone()))
+        else {
+            self.library_ui = None;
+            return;
+        };
+        let needs_new = self
+            .library_ui
+            .as_ref()
+            .is_none_or(|ui| ui.instance_id != instance_id);
+        if needs_new {
+            self.library_ui = Some(Box::new(library::LibraryUi::new(
+                instance_id,
+                wake,
+                &self.core.libraries,
+                self.core.keyword_sets(),
+            )));
+        }
+        if let (Some(core), Some(ui)) = (
+            self.core.library.as_deref_mut(),
+            self.library_ui.as_deref_mut(),
+        ) {
+            ui.sync(core);
+        }
+    }
+    /// Returns a combined mutable view of `self.core.library` and
+    /// `self.library_ui`, synchronizing deferred signals first.
+    pub(in crate::app) fn library_host(&mut self) -> Option<library::LibraryView<'_>> {
+        self.sync_library_ui();
+        let core = self.core.library.as_deref_mut()?;
+        let ui = self.library_ui.as_deref_mut()?;
+        Some(library::LibraryHost { core, ui })
+    }
+    /// Returns a combined read-only view of `self.core.library` and
+    /// `self.library_ui` when both are initialized and match.
+    pub(in crate::app) fn library_host_ref(
+        &self,
+    ) -> Option<library::LibraryHost<&library::LibraryCore, &library::LibraryUi>> {
+        let core = self.core.library.as_deref()?;
+        let ui = self
+            .library_ui
+            .as_deref()
+            .filter(|ui| ui.instance_id == core.instance_id)?;
+        Some(library::LibraryHost { core, ui })
+    }
+    /// Installs a standalone test `Library` (core + UI) onto `Editor`.
+    #[cfg(test)]
+    pub(in crate::app) fn set_library(&mut self, library: library::Library) {
+        self.core.library = Some(library.core);
+        self.library_ui = Some(library.ui);
+        self.sync_library_ui();
+    }
+    /// Removes the combined `Library` (core + UI) from `Editor`, for tests.
+    #[cfg(test)]
+    pub(in crate::app) fn take_library(&mut self) -> Option<library::Library> {
+        self.sync_library_ui();
+        Some(library::LibraryHost {
+            core: self.core.library.take()?,
+            ui: self.library_ui.take()?,
+        })
     }
 }
 impl Editor {
@@ -390,7 +451,7 @@ impl Editor {
         // The level as read, so a saved level out of reach or unreadable is
         // written again only once the zoom changes.
         session_state.zoom_level = session.zoom_level.map(|_| zoom.level);
-        let core = core::AppCore::new(core::AppCoreInit {
+        let core = Box::new(core::AppCore::new(core::AppCoreInit {
             wake: wake.clone(),
             now: std::time::Instant::now(),
             dialog_runner: crate::app::shell::dialogs::rfd_dialog_runner(),
@@ -434,12 +495,15 @@ impl Editor {
                 session.dismissed_community_profiles.clone(),
             ),
             panels: session.panels,
-        });
+            session: session_state,
+            tx,
+            rx,
+        }));
         let mut app = Self {
             core,
             #[cfg(target_os = "macos")]
             native_menu: false,
-            view: ViewState {
+            view: Box::new(ViewState {
                 monitor: crate::app::preferences::monitor::MonitorProfile::from_session(
                     session.monitor,
                     session.monitor_srgb,
@@ -465,16 +529,11 @@ impl Editor {
                     .unwrap_or(crate::edit_session::crop::ORIGINAL),
                 remember_aspect: session.crop_remember_aspect,
                 ..Default::default()
-            },
+            }),
             preview: Default::default(),
-            document: develop::state::Document::with_undo_log(),
             context: ctx.clone(),
             pending_dialogs: Default::default(),
-            session: session_state,
-            library: None,
-            module: Module::Develop,
-            tx,
-            rx,
+            library_ui: None,
             reference: Default::default(),
             egui_views: Default::default(),
             preset_thumbnail_textures:
@@ -578,7 +637,7 @@ impl Editor {
     }
     // A caller may disable preference persistence, e.g. in an isolated UI test.
     fn save_session(&self) -> anyhow::Result<()> {
-        self.session.write(
+        self.core.session.write(
             crate::app::preferences::session::Session {
                 monitor: self.view.monitor.session_path(),
                 monitor_srgb: self.view.monitor.session_srgb(),
@@ -634,14 +693,15 @@ impl Editor {
     }
     /// The Library folder, selected photo and module, as saved in the session.
     fn current_place(&self) -> CatalogPlace {
-        let Some(library) = &self.library else {
+        let Some(library) = &self.core.library else {
             return CatalogPlace::default();
         };
-        let develop = self.module == Module::Develop && self.document.catalog_photo.is_some();
+        let develop =
+            self.core.module == Module::Develop && self.core.document.catalog_photo.is_some();
         CatalogPlace {
             source: library.source_key(),
             photo: if develop {
-                self.document.catalog_photo
+                self.core.document.catalog_photo
             } else {
                 library.selected()
             },
@@ -653,14 +713,15 @@ impl Editor {
         }
     }
     fn session_path(&self) -> Option<PathBuf> {
-        self.library
+        self.core
+            .library
             .as_ref()
             .map(|l| {
                 // session.json names a file catalog by its path, as before.
                 let CatalogLocation::File(path) = l.session.catalog().location();
                 path.clone()
             })
-            .or_else(|| self.document.path.clone())
+            .or_else(|| self.core.document.path.clone())
     }
 }
 use crate::app::preferences::session::CatalogPlace;
@@ -1168,7 +1229,7 @@ fn survive_surface_errors(device: &wgpu::Device) {
 #[cfg(test)]
 mod accessibility_audit_tests;
 pub(crate) mod catalog;
-pub(in crate::app) mod core;
+pub(in crate::app) use rawmakase_app::app::core;
 pub(crate) mod develop;
 mod edit_in;
 mod export;
@@ -1188,19 +1249,21 @@ mod tests;
 mod ui;
 mod view;
 mod work;
+pub(in crate::app) use rawmakase_app::app::work_core;
 #[cfg(test)]
 mod work_policy_tests;
-pub(crate) mod worker;
+pub(crate) use rawmakase_app::app::worker;
 
-use crate::app::develop::state::{Document, PreviewState, ViewState};
-use crate::edit_session::{history, save_state};
+use crate::app::develop::state::{PreviewState, ViewState};
+use crate::edit_session::history;
 use library::Module;
 
-mod formatting;
-mod image_buffer;
-mod task;
+use rawmakase_app::app::formatting;
+use rawmakase_app::app::image_buffer;
+use rawmakase_app::app::task;
 
-mod activity;
+#[cfg(test)]
+use rawmakase_app::app::activity;
 
 mod events;
 

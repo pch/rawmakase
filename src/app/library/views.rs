@@ -2,55 +2,36 @@
 //! Survey. Their buttons sit in the toolbar under the photos, so each view
 //! is a click away with its key shown on hover; rating, flag and label keys
 //! go where the view shows them.
-use super::Library;
+pub(super) use super::core::View;
 use crate::app::shell::shortcuts::keys_text;
 use crate::app::ui::design::{Tone, radius, space};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use eframe::egui::{self, Vec2};
 
-/// How the Library shows its photos.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum View {
-    #[default]
-    Grid,
-    Loupe,
-    Compare,
-    Survey,
+fn view_icon(view: View) -> Icon {
+    match view {
+        View::Grid => Icon::GridView,
+        View::Loupe => Icon::LoupeView,
+        View::Compare => Icon::BeforeAfter,
+        View::Survey => Icon::SurveyView,
+    }
 }
-impl View {
-    const ALL: [Self; 4] = [Self::Grid, Self::Loupe, Self::Compare, Self::Survey];
-    fn icon(self) -> Icon {
-        match self {
-            Self::Grid => Icon::GridView,
-            Self::Loupe => Icon::LoupeView,
-            Self::Compare => Icon::BeforeAfter,
-            Self::Survey => Icon::SurveyView,
-        }
-    }
-    fn hover(self) -> String {
-        let (name, key) = match self {
-            Self::Grid => ("Grid", "G"),
-            Self::Loupe => ("Loupe", "E"),
-            Self::Compare => ("Compare", "C"),
-            Self::Survey => ("Survey", "N"),
-        };
-        format!("{name} ({})", keys_text(key))
-    }
+fn view_hover(view: View) -> String {
+    let (name, key) = match view {
+        View::Grid => ("Grid", "G"),
+        View::Loupe => ("Loupe", "E"),
+        View::Compare => ("Compare", "C"),
+        View::Survey => ("Survey", "N"),
+    };
+    format!("{name} ({})", keys_text(key))
 }
 
-impl Library {
-    pub(super) fn view(&self) -> View {
-        if self.compare.open {
-            View::Compare
-        } else if self.survey.open {
-            View::Survey
-        } else if self.loupe.open {
-            View::Loupe
-        } else {
-            View::Grid
-        }
-    }
+impl<
+    C: std::ops::DerefMut<Target = super::LibraryCore>,
+    U: std::ops::DerefMut<Target = super::LibraryUi>,
+> super::LibraryHost<C, U>
+{
     pub(super) fn set_view(&mut self, view: View) {
         match view {
             View::Grid => self.show_grid(),
@@ -64,11 +45,6 @@ impl Library {
         self.close_loupe();
         self.close_compare();
         self.close_survey();
-    }
-    /// Whether rating, flag and label keys go to the active photo alone, as
-    /// in the Loupe, Compare and Survey, rather than to every photo selected.
-    pub(crate) fn edits_active_only(&self) -> bool {
-        self.view() != View::Grid
     }
     /// A rating, flag or label key, applied as the view shows photos: to
     /// every one selected in the grid, else to the active one. With
@@ -107,8 +83,8 @@ impl Library {
                     ui.painter().rect_filled(rect, radius::CONTROL, fill);
                 }
                 let tint = palette.tone(if on { Tone::STRONG } else { Tone::LABEL });
-                icons::paint_at(ui.painter(), view.icon(), rect.center(), 15., tint);
-                if response.on_hover_text(view.hover()).clicked() && !on {
+                icons::paint_at(ui.painter(), view_icon(view), rect.center(), 15., tint);
+                if response.on_hover_text(view_hover(view)).clicked() && !on {
                     self.set_view(view);
                 }
             }

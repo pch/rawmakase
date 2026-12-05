@@ -27,7 +27,7 @@ fn refreshing_preset_support_cancels_the_hover_render() {
         scale_clipped: 0,
         hdr: Default::default(),
     });
-    editor.document.set_image(image);
+    editor.core.document.set_image(image);
     editor.core.presets.preview = Some(Recipe {
         exposure: 1.,
         ..Default::default()
@@ -127,7 +127,7 @@ fn editor_with_presets(ctx: &egui::Context, presets: Vec<crate::xmp::Preset>) ->
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.document.metadata = Some(Metadata {
+    editor.core.document.metadata = Some(Metadata {
         wb: [2., 1., 1.8],
         daylight_wb: [2., 1., 1.8],
         matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
@@ -156,27 +156,30 @@ fn preset_amount_scales_the_preset_from_the_settings_before_it() {
             ),
         ],
     );
-    editor.document.edit.setup_mut().exposure = 0.2;
+    editor.core.document.edit.setup_mut().exposure = 0.2;
     editor.apply_preset(0).unwrap();
-    assert_eq!(editor.document.edit.recipe().exposure, 1.);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 1.);
     // Each drag is one History step, computed again from the settings before the
     // preset, so going back and forth never drifts.
     for amount in [1.7, 0.3, 0.5] {
         editor.set_preset_amount(amount);
     }
-    assert!((editor.document.edit.recipe().exposure - 0.6).abs() < 1e-6);
-    assert!((editor.document.edit.recipe().contrast - 0.2).abs() < 1e-6);
-    let (steps, applied) = editor.document.edit.history().steps();
+    assert!((editor.core.document.edit.recipe().exposure - 0.6).abs() < 1e-6);
+    assert!((editor.core.document.edit.recipe().contrast - 0.2).abs() < 1e-6);
+    let (steps, applied) = editor.core.document.edit.history().steps();
     assert_eq!(applied, 4);
     assert_eq!(steps[3].name, "Preset Amount");
     assert_eq!(steps[3].value, "50");
     // An Upright analysis landing meanwhile keeps the Amount, and the Amount keeps it.
     let analysed = vec![[1., 0., 0., 0., 1., 0., 0., 0., 1.]; 2];
-    editor.document.edit.setup_mut().upright.corrections = analysed.clone();
+    editor.core.document.edit.setup_mut().upright.corrections = analysed.clone();
     editor.reconcile_view();
     assert!(editor.core.presets.amount.is_some());
     editor.set_preset_amount(0.5);
-    assert_eq!(editor.document.edit.recipe().upright.corrections, analysed);
+    assert_eq!(
+        editor.core.document.edit.recipe().upright.corrections,
+        analysed
+    );
     // A new Upright mode is an edit of its own.
     editor.change_edit(None, |r| {
         r.upright.mode = crate::model::transform::UprightMode::Level;
@@ -220,21 +223,21 @@ fn preset_amount_scales_the_preset_from_the_settings_before_it() {
     editor.change_edit(None, |r| r.exposure = 0.9);
     assert!(editor.core.presets.amount.is_none());
     editor.apply_preset(0).unwrap();
-    let (steps, applied) = editor.document.edit.history().steps();
+    let (steps, applied) = editor.core.document.edit.history().steps();
     assert_ne!(steps[applied - 1].name, "Preset Amount");
     // Undo ends it too.
-    let mut recipe = editor.document.edit.recipe().clone();
-    editor.document.edit.history_mut().undo(&mut recipe);
-    editor.document.edit.replace(recipe);
+    let mut recipe = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.history_mut().undo(&mut recipe);
+    editor.core.document.edit.replace(recipe);
     editor.reconcile_view();
     assert!(editor.core.presets.amount.is_none());
     // An edit before the slider moves ends it there, rather than being taken back by it.
     editor.apply_preset(0).unwrap();
-    editor.document.edit.setup_mut().vibrance = 0.3;
+    editor.core.document.edit.setup_mut().vibrance = 0.3;
     assert_eq!(
         editor.set_preset_amount(0.5),
         crate::app::presets::AmountChange::Same
     );
-    assert_eq!(editor.document.edit.recipe().vibrance, 0.3);
+    assert_eq!(editor.core.document.edit.recipe().vibrance, 0.3);
     assert!(editor.core.presets.amount.is_none());
 }

@@ -25,47 +25,47 @@ fn a_fitted_camera_look_is_one_step_and_yields_to_later_choices() {
         &fitted::FittedLook::identity(),
     )
     .unwrap();
-    e.document.metadata = Some(m.clone());
-    let before = e.document.edit.recipe().profile.clone();
-    let (g, _) = e.document.camera_look.start();
+    e.core.document.metadata = Some(m.clone());
+    let before = e.core.document.edit.recipe().profile.clone();
+    let (g, _) = e.core.document.camera_look.start();
     e.camera_look_ready(g, before.clone(), Err("Stopped unexpectedly: boom".into()));
-    assert!(!e.document.camera_look.is_running());
+    assert!(!e.core.document.camera_look.is_running());
     assert!(e.core.messages.has_entry_with("boom"));
     assert!(e.running_work().is_empty());
-    assert_eq!(e.document.edit.history().steps().1, 0);
+    assert_eq!(e.core.document.edit.history().steps().1, 0);
     // A fit asked for again: the first one's result no longer counts.
-    let (first, _) = e.document.camera_look.start();
-    let (second, _) = e.document.camera_look.start();
+    let (first, _) = e.core.document.camera_look.start();
+    let (second, _) = e.core.document.camera_look.start();
     e.camera_look_ready(first, before.clone(), Ok(Box::new(fit.clone())));
-    assert_eq!(e.document.edit.recipe().profile, before);
-    assert!(e.document.camera_look.is_running());
+    assert_eq!(e.core.document.edit.recipe().profile, before);
+    assert!(e.core.document.camera_look.is_running());
     assert_eq!(e.running_work()[0].key, "camera look");
     e.camera_look_ready(second, before.clone(), Ok(Box::new(fit.clone())));
-    assert_eq!(e.document.edit.recipe().profile.as_deref(), Some(&fit));
-    assert_eq!(e.document.edit.recipe().profile_amount, 1.);
+    assert_eq!(e.core.document.edit.recipe().profile.as_deref(), Some(&fit));
+    assert_eq!(e.core.document.edit.recipe().profile_amount, 1.);
     // Temp and Tint follow the new profile, as after a menu choice.
-    let mut synced = e.document.edit.recipe().clone();
+    let mut synced = e.core.document.edit.recipe().clone();
     synced.profile_changed(&m);
     assert_eq!(
         (synced.temperature, synced.tint, synced.wb),
         (
-            e.document.edit.recipe().temperature,
-            e.document.edit.recipe().tint,
-            e.document.edit.recipe().wb
+            e.core.document.edit.recipe().temperature,
+            e.core.document.edit.recipe().tint,
+            e.core.document.edit.recipe().wb
         )
     );
-    let (steps, applied) = e.document.edit.history().steps();
+    let (steps, applied) = e.core.document.edit.history().steps();
     assert_eq!((applied, steps[0].name.as_str()), (1, "Fit Camera Look"));
     e.undo();
-    assert_eq!(e.document.edit.recipe().profile, before);
+    assert_eq!(e.core.document.edit.recipe().profile, before);
     // Another profile chosen while it ran: that choice stays.
-    let (g, _) = e.document.camera_look.start();
+    let (g, _) = e.core.document.camera_look.start();
     let chosen = Some(std::sync::Arc::new(fitted::standard_base(&m).unwrap()));
-    e.document.edit.setup_mut().profile = chosen.clone();
+    e.core.document.edit.setup_mut().profile = chosen.clone();
     e.camera_look_ready(g, before, Ok(Box::new(fit)));
-    assert_eq!(e.document.edit.recipe().profile, chosen);
+    assert_eq!(e.core.document.edit.recipe().profile, chosen);
     assert!(e.core.messages.has_entry_with("changed"));
-    assert!(!e.document.camera_look.is_running());
+    assert!(!e.core.document.camera_look.is_running());
 }
 
 /// Listing a photo's profiles again after an import keeps the fitted default of a

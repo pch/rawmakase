@@ -776,7 +776,7 @@ impl Editor {
         }
         let develop: [Group; 1] = [("Develop", &develop)];
         // The current module's shortcuts come first, in the left column.
-        let (left, right): (Vec<Group>, Vec<Group>) = if self.module == Module::Library {
+        let (left, right): (Vec<Group>, Vec<Group>) = if self.core.module == Module::Library {
             (views.to_vec(), [&common[..], &develop].concat())
         } else {
             ([&develop[..], &common].concat(), views.to_vec())

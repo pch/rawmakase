@@ -229,7 +229,7 @@ fn photos_are_copied_into_date_folders_named_by_the_template() -> anyhow::Result
     assert!(library.join("2026/2026-05-01/Trip-9.RAF").is_file());
     // The originals stay.
     assert!(source.join("100FUJI/IMG_1.RAF").is_file());
-    let shown = e.library.as_ref().unwrap();
+    let shown = e.core.library.as_ref().unwrap();
     assert_eq!(shown.session.previous_import().len(), 3);
     assert!(
         e.core.messages.line().contains("Imported 3 photos"),
@@ -252,6 +252,7 @@ fn a_failed_save_stops_the_import_and_copies_nothing() -> anyhow::Result<()> {
         return Ok(());
     }
     let ids: Vec<_> = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -260,12 +261,13 @@ fn a_failed_save_stops_the_import_and_copies_nothing() -> anyhow::Result<()> {
         .iter()
         .map(|p| p.id)
         .collect();
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.opened_at(d.path().join("photos/a.RAF"));
-    let before = e.document.edit.recipe().clone();
-    e.document.edit.setup_mut().exposure = 1.;
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.opened_at(d.path().join("photos/a.RAF"));
+    let before = e.core.document.edit.recipe().clone();
+    e.core.document.edit.setup_mut().exposure = 1.;
     e.commit_edit(before, None);
-    e.library
+    e.core
+        .library
         .as_ref()
         .unwrap()
         .session
@@ -285,7 +287,7 @@ fn a_failed_save_stops_the_import_and_copies_nothing() -> anyhow::Result<()> {
         "{}",
         e.core.messages.line()
     );
-    assert!(e.document.edit.save_state().needs_save());
+    assert!(e.core.document.edit.save_state().needs_save());
     assert_eq!(std::fs::read_dir(&library)?.count(), 0, "nothing copied");
     Ok(())
 }
@@ -501,7 +503,7 @@ fn the_reporters_fujifilm_raf_is_imported_by_date_with_a_template() -> anyhow::R
     );
     let name = to.file_name().unwrap().to_string_lossy().into_owned();
     assert!(name.ends_with("DSCF0001.RAF"), "{name}");
-    let shown = e.library.as_ref().unwrap();
+    let shown = e.core.library.as_ref().unwrap();
     assert_eq!(shown.session.previous_import().len(), 1);
     Ok(())
 }
@@ -513,7 +515,8 @@ fn a_run_failing_after_photos_were_added_says_what_it_added() -> anyhow::Result<
         return Ok(());
     }
     // The run's end can't be journalled, every photo added before it.
-    e.library
+    e.core
+        .library
         .as_ref()
         .unwrap()
         .session
@@ -535,7 +538,13 @@ fn a_run_failing_after_photos_were_added_says_what_it_added() -> anyhow::Result<
         "{line}"
     );
     assert_eq!(
-        e.library.as_ref().unwrap().session.previous_import().len(),
+        e.core
+            .library
+            .as_ref()
+            .unwrap()
+            .session
+            .previous_import()
+            .len(),
         2
     );
     Ok(())
@@ -553,7 +562,8 @@ fn a_photo_found_in_the_catalog_since_the_scan_is_shown_as_a_duplicate() -> anyh
     );
     // Another import added it meanwhile: the catalog knows its name and size.
     let size = "card IMG_1.RAF".len() as i64;
-    e.library
+    e.core
+        .library
         .as_ref()
         .unwrap()
         .session
@@ -584,7 +594,8 @@ fn a_photo_found_in_the_catalog_as_import_runs_is_shown_as_a_duplicate() -> anyh
     assert!(plan.can_run());
     // Another import adds it after the preview, before Import.
     let size = "card IMG_1.RAF".len() as i64;
-    e.library
+    e.core
+        .library
         .as_ref()
         .unwrap()
         .session

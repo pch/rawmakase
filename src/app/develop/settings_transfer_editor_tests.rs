@@ -20,7 +20,7 @@ fn paste_works_out_white_balance_for_this_camera_and_previous_pastes_the_last_ph
     };
     let (first, second) = (camera([2., 1., 1.8]), camera([2.6, 1., 1.3]));
     // A photo from one camera, its settings copied.
-    editor.document.metadata = Some(first.clone());
+    editor.core.document.metadata = Some(first.clone());
     let mut copied = Recipe {
         temperature: 4200.,
         tint: 8.,
@@ -28,13 +28,13 @@ fn paste_works_out_white_balance_for_this_camera_and_previous_pastes_the_last_ph
         ..Default::default()
     };
     copied.update_wb(&first);
-    editor.document.edit.replace(copied.clone());
+    editor.core.document.edit.replace(copied.clone());
     editor.copy_settings(crate::model::settings_groups::GroupSelection::default());
     // Pasted onto a photo from another camera.
-    editor.document.metadata = Some(second.clone());
-    editor.document.edit.replace(Recipe::default());
+    editor.core.document.metadata = Some(second.clone());
+    editor.core.document.edit.replace(Recipe::default());
     editor.paste_settings();
-    let pasted = editor.document.edit.recipe().clone();
+    let pasted = editor.core.document.edit.recipe().clone();
     assert_eq!((pasted.temperature, pasted.exposure), (4200., 0.4));
     let mut expected = pasted.clone();
     expected.update_wb(&second);
@@ -44,13 +44,13 @@ fn paste_works_out_white_balance_for_this_camera_and_previous_pastes_the_last_ph
     // photo again leaves it.
     let other = std::path::PathBuf::from("missing-previous-fixture.ARW");
     editor.open_raw(other.clone(), None);
-    editor.document.metadata = Some(first);
-    editor.document.opened_at(other.clone());
-    editor.document.edit.setup_mut().exposure = -1.;
+    editor.core.document.metadata = Some(first);
+    editor.core.document.opened_at(other.clone());
+    editor.core.document.edit.setup_mut().exposure = -1.;
     editor.open_raw(other, None);
-    editor.document.metadata = Some(second);
+    editor.core.document.metadata = Some(second);
     editor.paste_previous();
-    assert_eq!(editor.document.edit.recipe().exposure, 0.4);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 0.4);
 }
 
 #[test]
@@ -63,14 +63,14 @@ fn copy_settings_copies_the_chosen_groups_and_remembers_them() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.document.metadata = Some(Metadata {
+    editor.core.document.metadata = Some(Metadata {
         wb: [2., 1., 1.8],
         daylight_wb: [2., 1., 1.8],
         matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
         ..Default::default()
     });
-    editor.document.edit.setup_mut().exposure = 0.6;
-    editor.document.edit.setup_mut().contrast = 0.3;
+    editor.core.document.edit.setup_mut().exposure = 0.6;
+    editor.core.document.edit.setup_mut().contrast = 0.3;
     editor.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::Copy);
     // The dialog draws, with its buttons in view in the smallest window.
     for _ in 0..2 {
@@ -94,10 +94,10 @@ fn copy_settings_copies_the_chosen_groups_and_remembers_them() {
         .set(SettingGroup::Exposure, GroupInclusion::Included);
     editor.close_copy_dialog(crate::app::develop::settings_transfer::CopyChoice::Confirm);
     assert!(editor.modal.is_none());
-    editor.document.edit.replace(Recipe::default());
+    editor.core.document.edit.replace(Recipe::default());
     editor.paste_settings();
-    assert_eq!(editor.document.edit.recipe().exposure, 0.6);
-    assert_eq!(editor.document.edit.recipe().contrast, 0.);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 0.6);
+    assert_eq!(editor.core.document.edit.recipe().contrast, 0.);
     // The next Copy Settings starts from that choice; Cancel copies nothing.
     editor.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::Copy);
     let Some(Modal::CopySettings(dialog)) = &editor.modal else {
@@ -105,11 +105,11 @@ fn copy_settings_copies_the_chosen_groups_and_remembers_them() {
     };
     assert!(dialog.groups.contains(SettingGroup::Exposure));
     assert!(!dialog.groups.contains(SettingGroup::Contrast));
-    editor.document.edit.setup_mut().exposure = -1.;
+    editor.core.document.edit.setup_mut().exposure = -1.;
     editor.close_copy_dialog(crate::app::develop::settings_transfer::CopyChoice::Cancel);
-    editor.document.edit.replace(Recipe::default());
+    editor.core.document.edit.replace(Recipe::default());
     editor.paste_settings();
-    assert_eq!(editor.document.edit.recipe().exposure, 0.6);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 0.6);
 }
 
 #[test]
@@ -122,13 +122,13 @@ fn return_confirms_copy_settings_and_escape_cancels_it() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.document.metadata = Some(Metadata {
+    editor.core.document.metadata = Some(Metadata {
         wb: [2., 1., 1.8],
         daylight_wb: [2., 1., 1.8],
         matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
         ..Default::default()
     });
-    editor.document.edit.setup_mut().exposure = 0.6;
+    editor.core.document.edit.setup_mut().exposure = 0.6;
     let key = |key| egui::Event::Key {
         key,
         physical_key: None,
@@ -219,7 +219,7 @@ fn pasted_masks_are_masks_of_their_own() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.document.metadata = Some(Metadata {
+    editor.core.document.metadata = Some(Metadata {
         wb: [2., 1., 1.8],
         daylight_wb: [2., 1., 1.8],
         matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
@@ -230,12 +230,16 @@ fn pasted_masks_are_masks_of_their_own() {
         components: vec![MaskComponent::new(MaskShape::Brush { strokes: vec![] })],
         ..Default::default()
     };
-    editor.document.edit.change(None, |r| r.masks = vec![brush]);
+    editor
+        .core
+        .document
+        .edit
+        .change(None, |r| r.masks = vec![brush]);
     let mut masking = GroupSelection::none();
     masking.set(SettingGroup::Masking, GroupInclusion::Included);
     editor.copy_settings(masking);
     // A selection subtracted from A.
-    editor.document.edit.change(None, |r| {
+    editor.core.document.edit.change(None, |r| {
         let mut raster = MaskComponent::new(MaskShape::Bitmap(BitmapMask {
             id: format!("sha256:{}", "cd".repeat(32)),
             width: 2,
@@ -247,9 +251,9 @@ fn pasted_masks_are_masks_of_their_own() {
         r.masks[0].components.push(raster);
     });
     editor.select_mask(Some(0), Some(1));
-    let a = editor.document.edit.recipe().masks[0].id;
+    let a = editor.core.document.edit.recipe().masks[0].id;
     editor.paste_settings();
-    let masks = &editor.document.edit.recipe().masks;
+    let masks = &editor.core.document.edit.recipe().masks;
     assert_eq!(masks.len(), 2, "the copied brush and A, kept");
     assert_eq!(masks[1].components.len(), 2, "A keeps its selection");
     assert_eq!(masks[1].id, a, "A is the same mask");

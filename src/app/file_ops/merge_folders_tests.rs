@@ -79,7 +79,8 @@ fn ask(e: &mut Editor, mine: RootId, other: RootId) {
 /// Chooses the day folder in the Folders panel; its tree key.
 fn select_day(e: &mut Editor, mine: RootId) -> String {
     let key = format!("root:{mine}/2023/2023-04-21");
-    e.library
+    e.core
+        .library
         .as_mut()
         .unwrap()
         .select_folders_for_tests(&[&key]);
@@ -100,7 +101,7 @@ fn confirm(e: &mut Editor) {
 /// Windows path written partly with `/` fails here rather than being
 /// normalized away.
 pub(super) fn at(e: &Editor, d: &tempfile::TempDir, id: crate::catalog::PhotoId) -> Option<String> {
-    let path = &e.library.as_ref().unwrap().photo(id)?.path;
+    let path = &e.core.library.as_ref().unwrap().photo(id)?.path;
     if !path.is_file() {
         return None;
     }
@@ -240,7 +241,7 @@ fn duplicates_go_to_the_trash_and_collisions_keep_both_when_chosen() -> anyhow::
     assert!(!e.core.activity.is_busy());
     // The duplicate went to the Trash with its sidecar; the copies there
     // stay.
-    assert!(e.library.as_ref().unwrap().photo(a).is_none());
+    assert!(e.core.library.as_ref().unwrap().photo(a).is_none());
     assert_eq!(
         std::fs::read_to_string(d.path().join("elsewhere/2023-04-21/a.RAF"))?,
         "the same a.RAF"
@@ -284,7 +285,7 @@ fn a_duplicate_with_work_in_the_catalog_stays_even_when_duplicates_are_trashed()
 -> anyhow::Result<()> {
     let (d, mut e, mine, other, _) = clash()?;
     let a = photo(&e, &d, "2023/2023-04-21/a.RAF");
-    e.library.as_mut().unwrap().edit_metadata(
+    e.core.library.as_mut().unwrap().edit_metadata(
         a,
         crate::app::library::photo_metadata::Edit::Rating(4),
         false,
@@ -307,7 +308,7 @@ fn a_duplicate_with_work_in_the_catalog_stays_even_when_duplicates_are_trashed()
         at(&e, &d, a).as_deref(),
         Some("photos/2023/2023-04-21/a.RAF")
     );
-    assert_eq!(e.library.as_ref().unwrap().photo(a).unwrap().rating, 4);
+    assert_eq!(e.core.library.as_ref().unwrap().photo(a).unwrap().rating, 4);
     assert!(
         e.core
             .messages
@@ -383,7 +384,10 @@ fn a_change_on_disk_after_the_question_moves_nothing() -> anyhow::Result<()> {
          Something in the folders changed since you were asked, so nothing was moved. Try again."
     );
     // Still shown where it is.
-    assert_eq!(e.library.as_ref().unwrap().selected_folder_keys(), [day]);
+    assert_eq!(
+        e.core.library.as_ref().unwrap().selected_folder_keys(),
+        [day]
+    );
     Ok(())
 }
 
@@ -418,7 +422,7 @@ fn a_file_of_the_folder_s_name_there_still_refuses_the_move() -> anyhow::Result<
 fn undo_still_reaches_a_merged_photo() -> anyhow::Result<()> {
     let (d, mut e, mine, other, _) = clash()?;
     let c = photo(&e, &d, "2023/2023-04-21/c.RAF");
-    e.library.as_mut().unwrap().edit_metadata(
+    e.core.library.as_mut().unwrap().edit_metadata(
         c,
         crate::app::library::photo_metadata::Edit::Rating(2),
         false,
@@ -428,7 +432,7 @@ fn undo_still_reaches_a_merged_photo() -> anyhow::Result<()> {
     confirm(&mut e);
     assert_eq!(at(&e, &d, c).as_deref(), Some("elsewhere/2023-04-21/c.RAF"));
     e.undo();
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert_eq!(library.photo(c).unwrap().rating, 0);
     assert_eq!(at(&e, &d, c).as_deref(), Some("elsewhere/2023-04-21/c.RAF"));
     Ok(())
@@ -446,10 +450,8 @@ fn shots_of_merging_folders() -> anyhow::Result<()> {
     drop(e);
     let path = d.path().join("test.rawmakase");
     let load = |e: &mut Editor, ctx: &eframe::egui::Context| {
-        e.library = Some(Box::new(
-            crate::app::library::Library::load(&path, ctx.clone()).unwrap(),
-        ));
-        e.module = crate::app::Module::Library;
+        e.set_library(crate::app::library::Library::load(&path, ctx.clone()).unwrap());
+        e.core.module = crate::app::Module::Library;
         e.onboarding.visible = false;
     };
     let wait = |e: &mut Editor, ctx: &eframe::egui::Context| {
@@ -510,7 +512,10 @@ fn a_folder_left_holding_photos_by_its_merge_stays_chosen() -> anyhow::Result<()
     // As first offered: the duplicate and the name taken stay.
     confirm(&mut e);
     assert!(e.core.messages.line().starts_with("Merged 2023-04-21"));
-    assert_eq!(e.library.as_ref().unwrap().selected_folder_keys(), [day]);
+    assert_eq!(
+        e.core.library.as_ref().unwrap().selected_folder_keys(),
+        [day]
+    );
     Ok(())
 }
 
@@ -530,7 +535,7 @@ fn a_folder_emptied_by_its_merge_is_followed_to_the_one_it_merged_with() -> anyh
     }
     assert!(!d.path().join("photos/2023/2023-04-21").exists());
     assert_eq!(
-        e.library.as_ref().unwrap().selected_folder_keys(),
+        e.core.library.as_ref().unwrap().selected_folder_keys(),
         [format!("root:{other}/2023-04-21")]
     );
     Ok(())

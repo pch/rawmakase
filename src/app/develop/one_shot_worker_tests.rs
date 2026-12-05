@@ -36,14 +36,14 @@ fn editor(ctx: &egui::Context) -> Editor {
         None,
     );
     let photo = broken_photo();
-    e.document.metadata = Some(photo.metadata.clone());
-    e.document.set_image(photo);
+    e.core.document.metadata = Some(photo.metadata.clone());
+    e.core.document.set_image(photo);
     e
 }
 /// The first event `pick` takes, within half a minute.
 fn next<T>(e: &Editor, mut pick: impl FnMut(Event) -> Option<T>) -> T {
     loop {
-        match e.rx.recv_timeout(std::time::Duration::from_secs(30)) {
+        match e.core.rx.recv_timeout(std::time::Duration::from_secs(30)) {
             Ok(event) => {
                 if let Some(t) = pick(event) {
                     return t;
@@ -63,7 +63,7 @@ fn a_panicking_auto_still_reports_and_stops_running() {
     ] {
         let mut e = editor(&ctx);
         e.start_auto(kind);
-        assert!(e.document.auto.is_running());
+        assert!(e.core.document.auto.is_running());
         let (got, result) = next(&e, |event| match event {
             Event::Auto { kind, result, .. } => Some((kind, result)),
             _ => None,
@@ -74,7 +74,7 @@ fn a_panicking_auto_still_reports_and_stops_running() {
             Err(&"Auto: the estimate failed unexpectedly".to_string())
         );
         e.auto_ready(kind, result, false);
-        assert!(!e.document.auto.is_running());
+        assert!(!e.core.document.auto.is_running());
     }
 }
 
@@ -83,7 +83,7 @@ fn a_panicking_upright_analysis_still_reports_and_stops_running() {
     let ctx = egui::Context::default();
     let mut e = editor(&ctx);
     e.start_upright();
-    assert!(e.document.upright.is_running());
+    assert!(e.core.document.upright.is_running());
     let (generation, analysed, result) = next(&e, |event| match event {
         Event::Upright {
             generation,
@@ -93,13 +93,13 @@ fn a_panicking_upright_analysis_still_reports_and_stops_running() {
         } => Some((generation, analysed, result)),
         _ => None,
     });
-    assert_eq!(*analysed, *e.document.edit.recipe());
+    assert_eq!(*analysed, *e.core.document.edit.recipe());
     assert_eq!(
         result,
         Err("Upright: the analysis failed unexpectedly".to_string())
     );
     e.upright_ready(generation, &analysed, result);
-    assert!(!e.document.upright.is_running());
+    assert!(!e.core.document.upright.is_running());
 }
 
 #[test]
@@ -107,7 +107,7 @@ fn a_panicking_auto_straighten_still_reports_and_stops_running() {
     let ctx = egui::Context::default();
     let mut e = editor(&ctx);
     e.start_auto_straighten();
-    assert!(e.document.straighten.is_running());
+    assert!(e.core.document.straighten.is_running());
     let (generation, analysed, result) = next(&e, |event| match event {
         Event::Straighten {
             generation,
@@ -117,13 +117,13 @@ fn a_panicking_auto_straighten_still_reports_and_stops_running() {
         } => Some((generation, analysed, result)),
         _ => None,
     });
-    assert_eq!(*analysed, *e.document.edit.recipe());
+    assert_eq!(*analysed, *e.core.document.edit.recipe());
     assert_eq!(
         result,
         Err("Auto straighten: the analysis failed unexpectedly".to_string())
     );
     e.auto_straighten_ready(generation, &analysed, result);
-    assert!(!e.document.straighten.is_running());
+    assert!(!e.core.document.straighten.is_running());
 }
 
 #[test]
@@ -131,18 +131,18 @@ fn a_panicking_point_color_sample_still_reports_and_stops_running() {
     let ctx = egui::Context::default();
     let mut e = editor(&ctx);
     e.start_point_color_sample(0.5, 0.5);
-    assert!(e.document.point_color_pick.is_running());
+    assert!(e.core.document.point_color_pick.is_running());
     let (sampled, result) = next(&e, |event| match event {
         Event::PointColorSample {
             sampled, result, ..
         } => Some((sampled, result)),
         _ => None,
     });
-    assert_eq!(*sampled, *e.document.edit.recipe());
+    assert_eq!(*sampled, *e.core.document.edit.recipe());
     assert_eq!(
         result,
         Err("Cannot sample a color: sampling failed unexpectedly".to_string())
     );
     e.point_color_sample_ready(&sampled, result);
-    assert!(!e.document.point_color_pick.is_running());
+    assert!(!e.core.document.point_color_pick.is_running());
 }

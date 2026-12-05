@@ -72,7 +72,7 @@ fn located_name(roots: &[(RootId, String, Option<String>)], root: RootId) -> Str
 /// one itself and the folders in one; for a root, every other root and its
 /// folders alone. Whether another root is on its drive the plan checks.
 fn parent_rows(
-    library: &crate::app::library::Library,
+    library: &crate::app::library::LibraryCore,
     c: &ChoosingParent,
 ) -> Vec<(Spot, String, std::path::PathBuf)> {
     // Whether folder `l` of root `root` can take every one of them.
@@ -161,7 +161,7 @@ impl Editor {
     /// What Move Folder… offers, as roots and logical paths.
     #[cfg(test)]
     pub(super) fn parent_choices(&self) -> Vec<(RootId, String)> {
-        match (&self.file_ops.state, &self.library) {
+        match (&self.file_ops.state, &self.core.library) {
             (State::ChoosingParent(c), Some(library)) => parent_rows(library, c)
                 .into_iter()
                 .filter_map(|(at, ..)| match at {
@@ -176,7 +176,7 @@ impl Editor {
     /// root folders, by name with where they go.
     #[cfg(test)]
     pub(super) fn beside_choices(&self) -> Vec<(String, std::path::PathBuf, String)> {
-        match (&self.file_ops.state, &self.library) {
+        match (&self.file_ops.state, &self.core.library) {
             (State::ChoosingParent(c), Some(library)) => parent_rows(library, c)
                 .into_iter()
                 .filter_map(|(at, label, _)| match at {
@@ -202,7 +202,7 @@ impl Editor {
     /// Where Move Folder… says its row for `root`'s logical path `at` is.
     #[cfg(test)]
     pub(super) fn parent_path(&self, root: RootId, at: &str) -> Option<std::path::PathBuf> {
-        match (&self.file_ops.state, &self.library) {
+        match (&self.file_ops.state, &self.core.library) {
             (State::ChoosingParent(c), Some(library)) => parent_rows(library, c)
                 .into_iter()
                 .find(|(spot, ..)| *spot == Spot::Folder(root, at.to_string()))
@@ -238,6 +238,7 @@ impl Editor {
             return self.request_folder_move(*root, from.clone(), to_root, to);
         }
         let roots = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.roots())
@@ -302,6 +303,7 @@ impl Editor {
         to: String,
     ) {
         let roots = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.roots())
@@ -358,7 +360,7 @@ impl Editor {
             self.core.messages.warn("Finish what is running first");
             return;
         }
-        let Some((catalog, title)) = self.library.as_ref().map(|l| {
+        let Some((catalog, title)) = self.core.library.as_ref().map(|l| {
             let title = match folders.as_slice() {
                 [(root, from)] => {
                     let name = match last(from) {
@@ -388,7 +390,8 @@ impl Editor {
     /// Move Folder…'s window: the roots and their folders it can go into,
     /// filtered by name.
     pub(super) fn choose_parent_window(&mut self, ctx: &egui::Context) {
-        let (State::ChoosingParent(c), Some(library)) = (&mut self.file_ops.state, &self.library)
+        let (State::ChoosingParent(c), Some(library)) =
+            (&mut self.file_ops.state, &self.core.library)
         else {
             self.file_ops.state = State::Idle;
             return;

@@ -7,7 +7,7 @@ use crate::app::{Editor, Modal};
 /// Chooses `action` in photo `id`'s thumbnail menu, as the grid does.
 fn choose(e: &mut Editor, id: PhotoId, action: PhotoAction) {
     let ctx = e.context.clone();
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     let photo = library.photo(id).unwrap().clone();
     library.photo_action(&ctx, &photo, action, true);
 }
@@ -103,7 +103,7 @@ fn a_dialog_is_not_opened_over_another_window() -> anyhow::Result<()> {
 #[test]
 fn a_request_made_before_the_lists_changed_names_only_photos_still_listed() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     let copy = library.create_virtual_copy(ids[0])?.value;
     library.ask(Request::Read(vec![ids[0], copy]));
     library.ask(Request::Find(copy));
@@ -122,7 +122,7 @@ fn a_request_made_before_the_lists_changed_names_only_photos_still_listed() -> a
 #[test]
 fn a_request_made_before_a_copy_was_made_keeps_its_photos() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library.ask(Request::Read(ids.clone()));
     let before = library.session.generation();
     library.create_virtual_copy(ids[0])?;
@@ -166,7 +166,7 @@ fn a_virtual_copy_refused_while_work_is_in_progress_says_why() -> anyhow::Result
         PhotoAction::Copy(CopyAction::Create(ids[0])),
     );
     carry_out(&mut e);
-    assert_eq!(e.library.as_ref().unwrap().session.photos().len(), 1);
+    assert_eq!(e.core.library.as_ref().unwrap().session.photos().len(), 1);
     assert!(
         e.core.messages.line().contains("Virtual copy not made"),
         "{}",
@@ -197,7 +197,7 @@ fn find_on_disk_while_a_file_dialog_is_open_says_why() -> anyhow::Result<()> {
 fn the_filmstrip_merges_the_selection_its_photo_is_in() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
     let ctx = e.context.clone();
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library.make_active(ids[0]);
     library.select_range_to(ids[1]);
     // As the filmstrip does outside the grid: its menus act on the photo alone.
@@ -226,7 +226,7 @@ fn the_filmstrip_merges_the_selection_its_photo_is_in() -> anyhow::Result<()> {
 #[test]
 fn export_in_the_grid_menu_exports_the_selection() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library.make_active(ids[0]);
     library.select_range_to(ids[1]);
     choose(&mut e, ids[1], PhotoAction::Export { previous: false });
@@ -248,9 +248,9 @@ fn export_in_the_filmstrip_menu_exports_the_selection_its_photo_is_in() -> anyho
     // Photo 0 open, 1 and 2 Cmd-clicked in the filmstrip; the menu of 0, 2, then 3.
     for (clicked, exported) in [(0, 0..3), (2, 0..3), (3, 3..4)] {
         let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF", "d.RAF"])?;
-        e.module = crate::app::Module::Develop;
+        e.core.module = crate::app::Module::Develop;
         let ctx = e.context.clone();
-        let library = e.library.as_mut().unwrap();
+        let mut library = e.library_host().unwrap();
         library.make_active(ids[0]);
         for id in [ids[1], ids[2]] {
             assert!(library.develop_select(id, Some(ids[0]), eframe::egui::Modifiers::COMMAND));
@@ -280,13 +280,13 @@ fn export_in_the_filmstrip_menu_exports_the_selection_its_photo_is_in() -> anyho
 #[test]
 fn export_in_develop_exports_the_filmstrip_selection() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
-    e.module = crate::app::Module::Develop;
-    e.document.catalog_photo = Some(ids[0]);
-    let library = e.library.as_mut().unwrap();
+    e.core.module = crate::app::Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+    let mut library = e.library_host().unwrap();
     library.make_active(ids[0]);
     e.open_export_dialog();
     assert_eq!(e.export_dialog_photos().as_deref(), Some(&ids[..1]));
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     assert!(library.develop_select(ids[2], Some(ids[0]), eframe::egui::Modifiers::COMMAND));
     e.open_export_dialog();
     assert_eq!(

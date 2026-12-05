@@ -37,7 +37,7 @@ impl Editor {
         // Results already in are recorded first, so none is taken for a file
         // no row names below.
         self.poll_editable_builds();
-        let Some(library) = &self.library else {
+        let Some(library) = &self.core.library else {
             return Err("No catalog is open".into());
         };
         let catalog = library.session.catalog();
@@ -65,7 +65,7 @@ impl Editor {
                 photo: master,
                 name: photo.filename.clone(),
                 path: photo.path.clone(),
-                demosaic: self.session.demosaic,
+                demosaic: self.core.session.demosaic,
                 decode_cache: self.core.libraries.decoded.clone(),
                 folder: folder.clone(),
                 recorded,
@@ -109,7 +109,7 @@ impl Editor {
     /// deleted is reported, and is deleted by the next sweep, Build or Discard.
     pub(in crate::app) fn discard_editable_previews(&mut self, ids: &[PhotoId]) {
         self.poll_editable_builds();
-        let Some(library) = &mut self.library else {
+        let Some(library) = &mut self.core.library else {
             return;
         };
         let masters: Vec<PhotoId> = ids
@@ -171,7 +171,7 @@ impl Editor {
     /// one. A file that can't be deleted stays for the next change, Build or
     /// Discard.
     fn sweep_editable_previews(&mut self) {
-        let Some(library) = &self.library else {
+        let Some(library) = &self.core.library else {
             return;
         };
         let generation = library.session.generation();
@@ -188,6 +188,7 @@ impl Editor {
     /// dropped.
     fn take_editable_builds(&mut self) {
         let current = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone());
@@ -234,7 +235,7 @@ impl Editor {
         {
             builder.mark_recorded(built);
         }
-        if changed && let Some(library) = &mut self.library {
+        if changed && let Some(library) = &mut self.core.library {
             library.editable_previews_changed();
         }
     }
@@ -245,6 +246,7 @@ impl Editor {
     fn record_build(&mut self, item: &Item, file: &str, original: &Identity) -> bool {
         let discarded = self.core.editable_builds.discarded_since(item);
         let Some(library) = self
+            .core
             .library
             .as_mut()
             .filter(|l| *l.session.catalog().location() == item.catalog)
@@ -342,7 +344,7 @@ fn delete(folder: &Path, file: &str) -> Result<(), String> {
 
 /// Deletes the files in `library`'s copies folder no row names; returns what
 /// could not be deleted.
-fn delete_orphans(library: &crate::app::library::Library) -> Vec<String> {
+fn delete_orphans(library: &crate::app::library::LibraryCore) -> Vec<String> {
     match library.session.catalog().editable_preview_orphans() {
         Ok(orphans) => orphans
             .iter()

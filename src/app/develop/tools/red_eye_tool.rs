@@ -55,7 +55,7 @@ impl Editor {
         response: &egui::Response,
         rect: Rect,
     ) {
-        let Some(im) = self.document.full().cloned() else {
+        let Some(im) = self.core.document.full().cloned() else {
             return;
         };
         let recipe = self.effective_recipe();
@@ -74,7 +74,7 @@ impl Editor {
                 (p.y - rect.top()) / rect.height(),
             )
         };
-        let ops = self.document.edit.recipe().red_eye.clone();
+        let ops = self.core.document.edit.recipe().red_eye.clone();
         let hit_correction = |pos: Pos2| {
             let at = to_image(pos);
             (0..ops.len()).rev().find(|i| ops[*i].contains(at, units))
@@ -111,7 +111,7 @@ impl Editor {
             && let Some(drag) = self.view.red_eye.drag.clone()
             && drag.placing().is_none()
             && let Some(i) = self.view.red_eye.selected
-            && i < self.document.edit.recipe().red_eye.len()
+            && i < self.core.document.edit.recipe().red_eye.len()
         {
             let at = to_image(pos);
             self.edit_gesture(
@@ -153,7 +153,7 @@ impl Editor {
 
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         let tool = &self.view.red_eye;
-        for (i, op) in self.document.edit.recipe().red_eye.iter().enumerate() {
+        for (i, op) in self.core.document.edit.recipe().red_eye.iter().enumerate() {
             let selected = tool.selected == Some(i);
             let points: Vec<Pos2> = op.outline(units, 72).into_iter().map(to_screen).collect();
             let width = if selected || hovered == Some(i) {
@@ -193,7 +193,7 @@ impl Editor {
     /// fraction) of image position `center`, or says none was found.
     pub(in crate::app) fn add_red_eye(&mut self, center: [f32; 2], size: f32) {
         let tool = &self.view.red_eye;
-        let ops = &self.document.edit.recipe().red_eye;
+        let ops = &self.core.document.edit.recipe().red_eye;
         let search = match Search::new(ops, tool.selected, tool.pet, center, size) {
             Ok(search) => search,
             Err(full) => {
@@ -201,7 +201,7 @@ impl Editor {
                 return;
             }
         };
-        let Some(im) = self.document.full() else {
+        let Some(im) = self.core.document.full() else {
             return;
         };
         match red_eye::find_pupil(im, search.center(), search.radius(), search.kind().glow()) {
@@ -220,7 +220,7 @@ impl Editor {
                         crate::model::panels::PanelState::On,
                     );
                 });
-                self.select_red_eye(Some(self.document.edit.recipe().red_eye.len() - 1));
+                self.select_red_eye(Some(self.core.document.edit.recipe().red_eye.len() - 1));
             }
             Err(_) => self.core.messages.warn(search.not_found()),
         }
@@ -229,7 +229,7 @@ impl Editor {
     /// Type menu shows it.
     pub(in crate::app) fn select_red_eye(&mut self, i: Option<usize>) {
         self.view.red_eye.selected = i;
-        if let Some(op) = i.and_then(|i| self.document.edit.recipe().red_eye.get(i)) {
+        if let Some(op) = i.and_then(|i| self.core.document.edit.recipe().red_eye.get(i)) {
             self.view.red_eye.pet = EyeType::of(op.kind);
         }
     }
@@ -251,7 +251,7 @@ impl Editor {
     }
     pub(in crate::app) fn delete_red_eye(&mut self) {
         if let Some(i) = self.view.red_eye.selected.take()
-            && i < self.document.edit.recipe().red_eye.len()
+            && i < self.core.document.edit.recipe().red_eye.len()
         {
             self.change_edit(None, |r| {
                 if i < r.red_eye.len() {
@@ -268,11 +268,11 @@ impl Editor {
             .view
             .red_eye
             .selected
-            .filter(|i| *i < self.document.edit.recipe().red_eye.len());
+            .filter(|i| *i < self.core.document.edit.recipe().red_eye.len());
         crate::app::develop::tools::retouch_tool::control_label(ui, "Type", |ui| {
             let mut pet = edit_red_eye::shown_type(
                 self.view.red_eye.pet,
-                selected.map(|i| &self.document.edit.recipe().red_eye[i]),
+                selected.map(|i| &self.core.document.edit.recipe().red_eye[i]),
             );
             let w = ui.available_width();
             if segmented(
@@ -344,7 +344,7 @@ impl Editor {
                 let peeked = crate::app::ui::widgets::take_peeked(ui);
                 if peeked {
                     self.report_peek(
-                        (*draft != *self.document.edit.recipe()).then(|| draft.into_recipe()),
+                        (*draft != *self.core.document.edit.recipe()).then(|| draft.into_recipe()),
                     );
                 } else {
                     if let Some(named) = edit_red_eye::finish_edit(op, &before) {
@@ -376,7 +376,7 @@ impl Editor {
         ui.add_space(space::XS);
         indented(ui, |ui| {
             let w = (ui.available_width() - 4.) / 2.;
-            let any = !self.document.edit.recipe().red_eye.is_empty();
+            let any = !self.core.document.edit.recipe().red_eye.is_empty();
             if ui
                 .add_enabled(any, egui::Button::new("Reset").min_size(Vec2::new(w, 22.)))
                 .on_hover_text("Remove every red eye correction")

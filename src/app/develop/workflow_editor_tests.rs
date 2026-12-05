@@ -23,15 +23,16 @@ fn catalog_edits_save_to_database_and_library_renders() -> anyhow::Result<()> {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(l));
-    editor.document.catalog_photo = Some(id);
-    editor.document.opened_at(photo.clone());
-    editor.document.edit.setup_mut().exposure = 1.2;
-    editor.document.edit.save_state_mut().mark_changed();
+    editor.set_library(l);
+    editor.core.document.catalog_photo = Some(id);
+    editor.core.document.opened_at(photo.clone());
+    editor.core.document.edit.setup_mut().exposure = 1.2;
+    editor.core.document.edit.save_state_mut().mark_changed();
     assert!(editor.flush());
     assert!(!crate::catalog::legacy_sidecar::sidecar_path(&photo).exists());
     assert_eq!(
         editor
+            .core
             .library
             .as_ref()
             .unwrap()
@@ -43,7 +44,7 @@ fn catalog_edits_save_to_database_and_library_renders() -> anyhow::Result<()> {
             .exposure,
         1.2
     );
-    editor.module = Module::Library;
+    editor.core.module = Module::Library;
     for _ in 0..2 {
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -54,7 +55,7 @@ fn catalog_edits_save_to_database_and_library_renders() -> anyhow::Result<()> {
         );
         output.textures_delta.clear();
     }
-    assert!(editor.module == Module::Library);
+    assert!(editor.core.module == Module::Library);
     Ok(())
 }
 
@@ -90,16 +91,16 @@ fn the_prefetched_neighbour_follows_the_direction_of_travel() -> anyhow::Result<
         .map(|id| library.photo(*id).unwrap().path.clone())
         .collect();
     let [first, middle, last] = [order[0], order[1], order[2]];
-    editor.library = Some(Box::new(library));
+    editor.set_library(library);
     // Opening a photo, or stepping forward: the next one.
     assert_eq!(editor.prefetch_neighbour(middle), Some(paths[2].clone()));
-    editor.document.catalog_photo = Some(first);
+    editor.core.document.catalog_photo = Some(first);
     assert_eq!(editor.prefetch_neighbour(middle), Some(paths[2].clone()));
     // Stepping back: the previous one.
-    editor.document.catalog_photo = Some(last);
+    editor.core.document.catalog_photo = Some(last);
     assert_eq!(editor.prefetch_neighbour(middle), Some(paths[0].clone()));
     // Nothing past the end of the filmstrip.
-    editor.document.catalog_photo = Some(middle);
+    editor.core.document.catalog_photo = Some(middle);
     assert_eq!(editor.prefetch_neighbour(last), None);
     Ok(())
 }
@@ -127,7 +128,7 @@ fn a_rendered_neighbour_is_prefetched_too() -> anyhow::Result<()> {
         .unwrap();
     let second = library.navigate(first, 1).unwrap();
     let expected = library.photo(second).unwrap().path.clone();
-    editor.library = Some(Box::new(library));
+    editor.set_library(library);
     assert_eq!(editor.prefetch_neighbour(first), Some(expected));
     Ok(())
 }
@@ -154,20 +155,20 @@ fn opening_a_jpeg_says_it_is_reading_the_photo() -> anyhow::Result<()> {
 #[test]
 fn closing_with_an_unidentified_file_is_a_failed_save() -> anyhow::Result<()> {
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    e.module = Module::Develop;
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.path = Some(d.path().join("photos/a.RAF"));
-    assert!(e.document.file.is_none());
-    let original = e.document.edit.recipe().clone();
-    e.document.edit.setup_mut().exposure = 1.;
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.path = Some(d.path().join("photos/a.RAF"));
+    assert!(e.core.document.file.is_none());
+    let original = e.core.document.edit.recipe().clone();
+    e.core.document.edit.setup_mut().exposure = 1.;
     e.commit_edit(original, None);
     assert_eq!(
         e.flush_by(std::time::Instant::now() + std::time::Duration::from_secs(1)),
         crate::app::develop::workflow::Flushed::Failed
     );
-    assert!(e.document.edit.save_state().needs_save());
+    assert!(e.core.document.edit.save_state().needs_save());
     assert!(!e.flush());
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert!(
         library
             .session
@@ -181,7 +182,14 @@ fn closing_with_an_unidentified_file_is_a_failed_save() -> anyhow::Result<()> {
 
 /// The catalog photo `id`'s file, as the editor's catalog lists it.
 fn photo_path(e: &Editor, id: crate::catalog::PhotoId) -> std::path::PathBuf {
-    e.library.as_ref().unwrap().photo(id).unwrap().path.clone()
+    e.core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(id)
+        .unwrap()
+        .path
+        .clone()
 }
 
 /// Opening a photo starts its load; opening another moves the load on once, so the first
@@ -190,14 +198,14 @@ fn photo_path(e: &Editor, id: crate::catalog::PhotoId) -> std::path::PathBuf {
 fn opening_another_photo_moves_the_load_on_once() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
     assert!(e.load_raw(photo_path(&e, ids[0]), Some(ids[0])));
-    let first = e.document.load_id();
-    assert!(e.document.loading());
-    assert_eq!(e.document.catalog_photo, Some(ids[0]));
+    let first = e.core.document.load_id();
+    assert!(e.core.document.loading());
+    assert_eq!(e.core.document.catalog_photo, Some(ids[0]));
     assert!(e.load_raw(photo_path(&e, ids[1]), Some(ids[1])));
-    assert_eq!(e.document.load_id(), first + 1);
-    assert!(!e.document.load_counts(first));
-    assert!(e.document.loading());
-    assert_eq!(e.document.catalog_photo, Some(ids[1]));
+    assert_eq!(e.core.document.load_id(), first + 1);
+    assert!(!e.core.document.load_counts(first));
+    assert!(e.core.document.loading());
+    assert_eq!(e.core.document.catalog_photo, Some(ids[1]));
     Ok(())
 }
 
@@ -207,12 +215,12 @@ fn opening_another_photo_moves_the_load_on_once() -> anyhow::Result<()> {
 fn closing_the_photo_ends_its_load_and_starts_none() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
     assert!(e.load_raw(photo_path(&e, ids[0]), Some(ids[0])));
-    let loading = e.document.load_id();
+    let loading = e.core.document.load_id();
     e.close_document();
-    assert_eq!(e.document.catalog_photo, None);
-    assert!(!e.document.loading());
-    assert!(!e.document.load_counts(loading));
-    assert_eq!(e.document.load_id(), loading + 1);
+    assert_eq!(e.core.document.catalog_photo, None);
+    assert!(!e.core.document.loading());
+    assert!(!e.core.document.load_counts(loading));
+    assert_eq!(e.core.document.load_id(), loading + 1);
     Ok(())
 }
 
@@ -222,15 +230,15 @@ fn closing_the_photo_ends_its_load_and_starts_none() -> anyhow::Result<()> {
 fn only_the_latest_load_finishing_ends_it_and_its_results_still_count() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
     assert!(e.load_raw(photo_path(&e, ids[0]), Some(ids[0])));
-    let stale = e.document.load_id();
+    let stale = e.core.document.load_id();
     assert!(e.load_raw(photo_path(&e, ids[1]), Some(ids[1])));
-    let latest = e.document.load_id();
-    e.document.finish_load(stale);
-    assert!(e.document.loading());
-    e.document.finish_load(latest);
-    assert!(!e.document.loading());
-    assert_eq!(e.document.load_id(), latest);
-    assert!(e.document.load_counts(latest));
+    let latest = e.core.document.load_id();
+    e.core.document.finish_load(stale);
+    assert!(e.core.document.loading());
+    e.core.document.finish_load(latest);
+    assert!(!e.core.document.loading());
+    assert_eq!(e.core.document.load_id(), latest);
+    assert!(e.core.document.load_counts(latest));
     Ok(())
 }
 
@@ -239,11 +247,11 @@ fn only_the_latest_load_finishing_ends_it_and_its_results_still_count() -> anyho
 fn a_refused_open_leaves_the_photo_and_its_load_as_they_were() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
     assert!(e.load_raw(photo_path(&e, ids[0]), Some(ids[0])));
-    let loading = e.document.load_id();
+    let loading = e.core.document.load_id();
     assert!(e.core.activity.begin_dialog());
     assert!(!e.load_raw(photo_path(&e, ids[1]), Some(ids[1])));
-    assert_eq!(e.document.catalog_photo, Some(ids[0]));
-    assert_eq!(e.document.load_id(), loading);
-    assert!(e.document.loading());
+    assert_eq!(e.core.document.catalog_photo, Some(ids[0]));
+    assert_eq!(e.core.document.load_id(), loading);
+    assert!(e.core.document.loading());
     Ok(())
 }

@@ -29,14 +29,14 @@ impl Editor {
     /// The open photo's colors, once it is decoded.
     pub(in crate::app) fn photo_colors(&self) -> Option<PhotoColors> {
         Some(PhotoColors {
-            spread: self.document.color_spread()?,
-            metadata: self.document.metadata.clone()?,
+            spread: self.core.document.color_spread()?,
+            metadata: self.core.document.metadata.clone()?,
         })
     }
 
     /// The Auto mix a first conversion applies: none while the preference is off.
     pub(in crate::app) fn first_conversion_colors(&self) -> Option<PhotoColors> {
-        match self.session.first_conversion {
+        match self.core.session.first_conversion {
             FirstConversion::AutoMix => self.photo_colors(),
             FirstConversion::KeepMix => None,
         }
@@ -48,20 +48,21 @@ impl Editor {
     /// While the photo is still decoding, a conversion that needs the Auto mix waits
     /// for it ([`Editor::finish_pending_treatment`]).
     pub(in crate::app) fn set_treatment(&mut self, treatment: Treatment) {
-        self.document.pending_treatment = None;
-        if self.document.edit.recipe().treatment() == treatment {
+        self.core.document.pending_treatment = None;
+        if self.core.document.edit.recipe().treatment() == treatment {
             return;
         }
         let needs_auto = treatment == Treatment::BlackWhite
-            && self.session.first_conversion == FirstConversion::AutoMix
-            && self.document.edit.recipe().effects.gray_mix == [0.; 8];
+            && self.core.session.first_conversion == FirstConversion::AutoMix
+            && self.core.document.edit.recipe().effects.gray_mix == [0.; 8];
         // Measured only when the conversion uses it.
         let colors = needs_auto.then(|| self.photo_colors()).flatten();
         if needs_auto && colors.is_none() {
-            self.document.pending_treatment = Some(crate::app::develop::state::PendingTreatment {
-                treatment,
-                recipe: self.document.edit.recipe().clone(),
-            });
+            self.core.document.pending_treatment =
+                Some(crate::app::develop::state::PendingTreatment {
+                    treatment,
+                    recipe: self.core.document.edit.recipe().clone(),
+                });
             self.core
                 .messages
                 .note("Converting to Black & White once the photo is decoded");
@@ -69,8 +70,8 @@ impl Editor {
         }
         let first = colors.as_ref().map(PhotoColors::auto_mix);
         let color_profile = self.photo_defaults().and_then(|d| d.recipe.profile);
-        let metadata = self.document.metadata.clone();
-        let profiles = self.document.profiles.clone();
+        let metadata = self.core.document.metadata.clone();
+        let profiles = self.core.document.profiles.clone();
         let name = match treatment {
             Treatment::Color => "Convert to Color",
             Treatment::BlackWhite => "Convert to Black & White",
@@ -87,32 +88,32 @@ impl Editor {
     /// Runs outside an edit frame (driven from [`Editor::tick`]), recording one
     /// named History step via [`Editor::change_edit`].
     pub(in crate::app) fn finish_pending_treatment(&mut self) {
-        if self.document.full().is_none() {
+        if self.core.document.full().is_none() {
             return;
         }
-        let Some(pending) = self.document.pending_treatment.as_ref() else {
+        let Some(pending) = self.core.document.pending_treatment.as_ref() else {
             return;
         };
-        if pending.recipe != *self.document.edit.recipe() {
-            self.document.pending_treatment = None;
+        if pending.recipe != *self.core.document.edit.recipe() {
+            self.core.document.pending_treatment = None;
             return;
         }
         let treatment = pending.treatment;
-        if self.document.edit.recipe().treatment() == treatment {
-            self.document.pending_treatment = None;
+        if self.core.document.edit.recipe().treatment() == treatment {
+            self.core.document.pending_treatment = None;
             return;
         }
         let needs_auto = treatment == Treatment::BlackWhite
-            && self.session.first_conversion == FirstConversion::AutoMix
-            && self.document.edit.recipe().effects.gray_mix == [0.; 8];
+            && self.core.session.first_conversion == FirstConversion::AutoMix
+            && self.core.document.edit.recipe().effects.gray_mix == [0.; 8];
         let colors = needs_auto.then(|| self.photo_colors()).flatten();
         if needs_auto && colors.is_none() {
             return;
         }
-        self.document.pending_treatment = None;
+        self.core.document.pending_treatment = None;
         let color_profile = self.photo_defaults().and_then(|d| d.recipe.profile);
-        let metadata = self.document.metadata.clone();
-        let profiles = self.document.profiles.clone();
+        let metadata = self.core.document.metadata.clone();
+        let profiles = self.core.document.profiles.clone();
         let name = match treatment {
             Treatment::Color => "Convert to Color",
             Treatment::BlackWhite => "Convert to Black & White",
@@ -153,7 +154,7 @@ impl Editor {
         &mut self,
         old: Option<&crate::camera_profiles::CameraProfile>,
     ) {
-        let mut draft = self.document.edit.recipe().clone();
+        let mut draft = self.core.document.edit.recipe().clone();
         self.apply_profile_treatment(&mut draft, old);
         self.change_edit(None, |r| *r = draft);
     }
@@ -161,11 +162,10 @@ impl Editor {
     /// V: switches between Color and Black & White.
     pub(in crate::app) fn toggle_treatment(&mut self) {
         // A conversion still waiting for the photo counts as done: V again cancels it.
-        let shown = self
-            .document
-            .pending_treatment
-            .take()
-            .map_or_else(|| self.document.edit.recipe().treatment(), |p| p.treatment);
+        let shown = self.core.document.pending_treatment.take().map_or_else(
+            || self.core.document.edit.recipe().treatment(),
+            |p| p.treatment,
+        );
         self.set_treatment(match shown {
             Treatment::Color => Treatment::BlackWhite,
             Treatment::BlackWhite => Treatment::Color,
@@ -178,8 +178,10 @@ impl Editor {
         let Some(colors) = self.photo_colors() else {
             return;
         };
-        let mix = colors.auto_mix().for_recipe(self.document.edit.recipe());
-        if self.document.edit.recipe().effects.gray_mix != mix {
+        let mix = colors
+            .auto_mix()
+            .for_recipe(self.core.document.edit.recipe());
+        if self.core.document.edit.recipe().effects.gray_mix != mix {
             self.change_edit(Some(Step::new("Black & White Mix", "Auto")), |r| {
                 r.effects.gray_mix = mix;
             });

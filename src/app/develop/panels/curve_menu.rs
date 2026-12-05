@@ -56,7 +56,7 @@ impl Editor {
     }
     /// Carries out a choice from the Point Curve menu as one History step.
     pub(in crate::app) fn choose_point_curve(&mut self, choice: CurveChoice) {
-        let mut draft = self.document.edit.recipe().clone();
+        let mut draft = self.core.document.edit.recipe().clone();
         let name = match choice {
             CurveChoice::Builtin(curve) => {
                 curve.apply(&mut draft);
@@ -77,7 +77,7 @@ impl Editor {
         // On, as any change to the panel turns it on, even when the curve was already
         // this one.
         draft.panels.set(Panel::ToneCurve, PanelState::On);
-        if draft != *self.document.edit.recipe() {
+        if draft != *self.core.document.edit.recipe() {
             self.change_edit(
                 Some(crate::app::history::Step::new("Point Curve", name)),
                 |r| *r = draft,
@@ -161,7 +161,7 @@ impl Editor {
     }
     /// Saves the photo's point curve as `name` in `store`, and lists it.
     fn save_point_curve(&mut self, store: &SavedCurves, name: &str) {
-        let curve = PointCurve::of(self.document.edit.recipe());
+        let curve = PointCurve::of(self.core.document.edit.recipe());
         match store.save(name, &curve) {
             Ok(_) => {
                 let saved = format!("Point curve {} saved", name.trim());
@@ -197,43 +197,45 @@ mod tests {
             crate::app::preferences::session::Session::default(),
             None,
         );
-        e.document
+        e.core
+            .document
             .edit
             .setup_mut()
             .panels
             .set(Panel::ToneCurve, PanelState::Off);
-        let before = e.document.edit.recipe().clone();
+        let before = e.core.document.edit.recipe().clone();
         e.choose_point_curve(CurveChoice::Builtin(BuiltinCurve::MediumContrast));
-        let r = e.document.edit.recipe();
+        let r = e.core.document.edit.recipe();
         assert_eq!(r.curve, BuiltinCurve::MediumContrast.curve());
         assert_eq!(r.panels.state(Panel::ToneCurve), PanelState::On);
-        let (steps, applied) = e.document.edit.history().steps();
+        let (steps, applied) = e.core.document.edit.history().steps();
         assert_eq!(applied, 1);
         assert_eq!(
             (steps[0].name.as_str(), steps[0].value.as_str()),
             ("Point Curve", "Medium Contrast")
         );
         e.undo();
-        assert_eq!(*e.document.edit.recipe(), before);
+        assert_eq!(*e.core.document.edit.recipe(), before);
 
         // The same curve again, with the panel off: it turns on, as one step.
-        e.document.edit.setup_mut().curve = BuiltinCurve::MediumContrast.curve();
-        e.document
+        e.core.document.edit.setup_mut().curve = BuiltinCurve::MediumContrast.curve();
+        e.core
+            .document
             .edit
             .setup_mut()
             .panels
             .set(Panel::ToneCurve, PanelState::Off);
         e.choose_point_curve(CurveChoice::Builtin(BuiltinCurve::MediumContrast));
-        let r = e.document.edit.recipe();
+        let r = e.core.document.edit.recipe();
         assert_eq!(r.panels.state(Panel::ToneCurve), PanelState::On);
-        let (steps, applied) = e.document.edit.history().steps();
+        let (steps, applied) = e.core.document.edit.history().steps();
         assert_eq!((applied, steps[0].name.as_str()), (1, "Point Curve"));
         // Once more, with nothing to change: no step, and the next edit keeps its
         // own name.
         e.choose_point_curve(CurveChoice::Builtin(BuiltinCurve::MediumContrast));
-        assert_eq!(e.document.edit.history().steps().1, 1);
+        assert_eq!(e.core.document.edit.history().steps().1, 1);
         e.change_edit(None, |r| r.exposure = 0.5);
-        let (steps, applied) = e.document.edit.history().steps();
+        let (steps, applied) = e.core.document.edit.history().steps();
         assert_eq!(applied, 2);
         assert_ne!(steps[1].name, "Point Curve");
     }
@@ -252,11 +254,11 @@ mod tests {
             dir: d.path().join("Curves"),
         };
         e.curves.saved = Some(Vec::new());
-        e.document.edit.setup_mut().curve = BuiltinCurve::StrongContrast.curve();
+        e.core.document.edit.setup_mut().curve = BuiltinCurve::StrongContrast.curve();
         // Points on Lightroom's 0–255 steps, as saved curves keep them.
-        e.document.edit.setup_mut().effects.channels[1].points =
+        e.core.document.edit.setup_mut().effects.channels[1].points =
             vec![[0., 0.], [128. / 255., 153. / 255.], [1., 1.]];
-        let saved_recipe = e.document.edit.recipe().clone();
+        let saved_recipe = e.core.document.edit.recipe().clone();
         e.save_point_curve(&store, "Green Lift");
         assert_eq!(e.core.messages.line(), "Point curve Green Lift saved");
         let saved = e.saved_curves();
@@ -287,14 +289,15 @@ mod tests {
             e.core.messages.line()
         );
 
-        e.document
+        e.core
+            .document
             .edit
             .replace(crate::model::recipe::Recipe::default());
         e.choose_point_curve(CurveChoice::Saved(saved[0].clone()));
-        let r = e.document.edit.recipe();
+        let r = e.core.document.edit.recipe();
         assert_eq!(r.curve, saved_recipe.curve);
         assert_eq!(r.effects.channels, saved_recipe.effects.channels);
-        let (steps, applied) = e.document.edit.history().steps();
+        let (steps, applied) = e.core.document.edit.history().steps();
         assert_eq!(applied, 1);
         assert_eq!(steps[0].value, "Green Lift");
         assert_eq!(crate::presets::curves::shown_name(r, &saved), "Green Lift");

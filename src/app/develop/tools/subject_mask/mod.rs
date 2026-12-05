@@ -12,9 +12,9 @@
 //! [`viewer_input`](crate::app::extensions::viewer_input). Saved masks, their
 //! rasters and their labels are the core's, and render whether or not the
 //! extension that made them is there.
-pub(in crate::app) mod types;
+pub(in crate::app) use rawmakase_app::app::develop::tools::subject_mask::types;
 mod ui;
-pub(in crate::app) mod worker;
+pub(in crate::app) use rawmakase_app::app::develop::tools::subject_mask::worker;
 
 pub(crate) use types::{Done, Failure, Generated};
 pub(in crate::app) use types::{Feature, Target, feature_of};
@@ -393,18 +393,18 @@ impl Selection {
 impl Editor {
     /// Why Subject and Background cannot be made now, for the drawer to say.
     pub(in crate::app) fn selection_unavailable(&self) -> Option<&'static str> {
-        if self.library.is_none() || self.document.catalog_photo.is_none() {
+        if self.core.library.is_none() || self.core.document.catalog_photo.is_none() {
             return Some("Add this photo to a catalog to use AI masks");
         }
         // Masks already made keep rendering, but none is made from an editable
         // preview.
-        if self.document.opened_from_copy() {
+        if self.core.document.opened_from_copy() {
             return Some("Connect the original to use AI masks");
         }
-        if self.document.full().is_none() {
+        if self.core.document.full().is_none() {
             return Some("Available once the photo has finished developing");
         }
-        if self.document.edit.save_state().is_protected() {
+        if self.core.document.edit.save_state().is_protected() {
             return Some("This edit is protected and cannot be changed here");
         }
         None
@@ -455,7 +455,7 @@ impl Editor {
     /// another component of the mask it names) and still have the mask or
     /// component it names. `Err` is the sentence to show.
     fn room_for(&self, request: &Request) -> Result<(), String> {
-        let edit = &self.document.edit;
+        let edit = &self.core.document.edit;
         let masks = &edit.recipe().masks;
         // A mask or component that is gone was deleted since the request
         // was made, as a failed selection's card keeps it: the photo may
@@ -485,7 +485,7 @@ impl Editor {
         let request = &failed.request;
         if !failed
             .guard
-            .still_names(&self.document.edit, request.target)
+            .still_names(&self.core.document.edit, request.target)
         {
             let why = masks_changed(&request.generator);
             // The open aiming's own request names what aiming does: every
@@ -563,7 +563,7 @@ impl Editor {
             Target::Regenerate { mask, component } => Some((mask, component)),
             _ => None,
         };
-        let prompting = Prompting::new(request, applied, &self.document.edit);
+        let prompting = Prompting::new(request, applied, &self.core.document.edit);
         self.selection.begin_prompting(prompting);
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
         self.core.messages.note(hint);
@@ -574,6 +574,7 @@ impl Editor {
     pub(in crate::app) fn begin_refining(&mut self, mask: usize, component: usize) {
         self.core.wake_now();
         let Some(c) = self
+            .core
             .document
             .edit
             .recipe()
@@ -596,7 +597,7 @@ impl Editor {
         if !generator.takes_prompt() {
             return;
         }
-        let Some(id) = self.document.edit.mask_id(mask) else {
+        let Some(id) = self.core.document.edit.mask_id(mask) else {
             return;
         };
         let request = Request {
@@ -612,7 +613,7 @@ impl Editor {
         }
         self.selection.failure = None;
         self.end_aiming_off_mask();
-        let prompting = Prompting::new(request, Some((id, component)), &self.document.edit);
+        let prompting = Prompting::new(request, Some((id, component)), &self.core.document.edit);
         self.selection.begin_prompting(prompting);
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
         self.core
@@ -683,7 +684,7 @@ impl Editor {
         if self.selection.pending.is_some() {
             return;
         }
-        let edit = &self.document.edit;
+        let edit = &self.core.document.edit;
         let Some(p) = &mut self.selection.prompting else {
             return;
         };
@@ -734,7 +735,10 @@ impl Editor {
         };
         // Clicks, boxes and Try again alike: the mask aimed at must still be
         // there, and a component refined still the one aimed at.
-        if !p.guard.still_names(&self.document.edit, request.target) {
+        if !p
+            .guard
+            .still_names(&self.core.document.edit, request.target)
+        {
             self.selection.end_prompting();
             self.selection.failure = None;
             self.core.messages.warn(masks_changed(&request.generator));
@@ -755,10 +759,10 @@ impl Editor {
             self.core.messages.warn(why);
             return;
         }
-        let Some(image) = self.document.full().cloned() else {
+        let Some(image) = self.core.document.full().cloned() else {
             return;
         };
-        let load = self.document.load_id();
+        let load = self.core.document.load_id();
         let offer = request.generator.clone();
         let (Some(ledger), Some(lifecycle)) = (
             self.core.extensions.mask_ledger(&offer.extension),
@@ -776,9 +780,9 @@ impl Editor {
         };
         self.core.messages.note(text);
         let (generation, cancel) = self.selection.task.start();
-        let recipe = self.document.edit.recipe().clone();
+        let recipe = self.core.document.edit.recipe().clone();
         self.selection.pending = Some(Pending {
-            guard: Guard::of(&self.document.edit, request.target),
+            guard: Guard::of(&self.core.document.edit, request.target),
             aimed,
             input: input.clone(),
             request,
@@ -790,7 +794,7 @@ impl Editor {
                 phase: Phase::Preparing,
             },
         });
-        let tx = self.tx.clone();
+        let tx = self.core.tx.clone();
         let job = mask_generator::Prepare {
             load,
             generation,
@@ -812,7 +816,7 @@ impl Editor {
     /// on meanwhile, when its buffers are let go of.
     pub(in crate::app) fn mask_prepared(&mut self, prepared: mask_generator::Prepared) {
         let (load, generation) = (prepared.load, prepared.generation);
-        if load != self.document.load_id() || generation != self.selection.task.id() {
+        if load != self.core.document.load_id() || generation != self.selection.task.id() {
             return self.settle_deferred();
         }
         let Some(Pending {
@@ -916,7 +920,7 @@ impl Editor {
             buffers,
             provenance,
         };
-        let (tx, wake) = (self.tx.clone(), self.core.wake.clone());
+        let (tx, wake) = (self.core.tx.clone(), self.core.wake.clone());
         self.selection.worker.call(
             move || mask_generator::finish(job),
             move || mask_generator::done(load, generation, Err(stopped())),
@@ -1040,7 +1044,7 @@ impl Editor {
                 self.core.messages.done(format!("{what} installed"));
                 if let Some((request, _, guard, then)) = waiting {
                     self.selection.prompt = None;
-                    if !guard.still_names(&self.document.edit, request.target) {
+                    if !guard.still_names(&self.core.document.edit, request.target) {
                         self.core.messages.warn(format!(
                             "The masks changed while setting up. Start {} again from the mask you want.",
                             request.generator.name()
@@ -1102,7 +1106,8 @@ impl Editor {
     }
     fn apply_done(&mut self, done: Done) {
         let result = done.result;
-        if done.load != self.document.load_id() || done.generation != self.selection.task.id() {
+        if done.load != self.core.document.load_id() || done.generation != self.selection.task.id()
+        {
             self.discard_generated(result.ok());
             return;
         }
@@ -1154,7 +1159,10 @@ impl Editor {
             self.discard_generated(Some(generated));
             return;
         }
-        if !pending.guard.holds(&self.document.edit, request.target) {
+        if !pending
+            .guard
+            .holds(&self.core.document.edit, request.target)
+        {
             self.core
                 .messages
                 .warn("The masks changed while selecting; nothing was added");
@@ -1162,7 +1170,7 @@ impl Editor {
             return;
         }
         // The rasters this would add, with every other the edit and its History refer to.
-        let edit = &self.document.edit;
+        let edit = &self.core.document.edit;
         let history = edit.history().saved(edit.recipe());
         let held = history.mask_asset_ids();
         let ids: Vec<&str> = edit
@@ -1200,7 +1208,7 @@ impl Editor {
         let at = request
             .target
             .mask()
-            .map(|id| self.document.edit.mask_index(id));
+            .map(|id| self.core.document.edit.mask_index(id));
         let added =
             self.change_edit(
                 Some(crate::app::history::Step::new(step, "")),
@@ -1250,11 +1258,11 @@ impl Editor {
             self.discard_raster(&id);
         }
         if let Some((mask, component)) = selected
-            && let Some(id) = self.document.edit.mask_id(mask)
+            && let Some(id) = self.core.document.edit.mask_id(mask)
         {
             if aimed && let Some(p) = &mut self.selection.prompting {
                 p.applied = Some((id, component));
-                p.guard = Guard::of(&self.document.edit, p.target());
+                p.guard = Guard::of(&self.core.document.edit, p.target());
             }
             self.view
                 .masking
@@ -1282,7 +1290,7 @@ impl Editor {
             self.selection.deferred.push(id.to_string());
             return;
         }
-        let edit = &self.document.edit;
+        let edit = &self.core.document.edit;
         let named = edit.recipe().mask_asset_ids().any(|i| i == id)
             || edit
                 .history()
@@ -1290,6 +1298,7 @@ impl Editor {
                 .mask_asset_ids()
                 .contains(id)
             || self
+                .core
                 .document
                 .before
                 .as_ref()
@@ -1306,7 +1315,7 @@ impl Editor {
         match result {
             Ok(()) => {
                 self.core.messages.done("AI Denoise model installed");
-                self.document.ai = Default::default();
+                self.core.document.ai = Default::default();
                 self.schedule();
             }
             Err(why) => self
@@ -1318,7 +1327,7 @@ impl Editor {
     /// Asks the installer to download AI Denoise's model.
     pub(in crate::app) fn install_model(&mut self) {
         self.core.wake_now();
-        let (tx, wake) = (self.tx.clone(), self.core.wake.clone());
+        let (tx, wake) = (self.core.tx.clone(), self.core.wake.clone());
         self.core.ai_denoise_model.install(None, tx, wake);
     }
 }

@@ -1,7 +1,7 @@
 //! Collections by command: making collections and sets, and adding photos
 //! to a collection or taking them out. Each change is one undoable step,
 //! made through the Library's own methods, as the Collections panel makes it
-//! ([`crate::app::library::Library::create_collection`]); the catalog keeps
+//! ([`crate::app::library::LibraryCore::create_collection`]); the catalog keeps
 //! its naming rules. Files on disk are never touched.
 use super::{Error, Outcome, Result};
 use crate::app::Editor;
@@ -26,7 +26,7 @@ impl Editor {
             ));
         }
         let photos = self.catalog_change_allowed(photos)?;
-        let library = self.library.as_mut().expect("checked above");
+        let library = self.core.library.as_mut().expect("checked above");
         if let Some(parent) = parent {
             match library
                 .session
@@ -76,7 +76,7 @@ impl Editor {
         add: bool,
     ) -> Result<Outcome> {
         let photos = self.catalog_change_allowed(photos)?;
-        let library = self.library.as_mut().expect("checked above");
+        let library = self.core.library.as_mut().expect("checked above");
         let Some(collection) = library.session.collections().iter().find(|c| c.id == id) else {
             return Err(Error::new("not_found", "No collection has this ID"));
         };
@@ -115,7 +115,7 @@ impl Editor {
     /// order given, and ends a gesture in progress so the change is a step
     /// of its own.
     pub(super) fn catalog_change_allowed(&mut self, photos: Vec<PhotoId>) -> Result<Vec<PhotoId>> {
-        let Some(library) = self.library.as_ref() else {
+        let Some(library) = self.core.library.as_ref() else {
             return Err(Error::new("no_catalog", "No catalog is open"));
         };
         let mut seen = HashSet::new();
@@ -146,7 +146,10 @@ impl Editor {
 }
 
 /// Collection `id` as `collections` lists it.
-fn listed(library: &crate::app::library::Library, id: CollectionId) -> Result<ListedCollection> {
+fn listed(
+    library: &crate::app::library::LibraryCore,
+    id: CollectionId,
+) -> Result<ListedCollection> {
     library
         .listed_collections()
         .into_iter()

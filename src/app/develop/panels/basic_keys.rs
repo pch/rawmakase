@@ -149,8 +149,9 @@ impl Editor {
             return;
         }
         // A drag, a wheel scroll or a dial turn still under way keeps the settings.
-        let held = ctx.input(|i| i.pointer.any_down()) || self.document.edit.history().in_gesture();
-        let photo = self.document.metadata.clone();
+        let held =
+            ctx.input(|i| i.pointer.any_down()) || self.core.document.edit.history().in_gesture();
+        let photo = self.core.document.metadata.clone();
         for (press, action) in actions {
             keys.take_press(&press);
             match action {
@@ -171,7 +172,7 @@ impl Editor {
                         continue;
                     };
                     let outcome = {
-                        let mut preview = self.document.edit.recipe().clone();
+                        let mut preview = self.core.document.edit.recipe().clone();
                         crate::app::develop::ops::apply_key_steps(
                             &mut preview,
                             selected,

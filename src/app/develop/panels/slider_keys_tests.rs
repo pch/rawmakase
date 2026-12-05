@@ -14,7 +14,7 @@ fn develop() -> Editor {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     e.onboarding.visible = false;
     let metadata = Metadata {
         width: 8,
@@ -24,8 +24,8 @@ fn develop() -> Editor {
         matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
         ..Default::default()
     };
-    e.document.metadata = Some(metadata.clone());
-    e.document.set_image(Arc::new(CameraImage {
+    e.core.document.metadata = Some(metadata.clone());
+    e.core.document.set_image(Arc::new(CameraImage {
         recovered: Default::default(),
         width: 8,
         height: 8,
@@ -109,7 +109,7 @@ fn wheel(lines: f32) -> egui::Event {
 }
 
 fn steps(e: &Editor) -> Vec<(String, String)> {
-    let (steps, applied) = e.document.edit.history().steps();
+    let (steps, applied) = e.core.document.edit.history().steps();
     steps[..applied]
         .iter()
         .map(|s| (s.name.clone(), s.value.clone()))
@@ -134,13 +134,13 @@ fn a_held_letter_moves_its_slider_as_one_history_step() {
     frame(&mut e, vec![press(Key::ArrowLeft, Modifiers::ALT)]);
     frame(&mut e, vec![wheel(2.)]);
     // 0.1 + 0.33 - 0.02 + 2 × 0.1
-    assert!(close(e.document.edit.recipe().exposure, 0.61));
+    assert!(close(e.core.document.edit.recipe().exposure, 0.61));
     assert_eq!(e.view.slider_keys.moved(), Some(ParameterId::Exposure));
     assert!(steps(&e).is_empty(), "still held");
     frame(&mut e, vec![release(Key::E)]);
     assert_eq!(steps(&e), [("Exposure".to_string(), "+0.61".to_string())]);
     e.undo();
-    assert!(close(e.document.edit.recipe().exposure, 0.));
+    assert!(close(e.core.document.edit.recipe().exposure, 0.));
 }
 
 #[test]
@@ -162,9 +162,9 @@ fn the_mode_takes_its_letters_and_leaves_the_rest_when_off() {
         !e.view.is(Tool::WhiteBalance),
         "the mode's letter runs nothing"
     );
-    let before = e.document.edit.recipe().clone();
+    let before = e.core.document.edit.recipe().clone();
     frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);
-    assert_eq!(*e.document.edit.recipe(), before);
+    assert_eq!(*e.core.document.edit.recipe(), before);
     // Cmd with a letter is never the mode's.
     frame(
         &mut e,
@@ -173,13 +173,14 @@ fn the_mode_takes_its_letters_and_leaves_the_rest_when_off() {
             press(Key::ArrowUp, Modifiers::COMMAND),
         ],
     );
-    assert_eq!(*e.document.edit.recipe(), before);
+    assert_eq!(*e.core.document.edit.recipe(), before);
 }
 
 #[test]
 fn in_masking_the_selected_masks_slider_moves() {
     let mut e = develop();
-    e.document
+    e.core
+        .document
         .edit
         .change(None, |r| r.masks.push(Default::default()));
     e.view.set_tool(Tool::Mask);
@@ -188,7 +189,7 @@ fn in_masking_the_selected_masks_slider_moves() {
     frame(&mut e, vec![press(Key::C, Modifiers::NONE)]);
     frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);
     frame(&mut e, vec![release(Key::C)]);
-    let recipe = e.document.edit.recipe();
+    let recipe = e.core.document.edit.recipe();
     assert!(close(recipe.masks[0].adjust.contrast, 0.05));
     assert!(close(recipe.contrast, 0.));
     assert_eq!(
@@ -196,7 +197,8 @@ fn in_masking_the_selected_masks_slider_moves() {
         Some(&("Mask 1 Contrast".to_string(), "+5".to_string()))
     );
     // A mask the user named goes by its name, over the photo and in History.
-    e.document
+    e.core
+        .document
         .edit
         .change(None, |r| r.masks[0].name = "Sky".into());
     frame(&mut e, vec![press(Key::C, Modifiers::NONE)]);
@@ -247,7 +249,7 @@ fn a_letter_with_a_modifier_runs_its_command_while_the_mode_is_on() {
 fn a_letter_alone_changes_nothing_and_the_slider_is_lit_only_while_it_moves() {
     let mut e = develop();
     e.view.slider_keys.on = true;
-    let before = e.document.edit.recipe().clone();
+    let before = e.core.document.edit.recipe().clone();
     frame(&mut e, vec![press(Key::C, Modifiers::NONE)]);
     let texts = frame(&mut e, vec![]);
     assert!(drawn(&texts, "Contrast"), "the Basic panel is drawn");
@@ -256,7 +258,7 @@ fn a_letter_alone_changes_nothing_and_the_slider_is_lit_only_while_it_moves() {
         "the letter alone lights nothing"
     );
     frame(&mut e, vec![release(Key::C)]);
-    assert_eq!(*e.document.edit.recipe(), before);
+    assert_eq!(*e.core.document.edit.recipe(), before);
     assert_eq!(e.view.selected_setting, None);
     assert!(steps(&e).is_empty());
     // An arrow with the letter held lights the slider until the letter is let go.
@@ -274,7 +276,8 @@ fn a_letter_alone_changes_nothing_and_the_slider_is_lit_only_while_it_moves() {
 #[test]
 fn in_masking_the_moving_masks_slider_is_lit() {
     let mut e = develop();
-    e.document
+    e.core
+        .document
         .edit
         .change(None, |r| r.masks.push(Default::default()));
     e.view.set_tool(Tool::Mask);
@@ -309,14 +312,14 @@ fn the_letters_go_by_their_place() {
     frame(&mut e, vec![placed(Key::E, Key::D, true)]);
     frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);
     frame(&mut e, vec![placed(Key::E, Key::D, false)]);
-    let recipe = e.document.edit.recipe();
+    let recipe = e.core.document.edit.recipe();
     assert!(recipe.effects.dehaze > 0.);
     assert!(close(recipe.exposure, 0.));
     // AZERTY types Q on A's place: Saturation moves, and Q opens no tool.
     frame(&mut e, vec![placed(Key::Q, Key::A, true)]);
     frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);
     frame(&mut e, vec![placed(Key::Q, Key::A, false)]);
-    assert!(e.document.edit.recipe().saturation > 0.);
+    assert!(e.core.document.edit.recipe().saturation > 0.);
     assert!(!e.view.is(Tool::Remove));
     assert_eq!(steps(&e).len(), 2);
 }
@@ -334,22 +337,22 @@ fn a_trackpad_steps_once_per_twelve_points_and_forgets_the_rest_on_release() {
     frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
     frame(&mut e, vec![points(7.)]);
     assert!(
-        close(e.document.edit.recipe().exposure, 0.),
+        close(e.core.document.edit.recipe().exposure, 0.),
         "short of a step"
     );
     frame(&mut e, vec![points(7.)]);
     assert!(
-        close(e.document.edit.recipe().exposure, 0.1),
+        close(e.core.document.edit.recipe().exposure, 0.1),
         "14 points, one step"
     );
     frame(&mut e, vec![points(-30.)]);
     // 2 left over, less 30: two steps down, 4 short of a third.
-    assert!(close(e.document.edit.recipe().exposure, -0.1));
+    assert!(close(e.core.document.edit.recipe().exposure, -0.1));
     frame(&mut e, vec![release(Key::E)]);
     frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
     frame(&mut e, vec![points(-8.)]);
     assert!(
-        close(e.document.edit.recipe().exposure, -0.1),
+        close(e.core.document.edit.recipe().exposure, -0.1),
         "the rest is gone"
     );
     frame(&mut e, vec![release(Key::E)]);
@@ -359,11 +362,11 @@ fn a_trackpad_steps_once_per_twelve_points_and_forgets_the_rest_on_release() {
 fn in_crop_x_and_a_are_the_crops_and_the_other_letters_the_modes() {
     let mut e = develop();
     e.view.slider_keys.on = true;
-    e.document.edit.setup_mut().crop = [0.1, 0.2, 0.5, 0.6];
+    e.core.document.edit.setup_mut().crop = [0.1, 0.2, 0.5, 0.6];
     e.view.toggle(Tool::Crop);
     frame(&mut e, vec![]);
     let aspect = e.view.chosen_aspect;
-    let crop = e.document.edit.recipe().crop;
+    let crop = e.core.document.edit.recipe().crop;
     frame(
         &mut e,
         vec![press(Key::A, Modifiers::NONE), release(Key::A)],
@@ -374,30 +377,30 @@ fn in_crop_x_and_a_are_the_crops_and_the_other_letters_the_modes() {
         vec![press(Key::X, Modifiers::NONE), release(Key::X)],
     );
     assert_ne!(
-        e.document.edit.recipe().crop,
+        e.core.document.edit.recipe().crop,
         crop,
         "X swaps the orientation"
     );
     let (texture, saturation) = {
-        let r = e.document.edit.recipe();
+        let r = e.core.document.edit.recipe();
         (r.effects.texture, r.saturation)
     };
     frame(&mut e, vec![press(Key::X, Modifiers::NONE)]);
     frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);
     frame(&mut e, vec![release(Key::X)]);
-    assert_eq!(e.document.edit.recipe().effects.texture, texture);
+    assert_eq!(e.core.document.edit.recipe().effects.texture, texture);
     frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
     frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);
     frame(&mut e, vec![release(Key::E)]);
-    assert!(close(e.document.edit.recipe().exposure, 0.1));
-    assert_eq!(e.document.edit.recipe().saturation, saturation);
+    assert!(close(e.core.document.edit.recipe().exposure, 0.1));
+    assert_eq!(e.core.document.edit.recipe().saturation, saturation);
     assert!(e.view.is(Tool::Crop));
 }
 
 #[test]
 fn another_mask_or_leaving_masking_mid_hold_is_a_step_of_its_own() {
     let mut e = develop();
-    e.document.edit.change(None, |r| {
+    e.core.document.edit.change(None, |r| {
         r.masks.push(Default::default());
         r.masks.push(Default::default());
     });
@@ -416,7 +419,7 @@ fn another_mask_or_leaving_masking_mid_hold_is_a_step_of_its_own() {
         names[names.len() - 3..],
         ["Mask 1 Exposure", "Mask 2 Exposure", "Exposure"]
     );
-    let recipe = e.document.edit.recipe();
+    let recipe = e.core.document.edit.recipe();
     assert!(close(recipe.masks[0].adjust.exposure, 0.1));
     assert!(close(recipe.masks[1].adjust.exposure, 0.1));
     assert!(close(recipe.exposure, 0.1));
@@ -440,14 +443,14 @@ fn a_release_by_its_place_lets_go_though_it_types_another_letter() {
         }],
     );
     frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);
-    assert!(close(e.document.edit.recipe().exposure, 0.1));
+    assert!(close(e.core.document.edit.recipe().exposure, 0.1));
     assert_eq!(e.view.slider_keys.moved(), None, "nothing lit");
     assert_eq!(steps(&e).len(), 1);
     // Pressed again, which egui calls a repeat: it takes the letter up again.
     frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
     frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);
     frame(&mut e, vec![release(Key::E)]);
-    assert!(close(e.document.edit.recipe().exposure, 0.2));
+    assert!(close(e.core.document.edit.recipe().exposure, 0.2));
 }
 
 #[test]
@@ -466,7 +469,7 @@ fn a_frames_keys_count_in_the_order_they_came() {
     frame(&mut e, vec![]);
     frame(&mut e, vec![release(Key::E), release(Key::C)]);
     frame(&mut e, vec![]);
-    let recipe = e.document.edit.recipe();
+    let recipe = e.core.document.edit.recipe();
     assert!(close(recipe.exposure, 0.1));
     assert!(close(recipe.contrast, 0.05));
     assert_eq!(
@@ -482,7 +485,7 @@ fn a_frames_keys_count_in_the_order_they_came() {
         &mut e,
         vec![press(Key::ArrowUp, Modifiers::NONE), release(Key::E)],
     );
-    assert!(close(e.document.edit.recipe().exposure, 0.2));
+    assert!(close(e.core.document.edit.recipe().exposure, 0.2));
 }
 
 #[test]
@@ -527,7 +530,7 @@ fn a_commands_repeat_without_its_modifier_takes_up_no_letter() {
     frame(&mut e, vec![key(Key::W, true, true, Modifiers::NONE)]);
     frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);
     frame(&mut e, vec![release(Key::W)]);
-    assert!(close(e.document.edit.recipe().whites, 0.));
+    assert!(close(e.core.document.edit.recipe().whites, 0.));
 }
 
 #[test]
@@ -545,13 +548,14 @@ fn a_wheel_notch_steps_by_its_own_modifiers() {
         }],
     );
     frame(&mut e, vec![release(Key::E)]);
-    assert!(close(e.document.edit.recipe().exposure, 0.33));
+    assert!(close(e.core.document.edit.recipe().exposure, 0.33));
 }
 
 #[test]
 fn moving_a_masks_slider_hides_its_overlay() {
     let mut e = develop();
-    e.document
+    e.core
+        .document
         .edit
         .change(None, |r| r.masks.push(Default::default()));
     e.view.set_tool(Tool::Mask);
@@ -568,7 +572,8 @@ fn moving_a_masks_slider_hides_its_overlay() {
 #[test]
 fn a_step_for_a_mask_left_in_its_frame_moves_nothing() {
     let mut e = develop();
-    e.document
+    e.core
+        .document
         .edit
         .change(None, |r| r.masks.push(Default::default()));
     e.view.set_tool(Tool::Mask);
@@ -586,7 +591,7 @@ fn a_step_for_a_mask_left_in_its_frame_moves_nothing() {
     frame(&mut e, vec![]);
     frame(&mut e, vec![release(Key::E)]);
     assert!(!e.view.is(Tool::Mask));
-    let recipe = e.document.edit.recipe();
+    let recipe = e.core.document.edit.recipe();
     assert!(close(recipe.exposure, 0.), "not the photo's");
     assert!(close(recipe.masks[0].adjust.exposure, 0.));
 }
@@ -609,16 +614,16 @@ fn an_undo_in_the_frame_of_a_step_keeps_history_and_settings_in_step() {
     frame(&mut e, vec![]);
     frame(&mut e, vec![release(Key::E)]);
     // Undone to 0, then a step of its own.
-    assert!(close(e.document.edit.recipe().exposure, 0.1));
+    assert!(close(e.core.document.edit.recipe().exposure, 0.1));
     assert_eq!(steps(&e), [("Exposure".to_string(), "+0.10".to_string())]);
     e.undo();
-    assert!(close(e.document.edit.recipe().exposure, 0.));
+    assert!(close(e.core.document.edit.recipe().exposure, 0.));
 }
 
 #[test]
 fn a_tools_key_while_a_letter_is_held_is_a_step_of_its_own() {
     let mut e = develop();
-    e.document.edit.setup_mut().crop = [0.1, 0.2, 0.5, 0.6];
+    e.core.document.edit.setup_mut().crop = [0.1, 0.2, 0.5, 0.6];
     e.view.toggle(Tool::Crop);
     e.view.slider_keys.on = true;
     frame(&mut e, vec![]);
@@ -662,7 +667,7 @@ fn the_wheel_is_taken_only_while_a_letter_is_held_and_not_with_cmd() {
     frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
     frame(&mut e, vec![wheel(1.), release(Key::E), wheel(1.)]);
     assert_eq!(wheels(&e), 1, "the notch after the release is the view's");
-    assert!(close(e.document.edit.recipe().exposure, 0.2));
+    assert!(close(e.core.document.edit.recipe().exposure, 0.2));
     frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
     frame(
         &mut e,
@@ -675,7 +680,7 @@ fn the_wheel_is_taken_only_while_a_letter_is_held_and_not_with_cmd() {
     );
     assert_eq!(wheels(&e), 1, "Cmd with the wheel is the view's");
     frame(&mut e, vec![release(Key::E)]);
-    assert!(close(e.document.edit.recipe().exposure, 0.2));
+    assert!(close(e.core.document.edit.recipe().exposure, 0.2));
 }
 
 #[test]
@@ -706,7 +711,7 @@ fn each_hold_of_a_letter_is_its_own_step_though_in_one_frame() {
 #[test]
 fn a_masks_steps_stop_at_its_ends_one_by_one() {
     let mut e = develop();
-    e.document.edit.change(None, |r| {
+    e.core.document.edit.change(None, |r| {
         r.masks.push(Default::default());
         r.masks[0].adjust.exposure = 4.;
     });
@@ -723,7 +728,7 @@ fn a_masks_steps_stop_at_its_ends_one_by_one() {
     );
     frame(&mut e, vec![release(Key::E)]);
     assert!(close(
-        e.document.edit.recipe().masks[0].adjust.exposure,
+        e.core.document.edit.recipe().masks[0].adjust.exposure,
         3.9
     ));
 }
@@ -767,11 +772,11 @@ fn a_slider_rebound_in_the_key_map_moves_by_its_new_key_alone() {
     e.view.slider_keys.on = true;
     hold_up(&mut e, Key::E);
     assert!(
-        close(e.document.edit.recipe().exposure, 0.),
+        close(e.core.document.edit.recipe().exposure, 0.),
         "E is no longer Exposure's"
     );
     hold_up(&mut e, Key::K);
-    assert!(close(e.document.edit.recipe().exposure, 0.1), "K is");
+    assert!(close(e.core.document.edit.recipe().exposure, 0.1), "K is");
 }
 
 #[test]
@@ -782,10 +787,10 @@ fn a_slider_unbound_in_the_key_map_has_no_key() {
     e.core.keymap.set("slider_keys:dehaze", &[]).expect("set");
     e.view.slider_keys.on = true;
     hold_up(&mut e, Key::D);
-    assert!(close(e.document.edit.recipe().effects.dehaze, 0.));
+    assert!(close(e.core.document.edit.recipe().effects.dehaze, 0.));
     // The others keep theirs.
     hold_up(&mut e, Key::H);
-    assert!(e.document.edit.recipe().highlights > 0.);
+    assert!(e.core.document.edit.recipe().highlights > 0.);
 }
 
 #[test]
@@ -852,7 +857,7 @@ fn a_key_bound_with_cmd_steps_with_cmd_held() {
         }],
     );
     frame(&mut e, vec![release(Key::F9)]);
-    assert!(close(e.document.edit.recipe().exposure, 0.2));
+    assert!(close(e.core.document.edit.recipe().exposure, 0.2));
 }
 
 #[test]
@@ -873,7 +878,7 @@ fn an_arrow_bound_to_a_slider_steps_the_held_one() {
     frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
     frame(&mut e, vec![press(Key::ArrowRight, Modifiers::NONE)]);
     frame(&mut e, vec![release(Key::E)]);
-    let recipe = e.document.edit.recipe();
+    let recipe = e.core.document.edit.recipe();
     assert!(close(recipe.exposure, 0.2));
     assert!(close(recipe.contrast, 0.));
 }
@@ -892,15 +897,15 @@ fn a_held_keys_repeat_that_is_a_tools_key_is_the_tools() {
         )
         .expect("set");
     e.view.slider_keys.on = true;
-    e.document.edit.setup_mut().crop = [0.1, 0.2, 0.5, 0.6];
+    e.core.document.edit.setup_mut().crop = [0.1, 0.2, 0.5, 0.6];
     e.view.toggle(Tool::Crop);
     frame(&mut e, vec![]);
-    let crop = e.document.edit.recipe().crop;
+    let crop = e.core.document.edit.recipe().crop;
     frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
     frame(&mut e, vec![key(Key::E, true, true, Modifiers::SHIFT)]);
     frame(&mut e, vec![release(Key::E)]);
     assert_ne!(
-        e.document.edit.recipe().crop,
+        e.core.document.edit.recipe().crop,
         crop,
         "Shift+E swapped the crop"
     );
@@ -938,12 +943,12 @@ fn an_arrow_bound_to_a_slider_held_alone_moves_nothing() {
         vec![key(Key::ArrowRight, true, true, Modifiers::NONE)],
     );
     assert!(
-        close(e.document.edit.recipe().exposure, 0.),
+        close(e.core.document.edit.recipe().exposure, 0.),
         "its own repeat"
     );
     frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);
     frame(&mut e, vec![release(Key::ArrowRight)]);
-    assert!(close(e.document.edit.recipe().exposure, 0.1));
+    assert!(close(e.core.document.edit.recipe().exposure, 0.1));
 }
 
 #[test]
@@ -960,16 +965,16 @@ fn a_tools_arrow_stays_the_tools_while_a_key_is_held() {
         )
         .expect("set");
     e.view.slider_keys.on = true;
-    e.document.edit.setup_mut().crop = [0.1, 0.2, 0.5, 0.6];
+    e.core.document.edit.setup_mut().crop = [0.1, 0.2, 0.5, 0.6];
     e.view.toggle(Tool::Crop);
     frame(&mut e, vec![]);
-    let crop = e.document.edit.recipe().crop;
+    let crop = e.core.document.edit.recipe().crop;
     frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
     frame(&mut e, vec![press(Key::ArrowRight, Modifiers::NONE)]);
     frame(&mut e, vec![release(Key::E)]);
-    assert!(close(e.document.edit.recipe().exposure, 0.));
+    assert!(close(e.core.document.edit.recipe().exposure, 0.));
     assert_ne!(
-        e.document.edit.recipe().crop,
+        e.core.document.edit.recipe().crop,
         crop,
         "Right swapped the crop"
     );
@@ -992,7 +997,7 @@ fn a_held_letters_repeat_with_cmd_runs_no_command_and_ends_the_step() {
     assert!(!left, "the repeat is the mode's");
     assert!(!e.view.slider_keys.held(), "the step under way ended");
     frame(&mut e, vec![release(Key::E)]);
-    assert!(close(e.document.edit.recipe().exposure, 0.1));
+    assert!(close(e.core.document.edit.recipe().exposure, 0.1));
 }
 
 #[test]
@@ -1010,7 +1015,7 @@ fn two_sliders_on_one_key_move_neither() {
         .expect("set");
     e.view.slider_keys.on = true;
     hold_up(&mut e, Key::C);
-    let recipe = e.document.edit.recipe();
+    let recipe = e.core.document.edit.recipe();
     assert!(close(recipe.exposure, 0.) && close(recipe.contrast, 0.));
 }
 
@@ -1031,7 +1036,7 @@ fn a_window_opened_before_the_steps_apply_leaves_the_photo_alone() {
     e.open_preferences(crate::app::preferences::Tab::General);
     let mut output = ctx.run_ui(input, |ui| e.draw(ui));
     output.textures_delta.clear();
-    assert!(close(e.document.edit.recipe().exposure, 0.));
+    assert!(close(e.core.document.edit.recipe().exposure, 0.));
 }
 
 #[test]
@@ -1068,10 +1073,10 @@ fn shot_window(e: &mut Editor, ctx: &egui::Context) {
 }
 
 fn shot_setup(e: &mut Editor, shown: Option<(&str, &str)>) {
-    e.module = crate::app::Module::Develop;
+    e.core.module = crate::app::Module::Develop;
     e.onboarding.visible = false;
-    e.document.metadata = Some(crate::app::testing::blue_image().metadata.clone());
-    e.document.set_image(crate::app::testing::blue_image());
+    e.core.document.metadata = Some(crate::app::testing::blue_image().metadata.clone());
+    e.core.document.set_image(crate::app::testing::blue_image());
     e.view.slider_keys.on = true;
     // E held and moving Exposure: the label stays as set.
     if shown.is_some() {
@@ -1184,7 +1189,7 @@ fn a_held_key_shows_its_slider_before_it_moves() {
     let texts = frame(&mut e, vec![release(Key::W)]);
     assert!(!label(&texts), "gone with the key");
     // In Masking, the mask's slider, by the mask's name.
-    e.document.edit.change(None, |r| {
+    e.core.document.edit.change(None, |r| {
         r.masks.push(Default::default());
         r.masks[0].name = "Sky".into();
     });
@@ -1245,19 +1250,19 @@ fn steps_that_waited_for_a_drag_are_a_step_of_their_own() {
     let to = at + Vec2::new(40., 0.);
     frame(&mut e, vec![egui::Event::PointerMoved(to)]);
     assert!(
-        e.document.edit.recipe().contrast != 0.,
+        e.core.document.edit.recipe().contrast != 0.,
         "the drag moved Contrast"
     );
     frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
     frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);
     assert!(
-        close(e.document.edit.recipe().exposure, 0.),
+        close(e.core.document.edit.recipe().exposure, 0.),
         "it waits for the drag"
     );
     frame(&mut e, vec![pointer(to, false), release(Key::E)]);
     frame(&mut e, vec![]);
     frame(&mut e, vec![]);
-    assert!(close(e.document.edit.recipe().exposure, 0.1));
+    assert!(close(e.core.document.edit.recipe().exposure, 0.1));
     let steps = steps(&e);
     assert_eq!(steps.len(), 2, "{steps:?}");
 }
@@ -1265,7 +1270,7 @@ fn steps_that_waited_for_a_drag_are_a_step_of_their_own() {
 #[test]
 fn on_a_monochrome_photo_a_masks_temp_and_tint_move_and_the_photos_do_not() {
     let mut e = develop();
-    if let Some(m) = e.document.metadata.as_mut() {
+    if let Some(m) = e.core.document.metadata.as_mut() {
         m.monochrome = true;
     }
     e.view.slider_keys.on = true;
@@ -1274,7 +1279,8 @@ fn on_a_monochrome_photo_a_masks_temp_and_tint_move_and_the_photos_do_not() {
     frame(&mut e, vec![release(Key::T)]);
     assert!(steps(&e).is_empty(), "{:?}", steps(&e));
     // The mask's Temp and Tint are on in its panel, as on a color photo.
-    e.document
+    e.core
+        .document
         .edit
         .change(None, |r| r.masks.push(Default::default()));
     e.view.set_tool(Tool::Mask);
@@ -1285,7 +1291,7 @@ fn on_a_monochrome_photo_a_masks_temp_and_tint_move_and_the_photos_do_not() {
         assert!(drawn(&texts, label), "{texts:?}");
         frame(&mut e, vec![release(k)]);
     }
-    let adjust = e.document.edit.recipe().masks[0].adjust;
+    let adjust = e.core.document.edit.recipe().masks[0].adjust;
     assert!(adjust.temperature > 0., "{adjust:?}");
     assert!(adjust.tint > 0., "{adjust:?}");
 }

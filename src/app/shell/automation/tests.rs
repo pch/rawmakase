@@ -283,25 +283,22 @@ mod integration_tests {
         let mut catalog = crate::catalog::Catalog::create(&db)?;
         catalog.add_folder(&photos)?;
         drop(catalog);
-        e.library = Some(Box::new(crate::app::library::Library::load(
-            &db,
-            ctx.clone(),
-        )?));
-        let library = e.library.as_mut().unwrap();
+        e.set_library(crate::app::library::Library::load(&db, ctx.clone())?);
+        let library = e.core.library.as_mut().unwrap();
         let first = library.session.photos()[0].id;
         library.make_active(first);
         let second = library.navigate(first, 1).unwrap();
-        e.module = Module::Library;
+        e.core.module = Module::Library;
         e.control_messages(vec![Msg::Legacy(Input::Cc(48, 1))], &ctx)
             .unwrap();
-        assert!(e.module == Module::Library);
-        assert_eq!(e.library.as_ref().unwrap().selected(), Some(first));
-        e.library.as_mut().unwrap().open_loupe();
+        assert!(e.core.module == Module::Library);
+        assert_eq!(e.core.library.as_ref().unwrap().selected(), Some(first));
+        e.library_host().unwrap().open_loupe();
         e.control_messages(vec![Msg::Legacy(Input::Cc(48, 1))], &ctx)
             .unwrap();
-        assert!(e.module == Module::Library);
-        assert!(e.library.as_ref().unwrap().loupe_open());
-        assert_eq!(e.library.as_ref().unwrap().selected(), Some(second));
+        assert!(e.core.module == Module::Library);
+        assert!(e.core.library.as_ref().unwrap().loupe_open());
+        assert_eq!(e.core.library.as_ref().unwrap().selected(), Some(second));
         // Semantic API navigation and device arrows preserve Loupe too.
         e.control_messages(
             vec![Msg::Command(Command::new(commands::Operation::Navigate(
@@ -310,8 +307,8 @@ mod integration_tests {
             &ctx,
         )
         .unwrap();
-        assert!(e.module == Module::Library && e.library.as_ref().unwrap().loupe_open());
-        assert_eq!(e.library.as_ref().unwrap().selected(), Some(first));
+        assert!(e.core.module == Module::Library && e.core.library.as_ref().unwrap().loupe_open());
+        assert_eq!(e.core.library.as_ref().unwrap().selected(), Some(first));
         e.control_messages(
             vec![Msg::Command(Command::new(commands::Operation::Action(
                 commands::Action::Next,
@@ -319,9 +316,9 @@ mod integration_tests {
             &ctx,
         )
         .unwrap();
-        assert!(e.module == Module::Library && e.library.as_ref().unwrap().loupe_open());
-        assert_eq!(e.library.as_ref().unwrap().selected(), Some(second));
-        e.library.as_mut().unwrap().show_grid();
+        assert!(e.core.module == Module::Library && e.core.library.as_ref().unwrap().loupe_open());
+        assert_eq!(e.core.library.as_ref().unwrap().selected(), Some(second));
+        e.library_host().unwrap().show_grid();
         e.control_messages(
             vec![Msg::Command(Command::new(commands::Operation::Action(
                 commands::Action::Previous,
@@ -329,14 +326,14 @@ mod integration_tests {
             &ctx,
         )
         .unwrap();
-        assert!(e.module == Module::Library && !e.library.as_ref().unwrap().loupe_open());
-        assert_eq!(e.library.as_ref().unwrap().selected(), Some(first));
-        e.module = Module::Develop;
-        e.document.catalog_photo = Some(second);
+        assert!(e.core.module == Module::Library && !e.core.library.as_ref().unwrap().loupe_open());
+        assert_eq!(e.core.library.as_ref().unwrap().selected(), Some(first));
+        e.core.module = Module::Develop;
+        e.core.document.catalog_photo = Some(second);
         e.control_messages(vec![Msg::Legacy(Input::Cc(48, 127))], &ctx)
             .unwrap();
-        assert!(e.module == Module::Develop);
-        assert_eq!(e.document.catalog_photo, Some(first));
+        assert!(e.core.module == Module::Develop);
+        assert_eq!(e.core.document.catalog_photo, Some(first));
         Ok(())
     }
 
@@ -415,7 +412,9 @@ mod integration_tests {
         let (state, reply) =
             socket::test_request(vec![Msg::Command(Command::new(commands::Operation::State))]);
         tx.send(Msg::Request(state)).unwrap();
-        e.tx.send(crate::app::worker::Event::CatalogWorking("Reading".into()))
+        e.core
+            .tx
+            .send(crate::app::worker::Event::CatalogWorking("Reading".into()))
             .unwrap();
         let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| {
             eframe::App::logic(&mut e, ctx, &mut eframe::Frame::_new_kittest());
@@ -535,22 +534,24 @@ mod integration_tests {
         );
         let (tx, rx) = mpsc::sync_channel(4);
         e.core.controls = Hub::new(Settings::default(), rx);
-        e.module = Module::Develop;
+        e.core.module = Module::Develop;
         let photo = crate::catalog::PhotoId(1);
-        e.document.reset(Some(photo));
-        let (load, _) = e.document.start_load();
+        e.core.document.reset(Some(photo));
+        let (load, _) = e.core.document.start_load();
         let (pending, answer) = socket::test_request(vec![Msg::Command(Command::new(
             commands::Operation::Wait(commands::Until::Loaded(photo), Duration::from_secs(30)),
         ))]);
         tx.send(Msg::Request(pending)).unwrap();
         e.control_commands(&ctx);
         assert!(answer.try_recv().is_err(), "answered while loading");
-        e.tx.send(crate::app::worker::Event::Failed {
-            id: load,
-            task: crate::app::worker::TaskKind::Load,
-            error: "Could not read the AVIF file".into(),
-        })
-        .unwrap();
+        e.core
+            .tx
+            .send(crate::app::worker::Event::Failed {
+                id: load,
+                task: crate::app::worker::TaskKind::Load,
+                error: "Could not read the AVIF file".into(),
+            })
+            .unwrap();
         e.events(&ctx);
         e.control_commands(&ctx);
         let reply = answer.try_recv().expect("answered").unwrap();
@@ -564,8 +565,8 @@ mod integration_tests {
             e.command_state().open_error.as_deref(),
             Some("Could not read the AVIF file")
         );
-        e.document.reset(Some(photo));
-        e.document.start_load();
+        e.core.document.reset(Some(photo));
+        e.core.document.start_load();
         assert_eq!(e.command_state().open_failed, None);
         assert_eq!(e.command_state().open_error, None);
     }
@@ -706,7 +707,7 @@ fn device_operations_run_only_in_their_current_epoch() {
     devices.apply(&report(DeviceState::Connected, 1)).unwrap();
     // Connected, an operation that runs and fails (no photo is open) is said
     // and counts for nothing; one dropped in the Library grid ran.
-    e.module = Module::Library;
+    e.core.module = Module::Library;
     let photo = Operation::Photo {
         ticks: 1,
         detent: 2,

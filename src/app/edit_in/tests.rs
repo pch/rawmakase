@@ -108,6 +108,7 @@ fn a_save_that_cant_be_followed_yet_is_tried_again() -> anyhow::Result<()> {
     let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.JPG"])?;
     e.edit_in.launched = Some(Vec::new());
     let path = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -116,6 +117,7 @@ fn a_save_that_cant_be_followed_yet_is_tried_again() -> anyhow::Result<()> {
         .path
         .clone();
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -144,6 +146,7 @@ fn a_save_is_followed_only_for_its_catalog_and_photo() -> anyhow::Result<()> {
     let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.JPG", "IMG_2.JPG"])?;
     e.edit_in.launched = Some(Vec::new());
     let path = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -152,6 +155,7 @@ fn a_save_is_followed_only_for_its_catalog_and_photo() -> anyhow::Result<()> {
         .path
         .clone();
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -168,7 +172,7 @@ fn a_save_is_followed_only_for_its_catalog_and_photo() -> anyhow::Result<()> {
     e.launch_editor(dir.path(), &path, Some(&catalog), Some(ids[0]));
     assert_eq!(e.edit_in.sent.len(), 1);
     let (_other, other, _) = editor_with_catalog(&["IMG_9.JPG"])?;
-    e.library = other.library;
+    e.core.library = other.core.library;
     let ctx = e.context.clone();
     e.watch_sent(&ctx);
     assert!(e.edit_in.sent.is_empty());
@@ -198,6 +202,7 @@ fn a_tiff_is_added_stacked_on_its_original_and_opened_then_followed() -> anyhow:
     let tiff = dir.path().canonicalize()?.join("photos/IMG_1-Edit.tif");
     std::fs::write(&tiff, b"rendered")?;
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -211,7 +216,8 @@ fn a_tiff_is_added_stacked_on_its_original_and_opened_then_followed() -> anyhow:
             catalog: Some(catalog),
             originals: vec![Some((
                 ids[0],
-                e.library
+                e.core
+                    .library
                     .as_ref()
                     .unwrap()
                     .photo(ids[0])
@@ -234,7 +240,7 @@ fn a_tiff_is_added_stacked_on_its_original_and_opened_then_followed() -> anyhow:
     let photo = e
         .catalog_photo_at(&tiff)
         .unwrap_or_else(|| panic!("the TIFF is in the Library: {}", e.core.messages.line()));
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     let stack = library.photo(photo).unwrap().stack.expect("stacked");
     assert!(stack.is_top());
     assert_eq!(stack.count, 2);
@@ -262,12 +268,10 @@ fn a_save_reopens_the_photo_shown_keeping_its_unsaved_change() -> anyhow::Result
     crate::catalog::Catalog::create(&path)?.add_folder(&photos)?;
     let ctx = eframe::egui::Context::default();
     let mut e = Editor::with_context(&ctx, None, Default::default(), None);
-    e.library = Some(Box::new(crate::app::library::Library::load(
-        &path,
-        ctx.clone(),
-    )?));
-    let id = e.library.as_ref().unwrap().session.photos()[0].id;
+    e.set_library(crate::app::library::Library::load(&path, ctx.clone())?);
+    let id = e.core.library.as_ref().unwrap().session.photos()[0].id;
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -277,13 +281,13 @@ fn a_save_reopens_the_photo_shown_keeping_its_unsaved_change() -> anyhow::Result
         .clone();
     let opened = |e: &mut Editor| {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while (e.document.loading() || e.document.full().is_none_or(|f| f.fast))
+        while (e.core.document.loading() || e.core.document.full().is_none_or(|f| f.fast))
             && Instant::now() < deadline
         {
             std::thread::sleep(Duration::from_millis(5));
             e.events(&ctx);
         }
-        assert!(!e.document.loading() && e.document.full().is_some_and(|f| !f.fast));
+        assert!(!e.core.document.loading() && e.core.document.full().is_some_and(|f| !f.fast));
     };
     e.develop_catalog_photo(id);
     opened(&mut e);
@@ -296,13 +300,13 @@ fn a_save_reopens_the_photo_shown_keeping_its_unsaved_change() -> anyhow::Result
     assert_eq!(e.edit_in.sent[0].identity, now);
     opened(&mut e);
     assert_eq!(
-        e.document.full().unwrap().width,
+        e.core.document.full().unwrap().width,
         80,
         "decoded from the new file"
     );
-    assert_eq!(e.document.edit.recipe().exposure, 0.7);
-    assert!(!e.document.edit.save_state().is_protected());
-    let library = e.library.as_ref().unwrap();
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.7);
+    assert!(!e.core.document.edit.save_state().is_protected());
+    let library = e.core.library.as_ref().unwrap();
     let saved = library.session.catalog().load_edit(id, &tiff)?;
     assert_eq!(saved.map(|s| s.recipe.exposure), Some(0.7));
     Ok(())
@@ -366,6 +370,7 @@ fn an_added_tiff_shows_its_thumbnail_at_once() -> anyhow::Result<()> {
     let tiff = dir.path().canonicalize()?.join("photos/IMG_1-Edit.tif");
     image::RgbImage::from_pixel(64, 48, image::Rgb([200, 120, 40])).save(&tiff)?;
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -394,7 +399,8 @@ fn an_added_tiff_shows_its_thumbnail_at_once() -> anyhow::Result<()> {
             catalog: Some(catalog),
             originals: vec![Some((
                 ids[0],
-                e.library
+                e.core
+                    .library
                     .as_ref()
                     .unwrap()
                     .photo(ids[0])
@@ -414,7 +420,7 @@ fn an_added_tiff_shows_its_thumbnail_at_once() -> anyhow::Result<()> {
         frame(&mut e);
         let photo = e.catalog_photo_at(&tiff);
         if let Some(photo) = photo
-            && e.library.as_ref().unwrap().thumbnail(photo).is_some()
+            && e.library_host_ref().unwrap().thumbnail(photo).is_some()
         {
             break started.elapsed();
         }
@@ -460,8 +466,10 @@ fn followed_files_at_rest_ask_for_no_pass() -> anyhow::Result<()> {
     assert!(!timed(&woken), "{:?}", woken.lock().unwrap());
     // A save, told by an event.
     std::fs::write(&file, b"saved again by the editor")?;
-    let _ =
-        e.tx.send(crate::app::worker::Event::EditInChanged(vec![file.clone()]));
+    let _ = e
+        .core
+        .tx
+        .send(crate::app::worker::Event::EditInChanged(vec![file.clone()]));
     pass(&mut e);
     assert!(e.edit_in.sent[0].pending);
     looks(&mut e);
@@ -562,6 +570,7 @@ fn a_file_missing_mid_save_is_still_followed() -> anyhow::Result<()> {
     let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.JPG"])?;
     e.edit_in.launched = Some(Vec::new());
     let path = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -570,6 +579,7 @@ fn a_file_missing_mid_save_is_still_followed() -> anyhow::Result<()> {
         .path
         .clone();
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -595,6 +605,7 @@ fn a_save_that_can_never_be_followed_ends_the_following() -> anyhow::Result<()> 
     let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.JPG", "IMG_2.JPG"])?;
     e.edit_in.launched = Some(Vec::new());
     let path = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -603,6 +614,7 @@ fn a_save_that_can_never_be_followed_ends_the_following() -> anyhow::Result<()> 
         .path
         .clone();
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -636,6 +648,7 @@ fn edit_original_opens_a_shared_file_once() -> anyhow::Result<()> {
     let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.JPG"])?;
     e.virtual_copy(crate::app::library::CopyAction::Create(ids[0]));
     let ids: Vec<PhotoId> = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -689,6 +702,7 @@ fn edit_original_opens_the_file_itself_and_follows_it() -> anyhow::Result<()> {
     assert!(!asking.adjusted);
     e.edit_in_as(asking);
     let original = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -702,7 +716,7 @@ fn edit_original_opens_the_file_itself_and_follows_it() -> anyhow::Result<()> {
     );
     assert_eq!(e.edit_in.sent[0].path, original);
     assert!(!e.exporting());
-    assert_eq!(e.library.as_ref().unwrap().session.photos().len(), 1);
+    assert_eq!(e.core.library.as_ref().unwrap().session.photos().len(), 1);
     Ok(())
 }
 
@@ -721,7 +735,7 @@ fn edit_a_copy_adds_the_file_as_it_is_stacked_on_top() -> anyhow::Result<()> {
         let photo = e
             .catalog_photo_at(&copy)
             .unwrap_or_else(|| panic!("{name} is in the Library: {}", e.core.messages.line()));
-        let library = e.library.as_ref().unwrap();
+        let library = e.core.library.as_ref().unwrap();
         assert!(
             library
                 .photo(photo)
@@ -768,8 +782,9 @@ fn shots_of_the_edit_in_question() {
             // The question is about the catalog open.
             let (dir, other, _) = editor_with_catalog(&["IMG_2.JPG"]).unwrap();
             std::mem::forget(dir);
-            e.library = other.library;
+            e.core.library = other.core.library;
             let catalog = e
+                .core
                 .library
                 .as_ref()
                 .unwrap()
@@ -796,6 +811,7 @@ fn shots_of_the_edit_in_question() {
 fn copies_of_one_file_are_each_published_under_their_own_name() -> anyhow::Result<()> {
     let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.JPG"])?;
     let path = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -804,6 +820,7 @@ fn copies_of_one_file_are_each_published_under_their_own_name() -> anyhow::Resul
         .path
         .clone();
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -858,6 +875,7 @@ fn a_tiff_is_stacked_only_with_the_photo_it_was_made_from() -> anyhow::Result<()
     let tiff = dir.path().canonicalize()?.join("photos/IMG_1-Edit.tif");
     std::fs::write(&tiff, b"rendered")?;
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -881,7 +899,8 @@ fn a_tiff_is_stacked_only_with_the_photo_it_was_made_from() -> anyhow::Result<()
     settle(&mut e);
     let photo = e.catalog_photo_at(&tiff).expect("added");
     assert!(
-        e.library
+        e.core
+            .library
             .as_ref()
             .unwrap()
             .photo(photo)
@@ -902,7 +921,7 @@ fn the_question_ends_with_its_catalog() -> anyhow::Result<()> {
     e.edit_in(ids, 0);
     let asking = e.edit_in.asking.take().expect("asked");
     let (_other_dir, other, _) = editor_with_catalog(&["IMG_1.JPG"])?;
-    e.library = other.library;
+    e.core.library = other.core.library;
     e.edit_in.asking = Some(asking);
     let ctx = e.context.clone();
     let mut output = ctx.run_ui(Default::default(), |ui| e.edit_in_window(ui.ctx()));
@@ -928,8 +947,8 @@ fn unfocused_editor_with_tiff(
     let ctx = eframe::egui::Context::default();
     let mut e = Editor::with_context(&ctx, None, Default::default(), None);
     e.onboarding.visible = false;
-    e.library = Some(Box::new(crate::app::library::Library::load(&path, ctx)?));
-    let id = e.library.as_ref().unwrap().session.photos()[0].id;
+    e.set_library(crate::app::library::Library::load(&path, ctx)?);
+    let id = e.core.library.as_ref().unwrap().session.photos()[0].id;
     e.edit_in.launched = Some(Vec::new());
     Ok((dir, e, id, tiff))
 }
@@ -963,9 +982,12 @@ fn frames_until(e: &mut Editor, done: impl Fn(&Editor) -> bool) -> bool {
 /// A save in the editor, told as the system's event tells it.
 fn save_as(e: &mut Editor, file: &Path, width: u32) -> anyhow::Result<()> {
     image::RgbImage::from_pixel(width, width * 3 / 4, image::Rgb([40, 120, 200])).save(file)?;
-    let _ = e.tx.send(crate::app::worker::Event::EditInChanged(vec![
-        file.to_path_buf(),
-    ]));
+    let _ = e
+        .core
+        .tx
+        .send(crate::app::worker::Event::EditInChanged(vec![
+            file.to_path_buf(),
+        ]));
     Ok(())
 }
 
@@ -976,11 +998,13 @@ fn save_as(e: &mut Editor, file: &Path, width: u32) -> anyhow::Result<()> {
 fn the_copy_opens_in_place_of_the_photo_open_and_shows_its_saves() -> anyhow::Result<()> {
     let (_dir, mut e, id, original) = unfocused_editor_with_tiff("IMG_1.tif")?;
     e.develop_catalog_photo(id);
-    let loaded = |e: &Editor| !e.document.loading() && e.document.full().is_some_and(|f| !f.fast);
+    let loaded =
+        |e: &Editor| !e.core.document.loading() && e.core.document.full().is_some_and(|f| !f.fast);
     assert!(frames_until(&mut e, loaded));
     let tiff = original.with_file_name("IMG_1-Edit.tif");
     image::RgbImage::from_pixel(64, 48, image::Rgb([90, 90, 90])).save(&tiff)?;
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -1005,13 +1029,17 @@ fn the_copy_opens_in_place_of_the_photo_open_and_shows_its_saves() -> anyhow::Re
         .is_some()));
     let copy = e.catalog_photo_at(&tiff).unwrap();
     assert!(frames_until(&mut e, loaded));
-    assert_eq!(e.document.catalog_photo, Some(copy), "the copy is open");
-    assert_eq!(e.document.path.as_deref(), Some(tiff.as_path()));
-    assert_eq!(e.library.as_ref().unwrap().selected(), Some(copy));
+    assert_eq!(
+        e.core.document.catalog_photo,
+        Some(copy),
+        "the copy is open"
+    );
+    assert_eq!(e.core.document.path.as_deref(), Some(tiff.as_path()));
+    assert_eq!(e.core.library.as_ref().unwrap().selected(), Some(copy));
     save_as(&mut e, &tiff, 80)?;
     assert!(
         frames_until(&mut e, |e| loaded(e)
-            && e.document.full().is_some_and(|f| f.width == 80)),
+            && e.core.document.full().is_some_and(|f| f.width == 80)),
         "the save shows in Develop"
     );
     Ok(())
@@ -1022,12 +1050,13 @@ fn the_copy_opens_in_place_of_the_photo_open_and_shows_its_saves() -> anyhow::Re
 #[test]
 fn the_loupe_shows_a_save() -> anyhow::Result<()> {
     let (dir, mut e, id, tiff) = unfocused_editor_with_tiff("IMG_1-Edit.tif")?;
-    e.module = crate::app::Module::Library;
-    e.library.as_mut().unwrap().select(Some(id));
-    e.library.as_mut().unwrap().open_loupe();
-    let size = |e: &Editor| e.library.as_ref().unwrap().loupe_texture_size_for_tests();
+    e.core.module = crate::app::Module::Library;
+    e.core.library.as_mut().unwrap().select(Some(id));
+    e.library_host().unwrap().open_loupe();
+    let size = |e: &Editor| e.library_host_ref().unwrap().loupe_texture_size_for_tests();
     assert!(frames_until(&mut e, |e| size(e) == Some([64, 48])));
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -1050,7 +1079,7 @@ fn the_loupe_shows_a_save() -> anyhow::Result<()> {
 #[test]
 fn the_copies_are_selected_in_place_of_their_originals() -> anyhow::Result<()> {
     let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.JPG", "IMG_2.JPG", "IMG_3.JPG"])?;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.select(Some(ids[1]));
     library.select_all();
     library.make_active(ids[1]);
@@ -1073,7 +1102,7 @@ fn the_copies_are_selected_in_place_of_their_originals() -> anyhow::Result<()> {
         .iter()
         .map(|name| e.catalog_photo_at(&paths[0].with_file_name(name)).unwrap())
         .collect();
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     let mut selected = library.selected_ids();
     selected.sort();
     let mut wanted = vec![copies[0], copies[1], ids[2]];
@@ -1091,6 +1120,7 @@ fn opening_a_file_again_keeps_the_version_it_is_followed_from() -> anyhow::Resul
     let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.JPG"])?;
     e.edit_in.launched = Some(Vec::new());
     let path = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -1099,6 +1129,7 @@ fn opening_a_file_again_keeps_the_version_it_is_followed_from() -> anyhow::Resul
         .path
         .clone();
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -1111,7 +1142,7 @@ fn opening_a_file_again_keeps_the_version_it_is_followed_from() -> anyhow::Resul
         exposure: 0.5,
         ..Default::default()
     };
-    e.library.as_mut().unwrap().session.save_edit(
+    e.core.library.as_mut().unwrap().session.save_edit(
         ids[0],
         &path,
         &was,
@@ -1125,7 +1156,7 @@ fn opening_a_file_again_keeps_the_version_it_is_followed_from() -> anyhow::Resul
     assert_eq!(e.edit_in.sent[0].identity, was);
     looks(&mut e);
     assert_eq!(e.edit_in.sent[0].identity, Identity::read(&path)?);
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     let saved = library.session.catalog().load_edit(ids[0], &path)?;
     assert_eq!(saved.map(|s| s.recipe.exposure), Some(0.5));
     Ok(())
@@ -1139,9 +1170,11 @@ fn opening_a_file_again_keeps_the_version_it_is_followed_from() -> anyhow::Resul
 fn a_save_followed_by_another_before_the_reopen_keeps_every_edit() -> anyhow::Result<()> {
     let (_dir, mut e, id, tiff) = unfocused_editor_with_tiff("IMG_1-Edit.tif")?;
     e.develop_catalog_photo(id);
-    let loaded = |e: &Editor| !e.document.loading() && e.document.full().is_some_and(|f| !f.fast);
+    let loaded =
+        |e: &Editor| !e.core.document.loading() && e.core.document.full().is_some_and(|f| !f.fast);
     assert!(frames_until(&mut e, loaded));
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -1164,15 +1197,17 @@ fn a_save_followed_by_another_before_the_reopen_keeps_every_edit() -> anyhow::Re
     assert_eq!(e.edit_in.sent[0].identity, b, "B taken up");
     assert!(e.edit_in.sent[0].reopen, "its reopening waits");
     // C is announced and taken up from B.
-    let _ =
-        e.tx.send(crate::app::worker::Event::EditInChanged(vec![tiff.clone()]));
+    let _ = e
+        .core
+        .tx
+        .send(crate::app::worker::Event::EditInChanged(vec![tiff.clone()]));
     looks(&mut e);
     assert!(frames_until(&mut e, |e| loaded(e)
-        && e.document.full().is_some_and(|f| f.width == 80)));
+        && e.core.document.full().is_some_and(|f| f.width == 80)));
     assert_eq!(e.edit_in.sent[0].identity, Identity::read(&tiff)?);
-    assert_eq!(e.document.edit.recipe().exposure, 0.7);
-    assert!(!e.document.edit.save_state().is_protected());
-    let library = e.library.as_ref().unwrap();
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.7);
+    assert!(!e.core.document.edit.save_state().is_protected());
+    let library = e.core.library.as_ref().unwrap();
     let saved = library.session.catalog().load_edit(id, &tiff)?;
     assert_eq!(saved.map(|s| s.recipe.exposure), Some(0.7));
     Ok(())
@@ -1185,6 +1220,7 @@ fn a_save_followed_by_another_before_the_reopen_keeps_every_edit() -> anyhow::Re
 fn a_copy_passes_over_a_name_a_dangling_link_takes() -> anyhow::Result<()> {
     let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.JPG"])?;
     let path = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -1197,6 +1233,7 @@ fn a_copy_passes_over_a_name_a_dangling_link_takes() -> anyhow::Result<()> {
         path.with_file_name("IMG_1-Edit.JPG"),
     )?;
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -1230,6 +1267,7 @@ fn stale_results_leave_newer_news_standing() -> anyhow::Result<()> {
     let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.JPG"])?;
     e.edit_in.launched = Some(Vec::new());
     let path = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -1238,6 +1276,7 @@ fn stale_results_leave_newer_news_standing() -> anyhow::Result<()> {
         .path
         .clone();
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -1272,6 +1311,7 @@ fn a_failed_second_launch_keeps_following_an_already_opened_file() -> anyhow::Re
     let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.JPG"])?;
     e.edit_in.launched = Some(Vec::new());
     let path = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -1280,6 +1320,7 @@ fn a_failed_second_launch_keeps_following_an_already_opened_file() -> anyhow::Re
         .path
         .clone();
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -1319,6 +1360,7 @@ fn a_failed_only_launch_stops_following_the_file() -> anyhow::Result<()> {
     let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.JPG"])?;
     e.edit_in.launched = Some(Vec::new());
     let path = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -1327,6 +1369,7 @@ fn a_failed_only_launch_stops_following_the_file() -> anyhow::Result<()> {
         .path
         .clone();
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -1402,7 +1445,7 @@ fn the_watch_ends_on_its_own_thread() -> anyhow::Result<()> {
 #[test]
 fn copies_keep_the_selection_in_a_collection() -> anyhow::Result<()> {
     let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.JPG", "IMG_2.JPG"])?;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     let trip = library.create_collection(false, "Trip", None, &ids, false)?;
     library.select_collection(trip);
     library.select(Some(ids[0]));
@@ -1427,7 +1470,7 @@ fn copies_keep_the_selection_in_a_collection() -> anyhow::Result<()> {
         .iter()
         .map(|name| e.catalog_photo_at(&paths[0].with_file_name(name)).unwrap())
         .collect();
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert_eq!(library.selected(), Some(copies[0]));
     let mut selected = library.selected_ids();
     selected.sort();

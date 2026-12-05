@@ -18,7 +18,7 @@ fn a_photo_from_outside_the_library_is_added_and_opened() -> anyhow::Result<()> 
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(library::Library::load(&path, ctx.clone())?));
+    editor.set_library(library::Library::load(&path, ctx.clone())?);
     // As if dropped on the window.
     editor.open(raw.clone());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -28,13 +28,14 @@ fn a_photo_from_outside_the_library_is_added_and_opened() -> anyhow::Result<()> 
     }
     let raw = raw.canonicalize()?;
     let id = editor
+        .core
         .library
         .as_ref()
         .and_then(|l| l.session.photos().iter().find(|p| p.path == raw))
         .map(|p| p.id);
     assert!(id.is_some(), "the photo's folder was added to the catalog");
-    assert_eq!(editor.document.catalog_photo, id);
-    assert!(editor.module == Module::Develop);
+    assert_eq!(editor.core.document.catalog_photo, id);
+    assert!(editor.core.module == Module::Develop);
     Ok(())
 }
 
@@ -55,11 +56,12 @@ fn a_dropped_folder_is_added_itself_not_its_parent() -> anyhow::Result<()> {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(library::Library::load(&path, ctx.clone())?));
+    editor.set_library(library::Library::load(&path, ctx.clone())?);
     // As if dropped on the window.
     editor.open(trip);
     settle_catalog(&mut editor, &ctx);
     let names: Vec<_> = editor
+        .core
         .library
         .as_ref()
         .map(|l| {
@@ -72,7 +74,7 @@ fn a_dropped_folder_is_added_itself_not_its_parent() -> anyhow::Result<()> {
         .unwrap_or_default();
     assert_eq!(names, ["in.ARW"]);
     assert!(!editor.waiting.photo_waits());
-    assert!(editor.module == Module::Library);
+    assert!(editor.core.module == Module::Library);
     Ok(())
 }
 
@@ -86,7 +88,7 @@ fn dropping_a_folder_shows_it_instead_of_unrelated_catalog_photos() -> anyhow::R
     let ctx = editor.context.clone();
     editor.dropped(vec![folder.clone()]);
     settle_catalog(&mut editor, &ctx);
-    let library = editor.library.as_ref().unwrap();
+    let library = editor.core.library.as_ref().unwrap();
     assert_eq!(library.session.photos().len(), 3);
     let mut shown: Vec<_> = library
         .shown()
@@ -99,7 +101,7 @@ fn dropping_a_folder_shows_it_instead_of_unrelated_catalog_photos() -> anyhow::R
     // Dropping an already catalogued subfolder narrows the source too.
     editor.dropped(vec![folder.join("day1")]);
     settle_catalog(&mut editor, &ctx);
-    let library = editor.library.as_ref().unwrap();
+    let library = editor.core.library.as_ref().unwrap();
     assert_eq!(library.shown().len(), 1);
     assert_eq!(
         library.photo(library.shown()[0]).unwrap().filename,
@@ -133,10 +135,10 @@ fn dropping_a_relocated_folders_parent_does_not_select_its_logical_siblings() ->
     drop(catalog);
     let ctx = egui::Context::default();
     let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
-    editor.library = Some(Box::new(library::Library::load(&path, ctx.clone())?));
+    editor.set_library(library::Library::load(&path, ctx.clone())?);
     editor.dropped(vec![incoming]);
     settle_catalog(&mut editor, &ctx);
-    let library = editor.library.as_ref().unwrap();
+    let library = editor.core.library.as_ref().unwrap();
     let shown: Vec<_> = library
         .shown()
         .iter()
@@ -164,7 +166,7 @@ fn dropping_a_folder_mapped_through_a_symlink_selects_it_and_clears_old_filters(
     std::fs::create_dir(&real)?;
     std::fs::write(real.join("inside.ARW"), b"inside")?;
     std::os::unix::fs::symlink(&real, &alias)?;
-    let library = editor.library.as_mut().unwrap();
+    let library = editor.core.library.as_mut().unwrap();
     let old_root = library.session.roots()[0].0;
     library.session.catalog_mut_for_tests().add_folder(&real)?;
     let root = library
@@ -181,11 +183,11 @@ fn dropping_a_folder_mapped_through_a_symlink_selects_it_and_clears_old_filters(
         .relink_root(root, &alias)?;
     library.refresh()?;
     library.click_folder_for_tests(&format!("root:{old_root}"));
-    editor.session.layout_mut().query = "outside".into();
+    editor.core.session.layout_mut().query = "outside".into();
     let ctx = editor.context.clone();
     editor.dropped(vec![alias]);
     settle_catalog(&mut editor, &ctx);
-    let library = editor.library.as_ref().unwrap();
+    let library = editor.core.library.as_ref().unwrap();
     let shown: Vec<_> = library
         .shown()
         .iter()
@@ -220,9 +222,10 @@ fn dropping_several_folders_adds_each_of_them() -> anyhow::Result<()> {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(library::Library::load(&path, ctx.clone())?));
+    editor.set_library(library::Library::load(&path, ctx.clone())?);
     let names = |editor: &Editor| -> Vec<String> {
         let mut names: Vec<String> = editor
+            .core
             .library
             .as_ref()
             .map(|l| {
@@ -247,7 +250,7 @@ fn dropping_several_folders_adds_each_of_them() -> anyhow::Result<()> {
     editor.dropped(vec![card.join("c1.ARW"), card.join("c2.ARW")]);
     settle_catalog(&mut editor, &ctx);
     assert_eq!(names(&editor), ["c1.ARW", "c2.ARW", "h.ARW", "t.ARW"]);
-    let library = editor.library.as_ref().unwrap();
+    let library = editor.core.library.as_ref().unwrap();
     let mut shown: Vec<_> = library
         .shown()
         .iter()
@@ -256,8 +259,8 @@ fn dropping_several_folders_adds_each_of_them() -> anyhow::Result<()> {
     shown.sort();
     assert_eq!(shown, ["c1.ARW", "c2.ARW"]);
 
-    assert!(editor.module == Module::Library);
-    assert_eq!(editor.document.catalog_photo, None);
+    assert!(editor.core.module == Module::Library);
+    assert_eq!(editor.core.document.catalog_photo, None);
     Ok(())
 }
 
@@ -286,11 +289,11 @@ fn a_dropped_folder_that_fails_leaves_the_others_added() -> anyhow::Result<()> {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(library::Library::load(&path, ctx.clone())?));
+    editor.set_library(library::Library::load(&path, ctx.clone())?);
     editor.dropped(vec![good, locked.clone()]);
     settle_catalog(&mut editor, &ctx);
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755))?;
-    let library = editor.library.as_ref().unwrap();
+    let library = editor.core.library.as_ref().unwrap();
     let names: Vec<_> = library
         .session
         .photos()
@@ -322,8 +325,8 @@ fn removing_a_folder_closes_its_photo_and_leaves_the_files() -> anyhow::Result<(
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(library::Library::load(&path, ctx)?));
-    let library = editor.library.as_ref().unwrap();
+    editor.set_library(library::Library::load(&path, ctx)?);
+    let library = editor.core.library.as_ref().unwrap();
     let away = library
         .session
         .photos()
@@ -339,10 +342,10 @@ fn removing_a_folder_closes_its_photo_and_leaves_the_files() -> anyhow::Result<(
         .map(|f| f.id)
         .collect();
     assert_eq!(trip.len(), 1);
-    editor.document.catalog_photo = Some(away);
-    editor.module = Module::Develop;
+    editor.core.document.catalog_photo = Some(away);
+    editor.core.module = Module::Develop;
     // Still loading, and the reference too.
-    let (loading, _) = editor.document.start_load();
+    let (loading, _) = editor.core.document.start_load();
     editor.reference.photo = Some(away);
 
     // Chosen in another catalog, confirmed after this one opened: refused.
@@ -356,7 +359,10 @@ fn removing_a_folder_closes_its_photo_and_leaves_the_files() -> anyhow::Result<(
     };
     let other = crate::catalog::CatalogLocation::File(dir.path().join("other.rawmakase"));
     editor.remove_folders(&removal(other));
-    assert_eq!(editor.library.as_ref().unwrap().session.photos().len(), 2);
+    assert_eq!(
+        editor.core.library.as_ref().unwrap().session.photos().len(),
+        2
+    );
     assert!(
         editor.core.messages.line().contains("another catalog"),
         "{}",
@@ -365,6 +371,7 @@ fn removing_a_folder_closes_its_photo_and_leaves_the_files() -> anyhow::Result<(
 
     editor.remove_folders(&removal(crate::catalog::CatalogLocation::File(path)));
     let names: Vec<_> = editor
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -374,16 +381,16 @@ fn removing_a_folder_closes_its_photo_and_leaves_the_files() -> anyhow::Result<(
         .map(|p| p.filename.clone())
         .collect();
     assert_eq!(names, ["home.ARW"]);
-    assert_eq!(editor.document.catalog_photo, None);
-    assert!(editor.module == Module::Library);
+    assert_eq!(editor.core.document.catalog_photo, None);
+    assert!(editor.core.module == Module::Library);
     assert!(
         editor.core.messages.line().contains("still on disk"),
         "{}",
         editor.core.messages.line()
     );
     // The load's late results are no longer its.
-    assert!(!editor.document.loading());
-    assert_ne!(editor.document.load_id(), loading);
+    assert!(!editor.core.document.loading());
+    assert_ne!(editor.core.document.load_id(), loading);
     assert_eq!(editor.reference.photo, None);
     assert!(photos.join("trip/away.ARW").is_file());
     Ok(())
@@ -404,6 +411,7 @@ fn a_first_launch_opens_a_new_catalog_beside_the_session() -> anyhow::Result<()>
     assert!(catalog.is_file());
     assert_eq!(
         editor
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location()),
@@ -429,7 +437,7 @@ fn a_first_launch_opens_a_new_catalog_beside_the_session() -> anyhow::Result<()>
         Some(elsewhere.path().join("session.json")),
     );
     settle_catalog(&mut editor, &ctx);
-    assert!(editor.library.is_none());
+    assert!(editor.core.library.is_none());
     assert!(!elsewhere.path().join("Photos.rawmakase").exists());
     // Saving the session meanwhile keeps naming it, so the next launch is
     // not taken for a first one.
@@ -461,14 +469,14 @@ fn a_virtual_copy_made_in_develop_keeps_the_unsaved_edit_and_opens() -> anyhow::
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(l));
-    editor.module = Module::Develop;
-    editor.document.catalog_photo = Some(id);
-    editor.document.opened_at(photo.clone());
-    editor.document.edit.setup_mut().exposure = 0.7;
-    editor.document.edit.save_state_mut().mark_changed();
+    editor.set_library(l);
+    editor.core.module = Module::Develop;
+    editor.core.document.catalog_photo = Some(id);
+    editor.core.document.opened_at(photo.clone());
+    editor.core.document.edit.setup_mut().exposure = 0.7;
+    editor.core.document.edit.save_state_mut().mark_changed();
     editor.virtual_copy(library::CopyAction::Create(id));
-    let library = editor.library.as_ref().unwrap();
+    let library = editor.core.library.as_ref().unwrap();
     let copy = library
         .session
         .photos()
@@ -477,7 +485,7 @@ fn a_virtual_copy_made_in_develop_keeps_the_unsaved_edit_and_opens() -> anyhow::
         .unwrap();
     assert_eq!((copy.master, copy.copy_name.as_str()), (Some(id), "Copy 1"));
     assert_eq!(library.selected(), Some(copy.id));
-    assert_eq!(editor.document.catalog_photo, Some(copy.id));
+    assert_eq!(editor.core.document.catalog_photo, Some(copy.id));
     for photo_id in [id, copy.id] {
         let saved = library
             .session
@@ -507,10 +515,10 @@ fn removing_a_copy_from_the_library_stays_in_the_library() -> anyhow::Result<()>
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(l));
+    editor.set_library(l);
     // The copy was last open in Develop; the user is back in the Library.
-    editor.document.catalog_photo = Some(copy);
-    editor.module = Module::Library;
+    editor.core.document.catalog_photo = Some(copy);
+    editor.core.module = Module::Library;
     editor.modal = Some(Modal::RemoveCopy(copy));
     // Return alone never confirms the dialog.
     let input = egui::RawInput {
@@ -526,12 +534,12 @@ fn removing_a_copy_from_the_library_stays_in_the_library() -> anyhow::Result<()>
     let mut output = ctx.run_ui(input, |ui| editor.remove_copy_window(ui.ctx()));
     output.textures_delta.clear();
     assert!(matches!(editor.modal, Some(Modal::RemoveCopy(id)) if id == copy));
-    assert!(editor.library.as_ref().unwrap().photo(copy).is_some());
+    assert!(editor.core.library.as_ref().unwrap().photo(copy).is_some());
     editor.modal = None;
     editor.remove_virtual_copy(copy);
-    assert!(editor.module == Module::Library);
-    assert_eq!(editor.document.catalog_photo, None);
-    let library = editor.library.as_ref().unwrap();
+    assert!(editor.core.module == Module::Library);
+    assert_eq!(editor.core.document.catalog_photo, None);
+    let library = editor.core.library.as_ref().unwrap();
     assert!(library.photo(copy).is_none());
     assert_eq!(library.selected(), Some(master));
     Ok(())
@@ -544,12 +552,14 @@ fn removing_a_copy_from_the_library_stays_in_the_library() -> anyhow::Result<()>
 fn removing_a_copy_still_loading_outside_develop_ends_its_load() -> anyhow::Result<()> {
     let (_dir, _ctx, mut editor, [a, _]) = two_photo_editor()?;
     let copy = editor
+        .core
         .library
         .as_mut()
         .unwrap()
         .create_virtual_copy(a)?
         .value;
     let path = editor
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -558,19 +568,19 @@ fn removing_a_copy_still_loading_outside_develop_ends_its_load() -> anyhow::Resu
         .path
         .clone();
     assert!(editor.load_raw(path, Some(copy)));
-    assert_eq!(editor.module, Module::Library);
-    let ticket = editor.document.load_id();
-    assert!(editor.document.loading());
+    assert_eq!(editor.core.module, Module::Library);
+    let ticket = editor.core.document.load_id();
+    assert!(editor.core.document.loading());
     editor.view.zoom.on = true;
     let presets = editor.core.presets.revision();
     editor.remove_virtual_copy(copy);
-    assert_eq!(editor.document.catalog_photo, None);
+    assert_eq!(editor.core.document.catalog_photo, None);
     assert_ne!(
-        editor.document.load_id(),
+        editor.core.document.load_id(),
         ticket,
         "the copy's load still counts"
     );
-    assert!(!editor.document.loading());
+    assert!(!editor.core.document.loading());
     assert!(!editor.view.zoom.on);
     assert!(editor.core.presets.revision() > presets);
     Ok(())
@@ -586,7 +596,8 @@ fn a_copy_name_that_cannot_be_saved_keeps_the_app_from_moving_on() -> anyhow::Re
     crate::catalog::Catalog::create(&catalog)?.add_folder(&photos)?;
     let ctx = egui::Context::default();
     let mut l = library::Library::load(&catalog, ctx.clone())?;
-    let copy = l.create_virtual_copy(l.session.photos()[0].id)?.value;
+    let first = l.session.photos()[0].id;
+    let copy = l.create_virtual_copy(first)?.value;
     // A copy that is gone from the catalog cannot be renamed.
     l.session
         .catalog_mut_for_tests()
@@ -597,14 +608,13 @@ fn a_copy_name_that_cannot_be_saved_keeps_the_app_from_moving_on() -> anyhow::Re
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(l));
+    editor.set_library(l);
     editor
-        .library
-        .as_mut()
+        .library_host()
         .unwrap()
         .set_copy_name_draft(copy, "B&W");
     assert!(!editor.flush());
-    editor.library.as_mut().unwrap().discard_drafts();
+    editor.library_host().unwrap().discard_drafts();
     assert!(editor.flush());
     Ok(())
 }
@@ -620,7 +630,8 @@ fn opening_a_file_picks_its_master_after_a_copy_is_promoted() -> anyhow::Result<
     crate::catalog::Catalog::create(&catalog)?.add_folder(&photos)?;
     let ctx = egui::Context::default();
     let mut l = library::Library::load(&catalog, ctx.clone())?;
-    let copy = l.create_virtual_copy(l.session.photos()[0].id)?.value;
+    let first = l.session.photos()[0].id;
+    let copy = l.create_virtual_copy(first)?.value;
     l.set_copy_as_master(copy)?;
     let path = l.photo(copy).unwrap().path.clone();
     let mut editor = Editor::with_context(
@@ -629,16 +640,16 @@ fn opening_a_file_picks_its_master_after_a_copy_is_promoted() -> anyhow::Result<
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(l));
+    editor.set_library(l);
     assert_eq!(editor.catalog_photo_at(&path), Some(copy));
     Ok(())
 }
 
 /// The catalog the editor works on, read again from where `editor_with_catalog` made it.
-fn reread(d: &tempfile::TempDir) -> Box<library::Library> {
-    Box::new(
-        library::Library::load(&d.path().join("test.rawmakase"), egui::Context::default()).unwrap(),
-    )
+fn reread(d: &tempfile::TempDir) -> Box<library::LibraryCore> {
+    library::Library::load(&d.path().join("test.rawmakase"), egui::Context::default())
+        .unwrap()
+        .core
 }
 
 /// A failed catalog operation gives up the outside photo waiting for it and the open photo
@@ -660,7 +671,7 @@ fn a_failed_catalog_keeps_the_launch_place_and_drops_what_waited_for_it() -> any
     assert!(e.waiting.restores());
     e.catalog_ready(Ok(reread(&d)));
     assert!(!e.waiting.restores());
-    assert_eq!(e.library.as_ref().unwrap().selected(), Some(ids[1]));
+    assert_eq!(e.core.library.as_ref().unwrap().selected(), Some(ids[1]));
     Ok(())
 }
 
@@ -674,9 +685,9 @@ fn the_launch_place_is_restored_once() -> anyhow::Result<()> {
         module: Module::Library,
     });
     e.catalog_ready(Ok(reread(&d)));
-    assert_eq!(e.library.as_ref().unwrap().selected(), Some(ids[1]));
+    assert_eq!(e.core.library.as_ref().unwrap().selected(), Some(ids[1]));
     e.catalog_ready(Ok(reread(&d)));
-    assert_ne!(e.library.as_ref().unwrap().selected(), Some(ids[1]));
+    assert_ne!(e.core.library.as_ref().unwrap().selected(), Some(ids[1]));
     Ok(())
 }
 
@@ -697,11 +708,13 @@ fn the_catalog_status_goes_when_its_result_arrives() -> anyhow::Result<()> {
         },
         Event::FolderSyncApplied(Err("broken".into())),
     ] {
-        e.tx.send(Event::CatalogWorking("Opening the catalog…".into()))
+        e.core
+            .tx
+            .send(Event::CatalogWorking("Opening the catalog…".into()))
             .unwrap();
         e.events(&ctx);
         assert_eq!(e.core.catalog_work(), Some("Opening the catalog…"));
-        e.tx.send(result).unwrap();
+        e.core.tx.send(result).unwrap();
         e.events(&ctx);
         assert!(e.core.catalog_work().is_none());
     }
@@ -730,7 +743,7 @@ fn a_photo_opened_while_the_catalog_opens_waits_then_is_added_and_opened() -> an
     assert!(editor.core.activity.begin_dialog());
     editor.open(raw.clone());
     assert!(editor.waiting.photo_waits());
-    editor.catalog_ready(Ok(Box::new(library::Library::load(&path, ctx.clone())?)));
+    editor.catalog_ready(Ok(library::Library::load(&path, ctx.clone())?.core));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while editor.waiting.photo_waits() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -738,12 +751,13 @@ fn a_photo_opened_while_the_catalog_opens_waits_then_is_added_and_opened() -> an
     }
     let raw = raw.canonicalize()?;
     let id = editor
+        .core
         .library
         .as_ref()
         .and_then(|l| l.session.photos().iter().find(|p| p.path == raw))
         .map(|p| p.id);
     assert!(id.is_some());
-    assert_eq!(editor.document.catalog_photo, id);
+    assert_eq!(editor.core.document.catalog_photo, id);
     Ok(())
 }
 
@@ -770,15 +784,15 @@ fn a_photo_still_missing_once_its_folder_is_added_is_given_up() -> anyhow::Resul
 #[test]
 fn the_open_photo_stays_after_a_sync_only_where_its_file_was_found() -> anyhow::Result<()> {
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    e.module = Module::Develop;
-    e.document.catalog_photo = Some(ids[0]);
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
     e.catalog_arrived(Ok(reread(&d)), Some((ids[0], None)));
-    assert_eq!(e.document.catalog_photo, Some(ids[0]));
+    assert_eq!(e.core.document.catalog_photo, Some(ids[0]));
     e.catalog_arrived(
         Ok(reread(&d)),
         Some((ids[0], Some(d.path().join("elsewhere/a.RAF")))),
     );
-    assert_eq!(e.document.catalog_photo, None);
+    assert_eq!(e.core.document.catalog_photo, None);
     Ok(())
 }
 
@@ -891,8 +905,8 @@ fn relinked_ready_catalog_starts_background_reads() -> anyhow::Result<()> {
         "relink prechecks file availability on the worker"
     );
     let ctx = egui::Context::default();
-    let library =
-        library::Library::from_ready(*ready, ctx, &Default::default(), &Default::default());
+    let wake: crate::app::shell::host::Wake = std::sync::Arc::new(move || ctx.request_repaint());
+    let library = library::LibraryCore::from_ready(*ready, wake, &Default::default());
     assert!(
         library.session.reading_capture_times(),
         "relinked online photos must start capture-time reads"

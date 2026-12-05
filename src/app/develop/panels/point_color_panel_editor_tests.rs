@@ -16,7 +16,7 @@ fn a_swatch_added_while_visualize_range_is_on_is_visualized_at_once() {
     editor
         .view
         .toggle(crate::app::develop::state::Tool::PointColor);
-    let sampled = editor.document.edit.recipe().clone();
+    let sampled = editor.core.document.edit.recipe().clone();
     editor.point_color_sample_ready(&sampled, Ok([2., 0.6, 0.3]));
     assert_eq!(editor.view.point_color.selected, Some(0));
     // The render scheduled with the swatch shows its range, with no other change.
@@ -44,23 +44,23 @@ fn point_colors_dropper_adds_a_selected_swatch_as_one_step_and_visualizes_it() {
     // Sampled off the UI thread; a second click while it runs is ignored.
     let sample = |editor: &mut Editor| {
         editor.start_point_color_sample(0.7, 0.5);
-        assert!(editor.document.point_color_pick.is_running());
+        assert!(editor.core.document.point_color_pick.is_running());
         editor.start_point_color_sample(0.1, 0.5);
         let start = std::time::Instant::now();
-        while editor.document.point_color_pick.is_running() {
+        while editor.core.document.point_color_pick.is_running() {
             assert!(start.elapsed().as_secs() < 60, "sampling did not finish");
             std::thread::sleep(std::time::Duration::from_millis(5));
             editor.events(&ctx);
         }
     };
     sample(&mut editor);
-    let (steps, applied) = editor.document.edit.history().steps();
+    let (steps, applied) = editor.core.document.edit.history().steps();
     assert_eq!(applied, 1);
     assert_eq!(
         (steps[0].name.as_str(), steps[0].value.as_str()),
         ("Point Color", "Add Swatch")
     );
-    let swatch = editor.document.edit.recipe().point_colors[0];
+    let swatch = editor.core.document.edit.recipe().point_colors[0];
     // The photo is blue: a hue near 4 sixths of a turn, sampled with default ranges.
     assert!((swatch.source[0] - 4.).abs() < 0.5, "{swatch:?}");
     assert!(swatch.is_valid());
@@ -75,7 +75,7 @@ fn point_colors_dropper_adds_a_selected_swatch_as_one_step_and_visualizes_it() {
         editor.core.messages.line(),
         SampleRefusal::AlreadySampled.message()
     );
-    assert_eq!(editor.document.edit.recipe().point_colors.len(), 1);
+    assert_eq!(editor.core.document.edit.recipe().point_colors.len(), 1);
     // A sample still being taken when the dropper is put away is dropped.
     assert_eq!(
         editor.view.tool(),
@@ -85,36 +85,36 @@ fn point_colors_dropper_adds_a_selected_swatch_as_one_step_and_visualizes_it() {
         e.start_point_color_sample(0.2, 0.5);
         e.view.toggle(crate::app::develop::state::Tool::PointColor);
     });
-    assert!(!editor.document.point_color_pick.is_running());
+    assert!(!editor.core.document.point_color_pick.is_running());
     std::thread::sleep(std::time::Duration::from_millis(200));
     editor.events(&ctx);
-    assert_eq!(editor.document.edit.recipe().point_colors.len(), 1);
+    assert_eq!(editor.core.document.edit.recipe().point_colors.len(), 1);
     editor
         .view
         .toggle(crate::app::develop::state::Tool::PointColor);
     // Nor when the Library or Before opens meanwhile: the sample stops at once.
     for leave in [
-        (|e: &mut Editor| e.module = Module::Library) as fn(&mut Editor),
+        (|e: &mut Editor| e.core.module = Module::Library) as fn(&mut Editor),
         |e: &mut Editor| e.view.compare = crate::app::develop::before_after::Compare::BeforeOnly,
     ] {
         in_edit_frame(&ctx, &mut editor, |e| e.start_point_color_sample(0.2, 0.5));
         leave(&mut editor);
         editor.events(&ctx);
-        assert!(!editor.document.point_color_pick.is_running());
+        assert!(!editor.core.document.point_color_pick.is_running());
         std::thread::sleep(std::time::Duration::from_millis(200));
         editor.events(&ctx);
-        assert_eq!(editor.document.edit.recipe().point_colors.len(), 1);
-        editor.module = Module::Develop;
+        assert_eq!(editor.core.document.edit.recipe().point_colors.len(), 1);
+        editor.core.module = Module::Develop;
         editor.view.compare = crate::app::develop::before_after::Compare::Off;
         editor
             .view
             .set_tool(crate::app::develop::state::Tool::PointColor);
     }
     // A sample of a photo edited meanwhile is dropped.
-    let mut changed = editor.document.edit.recipe().clone();
+    let mut changed = editor.core.document.edit.recipe().clone();
     changed.exposure = 1.;
     editor.point_color_sample_ready(&changed, Ok([2., 0.6, 0.3]));
-    assert_eq!(editor.document.edit.recipe().point_colors.len(), 1);
+    assert_eq!(editor.core.document.edit.recipe().point_colors.len(), 1);
     editor.view.set_tool(crate::app::develop::state::Tool::None);
     editor.view.mixer_tab = crate::app::develop::state::MixerTab::Mixer;
     // Visualize Range shows the selected swatch while the tab is open, on a color photo.
@@ -132,9 +132,9 @@ fn point_colors_dropper_adds_a_selected_swatch_as_one_step_and_visualizes_it() {
         |ui| editor.draw(ui),
     );
     output.textures_delta.clear();
-    editor.document.edit.setup_mut().effects.monochrome = true;
+    editor.core.document.edit.setup_mut().effects.monochrome = true;
     assert_eq!(editor.visualized_swatch(), None);
-    editor.document.edit.setup_mut().effects.monochrome = false;
+    editor.core.document.edit.setup_mut().effects.monochrome = false;
     // The preview's identity includes it, so a picker never takes it for the photo.
     editor.schedule();
     let pending = editor.preview.pending.recipe.as_ref().unwrap();
@@ -165,12 +165,12 @@ fn point_colors_dropper_adds_a_selected_swatch_as_one_step_and_visualizes_it() {
     assert_eq!(editor.view.tool(), crate::app::develop::state::Tool::None);
     editor.view.mixer_tab = crate::app::develop::state::MixerTab::PointColor;
     // Nor in the Library.
-    editor.module = Module::Library;
+    editor.core.module = Module::Library;
     assert_eq!(editor.visualized_swatch(), None);
-    editor.module = Module::Develop;
+    editor.core.module = Module::Develop;
     // One History step, which Undo takes back.
-    let mut recipe = editor.document.edit.recipe().clone();
-    assert!(editor.document.edit.history_mut().undo(&mut recipe));
+    let mut recipe = editor.core.document.edit.recipe().clone();
+    assert!(editor.core.document.edit.history_mut().undo(&mut recipe));
     assert!(recipe.point_colors.is_empty());
     assert_eq!(editor.visualized_swatch(), Some(0));
 }
@@ -185,6 +185,7 @@ fn a_swatch_added_while_color_mixer_is_off_turns_it_on() {
         true,
     );
     editor
+        .core
         .document
         .edit
         .setup_mut()
@@ -196,15 +197,16 @@ fn a_swatch_added_while_color_mixer_is_off_turns_it_on() {
         .toggle(crate::app::develop::state::Tool::PointColor);
     editor.start_point_color_sample(0.7, 0.5);
     let start = std::time::Instant::now();
-    while editor.document.point_color_pick.is_running() {
+    while editor.core.document.point_color_pick.is_running() {
         assert!(start.elapsed().as_secs() < 60, "sampling did not finish");
         std::thread::sleep(std::time::Duration::from_millis(5));
         editor.events(&ctx);
     }
-    assert_eq!(editor.document.edit.recipe().point_colors.len(), 1);
+    assert_eq!(editor.core.document.edit.recipe().point_colors.len(), 1);
     // As a slider moved in a switched-off panel does, so the swatch shows.
     assert_eq!(
         editor
+            .core
             .document
             .edit
             .recipe()
@@ -215,6 +217,7 @@ fn a_swatch_added_while_color_mixer_is_off_turns_it_on() {
     editor.undo();
     assert_eq!(
         editor
+            .core
             .document
             .edit
             .recipe()

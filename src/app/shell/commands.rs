@@ -1,17 +1,14 @@
 //! Application operations shared by UI, MIDI and the authenticated local API.
 //! Adapters translate input; only the Editor executes commands and owns history.
 mod collection;
-mod output;
-mod parameter;
+use rawmakase_app::app::shell::commands::parameter;
 mod photo_text;
-mod preset;
-pub(in crate::app) mod registry;
-pub(in crate::app) mod reply;
-pub(in crate::app) mod types;
 use crate::app::Module;
-use reply::{
-    Capabilities, CurveCapabilities, Curves, MaskState, PhotoIdentity, PhotoSummary, State,
-};
+use rawmakase_app::app::shell::commands::preset;
+pub(in crate::app) use rawmakase_app::app::shell::commands::registry;
+pub(in crate::app) use rawmakase_app::app::shell::commands::reply;
+pub(in crate::app) use rawmakase_app::app::shell::commands::types;
+use reply::{Capabilities, CurveCapabilities, PhotoIdentity, PhotoSummary, State};
 pub(in crate::app) use reply::{Outcome, Reply};
 pub(in crate::app) use types::{
     Action, Command, Error, Operation, PROTOCOL, Param, PhotoTarget, Result, Source, Target, Until,
@@ -28,124 +25,26 @@ impl Editor {
     /// Reconcile at command/frame boundaries as worker results and undo can edit
     /// the recipe outside an interactive gesture. Revisions identify observed recipe states.
     pub(in crate::app) fn sync_command_revision(&mut self) {
-        self.core
-            .automation
-            .sync_revision(self.document.load_id(), self.document.edit.recipe());
+        self.core.sync_command_revision();
     }
     pub(in crate::app) fn command_state(&mut self) -> State {
-        self.sync_command_revision();
-        let develop = self.module == Module::Develop && self.document.metadata.is_some();
-        let mut recipe = self.document.edit.recipe().clone();
-        let mut values = std::collections::BTreeMap::new();
-        if develop {
-            for (name, param) in Param::all() {
-                values.insert(
-                    name,
-                    param.shown(&mut recipe, self.view.mixer_adjust.min(2)),
-                );
-            }
-        }
-        let masks: Vec<MaskState> = recipe
-            .masks
-            .iter()
-            .enumerate()
-            .map(|(index, mask)| {
-                let values: std::collections::BTreeMap<String, f32> = Param::NAMED
-                    .iter()
-                    .filter_map(|(name, param)| {
-                        param.local_shown(&mask.adjust).map(|v| ((*name).into(), v))
-                    })
-                    .collect();
-                MaskState {
-                    index,
-                    name: mask.name.clone(),
-                    hidden: mask.hidden,
-                    values,
-                }
-            })
-            .collect();
-        State {
-            protocol: PROTOCOL,
-            message: self.core.messages.line().to_string(),
-            mode: if self.module == Module::Library {
-                "library"
-            } else {
-                "develop"
-            },
-            photo: develop
-                .then(|| self.document.path.as_ref().map(|p| p.display().to_string()))
-                .flatten(),
-            photo_id: develop.then_some(self.document.catalog_photo).flatten(),
-            generation: self.document.load_id(),
-            revision: self.core.automation.revision,
-            loaded: develop && self.document.full().is_some() && !self.document.loading(),
-            open_failed: self.open_failed(),
-            open_error: self
-                .open_failed()
-                .and_then(|_| self.document.failed.clone()),
-            busy: self.core.activity.is_busy(),
+        let develop = self.core.module == Module::Develop && self.core.document.metadata.is_some();
+        let output_waits = develop
+            .then(|| self.open_photo_unready())
+            .flatten()
+            .filter(|_| !self.core.document.edit.save_state().is_protected());
+        let view = crate::app::shell::commands_core::ViewCommandState {
+            mixer_adjust: self.view.mixer_adjust,
             modal: self.command_modal(),
-            black_and_white: develop && recipe.effects.monochrome,
-            mixer_channel: (["hue", "sat", "lum"][self.view.mixer_adjust.min(2)]),
-            // A photo's imported Lightroom edit names no preset in the list.
-            preset: develop
-                .then(|| {
-                    self.core
-                        .presets
-                        .library
-                        .presets
-                        .iter()
-                        .find(|p| !p.name.is_empty() && p.name == recipe.preset_name)
-                })
-                .flatten()
-                .map(|p| crate::presets::display_name(&p.name)),
-            values,
-            masks,
-            tone_curve: Curves {
-                rgb: recipe.curve,
-                red: recipe.effects.channels[0].clone(),
-                green: recipe.effects.channels[1].clone(),
-                blue: recipe.effects.channels[2].clone(),
-            },
             selected_mask: self.selected_mask(),
             exporting: self.exporting(),
-            building_previews: self
-                .core
-                .preview_builds
-                .progress()
-                .filter(crate::app::library::preview_build::Progress::running)
-                .map(|p| crate::app::shell::commands::reply::BuildProgress {
-                    done: p.done,
-                    total: p.total,
-                }),
-            auto_running: self.document.auto.is_running(),
-            output_waits: develop
-                .then(|| self.open_photo_unready())
-                .flatten()
-                .filter(|_| !self.document.edit.save_state().is_protected()),
-            treatment_pending: self.document.pending_treatment.is_some(),
-            panels: self.shown_panels(),
-            chrome: if self.core.chrome.hidden(self.module) {
-                "hidden"
-            } else {
-                "shown"
-            },
-            save_state: match self.document.edit.save_state() {
-                crate::app::save_state::SaveState::Clean => "saved",
-                crate::app::save_state::SaveState::Pending(_) => "pending",
-                crate::app::save_state::SaveState::Saving { .. } => "saving",
-                crate::app::save_state::SaveState::Failed { .. } => "failed",
-                crate::app::save_state::SaveState::Protected(_) => "protected",
-            },
-        }
+            output_waits,
+        };
+        self.core.command_state_core(view)
     }
     /// The photo Develop shows as one it could not open.
     pub(in crate::app) fn open_failed(&self) -> Option<crate::catalog::PhotoId> {
-        (self.module == Module::Develop
-            && self.document.failed.is_some()
-            && !self.document.loading())
-        .then_some(self.document.catalog_photo)
-        .flatten()
+        self.core.open_failed_core()
     }
     pub(in crate::app) fn command_modal(&self) -> bool {
         self.preferences.open
@@ -165,44 +64,11 @@ impl Editor {
             || self.smart_editor_open()
             || self.collection_dialog_open()
     }
-    fn check_target(&self, target: &Target) -> Result<()> {
-        if target
-            .photo_id
-            .is_some_and(|id| self.document.catalog_photo != Some(id))
-            || target
-                .generation
-                .is_some_and(|n| n != self.document.load_id())
-            || target
-                .revision
-                .is_some_and(|n| n != self.core.automation.revision)
-        {
-            return Err(Error::new(
-                "stale_target",
-                "The photo or edit changed; read state again",
-            ));
-        }
-        if target.mask.is_some() && (target.generation.is_none() || target.revision.is_none()) {
-            return Err(Error::new(
-                "target_required",
-                "Mask edits require generation and revision from state",
-            ));
-        }
-        Ok(())
-    }
     fn require_presets(&self) -> Result<()> {
-        if !self.core.presets.scanned {
-            return Err(Error::new("not_ready", "Presets are still loading"));
-        }
-        Ok(())
+        self.core.require_presets_core()
     }
     pub(in crate::app) fn require_develop(&self) -> Result<()> {
-        if self.module == Module::Library || self.document.metadata.is_none() {
-            return Err(Error::new("no_document", "Open a photo in Develop first"));
-        }
-        if self.document.loading() || self.document.full().is_none() {
-            return Err(Error::new("not_ready", "The photo is still loading"));
-        }
-        Ok(())
+        self.core.require_develop_core()
     }
     /// Each command is a complete edit transaction. The reply is built only
     /// afterward, including history and rendering invalidation, on the UI thread.
@@ -294,6 +160,7 @@ impl Editor {
                 limit,
             } => {
                 let library = self
+                    .core
                     .library
                     .as_ref()
                     .ok_or_else(|| Error::new("no_catalog", "No catalog is open"))?;
@@ -318,6 +185,7 @@ impl Editor {
             }
             Operation::Collections => {
                 let library = self
+                    .core
                     .library
                     .as_ref()
                     .ok_or_else(|| Error::new("no_catalog", "No catalog is open"))?;
@@ -370,7 +238,8 @@ impl Editor {
             Operation::Presets { group } => {
                 self.require_presets()?;
                 // The issues are the open photo's, and the Library has none open.
-                let develop = self.module == Module::Develop && self.document.metadata.is_some();
+                let develop =
+                    self.core.module == Module::Develop && self.core.document.metadata.is_some();
                 let issues = if develop {
                     self.core.presets.issues()
                 } else {
@@ -386,16 +255,7 @@ impl Editor {
             }
             _ => {}
         }
-        let library_metadata = self.module == Module::Library
-            && matches!(operation, Operation::Action(a) if a.metadata().is_some());
-        let mut checked = target.clone();
-        if library_metadata && let Some(id) = target.photo_id {
-            if !self.library.as_ref().is_some_and(|l| l.photo(id).is_some()) {
-                return Err(Error::new("not_found", "No catalog photo has this ID"));
-            }
-            checked.photo_id = None;
-        }
-        self.check_target(&checked)?;
+        self.core.check_command_target_core(&operation, &target)?;
         if self.core.activity.is_busy() || self.command_modal() {
             return Err(Error::new(
                 "busy",
@@ -421,7 +281,7 @@ impl Editor {
                 source,
                 param,
                 target.mask,
-                self.document.load_id(),
+                self.core.document.load_id(),
                 self.view.mixer_adjust.min(2),
             )),
             _ => None,
@@ -458,8 +318,8 @@ impl Editor {
         self.sync_undo();
         if save && result.is_ok() {
             if !self.flush()
-                || self.document.edit.save_state().needs_save()
-                || self.document.edit.save_state().is_protected()
+                || self.core.document.edit.save_state().needs_save()
+                || self.core.document.edit.save_state().is_protected()
             {
                 return Err(Error::new("save_failed", "The edit could not be saved"));
             }
@@ -497,7 +357,7 @@ impl Editor {
                 curve
                     .validate()
                     .map_err(|e| Error::new("invalid_curve", e.to_string()))?;
-                let mut draft = self.document.edit.recipe().clone();
+                let mut draft = self.core.document.edit.recipe().clone();
                 if let Some(step) =
                     crate::app::develop::ops::apply_curve(&mut draft, channel, curve)
                 {
@@ -524,21 +384,15 @@ impl Editor {
             }
             Operation::Open(photo) => return self.command_open(photo),
             Operation::Search(text) => {
-                let library = self
-                    .library
-                    .as_mut()
-                    .ok_or_else(|| Error::new("no_catalog", "No catalog is open"))?;
-                let mut layout = library.layout();
-                layout.query = text.clone();
-                layout.filters_off = false;
-                library.apply_layout(&layout);
-                return Ok(Outcome::Search { query: text });
+                let outcome = self.core.command_search_core(text)?;
+                let _ = self.library_host();
+                return Ok(outcome);
             }
             Operation::Module(develop) => return self.command_module(develop),
             Operation::Navigate(step) => return self.command_navigate(step),
             Operation::DeviceNavigate(step) => {
-                if self.module == Module::Develop
-                    || self.library.as_ref().is_some_and(|l| l.loupe_open())
+                if self.core.module == Module::Develop
+                    || self.core.library.as_ref().is_some_and(|l| l.loupe_open())
                 {
                     return self.command_navigate(step);
                 }
@@ -551,8 +405,9 @@ impl Editor {
                 self.require_develop()?;
                 // A protected edit isn't what Develop shows, and waiting
                 // doesn't clear it.
-                if self.document.edit.save_state().is_protected() {
+                if self.core.document.edit.save_state().is_protected() {
                     let why = self
+                        .core
                         .document
                         .edit
                         .save_state()
@@ -586,7 +441,7 @@ impl Editor {
                         max_edge,
                         space,
                         self.exports.in_flight(),
-                        self.document.load_id(),
+                        self.core.document.load_id(),
                         revision,
                         wake,
                     )
@@ -594,15 +449,15 @@ impl Editor {
             }
             Operation::Save => {
                 self.require_develop()?;
-                if self.document.edit.save_state().is_protected() {
+                if self.core.document.edit.save_state().is_protected() {
                     return Err(Error::new(
                         "protected",
                         "This edit is protected from saving",
                     ));
                 }
-                if self.library.is_none()
-                    || self.document.catalog_photo.is_none()
-                    || self.document.path.is_none()
+                if self.core.library.is_none()
+                    || self.core.document.catalog_photo.is_none()
+                    || self.core.document.path.is_none()
                 {
                     return Err(Error::new(
                         "no_catalog",
@@ -631,7 +486,7 @@ impl Editor {
     fn for_photo(&self, param: Param, target: &Target) -> Param {
         match param {
             Param::Setting(id) if target.mask.is_none() => {
-                Param::Setting(id.for_photo(self.document.metadata.as_ref()))
+                Param::Setting(id.for_photo(self.core.document.metadata.as_ref()))
             }
             other => other,
         }
@@ -646,8 +501,8 @@ impl Editor {
     ) -> Result<()> {
         self.require_develop()?;
         let channel = self.view.mixer_adjust.min(2);
-        let photo = self.document.metadata.clone();
-        let mut draft = self.document.edit.recipe().clone();
+        let photo = self.core.document.metadata.clone();
+        let mut draft = self.core.document.edit.recipe().clone();
         let step = crate::app::develop::ops::apply_param(
             &mut draft,
             param,
@@ -687,7 +542,7 @@ impl Editor {
         settings: &[(Param, f32)],
         name: &str,
     ) -> Result<()> {
-        if self.document.metadata.is_none() {
+        if self.core.document.metadata.is_none() {
             return Err(Error::new("no_document", "No photo is open"));
         }
         if self.core.activity.is_busy() || self.command_modal() {
@@ -699,8 +554,8 @@ impl Editor {
         self.end_command_turn();
         self.finish_gesture();
         self.ensure_aspect_read();
-        let photo = self.document.metadata.clone();
-        let mut draft = self.document.edit.recipe().clone();
+        let photo = self.core.document.metadata.clone();
+        let mut draft = self.core.document.edit.recipe().clone();
         if let Some(step) =
             crate::app::develop::ops::apply_param_batch(&mut draft, settings, name, photo.as_ref())
         {
@@ -717,7 +572,7 @@ impl Editor {
     ) -> Result<Outcome> {
         use Action::*;
         if let Some(edit) = action.metadata() {
-            if self.module == Module::Library && photo.is_none() {
+            if self.core.module == Module::Library && photo.is_none() {
                 return Err(Error::new(
                     "target_required",
                     "Library metadata actions require an explicit photo_id; use photos to find it",
@@ -757,7 +612,7 @@ impl Editor {
             }
             Loupe => {
                 self.command_module(false)?;
-                if let Some(library) = &mut self.library {
+                if let Some(mut library) = self.library_host() {
                     library.open_loupe();
                 }
             }
@@ -797,7 +652,7 @@ impl Editor {
                     }
                     Reset => self.reset_settings(),
                     AutoTone | AutoWhiteBalance => {
-                        if self.document.auto.is_running() {
+                        if self.core.document.auto.is_running() {
                             return Err(Error::new(
                                 "busy",
                                 "An automatic adjustment is already running",
@@ -858,32 +713,36 @@ impl Editor {
         photo: Option<PhotoId>,
         advance: bool,
     ) -> Result<()> {
-        let library = self
-            .library
-            .as_mut()
-            .ok_or_else(|| Error::new("no_catalog", "No catalog is open"))?;
-        let id = photo.or(if self.module == Module::Library {
-            None
-        } else {
-            self.document.catalog_photo
-        });
-        let next = if let Some(id) = id {
-            library.edit_metadata(id, edit, advance)
-        } else if self.module == Module::Library {
-            library.edit_shown(edit, advance).map(|_| None)
-        } else {
-            return Err(Error::new("no_document", "No catalog photo is open"));
+        let (id, next) = match self
+            .core
+            .command_metadata_core(edit.clone(), photo, advance)?
+        {
+            crate::app::shell::commands_core::CoreMetadataOutcome::Applied { target, next } => {
+                let _ = self.library_host();
+                (target, next)
+            }
+            crate::app::shell::commands_core::CoreMetadataOutcome::NeedsFrontend => {
+                let mut messages = {
+                    let mut library = self
+                        .library_host()
+                        .ok_or_else(|| Error::new("no_catalog", "No catalog is open"))?;
+                    library
+                        .edit_shown(edit, advance)
+                        .map_err(|e| Error::new("save_failed", e.to_string()))?;
+                    std::mem::take(&mut library.messages)
+                };
+                self.core.messages.absorb(&mut messages);
+                (None, None)
+            }
         };
-        let next = next.map_err(|e| Error::new("save_failed", e.to_string()))?;
-        self.core.messages.absorb(&mut library.messages);
         self.sync_undo();
         // The Library shows the photo made active itself; Develop follows it
         // when the edit advanced or the filter hid the photo open.
-        let next = next.filter(|_| advance || self.module == Module::Develop);
+        let next = next.filter(|_| advance || self.core.module == Module::Develop);
         if let Some(next) = next {
             self.develop_catalog_photo(next);
-            if self.document.catalog_photo != Some(next)
-                && let (Some(library), Some(id)) = (&mut self.library, id)
+            if self.core.document.catalog_photo != Some(next)
+                && let (Some(library), Some(id)) = (&mut self.core.library, id)
             {
                 library.make_active(id);
             }
@@ -892,75 +751,52 @@ impl Editor {
     }
     fn command_module(&mut self, develop: bool) -> Result<Outcome> {
         if develop {
-            if self.module == Module::Develop {
+            if self.core.module == Module::Develop {
                 return Ok(Outcome::Empty);
             }
             let id = self
+                .core
                 .library
                 .as_mut()
                 .and_then(|l| l.selected_or_first())
                 .ok_or_else(|| Error::new("no_document", "Select a photo first"))?;
             self.command_open(PhotoTarget::Id(id))
         } else {
-            if self.library.is_none() {
+            if self.core.library.is_none() {
                 return Err(Error::new("no_catalog", "No catalog is open"));
             }
             if !self.flush() {
                 return Err(Error::new("save_failed", "The edit could not be saved"));
             }
-            self.module = Module::Library;
-            if let Some(library) = &mut self.library {
+            self.core.module = Module::Library;
+            if let Some(mut library) = self.library_host() {
                 library.show_grid();
             }
             Ok(Outcome::Empty)
         }
     }
     fn command_navigate(&mut self, step: i32) -> Result<Outcome> {
-        let library = self
-            .library
-            .as_ref()
-            .ok_or_else(|| Error::new("no_catalog", "No catalog is open"))?;
-        let current = if self.module == Module::Library {
-            library.selected()
-        } else {
-            self.document.catalog_photo
-        };
-        let next = current
-            .and_then(|id| {
-                if self.module == Module::Library {
-                    library.navigate(id, step)
-                } else {
-                    self.develop_step(id, step)
-                }
-            })
-            .ok_or_else(|| Error::new("end_of_list", "No next photo in this direction"))?;
-        if self.module == Module::Library {
-            self.library
-                .as_mut()
-                .expect("checked above")
-                .make_active(next);
-            return Ok(Outcome::Empty);
+        if self.core.module == Module::Library {
+            return self.core.command_navigate_library_core(step);
         }
+        if self.core.library.is_none() {
+            return Err(Error::new("no_catalog", "No catalog is open"));
+        }
+        let next = self
+            .core
+            .document
+            .catalog_photo
+            .and_then(|id| self.develop_step(id, step))
+            .ok_or_else(|| Error::new("end_of_list", "No next photo in this direction"))?;
         self.command_open(PhotoTarget::Id(next))
     }
     fn command_open(&mut self, target: PhotoTarget) -> Result<Outcome> {
+        let id = self.core.resolve_photo_target(target)?;
         let library = self
+            .core
             .library
             .as_ref()
             .ok_or_else(|| Error::new("no_catalog", "No catalog is open"))?;
-        let id = match target {
-            PhotoTarget::Id(id) => id,
-            PhotoTarget::Name(name) => match find_photos(library.session.photos(), &name)[..] {
-                [] => return Err(Error::new("not_found", "No photo matches this name")),
-                [photo] => photo.id,
-                ref many => {
-                    return Err(Error::new(
-                        "ambiguous",
-                        format!("{} photos match; use a catalog ID", many.len()),
-                    ));
-                }
-            },
-        };
         let photo = library
             .photo(id)
             .cloned()
@@ -972,13 +808,13 @@ impl Editor {
             return Err(Error::new("save_failed", "The edit could not be saved"));
         }
         self.develop_catalog_photo(id);
-        if self.module == Module::Library || self.document.catalog_photo != Some(id) {
+        if self.core.module == Module::Library || self.core.document.catalog_photo != Some(id) {
             return Err(Error::new(
                 "open_failed",
                 "The requested photo could not be opened",
             ));
         }
-        if let Some(library) = &mut self.library {
+        if let Some(library) = &mut self.core.library {
             library.reveal(id);
         }
         Ok(Outcome::Opened {
@@ -993,40 +829,6 @@ impl Editor {
 fn lists_photo(p: &Photo, query: &str, captured: Option<&str>) -> bool {
     (query.is_empty() || p.filename.to_lowercase().contains(query))
         && captured.is_none_or(|day| p.captured.starts_with(day))
-}
-
-/// The photos a name stands for: the filename or the path, in any case, with or
-/// without the extension; else the ones whose name contains it. A master wins
-/// over its virtual copies, which share its filename.
-fn find_photos<'a>(photos: &'a [Photo], name: &str) -> Vec<&'a Photo> {
-    let wanted = name.trim().to_lowercase();
-    let by_path = wanted.contains(['/', '\\']);
-    let text = |p: &Photo| {
-        if by_path {
-            p.path.to_string_lossy().to_lowercase()
-        } else {
-            p.filename.to_lowercase()
-        }
-    };
-    let stem = |p: &Photo| {
-        std::path::Path::new(&text(p))
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-    };
-    let pick = |matching: &dyn Fn(&Photo) -> bool| -> Vec<&'a Photo> {
-        let all: Vec<&Photo> = photos.iter().filter(|p| matching(p)).collect();
-        let masters: Vec<&Photo> = all.iter().copied().filter(|p| p.master.is_none()).collect();
-        if masters.is_empty() { all } else { masters }
-    };
-    if wanted.is_empty() {
-        return Vec::new();
-    }
-    let exact = pick(&|p| text(p) == wanted || (!by_path && stem(p).as_deref() == Some(&wanted)));
-    if exact.is_empty() {
-        pick(&|p| text(p).contains(&wanted))
-    } else {
-        exact
-    }
 }
 
 #[cfg(test)]

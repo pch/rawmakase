@@ -1,0 +1,19 @@
+# Allowed dependencies between top-level modules inside `crates/rawmakase-app/src/`,
+# checked by `scripts/deps.py`. Delete a line when the code stops needing it.
+app -> build_info
+app -> catalog_environment
+app -> catalog_session
+app -> diagnostics
+app -> merge_hdr
+app -> merge_pano
+app -> platform
+app -> session
+app -> updates
+catalog_session -> catalog_environment
+catalog_session -> platform
+diagnostics -> build_info
+diagnostics -> updates
+merge_hdr -> build_info
+merge_pano -> build_info
+merge_pano -> merge_hdr
+updates -> build_info
