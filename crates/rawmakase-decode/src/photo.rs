@@ -723,6 +723,34 @@ mod tests {
         }
     }
 
+    /// A RAW has no infrared plane, even a DNG SilverFast wrote: its infrared isn't
+    /// known to be a page of its own, and a DNG's grey or masked pages are pictures
+    /// and transparency.
+    #[test]
+    fn a_dng_from_silverfast_has_no_infrared_plane() {
+        use rawmakase_model::camera_data::Decode;
+        let rgb: Vec<u16> = (0..4 * 2 * 3).map(|i| (300 + i * 97) as u16).collect();
+        let software = b"SilverFast 9.2.9\0".to_vec();
+        let (_dir, dng) = linear_rgb_dng_with(
+            4,
+            2,
+            &rgb,
+            vec![(305, 2, software.len() as u32, software)],
+            "scan.dng",
+        );
+        let lenses = crate::photo::LensProfiles::none();
+        let super::Opened::Raw(raw) = super::open_source(&dng, &lenses, Cancel::NEVER).unwrap()
+        else {
+            panic!("opened as a rendered file");
+        };
+        assert!(!raw.metadata.has_infrared);
+        let image = raw
+            .develop(Decode::Full(Default::default()), Cancel::NEVER)
+            .unwrap();
+        assert!(!image.metadata.has_infrared);
+        assert!(image.infrared.plane().is_none());
+    }
+
     /// An image that is not a mosaic develops at full size in the reduced mode
     /// while it is within the limit, and beyond it (here a limit of 0) at half
     /// size through `Raw::develop`, laid out as every draft is
@@ -1240,6 +1268,59 @@ mod tests {
                 super::source_metadata(&fixtures.join("rotated.heic"), &lenses).is_err(),
                 "HEIC must fail without a system decoder"
             );
+        }
+    }
+
+    /// The header-only metadata Library Sync and Auto Sync read says whether a
+    /// scan has an infrared plane as opening it does: a synthetic SilverFast HDRi
+    /// TIFF (colour, reduced preview, infrared page) and the same scan without the
+    /// infrared page.
+    #[test]
+    fn source_metadata_says_whether_a_scan_has_infrared_as_open_source_does() {
+        use tiff::encoder::{TiffEncoder, colortype};
+        use tiff::tags::Tag;
+        let (w, h) = (6u32, 4u32);
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, infrared: bool| {
+            let path = dir.path().join(name);
+            let mut tiff = TiffEncoder::new(std::fs::File::create(&path).unwrap()).unwrap();
+            let mut colour = tiff.new_image::<colortype::RGB16>(w, h).unwrap();
+            colour
+                .encoder()
+                .write_tag(Tag::Software, "SilverFast 9.2.9")
+                .unwrap();
+            colour
+                .write_data(&vec![20000u16; (w * h * 3) as usize])
+                .unwrap();
+            let mut preview = tiff.new_image::<colortype::RGB16>(w / 2, h / 2).unwrap();
+            preview
+                .encoder()
+                .write_tag(Tag::NewSubfileType, 1u32)
+                .unwrap();
+            preview
+                .write_data(&vec![20000u16; (w * h * 3 / 4) as usize])
+                .unwrap();
+            if infrared {
+                let mut page = tiff.new_image::<colortype::Gray16>(w, h).unwrap();
+                page.encoder().write_tag(Tag::NewSubfileType, 4u32).unwrap();
+                page.write_data(&vec![60000u16; (w * h) as usize]).unwrap();
+            }
+            path
+        };
+        let lenses = crate::photo::LensProfiles::none();
+        for (path, infrared) in [
+            (write("hdri.tif", true), true),
+            (write("hdr.tif", false), false),
+        ] {
+            let opened = super::open_source(&path, &lenses, Cancel::NEVER).unwrap();
+            let meta = super::source_metadata(&path, &lenses).unwrap();
+            assert_eq!(
+                opened.metadata().has_infrared,
+                infrared,
+                "{}",
+                path.display()
+            );
+            assert_eq!(meta.has_infrared, infrared, "{}", path.display());
         }
     }
 

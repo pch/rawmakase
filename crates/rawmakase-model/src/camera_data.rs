@@ -266,7 +266,8 @@ pub struct Metadata {
     pub linear_scan: bool,
     /// The file carries a scanner's infrared scan of the film beside its colour
     /// image, which [`CameraImage::infrared`] holds once decoded: Infrared Dust
-    /// Removal is offered. Read again on open, not saved.
+    /// Removal is offered. Read again on open, and from the page's tags by the
+    /// header-only metadata Library Sync reads; not saved.
     #[serde(skip)]
     pub has_infrared: bool,
     /// The sensor data's mean black, white and maximum (the samples' bit depth's)
