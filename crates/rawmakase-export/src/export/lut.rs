@@ -53,6 +53,9 @@ pub struct ExportedLut {
     pub lut: BakedLut,
     /// Resolved title written into `TITLE` (when non-empty).
     pub title: Option<String>,
+    /// Unexpected lenient-apply warnings (for example, malformed or out-of-range
+    /// XMP settings), distinct from intentionally skipped non-LUT settings.
+    pub warnings: Vec<String>,
     /// Complete Adobe `.cube` 1.0 text ready to write to a file or stream.
     pub cube: String,
 }
@@ -72,17 +75,18 @@ pub fn export_xmp_lut(
 pub fn export_preset_lut(preset: &Preset, options: &LutExportOptions) -> Result<ExportedLut> {
     let metadata = canonical_rendered_metadata();
     let base = Recipe::for_rendered(&metadata);
-    let (sanitized, mut xmp_skipped) = prepare_preset_for_lut(preset);
+    let (sanitized, xmp_skipped) = prepare_preset_for_lut(preset);
 
     let (recipe, lenient_warnings) =
         sanitized.apply_lenient(&base, &metadata, &[], None, &Handle::none())?;
 
+    let mut warnings = Vec::new();
     for warning in lenient_warnings {
         // Kelvin WB is already reported concisely by `prepare_preset_for_lut`.
         if warning == "Temperature in Kelvin applies to RAW files only" {
             continue;
         }
-        push_unique(&mut xmp_skipped, warning);
+        push_unique(&mut warnings, warning);
     }
 
     let mut baked = bake_lut(&recipe, options.size)?;
@@ -90,6 +94,9 @@ pub fn export_preset_lut(preset: &Preset, options: &LutExportOptions) -> Result<
     baked.skipped = xmp_skipped;
     for item in recipe_skipped {
         push_unique(&mut baked.skipped, item);
+    }
+    for warning in &warnings {
+        baked.notes.push(format!("Warning: {warning}"));
     }
 
     let title = options
@@ -105,6 +112,7 @@ pub fn export_preset_lut(preset: &Preset, options: &LutExportOptions) -> Result<
     Ok(ExportedLut {
         lut: baked,
         title,
+        warnings,
         cube,
     })
 }
@@ -120,6 +128,29 @@ fn prepare_preset_for_lut(preset: &Preset) -> (Preset, Vec<String>) {
     // Remove blank attributes (e.g. `crs:Exposure2012=""` from template exports) so
     // `Preset::apply_lenient` does not fail an entire stage on an unset field.
     clean.settings.retain(|_, v| !v.trim().is_empty());
+
+    // Strip spatial detail keys that live inside the Basic stage before `apply_lenient`,
+    // so an out-of-range sharpening or noise value cannot roll back Exposure, Contrast,
+    // Highlights, Shadows, Whites, Blacks, Saturation or Vibrance.
+    for (key, label) in [
+        ("Sharpness", "Sharpness"),
+        ("LuminanceSmoothing", "LuminanceSmoothing"),
+        ("ColorNoiseReduction", "ColorNoiseReduction"),
+        ("RAWmakaseAiDenoise", "AI Denoise"),
+    ] {
+        if let Some(raw) = clean.settings.remove(key) {
+            if let Ok(v) = raw.trim().parse::<f32>()
+                && v != 0.
+            {
+                push_unique(&mut skipped, format!("{label} ({v:.0})"));
+            } else if raw.trim().parse::<f32>().is_err() {
+                push_unique(&mut skipped, label.to_string());
+            }
+        }
+    }
+    for key in ["SharpenRadius", "SharpenDetail", "SharpenEdgeMasking"] {
+        clean.settings.remove(key);
+    }
 
     // CameraProfile: a rendered sRGB LUT uses the Embedded profile, not RAW camera DCPs.
     if let Some(profile) = clean.settings.remove("CameraProfile") {
@@ -188,7 +219,15 @@ fn prepare_preset_for_lut(preset: &Preset) -> (Preset, Vec<String>) {
         push_unique(&mut skipped, "WhiteBalance Auto (photo-dependent)".into());
         clean.settings.remove("WhiteBalance");
     }
-    if is_true_flag(&clean.settings, "AutoTone") && !clean.settings.contains_key("Exposure2012") {
+    // Lightroom catalogs store `-999999` placeholders in tone keys when AutoTone is
+    // enabled but not yet measured.
+    let exposure_measured = clean.settings.get("Exposure2012").is_some_and(|v| {
+        v.trim()
+            .parse::<f32>()
+            .ok()
+            .is_some_and(|n| n.is_finite() && n != -999999.)
+    });
+    if is_true_flag(&clean.settings, "AutoTone") && !exposure_measured {
         push_unique(&mut skipped, "AutoTone (photo-dependent)".into());
         clean.settings.remove("AutoTone");
     }
@@ -432,6 +471,98 @@ mod tests {
         )?;
         let last = 8.0_f32;
         assert_eq!(exported.lut.at(7, 1, 1), [7. / last, 1. / last, 1. / last]);
+        Ok(())
+    }
+
+    #[test]
+    fn newline_in_xmp_profile_cannot_inject_cube_keywords() -> Result<()> {
+        let xml = xmp_doc(
+            r#"crs:CameraProfile="Evil&#10;LUT_3D_SIZE 2&#10;0 0 0""#,
+            "",
+        );
+        let exported = export_xmp_lut(
+            Path::new("crafted.xmp"),
+            &xml,
+            &LutExportOptions {
+                size: 5,
+                title: None,
+            },
+        )?;
+        let lut_size_lines: Vec<&str> = exported
+            .cube
+            .lines()
+            .filter(|l| l.trim_start().starts_with("LUT_3D_SIZE"))
+            .collect();
+        assert_eq!(lut_size_lines, vec!["LUT_3D_SIZE 5"]);
+        let data_lines: Vec<&str> = exported
+            .cube
+            .lines()
+            .filter(|l| {
+                let t = l.trim();
+                !t.is_empty()
+                    && !t.starts_with('#')
+                    && !t.starts_with("TITLE")
+                    && !t.starts_with("LUT_3D_SIZE")
+                    && !t.starts_with("DOMAIN_")
+            })
+            .collect();
+        assert_eq!(data_lines.len(), 5 * 5 * 5);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_spatial_detail_key_does_not_roll_back_basic_tone_settings() -> Result<()> {
+        let xml = xmp_doc(
+            r#"crs:Contrast2012="40" crs:SharpenRadius="99" crs:Sharpness="50""#,
+            "",
+        );
+        let exported = export_xmp_lut(
+            Path::new("bad_sharpen.xmp"),
+            &xml,
+            &LutExportOptions {
+                size: 9,
+                title: None,
+            },
+        )?;
+        assert!(exported.warnings.is_empty(), "{:?}", exported.warnings);
+        assert!(
+            exported.lut.skipped.iter().any(|s| s.contains("Sharpness")),
+            "{:?}",
+            exported.lut.skipped
+        );
+        // Contrast +40 must still darken shadows (node 2/8 = 0.25) and lift highlights.
+        let shadow = exported.lut.at(2, 2, 2);
+        assert!(
+            shadow[0] < 0.23,
+            "Contrast +40 should survive invalid SharpenRadius: {shadow:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unmeasured_auto_tone_placeholder_is_reported_as_skipped() -> Result<()> {
+        let xml = xmp_doc(
+            r#"crs:AutoTone="True" crs:Exposure2012="-999999" crs:Contrast2012="-999999""#,
+            "",
+        );
+        let exported = export_xmp_lut(
+            Path::new("auto_tone.xmp"),
+            &xml,
+            &LutExportOptions {
+                size: 5,
+                title: None,
+            },
+        )?;
+        assert!(
+            exported
+                .lut
+                .skipped
+                .iter()
+                .any(|s| s.contains("AutoTone (photo-dependent)")),
+            "{:?}",
+            exported.lut.skipped
+        );
+        assert!(exported.cube.contains("AutoTone (photo-dependent)"));
         Ok(())
     }
 }

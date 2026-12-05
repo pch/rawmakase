@@ -379,11 +379,13 @@ fn install_model_pack(
 
 /// `export-lut`: parses a Lightroom `.xmp` preset (from a file path or stdin when
 /// `input` is `-`) and writes a standard Adobe `.cube` 3D LUT (to `output`, or to
-/// `stdout` when `output` is omitted or `-`).
+/// `stdout` when `output` is omitted or `-`). Any unexpected lenient-apply warnings
+/// are written to `stderr`.
 pub fn export_lut(
     options: &ExportLut,
     stdin: &mut dyn std::io::Read,
     stdout: &mut dyn std::io::Write,
+    stderr: &mut dyn std::io::Write,
 ) -> Result<()> {
     let xmp_text = if options.input.as_os_str() == "-" {
         let mut buf = String::new();
@@ -405,6 +407,10 @@ pub fn export_lut(
         },
     )?;
 
+    for warning in &exported.warnings {
+        writeln!(stderr, "Warning: {warning}")?;
+    }
+
     match options.output.as_deref() {
         None => {
             stdout
@@ -417,18 +423,17 @@ pub fn export_lut(
                 .context("Failed to write .cube LUT to stdout")?;
         }
         Some(path) => {
-            let parent = path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."));
-            let mut tmp = tempfile::NamedTempFile::new_in(parent).with_context(|| {
-                format!("Failed to create temporary file in {}", parent.display())
-            })?;
-            std::io::Write::write_all(&mut tmp, exported.cube.as_bytes())
-                .with_context(|| format!("Failed to write .cube LUT to {}", path.display()))?;
-            tmp.persist(path)
-                .map_err(|e| e.error)
-                .with_context(|| format!("Failed to save .cube LUT to {}", path.display()))?;
+            rawmakase_model::storage::write_atomic(
+                path,
+                rawmakase_model::storage::Replace::Overwrite,
+                |tmp| {
+                    std::io::Write::write_all(tmp, exported.cube.as_bytes()).with_context(
+                        || format!("Failed to write .cube LUT to {}", path.display()),
+                    )?;
+                    Ok(())
+                },
+            )
+            .with_context(|| format!("Failed to save .cube LUT to {}", path.display()))?;
         }
     }
     Ok(())
@@ -640,7 +645,9 @@ mod tests {
         };
         let mut cursor = std::io::Cursor::new(xmp.as_bytes());
         let mut out = Vec::new();
-        export_lut(&options, &mut cursor, &mut out).unwrap();
+        let mut err = Vec::new();
+        export_lut(&options, &mut cursor, &mut out, &mut err).unwrap();
+        assert!(err.is_empty());
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("TITLE \"Stdin Preset\"\n"));
         assert!(text.contains("LUT_3D_SIZE 9\n"));
@@ -674,8 +681,10 @@ mod tests {
         };
         let mut empty = std::io::empty();
         let mut out = Vec::new();
-        export_lut(&options, &mut empty, &mut out).unwrap();
+        let mut err = Vec::new();
+        export_lut(&options, &mut empty, &mut out, &mut err).unwrap();
         assert!(out.is_empty());
+        assert!(err.is_empty());
         let written = std::fs::read_to_string(&output).unwrap();
         assert!(written.contains("TITLE \"Custom Title\"\n"));
         assert!(written.contains("LUT_3D_SIZE 5\n"));

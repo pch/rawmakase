@@ -138,7 +138,7 @@ impl FlatTone {
 /// smooth 64×64 neutral sRGB ramp spanning `[0, 1]` through `scene_from_rendered`
 /// with faint deterministic photographic micro-variation so the rule's texture
 /// descriptors stay inside their training range (a flat maximum is degenerate for
-/// Camera Raw). Cached at Exposure 0; non-zero Exposure scales the cached base.
+/// Camera Raw). Cached at Exposure 0; non-zero Exposure builds a map scaled by `2^exposure`.
 fn canonical_rendered_map_base(exposure: f32) -> std::sync::Arc<MapBase> {
     use std::sync::{Arc, OnceLock};
 

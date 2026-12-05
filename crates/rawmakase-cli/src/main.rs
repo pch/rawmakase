@@ -225,7 +225,8 @@ fn main() -> Result<()> {
     if let Command::ExportLut(options) = &args.command {
         let mut stdin = std::io::stdin().lock();
         let mut stdout = std::io::stdout().lock();
-        return rawmakase_cli::commands::export_lut(options, &mut stdin, &mut stdout);
+        let mut stderr = std::io::stderr().lock();
+        return rawmakase_cli::commands::export_lut(options, &mut stdin, &mut stdout, &mut stderr);
     }
     let libraries = &rawmakase_cli::environment::libraries();
     let mut out = std::io::stdout();

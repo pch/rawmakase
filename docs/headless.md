@@ -31,6 +31,9 @@ Commands in `rawmakase-cli`:
   developing the photo.
 - `thumbnail` — write an upright thumbnail from an embedded preview or rendered
   image without developing.
+- `export-lut` (`<INPUT> [OUTPUT] --size 33 --title ...`) — bake a Lightroom
+  `.xmp` preset (file or `-` for stdin) into a standard Adobe `.cube` 3D LUT over
+  sRGB `[0, 1]` using the rendered-file color/tone pipeline.
 - `serve` and `worker` — render jobs sent as JSON over HTTP, or as JSON lines
   on stdin, writing to local folders or S3 ([Server mode](#server-mode)).
 
