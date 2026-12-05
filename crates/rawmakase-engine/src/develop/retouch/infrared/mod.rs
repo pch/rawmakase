@@ -146,7 +146,7 @@ pub fn found(image: &CameraImage, dust: &InfraredDust) -> Option<Arc<Found>> {
 /// What a render of `dust` on `image` heals by, for keeping what was made from
 /// the healed image: the threshold's bits while the removal is on and `image` has
 /// a plane on its own grid, else `None`, which renders `image` as it is.
-pub(crate) fn applies(image: &CameraImage, dust: &InfraredDust) -> Option<u32> {
+pub fn applies(image: &CameraImage, dust: &InfraredDust) -> Option<u32> {
     (dust.enabled && plane_of(image).is_some()).then(|| dust.threshold().to_bits())
 }
 

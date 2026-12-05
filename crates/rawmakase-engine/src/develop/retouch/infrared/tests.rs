@@ -144,6 +144,8 @@ impl Film {
                 height: h,
                 wb: [1.; 3],
                 daylight_wb: [1.; 3],
+                matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
                 has_infrared: plane.is_some(),
                 ..Default::default()
             },
@@ -696,4 +698,72 @@ fn the_gpu_export_heals_as_the_cpu_does() {
     assert_eq!(gpu_renders, 1, "rendered on the CPU");
     assert!((gpu - 1.).abs() < 0.04, "the GPU healed to {gpu}");
     assert!((gpu - cpu).abs() < 0.01, "GPU {gpu}, CPU {cpu}");
+}
+
+/// A large scan with its dust healed, and the same with the removal off, for
+/// what reduces it before it renders.
+fn large_speckled() -> (Arc<CameraImage>, Recipe, Recipe) {
+    let film = Film {
+        width: 1400,
+        height: 1000,
+        ..Film::default()
+    };
+    let photo = film.photo(&[Mark::Speck([700, 500], 6, 0.3)], Plane::Own);
+    let on = Recipe {
+        infrared_dust: ON,
+        ..Recipe::for_rendered(&photo.metadata)
+    };
+    let off = Recipe::for_rendered(&photo.metadata);
+    (photo, on, off)
+}
+
+/// The Tone Curve's histogram of a scan larger than its reduced copy measures the
+/// healed scan: the copy is reduced from the healed image, the plane being the
+/// full-size photo's alone.
+#[test]
+fn the_tone_curves_histogram_measures_the_healed_scan() {
+    let (photo, on, off) = large_speckled();
+    let histogram = |r: &Recipe| {
+        crate::develop::quality::curve_input_histogram(
+            &photo,
+            &r.checked().unwrap(),
+            None,
+            512,
+            Cancel::NEVER,
+        )
+        .unwrap()
+    };
+    assert_ne!(histogram(&on), histogram(&off));
+    let healed = {
+        let recovered = recovered(&photo);
+        let image = cleaned(&recovered, &ON, Cancel::NEVER).unwrap();
+        let mut image = (*image).clone();
+        image.infrared = Default::default();
+        image
+    };
+    let from_healed = crate::develop::quality::curve_input_histogram(
+        &healed,
+        &on.checked().unwrap(),
+        None,
+        512,
+        Cancel::NEVER,
+    )
+    .unwrap();
+    assert_eq!(histogram(&on), from_healed);
+}
+
+/// A selection model is given the scan healed as the edit asks, as AI Remove is.
+#[test]
+fn a_selection_model_is_given_the_healed_scan() {
+    let (photo, on, off) = large_speckled();
+    let input =
+        |r: &Recipe| crate::develop::masks::selection_input(&photo, r, Cancel::NEVER).unwrap();
+    let (healed, dusty) = (input(&on), input(&off));
+    let (w, h) = (healed.width as usize, healed.height as usize);
+    let (healed, dusty) = (
+        darkness(&healed, w / 2, h / 2, w / 10),
+        darkness(&dusty, w / 2, h / 2, w / 10),
+    );
+    assert!(dusty < 0.9, "the dust shows with the removal off ({dusty})");
+    assert!((healed - 1.).abs() < 0.04, "healed to {healed}");
 }
