@@ -416,6 +416,66 @@ impl Analysis {
     }
 }
 
+/// The result of segmenting a prompt: the chosen mask's coverage, plus which
+/// distinct scope (`candidate` of `candidates`, ordered smallest to largest)
+/// was returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentResult {
+    pub coverage: Coverage,
+    /// Index of this mask in the area-ordered candidates (`0..candidates`), or
+    /// `0` when empty.
+    pub candidate: usize,
+    /// Number of distinct non-empty candidates SAM 2 offered (`0..=3`).
+    pub candidates: usize,
+}
+
+/// All distinct unrefined candidate masks returned by a single SAM 2 decoder
+/// run, ordered from tightest to broadest, so switching scopes or tweaking edge
+/// controls reuses the cached decoder output without invoking ONNX again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawCandidates {
+    width: usize,
+    height: usize,
+    candidates: Vec<Coverage>,
+    default: usize,
+}
+
+impl RawCandidates {
+    /// Selects `candidate` (clamped to `0..len()`), or the highest-scoring
+    /// candidate when `None`. Returns all-zero coverage with `candidates == 0`
+    /// when no object was found.
+    pub fn pick(&self, candidate: Option<usize>) -> SegmentResult {
+        let total = self.candidates.len();
+        if total == 0 {
+            return SegmentResult {
+                coverage: Coverage {
+                    width: self.width,
+                    height: self.height,
+                    data: vec![0; self.width * self.height],
+                },
+                candidate: 0,
+                candidates: 0,
+            };
+        }
+        let chosen = candidate.map_or(self.default, |i| i.min(total - 1));
+        SegmentResult {
+            coverage: self.candidates[chosen].clone(),
+            candidate: chosen,
+            candidates: total,
+        }
+    }
+
+    /// Number of distinct non-empty candidates (`0..=3`).
+    pub fn len(&self) -> usize {
+        self.candidates.len()
+    }
+
+    /// Whether no object was found (`len() == 0`).
+    pub fn is_empty(&self) -> bool {
+        self.candidates.is_empty()
+    }
+}
+
 /// The decoder's answer to one prompt.
 struct Decoded {
     /// Three candidate masks' logits, one after the other.
@@ -483,6 +543,54 @@ impl Session {
         self.decoder.segment(embedding, prompt, cancel)
     }
 
+    /// [`Decoder::segment_candidate`] by this session's decoder.
+    pub fn segment_candidate(
+        &mut self,
+        embedding: &Embedding,
+        prompt: &Prompt,
+        candidate: Option<usize>,
+        cancel: Cancel<'_>,
+    ) -> Result<SegmentResult, InferenceError> {
+        self.decoder
+            .segment_candidate(embedding, prompt, candidate, cancel)
+    }
+
+    /// [`Decoder::segment_candidate_raw`] by this session's decoder.
+    pub fn segment_candidate_raw(
+        &mut self,
+        embedding: &Embedding,
+        prompt: &Prompt,
+        candidate: Option<usize>,
+        cancel: Cancel<'_>,
+    ) -> Result<SegmentResult, InferenceError> {
+        self.decoder
+            .segment_candidate_raw(embedding, prompt, candidate, cancel)
+    }
+
+    /// [`Decoder::segment_raw_candidates`] by this session's decoder.
+    pub fn segment_raw_candidates(
+        &mut self,
+        embedding: &Embedding,
+        prompt: &Prompt,
+        cancel: Cancel<'_>,
+    ) -> Result<RawCandidates, InferenceError> {
+        self.decoder
+            .segment_raw_candidates(embedding, prompt, cancel)
+    }
+
+    /// [`Decoder::segment_candidate_with_edge`] by this session's decoder.
+    pub fn segment_candidate_with_edge(
+        &mut self,
+        embedding: &Embedding,
+        prompt: &Prompt,
+        candidate: Option<usize>,
+        edge: crate::refine::EdgeOptions,
+        cancel: Cancel<'_>,
+    ) -> Result<SegmentResult, InferenceError> {
+        self.decoder
+            .segment_candidate_with_edge(embedding, prompt, candidate, edge, cancel)
+    }
+
     /// [`Decoder::analyze_from`] by this session's decoder.
     pub fn analyze_from(
         &mut self,
@@ -526,25 +634,121 @@ impl Decoder {
         prompt: &Prompt,
         cancel: Cancel<'_>,
     ) -> Result<Coverage, InferenceError> {
+        Ok(self
+            .segment_candidate(embedding, prompt, None, cancel)?
+            .coverage)
+    }
+
+    /// Like [`Decoder::segment`], returning a specific scope (`candidate`, ordered
+    /// smallest to largest among the distinct non-empty candidates SAM 2 offered)
+    /// when `candidate` is `Some`, or the highest-scoring candidate when `None`.
+    pub fn segment_candidate(
+        &mut self,
+        embedding: &Embedding,
+        prompt: &Prompt,
+        candidate: Option<usize>,
+        cancel: Cancel<'_>,
+    ) -> Result<SegmentResult, InferenceError> {
+        self.segment_candidate_with_edge(
+            embedding,
+            prompt,
+            candidate,
+            crate::refine::EdgeOptions::default(),
+            cancel,
+        )
+    }
+
+    /// Like [`Decoder::segment_candidate`], returning the resampled coverage
+    /// *before* photo-guided edge refinement so callers can re-apply
+    /// [`crate::refine::refine_with`] cheaply when only edge controls change.
+    pub fn segment_candidate_raw(
+        &mut self,
+        embedding: &Embedding,
+        prompt: &Prompt,
+        candidate: Option<usize>,
+        cancel: Cancel<'_>,
+    ) -> Result<SegmentResult, InferenceError> {
         let decoded = self.decode(embedding, prompt, cancel)?;
         let (width, height) = process::output_size(&embedding.image);
         if decoded.object < 0.0 {
-            return Ok(Coverage {
-                width,
-                height,
-                data: vec![0; width * height],
+            return Ok(SegmentResult {
+                coverage: Coverage {
+                    width,
+                    height,
+                    data: vec![0; width * height],
+                },
+                candidate: 0,
+                candidates: 0,
             });
         }
         let side = self.spec.mask_size;
-        let best = decoded.best();
-        let mut coverage = process::postprocess(
-            &decoded.logits[best * side * side..(best + 1) * side * side],
+        let (raw_index, chosen, total) = decoded.pick(side, candidate);
+        let coverage = process::postprocess(
+            &decoded.logits[raw_index * side * side..(raw_index + 1) * side * side],
             &self.spec,
             width,
             height,
         )?;
-        crate::refine::refine(&mut coverage, &embedding.image);
-        Ok(coverage)
+        Ok(SegmentResult {
+            coverage,
+            candidate: chosen,
+            candidates: total,
+        })
+    }
+
+    /// Runs SAM 2's decoder once and returns all distinct non-empty candidates
+    /// before edge refinement, ordered tightest to broadest, so callers can
+    /// switch scopes or re-apply edge refinement without invoking ONNX again.
+    pub fn segment_raw_candidates(
+        &mut self,
+        embedding: &Embedding,
+        prompt: &Prompt,
+        cancel: Cancel<'_>,
+    ) -> Result<RawCandidates, InferenceError> {
+        let decoded = self.decode(embedding, prompt, cancel)?;
+        let (width, height) = process::output_size(&embedding.image);
+        if decoded.object < 0.0 {
+            return Ok(RawCandidates {
+                width,
+                height,
+                candidates: Vec::new(),
+                default: 0,
+            });
+        }
+        let side = self.spec.mask_size;
+        let (raw_indices, default) = decoded.distinct(side);
+        let mut candidates = Vec::with_capacity(raw_indices.len());
+        for raw_index in raw_indices {
+            let coverage = process::postprocess(
+                &decoded.logits[raw_index * side * side..(raw_index + 1) * side * side],
+                &self.spec,
+                width,
+                height,
+            )?;
+            candidates.push(coverage);
+        }
+        Ok(RawCandidates {
+            width,
+            height,
+            candidates,
+            default,
+        })
+    }
+
+    /// Like [`Decoder::segment_candidate`], refining the mask edge with `edge`.
+    pub fn segment_candidate_with_edge(
+        &mut self,
+        embedding: &Embedding,
+        prompt: &Prompt,
+        candidate: Option<usize>,
+        edge: crate::refine::EdgeOptions,
+        cancel: Cancel<'_>,
+    ) -> Result<SegmentResult, InferenceError> {
+        let mut result = self.segment_candidate_raw(embedding, prompt, candidate, cancel)?;
+        if result.candidates > 0 {
+            crate::refine::refine_with(&mut result.coverage, &embedding.image, edge);
+        }
+        Ok(result)
     }
 
     /// [`Session::analyze`] from an embedding and the panoptic model's labels made
@@ -672,12 +876,69 @@ impl Decoder {
     }
 }
 
+/// Masks with IoU at or above this threshold are treated as the same scope and
+/// deduplicated so stepping between candidates always changes the selection.
+const CANDIDATE_DEDUP_IOU: f32 = 0.92;
+
 impl Decoded {
     /// The candidate the model rates highest.
     fn best(&self) -> usize {
         (0..3)
             .max_by(|a, b| self.scores[*a].total_cmp(&self.scores[*b]))
             .unwrap_or(0)
+    }
+
+    /// Distinct non-empty candidate raw indices ordered by mask area ascending
+    /// (tightest to broadest), plus the position of the highest-scoring one.
+    fn distinct(&self, side: usize) -> (Vec<usize>, usize) {
+        let plane = side * side;
+        let mut by_score: Vec<(usize, Vec<bool>, usize)> = (0..3)
+            .filter_map(|k| {
+                let mask: Vec<bool> = self.logits[k * plane..(k + 1) * plane]
+                    .iter()
+                    .map(|l| *l > 0.0)
+                    .collect();
+                let area = mask.iter().filter(|&&v| v).count();
+                (area > 0).then_some((k, mask, area))
+            })
+            .collect();
+        if by_score.is_empty() {
+            return (Vec::new(), 0);
+        }
+        // Keep the higher-scoring mask whenever two candidates are near-identical.
+        by_score.sort_by(|a, b| self.scores[b.0].total_cmp(&self.scores[a.0]));
+        let mut distinct: Vec<(usize, Vec<bool>, usize)> = Vec::with_capacity(3);
+        for item in by_score {
+            if distinct
+                .iter()
+                .all(|kept| auto::iou(&item.1, &kept.1) < CANDIDATE_DEDUP_IOU)
+            {
+                distinct.push(item);
+            }
+        }
+        // Order smallest to largest so stepping left/right means tighter/broader.
+        distinct.sort_by(|a, b| {
+            a.2.cmp(&b.2)
+                .then_with(|| self.scores[b.0].total_cmp(&self.scores[a.0]))
+        });
+        let total = distinct.len();
+        let best = (0..total)
+            .max_by(|&a, &b| self.scores[distinct[a].0].total_cmp(&self.scores[distinct[b].0]))
+            .unwrap_or(0);
+        (distinct.into_iter().map(|(k, _, _)| k).collect(), best)
+    }
+
+    /// Distinct non-empty candidates ordered by mask area ascending (tightest to
+    /// broadest), returning `(raw_mask_index, chosen_position, total_distinct)`.
+    /// When `requested` is `None`, picks the highest-scoring candidate.
+    fn pick(&self, side: usize, requested: Option<usize>) -> (usize, usize, usize) {
+        let (indices, best) = self.distinct(side);
+        let total = indices.len();
+        if total == 0 {
+            return (self.best(), 0, 0);
+        }
+        let chosen = requested.map_or(best, |i| i.min(total - 1));
+        (indices[chosen], chosen, total)
     }
 }
 
@@ -902,5 +1163,37 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         assert!(sky.is_ok());
         assert!(subject.is_err());
+    }
+
+    #[test]
+    fn decoded_pick_orders_by_area_and_deduplicates_near_identical_masks() {
+        let side = 4;
+        let plane = side * side;
+        let plane_with = |ones: usize| -> Vec<f32> {
+            (0..plane)
+                .map(|i| if i < ones { 2.0 } else { -2.0 })
+                .collect()
+        };
+        // Three distinct sizes: raw 0 = large (12 px), raw 1 = small (2 px), raw 2 = medium (6 px).
+        // Highest score is raw 2 (medium).
+        let decoded = Decoded {
+            logits: [plane_with(12), plane_with(2), plane_with(6)].concat(),
+            scores: vec![0.7, 0.8, 0.95],
+            object: 1.0,
+        };
+        // Default picks highest score (raw 2), which sits at index 1 of 3 when sorted by area.
+        assert_eq!(decoded.pick(side, None), (2, 1, 3));
+        assert_eq!(decoded.pick(side, Some(0)), (1, 0, 3)); // tightest
+        assert_eq!(decoded.pick(side, Some(2)), (0, 2, 3)); // broadest
+        assert_eq!(decoded.pick(side, Some(9)), (0, 2, 3)); // clamped
+
+        // Two identical large masks collapse into one, leaving 2 distinct scopes.
+        let dup = Decoded {
+            logits: [plane_with(12), plane_with(2), plane_with(12)].concat(),
+            scores: vec![0.9, 0.8, 0.7],
+            object: 1.0,
+        };
+        assert_eq!(dup.pick(side, None), (0, 1, 2));
+        assert_eq!(dup.pick(side, Some(0)), (1, 0, 2));
     }
 }

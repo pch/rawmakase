@@ -10,7 +10,7 @@ api = 2
 authors = ["RAWmakase"]
 license = "MIT"
 repository = "https://github.com/pch/rawmakase"
-description = "Select Subject, Sky and Background: masks found by the selection models, on this computer or on a remote worker."
+description = "Select Subject, Sky, Background and Objects: masks found by the selection models, on this computer or on a remote worker."
 
 [program]
 path = "rawmakase-ai-masks"
@@ -28,6 +28,16 @@ name = "Subject"
 [[mask-generator.tile]]
 name = "Background"
 invert = true
+
+# Object: anything on the photo, picked with clicks and boxes. It runs
+# Subject's selection models, so it shares their download. Its masks record
+# "rawmakase.ai-masks/object".
+[[mask-generator]]
+id = "object"
+input = ["prompt"]
+prompt-hint = "Click an object on the photo, or drag a box around it"
+[[mask-generator.tile]]
+name = "Object"
 
 [[mask-generator]]
 id = "sky"

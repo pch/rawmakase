@@ -239,15 +239,20 @@ default crop, before lens correction, Transform and crop), normalised to
 
 Every coordinate is finite and in [0, 1], a box is ordered and not empty, and
 there are at most 32 clicks (`MAX_CLICKS`). There is no minimum box size: the
-app ignores a drag under 1% of the photo as a gesture, but a box it derives,
+app ignores a drag under 0.2% of the photo as a gesture, but a box it derives,
 such as a mask's extent, may be thinner.
 
-Mask generators take `prompt`: a click adds a positive point and an
-Alt-click a negative one, a drag draws a box and starts over without the
-clicks, and a negative first click while refining a mask takes the mask's
-extent as the box. The whole prompt is sent after each change; input made
-while a request runs is ignored, not queued. Done, Escape, another photo or
-switching to another tool ends aiming. Commands take every kind but `brush`,
+Mask generators take `prompt`, and each prompt describes one object.
+Picking is in parts: a click or a drag starts a part's prompt (replacing the
+parts so far, or beside them with Shift); in Deselect, or with Alt, a click
+or a drag is a part whose coverage the app takes out of the parts before it.
+The app keeps what the parts select together as one component. A tile waits for its first part; a
+component made by a generator that takes `prompt` and not `none` is picked
+whenever it is selected, its separate patches becoming parts whose prompt is
+their box. The part's whole prompt is sent after each change; input made
+while a request runs is ignored, not queued. Selecting another mask or
+component, another photo or another tool ends picking, and Escape stops a
+tile still waiting. Commands take every kind but `brush`,
 which isn't collected yet, as the [manifest](manifest.md#viewer-input-for-commands)
 describes.
 
@@ -365,6 +370,10 @@ Asks a [mask generator](manifest.md#mask-generator) for a mask's coverage:
   2: a mask generator's manifest declares `api = 2`.
 - `image_key` is the app's digest of the image's size, pixels and rendering, so
   the program can keep its analysis of a photo without hashing.
+- `edge` is optional edge refinement for the operation: `mode` (`"crisp"` or
+  `"soft"`), `shift` (`-1.0..=1.0`, contracting or expanding before edge
+  snapping) and `feather` (`0.0..=1.0`, softening the refined boundary). Omitted
+  when at defaults.
 
 The SDK refuses a request whose input or buffers don't pass their checks,
 don't fit together, or don't map (a handle missing, smaller than its

@@ -309,6 +309,7 @@ fn dragging_a_mask_pin_moves_the_mask() {
             ..Default::default()
         });
     });
+    editor.select_mask(Some(0), Some(0));
     frame(&mut editor, vec![]);
     let steps = editor.core.document.edit.history().steps().0.len();
     // Over the pin, the mask's overlay shows though Show Overlay is off; it goes when
@@ -975,6 +976,7 @@ fn shots_of_radial_mask_outside_zoomed_out_photo() {
             },
             None,
         );
+    harness.hover_at(egui::Pos2::new(360., 240.));
     harness.run_steps(4);
     let image = harness.render().expect("wgpu could not draw the shot");
     std::fs::create_dir_all(&dir).expect("the shots folder");
@@ -1317,7 +1319,8 @@ fn no_drag_starts_in_the_frame_a_waiting_gradient_is_dropped() {
     let pin = Pos2::new(100., 100.);
     let ctx = egui::Context::default();
     let mut editor = masking_on_photo(&ctx, vec![a.clone(), brush_mask("B"), brush_mask("C")]);
-    // Control: with none selected, a drag from there moves A.
+    // Control: with A selected, a drag from there moves A.
+    editor.select_mask(Some(0), Some(0));
     photo_frame(
         &mut editor,
         vec![egui::Event::PointerMoved(pin), primary(pin, true)],
@@ -1342,8 +1345,11 @@ fn no_drag_starts_in_the_frame_a_waiting_gradient_is_dropped() {
     editor.undo();
     let restored = editor.core.document.edit.recipe().masks.clone();
     assert_eq!(restored, [a, brush_mask("B"), brush_mask("C")]);
-    drag_on_from(&mut editor, pin);
     assert_eq!(editor.selected_mask(), None, "deselected");
+    // Select A while the spent press is still held so A's pin is live; the
+    // held press must still drag nothing.
+    editor.select_mask(Some(0), Some(0));
+    drag_on_from(&mut editor, pin);
     assert_eq!(
         editor.core.document.edit.recipe().masks,
         restored,
@@ -1429,7 +1435,8 @@ fn a_press_held_through_the_undo_that_drops_its_gradient_drags_nothing() {
         "A is left as it was"
     );
     assert_eq!(editor.core.document.edit.history().steps().0.len(), steps);
-    // The next press is the user's own: a drag from the pin moves A.
+    // The next press is the user's own: with A selected, a drag from the pin moves A.
+    editor.select_mask(Some(0), Some(0));
     photo_frame(
         &mut editor,
         vec![egui::Event::PointerMoved(pin), primary(pin, true)],
@@ -1644,6 +1651,7 @@ fn the_press_after_a_spent_one_drags_even_in_the_same_frame() {
         gradient_a(),
         "undone"
     );
+    editor.select_mask(Some(0), Some(0));
     photo_frame(&mut editor, vec![primary(PIN, false), primary(PIN, true)]);
     drag_on_from(&mut editor, PIN);
     assert_ne!(
@@ -1680,6 +1688,7 @@ fn the_press_after_a_spent_one_let_go_outside_masking_drags() {
     photo_frame(&mut editor, vec![primary(away, false)]);
     assert!(!editor.view.zoom.on);
     editor.view.set_tool(Tool::Mask);
+    editor.select_mask(Some(0), Some(0));
     photo_frame(
         &mut editor,
         vec![egui::Event::PointerMoved(PIN), primary(PIN, true)],
@@ -1793,6 +1802,7 @@ fn a_press_in_the_frame_of_the_key_that_drops_its_gradient_drags_nothing() {
             "{what}: A is left as it was"
         );
         // The next press is the user's own.
+        editor.select_mask(Some(0), Some(0));
         photo_frame(
             &mut editor,
             vec![egui::Event::PointerMoved(PIN), primary(PIN, true)],
@@ -2779,6 +2789,104 @@ fn escape_mid_box_drag_for_waiting_color_range_ends_the_drag() {
     assert!(editor.view.masking.box_source.is_none());
 }
 
+/// Shift+Escape while dragging a box, with a message shown, dismisses the
+/// message, which takes the key before the photo reads it; the drag egui
+/// stopped for the Escape still samples nothing when the button is let go.
+#[test]
+fn an_escape_taken_before_the_photo_still_ends_a_box_drag() {
+    // Let go later, or in the same frame as the Escape.
+    for same_frame in [false, true] {
+        escape_taken_before_the_photo(same_frame);
+    }
+}
+fn escape_taken_before_the_photo(same_frame: bool) {
+    use crate::app::develop::tools::mask_tool::Kind;
+    let ctx = egui::Context::default();
+    let mut editor = masking_on(&ctx, striped_photo(), striped_metadata(), vec![]);
+    in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Color, None));
+    let (a, b) = (Pos2::new(40., 30.), Pos2::new(160., 60.));
+    photo_frame(&mut editor, vec![egui::Event::PointerMoved(a)]);
+    photo_frame(&mut editor, vec![primary(a, true)]);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(a + (b - a) / 2.)],
+    );
+    // The messages, drawn before the photo, take Shift+Escape.
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.))),
+            events: [
+                egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+                egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::SHIFT,
+                },
+            ]
+            .into_iter()
+            .chain(same_frame.then(|| primary(b, false)))
+            .collect(),
+            ..Default::default()
+        },
+        |ui| {
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Escape));
+            editor.viewport_ui(ui);
+            editor.reconcile_view();
+        },
+    );
+    output.textures_delta.clear();
+    if !same_frame {
+        photo_frame(&mut editor, vec![egui::Event::PointerMoved(b)]);
+        photo_frame(&mut editor, vec![primary(b, false)]);
+    }
+    photo_frame(&mut editor, vec![]);
+    assert!(
+        editor.core.document.edit.recipe().masks.is_empty(),
+        "same frame: {same_frame}"
+    );
+    assert!(editor.view.masking.box_source.is_none());
+}
+
+/// Leaving the window briefly mid-drag on a Color Range sample box preserves
+/// the active drag (neither losing it nor applying it), and returning to the
+/// window lets the user finish the drag.
+#[test]
+fn pointer_gone_mid_box_drag_keeps_the_sample_and_does_not_apply() {
+    use crate::app::develop::tools::mask_tool::{Drag, Kind};
+    let ctx = egui::Context::default();
+    let mut editor = masking_on(&ctx, striped_photo(), striped_metadata(), vec![]);
+    in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Color, None));
+    let (a, mid, b) = (
+        Pos2::new(40., 30.),
+        Pos2::new(100., 50.),
+        Pos2::new(160., 80.),
+    );
+    photo_frame(&mut editor, vec![egui::Event::PointerMoved(a)]);
+    photo_frame(&mut editor, vec![primary(a, true)]);
+    photo_frame(&mut editor, vec![egui::Event::PointerMoved(mid)]);
+    assert!(matches!(editor.view.masking.drag, Drag::Sample { .. }));
+
+    // Pointer leaves the window for two frames while the button stays held.
+    photo_frame(&mut editor, vec![egui::Event::PointerGone]);
+    photo_frame(&mut editor, vec![]);
+    assert!(
+        matches!(editor.view.masking.drag, Drag::Sample { .. }),
+        "drag survives brief PointerGone"
+    );
+    assert!(
+        editor.core.document.edit.recipe().masks.is_empty(),
+        "must not apply while pointer is outside"
+    );
+
+    // Pointer returns and finishes the drag.
+    photo_frame(&mut editor, vec![egui::Event::PointerMoved(b)]);
+    photo_frame(&mut editor, vec![primary(b, false)]);
+    photo_frame(&mut editor, vec![]);
+    assert_eq!(editor.core.document.edit.recipe().masks.len(), 1);
+}
+
 /// Leaving Masking or clearing the document drops the reduced box-sampling
 /// photo and renderer so they do not stay pinned in memory.
 #[test]
@@ -3064,10 +3172,11 @@ fn an_undo_while_a_gradient_handle_is_held_ends_the_drag() {
     assert_eq!(shape(&editor), undone, "the drag ended with the Undo");
 }
 
-/// Another mask's pin lying on the selected linear gradient's line is that
-/// mask's to drag: the line takes only what no pin is under.
+/// Only the selected mask shows a pin on the canvas, so an unselected mask's
+/// anchor on the selected linear gradient's line does not intercept a drag on
+/// the selected gradient.
 #[test]
-fn another_masks_pin_on_a_gradients_line_moves_that_mask() {
+fn unselected_masks_pin_does_not_intercept_selected_gradient() {
     use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
     let linear = MaskShape::Linear {
         from: [0.5, 0.25],
@@ -3088,20 +3197,20 @@ fn another_masks_pin_on_a_gradients_line_moves_that_mask() {
     let mut editor = masking_on_photo(&ctx, vec![group("L", &linear), group("R", &radial)]);
     editor.select_mask(Some(0), Some(0));
     photo_frame(&mut editor, vec![]);
-    // R's pin at (50, 150), on L's no-effect line.
-    let pin = Pos2::new(50., 150.);
+    // R's anchor at (50, 150), on L's no-effect line.
+    let at = Pos2::new(50., 150.);
     photo_frame(
         &mut editor,
-        vec![egui::Event::PointerMoved(pin), primary(pin, true)],
+        vec![egui::Event::PointerMoved(at), primary(at, true)],
     );
-    drag_on_from(&mut editor, pin);
+    drag_on_from(&mut editor, at);
     let masks = &editor.core.document.edit.recipe().masks;
-    assert_eq!(masks[0].components[0].shape, linear, "L stays");
-    assert_ne!(masks[1].components[0].shape, radial, "R moves");
+    assert_ne!(masks[0].components[0].shape, linear, "L moves");
+    assert_eq!(masks[1].components[0].shape, radial, "R stays");
 }
 
-/// Moving an unselected linear gradient mask by its pin keeps the Move cursor
-/// even when a fast drag places the pointer on the gradient's middle line.
+/// Moving a selected linear gradient mask by its center keeps the Move cursor
+/// even when a fast drag jumps along the gradient's middle line.
 #[test]
 fn moving_a_gradient_by_its_pin_keeps_the_move_cursor() {
     use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
@@ -3116,8 +3225,7 @@ fn moving_a_gradient_by_its_pin_keeps_the_move_cursor() {
     };
     let ctx = egui::Context::default();
     let mut editor = masking_on_photo(&ctx, vec![group]);
-    // Unselected, so dragging the pin enters Drag::Move.
-    editor.select_mask(None, None);
+    editor.select_mask(Some(0), Some(0));
     let run = |editor: &mut Editor, events: Vec<egui::Event>| {
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -3309,6 +3417,54 @@ fn mask_and_part_invert_are_apart() {
     h.get_by_label("Invert").click();
     h.run_steps(4);
     assert!(mask(&h).components[0].invert);
+}
+
+/// Adding a part to an inverted mask folds the inversion into the parts above
+/// it so the new part acts on the visible mask, and removing that new part
+/// restores the mask-level invert.
+#[test]
+fn adding_a_part_to_an_inverted_mask_preserves_the_visible_invert() {
+    use crate::model::masks::{MaskComponent, MaskOp, MaskShape};
+    let mut m = brush_mask("Subject");
+    m.components.push(MaskComponent {
+        op: MaskOp::Subtract,
+        ..MaskComponent::new(MaskShape::Linear {
+            from: [0.5, 0.],
+            to: [0.5, 0.5],
+        })
+    });
+    let mut h = masking_harness(vec![m]);
+    click_through(&mut h, &["Subject mask options", "Invert"]);
+    assert!(masks_of(&h)[0].invert);
+
+    // Add a Luminance Range to the inverted mask (adds immediately on click).
+    click_through(&mut h, &["Add", "Luminance Range"]);
+    let after_add = &masks_of(&h)[0];
+    assert!(!after_add.invert);
+    assert_eq!(after_add.components.len(), 3);
+    assert!(after_add.components[1].invert_after);
+    assert!(!after_add.components[2].invert_after);
+
+    // Removing the added part normalizes the invert back onto the mask.
+    click_through(
+        &mut h,
+        &["+ Luminance Range options", "Remove Luminance Range"],
+    );
+    let after_remove = &masks_of(&h)[0];
+    assert!(after_remove.invert);
+    assert_eq!(after_remove.components.len(), 2);
+    assert!(!after_remove.components[1].invert_after);
+
+    // The row invert buttons toggle mask and part inversion directly in one click.
+    click_through(&mut h, &["Invert Subject"]);
+    assert!(!masks_of(&h)[0].invert);
+    {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label("Brush").hover();
+        h.run_steps(2);
+    }
+    click_through(&mut h, &["Invert Brush"]);
+    assert!(masks_of(&h)[0].components[0].invert);
 }
 
 /// Linear Gradient has no tool settings card of its own, while parts with
@@ -4573,15 +4729,11 @@ fn a_waiting_tool_moves_nothing_without_a_selected_mask() {
     use egui_kittest::kittest::Queryable;
     let narrow = crate::app::shell::workspace::ADJUSTMENTS_MIN;
     for (what, masks, idle_note) in [
-        (
-            "no masks",
-            vec![],
-            "Choose a kind of mask above to make one.",
-        ),
+        ("no masks", vec![], None),
         (
             "none selected",
             vec![brush_mask("Sky")],
-            "Select a mask, or click its pin on the photo.",
+            Some("Select a mask above to adjust it."),
         ),
     ] {
         for wider in [1., 1.2] {
@@ -4594,7 +4746,9 @@ fn a_waiting_tool_moves_nothing_without_a_selected_mask() {
             h.state_mut().as_mut().unwrap().select_mask(None, None);
             h.run_steps(4);
             let top = h.get_by_label("Done").rect().top();
-            assert!(h.query_by_label(idle_note).is_some(), "{what}");
+            if let Some(idle_note) = idle_note {
+                assert!(h.query_by_label(idle_note).is_some(), "{what}");
+            }
             for kind in [K::Linear, K::Radial, K::Color] {
                 h.state_mut().as_mut().unwrap().create_mask(kind, None);
                 h.run_steps(4);
@@ -4605,7 +4759,9 @@ fn a_waiting_tool_moves_nothing_without_a_selected_mask() {
                 );
             }
             // The note kept for its room isn't read out while hidden.
-            assert!(h.query_by_label(idle_note).is_none(), "{what}");
+            if let Some(idle_note) = idle_note {
+                assert!(h.query_by_label(idle_note).is_none(), "{what}");
+            }
         }
     }
 }

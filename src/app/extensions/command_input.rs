@@ -11,9 +11,9 @@
 //! - `points`: clicks and Alt-clicks add up, to [`MAX_CLICKS`]; Done or Enter
 //!   sends them;
 //! - `box`: the first drag of at least 1% of the photo on each side sends it;
-//! - `prompt`: clicks, Alt-clicks and a box, refined together as aiming
-//!   refines a mask; each change is sent, one at a time, and input made while
-//!   one runs is ignored.
+//! - `prompt`: clicks, Alt-clicks and a box, collected as one prompt (a new
+//!   box starts over without the clicks); each change is sent, one at a time,
+//!   and input made while one runs is ignored.
 //!
 //! Escape and Cancel end it without sending anything; so do a new photo, a
 //! tool taken up, leaving Develop, and the extension disabled, removed,
@@ -345,7 +345,7 @@ impl Editor {
         let drags = matches!(c.kind, Input::Box | Input::Prompt);
         let gesture = c
             .input
-            .overlay(ui, response, rect, busy, drags, &to_screen, &to_image);
+            .overlay(ui, response, area, busy, drags, &to_screen, &to_image);
         match gesture {
             Some(Gesture::Click { at, positive }) => self.command_input_click(at, positive),
             Some(Gesture::Drag { from, to }) => self.command_input_drag(from, to),

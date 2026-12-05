@@ -157,7 +157,7 @@ command and what to do:
 | `point` | One click | At the click, once |
 | `points` | Clicks, and Alt-clicks for points to leave out, at most 32 | Once, at Done or Enter |
 | `box` | One drag, at least 1% of the photo on each side; a smaller drag is ignored | At the end of the drag, once |
-| `prompt` | Clicks, Alt-clicks and a box, refined together as a mask generator's aiming is | After each change, one at a time: input made while the last runs is ignored |
+| `prompt` | Clicks and a box, one part of the object at a time; the app takes a part out itself for Deselect | After each change, one at a time: input made while the last runs is ignored |
 
 Escape or Cancel ends collecting without running the command; for `prompt`,
 Done or Escape ends it after the runs already sent. Another photo, taking up
@@ -225,15 +225,16 @@ invert = true
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `id` | — | Lowercase letters, digits and hyphens, unique among the mask generators |
-| `input` | — | The viewer input it takes, each at most once: `none` (an automatic mask) and `prompt` (clicks and a box, refined together). Other kinds are refused for now |
-| `provenance` | `"<extension>/<id>"` | What saved masks record as their source, so a mask finds its generator again to be refined or regenerated. Leave it out: any other value is refused, except that the bundled `rawmakase.ai-masks` claims `subject` and `sky`, the values Select Subject and Select Sky saved before extensions. No two generators of a manifest share one |
-| `prompt-hint` | none | The line shown while the user aims with `prompt` |
+| `input` | — | The viewer input it takes, each at most once: `none` (an automatic mask) and `prompt` (clicks and a box, picked in parts). Other kinds are refused for now |
+| `provenance` | `"<extension>/<id>"` | What saved masks record as their source, so a mask finds its generator again to be picked or regenerated. Leave it out: any other value is refused, except that the bundled `rawmakase.ai-masks` claims `subject` and `sky`, the values Select Subject and Select Sky saved before extensions. No two generators of a manifest share one |
+| `prompt-hint` | none | The line shown while the user picks with `prompt` |
 | `tile` | `[]` | Shortcuts in the mask drawer, each asking this generator for a new mask component (below) |
 
 Tiles show in the Masking drawer while the extension is enabled. A mask a
-generator made records its `provenance`, and Refine and Regenerate find the
-generator again through it; Refine is offered when the generator takes
-`prompt`, Regenerate when it takes `none`.
+generator made records its `provenance`, and picking and Regenerate find the
+generator again through it: a component is picked on the photo while it is
+selected when its generator takes `prompt` and not `none`, and Regenerate is
+offered when it takes `none`.
 
 Each `[[mask-generator.tile]]`:
 

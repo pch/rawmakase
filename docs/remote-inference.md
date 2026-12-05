@@ -109,6 +109,11 @@ only the last two photos' analyses; the app asks for it again once
 automatically). Delete the file — or empty it — to go back to local inference;
 saved masks never needed the model in the first place and keep rendering.
 
+An Object picked on a worker offers one scope per click, the one the worker
+chooses, rather than the scopes local inference offers. Its Refine Edge
+controls still work: the worker answers with its default crisp edge, and the
+program refines that edge on this computer, against the same photo.
+
 ## What crosses the wire
 
 Pixels and masks only. One request, one reply, length-prefixed JSON frames:
@@ -135,7 +140,7 @@ under the new version.
   selection on a photo waits on the transfer, and the request budget
   (three minutes by default) bounds how slow a link can be and still work.
 - The worker keeps the analyses of the last two photos (bounded well under a
-  gigabyte) so refining clicks stay quick; everything else is recomputed. Sky keeps
+  gigabyte) so picking with clicks stays quick; everything else is recomputed. Sky keeps
   nothing there: the extension's program remembers the last answer while it runs,
   and the photo travels again for another. With `--sky-model` the worker holds that model in memory too, as
   long as the worker runs (plus a copy of the model file while it loads, and more

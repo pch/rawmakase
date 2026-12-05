@@ -680,6 +680,8 @@ fn generated() -> MaskGenerated {
         model: "fake".into(),
         model_key: "fake/1".into(),
         empty: None,
+        candidate: None,
+        candidates: None,
     }
 }
 
@@ -932,6 +934,8 @@ fn mask_params(generator: &str, image: u32, coverage: u32) -> Value {
         image,
         coverage,
         image_key: "key".into(),
+        candidate: None,
+        edge: None,
     })
     .unwrap()
 }

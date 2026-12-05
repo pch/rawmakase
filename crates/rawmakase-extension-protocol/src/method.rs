@@ -354,6 +354,41 @@ impl CommandRun {
 /// bytes.
 pub const MAX_MODEL_LEN: usize = 128;
 
+/// How a mask generator refines a mask's boundary against the photo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MaskEdgeMode {
+    /// Crisp edge snapped to photo colors with contrast narrowing.
+    Crisp,
+    /// Soft edge (default): widens the boundary band and uses local color-line
+    /// matting so hair, fur, feathers, foliage and soft transitions keep
+    /// fractional coverage.
+    #[default]
+    Soft,
+}
+
+/// Optional edge refinement controls for [`MaskGenerate`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MaskEdge {
+    /// How the boundary is refined against the photo.
+    #[serde(default)]
+    pub mode: MaskEdgeMode,
+    /// Shift the edge inward (`-1.0..0.0`) or outward (`0.0..1.0`) before
+    /// snapping to the photo's edges.
+    #[serde(default)]
+    pub shift: f32,
+    /// Soften the refined edge (`0.0..=1.0`).
+    #[serde(default)]
+    pub feather: f32,
+}
+
+impl MaskEdge {
+    /// Whether all controls are at their defaults.
+    pub fn is_default(self) -> bool {
+        self.mode == MaskEdgeMode::default() && self.shift.abs() <= 1e-4 && self.feather <= 1e-4
+    }
+}
+
 /// `mask.generate`'s parameters.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MaskGenerate {
@@ -371,6 +406,14 @@ pub struct MaskGenerate {
     /// The app's digest of the image's size, pixels and how it was rendered,
     /// so the program can keep its analysis of a photo without hashing.
     pub image_key: String,
+    /// Which candidate mask to return when the generator offers several scopes
+    /// for one prompt (ordered smallest to largest). `None` asks for the
+    /// generator's default choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<u8>,
+    /// Optional edge refinement settings. `None` uses the generator's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<MaskEdge>,
 }
 impl MaskGenerate {
     /// What a mask request's image is: 8-bit sRGB, as the selection models
@@ -395,6 +438,14 @@ impl MaskGenerate {
         let fail = |why: &str| Err(RemoteError::new(ErrorCode::InvalidRequest, why));
         if let Some(input) = &self.input {
             input.validate()?;
+        }
+        if let Some(edge) = self.edge {
+            if !edge.shift.is_finite() || !(-1.0..=1.0).contains(&edge.shift) {
+                return fail("edge.shift must be finite and within -1.0..=1.0");
+            }
+            if !edge.feather.is_finite() || !(0.0..=1.0).contains(&edge.feather) {
+                return fail("edge.feather must be finite and within 0.0..=1.0");
+            }
         }
         self.image.validate()?;
         self.coverage.validate()?;
@@ -452,10 +503,17 @@ pub struct MaskGenerated {
     /// Set when nothing was found; the coverage is then not used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub empty: Option<EmptyMask>,
+    /// Index of the returned candidate (`0..candidates`) when the generator
+    /// offers more than one scope for the prompt (ordered smallest to largest).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<u8>,
+    /// Number of distinct candidate scopes the generator has for this prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidates: Option<u8>,
 }
 impl MaskGenerated {
     /// Checks that `model` and `model_key` are not empty and at most
-    /// [`MAX_MODEL_LEN`] bytes.
+    /// [`MAX_MODEL_LEN`] bytes, and that any candidate index is in range.
     pub fn validate(&self) -> Result<(), RemoteError> {
         for (name, value) in [("model", &self.model), ("model_key", &self.model_key)] {
             if value.is_empty() || value.len() > MAX_MODEL_LEN {
@@ -464,6 +522,14 @@ impl MaskGenerated {
                     format!("{name} is {} bytes, not 1 to {MAX_MODEL_LEN}", value.len()),
                 ));
             }
+        }
+        if let (Some(c), Some(n)) = (self.candidate, self.candidates)
+            && c >= n
+        {
+            return Err(RemoteError::new(
+                ErrorCode::InvalidRequest,
+                format!("candidate {c} is out of range for {n} candidates"),
+            ));
         }
         Ok(())
     }
@@ -587,6 +653,8 @@ impl RetouchGenerated {
             model: self.model.clone(),
             model_key: self.model_key.clone(),
             empty: None,
+            candidate: None,
+            candidates: None,
         }
         .validate()?;
         for (name, value) in [("model", &self.model), ("model_key", &self.model_key)] {
@@ -1479,6 +1547,8 @@ mod tests {
             model: at_most.clone(),
             model_key: at_most.clone(),
             empty: Some(EmptyMask::NothingThere),
+            candidate: None,
+            candidates: None,
         };
         long.validate().unwrap();
         let over = format!("{at_most}x");
@@ -1801,5 +1871,89 @@ mod tests {
         let mut long = ended;
         long.files[0].url = Some("x".repeat(MAX_FILE_TEXT + 1));
         assert!(long.validate().is_err());
+    }
+
+    #[test]
+    fn mask_generate_edge_roundtrips_and_validates() {
+        let region = Region {
+            space: Space::ImageFrame,
+            rect: [0.0, 0.0, 1.0, 1.0],
+            scale: 1.0,
+            overlap: 0,
+        };
+        let image = Buffer {
+            handle: 0,
+            bytes: 12,
+            width: 2,
+            height: 2,
+            stride: 6,
+            channels: 3,
+            sample: Sample::U8,
+            meaning: MaskGenerate::IMAGE,
+            region,
+            access: Access::Read,
+        };
+        let coverage = Buffer {
+            handle: 1,
+            bytes: 4,
+            stride: 2,
+            channels: 1,
+            meaning: Meaning::Coverage,
+            access: Access::Write,
+            ..image
+        };
+        let mut req = MaskGenerate {
+            generator: "object".into(),
+            input: None,
+            image,
+            coverage,
+            image_key: "abc".into(),
+            candidate: None,
+            edge: Some(MaskEdge {
+                mode: MaskEdgeMode::Soft,
+                shift: -0.25,
+                feather: 0.5,
+            }),
+        };
+        assert_eq!(MaskEdge::default().mode, MaskEdgeMode::Soft);
+        assert!(MaskEdge::default().is_default());
+        assert!(
+            !MaskEdge {
+                mode: MaskEdgeMode::Crisp,
+                ..MaskEdge::default()
+            }
+            .is_default()
+        );
+        req.validate().unwrap();
+        let json = serde_json::to_value(&req).unwrap();
+        assert_eq!(json["edge"]["mode"], "soft");
+        let parsed: MaskGenerate = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed, req);
+
+        for bad in [
+            MaskEdge {
+                mode: MaskEdgeMode::Crisp,
+                shift: 1.5,
+                feather: 0.0,
+            },
+            MaskEdge {
+                mode: MaskEdgeMode::Crisp,
+                shift: f32::NAN,
+                feather: 0.0,
+            },
+            MaskEdge {
+                mode: MaskEdgeMode::Soft,
+                shift: 0.0,
+                feather: -0.1,
+            },
+            MaskEdge {
+                mode: MaskEdgeMode::Soft,
+                shift: 0.0,
+                feather: 1.1,
+            },
+        ] {
+            req.edge = Some(bad);
+            assert_eq!(req.validate().unwrap_err().code, ErrorCode::InvalidRequest);
+        }
     }
 }

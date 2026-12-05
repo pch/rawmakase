@@ -290,7 +290,7 @@
           "type": "string"
         },
         "input": {
-          "description": "The viewer input it takes, each kind once: `none` (automatic) and\n`prompt` (aiming and refining with clicks and a box). Other kinds are\nrefused until a version that collects them for mask generators.",
+          "description": "The viewer input it takes, each kind once: `none` (automatic) and\n`prompt` (picking in parts with clicks and a box). Other kinds are\nrefused until a version that collects them for mask generators.",
           "items": {
             "$ref": "#/$defs/Input"
           },

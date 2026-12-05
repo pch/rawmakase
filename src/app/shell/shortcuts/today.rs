@@ -45,7 +45,8 @@ pub(super) const LOUPE: &[Shortcut] = &[
     ("Z / Space / click", "Fit or the last zoom"),
     ("Cmd+= / Cmd+-", "Zoom in / out"),
     ("Cmd+0 / Cmd+1", "100% / Fit"),
-    ("drag", "Pan"),
+    ("Cmd+wheel / pinch", "Zoom in / out at the pointer"),
+    ("drag / scroll", "Pan"),
     ("I", "Cycle photo info"),
 ];
 pub(super) const COMPARE: &[Shortcut] = &[
@@ -170,6 +171,8 @@ pub(super) const DEVELOP: &[Shortcut] = &[
         "Cmd+= / Cmd+- / Cmd+0 / Cmd+1",
         "Zoom in / out / 100% / Fit",
     ),
+    ("Cmd+wheel / pinch", "Zoom in / out at the pointer"),
+    ("drag / scroll", "Pan when zoomed in"),
     ("Shift+Z", "Magnifier over the photo; wheel: magnification"),
     ("Left / Right", "Previous / next photo"),
     ("Cmd+A", "Select all in the filmstrip, for Sync"),

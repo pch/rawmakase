@@ -177,5 +177,260 @@ pub fn selection_input(
     crate::develop::render(&reduced, &recipe.checked()?, max_edge, cancel)
 }
 
+/// How many times a small prompt box's long side the crop window spans, so the
+/// model keeps enough surrounding scene context (e.g. the whole face around
+/// lips, or the coat around a button) to recognise what is inside the box.
+const CROP_CONTEXT_SCALE: f64 = 6.0;
+/// Smallest crop window side in native photo pixels. Half of SAM 2's 1024 px
+/// encoder input gives tiny objects (coat buttons, stud earrings) twice the
+/// decoder grid resolution while still keeping real surrounding context.
+const MIN_CROP_SIDE: f64 = 512.0;
+/// Cropping only runs when the padded window covers at most this fraction of the
+/// photo's area; larger objects stay on the cached full-photo input.
+const MAX_CROP_AREA_FRACTION: f64 = 0.5;
+
+/// Why a selection input is cropped to a sub-region of the photo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SelectionFocus {
+    /// A dragged prompt box (`[x0, y0, x1, y1]` in `[0, 1]²`): padded by
+    /// [`CROP_CONTEXT_SCALE`] so the model sees surrounding context.
+    Box([f32; 4]),
+    /// The visible viewport (`[x0, y0, x1, y1]` in `[0, 1]²`) for a zoomed-in
+    /// click: used directly (expanded to at least [`MIN_CROP_SIDE`]) so
+    /// consecutive clicks in the same zoomed view share one cached embedding.
+    Viewport([f32; 4]),
+}
+
+/// A cropped sub-region of the image frame rendered for a small selection prompt.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SelectionCrop {
+    /// Exact `[x0, y0, x1, y1]` of the rendered pixels in the normalised `[0, 1]²`
+    /// image frame.
+    pub rect: [f32; 4],
+    /// Full oriented image-frame dimensions, in pixels.
+    pub full_width: u32,
+    pub full_height: u32,
+}
+
+/// The padded crop window in `[0, 1]²` image-frame space for a prompt `bounds`
+/// (`[x0, y0, x1, y1]`) on a photo of `full_width` × `full_height` pixels, or
+/// `None` when the box is large enough that the full photo should be used.
+pub fn selection_crop_rect(
+    full_width: u32,
+    full_height: u32,
+    bounds: [f32; 4],
+) -> Option<[f32; 4]> {
+    selection_focus_crop_rect(full_width, full_height, SelectionFocus::Box(bounds))
+}
+
+/// The crop window in `[0, 1]²` image-frame space for `focus` on a photo of
+/// `full_width` × `full_height` pixels, or `None` when the region is large
+/// enough that the full photo should be used.
+pub fn selection_focus_crop_rect(
+    full_width: u32,
+    full_height: u32,
+    focus: SelectionFocus,
+) -> Option<[f32; 4]> {
+    if full_width == 0 || full_height == 0 {
+        return None;
+    }
+    let bounds = match focus {
+        SelectionFocus::Box(b) | SelectionFocus::Viewport(b) => b,
+    };
+    if !bounds.iter().all(|v| v.is_finite()) || bounds[2] <= bounds[0] || bounds[3] <= bounds[1] {
+        return None;
+    }
+    let bx0 = f64::from(bounds[0].clamp(0.0, 1.0));
+    let by0 = f64::from(bounds[1].clamp(0.0, 1.0));
+    let bx1 = f64::from(bounds[2].clamp(0.0, 1.0));
+    let by1 = f64::from(bounds[3].clamp(0.0, 1.0));
+    if bx1 <= bx0 || by1 <= by0 {
+        return None;
+    }
+    let w = f64::from(full_width);
+    let h = f64::from(full_height);
+    let pbw = (bx1 - bx0) * w;
+    let pbh = (by1 - by0) * h;
+    let cx = (bx0 + bx1) * 0.5 * w;
+    let cy = (by0 + by1) * 0.5 * h;
+    let (cw, ch) = match focus {
+        SelectionFocus::Box(_) => {
+            let side = (pbw.max(pbh) * CROP_CONTEXT_SCALE).max(MIN_CROP_SIDE);
+            (side.max(pbw).min(w), side.max(pbh).min(h))
+        }
+        SelectionFocus::Viewport(_) => {
+            (pbw.max(MIN_CROP_SIDE).min(w), pbh.max(MIN_CROP_SIDE).min(h))
+        }
+    };
+    if cw * ch > w * h * MAX_CROP_AREA_FRACTION {
+        return None;
+    }
+    let x0 = (cx - cw * 0.5).clamp(0.0, (w - cw).max(0.0));
+    let x1 = (x0 + cw).min(w);
+    let y0 = (cy - ch * 0.5).clamp(0.0, (h - ch).max(0.0));
+    let y1 = (y0 + ch).min(h);
+    Some([
+        (x0 / w) as f32,
+        (y0 / h) as f32,
+        (x1 / w) as f32,
+        (y1 / h) as f32,
+    ])
+}
+
+/// Renders the selection input for `focus`: when `focus` is small enough
+/// ([`selection_focus_crop_rect`]), renders only a crop around it from the
+/// full-resolution photo (capped at [`SELECTION_INPUT_EDGE`] on the crop's long
+/// side) and returns the exact [`SelectionCrop`] that was rendered; otherwise
+/// renders the full photo as [`selection_input`] does.
+pub fn selection_input_region(
+    image: &crate::camera_data::CameraImage,
+    user: &crate::model::recipe::Recipe,
+    focus: SelectionFocus,
+    cancel: Cancel<'_>,
+) -> anyhow::Result<(crate::rendered::Rendered, Option<SelectionCrop>)> {
+    let recipe = selection_input_recipe(user);
+    let full_g = crate::develop::Geometry::new(image, &recipe, 0);
+    let Some([x0, y0, x1, y1]) = selection_focus_crop_rect(full_g.width, full_g.height, focus)
+    else {
+        return Ok((selection_input(image, user, cancel)?, None));
+    };
+    let checked = recipe.checked()?;
+    let crop_w_full = f64::from(x1 - x0) * f64::from(full_g.width);
+    let crop_h_full = f64::from(y1 - y0) * f64::from(full_g.height);
+    let crop_long_full = crop_w_full.max(crop_h_full);
+    let reduced;
+    let src = if crop_long_full > f64::from(SELECTION_INPUT_EDGE) {
+        let full_long = f64::from(full_g.width.max(full_g.height));
+        let target_long = (full_long * f64::from(SELECTION_INPUT_EDGE) / crop_long_full)
+            .round()
+            .max(f64::from(SELECTION_INPUT_EDGE)) as u32;
+        reduced = crate::develop::preview(image, target_long);
+        &reduced
+    } else {
+        image
+    };
+    let g = crate::develop::Geometry::new(src, &recipe, 0);
+    let rx0 = ((f64::from(x0) * f64::from(g.width)).floor() as u32).min(g.width.saturating_sub(1));
+    let ry0 =
+        ((f64::from(y0) * f64::from(g.height)).floor() as u32).min(g.height.saturating_sub(1));
+    let rx1 = ((f64::from(x1) * f64::from(g.width)).ceil() as u32).clamp(rx0 + 1, g.width);
+    let ry1 = ((f64::from(y1) * f64::from(g.height)).ceil() as u32).clamp(ry0 + 1, g.height);
+    let rendered = crate::develop::quality::render(
+        src,
+        &checked,
+        0,
+        Some([rx0, ry0, rx1 - rx0, ry1 - ry0]),
+        cancel,
+    )?;
+    let exact_rect = [
+        rx0 as f32 / g.width as f32,
+        ry0 as f32 / g.height as f32,
+        rx1 as f32 / g.width as f32,
+        ry1 as f32 / g.height as f32,
+    ];
+    Ok((
+        rendered,
+        Some(SelectionCrop {
+            rect: exact_rect,
+            full_width: full_g.width,
+            full_height: full_g.height,
+        }),
+    ))
+}
+
+/// Bilinearly samples an 8-bit coverage image at continuous pixel coordinates
+/// `(fx, fy)` where integer coordinates sit at pixel centres.
+fn sample_coverage_bilinear(w: u32, h: u32, data: &[u8], fx: f64, fy: f64) -> u8 {
+    let max_x = (w - 1) as f64;
+    let max_y = (h - 1) as f64;
+    let x = fx.clamp(0.0, max_x);
+    let y = fy.clamp(0.0, max_y);
+    let x0 = x.floor() as usize;
+    let y0 = y.floor() as usize;
+    let x1 = (x0 + 1).min(w as usize - 1);
+    let y1 = (y0 + 1).min(h as usize - 1);
+    let tx = x - x0 as f64;
+    let ty = y - y0 as f64;
+    let row0 = y0 * w as usize;
+    let row1 = y1 * w as usize;
+    let top = f64::from(data[row0 + x0]) * (1.0 - tx) + f64::from(data[row0 + x1]) * tx;
+    let bot = f64::from(data[row1 + x0]) * (1.0 - tx) + f64::from(data[row1 + x1]) * tx;
+    let val = top * (1.0 - ty) + bot * ty;
+    val.round().clamp(0.0, 255.0) as u8
+}
+
+/// Stamps a cropped coverage raster (`crop_w` × `crop_h`) from [`SelectionCrop`]
+/// into a full-frame coverage raster sized to preserve the crop's detail up to
+/// `max_side` (and never larger than the photo itself). Pixels outside the crop
+/// are zero.
+pub fn paste_cropped_coverage(
+    crop_w: u32,
+    crop_h: u32,
+    crop_data: &[u8],
+    crop: SelectionCrop,
+    max_side: u32,
+) -> (u32, u32, Vec<u8>) {
+    let [x0, y0, x1, y1] = crop.rect;
+    let span_x = f64::from(x1 - x0).max(1e-6);
+    let span_y = f64::from(y1 - y0).max(1e-6);
+    let needed_long = (f64::from(crop_w) / span_x)
+        .max(f64::from(crop_h) / span_y)
+        .round() as u32;
+    let photo_long = crop.full_width.max(crop.full_height).max(1);
+    let out_long = needed_long
+        .clamp(
+            SELECTION_INPUT_EDGE.min(photo_long),
+            max_side.min(photo_long),
+        )
+        .max(1);
+    let scale = f64::from(out_long) / f64::from(photo_long);
+    let out_w = ((f64::from(crop.full_width) * scale).round() as u32).clamp(1, max_side);
+    let out_h = ((f64::from(crop.full_height) * scale).round() as u32).clamp(1, max_side);
+    let mut out = vec![0u8; out_w as usize * out_h as usize];
+    if crop_w == 0 || crop_h == 0 || crop_data.len() < crop_w as usize * crop_h as usize {
+        return (out_w, out_h, out);
+    }
+    let ox_start = ((f64::from(x0) * f64::from(out_w) - 0.5).ceil().max(0.0) as u32).min(out_w);
+    let ox_end = ((f64::from(x1) * f64::from(out_w) - 0.5).floor() as i64 + 1)
+        .clamp(0, i64::from(out_w)) as u32;
+    let oy_start = ((f64::from(y0) * f64::from(out_h) - 0.5).ceil().max(0.0) as u32).min(out_h);
+    let oy_end = ((f64::from(y1) * f64::from(out_h) - 0.5).floor() as i64 + 1)
+        .clamp(0, i64::from(out_h)) as u32;
+    for oy in oy_start..oy_end {
+        let v = (f64::from(oy) + 0.5) / f64::from(out_h);
+        let fy = (v - f64::from(y0)) / span_y * f64::from(crop_h) - 0.5;
+        let row = oy as usize * out_w as usize;
+        for ox in ox_start..ox_end {
+            let u = (f64::from(ox) + 0.5) / f64::from(out_w);
+            let fx = (u - f64::from(x0)) / span_x * f64::from(crop_w) - 0.5;
+            out[row + ox as usize] = sample_coverage_bilinear(crop_w, crop_h, crop_data, fx, fy);
+        }
+    }
+    (out_w, out_h, out)
+}
+
+/// Bilinearly resamples an 8-bit coverage raster from `src_w` × `src_h` to
+/// `dst_w` × `dst_h` at pixel centres.
+pub fn resample_coverage(src_w: u32, src_h: u32, src: &[u8], dst_w: u32, dst_h: u32) -> Vec<u8> {
+    if src_w == dst_w && src_h == dst_h {
+        return src.to_vec();
+    }
+    let mut out = vec![0u8; dst_w as usize * dst_h as usize];
+    if src_w == 0 || src_h == 0 || src.len() < src_w as usize * src_h as usize {
+        return out;
+    }
+    let sx = f64::from(src_w) / f64::from(dst_w.max(1));
+    let sy = f64::from(src_h) / f64::from(dst_h.max(1));
+    for dy in 0..dst_h {
+        let fy = (f64::from(dy) + 0.5) * sy - 0.5;
+        let row = dy as usize * dst_w as usize;
+        for dx in 0..dst_w {
+            let fx = (f64::from(dx) + 0.5) * sx - 0.5;
+            out[row + dx as usize] = sample_coverage_bilinear(src_w, src_h, src, fx, fy);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests;

@@ -1511,6 +1511,24 @@ pub(in crate::app) fn take_slider_escape(ctx: &egui::Context) {
         ctx.data_mut(|d| d.insert_temp(slider_drag_id(), drag));
     }
 }
+/// Whether a drag that stopped this frame ended by letting go of a button,
+/// and so is to be applied. egui also stops a drag on any Escape press in
+/// the frame, with the button still down or let go in the same frame; this
+/// reads the frame's input as egui received it, so an Escape that something
+/// drawn earlier took (Shift+Escape dismissing the messages) still cancels.
+pub(in crate::app) fn drag_released(i: &egui::InputState) -> bool {
+    let escaped = i.raw.events.iter().any(|e| {
+        matches!(
+            e,
+            egui::Event::Key {
+                key: egui::Key::Escape,
+                pressed: true,
+                ..
+            }
+        )
+    });
+    i.pointer.any_released() && !escaped
+}
 /// Whether a slider drag was cancelled with Escape in this pass, for the edit
 /// frame to put back what else the drag changed with
 /// [`crate::edit_session::EditSession::cancel_gesture`].

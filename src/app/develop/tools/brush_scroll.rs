@@ -1,6 +1,7 @@
 //! The mouse wheel over the photo sizes the tool under it, as in Lightroom: the Remove
 //! brush (and the selected spot), the mask brush shown and the Red Eye circle. With
 //! Shift it changes the feather; with Option/Alt it sizes the mask's Erase brush.
+//! Ctrl+wheel (Cmd+wheel on a Mac) is left to the viewport, which zooms with it.
 use crate::app::Editor;
 use crate::app::develop::state::Tool;
 pub(in crate::app) use crate::edit_session::steps::Adjust;
@@ -61,6 +62,10 @@ impl Scroll {
                 else {
                     return None;
                 };
+                // Ctrl+wheel (Cmd+wheel on a Mac) zooms the photo instead.
+                if modifiers.command {
+                    return None;
+                }
                 let amount = if modifiers.shift && delta.y == 0. {
                     delta.x
                 } else {

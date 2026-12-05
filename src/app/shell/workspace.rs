@@ -669,7 +669,7 @@ impl Editor {
             self.view.alt_view = None;
         }
         if !views.mask_panel {
-            self.view.masking.set_hovered_row(None);
+            self.view.masking.clear_panel_hover();
         }
         if !views.mask_overlay {
             self.view.masking.set_hovered_pin(None);

@@ -199,7 +199,11 @@ static LOUPE: &[Row] = &[
     ),
     row(&[Keys(&b::ZOOM_IN), Keys(&b::ZOOM_OUT)], "Zoom in / out"),
     row(&[Keys(&b::ZOOM_100), Keys(&b::ZOOM_FIT)], "100% / Fit"),
-    row(&[Text("drag")], "Pan"),
+    row(
+        &[Text("Cmd+wheel"), Text("pinch")],
+        "Zoom in / out at the pointer",
+    ),
+    row(&[Text("drag"), Text("scroll")], "Pan"),
     row(&[Keys(&b::LOUPE_INFO)], "Cycle photo info"),
 ];
 static COMPARE: &[Row] = &[
@@ -496,6 +500,11 @@ static DEVELOP: &[Row] = &[
         ],
         "Zoom in / out / 100% / Fit",
     ),
+    row(
+        &[Text("Cmd+wheel"), Text("pinch")],
+        "Zoom in / out at the pointer",
+    ),
+    row(&[Text("drag"), Text("scroll")], "Pan when zoomed in"),
     row(
         &[Keys(&b::MAGNIFIER)],
         "Magnifier over the photo; wheel: magnification",
