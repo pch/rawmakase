@@ -142,7 +142,11 @@ proposals of photos not open in Develop.
 
 One-shot jobs stay detached: Auto, Upright, Auto straighten, Profile → Fit Camera
 Look, the Point Color and
-Targeted Adjustment samples, the onboarding scan, catalog open and import, file
+Targeted Adjustment samples, a range mask sample's Infrared Dust Removal heal (it
+may first wait for a render healing the same photo, which holds the photo's lock for
+its analysis and healing, about a second on 18 MP; a newer sensitivity's heal or the
+photo's document being dropped sets its cancel flag, which it takes between rows
+and regions), the onboarding scan, catalog open and import, file
 dialogs, bulk import, the preset scan, batch edits (Sync Settings, Auto Settings, Auto
 Negative Levels or a preset on the Library's selection; their Cancel is taken between photos and right
 before saving, discards the whole batch, and the batch ends only when its worker
