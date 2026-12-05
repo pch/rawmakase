@@ -131,4 +131,8 @@ rawmakase-app never rawmakase rawmakase-desktop-cli rawmakase-selection rawmakas
 # Shared GUI-free desktop CLI dispatcher and launch bootstrap: never depends on
 # the root binary/UI crate, bundled extension programs, selection models, remote
 # worker, or extension SDK/author tools.
-rawmakase-desktop-cli never rawmakase rawmakase-selection rawmakase-remote rawmakase-ai-masks rawmakase-mcp rawmakase-midi cargo-rawmakase rawmakase-example rawmakase-extension
+rawmakase-desktop-cli never rawmakase rawmakase-macos-ffi rawmakase-selection rawmakase-remote rawmakase-ai-masks rawmakase-mcp rawmakase-midi cargo-rawmakase rawmakase-example rawmakase-extension
+# Native macOS C ABI bridge and Metal presenter: sits cleanly on top of
+# rawmakase-app and rawmakase-desktop-cli, never linking egui/root UI or
+# bundled extension programs.
+rawmakase-macos-ffi never rawmakase rawmakase-selection rawmakase-remote rawmakase-ai-masks rawmakase-mcp rawmakase-midi cargo-rawmakase rawmakase-example rawmakase-extension

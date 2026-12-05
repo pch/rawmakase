@@ -1,0 +1,4 @@
+module CRAWmakaseFFI {
+    header "rawmakase_macos_ffi.h"
+    export *
+}

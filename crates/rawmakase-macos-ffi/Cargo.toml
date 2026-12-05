@@ -1,0 +1,41 @@
+[package]
+name = "rawmakase-macos-ffi"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "C ABI bridge and Metal/HDR viewport presenter for the native macOS RAWmakase frontend"
+
+[lib]
+# Built as a normal rlib during workspace checks/tests; `macos/scripts/build-rust.sh`
+# builds the static archive on demand via `cargo rustc --lib --crate-type=staticlib`.
+crate-type = ["lib"]
+
+[dependencies]
+rawmakase-app = { path = "../rawmakase-app", version = "0.1.0" }
+rawmakase-desktop-cli = { path = "../rawmakase-desktop-cli", version = "0.1.0" }
+rawmakase-engine = { path = "../rawmakase-engine", version = "0.1.0", features = ["metal"] }
+anyhow.workspace = true
+bytemuck.workspace = true
+image.workspace = true
+pollster = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+wgpu.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = "0.3"
+libc.workspace = true
+objc2.workspace = true
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColorSpace"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std"] }
+objc2-metal = { version = "0.3", default-features = false, features = ["std", "MTLDevice", "MTLTexture"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-graphics"] }
+wgpu-hal = "30"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
