@@ -143,6 +143,40 @@ pub fn found(image: &CameraImage, dust: &InfraredDust) -> Option<Arc<Found>> {
     (cleaned.threshold == dust.threshold().to_bits()).then(|| cleaned.found.clone())
 }
 
+/// What a render of `dust` on `image` starts from, read without waiting: for work
+/// on the interface's thread, which must never heal a full-size scan itself.
+pub enum Source {
+    /// The removal doesn't apply (off, or no plane): `image` as it is.
+    AsIs,
+    /// The image a render starts from, which a render has already made: healed, or
+    /// the recovered image when the plane was refused.
+    Ready(Arc<CameraImage>),
+    /// Not made yet at this sensitivity, or being made now.
+    Pending,
+}
+
+/// [`Source`] of a render of `dust` on `image`, the decoded photo, from what a
+/// render keeps with its recovered image ([`cleaned`]); never waits on, or does, the
+/// healing.
+pub fn source_now(image: &CameraImage, dust: &InfraredDust) -> Source {
+    if applies(image, dust).is_none() {
+        return Source::AsIs;
+    }
+    let Some(recovered) = image.recovered.get() else {
+        return Source::Pending;
+    };
+    let state = recovered
+        .infrared
+        .try_derived()
+        .and_then(|s| s.downcast::<State>().ok());
+    match state.as_ref().and_then(|s| s.cleaned.as_ref()) {
+        Some(cleaned) if cleaned.threshold == dust.threshold().to_bits() => {
+            Source::Ready(cleaned.image.clone().unwrap_or_else(|| recovered.clone()))
+        }
+        _ => Source::Pending,
+    }
+}
+
 /// What a render of `dust` on `image` heals by, for keeping what was made from
 /// the healed image: the threshold's bits while the removal is on and `image` has
 /// a plane on its own grid, else `None`, which renders `image` as it is.

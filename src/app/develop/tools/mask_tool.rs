@@ -208,9 +208,15 @@ pub(in crate::app) struct MaskTool {
 struct BoxSource {
     photo: std::sync::Weak<crate::camera_data::CameraImage>,
     ai: Option<std::sync::Weak<crate::camera_data::CameraImage>>,
+    /// The Infrared Dust Removal `reduced` was healed by
+    /// ([`crate::develop::retouch::infrared::applies`]).
+    dust: Option<u32>,
     reduced: crate::camera_data::CameraImage,
     renderer: crate::develop::PreviewRenderer,
 }
+/// What a box says when it samples nothing because the scan's dust hasn't been
+/// healed at this sensitivity yet.
+const DUST_PENDING: &str = "Sample again once the scan's dust is healed";
 /// The long edge of the reduced photo boxes are sampled from: twice the
 /// rendering's, as the vectorscope reduces its photo.
 const BOX_SOURCE_EDGE: u32 = 2 * BOX_SAMPLE_EDGE;
@@ -1401,10 +1407,11 @@ impl Editor {
     }
     /// Oklab of the photo's developed color, without masks, at screen position `pos`
     /// over the photo drawn in `rect`: a 3×3 average of a small full-resolution render.
-    fn developed_lab(&self, pos: Pos2, rect: Rect) -> Option<[f32; 3]> {
-        let im = self.core.document.full()?;
-        let r = self.range_source_recipe();
-        let g = crate::develop::Geometry::new(im, &r, 0);
+    fn developed_lab(&mut self, pos: Pos2, rect: Rect) -> Option<[f32; 3]> {
+        let im = self.core.document.full()?.clone();
+        let mut r = self.range_source_recipe();
+        let (im, _) = self.range_source(&im, &mut r)?;
+        let g = crate::develop::Geometry::new(&im, &r, 0);
         let (w, h) = (3.min(g.width), 3.min(g.height));
         let u = ((pos.x - rect.left()) / rect.width()).clamp(0., 1.);
         let v = ((pos.y - rect.top()) / rect.height()).clamp(0., 1.);
@@ -1414,13 +1421,37 @@ impl Editor {
         let y = ((v * g.height as f32) as u32)
             .saturating_sub(1)
             .min(g.height - h);
-        let out = crate::develop::render_region(im, &r.checked().ok()?, [x, y, w, h]).ok()?;
+        let out = crate::develop::render_region(&im, &r.checked().ok()?, [x, y, w, h]).ok()?;
         let n = out.pixels.len() as f32;
         let mean = out
             .pixels
             .iter()
             .fold([0.; 3], |s, p| std::array::from_fn(|c| s[c] + p[c] / n));
         Some(masks::oklab(mean))
+    }
+    /// What a range samples `im` from with `recipe`: the photo as Develop's render
+    /// starts from it, with a scan's dust healed as a render has already made it,
+    /// and the Infrared Dust Removal it was healed by; `recipe` then leaves the
+    /// removal out, the source being as it makes it. This runs on the interface's
+    /// thread, which never heals a scan itself: until a render has healed it at
+    /// this sensitivity, `None`, and the message says to sample again.
+    fn range_source(
+        &mut self,
+        im: &Arc<crate::camera_data::CameraImage>,
+        recipe: &mut crate::model::recipe::Recipe,
+    ) -> Option<(Arc<crate::camera_data::CameraImage>, Option<u32>)> {
+        use crate::develop::retouch::infrared::{Source, applies, source_now};
+        let dust = applies(im, &recipe.infrared_dust);
+        let source = match source_now(im, &recipe.infrared_dust) {
+            Source::AsIs => im.clone(),
+            Source::Ready(healed) => healed,
+            Source::Pending => {
+                self.core.messages.warn(DUST_PENDING);
+                return None;
+            }
+        };
+        recipe.infrared_dust = Default::default();
+        Some((source, dust))
     }
     /// The recipe ranges select from: the edit without its masks, sharpening or
     /// the SDR rendition's sliders, as the renderer weighs range masks.
@@ -1438,10 +1469,13 @@ impl Editor {
         let Some(im) = self.core.document.full().cloned() else {
             return Vec::new();
         };
-        let recipe = self.range_source_recipe();
+        let mut recipe = self.range_source_recipe();
         if recipe.validate().is_err() {
             return Vec::new();
         }
+        let Some((base, dust)) = self.range_source(&im, &mut recipe) else {
+            return Vec::new();
+        };
         let ai = self
             .shown_ai_source(&im, &recipe.ai_denoise)
             .filter(|a| a.fits(&im));
@@ -1457,19 +1491,22 @@ impl Editor {
         let kept = &mut self.view.masking.box_source;
         if !kept
             .as_ref()
-            .is_some_and(|k| std::ptr::eq(k.photo.as_ptr(), Arc::as_ptr(&im)))
+            .is_some_and(|k| std::ptr::eq(k.photo.as_ptr(), Arc::as_ptr(&im)) && k.dust == dust)
         {
             // The last photo's copy goes before the next is reduced.
             *kept = None;
             let mut renderer = crate::develop::PreviewRenderer::default();
             renderer.set_ai(ai.as_ref().map(|a| a.reduced(BOX_SOURCE_EDGE)));
+            let mut reduced = crate::develop::preview(&base, BOX_SOURCE_EDGE);
+            if dust.is_some() {
+                // Healed already: a copy at the photo's size would heal again.
+                reduced.infrared = Default::default();
+            }
             *kept = Some(BoxSource {
                 photo: Arc::downgrade(&im),
                 ai: ai_weak(),
-                // Not healed of a scan's dust: this runs on the interface's
-                // thread, which must not wait for a full-size heal, and the
-                // reduced copy averages the dust away.
-                reduced: crate::develop::preview(&im, BOX_SOURCE_EDGE),
+                dust,
+                reduced,
                 renderer,
             });
         } else if let Some(source) = kept.as_mut()

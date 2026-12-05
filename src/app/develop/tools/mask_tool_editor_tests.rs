@@ -4692,3 +4692,146 @@ fn keyboard_toggle_across_pin_threshold_preserves_focus() {
         "second Space on Sky should deselect it because focus survived the unpinned->pinned switch"
     );
 }
+
+/// A film scan of `width` × `height` with an infrared plane and dark specks of
+/// `radius` samples, three by three 16 samples apart, at its middle, which
+/// Infrared Dust Removal heals: a light film (0.6), the specks 0.1, a holder 12
+/// samples wide around it.
+fn speckled_scan(width: u32, height: u32, radius: f32) -> Arc<CameraImage> {
+    use crate::camera_data::{InfraredPlane, InfraredSlot, Source};
+    let speck = |x: u32, y: u32| {
+        let (dx, dy) = (x as f32 - width as f32 / 2., y as f32 - height as f32 / 2.);
+        let near = |d: f32| d - 16. * (d / 16.).round().clamp(-1., 1.);
+        near(dx).hypot(near(dy)) <= radius
+    };
+    let holder = |x: u32, y: u32| x < 12 || y < 12 || x >= width - 12 || y >= height - 12;
+    let samples = (0..width * height)
+        .map(
+            |i| match (holder(i % width, i / width), speck(i % width, i / width)) {
+                (true, _) => 2000,
+                (_, true) => 40000,
+                _ => 60000,
+            },
+        )
+        .collect();
+    let image = CameraImage {
+        recovered: Default::default(),
+        width,
+        height,
+        pixels: (0..width * height)
+            .map(|i| {
+                [if speck(i % width, i / width) {
+                    0.1
+                } else {
+                    0.6
+                }; 3]
+            })
+            .collect(),
+        metadata: Metadata {
+            width,
+            height,
+            source: Source::Rendered,
+            wb: [1.; 3],
+            daylight_wb: [1.; 3],
+            matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            has_infrared: true,
+            ..Default::default()
+        },
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: InfraredSlot::new(Arc::new(
+            InfraredPlane::new(width, height, samples).unwrap(),
+        )),
+    };
+    Arc::new(
+        crate::develop::quality::with_recovered(image, rawmakase_cancel::Cancel::NEVER).unwrap(),
+    )
+}
+
+/// A Luminance Range box over a speck Infrared Dust Removal healed samples the
+/// healed photo, as it is shown and the mask renders it, on a scan larger than the
+/// box's reduced copy and on a smaller one, and so does a click. Before a render
+/// has healed the scan at this sensitivity, neither samples anything, and the box
+/// says why, rather than save the dust's tones; the interface never heals a scan
+/// itself.
+#[test]
+fn a_box_over_healed_dust_samples_the_healed_photo() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    for (width, height) in [(1600, 1200), (400, 300)] {
+        let ctx = egui::Context::default();
+        let range = MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::LuminanceRange {
+                low: 0.,
+                high: 0.05,
+                falloff: [0.15, 0.],
+            })],
+            ..Default::default()
+        };
+        let mut editor = masking_on(&ctx, vec![[0.5; 3]; 400 * 400], striped_metadata(), vec![]);
+        let image = speckled_scan(width, height, 5.);
+        editor.core.document.metadata = Some(image.metadata.clone());
+        editor.core.document.set_image(image.clone());
+        let mut recipe = crate::model::recipe::Recipe::for_rendered(&image.metadata);
+        recipe.infrared_dust = crate::model::infrared_dust::InfraredDust::new(true, 50.);
+        recipe.masks = vec![range];
+        editor.change_edit(None, |r| *r = recipe.clone());
+        editor.select_mask(Some(0), Some(0));
+        photo_frame(&mut editor, vec![]);
+        let range =
+            |editor: &Editor| match editor.core.document.edit.recipe().masks[0].components[0].shape
+            {
+                MaskShape::LuminanceRange { low, high, .. } => (low, high),
+                _ => unreachable!(),
+            };
+        // The specks at the photo's middle, under a box over them.
+        let (a, b) = (Pos2::new(96., 96.), Pos2::new(104., 104.));
+        let click = |editor: &mut Editor| {
+            let at = Pos2::new(100., 100.);
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            photo_frame(editor, vec![egui::Event::PointerMoved(at)]);
+            photo_frame(editor, vec![button(true)]);
+            photo_frame(editor, vec![button(false)]);
+            photo_frame(editor, vec![]);
+        };
+        drag_box(&mut editor, a, b, egui::Modifiers::NONE);
+        assert_eq!(
+            range(&editor),
+            (0., 0.05),
+            "{width}: sampled before the heal"
+        );
+        click(&mut editor);
+        assert_eq!(
+            range(&editor),
+            (0., 0.05),
+            "{width}: clicked before the heal"
+        );
+        assert!(
+            editor.core.messages.line().contains("dust"),
+            "{width}: {}",
+            editor.core.messages.line()
+        );
+        // As the render worker heals it for Develop.
+        crate::develop::render_fitted(&image, &recipe, 64, rawmakase_cancel::Cancel::NEVER)
+            .unwrap();
+        drag_box(&mut editor, a, b, egui::Modifiers::NONE);
+        let (low, high) = range(&editor);
+        // The healed film's tone, which the dust's is far below: the range covers
+        // the area as shown.
+        assert!(
+            low > 0.75 && high > 0.75,
+            "{width}: sampled ({low}, {high})"
+        );
+        // A click there takes the healed tone too, a tenth either side of it.
+        click(&mut editor);
+        let (low, high) = range(&editor);
+        assert!(low > 0.7 && high > 0.9, "{width}: clicked ({low}, {high})");
+    }
+}
