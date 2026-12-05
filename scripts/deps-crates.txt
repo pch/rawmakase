@@ -128,3 +128,7 @@ rawmakase-ai-masks never rawmakase-fs rawmakase-raw rawmakase-interop rawmakase-
 # directly depends on or references `rawmakase_core`, `render_command` or
 # `rawmakase_cli::commands`.)
 rawmakase-app never rawmakase rawmakase-selection rawmakase-remote rawmakase-ai-masks rawmakase-mcp rawmakase-midi rawmakase-ctl cargo-rawmakase rawmakase-example rawmakase-extension
+# Browser WebAssembly bindings: sits on decoding, rendering, interop and the
+# model alone — never the desktop app, catalog, SQLite, extensions, inference,
+# HTTP clients, or native GUI crates.
+rawmakase-wasm never rawmakase rawmakase-app rawmakase-catalog rawmakase-cli rawmakase-core rawmakase-export rawmakase-fs rawmakase-hdr-merge rawmakase-pano rawmakase-denoise rawmakase-inference rawmakase-selection rawmakase-remote rawmakase-install rawmakase-pack rawmakase-s3 rawmakase-protocol rawmakase-ctl rawmakase-mcp rawmakase-midi rawmakase-ai-masks rawmakase-extension-protocol rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-example

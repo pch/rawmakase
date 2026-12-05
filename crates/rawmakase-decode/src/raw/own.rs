@@ -63,6 +63,13 @@ pub(super) fn typed(e: rawmakase_raw::Error) -> anyhow::Error {
 impl Own {
     pub(super) fn open(path: &Path) -> Result<(Self, Header)> {
         let bytes = read_whole(path)?;
+        Self::open_arc(bytes)
+    }
+    /// Opens a RAW photo directly from in-memory `bytes` without touching disk.
+    pub(super) fn open_bytes(bytes: Vec<u8>) -> Result<(Self, Header)> {
+        Self::open_arc(Arc::new(bytes))
+    }
+    fn open_arc(bytes: Arc<Vec<u8>>) -> Result<(Self, Header)> {
         let info = rawmakase_raw::open(&bytes).map_err(typed)?;
         let header = header(&info);
         Ok((Self { bytes, info }, header))

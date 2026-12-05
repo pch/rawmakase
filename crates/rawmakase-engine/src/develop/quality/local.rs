@@ -248,7 +248,7 @@ pub(crate) fn measurement_copies_for(
 /// `im` (the full-resolution photo `full`, or a pyramid level of it at `scale`) with
 /// the measured Texture, its copy for measuring the photo, and the recipe the pixel
 /// stage renders it with.
-pub(super) fn local_stage(
+pub(crate) fn local_stage(
     im: &Arc<CameraImage>,
     full: &Retouched,
     r: &Recipe,

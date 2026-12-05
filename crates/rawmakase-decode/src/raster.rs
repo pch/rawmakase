@@ -10,7 +10,9 @@ use rawmakase_model::camera_data::{CameraImage, Metadata, Source};
 use rayon::prelude::*;
 use std::path::Path;
 
+#[cfg(not(target_arch = "wasm32"))]
 mod av1;
+#[cfg(not(target_arch = "wasm32"))]
 mod avif;
 mod gain_map;
 mod heic;
@@ -456,11 +458,14 @@ fn open_decoder_reaching(path: &Path, reaching: Option<u32>) -> Result<Decoder> 
                 ..opened(Box::new(file), refused, turned)
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
         Kind::Avif => {
             let file = avif::AvifFile::open(path)?;
             let refused = file.refusal();
             opened(Box::new(file), refused, false)
         }
+        #[cfg(target_arch = "wasm32")]
+        Kind::Avif => anyhow::bail!("AVIF images are not supported in WebAssembly builds"),
         Kind::Heic => {
             let mut file = heic::HeicFile::open(path)?;
             if let Some(edge) = reaching {
@@ -971,6 +976,90 @@ pub(crate) fn open(path: &Path, cancel: Cancel<'_>) -> Result<CameraImage> {
             .context("Could not decode the HDR image"),
         None => Ok(image),
     }
+}
+
+/// Decodes a rendered image (JPEG, PNG, WebP, TIFF) directly from in-memory `bytes`
+/// into linear ProPhoto [`CameraImage`] pixels, ready for `develop::rendered::to_scene`.
+/// Explicitly rejects unsupported formats such as HEIC/HEIF and animated WebP with
+/// clear user-facing errors.
+pub fn open_bytes(bytes: &[u8], filename: &str, cancel: Cancel<'_>) -> Result<CameraImage> {
+    cancel.check("Opening cancelled")?;
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(ext.as_str(), "heic" | "heif" | "hif") {
+        anyhow::bail!(
+            "HEIC/HEIF files are not supported in RAWmakase Web. Please use RAW (DNG, ARW, CR3, RAF, NEF, ORF, RW2) or JPEG, PNG, or WebP."
+        );
+    }
+    let kind = sniff(&bytes[..bytes.len().min(64)]);
+    match kind {
+        Kind::Heic => anyhow::bail!(
+            "HEIC/HEIF files are not supported in RAWmakase Web. Please use RAW (DNG, ARW, CR3, RAF, NEF, ORF, RW2) or JPEG, PNG, or WebP."
+        ),
+        Kind::Avif => anyhow::bail!(
+            "AVIF files are not supported in RAWmakase Web. Please use RAW (DNG, ARW, CR3, RAF, NEF, ORF, RW2) or JPEG, PNG, or WebP."
+        ),
+        Kind::Jxl => anyhow::bail!(
+            "JPEG XL files are not supported in RAWmakase Web. Please use RAW (DNG, ARW, CR3, RAF, NEF, ORF, RW2) or JPEG, PNG, or WebP."
+        ),
+        Kind::Webp { animated: true } => {
+            anyhow::bail!("Animated WebP files are not supported for photo editing.")
+        }
+        Kind::Webp { animated: false } | Kind::Other => {}
+    }
+
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .context("Could not detect image format")?;
+    let mut decoder = reader
+        .into_decoder()
+        .map_err(|e| anyhow!("Could not decode {filename}: {e}"))?;
+    let (w, h) = decoder.dimensions();
+    anyhow::ensure!(
+        (w as u64) * (h as u64) <= 150_000_000,
+        "Image is too large to open in the browser"
+    );
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let icc = decoder.icc_profile().ok().flatten();
+    let profile = icc
+        .as_deref()
+        .and_then(|raw| ColorProfile::new_from_slice(raw).ok())
+        .unwrap_or_else(ColorProfile::new_srgb);
+    if let Err(err) = layout(&profile, decoder.color_type()) {
+        return Err(err.into());
+    }
+    let mut image = DynamicImage::from_decoder(decoder)
+        .map_err(|e| anyhow!("Could not decode {filename}: {e}"))?;
+    cancel.check("Opening cancelled")?;
+    image.apply_orientation(orientation);
+    let (width, height) = (image.width(), image.height());
+    let linear = to_linear(&profile, image.color())?;
+    let pixels = linear.apply(image, cancel)?;
+    let metadata = Metadata {
+        width,
+        height,
+        raw_width: width,
+        raw_height: height,
+        wb: [1.; 3],
+        daylight_wb: [1.; 3],
+        matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        source: Source::Rendered,
+        ..Default::default()
+    };
+    Ok(CameraImage {
+        width,
+        height,
+        recovered: Default::default(),
+        pixels: pixels.into(),
+        metadata,
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    })
 }
 
 /// Whether this system can decode a HEIF (HEIC) photo's pixels, or what to

@@ -332,7 +332,7 @@ pub(crate) fn mask_weights_for_key(
 /// image at their positions (`texture.rs`), by the mask's strength on top of the
 /// global slider's, which the image already has. A mask's Clarity renders in the scene
 /// tone stage.
-pub(super) fn detail(
+pub(crate) fn detail(
     toned: &Toned,
     r: &Recipe,
     samples: Arc<Samples>,
@@ -382,7 +382,7 @@ pub(crate) struct Samples {
     pub(crate) positions: Vec<[f32; 2]>,
 }
 impl Samples {
-    pub(super) fn bytes(&self) -> usize {
+    pub(crate) fn bytes(&self) -> usize {
         self.pixels.len() * 20
     }
 }
