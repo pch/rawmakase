@@ -350,9 +350,9 @@ fn a_native_preset_carries_a_conversion_in_the_light_it_was_measured_in() -> Res
     });
     fs::write(&path, older.to_string())?;
     assert!(load_preset(&path)?.leaves_out_conversion(&linear));
-    assert_eq!(apply(&linear)?, Some(own.clone()));
+    assert_eq!(apply(&linear)?, Some(own));
     assert!(!load_preset(&path)?.leaves_out_conversion(&ordinary));
-    assert_eq!(apply(&ordinary)?, Some(n.clone()));
+    assert_eq!(apply(&ordinary)?, Some(n));
     Ok(())
 }
 
