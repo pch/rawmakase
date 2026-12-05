@@ -272,6 +272,7 @@ impl Editor {
                 multiple: false,
             },
             DialogPurpose::WatermarkImage,
+            crate::app::shell::host::DialogOrigin::MainWindow,
         );
         if let Some(state) = self.exports.watermark_editor.as_mut() {
             state.picking = Some(id);

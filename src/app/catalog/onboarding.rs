@@ -468,7 +468,11 @@ impl Editor {
             }
             RowAction::Choose(Pick::Folder) => {
                 self.onboarding.importing = Some(kind);
-                self.dialog(FileDialog::ImportFolder(kind), ctx);
+                self.dialog(
+                    FileDialog::ImportFolder(kind),
+                    crate::app::shell::host::DialogOrigin::MainWindow,
+                    ctx,
+                );
             }
             RowAction::Choose(Pick::Files) => {
                 self.onboarding.importing = Some(kind);
@@ -479,6 +483,7 @@ impl Editor {
                         ImportKind::LensProfiles => FileDialog::LensProfile,
                         ImportKind::Presets => FileDialog::ImportXmp,
                     },
+                    crate::app::shell::host::DialogOrigin::MainWindow,
                     ctx,
                 );
             }

@@ -1875,6 +1875,47 @@ def check_app_crate(root=ROOT, report_errors=True):
     return errors
 
 
+def check_desktop_cli_crate(root=ROOT, report_errors=True):
+    """Ensure every file in `crates/rawmakase-desktop-cli/src/` never reaches
+    GUI crates or `window_platform`, and `denoise_command.rs` stays free of
+    catalog/editing crates."""
+    cli_src = root / "crates" / "rawmakase-desktop-cli" / "src"
+    if not cli_src.is_dir():
+        return []
+    errors = []
+    for path in sorted(cli_src.rglob("*.rs")):
+        code = read_stripped(path)
+        rel = path.relative_to(root).as_posix()
+        for pat in (_FORBIDDEN_INLINE, _FORBIDDEN_EXTERN):
+            for m in pat.finditer(code):
+                line = code.count("\n", 0, m.start()) + 1
+                errors.append(
+                    f"{rel}:{line}: rawmakase-desktop-cli must not reach GUI crate `{m.group(1)}`"
+                )
+        for m in re.finditer(r"\bwindow_platform\b", code):
+            line = code.count("\n", 0, m.start()) + 1
+            errors.append(
+                f"{rel}:{line}: rawmakase-desktop-cli must not reference `window_platform`"
+            )
+    denoise_rs = cli_src / "denoise_command.rs"
+    if denoise_rs.is_file():
+        code = read_stripped(denoise_rs)
+        excluded = test_spans(code)
+        rel = denoise_rs.relative_to(root).as_posix()
+        for pat in (_FORBIDDEN_CATALOG_FREE_INLINE, _FORBIDDEN_CATALOG_FREE_EXTERN):
+            for m in pat.finditer(code):
+                if any(start <= m.start() < end for start, end in excluded):
+                    continue
+                line = code.count("\n", 0, m.start()) + 1
+                errors.append(
+                    f"{rel}:{line}: rawmakase-desktop-cli::denoise_command must not reach crate `{m.group(1)}`"
+                )
+    if report_errors:
+        for err in errors:
+            print(err)
+    return errors
+
+
 def check(edges):
     allowed = read_allowed()
     new = sorted(set(edges) - allowed)
@@ -1900,6 +1941,7 @@ def check(edges):
     broken += len(app_core_errors)
     broken += len(check_window_free_modules())
     broken += len(check_app_crate())
+    broken += len(check_desktop_cli_crate())
     import ambient  # Imports this module, so it is loaded only here.
 
     broken += ambient.check()

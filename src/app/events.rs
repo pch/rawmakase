@@ -37,6 +37,7 @@ impl Editor {
                             action,
                             current,
                         },
+                        crate::app::shell::host::DialogOrigin::MainWindow,
                     );
                 }
                 Event::FoldersAdded { result, source } => {

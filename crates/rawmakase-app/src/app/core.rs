@@ -38,7 +38,9 @@ use crate::app::shell::automation::hub::Hub;
 use crate::app::shell::chrome::Chrome;
 use crate::app::shell::close::CloseGuard;
 use crate::app::shell::commands::types::Automation;
-use crate::app::shell::host::{DialogRunner, HostState, ScheduleAccumulator, TickSchedule, Wake};
+use crate::app::shell::host::{
+    DialogOrigin, DialogRunner, HostState, ScheduleAccumulator, TickSchedule, Wake,
+};
 use crate::app::shell::keymap::file::KeymapFile;
 use crate::app::shell::lights_state::Lights;
 use crate::app::shell::messages_state::Messages;
@@ -245,7 +247,256 @@ pub struct AppCoreInit {
     pub rx: Receiver<Event>,
 }
 
+/// Configuration for [`AppCore::bootstrap`], shared by `egui` (`Editor`) and
+/// the native macOS frontend (`rawmakase-macos-ffi`) so LaunchGuard, cache
+/// budgets, AI Denoise, workers, control socket, keymap, extensions, and update
+/// state initialize identically.
+pub struct BootstrapConfig {
+    pub wake: Wake,
+    pub now: Instant,
+    pub dialog_runner: DialogRunner,
+    pub session: crate::app::preferences::session::Session,
+    pub session_file: Option<PathBuf>,
+    pub backend: crate::app::worker::RenderBackend,
+    pub libraries: Libraries,
+    /// `Some(launch)` for a real desktop launch (starts `controls`, loads
+    /// `keymap.toml`, starts `extensions`, expires old 1:1 previews, remembers
+    /// drives, and records `updates.launched`). `None` for isolated tests.
+    pub launch: Option<crate::updates::Launch>,
+    /// Whether first-run onboarding is being shown by the frontend.
+    pub onboarding_shown: bool,
+}
+
+/// Output of [`AppCore::bootstrap`], carrying the initialized [`AppCore`] and
+/// launch-recovery facts the frontend uses to open the initial catalog or photo.
+pub struct AppBootstrap {
+    pub core: Box<AppCore>,
+    pub session: crate::app::preferences::session::Session,
+    pub recovered: bool,
+    pub place: crate::app::preferences::session::CatalogPlace,
+    pub skipped_last_photo: bool,
+    pub skipped_restore: bool,
+    pub last: Option<PathBuf>,
+    pub first_catalog: bool,
+}
+
 impl AppCore {
+    /// Builds an [`AppCore`] using the single authoritative desktop bootstrap
+    /// shared across frontends.
+    pub fn bootstrap(config: BootstrapConfig) -> AppBootstrap {
+        use crate::app::preferences::session::{CatalogPlace, LaunchGuard};
+        let BootstrapConfig {
+            wake,
+            now,
+            dialog_runner,
+            session,
+            session_file,
+            backend,
+            libraries,
+            launch,
+            onboarding_shown,
+        } = config;
+        if launch.is_some() {
+            crate::app::library::volumes_core::remember_drives_in(
+                crate::environment::data_dir().join("drives.json"),
+            );
+        }
+        let onboarding_done =
+            session.onboarding_done || (session_file.is_some() && !onboarding_shown);
+        let (guard, recovered) = session_file
+            .as_deref()
+            .map_or((None, false), LaunchGuard::enter);
+        let mut place = CatalogPlace::of(&session);
+        let skipped_last_photo = recovered
+            && session
+                .last_path
+                .as_ref()
+                .is_some_and(|p| p.extension().is_none_or(|e| e != "rawmakase"));
+        let skipped_restore = recovered && (session.has_photo_or_view() || skipped_last_photo);
+        if recovered {
+            place.photo = None;
+            place.module = Module::Library;
+        }
+        // Only a real session checks GitHub, not an isolated test.
+        let updates = Updates::new(&session, session_file.is_some().then(|| wake.clone()));
+        let last = session
+            .last_path
+            .clone()
+            .filter(|p| p.exists())
+            .filter(|p| !recovered || p.extension().is_some_and(|e| e == "rawmakase"));
+        // A first launch opens the default catalog. A catalog used before that
+        // is missing now (an unplugged drive) is not replaced by it.
+        let first_catalog = session.last_path.is_none() && session_file.is_some();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let copy_groups = session.copy_groups();
+        let decode_cache = libraries.decoded.clone();
+        decode_cache.set_limit(u64::from(session.decoded_cache_size_gib()) << 30);
+        crate::catalog_environment::previews()
+            .set_thumbnail_budget(u64::from(session.thumbnail_cache_size_mib()) << 20);
+        decode_cache.set_folder(session.decoded_cache_folder.as_deref());
+        let ai_cache = libraries.ai_denoise.clone();
+        ai_cache.set_folder(session.decoded_cache_folder.as_deref());
+        let ai_denoise = AiDenoiseService::new(ai_cache, crate::environment::onnx_runtime());
+        ai_denoise.set_neural_engine(session.ai_denoise_neural_engine);
+        let ai_loupe =
+            crate::app::develop::ai_denoise_state::cached_loader(tx.clone(), wake.clone());
+        let (stored_tx, stored_wake) = (std::sync::Mutex::new(tx.clone()), wake.clone());
+        ai_denoise.on_stored(Arc::new(move |path| {
+            let _ = stored_tx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .send(Event::AiDenoiseStored(path.to_path_buf()));
+            stored_wake();
+        }));
+        let lensfun = libraries.lensfun.clone();
+        let profile_library = libraries.profiles.fingerprint();
+        let loader = Loader::new(
+            tx.clone(),
+            wake.clone(),
+            decode_cache.clone(),
+            libraries.clone(),
+        );
+        let renderer =
+            crate::app::worker::renderer_with_backend(tx.clone(), wake.clone(), backend);
+        let reference_loader = crate::app::worker::reference_loader(
+            tx.clone(),
+            wake.clone(),
+            decode_cache,
+            libraries.clone(),
+        );
+        let standard_preview_size = session.standard_preview_size();
+        let discard_one_to_one_after = session.discard_one_to_one_after();
+        let export_backend = Arc::new(crate::environment::export_backend());
+        let stand_in_tx = tx.clone();
+        let stand_ins = StandIns::new(
+            move |stand_in| {
+                let _ = stand_in_tx.send(Event::StandIn(Box::new(stand_in)));
+            },
+            wake.clone(),
+            crate::catalog_environment::previews().clone(),
+        );
+        let mut session_state = SessionState::new(
+            &session,
+            session_file,
+            guard,
+            place.clone(),
+            onboarding_done,
+            copy_groups.unwrap_or_default(),
+            recovered,
+        );
+        let zoom = crate::app::view::zoom::Zoom::from_session(session.zoom_level);
+        session_state.zoom_level = session.zoom_level.map(|_| zoom.level);
+        let mut core = Box::new(Self::new(AppCoreInit {
+            wake,
+            now,
+            dialog_runner,
+            confirm_quit: session.confirm_quit,
+            libraries: libraries.clone(),
+            watermarks: crate::environment::watermarks(),
+            keyword_sets: crate::environment::keyword_sets(),
+            ai_denoise,
+            ai_denoise_model: ModelInstaller::new(crate::environment::ai_denoise_model()),
+            ai_loupe,
+            lensfun: Lensfun::suggesting(!session.no_lensfun_suggestions, lensfun.clone()),
+            loader,
+            renderer,
+            reference_loader,
+            updates,
+            preview_builds: PreviewBuilds::new(
+                standard_preview_size,
+                discard_one_to_one_after,
+                export_backend.clone(),
+            ),
+            export_backend,
+            copies: crate::app::worker::editable_preview::decoder(libraries),
+            stand_ins,
+            raw_defaults: Arc::new(
+                DevelopDefaults::load(session.raw_defaults.clone()).with_lensfun(lensfun),
+            ),
+            profile_library,
+            preset_list: session.preset_list,
+            look_list: session.look_list,
+            profile_menu: MenuChoices {
+                hidden_groups: session.hidden_profile_groups.clone(),
+                favorites: session.favorite_profiles.clone(),
+            },
+            profile_download: ProfileDownloads::with_dismissed(
+                session.dismissed_community_profiles.clone(),
+            ),
+            panels: session.panels,
+            session: session_state,
+            tx,
+            rx,
+        }));
+        if let Some(launch) = launch {
+            core.controls = Hub::start(core.wake.clone());
+            core.keymap = KeymapFile::load(KeymapFile::path_in_data_dir());
+            if let Some(report) = core.keymap.report() {
+                if core.keymap.editable() {
+                    core.messages.warn(report);
+                } else {
+                    core.messages.fail(report);
+                }
+            }
+            core.start_extensions_core();
+            core.expire_previews_core();
+            core.updates.launched(launch, &mut core.messages);
+        }
+        AppBootstrap {
+            core,
+            session,
+            recovered,
+            place,
+            skipped_last_photo,
+            skipped_restore,
+            last,
+            first_catalog,
+        }
+    }
+
+    /// Starts the extension host on the user's data folder and syncs enabled
+    /// extensions' dynamic commands into the keymap.
+    pub fn start_extensions_core(&mut self) {
+        self.extensions =
+            ExtensionsHost::start(&crate::environment::data_dir(), self.wake.clone());
+        self.sync_extension_commands_core();
+        for error in self.extensions.take_errors() {
+            self.messages.warn(format!("Extensions: {error}"));
+        }
+    }
+
+    /// Synchronizes enabled extensions' dynamic commands into `self.keymap`.
+    pub fn sync_extension_commands_core(&mut self) {
+        if self.extensions_told.commands != self.extensions.revision() {
+            self.extensions_told.commands = self.extensions.revision();
+            self.keymap.set_dynamic(self.extensions.commands());
+        }
+    }
+
+    /// Applies the session's "Automatically Discard 1:1 Previews" policy.
+    pub fn expire_previews_core(&mut self) {
+        use crate::app::library::preview_build_worker::Op;
+        use crate::catalog::preview_cache::PreviewKind;
+        let expire = self.preview_builds.discard_one_to_one_after.map(|days| {
+            Op::Expire(
+                PreviewKind::OneToOne,
+                Duration::from_secs(u64::from(days) * 86_400),
+            )
+        });
+        let wake = self.wake.clone();
+        self.preview_builds.builder(&wake).replace_expiry(expire);
+    }
+
+    /// The default catalog path beside the active session file (or in the data
+    /// folder).
+    pub fn default_catalog(&self) -> PathBuf {
+        self.session
+            .file()
+            .and_then(std::path::Path::parent)
+            .map_or_else(crate::environment::data_dir, std::path::Path::to_path_buf)
+            .join("Photos.rawmakase")
+    }
+
     /// Builds an [`AppCore`] from already-resolved UI-free services and host hooks.
     pub fn new(init: AppCoreInit) -> Self {
         use crate::app::presets::thumbnails::Kind;
@@ -415,9 +666,10 @@ impl AppCore {
     pub fn run_dialog(
         &self,
         request: crate::app::shell::host::HostRequest,
+        origin: DialogOrigin,
         complete: Box<dyn FnOnce(crate::app::shell::host::HostDialogResult) + Send>,
     ) {
-        (self.dialog_runner)(request, complete);
+        (self.dialog_runner)(request, origin, complete);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -635,7 +887,7 @@ mod tests {
         AppCore::new(AppCoreInit {
             wake,
             now,
-            dialog_runner: Arc::new(|_, _| {}),
+            dialog_runner: Arc::new(|_, _, _| {}),
             confirm_quit: false,
             libraries,
             watermarks: crate::environment::watermarks(),

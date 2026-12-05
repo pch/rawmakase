@@ -20,7 +20,11 @@ impl Editor {
     /// The Import LUTs window, while open; its choice opens the file chooser.
     pub(in crate::app) fn lut_import_window(&mut self, ctx: &egui::Context) {
         if let Some(dialog) = self.lut_import_ui(ctx) {
-            self.dialog(dialog, ctx);
+            self.dialog(
+                dialog,
+                crate::app::shell::host::DialogOrigin::MainWindow,
+                ctx,
+            );
         }
     }
     /// The window itself, and the chooser it asks for: files or a folder of LUTs for

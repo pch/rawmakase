@@ -50,7 +50,7 @@ pub use app::develop::document::Document;
 pub use app::library::core::{LibraryCore, LibraryUiSignals, View as LibraryView};
 pub use app::shell::commands_core::{CoreCommandOutcome, ViewCommandState};
 pub use app::shell::host::{
-    DialogRunner, HostDialogResult, HostRequest, HostState, TickSchedule, Wake,
+    DialogOrigin, DialogRunner, HostDialogResult, HostRequest, HostState, TickSchedule, Wake,
 };
 pub use app::shell::undo_core::UndoStepOutcome;
 pub use app::worker::Event;

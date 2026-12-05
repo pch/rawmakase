@@ -76,13 +76,13 @@ pub use rawmakase_app::{
     build_info, catalog_environment, catalog_session, diagnostics, merge_hdr, merge_pano, platform,
     session, updates,
 };
+// Shared GUI-free desktop CLI commands and launch dispatch (`crates/rawmakase-desktop-cli`).
+pub use rawmakase_desktop_cli::{
+    catalog_command, comparison, delete_forgotten_keys, denoise_command, merge_command,
+    pano_command,
+};
 #[cfg(feature = "egui")]
 pub mod app;
-pub mod catalog_command;
-pub mod comparison;
-pub mod denoise_command;
-pub mod merge_command;
-pub mod pano_command;
 #[cfg(feature = "egui")]
 pub(crate) mod window_platform;
 /// Whether a Linux desktop session offers Wayland rather than X11, reading the
@@ -121,16 +121,6 @@ pub fn linux_display_server() -> Option<diagnostics::Field> {
 }
 /// For headless commands: whether a path's volume is mounted.
 pub use platform::volume::mounted as volume_mounted;
-/// For `rawmakase extensions remove`: deletes the keys extension `id` left
-/// in the system's credential store when it was removed, opening the store
-/// only when there are some.
-pub fn delete_forgotten_keys(data_dir: &std::path::Path, id: &str) -> anyhow::Result<()> {
-    platform::credentials::delete_forgotten_keys(
-        platform::credentials::system_store,
-        &rawmakase_extensions::store::Store::new(data_dir),
-        id,
-    )
-}
 
 #[cfg(test)]
 mod tests {

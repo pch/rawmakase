@@ -241,7 +241,11 @@ impl Editor {
             }
             Change::Done => return false,
             Change::Import(dialog) => {
-                self.dialog(dialog, ctx);
+                self.dialog(
+                    dialog,
+                    crate::app::shell::host::DialogOrigin::MainWindow,
+                    ctx,
+                );
                 return false;
             }
             Change::Move { from, to } => {
@@ -360,6 +364,7 @@ impl Editor {
                 filters: vec![crate::app::shell::host::FileFilter::new(kind, &[extension])],
             },
             crate::app::shell::dialogs::DialogPurpose::ExportPresets { paths, zip },
+            crate::app::shell::host::DialogOrigin::MainWindow,
         );
     }
 

@@ -2,6 +2,3 @@
 # Delete a line when the code stops needing it. A new line needs a reason that
 # fits the layering in docs/architecture.md.
 app -> window_platform
-merge_command -> catalog_command
-pano_command -> catalog_command
-pano_command -> merge_command

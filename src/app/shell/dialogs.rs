@@ -5,7 +5,9 @@
 //! [`Editor::request_file_dialog`] and complete asynchronously via
 //! [`Event::HostDialog`], so any frontend (`rfd`, `NSOpenPanel`, Win32,
 //! Electron IPC) plugs in through [`DialogRunner`].
-use crate::app::shell::host::{DialogId, DialogRunner, FileFilter, HostDialogResult, HostRequest};
+use crate::app::shell::host::{
+    DialogId, DialogOrigin, DialogRunner, FileFilter, HostDialogResult, HostRequest,
+};
 use crate::app::{Editor, worker::Event};
 use crate::catalog::{CatalogLocation, PhotoId};
 use crate::import::ImportKind;
@@ -106,7 +108,7 @@ pub(in crate::app) fn catalog_filter() -> FileFilter {
 /// caught and reported as [`HostDialogResult::Cancelled`] so busy flags never
 /// strand.
 pub(in crate::app) fn rfd_dialog_runner() -> DialogRunner {
-    Arc::new(|request, complete| {
+    Arc::new(|request, _origin, complete| {
         std::thread::spawn(move || {
             let result =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_rfd_dialog(request)))
@@ -196,12 +198,14 @@ impl Editor {
         &mut self,
         request: HostRequest,
         purpose: DialogPurpose,
+        origin: DialogOrigin,
     ) -> DialogId {
         let id = self.pending_dialogs.insert(purpose);
         let tx = self.core.tx.clone();
         let wake = self.core.wake.clone();
         self.core.run_dialog(
             request,
+            origin,
             Box::new(move |result| {
                 let _ = tx.send(Event::HostDialog { id, result });
                 wake();
@@ -210,7 +214,12 @@ impl Editor {
         id
     }
 
-    pub(in crate::app) fn dialog(&mut self, kind: FileDialog, _ctx: &egui::Context) {
+    pub(in crate::app) fn dialog(
+        &mut self,
+        kind: FileDialog,
+        origin: DialogOrigin,
+        _ctx: &egui::Context,
+    ) {
         if !self.core.activity.begin_dialog() {
             return;
         }
@@ -245,7 +254,7 @@ impl Editor {
                 filters: Vec::new(),
             },
         };
-        self.request_file_dialog(request, DialogPurpose::File(kind));
+        self.request_file_dialog(request, DialogPurpose::File(kind), origin);
     }
 
     /// Dispatches the [`HostDialogResult`] for an earlier [`Self::request_file_dialog`].
@@ -312,6 +321,7 @@ impl Editor {
                             filters: vec![catalog_filter()],
                         },
                         DialogPurpose::CatalogImportLightroomDestination(source),
+                        DialogOrigin::MainWindow,
                     );
                 }
                 None => {
@@ -437,7 +447,7 @@ mod tests {
         let recorded = Arc::clone(&requests);
         editor
             .core
-            .set_dialog_runner(Arc::new(move |request, complete| {
+            .set_dialog_runner(Arc::new(move |request, _origin, complete| {
                 recorded.lock().unwrap().push(request);
                 let reply = queue
                     .lock()
@@ -460,7 +470,11 @@ mod tests {
         let requests = install_fake_dialogs(&mut editor, [HostDialogResult::Cancelled]);
         let ctx = editor.context.clone();
 
-        editor.dialog(FileDialog::MonitorProfile, &ctx);
+        editor.dialog(
+            FileDialog::MonitorProfile,
+            DialogOrigin::PreferencesWindow,
+            &ctx,
+        );
         assert!(editor.core.activity.is_busy());
         editor.events(&ctx);
 
@@ -564,7 +578,7 @@ mod tests {
         let slot = Arc::clone(&held);
         editor
             .core
-            .set_dialog_runner(Arc::new(move |_request, complete| {
+            .set_dialog_runner(Arc::new(move |_request, _origin, complete| {
                 *slot.lock().unwrap() = Some(complete);
             }));
 
@@ -598,7 +612,7 @@ mod tests {
         let slot = Arc::clone(&held);
         editor
             .core
-            .set_dialog_runner(Arc::new(move |_request, complete| {
+            .set_dialog_runner(Arc::new(move |_request, _origin, complete| {
                 slot.lock().unwrap().push(complete);
             }));
 

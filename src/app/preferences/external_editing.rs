@@ -83,7 +83,11 @@ impl Editor {
             None => {}
         }
         if add {
-            self.dialog(FileDialog::ExternalEditor, &ctx);
+            self.dialog(
+                FileDialog::ExternalEditor,
+                crate::app::shell::host::DialogOrigin::PreferencesWindow,
+                &ctx,
+            );
         }
         gap(ui);
         group(ui, "Edit In files");

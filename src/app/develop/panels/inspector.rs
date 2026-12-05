@@ -969,7 +969,11 @@ impl Editor {
             None => {}
         }
         if import_profiles {
-            self.dialog(FileDialog::CameraProfile, &ui.ctx().clone());
+            self.dialog(
+                FileDialog::CameraProfile,
+                crate::app::shell::host::DialogOrigin::MainWindow,
+                &ui.ctx().clone(),
+            );
         }
         if show_community_profiles && let Some(m) = self.core.document.metadata.clone() {
             self.core.profile_download.request(&m);
@@ -978,7 +982,11 @@ impl Editor {
             self.profile_offer_action(action, &ui.ctx().clone());
         }
         if import_lens {
-            self.dialog(FileDialog::LensProfile, &ui.ctx().clone());
+            self.dialog(
+                FileDialog::LensProfile,
+                crate::app::shell::host::DialogOrigin::MainWindow,
+                &ui.ctx().clone(),
+            );
         }
         match ai_action {
             Some(ai_denoise::Action::Install) => {
@@ -1002,7 +1010,11 @@ impl Editor {
             None => {}
         }
         if let Some(kind) = import_folder {
-            self.dialog(FileDialog::ImportFolder(kind), &ui.ctx().clone());
+            self.dialog(
+                FileDialog::ImportFolder(kind),
+                crate::app::shell::host::DialogOrigin::MainWindow,
+                &ui.ctx().clone(),
+            );
         }
         if import_luts {
             self.open_lut_import();

@@ -288,21 +288,7 @@ impl Editor {
     /// Automatically Discard 1:1 Previews, as Preferences sets it: run when the
     /// app starts and when the setting changes.
     pub(in crate::app) fn expire_previews(&mut self) {
-        let expire = self
-            .core
-            .preview_builds
-            .discard_one_to_one_after
-            .map(|days| {
-                Op::Expire(
-                    PreviewKind::OneToOne,
-                    std::time::Duration::from_secs(u64::from(days) * 86_400),
-                )
-            });
-        let wake = self.core.wake.clone();
-        self.core
-            .preview_builds
-            .builder(&wake)
-            .replace_expiry(expire);
+        self.core.expire_previews_core();
     }
 
     /// Takes finished builds, every frame. Another catalog cancels the builds of

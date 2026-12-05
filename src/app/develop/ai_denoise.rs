@@ -3,7 +3,7 @@
 pub(crate) use super::ai_denoise_state::CachedLoad;
 #[cfg(test)]
 pub(crate) use super::ai_denoise_state::Photo;
-pub(in crate::app) use super::ai_denoise_state::{CONNECT_FOR_AI_DENOISE, cached_loader};
+pub(in crate::app) use super::ai_denoise_state::CONNECT_FOR_AI_DENOISE;
 use crate::ai_denoise::{CHANGED_SINCE_OPENED, Request, State, Update, finished};
 use crate::camera_data::CameraImage;
 #[cfg(test)]

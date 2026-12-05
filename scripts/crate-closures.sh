@@ -105,7 +105,11 @@ check rawmakase-cli "rawmakase|rawmakase-app|rawmakase-catalog|rawmakase-editing
 # `ecolor`, GUI `fastframe-*` crates — `fastframe-update` stays allowed),
 # Wayland client crates, AppKit (`objc2-app-kit`), bundled extension programs,
 # selection models, remote worker, or C imaging libraries.
-check rawmakase-app "rawmakase|rfd|emath|ecolor|wayland-.*|objc2-app-kit|$gui|rawmakase-mcp|rmcp.*|rawmakase-midi|midir|coremidi|alsa.*|rawmakase-ai-masks|rawmakase-selection|rawmakase-remote|$c_imaging"
+check rawmakase-app "rawmakase|rawmakase-desktop-cli|rfd|emath|ecolor|wayland-.*|objc2-app-kit|$gui|rawmakase-mcp|rmcp.*|rawmakase-midi|midir|coremidi|alsa.*|rawmakase-ai-masks|rawmakase-selection|rawmakase-remote|$c_imaging"
+# Shared GUI-free desktop CLI (`rawmakase-desktop-cli`): never depends on the
+# root UI crate, any GUI/windowing crate, bundled extension programs, selection
+# models, remote worker, or C imaging libraries.
+check rawmakase-desktop-cli "rawmakase|rfd|emath|ecolor|wayland-.*|objc2-app-kit|$gui|rawmakase-mcp|rmcp.*|rawmakase-midi|midir|coremidi|alsa.*|rawmakase-ai-masks|rawmakase-selection|rawmakase-remote|$c_imaging"
 # The root desktop crate with `--no-default-features` builds the desktop CLI
 # without linking egui, eframe, winit, rfd, GUI fastframe-* crates, Wayland
 # client bindings, or AppKit (`fastframe-update` stays allowed).

@@ -226,11 +226,19 @@ impl Editor {
                                 ui.close();
                             }
                             if menu_item(ui, "Save Preset File…", "", true, false) {
-                                self.dialog(FileDialog::SavePreset, &ctx);
+                                self.dialog(
+                                    FileDialog::SavePreset,
+                                    crate::app::shell::host::DialogOrigin::MainWindow,
+                                    &ctx,
+                                );
                                 ui.close();
                             }
                             if menu_item(ui, "Load Preset File…", "", true, false) {
-                                self.dialog(FileDialog::LoadPreset, &ctx);
+                                self.dialog(
+                                    FileDialog::LoadPreset,
+                                    crate::app::shell::host::DialogOrigin::MainWindow,
+                                    &ctx,
+                                );
                                 ui.close();
                             }
                             menu_separator(ui);

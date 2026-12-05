@@ -830,6 +830,7 @@ impl Editor {
                 directory: None,
             },
             DialogPurpose::ExportFolder,
+            crate::app::shell::host::DialogOrigin::MainWindow,
         );
     }
 

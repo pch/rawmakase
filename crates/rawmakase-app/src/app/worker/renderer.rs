@@ -202,14 +202,17 @@ pub struct SharedGpuDevice {
 
 #[derive(Clone)]
 pub enum RenderBackend {
-    /// The CPU, for headless tests.
-    #[cfg(any(test, feature = "test-support"))]
+    /// The CPU reference renderer, for headless tests or GPU-less virtualized environments.
     Cpu,
     /// Dedicated GPU compute device opened via [`gpu::Processor::new`] (no
     /// `SURFACE` lock or 2 ms poll slicing). When `present_leases` is `false`,
     /// renders compute-only and returns [`PreviewSurface::CpuRgb8`]; when `true`,
     /// presents into [`PreviewSurface::GpuLease`].
     GpuDedicated { present_leases: bool },
+    /// Caller-opened dedicated GPU compute device (`gpu::Processor::with_dedicated_device`,
+    /// `shared_with_surface = false`), presenting directly into [`PreviewSurface::GpuLease`]
+    /// for zero-copy cross-device Metal texture import without `SURFACE` lock contention.
+    GpuDedicatedDevice(Box<SharedGpuDevice>),
     /// Shared GPU device provided by the frontend (`gpu::Processor::with_device`),
     /// presenting directly into [`PreviewSurface::GpuLease`].
     GpuShared(Box<SharedGpuDevice>),
@@ -218,10 +221,9 @@ pub enum RenderBackend {
 impl RenderBackend {
     fn presents_leases(&self) -> bool {
         match self {
-            #[cfg(any(test, feature = "test-support"))]
             Self::Cpu => false,
             Self::GpuDedicated { present_leases } => *present_leases,
-            Self::GpuShared(_) => true,
+            Self::GpuDedicatedDevice(_) | Self::GpuShared(_) => true,
         }
     }
 }
@@ -617,10 +619,16 @@ fn render(
     let presents_leases = backend.presents_leases();
     {
         let processor = processor.get_or_insert_with(|| match backend {
-            #[cfg(any(test, feature = "test-support"))]
             RenderBackend::Cpu => develop::PreviewRenderer::default(),
             RenderBackend::GpuDedicated { .. } => {
                 develop::PreviewRenderer::with_gpu(crate::environment::gpu_options())
+            }
+            RenderBackend::GpuDedicatedDevice(dedicated) => {
+                develop::PreviewRenderer::with_processor(gpu::Processor::with_dedicated_device(
+                    dedicated.device.clone(),
+                    dedicated.queue.clone(),
+                    &dedicated.adapter,
+                ))
             }
             RenderBackend::GpuShared(shared) => {
                 develop::PreviewRenderer::with_processor(gpu::Processor::with_device(

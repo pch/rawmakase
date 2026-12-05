@@ -1044,7 +1044,11 @@ impl Editor {
             );
         });
         if let Some(kind) = chosen {
-            self.dialog(kind, &ctx);
+            self.dialog(
+                kind,
+                crate::app::shell::host::DialogOrigin::PreferencesWindow,
+                &ctx,
+            );
             self.preferences.stale = true;
         }
         if luts {
@@ -1254,7 +1258,11 @@ impl Editor {
             self.measure_usage();
         }
         if choose {
-            self.dialog(FileDialog::DecodeCacheFolder, &ui.ctx().clone());
+            self.dialog(
+                FileDialog::DecodeCacheFolder,
+                crate::app::shell::host::DialogOrigin::PreferencesWindow,
+                &ui.ctx().clone(),
+            );
         }
         if default {
             self.move_decode_cache(None);
@@ -1479,7 +1487,11 @@ impl Editor {
             );
         });
         if choose {
-            self.dialog(FileDialog::MonitorProfile, &ctx);
+            self.dialog(
+                FileDialog::MonitorProfile,
+                crate::app::shell::host::DialogOrigin::PreferencesWindow,
+                &ctx,
+            );
         }
         if let Some(choice) = chosen {
             self.view.monitor = choice;

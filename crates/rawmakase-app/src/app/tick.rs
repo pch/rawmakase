@@ -146,7 +146,7 @@ mod tests {
             session.discard_one_to_one_after(),
             Arc::clone(&export_backend),
         );
-        let dialog_runner: DialogRunner = Arc::new(|_, done| done(HostDialogResult::Cancelled));
+        let dialog_runner: DialogRunner = Arc::new(|_, _, done| done(HostDialogResult::Cancelled));
         let stand_in_tx = tx.clone();
         let stand_ins = crate::app::develop::stand_in::StandIns::new(
             move |stand_in| {

@@ -3975,6 +3975,7 @@ dependencies = [
  "rawmakase-ctl",
  "rawmakase-decode",
  "rawmakase-denoise",
+ "rawmakase-desktop-cli",
  "rawmakase-editing",
  "rawmakase-engine",
  "rawmakase-example",
@@ -4226,6 +4227,36 @@ dependencies = [
  "rawmakase-model",
  "rawmakase-pack",
  "tempfile",
+]
+
+[[package]]
+name = "rawmakase-desktop-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "image",
+ "libc",
+ "rawmakase-app",
+ "rawmakase-cancel",
+ "rawmakase-catalog",
+ "rawmakase-cli",
+ "rawmakase-core",
+ "rawmakase-ctl",
+ "rawmakase-decode",
+ "rawmakase-denoise",
+ "rawmakase-engine",
+ "rawmakase-extensions",
+ "rawmakase-hdr-merge",
+ "rawmakase-inference",
+ "rawmakase-interop",
+ "rawmakase-model",
+ "rawmakase-pano",
+ "rawmakase-protocol",
+ "rayon",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

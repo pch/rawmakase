@@ -15,7 +15,7 @@ pub(in crate::app) use crate::edit_session::save_state;
 #[cfg(test)]
 use crate::model::recipe::Recipe;
 use eframe::egui::{self, Vec2};
-use std::{path::PathBuf, sync::mpsc};
+use std::path::PathBuf;
 
 pub(crate) struct Editor {
     /// UI-free desktop core state and infrastructure.
@@ -234,7 +234,6 @@ impl Editor {
         // interface, now and when it changes. The whole interface zooms rather
         // than only its fonts, so panels sized for their labels grow with them.
         follow_text_scale(&cc.egui_ctx);
-        library::remember_drives_in(crate::environment::data_dir().join("drives.json"));
         let render_backend = match &cc.wgpu_render_state {
             Some(state) => worker::RenderBackend::GpuShared(Box::new(worker::SharedGpuDevice {
                 device: state.device.clone(),
@@ -253,27 +252,8 @@ impl Editor {
             render_backend,
             cc.wgpu_render_state.clone(),
             libraries,
+            Some(launch),
         );
-        editor.core.controls = crate::app::shell::automation::Hub::start(editor.core.wake.clone());
-        editor.core.keymap = crate::app::shell::keymap::file::KeymapFile::load(
-            crate::app::shell::keymap::file::KeymapFile::path_in_data_dir(),
-        );
-        // A file that isn't used at all stays said until dismissed; skipped
-        // entries are a warning.
-        if let Some(report) = editor.core.keymap.report() {
-            if editor.core.keymap.editable() {
-                editor.core.messages.warn(report);
-            } else {
-                editor.core.messages.fail(report);
-            }
-        }
-        editor.start_extensions(&cc.egui_ctx);
-        // 1:1 previews left unused past the chosen time go, as in Lightroom.
-        editor.expire_previews();
-        editor
-            .core
-            .updates
-            .launched(launch, &mut editor.core.messages);
         cc.egui_ctx
             .all_styles_mut(|style| text.apply_to_visuals(&mut style.visuals));
         editor.themes.text = text;
@@ -295,6 +275,7 @@ impl Editor {
             worker::RenderBackend::Cpu,
             None,
             crate::environment::libraries(),
+            None,
         );
         // The models folder is this computer's own and never moves with
         // RAWMAKASE_DATA_DIR (on macOS, nor with XDG_DATA_HOME), so a test editor
@@ -305,6 +286,7 @@ impl Editor {
         editor.test_models = Some(models);
         editor
     }
+    #[allow(clippy::too_many_arguments)]
     fn with_backend(
         ctx: &egui::Context,
         path: Option<PathBuf>,
@@ -313,6 +295,7 @@ impl Editor {
         backend: worker::RenderBackend,
         render_state: Option<eframe::egui_wgpu::RenderState>,
         libraries: crate::libraries::Libraries,
+        launch: Option<crate::updates::Launch>,
     ) -> Self {
         crate::app::ui::theme::apply(
             ctx,
@@ -351,32 +334,10 @@ impl Editor {
         let show_onboarding = !session.onboarding_done
             && session_file.is_some()
             && crate::app::catalog::onboarding::lightroom_here();
-        let onboarding_done =
-            session.onboarding_done || (session_file.is_some() && !show_onboarding);
-        let (guard, recovered) = session_file.as_deref().map_or(
-            (None, false),
-            crate::app::preferences::session::LaunchGuard::enter,
-        );
-        let mut place = CatalogPlace::of(&session);
-        let skipped_last_photo = recovered
-            && session
-                .last_path
-                .as_ref()
-                .is_some_and(|p| p.extension().is_none_or(|e| e != "rawmakase"));
-        let skipped_restore = recovered && (session.has_photo_or_view() || skipped_last_photo);
-        if recovered {
-            place.photo = None;
-            place.module = Module::Library;
-        }
         let wake: crate::app::shell::host::Wake = {
             let ctx = ctx.clone();
             std::sync::Arc::new(move || ctx.request_repaint())
         };
-        // Only a real session checks GitHub, not an isolated test.
-        let updates = crate::app::shell::updates::Updates::new(
-            &session,
-            session_file.is_some().then(|| wake.clone()),
-        );
         let gpu = render_state.as_ref().map(|render_state| {
             let (format, color_space) = render_state.surface_format();
             crate::diagnostics::Gpu::from_adapter(
@@ -385,120 +346,27 @@ impl Editor {
             )
         });
         let report_issue = crate::app::shell::report_issue::ReportIssue::new(gpu);
-        let last = session
-            .last_path
-            .clone()
-            .filter(|p| p.exists())
-            .filter(|p| !recovered || p.extension().is_some_and(|e| e == "rawmakase"));
-        // A first launch opens the default catalog. A catalog used before that
-        // is missing now (an unplugged drive) is not replaced by it.
-        let first_catalog = session.last_path.is_none() && session_file.is_some();
-        let (tx, rx) = mpsc::channel();
-        let copy_groups = session.copy_groups();
-        // The caches of what photos are opened with, with the limits and folder
-        // the session chose.
-        let decode_cache = libraries.decoded.clone();
-        decode_cache.set_limit(u64::from(session.decoded_cache_size_gib()) << 30);
-        crate::catalog_environment::previews()
-            .set_thumbnail_budget(u64::from(session.thumbnail_cache_size_mib()) << 20);
-        decode_cache.set_folder(session.decoded_cache_folder.as_deref());
-        let ai_cache = libraries.ai_denoise.clone();
-        ai_cache.set_folder(session.decoded_cache_folder.as_deref());
-        let ai_denoise =
-            crate::ai_denoise::Service::new(ai_cache, crate::environment::onnx_runtime());
-        ai_denoise.set_neural_engine(session.ai_denoise_neural_engine);
-        let ai_loupe = crate::app::develop::ai_denoise::cached_loader(tx.clone(), wake.clone());
-        let (stored_tx, stored_wake) = (std::sync::Mutex::new(tx.clone()), wake.clone());
-        ai_denoise.on_stored(std::sync::Arc::new(move |path| {
-            let _ = stored_tx
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .send(worker::Event::AiDenoiseStored(path.to_path_buf()));
-            stored_wake();
-        }));
-        let lensfun = libraries.lensfun.clone();
-        let profile_library = libraries.profiles.fingerprint();
-        let loader = worker::Loader::new(
-            tx.clone(),
-            wake.clone(),
-            decode_cache.clone(),
-            libraries.clone(),
-        );
-        let renderer = worker::renderer_with_backend(tx.clone(), wake.clone(), backend);
-        let reference_loader =
-            worker::reference_loader(tx.clone(), wake.clone(), decode_cache, libraries.clone());
-        let standard_preview_size = session.standard_preview_size();
-        let discard_one_to_one_after = session.discard_one_to_one_after();
-        let export_backend = std::sync::Arc::new(crate::environment::export_backend());
-        let stand_in_tx = tx.clone();
-        let stand_ins = crate::app::develop::stand_in::StandIns::new(
-            move |stand_in| {
-                let _ = stand_in_tx.send(Event::StandIn(Box::new(stand_in)));
-            },
-            wake.clone(),
-            crate::catalog_environment::previews().clone(),
-        );
-        let mut session_state = crate::app::preferences::session::SessionState::new(
-            &session,
-            session_file,
-            guard,
-            place.clone(),
-            onboarding_done,
-            copy_groups.unwrap_or_default(),
-            recovered,
-        );
         let zoom = crate::app::view::navigator::Zoom::from_session(session.zoom_level);
-        // The level as read, so a saved level out of reach or unreadable is
-        // written again only once the zoom changes.
-        session_state.zoom_level = session.zoom_level.map(|_| zoom.level);
-        let core = Box::new(core::AppCore::new(core::AppCoreInit {
+        let core::AppBootstrap {
+            core,
+            session,
+            recovered,
+            place,
+            skipped_last_photo,
+            skipped_restore,
+            last,
+            first_catalog,
+        } = core::AppCore::bootstrap(core::BootstrapConfig {
             wake: wake.clone(),
             now: std::time::Instant::now(),
             dialog_runner: crate::app::shell::dialogs::rfd_dialog_runner(),
-            confirm_quit: session.confirm_quit,
-            libraries: libraries.clone(),
-            watermarks: crate::environment::watermarks(),
-            keyword_sets: crate::environment::keyword_sets(),
-            ai_denoise,
-            ai_denoise_model: crate::app::develop::model_installer::Installer::new(
-                crate::environment::ai_denoise_model(),
-            ),
-            ai_loupe,
-            lensfun: crate::app::develop::lensfun::Lensfun::suggesting(
-                !session.no_lensfun_suggestions,
-                lensfun.clone(),
-            ),
-            loader,
-            renderer,
-            reference_loader,
-            updates,
-            preview_builds: crate::app::library::preview_build::PreviewBuilds::new(
-                standard_preview_size,
-                discard_one_to_one_after,
-                export_backend.clone(),
-            ),
-            export_backend,
-            copies: crate::app::worker::editable_preview::decoder(libraries),
-            stand_ins,
-            raw_defaults: std::sync::Arc::new(
-                crate::raw_defaults::DevelopDefaults::load(session.raw_defaults.clone())
-                    .with_lensfun(lensfun),
-            ),
-            profile_library,
-            preset_list: session.preset_list,
-            look_list: session.look_list,
-            profile_menu: crate::app::presets::profile_manager::MenuChoices {
-                hidden_groups: session.hidden_profile_groups.clone(),
-                favorites: session.favorite_profiles.clone(),
-            },
-            profile_download: crate::app::develop::profile_download::Downloads::with_dismissed(
-                session.dismissed_community_profiles.clone(),
-            ),
-            panels: session.panels,
-            session: session_state,
-            tx,
-            rx,
-        }));
+            session,
+            session_file,
+            backend,
+            libraries,
+            launch,
+            onboarding_shown: show_onboarding,
+        });
         let mut app = Self {
             core,
             #[cfg(target_os = "macos")]

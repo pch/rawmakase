@@ -961,6 +961,7 @@ impl Editor {
                 directory,
             },
             DialogPurpose::ImportFolder { dialog, pick },
+            crate::app::shell::host::DialogOrigin::MainWindow,
         );
     }
 

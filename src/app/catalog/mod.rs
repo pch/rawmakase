@@ -191,6 +191,7 @@ impl Editor {
                         multiple: false,
                     },
                     crate::app::shell::dialogs::DialogPurpose::CatalogImportLightroomHere,
+                    crate::app::shell::host::DialogOrigin::MainWindow,
                 );
             }
         }
@@ -291,7 +292,7 @@ impl Editor {
             return;
         }
         use crate::app::shell::dialogs::{DialogPurpose, catalog_filter};
-        use crate::app::shell::host::{FileFilter, HostRequest};
+        use crate::app::shell::host::{DialogOrigin, FileFilter, HostRequest};
         match kind {
             CatalogDialog::Create => {
                 self.request_file_dialog(
@@ -302,6 +303,7 @@ impl Editor {
                         filters: vec![catalog_filter()],
                     },
                     DialogPurpose::CatalogCreate,
+                    DialogOrigin::MainWindow,
                 );
             }
             CatalogDialog::Open => {
@@ -313,6 +315,7 @@ impl Editor {
                         multiple: false,
                     },
                     DialogPurpose::CatalogOpen,
+                    DialogOrigin::MainWindow,
                 );
             }
             CatalogDialog::ImportLightroom => {
@@ -324,6 +327,7 @@ impl Editor {
                         multiple: false,
                     },
                     DialogPurpose::CatalogImportLightroomSource,
+                    DialogOrigin::MainWindow,
                 );
             }
             CatalogDialog::ImportCatalog => {
@@ -340,6 +344,7 @@ impl Editor {
                         multiple: false,
                     },
                     DialogPurpose::CatalogImportCatalog,
+                    DialogOrigin::MainWindow,
                 );
             }
             CatalogDialog::Folder(action) => {
@@ -356,6 +361,7 @@ impl Editor {
                             directory: None,
                         },
                         DialogPurpose::CatalogFolder { action, current },
+                        DialogOrigin::MainWindow,
                     );
                 } else {
                     // Find Missing Folder resolves its starting directory off the UI

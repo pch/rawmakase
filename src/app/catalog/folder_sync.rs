@@ -170,6 +170,7 @@ impl Editor {
                 multiple: false,
             },
             crate::app::shell::dialogs::DialogPurpose::FileOnDisk(photo),
+            crate::app::shell::host::DialogOrigin::MainWindow,
         );
     }
     /// Starts Find on Disk for `photo` (a virtual copy stands for its

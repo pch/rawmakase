@@ -76,6 +76,17 @@ pub enum HostDialogResult {
     Cancelled,
 }
 
+/// Which top-level window originated a [`HostRequest`] file/folder/save dialog,
+/// so frontends with sheet-anchored panels (such as macOS `NSOpenPanel` /
+/// `NSSavePanel`) attach the sheet to the requesting window or its topmost
+/// attached sheet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DialogOrigin {
+    #[default]
+    MainWindow,
+    PreferencesWindow,
+}
+
 /// Correlates an issued [`HostRequest`] with its [`HostDialogResult`] event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DialogId(pub u64);
@@ -83,7 +94,7 @@ pub struct DialogId(pub u64);
 /// Host adapter that presents a [`HostRequest`] without blocking the caller and
 /// invokes the completion callback once the user picks or cancels.
 pub type DialogRunner =
-    Arc<dyn Fn(HostRequest, Box<dyn FnOnce(HostDialogResult) + Send>) + Send + Sync>;
+    Arc<dyn Fn(HostRequest, DialogOrigin, Box<dyn FnOnce(HostDialogResult) + Send>) + Send + Sync>;
 
 /// Shared worker wake callback, reused from [`crate::catalog_session::Wake`].
 pub type Wake = crate::catalog_session::Wake;

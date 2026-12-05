@@ -50,6 +50,7 @@ impl Editor {
                 catalog,
                 request: Box::new(request),
             },
+            crate::app::shell::host::DialogOrigin::MainWindow,
         );
     }
 

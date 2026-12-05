@@ -3,7 +3,7 @@
 //! programs what changed, and the file dialogs and background work of
 //! Preferences > Extensions.
 pub(crate) use super::types::{Done, PathTarget};
-use super::{Answer, Call, Host, Outcome, RunBy};
+use super::{Answer, Call, Outcome, RunBy};
 use crate::app::Editor;
 use crate::app::worker::Event;
 use crate::catalog::PhotoId;
@@ -28,22 +28,14 @@ impl Editor {
     /// Starts the extension host on the user's data folder, with the key map
     /// taking up the enabled extensions' commands. Only `Editor::new` calls
     /// it: a test editor's host stays inert.
+    #[allow(dead_code)]
     pub(in crate::app) fn start_extensions(&mut self, _ctx: &eframe::egui::Context) {
-        self.core.extensions = Host::start(&crate::environment::data_dir(), self.core.wake.clone());
-        self.sync_extension_commands();
-        for error in self.core.extensions.take_errors() {
-            self.core.messages.warn(format!("Extensions: {error}"));
-        }
+        self.core.start_extensions_core();
     }
 
     /// Makes the key map's extension commands the enabled extensions'.
     pub(in crate::app) fn sync_extension_commands(&mut self) {
-        if self.core.extensions_told.commands != self.core.extensions.revision() {
-            self.core.extensions_told.commands = self.core.extensions.revision();
-            self.core
-                .keymap
-                .set_dynamic(self.core.extensions.commands());
-        }
+        self.core.sync_extension_commands_core();
     }
 
     /// One frame's work of the extension host: what programs sent, their
@@ -459,6 +451,7 @@ impl Editor {
         self.request_file_dialog(
             request,
             crate::app::shell::dialogs::DialogPurpose::Extension(target),
+            crate::app::shell::host::DialogOrigin::PreferencesWindow,
         );
     }
 

@@ -127,4 +127,8 @@ rawmakase-ai-masks never rawmakase-fs rawmakase-raw rawmakase-interop rawmakase-
 # transitively; `deps.py::check_app_crate` enforces that `rawmakase-app` never
 # directly depends on or references `rawmakase_core`, `render_command` or
 # `rawmakase_cli::commands`.)
-rawmakase-app never rawmakase rawmakase-selection rawmakase-remote rawmakase-ai-masks rawmakase-mcp rawmakase-midi rawmakase-ctl cargo-rawmakase rawmakase-example rawmakase-extension
+rawmakase-app never rawmakase rawmakase-desktop-cli rawmakase-selection rawmakase-remote rawmakase-ai-masks rawmakase-mcp rawmakase-midi rawmakase-ctl cargo-rawmakase rawmakase-example rawmakase-extension
+# Shared GUI-free desktop CLI dispatcher and launch bootstrap: never depends on
+# the root binary/UI crate, bundled extension programs, selection models, remote
+# worker, or extension SDK/author tools.
+rawmakase-desktop-cli never rawmakase rawmakase-selection rawmakase-remote rawmakase-ai-masks rawmakase-mcp rawmakase-midi cargo-rawmakase rawmakase-example rawmakase-extension

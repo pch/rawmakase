@@ -801,6 +801,17 @@ impl Processor {
     ) -> Result<Self> {
         Self::init(device, queue, adapter, true)
     }
+    /// Uses a caller-opened dedicated compute device and queue that does not share
+    /// a window surface (`shared_with_surface = false`), bypassing the global
+    /// `SURFACE` lock and 2 ms poll slicing while still allowing zero-copy texture
+    /// import into a separate presentation device on the same physical GPU.
+    pub fn with_dedicated_device(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        adapter: &wgpu::AdapterInfo,
+    ) -> Result<Self> {
+        Self::init(device, queue, adapter, false)
+    }
     fn init(
         device: wgpu::Device,
         queue: wgpu::Queue,

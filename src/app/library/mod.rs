@@ -32,7 +32,6 @@ pub(crate) use sidebar::take_folder_filter_escape;
 pub(in crate::app) use stacks_core::StackAction;
 pub(in crate::app) use textures::{PreviewSlot, SlotDemand};
 pub(in crate::app) use thumbnails::thumbnail_of;
-pub(crate) use volumes_core::remember_drives_in;
 
 /// Folders being dragged in the Folders panel, by root and logical path
 /// ("" for a root itself): one, or several chosen together; named `name`
