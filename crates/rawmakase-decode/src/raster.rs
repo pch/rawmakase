@@ -61,6 +61,7 @@ fn sniff(head: &[u8]) -> Kind {
 /// be read, and why Develop must not edit it when it must not.
 struct Prepared {
     decoder: Box<dyn ImageDecoder>,
+    kind: Kind,
     orientation: image::metadata::Orientation,
     profile: Option<ColorProfile>,
     /// Why Develop must not edit it, though the Library can show it.
@@ -586,6 +587,7 @@ fn prepare_reaching(path: &Path, reaching: Option<u32>) -> Result<Prepared> {
     };
     Ok(Prepared {
         decoder,
+        kind,
         orientation,
         profile,
         refused,
@@ -680,6 +682,9 @@ pub(crate) fn metadata(path: &Path) -> Result<Metadata> {
     let prepared = prepare(path)?;
     if let Some(refused) = prepared.refused {
         return Err(refused.into());
+    }
+    if prepared.kind == Kind::Heic {
+        heic::decoder().map_err(anyhow::Error::msg)?;
     }
     if prepared.hdr.is_some() || prepared.gain_map.is_some() {
         anyhow::bail!("HDR and gain-map metadata requires decoding pixels");

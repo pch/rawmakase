@@ -163,12 +163,15 @@ pub fn synchronize(
         result.notes.clear();
         result
     };
-    let records: Vec<Result<edits::EditRecord>> = targets
-        .iter()
-        .map(|target| catalog.edit_record(target.id))
-        .collect();
+    if progress.cancelled() {
+        return cancelled(result);
+    }
     let cancel = Cancel::new(&progress.stop);
-    let raw_outcomes: Vec<Option<Result<PreparedWithoutHistory>>> =
+    let raw_outcomes: Vec<Option<Result<PreparedWithoutHistory>>> = {
+        let records: Vec<Result<edits::EditRecord>> = targets
+            .iter()
+            .map(|target| catalog.edit_record(target.id))
+            .collect();
         if targets.len() <= 1 || progress.serial() || change.measures_photo() {
             let mut out = Vec::with_capacity(targets.len());
             for (target, record) in targets.iter().zip(records) {
@@ -236,7 +239,8 @@ pub fn synchronize(
                 .into_iter()
                 .map(|slot| slot.into_inner().ok().flatten())
                 .collect()
-        };
+        }
+    };
     let mut prepared = Vec::new();
     for (target, outcome) in targets.iter().zip(raw_outcomes) {
         if progress.cancelled() {
@@ -648,6 +652,7 @@ fn prepare_record(
                 // metadata is needed, bounding peak memory to one decode at a time.
                 let _decode =
                     decode_gate.map(|gate| gate.lock().unwrap_or_else(|e| e.into_inner()));
+                cancel.check("Batch cancelled")?;
                 let opened =
                     crate::photo::open_source(&target.path, &decoding.libraries.lenses, cancel)
                         .with_context(|| format!("{} can't be read", target.name))?;
@@ -670,6 +675,15 @@ fn prepare_record(
     };
     let profiles = if needs_profiles {
         let (profiles, _) = decoding.libraries.profiles.installed(&metadata);
+        // An uncached Camera Look fit for a camera without a color matrix reads
+        // and decodes the RAW; serialize it under `decode_gate` with other
+        // full-file decodes so peak memory stays bounded.
+        let _decode = (crate::camera_profiles::fitted::eligibility(&metadata, &profiles)
+            == crate::camera_profiles::fitted::Eligibility::Absent)
+            .then(|| decode_gate.map(|gate| gate.lock().unwrap_or_else(|e| e.into_inner())));
+        if _decode.is_some() {
+            cancel.check("Batch cancelled")?;
+        }
         crate::camera_look::with_default(
             &target.path,
             &decoding.libraries.lenses,
@@ -902,6 +916,7 @@ fn prepare_record(
     // Guided solves this photo's own guides beside that analysis.
     if after.upright.needs_analysis() || after.straighten_pending() {
         let _decode = decode_gate.map(|gate| gate.lock().unwrap_or_else(|e| e.into_inner()));
+        cancel.check("Batch cancelled")?;
         let image = photo.image(decoding, cancel)?;
         if let Some(issue) = crate::develop::upright::complete(&mut after, image)
             && after.upright.mode == crate::model::transform::UprightMode::Guided
@@ -2680,6 +2695,66 @@ mod tests {
             "{notes:?}"
         );
         assert!(!notes.iter().any(|n| n.contains("Lightroom")), "{notes:?}");
+        Ok(())
+    }
+
+    /// Parallel non-measuring sync preserves target order for both synced and
+    /// failed photos, and stops immediately without saving when cancelled.
+    #[test]
+    fn parallel_sync_preserves_order_and_honours_cancel() -> Result<()> {
+        let mut f = catalog()?;
+        let png = scenes(&mut f, &["p1.png", "p2.png", "p3.png", "p4.png"])?;
+        std::fs::remove_file(&png[1].1)?;
+        std::fs::remove_file(&png[3].1)?;
+        let targets: Vec<_> = png.iter().map(|(id, p)| target(*id, p)).collect();
+        let source = Settings {
+            recipe: Recipe {
+                exposure: 0.75,
+                ..Default::default()
+            },
+            metadata: Default::default(),
+        };
+        let mut exposure = GroupSelection::none();
+        exposure.set(
+            settings_groups::SettingGroup::Exposure,
+            settings_groups::GroupInclusion::Included,
+        );
+        let change = BatchChange::Settings(exposure);
+        let cancelled = BatchProgress::new("Sync", targets.len());
+        assert!(cancelled.cancel());
+        let aborted = synchronize(
+            &mut f.catalog,
+            Some(&SyncSource::Open(Box::new(source.clone()))),
+            &change,
+            &targets,
+            &DevelopDefaults::default(),
+            &Decoding::default(),
+            &cancelled,
+        );
+        assert!(aborted.cancelled);
+        assert!(aborted.synced.is_empty() && aborted.failed.is_empty());
+        assert!(f.catalog.load_edit(png[0].0, &png[0].1)?.is_none());
+
+        let result = synchronize(
+            &mut f.catalog,
+            Some(&SyncSource::Open(Box::new(source))),
+            &change,
+            &targets,
+            &DevelopDefaults::default(),
+            &Decoding::default(),
+            &BatchProgress::new("Sync", targets.len()),
+        );
+        assert!(!result.cancelled);
+        let synced_ids: Vec<_> = result.synced.iter().map(|s| s.id).collect();
+        let failed_names: Vec<_> = result.failed.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(synced_ids, [png[0].0, png[2].0]);
+        assert_eq!(failed_names, ["p2.png", "p4.png"]);
+        for (id, path) in [&png[0], &png[2]] {
+            assert_eq!(
+                f.catalog.load_edit(*id, path)?.unwrap().recipe.exposure,
+                0.75
+            );
+        }
         Ok(())
     }
 }

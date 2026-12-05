@@ -1578,6 +1578,11 @@ fn needs_target_metadata_and_profiles_match_transfer() {
         width: 4000,
         height: 3000,
         source: crate::camera_data::Source::Rendered,
+        hdr_source: Some(crate::camera_data::HdrSource {
+            transfer: crate::color::hdr_output::HdrTransfer::Pq,
+            gain_map: false,
+            peak: 6.,
+        }),
         ..Default::default()
     };
     let default_target = Metadata::default();
@@ -1585,17 +1590,8 @@ fn needs_target_metadata_and_profiles_match_transfer() {
         .installed(&raw_target)
         .0;
     let source_meta = camera("Sony", "ILCE-7M4");
-    let source_recipe = Recipe {
-        exposure: 1.25,
-        contrast: 15.0,
-        highlights: -20.0,
-        shadows: 30.0,
-        whites: 10.0,
-        blacks: -10.0,
-        vibrance: 8.0,
-        saturation: -5.0,
-        ..Default::default()
-    };
+    let mut source_recipe = everything_changed();
+    source_recipe.hdr.enabled = true;
     let to = Recipe::default();
     let lensfun = crate::lens::lensfun::installed::Handle::none();
     for group in SettingGroup::ALL {

@@ -90,11 +90,11 @@ impl BatchProgress {
         self.state.load(Ordering::Acquire) == CANCELLED
     }
     pub(super) fn serial(&self) -> bool {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             self.cancel_after.is_some()
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         {
             false
         }

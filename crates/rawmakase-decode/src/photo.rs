@@ -1060,33 +1060,97 @@ mod tests {
     #[test]
     fn source_metadata_matches_open_source_for_rendered_files() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("photo.png");
+        let png = dir.path().join("photo.png");
         image::RgbImage::from_pixel(5, 3, image::Rgb([100, 120, 140]))
-            .save(&path)
+            .save(&png)
             .unwrap();
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/formats");
         let lenses = crate::photo::LensProfiles::none();
-        let opened = super::open_source(&path, &lenses, Cancel::NEVER).unwrap();
-        let meta = super::source_metadata(&path, &lenses).unwrap();
-        assert_eq!(meta.source, opened.metadata().source);
-        assert_eq!((meta.width, meta.height), (5, 3));
-        assert_eq!(
-            (meta.width, meta.height),
-            (opened.metadata().width, opened.metadata().height)
-        );
+        let mut paths = vec![
+            png,
+            fixtures.join("corners.png"),
+            fixtures.join("rotated.webp"),
+            fixtures.join("rotated.avif"),
+            fixtures.join("exif-rotated.jxl"),
+            fixtures.join("metadata.jxl"),
+        ];
+        if !cfg!(windows) && crate::raster::heif_decoder().is_ok() {
+            paths.push(fixtures.join("rotated.heic"));
+        }
+        for path in paths {
+            let opened = super::open_source(&path, &lenses, Cancel::NEVER).unwrap();
+            let meta = super::source_metadata(&path, &lenses).unwrap();
+            let expected = opened.metadata();
+            assert_eq!(meta.source, expected.source, "{}", path.display());
+            assert_eq!(
+                (meta.width, meta.height, meta.raw_width, meta.raw_height),
+                (
+                    expected.width,
+                    expected.height,
+                    expected.raw_width,
+                    expected.raw_height
+                ),
+                "{}",
+                path.display()
+            );
+            assert_eq!(
+                (
+                    &meta.make,
+                    &meta.model,
+                    meta.iso,
+                    meta.shutter,
+                    meta.aperture,
+                    meta.focal
+                ),
+                (
+                    &expected.make,
+                    &expected.model,
+                    expected.iso,
+                    expected.shutter,
+                    expected.aperture,
+                    expected.focal
+                ),
+                "{}",
+                path.display()
+            );
+            assert_eq!(meta.hdr_source, expected.hdr_source, "{}", path.display());
+        }
+        // Refused rendered formats stay refused by `source_metadata` too.
+        for refused in [
+            "animated.avif",
+            "animated.webp",
+            "animated.jxl",
+            "tiled.avif",
+        ] {
+            let path = fixtures.join(refused);
+            assert!(
+                super::source_metadata(&path, &lenses).is_err(),
+                "{refused} must be refused"
+            );
+        }
+        if crate::raster::heif_decoder().is_err() {
+            assert!(
+                super::source_metadata(&fixtures.join("rotated.heic"), &lenses).is_err(),
+                "HEIC must fail without a system decoder"
+            );
+        }
     }
 
     #[test]
     fn source_metadata_defers_hdr_files_to_open_source() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/data/formats")
-            .join("pq.avif");
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/formats");
         let lenses = crate::photo::LensProfiles::none();
-        assert!(
-            super::source_metadata(&path, &lenses).is_err(),
-            "HDR files must fall back to open_source so hdr_source peak is measured"
-        );
-        let opened = super::open_source(&path, &lenses, Cancel::NEVER).unwrap();
-        assert!(opened.metadata().hdr_source.is_some());
+        for name in ["pq.avif", "ultrahdr.jpg"] {
+            let path = fixtures.join(name);
+            assert!(
+                super::source_metadata(&path, &lenses).is_err(),
+                "{name} must fall back to open_source so hdr_source peak is measured"
+            );
+            let opened = super::open_source(&path, &lenses, Cancel::NEVER).unwrap();
+            assert!(opened.metadata().hdr_source.is_some(), "{name}");
+        }
     }
 
     /// A RAW saved as a TIFF or a JPEG opens as its RAW by its content, and as
