@@ -423,3 +423,60 @@ fn shots_mask_panel() {
         },
     );
 }
+
+#[test]
+fn shots_mask_palette() {
+    let draw = |e: &mut Editor, ctx: &egui::Context| {
+        egui::Area::new(egui::Id::new("mask-stage"))
+            .fixed_pos(egui::Pos2::new(14., 14.))
+            .show(ctx, |ui| {
+                let (stage, _) =
+                    ui.allocate_exact_size(egui::vec2(640., 340.), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(stage, 0., egui::Color32::from_gray(78));
+                e.mask_palette(ui, stage);
+                if e.mask_brush_shown() {
+                    e.mask_brush_controls(ui);
+                }
+                e.reconcile_view();
+            });
+    };
+    for (file, empty, erasing, inverted) in [
+        ("mask-palette-empty", true, false, false),
+        ("mask-palette-brush", false, false, false),
+        ("mask-palette-inverted-erase", false, true, true),
+    ] {
+        shots::shot(
+            file,
+            egui::vec2(670., 410.),
+            |e, _| {
+                e.core.module = crate::app::Module::Develop;
+                e.view.set_tool(Tool::Mask);
+                if !empty {
+                    let mut list = masks();
+                    list[0].name = "Subject light and highlights along the left edge".into();
+                    list[0].invert = inverted;
+                    e.core.document.edit.setup_mut().masks = list;
+                    e.select_mask(Some(0), Some(0));
+                }
+                if erasing {
+                    e.view.masking.set_brush(2);
+                }
+            },
+            draw,
+        );
+    }
+    shots::shot_clicking(
+        "mask-palette-intersect",
+        egui::vec2(670., 410.),
+        &["Intersect"],
+        None,
+        |e, _| {
+            e.core.module = crate::app::Module::Develop;
+            e.view.set_tool(Tool::Mask);
+            e.core.document.edit.setup_mut().masks = masks();
+            e.select_mask(Some(0), Some(0));
+        },
+        draw,
+    );
+}

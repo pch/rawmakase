@@ -3271,13 +3271,12 @@ fn the_mask_menu_and_a_parts_remove_change_the_masks() {
     assert!(masks(&h).is_empty());
 }
 
-/// The mask's Invert lives in the mask's menu and a part's Invert lives in
-/// that part's menu; each inverts only its own.
+/// The inline Invert mask button and a part's menu invert different things.
 #[test]
 fn mask_and_part_invert_are_apart() {
     use crate::model::masks::{MaskComponent, MaskOp, MaskShape};
     use egui_kittest::kittest::Queryable;
-    let mut a = brush_mask("A");
+    let mut a = brush_mask("Subject light");
     a.components.push(MaskComponent {
         op: MaskOp::Subtract,
         ..MaskComponent::new(MaskShape::Linear {
@@ -3297,9 +3296,15 @@ fn mask_and_part_invert_are_apart() {
             .masks[0]
             .clone()
     };
-    h.get_by_label("A mask options").click();
-    h.run_steps(4);
-    h.get_by_label("Invert").click();
+    let row = h.get_by_label("Subject light").rect();
+    let invert = h.get_by_label("Invert mask").rect();
+    let brush = h.get_by_label("Brush").rect();
+    assert!(row.bottom() <= invert.top() && invert.bottom() <= brush.top());
+    for label in ["Add", "Subtract", "Intersect"] {
+        let action = h.get_by_label(label).rect();
+        assert_eq!(action.y_range(), invert.y_range());
+    }
+    h.get_by_label("Invert mask").click();
     h.run_steps(4);
     assert!(mask(&h).invert);
     assert!(!mask(&h).components[0].invert);
@@ -3309,6 +3314,178 @@ fn mask_and_part_invert_are_apart() {
     h.get_by_label("Invert").click();
     h.run_steps(4);
     assert!(mask(&h).components[0].invert);
+    assert!(mask(&h).invert);
+    h.get_by_label("Invert mask").click();
+    h.run_steps(4);
+    assert!(!mask(&h).invert);
+    assert!(mask(&h).components[0].invert);
+}
+
+#[test]
+fn the_intersect_icon_opens_the_menu_for_the_selected_mask() {
+    use crate::model::masks::{MaskComponent, MaskOp, MaskShape};
+    use egui_kittest::kittest::Queryable;
+    let mut mask = brush_mask("Subject light");
+    mask.components = vec![MaskComponent::new(MaskShape::Linear {
+        from: [0.4, 0.],
+        to: [0.6, 1.],
+    })];
+    let mut h = masking_harness(vec![mask]);
+    h.get_by_label("Intersect").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Intersect mask").is_some());
+    h.get_by_label("Brush").click();
+    h.run_steps(4);
+    let editor = h.state().as_ref().unwrap();
+    let components = &editor.core.document.edit.recipe().masks[0].components;
+    assert_eq!(components.len(), 2);
+    assert_eq!(components[1].op, MaskOp::Intersect);
+    assert!(matches!(components[1].shape, MaskShape::Brush { .. }));
+}
+
+fn floating_mask_harness(
+    masks: Vec<crate::model::masks::MaskGroup>,
+) -> egui_kittest::Harness<'static, Option<Editor>> {
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(880., 640.))
+        .with_step_dt(0.05)
+        .build_ui_state(
+            |ui, editor: &mut Option<Editor>| {
+                if let Some(e) = editor {
+                    egui::Panel::bottom("mask-brush-test").show(ui, |ui| e.mask_brush_controls(ui));
+                    e.mask_palette(ui, ui.available_rect_before_wrap());
+                    e.viewport_ui(ui);
+                    e.reconcile_view();
+                }
+            },
+            None,
+        );
+    let mut editor = masking_on_photo(&h.ctx, masks);
+    editor.select_mask(Some(0), Some(0));
+    *h.state_mut() = Some(editor);
+    h.set_size(egui::vec2(880., 640.));
+    h.run_steps(5);
+    h
+}
+
+#[test]
+fn moving_the_mask_palette_does_not_paint_the_photo() {
+    use crate::model::masks::MaskShape;
+    use egui_kittest::kittest::Queryable;
+    let mut h = floating_mask_harness(vec![brush_mask("Subject light")]);
+
+    let position = |h: &egui_kittest::Harness<'_, Option<Editor>>| {
+        h.ctx
+            .memory(|m| m.area_rect(egui::Id::new("develop-mask-palette")))
+            .expect("mask palette rect")
+    };
+    let densities = |h: &egui_kittest::Harness<'_, Option<Editor>>| {
+        let e = h.state().as_ref().unwrap();
+        let MaskShape::Brush { strokes } =
+            &e.core.document.edit.recipe().masks[0].components[0].shape
+        else {
+            panic!("expected a brush component");
+        };
+        strokes
+            .iter()
+            .map(|stroke| stroke.density)
+            .collect::<Vec<_>>()
+    };
+    assert!(h.get_by_label("Invert mask").rect().is_positive());
+    let before = position(&h);
+    let from = Pos2::new(before.center().x, before.top() + 17.);
+    let to = from + Vec2::new(-80., 65.);
+    h.hover_at(from);
+    h.run_steps(2);
+    h.drag_at(from);
+    h.run_steps(2);
+    for step in 1..=4 {
+        h.hover_at(from + (to - from) * (step as f32 / 4.));
+        h.run_steps(2);
+    }
+    h.drop_at(to);
+    h.run_steps(3);
+    let after = position(&h);
+    assert!(
+        after.left() < before.left() - 50.,
+        "before={before:?}, after={after:?}"
+    );
+    assert!(densities(&h).is_empty());
+
+    let size = h.get_by_label("Size");
+    let opacity = h.get_by_label("Opacity");
+    assert_eq!(size.rect().center().y, opacity.rect().center().y);
+    opacity.focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    let density = h.state().as_ref().unwrap().view.masking.brushes[0].density;
+    assert!(density < 1., "the Opacity control sets brush density");
+    assert!(
+        densities(&h).is_empty(),
+        "brush settings do not add strokes"
+    );
+    let from = Pos2::new(200., 360.);
+    let to = Pos2::new(270., 360.);
+    h.hover_at(from);
+    h.run_steps(2);
+    h.drag_at(from);
+    h.run_steps(2);
+    h.hover_at(to);
+    h.run_steps(2);
+    h.drop_at(to);
+    h.run_steps(3);
+    assert_eq!(densities(&h), vec![density]);
+}
+
+#[test]
+fn double_clicking_a_shifted_floating_mask_row_does_not_paint_the_photo() {
+    use crate::model::masks::MaskShape;
+    use egui_kittest::kittest::Queryable;
+    let mut face = brush_mask("Face");
+    face.components = vec![face.components[0].clone(); 5];
+    let mut h = floating_mask_harness(vec![face, brush_mask("Backdrop")]);
+    let row = h.get_by_label("Backdrop").rect();
+    let at = Pos2::new(row.left() + 36., row.center().y);
+    let click = |h: &mut egui_kittest::Harness<'_, Option<Editor>>| {
+        h.input_mut().events.push(egui::Event::PointerMoved(at));
+        h.input_mut().events.push(primary(at, true));
+        h.step();
+        h.input_mut().events.push(primary(at, false));
+        h.step();
+    };
+    click(&mut h);
+    h.run_steps(2);
+    let palette = h
+        .ctx
+        .memory(|m| m.area_rect(egui::Id::new("develop-mask-palette")))
+        .unwrap();
+    assert!(
+        at.y > palette.bottom(),
+        "the palette shrinks above its old row"
+    );
+    assert!(
+        h.state()
+            .as_ref()
+            .unwrap()
+            .view
+            .shown_rect
+            .unwrap()
+            .contains(at),
+        "the old row is now over the photo"
+    );
+    click(&mut h);
+    h.run_steps(2);
+
+    let editor = h.state().as_ref().unwrap();
+    assert_eq!(editor.selected_mask(), Some(1));
+    assert!(editor.view.masking.is_renaming());
+    let MaskShape::Brush { strokes } =
+        &editor.core.document.edit.recipe().masks[1].components[0].shape
+    else {
+        panic!("expected a brush component");
+    };
+    assert!(strokes.is_empty(), "the rename click landed on the photo");
 }
 
 /// Linear Gradient has no tool settings card of its own, while parts with

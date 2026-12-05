@@ -146,6 +146,54 @@ fn components_combine_and_invert() {
     assert!((at(&w, 80, 50) - 0.5).abs() < 0.01 && at(&w, 20, 50) == 1.);
 }
 #[test]
+fn operations_on_the_visible_selection_keep_soft_edges_and_can_be_inverted_again() {
+    let im = image(20, 10);
+    let mut original = group(vec![MaskComponent {
+        opacity: 0.4,
+        ..MaskComponent::new(MaskShape::Radial {
+            center: [0.5, 0.5],
+            radii: [4., 4.],
+            angle: 0.,
+            feather: 0.,
+        })
+    }]);
+    original.invert = true;
+    let part = MaskComponent {
+        invert: true,
+        opacity: 0.75,
+        ..MaskComponent::new(MaskShape::Linear {
+            from: [0.25, 0.5],
+            to: [0.75, 0.5],
+        })
+    };
+    let part_weights = weights(&im, group(vec![part.clone()]), None);
+    let operations = [
+        (MaskOp::Add, f32::max as fn(f32, f32) -> f32),
+        (MaskOp::Subtract, |m, v| (m - v).max(0.)),
+        (MaskOp::Intersect, f32::min),
+    ];
+    for (op, combine_selection) in operations {
+        let mut mask = original.clone();
+        mask.add_component(MaskComponent { op, ..part.clone() })
+            .unwrap();
+        let selected = weights(&im, mask.clone(), None);
+        mask.invert = false;
+        let inverse = weights(&im, mask, None);
+        for ((v, selected), inverse) in part_weights.iter().zip(selected).zip(inverse) {
+            let expected = combine_selection(0.6, *v);
+            assert!((selected - expected).abs() < 2. / 255., "{op:?} at {v}");
+            assert!((selected + inverse - 1.).abs() < 2. / 255.);
+        }
+    }
+
+    // An existing subtract-then-invert recipe keeps the coverage it saved.
+    original.components.push(MaskComponent {
+        op: MaskOp::Subtract,
+        ..part
+    });
+    assert!(weights(&im, original, None)[19] > 0.99);
+}
+#[test]
 fn brush_strokes_build_up_to_density_and_erase() {
     let im = image(200, 100);
     let stroke = |points: Vec<[f32; 2]>, flow: f32, density: f32, erase: bool| BrushStroke {

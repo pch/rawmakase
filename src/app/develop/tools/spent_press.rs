@@ -1,5 +1,5 @@
-//! A press on the photo made to draw a mask shape that was then dropped, and
-//! the viewport's frame-by-frame account of it.
+//! Pointer presses Masking keeps from the photo, and the viewport's
+//! frame-by-frame account of them.
 use eframe::egui::{self, NUM_POINTER_BUTTONS, PointerButton, Pos2};
 
 /// A press made to draw a waiting shape that was then dropped (an Undo or
@@ -67,9 +67,9 @@ impl SpentPress {
     pub(in crate::app) fn spend_held(&mut self) {
         self.since.get_or_insert(HELD);
     }
-    /// A waiting shape was dropped now: whatever button is held, or was
-    /// pressed or let go in this pass, was pressed to draw it. In a pass
-    /// whose photo has not run yet, that includes a press that began in it.
+    /// Masking handled the pointer in this pass, either by dropping a waiting
+    /// shape or handling a click in the mask list. Spend any button held,
+    /// pressed or released in this pass before it can act on the photo.
     pub(in crate::app) fn spend(&mut self, ctx: &egui::Context) {
         let touched = ctx.input(|i| i.pointer.any_down() || buttons(i).next().is_some());
         if touched {

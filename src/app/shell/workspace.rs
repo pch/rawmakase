@@ -2467,18 +2467,46 @@ impl Editor {
         }
         self.develop_tab_panel(ui, tabs);
     }
+    pub(in crate::app) fn mask_palette_shown(&self) -> bool {
+        self.view.masking.palette_fits
+            && self.view.is(crate::app::develop::state::Tool::Mask)
+            && self.view.compare == crate::app::develop::before_after::Compare::Off
+            && self.core.document.full().is_some()
+            && self.panel_shown(WorkspacePanel::Right)
+    }
+
     fn develop_photo(&mut self, ui: &mut egui::Ui) {
         // The photo's backdrop reaches the panels around it, leaving the
         // photo a margin of its own color.
         let area = egui::CentralPanel::default()
             .frame(egui::Frame::new())
             .show(ui, |ui| {
-                let area = self.backdrop_stage(ui, ui.max_rect());
+                // The drawer is laid out first. Keep both halves of Masking on
+                // the previous layout for this pass and repaint at the threshold.
+                let stage = ui.available_rect_before_wrap();
+                let fits = stage.width() >= 500. && stage.height() >= 320.;
+                let floating = self.mask_palette_shown();
+                if floating && self.mask_brush_shown() {
+                    let frame = egui::Frame::side_top_panel(ui.style())
+                        .fill(theme::palette(ui.ctx()).tone(Tone::WINDOW));
+                    egui::Panel::bottom("mask-brush-controls")
+                        .frame(frame)
+                        .show(ui, |ui| self.mask_brush_controls(ui));
+                }
+                let area = self.backdrop_stage(ui, ui.available_rect_before_wrap());
+                if floating {
+                    self.mask_palette(ui, area);
+                }
                 let response = ui
                     .scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
                         self.viewport_ui(ui)
                     })
                     .inner;
+                if std::mem::replace(&mut self.view.masking.palette_fits, fits) != fits
+                    && self.view.is(crate::app::develop::state::Tool::Mask)
+                {
+                    ui.ctx().request_repaint();
+                }
                 if self.core.document.opened_from_copy() {
                     crate::app::develop::viewport::editable_preview_badge(ui, response.rect);
                 }

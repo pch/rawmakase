@@ -99,6 +99,27 @@ pub enum MaskOp {
     Subtract,
     /// The smaller weight.
     Intersect,
+    /// Add to the selection as it appeared with the whole mask inverted.
+    AddToInverse,
+    /// Subtract from the selection as it appeared with the whole mask inverted.
+    SubtractFromInverse,
+    /// Intersect with the selection as it appeared with the whole mask inverted.
+    IntersectWithInverse,
+}
+impl MaskOp {
+    pub(super) fn is_on_inverse(self) -> bool {
+        matches!(
+            self,
+            Self::AddToInverse | Self::SubtractFromInverse | Self::IntersectWithInverse
+        )
+    }
+    fn on_inverse(self) -> Self {
+        match self {
+            Self::Add | Self::AddToInverse => Self::AddToInverse,
+            Self::Subtract | Self::SubtractFromInverse => Self::SubtractFromInverse,
+            Self::Intersect | Self::IntersectWithInverse => Self::IntersectWithInverse,
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -528,11 +549,14 @@ impl MaskGroup {
             Err(ComponentsFull)
         }
     }
-    /// Puts `component` after the mask's components and returns its index,
-    /// or refuses, changing nothing, when the mask has no room for another
-    /// ([`MaskGroup::room_for_another`]).
-    pub fn add_component(&mut self, component: MaskComponent) -> Result<usize, ComponentsFull> {
+    /// Adds a new `component` to the visible selection and returns its index.
+    /// The operation records the mask's current inversion so later toggles
+    /// invert the entire result. Refuses if the mask is full.
+    pub fn add_component(&mut self, mut component: MaskComponent) -> Result<usize, ComponentsFull> {
         self.room_for_another()?;
+        if self.invert {
+            component.op = component.op.on_inverse();
+        }
         self.components.push(component);
         Ok(self.components.len() - 1)
     }

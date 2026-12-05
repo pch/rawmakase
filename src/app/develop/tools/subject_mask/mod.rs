@@ -75,6 +75,8 @@ pub(in crate::app) struct Failed {
 pub(in crate::app) struct Guard {
     /// The spots and red eye the model saw. Different ones select different content.
     content: u64,
+    /// For a new component, which side of the mask the operation was for.
+    mask_invert: Option<bool>,
     /// For a regeneration, the component as it was when asked for.
     expected: Option<Asked>,
 }
@@ -98,6 +100,10 @@ impl Asked {
 }
 impl Guard {
     fn of(edit: &EditSession, target: Target) -> Self {
+        let mask_invert = match target {
+            Target::Component { mask, .. } => mask_of(edit, mask).map(|m| m.invert),
+            _ => None,
+        };
         let expected = match target {
             Target::Regenerate { mask, component } => {
                 component_of(edit, mask, component).map(Asked::of)
@@ -106,6 +112,7 @@ impl Guard {
         };
         Self {
             content: content(edit.recipe()),
+            mask_invert,
             expected,
         }
     }
@@ -119,14 +126,15 @@ impl Guard {
     fn still_names(&self, edit: &EditSession, target: Target) -> bool {
         target == Target::NewMask || self.same_target(edit, target)
     }
-    /// Whether `target` still names what it named: its mask is still there,
-    /// and a regenerated component, by its place in that mask, combines,
-    /// inverts and has the shape as it did ([`Asked`]). The spots may have
-    /// changed.
+    /// Whether `target` still names what it named. A new component needs the
+    /// same mask and inversion. A component to regenerate must still combine,
+    /// invert and have the shape as it did ([`Asked`]). The spots may have changed.
     fn same_target(&self, edit: &EditSession, target: Target) -> bool {
         match target {
             Target::NewMask => true,
-            Target::Component { mask, .. } => edit.mask_index(mask).is_some(),
+            Target::Component { mask, .. } => {
+                mask_of(edit, mask).is_some_and(|m| Some(m.invert) == self.mask_invert)
+            }
             Target::Regenerate { mask, component } => {
                 self.expected.is_some()
                     && component_of(edit, mask, component).map(Asked::of) == self.expected
@@ -134,13 +142,15 @@ impl Guard {
         }
     }
 }
+fn mask_of(edit: &EditSession, mask: MaskId) -> Option<&MaskGroup> {
+    let index = edit.mask_index(mask)?;
+    edit.recipe().masks.get(index)
+}
 /// Component `component` of the mask with identity `mask`, if both are there.
 fn component_of(edit: &EditSession, mask: MaskId, component: usize) -> Option<&MaskComponent> {
-    let m = edit.mask_index(mask)?;
-    edit.recipe().masks[m].components.get(component)
+    mask_of(edit, mask)?.components.get(component)
 }
-/// Why a request for a mask or component is refused once that mask is gone,
-/// or the component is no longer the one asked for.
+/// Why a request is refused when its mask or component no longer matches.
 fn masks_changed(generator: &Offer) -> String {
     format!(
         "The masks changed. Start {} again from the mask you want.",

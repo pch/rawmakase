@@ -11,9 +11,9 @@ implemented yet.
 
 ## Select Subject, Sky and Background
 
-Three tiles above the Create row (Subject, Sky, Background; also in each mask's Add,
-Subtract and Intersect menus) make a mask from the photo with one click, with models
-running on this computer. The result is one named mask and one History step with
+**New mask** offers Subject, Sky and Background. They also appear in each mask's
+Add, Subtract and Intersect menus. They make a mask from the photo with one click
+using models running on this computer. The result is one named mask and one History step with
 neutral sliders and its overlay shown.
 
 - **Subject** is the people and animals in the photo (as many as there are, up to
@@ -123,7 +123,12 @@ model's; removing the sky model removes it.
 
 ## Using it
 
-- **The drawer**, top to bottom: **New Mask** tiles when the photo has no masks
+- **The Masks palette** floats over the upper-right of the photo when there is
+  room. Drag its title to move it or use the arrow in the title bar to collapse
+  it. The selected component's settings and the mask's adjustments stay in the
+  right-hand drawer. In smaller views and in Before/After, the mask list and
+  creation controls are in the drawer.
+- **The combined drawer**, top to bottom: **New Mask** tiles when the photo has no masks
   yet; once masks exist, a pinned top section holding the list of masks
   (scrolling on its own once it grows tall), the compact **New mask** menu and
   **Overlay** switch beneath the list, and a collapsible tool settings card for
@@ -143,10 +148,13 @@ model's; removing the sky model removes it.
 - **Mask list:** opens with the first mask selected when the photo already has
   masks. Click to select, click the selected mask again to select none (a clear
   view of the photo without leaving Masking), double-click to rename, the eye
-  hides a mask's effect. The selected mask expands inline with its parts
-  (components) connected below its chevron by a tree rail, each showing how it combines (`+`,
-  `−`, `∩`) and its own **⋯** menu to invert or delete it, followed by the
-  **Add**, **Subtract** and **Intersect** menus; the mask's **⋯** menu renames,
+  hides a mask's effect. The selected mask expands inline with **Add**,
+  **Subtract**, **Intersect** (the overlapping squares) and **Invert** immediately
+  below its name. Invert flips the combined mask. Add, Subtract and Intersect
+  apply to the selection as it appears when the part is added. The parts below
+  those controls each show how they combine (`+`, `−`, `∩`) and have a **⋯** menu
+  to invert or delete them.
+  The mask's **⋯** menu renames,
   duplicates, inverts, resets edits on, or deletes it. Closed mask rows show their primary part's
   kind icon (and part count when a mask has more than one) in place of a
   chevron, switching to a chevron once opened so the icon is not repeated above
@@ -161,9 +169,12 @@ model's; removing the sky model removes it.
   keep their scroll position when switching masks.
 - **Brush:** **Paint** or **Erase**; drag to paint, and hold **Option/Alt** to
   erase while painting. There are two painting brushes, **A** and **B**, each
-  keeping its own Size, Feather, Flow and Density (say a large soft one and a small
+  keeping its own Size, Feather, Flow and Opacity (say a large soft one and a small
   hard one; **/** switches), and Erase keeps its own; Paint goes back to the one
-  last painted with. **Auto Mask** keeps the brush to colors like the one under
+  last painted with. With the palette open, **Size** and **Opacity** appear under
+  the photo while a brush is active. Opacity is the brush's density, the coverage
+  limit for new paint strokes. Erase shows **Strength**, the eraser's flow.
+  **Auto Mask** keeps the brush to colors like the one under
   its centre. **[ ]** or the mouse wheel over the photo sizes the brush (with
   **Option/Alt**, the Erase brush); **Shift+[ ]** or Shift-scroll sets its feather.
 - **Gradients**, as in Lightroom: drag a linear gradient's pin, or anywhere
@@ -196,8 +207,10 @@ model's; removing the sky model removes it.
 - Masks are stored as parameters beside the recipe, like spots (see
   [retouching](retouching.md)), in image space, so they follow crop, straighten, Transform and lens
   corrections. Components combine in order: Add takes the larger weight, Subtract
-  removes (not below zero), Intersect takes the smaller; each component and the
-  whole mask can be inverted.
+  removes (not below zero), Intersect takes the smaller. Each component and the
+  whole mask can be inverted. An operation added while the mask is inverted
+  records that choice in the recipe (schema 17). Inverting the whole mask again
+  flips the entire result, including that part.
 - For every rendered pixel the weight of each mask is evaluated at its image
   position: gradients analytically, brushes from an image-space raster (at least four
   pixels per brush radius, up to 2048 on the long side, cached by the strokes), and
