@@ -47,6 +47,7 @@ pub mod updates;
 // Top-level headless frontend API re-exports.
 pub use app::core::{AppCore, AppCoreInit};
 pub use app::develop::document::Document;
+pub use app::driver::{FrontendHost, HeadlessHost};
 pub use app::library::core::{LibraryCore, LibraryUiSignals, View as LibraryView};
 pub use app::shell::commands_core::{CoreCommandOutcome, ViewCommandState};
 pub use app::shell::host::{

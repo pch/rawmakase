@@ -1,7 +1,9 @@
 //! Update notice UI and `Editor` wiring (worker and state live in
 //! [`super::updates_state`]).
+#[cfg(test)]
+use super::updates_state::Reply;
 pub(in crate::app) use super::updates_state::Updates;
-use super::updates_state::{Download, Reply, Request};
+use super::updates_state::{Download, Request};
 use crate::app::Editor;
 use crate::app::ui::design::{self, Tone, radius, space, text};
 use crate::app::ui::theme;
@@ -9,6 +11,7 @@ use crate::app::ui::widgets::{modal_frame, primary_button};
 use crate::updates::Release;
 use eframe::egui::{self, Color32, Sense, Vec2};
 use std::sync::atomic::Ordering;
+#[cfg(test)]
 use std::sync::mpsc;
 
 const WIDTH: f32 = 300.;
@@ -35,90 +38,7 @@ impl Editor {
 
     /// Polls replies from the background update checker/downloader.
     pub(in crate::app) fn poll_update_replies(&mut self) {
-        let updates = &mut self.core.updates;
-        let Some(replies) = &updates.replies else {
-            return;
-        };
-        let mut install = false;
-        loop {
-            let reply = match replies.try_recv() {
-                Ok(reply) => reply,
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    updates.checker_gone();
-                    break;
-                }
-            };
-            match reply {
-                Reply::Checked {
-                    found,
-                    installable,
-                    manual,
-                } => {
-                    match &found {
-                        Ok(Some(release)) => {
-                            if updates.available.as_ref() != Some(release) {
-                                updates.download_generation =
-                                    updates.download_generation.wrapping_add(1);
-                                updates.dismissed = false;
-                                updates.download = Download::Idle;
-                            }
-                            updates.available = Some(release.clone());
-                        }
-                        Ok(None) => {
-                            if updates.available.is_some() {
-                                updates.download_generation =
-                                    updates.download_generation.wrapping_add(1);
-                                updates.download = Download::Idle;
-                            }
-                            updates.available = None;
-                        }
-                        // Offline or GitHub unreachable: keep what we knew.
-                        Err(_) => {}
-                    }
-                    updates.unsupported = installable.err();
-                    if manual {
-                        updates.manual = Some(Some(found.map(|_| ())));
-                    }
-                }
-                Reply::Progress {
-                    generation,
-                    received,
-                    total,
-                } => {
-                    if generation == updates.download_generation {
-                        updates.download = Download::Downloading(received, total);
-                    }
-                }
-                Reply::Downloaded { generation, result } => {
-                    if generation == updates.download_generation {
-                        updates.download = match result {
-                            Ok(()) => Download::Ready,
-                            Err(e) => Download::Failed(e),
-                        };
-                    }
-                }
-                // A successful handoff already started the update helper waiting
-                // for this process to exit; honour it even if a concurrent
-                // check bumped the generation meanwhile.
-                Reply::Installing { result: Ok(()), .. } => install = true,
-                Reply::Installing {
-                    generation,
-                    result: Err(e),
-                } => {
-                    if generation == updates.download_generation {
-                        updates.download = Download::Failed(e);
-                    }
-                }
-            }
-        }
-        if install {
-            // The helper waits for this process to exit, then installs and
-            // relaunches. Quitting goes through the usual close, which saves;
-            // Restart to Update was the answer, so Ask before quitting doesn't ask.
-            self.core.close.confirm_for_restart();
-            self.core.close.request_host_close();
-        }
+        self.core.poll_update_replies_core();
     }
 
     #[cfg(test)]

@@ -14,11 +14,11 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+#[cfg(test)]
+pub(crate) use rawmakase_app::catalog_session;
 pub(crate) use rawmakase_app::{
     build_info, catalog_environment, diagnostics, merge_hdr, merge_pano, platform, session, updates,
 };
-#[cfg(test)]
-pub(crate) use rawmakase_app::catalog_session;
 pub(crate) use rawmakase_catalog::catalog;
 pub(crate) use rawmakase_cli::{commands, environment, render_command, thumbnail};
 pub(crate) use rawmakase_core as library;
@@ -27,9 +27,9 @@ pub(crate) use rawmakase_decode::dev::{decode_dump, fingerprint, half_check};
 pub(crate) use rawmakase_decode::{camera_look, libraries, photo};
 pub(crate) use rawmakase_denoise as ai_denoise;
 pub(crate) use rawmakase_engine::develop;
-pub(crate) use rawmakase_interop::{edits, presets, raw_defaults};
 #[cfg(test)]
 pub(crate) use rawmakase_interop::export_settings;
+pub(crate) use rawmakase_interop::{edits, presets, raw_defaults};
 pub(crate) use rawmakase_model::{camera_data, camera_profiles, model, storage};
 
 pub mod catalog_command;
@@ -456,9 +456,7 @@ fn filter_platform_args(arguments: &[OsString]) -> Vec<OsString> {
         arguments
             .iter()
             .enumerate()
-            .filter(|(idx, arg)| {
-                *idx == 0 || !arg.to_str().is_some_and(|s| s.starts_with("-psn_"))
-            })
+            .filter(|(idx, arg)| *idx == 0 || !arg.to_str().is_some_and(|s| s.starts_with("-psn_")))
             .map(|(_, arg)| arg.clone())
             .collect()
     }
@@ -875,10 +873,7 @@ pub fn try_run_launch(
 /// The library's context `render` and `render-batch` run in, as the app keeps
 /// its files: the desktop's folders, its caches in the folder Preferences
 /// chose, AI Denoise's model and runtime, and the GPU with `gpu`.
-fn command_line_context(
-    libraries: &libraries::Libraries,
-    gpu: bool,
-) -> Result<library::Context> {
+fn command_line_context(libraries: &libraries::Libraries, gpu: bool) -> Result<library::Context> {
     let (folder, limits) = session::user_caches();
     libraries.decoded.set_folder(folder.as_deref());
     libraries.ai_denoise.set_folder(folder.as_deref());

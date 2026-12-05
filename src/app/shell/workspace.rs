@@ -1,7 +1,6 @@
 use crate::app::Editor;
 use crate::app::Module;
 use crate::app::develop::state::Tool;
-use crate::app::develop::workflow::Flushed;
 use crate::app::merge_hdr::MERGE_HDR;
 use crate::app::merge_pano::MERGE_PANO;
 use crate::app::shell::commands::registry::bindings;
@@ -393,43 +392,18 @@ impl Editor {
         &mut self,
         host: crate::app::shell::host::HostState,
     ) -> crate::app::shell::host::TickSchedule {
-        let ctx = self.context.clone();
-        self.tick_with_ctx(host, &ctx)
+        rawmakase_app::app::driver::tick(self, host)
     }
     fn tick_with_ctx(
         &mut self,
         host: crate::app::shell::host::HostState,
-        ctx: &egui::Context,
+        _ctx: &egui::Context,
     ) -> crate::app::shell::host::TickSchedule {
-        let prev_now = self.core.begin_tick(host);
-        self.tick_ungated(host, ctx);
-        if host.visible {
-            self.tick_visible_before_frame();
-            self.tick_visible_after_frame();
-        }
-        self.core.end_tick(prev_now, host.now)
+        rawmakase_app::app::driver::tick(self, host)
     }
     /// Ungated tier: runs even when the window is occluded or minimized.
-    fn tick_ungated(&mut self, host: crate::app::shell::host::HostState, ctx: &egui::Context) {
-        self.control_commands_at(host.now, ctx);
-        self.extensions_frame_at(host.now);
-        self.events(ctx);
-        self.finish_pending_treatment();
-        self.end_aiming_off_mask();
-        self.end_command_input_when_stale();
-        self.tick_gestures(host);
-        // A batch finished or steps waiting, while the window is not drawn too.
-        self.sync_undo();
-        self.run_auto_sync();
-        self.save_when_due_at(host.now);
-        // Files an external editor may save, followed in front or behind.
-        self.watch_sent_at(host.now, ctx);
-        // Once work has gone quiet, what it freed goes back to the system;
-        // also update editable-preview build pacing whether or not the window
-        // is drawn.
-        self.core
-            .tick_ungated_maintenance(host.now, self.ui_work_slows_previews());
-        self.reconcile_view();
+    fn tick_ungated(&mut self, host: crate::app::shell::host::HostState, _ctx: &egui::Context) {
+        rawmakase_app::app::driver::tick_ungated(self, host);
     }
     /// `host.visible`-gated polls that run before the Develop frame.
     fn tick_visible_before_frame(&mut self) {
@@ -2625,9 +2599,7 @@ impl Editor {
     /// instead, so the guard saves first and asks if that fails: an earlier save
     /// succeeding says nothing of the next.
     pub(in crate::app) fn quitting_would_cut_off_work(&self) -> bool {
-        self.closing_waits_for().is_some()
-            || self.core.document.edit.save_state().needs_save()
-            || self.library_host_ref().is_some_and(|l| l.has_drafts())
+        rawmakase_app::app::driver::quitting_would_cut_off_work(self)
     }
     /// Saves the open edit once due, or wakes the app when it will be.
     fn save_when_due(&mut self, _ctx: &egui::Context) {
@@ -2655,31 +2627,7 @@ impl Editor {
         &mut self,
         now: Instant,
     ) -> crate::app::shell::close::QuitDecision {
-        use crate::app::shell::close::{CloseDecision, CloseOutcome, PendingModal, QuitDecision};
-        match self.core.close.on_close_requested() {
-            // Ask before quitting, when chosen: before the guard below saves anything.
-            CloseDecision::AskQuit => QuitDecision::Defer(PendingModal::ConfirmQuit),
-            CloseDecision::Evaluate { anyway } => {
-                let until = now + crate::app::shell::exit::DEADLINE;
-                // A file operation stops after the photo under way; closing
-                // waits for it, or goes anyway, saving nothing while it holds
-                // the catalog (the open edit was saved before it began, and the
-                // journal leaves what it cut short to recovery).
-                self.file_ops.stop();
-                let outcome = if !anyway && self.closing_waits_for().is_some() {
-                    CloseOutcome::WaitingForWork
-                } else if anyway && self.core.activity.is_changing_files() {
-                    CloseOutcome::Ready
-                } else {
-                    match self.flush_by(until) {
-                        Flushed::Saved => CloseOutcome::Ready,
-                        Flushed::Late => CloseOutcome::SaveLate,
-                        Flushed::Failed => CloseOutcome::SaveFailed,
-                    }
-                };
-                self.core.close.evaluate_decision(outcome, until)
-            }
-        }
+        rawmakase_app::app::driver::on_close_requested(self, now)
     }
 
     /// Evaluates a host application-quit event (`QuitRequested`, such as Dock
@@ -2700,10 +2648,7 @@ impl Editor {
         &mut self,
         quit: bool,
     ) -> Option<crate::app::shell::close::QuitDecision> {
-        self.core
-            .close
-            .answer_quit(quit)
-            .then_some(crate::app::shell::close::QuitDecision::ExitNow)
+        rawmakase_app::app::driver::answer_quit_prompt(self, quit)
     }
 
     /// Cancels blocking work for the `"Close anyway"` / `"Cancel it and close"`
@@ -2711,22 +2656,7 @@ impl Editor {
     pub(in crate::app) fn close_anyway_from_pending_work(
         &mut self,
     ) -> crate::app::shell::close::QuitDecision {
-        let waits_for = self.closing_waits_for();
-        self.core.automation.cancel_outputs();
-        self.cancel_merge_hdr();
-        self.cancel_merge_pano();
-        self.stop_all_deliveries();
-        if let Some(library) = &mut self.core.library {
-            library.cancel_sidecar_save();
-        }
-        // Only when it is Auto Sync that closing goes without: the
-        // steps not written yet then stay on the open photo alone.
-        // Behind other work, they are still written before closing.
-        if waits_for.as_deref() == Some(AUTO_SYNC) {
-            self.abandon_auto_sync();
-        }
-        self.core.close.request_close_anyway();
-        crate::app::shell::close::QuitDecision::ExitNow
+        rawmakase_app::app::driver::close_anyway_from_pending_work(self)
     }
 
     /// Drops unsaved edits and library drafts for the `"Close without saving"`
@@ -2734,12 +2664,7 @@ impl Editor {
     pub(in crate::app) fn close_without_saving_from_pending_work(
         &mut self,
     ) -> crate::app::shell::close::QuitDecision {
-        self.core.document.edit.forget_unsaved_changes();
-        if let Some(mut library) = self.library_host() {
-            library.discard_drafts();
-        }
-        self.core.close.close_without_saving();
-        crate::app::shell::close::QuitDecision::ExitNow
+        rawmakase_app::app::driver::close_without_saving_from_pending_work(self)
     }
 
     /// Polls whether the editor core wants the host to close the window now
@@ -2748,17 +2673,7 @@ impl Editor {
     pub(in crate::app) fn poll_quit_decision(
         &mut self,
     ) -> Option<crate::app::shell::close::QuitDecision> {
-        if self.core.close.take_host_close_request() {
-            return Some(crate::app::shell::close::QuitDecision::ExitNow);
-        }
-        if self.core.close.is_waiting_for_work()
-            && self.closing_waits_for().is_none()
-            && !self.core.autosave.busy()
-        {
-            self.core.close.finish_waiting_for_work();
-            return Some(crate::app::shell::close::QuitDecision::ExitNow);
-        }
-        None
+        rawmakase_app::app::driver::poll_quit_decision(self)
     }
 
     /// Translates any pending [`Self::poll_quit_decision`] into egui viewport
@@ -3355,6 +3270,173 @@ mod tests {
 pub(in crate::app) fn toggle_fullscreen(ctx: &egui::Context) {
     let on = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!on));
+}
+
+impl rawmakase_app::app::driver::FrontendHost for Editor {
+    fn core(&mut self) -> &mut rawmakase_app::AppCore {
+        &mut self.core
+    }
+    fn core_ref(&self) -> &rawmakase_app::AppCore {
+        &self.core
+    }
+    fn frontend_work_running(&self, kind: crate::app::work::Kind) -> bool {
+        use crate::app::work::Kind;
+        match kind {
+            Kind::Export => self.exporting(),
+            Kind::Sending => self.delivering(),
+            Kind::AutoSync => self.auto_sync_busy(),
+            Kind::MergeHdr => self.merge_hdr.running(),
+            Kind::MergePano => self.merge_pano.running(),
+            _ => false,
+        }
+    }
+    fn frontend_work_status(
+        &self,
+        kind: crate::app::work::Kind,
+    ) -> Option<crate::app::shell::messages::Work> {
+        use crate::app::shell::messages::Work;
+        use crate::app::work::Kind;
+        match kind {
+            Kind::Selection => self.selection.running().map(|request| Work {
+                key: "selection",
+                text: format!("Finding the {}…", request.generator.name().to_lowercase()),
+            }),
+            Kind::AiRemove => self.ai_remove.working().map(|text| Work {
+                key: "ai-remove",
+                text,
+            }),
+            _ => None,
+        }
+    }
+    fn frontend_stop_work(
+        &mut self,
+        kind: crate::app::work::Kind,
+        _deadline: Instant,
+    ) -> Vec<crate::app::task::Stopping> {
+        use crate::app::task::Stopping;
+        use crate::app::work::Kind;
+        match kind {
+            Kind::Export => vec![Stopping::new(self.exports.close())],
+            Kind::AutoSync => self.stop_auto_sync(),
+            Kind::MergeHdr => self.merge_hdr.stop(),
+            Kind::MergePano => self.merge_pano.stop(),
+            Kind::Selection => self.selection.stop(),
+            Kind::AiRemove => self.ai_remove.stop(),
+            Kind::FolderSync => self.stop_folder_sync().into_iter().collect(),
+            Kind::EditInWatch => vec![Stopping::new(self.edit_in.stop_watching())],
+            Kind::MapTiles => self
+                .library_host()
+                .map(|mut library| library.close_map())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+    fn has_library_drafts(&self) -> bool {
+        self.library_host_ref().is_some_and(|l| l.has_drafts())
+    }
+    fn commit_library_drafts(&mut self) -> bool {
+        Editor::commit_library_drafts(self)
+    }
+    fn discard_library_drafts(&mut self) {
+        if let Some(mut library) = self.library_host() {
+            library.discard_drafts();
+        }
+    }
+    fn commit_snapshot_rename(&mut self) {
+        Editor::commit_snapshot_rename(self);
+    }
+    fn finish_gesture(&mut self) {
+        Editor::finish_gesture(self);
+    }
+    fn auto_sync_busy(&self) -> bool {
+        Editor::auto_sync_busy(self)
+    }
+    fn stop_file_ops(&mut self) {
+        self.file_ops.stop();
+    }
+    fn cancel_frontend_close_work(&mut self, waits_for: Option<&str>) {
+        self.cancel_merge_hdr();
+        self.cancel_merge_pano();
+        self.stop_all_deliveries();
+        if waits_for == Some(AUTO_SYNC) {
+            self.abandon_auto_sync();
+        }
+    }
+    fn cancel_frontend_jobs(&mut self) {
+        self.preview.task.invalidate();
+        self.preview.before.task.invalidate();
+        self.preview.reference.task.invalidate();
+        self.preview.magnifier.task.invalidate();
+        self.reference.cancel_load();
+        self.merge_hdr.cancel();
+        self.merge_pano.close_dialog();
+        self.merge_pano.cancel();
+    }
+    fn remember_place_and_zoom(&mut self) {
+        self.remember_place(LayoutEdit::Settled);
+        self.remember_zoom_level();
+    }
+    fn remove_unfinished_exports(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
+        Some(Box::new(self.exports.remove_unfinished()))
+    }
+    fn handle_frontend_command(
+        &mut self,
+        command: crate::app::shell::commands::Command,
+        source: crate::app::shell::commands::Source,
+    ) -> crate::app::shell::commands::Result<crate::app::shell::commands::Outcome> {
+        let ctx = self.context.clone();
+        self.execute_command_from(command, source, &ctx)
+    }
+    fn handle_control_messages(
+        &mut self,
+        messages: Vec<crate::app::shell::automation::hub::Msg>,
+    ) -> crate::app::shell::commands::Result<crate::app::shell::commands::Outcome> {
+        let ctx = self.context.clone();
+        self.control_messages(messages, &ctx)
+    }
+    fn command_state(&mut self) -> crate::app::shell::commands::reply::State {
+        Editor::command_state(self)
+    }
+    fn wait_condition_holds(&self, until: crate::app::shell::commands::Until) -> bool {
+        self.holds(until)
+    }
+    fn extensions_frame_at(&mut self, now: Instant) {
+        Editor::extensions_frame_at(self, now);
+    }
+    fn drain_events(&mut self) {
+        let ctx = self.context.clone();
+        self.events(&ctx);
+    }
+    fn tick_ungated_after_events(&mut self, _host: crate::app::shell::host::HostState) {
+        self.finish_pending_treatment();
+        self.end_aiming_off_mask();
+        self.end_command_input_when_stale();
+    }
+    fn tick_gestures(&mut self, host: crate::app::shell::host::HostState) {
+        Editor::tick_gestures(self, host);
+    }
+    fn sync_undo(&mut self) {
+        Editor::sync_undo(self);
+    }
+    fn run_auto_sync(&mut self) {
+        Editor::run_auto_sync(self);
+    }
+    fn save_when_due_at(&mut self, now: Instant) {
+        Editor::save_when_due_at(self, now);
+    }
+    fn watch_sent_at(&mut self, now: Instant) {
+        let ctx = self.context.clone();
+        Editor::watch_sent_at(self, now, &ctx);
+    }
+    fn reconcile_view(&mut self) {
+        Editor::reconcile_view(self);
+    }
+    fn tick_visible_before_frame(&mut self) {
+        Editor::tick_visible_before_frame(self);
+    }
+    fn tick_visible_after_frame(&mut self) {
+        Editor::tick_visible_after_frame(self);
+    }
 }
 
 #[cfg(test)]

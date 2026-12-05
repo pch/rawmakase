@@ -269,26 +269,7 @@ impl Editor {
     /// giving up at `until`: a catalog on a stalled network share must not hold up
     /// closing. A save still running then goes on, and the edit stays unsaved.
     pub(in crate::app) fn flush_by(&mut self, until: Instant) -> Flushed {
-        // Saved once a Sync, which may be writing the open photo, is done.
-        if self.core.activity.holds_catalog_writes() {
-            return Flushed::Late;
-        }
-        if !self.commit_library_drafts() {
-            return Flushed::Failed;
-        }
-        self.commit_snapshot_rename();
-        // A drag still held as the app closes is a step of its own.
-        self.finish_gesture();
-        match self.core.flush_dirty_edit_by(until) {
-            Flushed::Saved => {}
-            other => return other,
-        }
-        // Steps Auto Sync still has to write: closing waits for them (see
-        // `work::WORK`).
-        if self.auto_sync_busy() {
-            return Flushed::Late;
-        }
-        Flushed::Saved
+        rawmakase_app::app::driver::flush_by(self, until)
     }
     fn background_saved(&mut self, completion: crate::app::develop::autosave::Completion) {
         self.core.background_saved_core(completion);

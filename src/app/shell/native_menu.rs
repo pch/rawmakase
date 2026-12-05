@@ -1,5 +1,7 @@
 //! Routes native menu choices through the same editor operations as the UI.
-use crate::app::shell::keymap::{Chord, Effective, Mods, conflicts};
+use crate::app::shell::keymap::Chord;
+#[cfg(test)]
+use crate::app::shell::keymap::{Effective, Mods};
 use crate::app::{
     Editor, Module,
     shell::dialogs::{CatalogDialog, FolderAction},
@@ -7,103 +9,14 @@ use crate::app::{
 };
 use crate::platform::menu::{Action, KeyEquivalent};
 use eframe::egui;
+use rawmakase_app::app::shell::menu_core::{self, MenuContext};
 
-/// The key map's command a menu item runs, whose keys it shows. The Edit
-/// menu's text keys, Close Window and the items that are no key map command
-/// keep the keys `platform::menu` gives them.
-pub(in crate::app) fn command_of(action: Action) -> Option<&'static str> {
-    Some(match action {
-        _ if action.fixed_key() => return None,
-        Action::Preferences => "preferences",
-        Action::ImportPhotos => "import_photos",
-        Action::Export => "export_dialog",
-        Action::EditIn => "edit_in",
-        Action::Library => "library",
-        Action::Develop => "develop",
-        Action::Sidebar => "panels:left",
-        Action::Inspector => "panels:right",
-        Action::Filmstrip => "panels:filmstrip",
-        Action::Histogram => "histogram",
-        Action::Vectorscope => "vectorscope",
-        Action::LightsOut => "lights_out",
-        Action::Shortcuts => "shortcuts",
-        _ => return None,
-    })
-}
-
-/// Every menu item whose key follows the key map.
-pub(in crate::app) const KEYED: [Action; 13] = [
-    Action::Preferences,
-    Action::ImportPhotos,
-    Action::Export,
-    Action::EditIn,
-    Action::Library,
-    Action::Develop,
-    Action::Sidebar,
-    Action::Inspector,
-    Action::Filmstrip,
-    Action::Histogram,
-    Action::Vectorscope,
-    Action::LightsOut,
-    Action::Shortcuts,
-];
-
-/// The chord `action`'s item shows in `map`, on a Mac (`macos`) or elsewhere:
-/// the first chord with Cmd that every binding of its command has, in every
-/// context it has one in, and that no other binding shares. A shared chord
-/// would let AppKit run the item's command where a tool's binding should win,
-/// or pick one of two conflicting commands; it is left to the keys. A plain
-/// key would be taken from a text field. The item holds it only while one of
-/// those bindings could take it ([`Editor::menu_state`]): Export…'s
-/// Cmd+Shift+E is the Library's and Develop's.
-pub(in crate::app) fn menu_chord(map: &Effective, action: Action, macos: bool) -> Option<Chord> {
-    let id = command_of(action)?;
-    let bindings = map.bindings_of(id);
-    let chords: Vec<Vec<(crate::app::shell::keymap::Default, Chord)>> = bindings
-        .iter()
-        .map(|b| {
-            map.defaults_of(b)
-                .iter()
-                .filter(|d| d.exists_on(macos))
-                .flat_map(|d| d.chords().map(move |c| (*d, c)))
-                .collect()
-        })
-        .collect();
-    chords
-        .first()?
-        .iter()
-        .map(|(_, c)| *c)
-        .filter(|c| c.mods.contains(Mods::CMD))
-        .find(|c| {
-            bindings.iter().zip(&chords).all(|(binding, own)| {
-                own.iter()
-                    .any(|(d, o)| o == c && !conflicts::shared(map, binding, d, *c, macos))
-            })
-        })
-}
-
-/// Whether `action`'s item has a key in `map` that isn't the one it had
-/// before its keys followed the key map
-/// ([`Action::native_key_equivalent`]).
-fn reassigned(map: &Effective, action: Action) -> bool {
-    menu_chord(map, action, true)
-        .and_then(Chord::key_equivalent)
-        .is_some_and(|k| Some(k) != action.native_key_equivalent())
-}
+pub(in crate::app) use rawmakase_app::app::shell::menu_core::{KEYED, command_of, menu_chord};
 
 impl Editor {
     /// Each keyed menu item's key equivalent in the key map in effect.
     pub(in crate::app) fn menu_keys(&self) -> Vec<(Action, Option<KeyEquivalent>)> {
-        let map = self.core.keymap.effective();
-        KEYED
-            .iter()
-            .map(|a| {
-                (
-                    *a,
-                    menu_chord(&map, *a, true).and_then(Chord::key_equivalent),
-                )
-            })
-            .collect()
+        self.core.menu_keys_core()
     }
     /// The chords AppKit takes for an item before egui sees them: those of
     /// the installed menu's items that are enabled now. A disabled item leaves
@@ -122,94 +35,19 @@ impl Editor {
     }
 
     pub(in crate::app) fn menu_state(&self, action: Action, ctx: &egui::Context) -> (bool, bool) {
-        let free = !self.core.activity.is_busy()
-            && !self.workspace_modal()
-            && !self.core.close.is_confirming_work();
-        let text = ctx.text_edit_focused();
-        let library = self.core.library.is_some();
-        let selected = self
-            .core
-            .library
-            .as_ref()
-            .and_then(|l| l.selected())
-            .is_some();
-        let workspace = free && library && !self.onboarding.visible;
-        let enabled = match action {
-            Action::Close | Action::Fullscreen => true,
-            // Like the sidebar's button, while a background task runs too.
-            Action::ReportIssue => !self.workspace_modal() && !self.core.close.is_confirming_work(),
-            Action::Cut | Action::Copy | Action::Paste => text && !self.core.activity.is_busy(),
-            Action::Undo | Action::Redo if text => !self.core.activity.is_busy(),
-            Action::SelectAll if text => !self.core.activity.is_busy(),
-            Action::Undo => free && self.can_undo(),
-            Action::Redo => free && self.can_redo(),
-            Action::Preferences | Action::NewCatalog | Action::OpenCatalog | Action::Shortcuts => {
-                free
-            }
-            Action::AddFolder | Action::ImportPhotos => free && library,
-            Action::Export => workspace && selected,
-            Action::EditIn => workspace && selected,
-            Action::Develop => workspace && selected,
-            Action::SelectAll => workspace,
-            // As the thumbnail menu's: a selection, never a photo alone.
-            Action::MergeHdr | Action::MergePano => {
-                workspace
-                    && self
-                        .core
-                        .library
-                        .as_ref()
-                        .is_some_and(|l| l.selected_ids().len() > 1)
-            }
-            // As the thumbnail menu's: in the Library, where stacks show.
-            Action::AutoStack => {
-                workspace
-                    && self.core.module == Module::Library
-                    && self.core.library.as_ref().is_some_and(|l| l.shows_stacks())
-            }
-            Action::Library
-            | Action::Sidebar
-            | Action::Inspector
-            | Action::Filmstrip
-            | Action::LightsOut => workspace,
-            // Develop's scopes, there alone.
-            Action::Histogram | Action::Vectorscope => {
-                free && self.core.module == Module::Develop && !self.onboarding.visible
-            }
+        let menu_ctx = MenuContext {
+            text_focused: ctx.text_edit_focused(),
+            workspace_modal: self.workspace_modal(),
+            onboarding_visible: self.onboarding.visible,
+            can_undo_extra: self.can_undo(),
+            can_redo_extra: self.can_redo(),
+            histogram_shown: self.view.histogram_shown,
+            vectorscope_shown: self.view.vectorscope.shown,
+            fullscreen: ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
         };
-        // An item with a key runs its command where AppKit sees the key,
-        // before any guard of the command's bindings. An item whose key is
-        // the one it always had keeps the availability it always had: Export…
-        // stays on while typing, as Cmd+Shift+E reached it through AppKit. An
-        // item the user gave another key waits whenever none of its
-        // command's bindings could take that key (a text field, a menu or a
-        // focused control has it, or its context isn't the one in front).
-        // [`Self::menu_chords`] holds the key from the bindings by the same
-        // answer, so a press is run once.
-        let keyed =
-            command_of(action).filter(|_| reassigned(&self.core.keymap.effective(), action));
-        let enabled = enabled
-            && keyed.is_none_or(|id| {
-                let live = self.live_keys(ctx);
-                self.core
-                    .keymap
-                    .effective()
-                    .bindings_of(id)
-                    .iter()
-                    .any(|b| live.runs(b))
-            });
-        let checked = match action {
-            Action::Library => self.core.module == Module::Library && !self.onboarding.visible,
-            Action::Develop => self.core.module == Module::Develop && !self.onboarding.visible,
-            Action::Sidebar => self.panel_shown(WorkspacePanel::Left),
-            Action::Inspector => self.panel_shown(WorkspacePanel::Right),
-            Action::Filmstrip => self.panel_shown(WorkspacePanel::Filmstrip),
-            Action::Histogram => self.view.histogram_shown,
-            Action::Vectorscope => self.view.vectorscope.shown,
-            Action::LightsOut => self.core.lights != crate::app::shell::lights::Lights::On,
-            Action::Fullscreen => ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
-            _ => false,
-        };
-        (enabled, checked)
+        let map = self.core.keymap.effective();
+        let live = menu_core::reassigned(&map, action).then(|| self.live_keys(ctx));
+        self.core.menu_state_core(action, menu_ctx, live.as_ref())
     }
 
     pub(in crate::app) fn menu_action(&mut self, action: Action, ctx: &egui::Context) {

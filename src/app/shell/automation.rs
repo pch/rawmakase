@@ -22,13 +22,12 @@ use crate::app::Editor;
 use crate::app::Module;
 use crate::app::shell::commands::{self, Command};
 use eframe::egui;
-use hub::{DeviceOp, Msg, Waiting, action_operation};
+use hub::{DeviceOp, Msg, action_operation};
 pub(in crate::app) use hub::{Hub, LocalAccess, action_supported};
 #[cfg(test)]
 use rawmakase_app::app::shell::automation::socket;
 use rawmakase_extensions::protocol::method::{AdapterOperate, Operated};
 use rawmakase_extensions::protocol::{ErrorCode, RemoteError};
-use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 #[cfg(test)]
@@ -53,109 +52,10 @@ impl Editor {
     pub(in crate::app) fn control_commands(&mut self, ctx: &egui::Context) {
         self.control_commands_at(Instant::now(), ctx);
     }
-    pub(in crate::app) fn control_commands_at(&mut self, now: Instant, ctx: &egui::Context) {
-        let messages: Vec<_> = self.core.controls.rx.try_iter().take(128).collect();
-        let full = messages.len() == 128;
-        for message in messages {
-            match message {
-                Msg::Request(request) => {
-                    if !request.begin() {
-                        continue;
-                    }
-                    if let Some(refused) = self.adapter_refused(request.adapter.as_deref()) {
-                        let _ = request.reply.send(Err(refused));
-                        continue;
-                    }
-                    if let [
-                        Msg::Command(Command {
-                            operation: commands::Operation::Wait(until, time),
-                            ..
-                        }),
-                    ] = request.messages[..]
-                    {
-                        self.core.controls.waits.push(Waiting {
-                            until,
-                            adapter: request.adapter,
-                            stop: request.stop,
-                            reply: request.reply,
-                            deadline: now + time,
-                        });
-                        continue;
-                    }
-                    let result = self.control_messages(request.messages, ctx);
-                    let state = self.command_state();
-                    let _ = request.reply.send(result.map(|result| commands::Reply {
-                        state,
-                        result,
-                        status: "applied",
-                    }));
-                }
-                message => {
-                    if let Err(error) = self.control_messages(vec![message], ctx) {
-                        self.core
-                            .messages
-                            .warn(format!("Control surface: {}", error.message));
-                    }
-                }
-            }
-        }
-        if full {
-            self.schedule_frame();
-        }
-        self.answer_waits_at(now);
+    pub(in crate::app) fn control_commands_at(&mut self, now: Instant, _ctx: &egui::Context) {
+        rawmakase_app::app::driver::control_commands_at(self, now);
     }
-    /// Answers each waiting request whose condition now holds, or whose time is up
-    /// ("timed_out", with the state as it is). Loading a photo and finishing an
-    /// output both wake the interface, so a wait is answered in the frame it holds.
-    fn answer_waits_at(&mut self, now: Instant) {
-        let mut waiting = Vec::new();
-        for wait in std::mem::take(&mut self.core.controls.waits) {
-            // Local Access turned off while it waited: refuse immediately rather
-            // than returning editor state once the condition holds.
-            if wait.stop.load(Ordering::SeqCst) {
-                let _ = wait.reply.send(Err(commands::Error::new(
-                    "disabled",
-                    "External control is disabled",
-                )));
-                continue;
-            }
-            // Its adapter disabled while it waited: refused now, not when it holds.
-            if let Some(refused) = self.adapter_refused(wait.adapter.as_deref()) {
-                let _ = wait.reply.send(Err(refused));
-                continue;
-            }
-            let holds = self.holds(wait.until);
-            if holds || now >= wait.deadline {
-                let state = self.command_state();
-                let _ = wait.reply.send(Ok(commands::Reply {
-                    state,
-                    result: commands::Outcome::Empty,
-                    status: if holds { "applied" } else { "timed_out" },
-                }));
-            } else {
-                waiting.push(wait);
-            }
-        }
-        if let Some(next) = waiting.iter().map(|w| w.deadline).min() {
-            self.schedule_at(next);
-        }
-        self.core.controls.waits = waiting;
-    }
-    /// Why a control request from `adapter` may not run: the adapter it names
-    /// isn't an enabled control adapter of an enabled extension (D8). A
-    /// request naming no adapter always may.
-    fn adapter_refused(&self, adapter: Option<&str>) -> Option<commands::Error> {
-        let adapter = adapter?;
-        (!self.core.extensions.adapter_enabled(adapter)).then(|| {
-            commands::Error::new(
-                "adapter_disabled",
-                format!(
-                    "{adapter} is not an enabled control adapter; enable its extension in Preferences > Extensions"
-                ),
-            )
-        })
-    }
-    fn holds(&self, until: commands::Until) -> bool {
+    pub(in crate::app) fn holds(&self, until: commands::Until) -> bool {
         match until {
             commands::Until::Loaded(id) => {
                 let develop =
@@ -175,7 +75,7 @@ impl Editor {
             commands::Until::Job(id) => self.core.automation.job_finished(id),
         }
     }
-    fn control_messages(
+    pub(in crate::app) fn control_messages(
         &mut self,
         messages: Vec<Msg>,
         ctx: &egui::Context,

@@ -10,6 +10,7 @@ pub mod host;
 pub mod key_match;
 pub mod keymap;
 pub mod lights_state;
+pub mod menu_core;
 pub mod messages_state;
 pub mod undo_core;
 pub mod undo_log;

@@ -20,6 +20,7 @@ use crate::app::develop::hdr_histogram::HdrHistograms;
 use crate::app::develop::hdr_preview::{self, HdrPreview};
 use crate::app::develop::lensfun::Lensfun;
 use crate::app::develop::model_installer::Installer as ModelInstaller;
+use crate::app::develop::preview_coordinator::{PendingCoreDialogs, PreviewCoordinator};
 use crate::app::develop::profile_download_state::Downloads as ProfileDownloads;
 use crate::app::develop::settings_transfer_state::{Clipboard, Settings as TransferSettings};
 use crate::app::develop::stand_in::StandIns;
@@ -202,6 +203,10 @@ pub struct AppCore {
     pub tabbed: Option<(Module, Tabbed)>,
     /// The open Develop document, its EditSession, History, snapshots, and tasks.
     pub document: Document,
+    /// Headless Develop preview coordinator, zoom, HDR display tracking, and latest surface.
+    pub preview: PreviewCoordinator,
+    /// In-flight core host dialogs keyed by `DialogId`.
+    pub pending_dialogs: PendingCoreDialogs,
     /// The active workspace module: Library or Develop.
     pub module: Module,
     /// Headless catalog browsing state and workers (present while a catalog is open).
@@ -356,8 +361,7 @@ impl AppCore {
             decode_cache.clone(),
             libraries.clone(),
         );
-        let renderer =
-            crate::app::worker::renderer_with_backend(tx.clone(), wake.clone(), backend);
+        let renderer = crate::app::worker::renderer_with_backend(tx.clone(), wake.clone(), backend);
         let reference_loader = crate::app::worker::reference_loader(
             tx.clone(),
             wake.clone(),
@@ -457,8 +461,7 @@ impl AppCore {
     /// Starts the extension host on the user's data folder and syncs enabled
     /// extensions' dynamic commands into the keymap.
     pub fn start_extensions_core(&mut self) {
-        self.extensions =
-            ExtensionsHost::start(&crate::environment::data_dir(), self.wake.clone());
+        self.extensions = ExtensionsHost::start(&crate::environment::data_dir(), self.wake.clone());
         self.sync_extension_commands_core();
         for error in self.extensions.take_errors() {
             self.messages.warn(format!("Extensions: {error}"));
@@ -579,6 +582,8 @@ impl AppCore {
             panels: init.panels,
             tabbed: None,
             document: Document::with_undo_log(),
+            preview: PreviewCoordinator::default(),
+            pending_dialogs: PendingCoreDialogs::default(),
             module: Module::Develop,
             library: None,
             session: init.session,

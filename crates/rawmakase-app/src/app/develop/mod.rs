@@ -13,6 +13,7 @@ pub mod hdr_preview;
 pub mod lensfun;
 pub mod model_installer;
 pub mod ops;
+pub mod preview_coordinator;
 pub mod profile_download_state;
 pub mod settings_transfer_state;
 pub mod stand_in;

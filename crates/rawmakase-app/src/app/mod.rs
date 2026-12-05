@@ -4,6 +4,7 @@ pub mod activity;
 pub mod catalog;
 pub mod core;
 pub mod develop;
+pub mod driver;
 pub mod edit_in;
 pub mod events_core;
 pub mod export;

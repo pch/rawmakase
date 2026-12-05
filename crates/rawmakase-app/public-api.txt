@@ -11,11 +11,14 @@ pub module updates
 pub use app::core::AppCore
 pub use app::core::AppCoreInit
 pub use app::develop::document::Document
+pub use app::driver::FrontendHost
+pub use app::driver::HeadlessHost
 pub use app::library::core::LibraryCore
 pub use app::library::core::LibraryUiSignals
 pub use app::library::core::View as LibraryView
 pub use app::shell::commands_core::CoreCommandOutcome
 pub use app::shell::commands_core::ViewCommandState
+pub use app::shell::host::DialogOrigin
 pub use app::shell::host::DialogRunner
 pub use app::shell::host::HostDialogResult
 pub use app::shell::host::HostRequest
