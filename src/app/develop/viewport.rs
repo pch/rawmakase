@@ -363,16 +363,6 @@ impl Editor {
     pub(in crate::app) fn viewport_ui(&mut self, ui: &mut egui::Ui) -> egui::Response {
         let (whole, response) =
             ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        if let Some(at) = self.view.pinch_render {
-            let left = at - ui.input(|i| i.time);
-            if left <= 0. {
-                self.after_zoom_change();
-            } else {
-                // egui may draw a delayed repaint a little early: ask again.
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_secs_f64(left));
-            }
-        }
         ui.painter().rect_filled(
             whole,
             0.,
@@ -416,6 +406,16 @@ impl Editor {
                 && self.view.zoom.level > fit * (1. + 1e-3)
             {
                 self.view.zoom.fit();
+            }
+        }
+        if let Some(at) = self.view.pinch_render {
+            let left = at - ui.input(|i| i.time);
+            if !left.is_finite() || left <= 0. {
+                self.after_zoom_change();
+            } else {
+                // egui may draw a delayed repaint a little early: ask again.
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(left));
             }
         }
         if !self.view.zoom.on
@@ -711,6 +711,26 @@ impl Editor {
         let picking =
             self.view.picks_color() && !space && !self.view.compare.shows_before() && !tool_overlay;
         let hand = !tool_owns_pointer && (!self.view.picks_color() || space);
+        // Pan by the photo under the pointer (`under`), clamping to the edit's
+        // destination rect (`target`) so panning mid-ease or over a smaller
+        // Before pane never recenters the edit, while over a larger Before pane
+        // Before can still reach its own edges.
+        let pan_over = |zoom: &mut navigator::Zoom, delta: Vec2, under: Rect, on_before: bool| {
+            let under_size = under.size();
+            let target_size = target.size();
+            if under_size.x > 0. && under_size.y > 0. {
+                let clamp_size = if on_before {
+                    target_size.max(under_size)
+                } else {
+                    target_size
+                };
+                let scaled = [
+                    delta.x * clamp_size.x / under_size.x,
+                    delta.y * clamp_size.y / under_size.y,
+                ];
+                zoom.pan_by(scaled, clamp_size.into(), area.size().into());
+            }
+        };
         if zoomed_in && hand && response.dragged() && !on_minimap && !self.view.is(Tool::Crop) {
             let delta = ui.input(|i| i.pointer.delta());
             // Moved by the photo under the hand: Before's when the drag is on it.
@@ -718,26 +738,31 @@ impl Editor {
                 .interact_pointer_pos()
                 .is_some_and(|p| on_after(p) != p);
             let dragged = before_rect.filter(|_| on_before).unwrap_or(rect);
-            self.view
-                .zoom
-                .pan_by(delta.into(), dragged.size().into(), area.size().into());
+            self.view.glide = None;
+            pan_over(&mut self.view.zoom, delta, dragged, on_before);
         }
         // Two fingers on a trackpad (or a mouse wheel) pan a zoomed-in photo,
         // unless the wheel sizes the open brush, spot or red eye circle; with
         // Space held for the Hand tool they pan then too.
-        let sizes_tool = self.tool_has_size() && !hand_held && !self.view.compare.shows_before();
+        let pointer_down = ui.input(|i| i.pointer.any_down());
+        let sizes_tool = !self.view.compare.shows_before()
+            && !hand_held
+            && (self.view.retouching()
+                || self.view.is(Tool::RedEye)
+                || (self.view.is(Tool::Mask) && self.mask_brush_shown()));
         let scrolled = ui.input(|i| i.smooth_scroll_delta);
         if zoomed_in
             && scrolled != Vec2::ZERO
             && response.hovered()
+            && !on_minimap
+            && !pointer_down
             && !sizes_tool
             && !self.view.is(Tool::Crop)
         {
             let on_before = response.hover_pos().is_some_and(|p| on_after(p) != p);
             let under = before_rect.filter(|_| on_before).unwrap_or(rect);
-            self.view
-                .zoom
-                .pan_by(scrolled.into(), under.size().into(), area.size().into());
+            self.view.glide = None;
+            pan_over(&mut self.view.zoom, scrolled, under, on_before);
         }
         // A pinch zooms about the pointer. Not in Crop, which needs the whole
         // photo in view and would close.
@@ -752,6 +777,8 @@ impl Editor {
         });
         if pinched != 1.
             && response.hovered()
+            && !on_minimap
+            && !pointer_down
             && !self.view.is(Tool::Crop)
             && let (Some(fit), Some(g)) = (self.fit_level(), zoomed.as_ref())
         {
@@ -769,6 +796,7 @@ impl Editor {
                 // Followed as it goes, as the slider is: no glide from level to level.
                 self.view.zoom_key = (self.view.zoom.on, self.view.zoom.level);
                 self.view.zoom_anim = None;
+                self.view.glide = None;
                 let now = ui.input(|i| i.time);
                 self.view.pinch_render = Some(now + PINCH_REST);
                 ui.ctx()
@@ -830,7 +858,7 @@ impl Editor {
                 None if self.view.zoom.on => self.view.zoom.fit(),
                 None => self.view.zoom.on = true,
             }
-            self.schedule();
+            self.after_zoom_change();
         }
         // The RGB readout follows the pointer over the photo being edited, not over
         // Before (alone or beside it) or the reference, nor in the Library's Loupe.
@@ -845,8 +873,9 @@ impl Editor {
         self.update_readout(hover, rect, region_rect);
         if self.wants_samples() {
             // The loupe and the readout read the shown pixels, which renders keep only
-            // while they are wanted.
-            if self.preview.ask_for_samples() {
+            // while they are wanted. While a pinch is waiting to render, the deferred
+            // render will bring the samples with it.
+            if self.preview.ask_for_samples() && self.view.pinch_render.is_none() {
                 self.schedule();
             }
         } else {
