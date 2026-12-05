@@ -1427,8 +1427,25 @@ pub unsafe extern "C" fn rm_test_seed_synthetic_catalog(
         };
         let ready = rawmakase_app::app::catalog::types::ReadyCatalog::new(session);
         let mut library = app.core.install_ready_catalog(ready);
-        for (path, img) in &generated {
-            library.cache.insert_thumb(path.clone(), img);
+        let by_name: std::collections::HashMap<String, &image::RgbImage> = generated
+            .iter()
+            .filter_map(|(path, img)| {
+                let name = path.file_name()?.to_string_lossy().into_owned();
+                Some((name, img))
+            })
+            .collect();
+        let photo_paths: Vec<PathBuf> = library
+            .session
+            .photos()
+            .iter()
+            .map(|p| p.path.clone())
+            .collect();
+        for photo_path in photo_paths {
+            if let Some(name) = photo_path.file_name().map(|s| s.to_string_lossy())
+                && let Some(img) = by_name.get(name.as_ref())
+            {
+                library.cache.insert_thumb(photo_path, img);
+            }
         }
         if let Some(first) = library
             .visible
@@ -1633,13 +1650,15 @@ mod tests {
             unsafe { rm_app_has_pending_quit_work(app, &mut pending) },
             RM_STATUS_POISONED
         );
-        assert!(
-            lock_path.exists(),
+        assert_eq!(
+            std::fs::read_to_string(&lock_path).unwrap_or_default(),
+            "running\n",
             "emergency cleanup must NOT mark clean exit in session.lock"
         );
         unsafe { rm_app_destroy(app) };
-        assert!(
-            lock_path.exists(),
+        assert_eq!(
+            std::fs::read_to_string(&lock_path).unwrap_or_default(),
+            "running\n",
             "destroying a poisoned handle must NOT mark clean exit in session.lock"
         );
     }

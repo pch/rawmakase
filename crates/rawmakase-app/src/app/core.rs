@@ -322,8 +322,11 @@ impl AppCore {
             place.photo = None;
             place.module = Module::Library;
         }
-        // Only a real session checks GitHub, not an isolated test.
-        let updates = Updates::new(&session, session_file.is_some().then(|| wake.clone()));
+        // Only a real desktop launch checks GitHub, not an isolated test.
+        let updates = Updates::new(
+            &session,
+            (session_file.is_some() && launch.is_some()).then(|| wake.clone()),
+        );
         let last = session
             .last_path
             .clone()

@@ -1,0 +1,122 @@
+import AppKit
+import CRAWmakaseFFI
+import RawmakaseCore
+import RawmakaseUI
+import XCTest
+
+@MainActor
+final class RuntimeLifecycleTests: XCTestCase {
+    private func ensureAppInitialized() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        app.appearance = DesignTokens.darkAppearance()
+    }
+
+    func testLifecycleTickAndCleanShutdownRemovesSessionLock() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rm-lifecycle-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let sessionFile = tempDir.appendingPathComponent("session.json")
+        let lockFile = tempDir.appendingPathComponent("session.lock")
+
+        let runtime = try AppRuntime(sessionFile: sessionFile.path, isolatedTest: true)
+        XCTAssertEqual(runtime.lifecycle, .running)
+        let activeLock = try String(contentsOf: lockFile, encoding: .utf8)
+        XCTAssertEqual(activeLock, "running\n", "LaunchGuard must write active marker on launch")
+
+        let outcome = runtime.tickNow(nowNs: 1_000_000_000)
+        XCTAssertNotNil(outcome)
+        XCTAssertFalse(outcome?.schedule_immediate ?? true)
+
+        runtime.terminateCleanly(deadlineMs: 2000)
+        XCTAssertEqual(runtime.lifecycle, .exited)
+        let cleanLock = try String(contentsOf: lockFile, encoding: .utf8)
+        XCTAssertEqual(
+            cleanLock,
+            "",
+            "Clean shutdown must truncate session.lock to empty"
+        )
+    }
+
+    func testPanicPoisonsHandleWithoutMarkingCleanExitOrFlushingDirtyEdit() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rm-panic-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let sessionFile = tempDir.appendingPathComponent("session.json")
+        let lockFile = tempDir.appendingPathComponent("session.lock")
+
+        let runtime = try AppRuntime(sessionFile: sessionFile.path, isolatedTest: true)
+        XCTAssertTrue(runtime.testSeedSyntheticCatalog(directory: tempDir.path, photoCount: 2))
+        XCTAssertTrue(runtime.testMarkDirtyEdit(exposure: 1.5))
+        XCTAssertTrue(runtime.hasPendingQuitWork())
+
+        let status = runtime.testTriggerPanic()
+        XCTAssertEqual(status, RM_STATUS_PANIC)
+        XCTAssertEqual(runtime.lifecycle, .poisoned)
+
+        // Subsequent calls fail cleanly with RM_STATUS_POISONED.
+        let followUp = runtime.withLiveHandle { _ in RM_STATUS_OK }
+        XCTAssertEqual(followUp, RM_STATUS_POISONED)
+
+        // Emergency cleanup must NOT mark clean exit (active marker in session.lock must persist).
+        XCTAssertEqual(try String(contentsOf: lockFile, encoding: .utf8), "running\n")
+        runtime.emergencyCleanupAndDestroy()
+        XCTAssertEqual(runtime.lifecycle, .exited)
+        XCTAssertEqual(
+            try String(contentsOf: lockFile, encoding: .utf8),
+            "running\n",
+            "Emergency cleanup after panic must preserve dirty session.lock for LaunchGuard crash recovery"
+        )
+    }
+
+    func testReentrancyReturnsStatusReentrantAndReenqueuesSafely() throws {
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+
+        XCTAssertEqual(runtime.reentrantRescheduleCount, 0)
+        let status = runtime.testTriggerReentrancyProbe()
+        XCTAssertEqual(status, RM_STATUS_OK)
+        XCTAssertEqual(runtime.reentrantRescheduleCount, 1)
+    }
+
+    func testTopmostSheetWalksAttachedSheetChainAndCloseGuardDefersWhileBusy() throws {
+        ensureAppInitialized()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rm-sheet-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        let controller = MainWindowController(runtime: runtime)
+        let window = try XCTUnwrap(controller.window)
+
+        // Initially no sheet attached: topmostSheet(of:) returns the window itself.
+        XCTAssertTrue(topmostSheet(of: window) === window)
+
+        // Start blocking folder change and request close -> defers with PendingWork sheet.
+        XCTAssertTrue(runtime.testBeginBlockingFolderChange())
+        XCTAssertTrue(runtime.hasPendingQuitWork())
+        let allowed = controller.attemptClose(fromTerminate: false)
+        XCTAssertFalse(allowed, "Close must defer while folder change is running")
+
+        let firstSheet = try XCTUnwrap(controller.activeCloseGuardSheet?.window)
+        XCTAssertNotNil(firstSheet)
+
+        // When attached to a window, topmostSheet walks to the leaf sheet.
+        if window.attachedSheet != nil {
+            XCTAssertTrue(topmostSheet(of: window) === firstSheet)
+        }
+
+        // Keep editing dismisses the sheet and leaves runtime running.
+        runtime.keepEditing()
+        controller.dismissCloseGuardSheet()
+        runtime.testFinishBlockingWork()
+        XCTAssertEqual(runtime.lifecycle, .running)
+
+        runtime.terminateCleanly(deadlineMs: 1000)
+    }
+}

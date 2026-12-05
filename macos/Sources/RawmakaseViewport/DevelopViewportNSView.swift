@@ -1,0 +1,163 @@
+import AppKit
+import CRAWmakaseFFI
+import QuartzCore
+import RawmakaseCore
+
+/// Layer-hosting `CAMetalLayer` view for the Develop stage.
+///
+/// Tracks backing scale, display color space / EDR headroom (with 2 s ambient
+/// EDR recheck while visible), live resize (`presentsWithTransaction` only
+/// while `inLiveResize`), and occlusion state.
+@MainActor
+public final class DevelopViewportNSView: NSView {
+    public let metalLayer = CAMetalLayer()
+    public let overlayView = DevelopOverlayView(frame: .zero)
+
+    private weak var runtime: AppRuntime?
+    private var attached = false
+    private var edrTimer: Timer?
+    private var lastHdrCurrent: Float = 1.0
+    private var lastHdrPotential: Float = 1.0
+
+    public init(runtime: AppRuntime) {
+        self.runtime = runtime
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer = metalLayer
+        metalLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2.0
+        metalLayer.backgroundColor = DesignTokens.Tone.deep.cgColor
+        metalLayer.framebufferOnly = true
+        addSubview(overlayView)
+        NSLayoutConstraint.activate([
+            overlayView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            overlayView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            overlayView.topAnchor.constraint(equalTo: topAnchor),
+            overlayView.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            attachIfNeeded()
+            startEdrPolling()
+            syncScreenMetrics()
+            presentNow()
+        } else {
+            stopEdrPolling()
+            detachIfNeeded()
+        }
+    }
+
+    public override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        syncScreenMetrics()
+        presentNow()
+    }
+
+    public override func layout() {
+        super.layout()
+        syncDrawableSize()
+        presentNow()
+    }
+
+    public override func viewWillStartLiveResize() {
+        super.viewWillStartLiveResize()
+        metalLayer.presentsWithTransaction = true
+    }
+
+    public override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        metalLayer.presentsWithTransaction = false
+        presentNow()
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        runtime?.hostState.pointerDown = true
+        super.mouseDown(with: event)
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        runtime?.hostState.pointerDown = false
+        super.mouseUp(with: event)
+    }
+
+    public func attachIfNeeded() {
+        guard !attached, let runtime, let window, window.isVisible else { return }
+        attached = true
+        runtime.attachMetalLayer(metalLayer)
+    }
+
+    public func detachIfNeeded() {
+        guard attached else { return }
+        attached = false
+        runtime?.detachMetalLayer()
+    }
+
+    public func presentNow() {
+        guard let runtime, let window, window.isVisible else { return }
+        attachIfNeeded()
+        guard attached else { return }
+        let scale = Float(window.backingScaleFactor)
+        let wPx = UInt32(max(1, Int((bounds.width * CGFloat(scale)).rounded())))
+        let hPx = UInt32(max(1, Int((bounds.height * CGFloat(scale)).rounded())))
+        syncDrawableSize()
+        let cfg = RmViewportConfig(
+            width_px: wPx,
+            height_px: hPx,
+            backing_scale: scale,
+            hdr_current: lastHdrCurrent,
+            hdr_potential: lastHdrPotential,
+            in_live_resize: inLiveResize,
+            _pad0: (0, 0, 0)
+        )
+        runtime.presentViewport(config: cfg)
+    }
+
+    private func syncDrawableSize() {
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        metalLayer.contentsScale = scale
+        let w = max(1, (bounds.width * scale).rounded())
+        let h = max(1, (bounds.height * scale).rounded())
+        metalLayer.drawableSize = CGSize(width: w, height: h)
+    }
+
+    private func syncScreenMetrics() {
+        let screen = window?.screen ?? NSScreen.main
+        let scale = Float(window?.backingScaleFactor ?? screen?.backingScaleFactor ?? 2.0)
+        let current = Float(screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1.0)
+        let potential = Float(screen?.maximumPotentialExtendedDynamicRangeColorComponentValue ?? 1.0)
+        let changed = abs(current - lastHdrCurrent) > 0.05 || abs(potential - lastHdrPotential) > 0.05
+        lastHdrCurrent = max(1.0, current)
+        lastHdrPotential = max(1.0, potential)
+        runtime?.hostState.backingScale = scale
+        runtime?.hostState.displayHdrCurrent = lastHdrCurrent
+        runtime?.hostState.displayHdrPotential = lastHdrPotential
+        if changed {
+            runtime?.scheduleImmediateTick()
+        }
+    }
+
+    private func startEdrPolling() {
+        guard edrTimer == nil else { return }
+        edrTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let window = self.window else { return }
+                if window.occlusionState.contains(.visible) {
+                    self.syncScreenMetrics()
+                }
+            }
+        }
+    }
+
+    private func stopEdrPolling() {
+        edrTimer?.invalidate()
+        edrTimer = nil
+    }
+}

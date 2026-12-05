@@ -13,3 +13,5 @@
 *.rawmakase-*
 __pycache__/
 *.pyc
+/macos/.build/
+/macos/.build-rust/

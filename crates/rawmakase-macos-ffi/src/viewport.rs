@@ -664,7 +664,7 @@ mod macos_impl {
                         depth_or_array_layers: 1,
                     },
                 );
-                let sub = gpu.queue.submit([encoder.finish()]);
+                let _sub = gpu.queue.submit([encoder.finish()]);
                 if let Some(l) = lease {
                     gpu.queue.on_submitted_work_done(move || drop(l));
                 }
@@ -673,10 +673,10 @@ mod macos_impl {
                     let _ = tx.send(r);
                 });
                 let _ = gpu.device.poll(wgpu::PollType::Wait {
-                    submission_index: Some(sub),
+                    submission_index: None,
                     timeout: Some(Duration::from_secs(5)),
                 });
-                rx.recv()??;
+                rx.recv_timeout(Duration::from_secs(5))??;
                 let mapped = staging.slice(..).get_mapped_range()?;
                 let mut out = Vec::with_capacity(width as usize * height as usize * 4);
                 let row_len = width as usize * 4;

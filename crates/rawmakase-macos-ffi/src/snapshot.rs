@@ -295,10 +295,13 @@ pub(crate) fn build_workspace_snapshot(core: &AppCore) -> WorkspaceSnapshotDto {
                 || core.preview.embedded.is_some(),
             status: core.preview.status.clone(),
             surface_revision: core.preview.surface_revision,
-            exposure: recipe.exposure,
-            temperature: recipe.temperature,
-            tint: recipe.tint,
-            contrast: recipe.contrast,
+            exposure: rawmakase_app::model::params::ParameterId::Exposure.shown(recipe.exposure)
+                as f32,
+            temperature: rawmakase_app::model::params::ParameterId::Temperature
+                .shown(recipe.temperature) as f32,
+            tint: rawmakase_app::model::params::ParameterId::Tint.shown(recipe.tint) as f32,
+            contrast: rawmakase_app::model::params::ParameterId::Contrast.shown(recipe.contrast)
+                as f32,
             hdr_enabled: recipe.hdr.enabled,
             sdr_preview: core.preview.sdr_preview,
             can_undo: core.can_undo_core(),
