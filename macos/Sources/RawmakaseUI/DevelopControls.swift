@@ -114,7 +114,7 @@ struct StudioDevelopSlider: View {
                 .frame(height: 16)
                 .contentShape(Rectangle())
                 .gesture(
-                    DragGesture(minimumDistance: 0)
+                    DragGesture(minimumDistance: 2)
                         .onChanged { value in
                             let nextT = Double(value.location.x / w)
                             let nextVal = valueFromNormalized(nextT)
@@ -136,6 +136,13 @@ struct StudioDevelopSlider: View {
                 )
             }
             .frame(height: 16)
+        }
+        .onDisappear {
+            if isDragging {
+                isDragging = false
+                runtime.hostState.pointerDown = false
+                runtime.endDevelopGesture(id: gestureSlot)
+            }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(spec.label)
@@ -226,7 +233,7 @@ struct StudioValueSlider: View {
                 .frame(height: 16)
                 .contentShape(Rectangle())
                 .gesture(
-                    DragGesture(minimumDistance: 0)
+                    DragGesture(minimumDistance: 2)
                         .onChanged { drag in
                             let frac = Float(min(max(drag.location.x / w, 0), 1))
                             let next = lo + span * frac
@@ -242,6 +249,12 @@ struct StudioValueSlider: View {
                 .simultaneousGesture(TapGesture(count: 2).onEnded(onReset))
             }
             .frame(height: 16)
+        }
+        .onDisappear {
+            if isDragging {
+                isDragging = false
+                onEnd()
+            }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(label)
@@ -663,6 +676,13 @@ struct ToneCurveCanvas: View {
             }
         }
         .frame(height: 176)
+        .onDisappear {
+            if draggingIndex != nil {
+                draggingIndex = nil
+                runtime.hostState.pointerDown = false
+                runtime.endDevelopGesture(id: gestureSlot)
+            }
+        }
         .accessibilityLabel("Tone Curve \(channel.uppercased())")
         .accessibilityIdentifier("develop.toneCurve.canvas.\(channel)")
     }
@@ -947,6 +967,13 @@ struct ColorWheelControl: View {
                     ])
                 }
             )
+        }
+        .onDisappear {
+            if dragging {
+                dragging = false
+                runtime.hostState.pointerDown = false
+                runtime.endDevelopGesture(id: gestureSlot)
+            }
         }
         .accessibilityIdentifier("develop.grading.wheel.\(wheel.region)")
     }

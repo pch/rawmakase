@@ -29,7 +29,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
             setting_control(ui, step, r, ParameterId::GrainRoughness, 0.5, photo);
         });
     }) {
-        r.effects.reset_post_crop();
+        rawmakase_app::app::develop::controllers::reset_panel_fields(
+            r,
+            rawmakase_app::app::develop::controllers::DevelopPanel::Effects,
+            None,
+        );
     }
     switch.finish(r);
 }

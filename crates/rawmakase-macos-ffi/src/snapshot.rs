@@ -47,7 +47,15 @@ pub(crate) struct WorkspaceSnapshotDto {
     pub(crate) panels_left: bool,
     pub(crate) panels_right: bool,
     pub(crate) panels_filmstrip: bool,
+    pub(crate) panels_presets: bool,
+    pub(crate) panels_adjustments: bool,
     pub(crate) develop_tab: &'static str,
+    pub(crate) auto_advance: bool,
+    pub(crate) auto_sync: bool,
+    pub(crate) can_paste_settings: bool,
+    pub(crate) can_paste_previous: bool,
+    pub(crate) sync_target_count: usize,
+    pub(crate) display_description: String,
     pub(crate) busy: bool,
     pub(crate) status_line: String,
     pub(crate) close_guard: CloseGuardSnapshotDto,
@@ -104,6 +112,10 @@ pub(crate) struct DevelopSnapshotDto {
     pub(crate) zoom_on: bool,
     pub(crate) zoom_level: f32,
     pub(crate) zoom_label: String,
+    pub(crate) pan_x: f32,
+    pub(crate) pan_y: f32,
+    pub(crate) clipping_on: bool,
+    pub(crate) before_on: bool,
     pub(crate) can_undo: bool,
     pub(crate) can_redo: bool,
     pub(crate) dirty: bool,
@@ -686,7 +698,19 @@ pub(crate) fn build_workspace_snapshot(core: &AppCore) -> WorkspaceSnapshotDto {
         panels_left: core.panel_shown_core(WorkspacePanel::Left),
         panels_right: core.panel_shown_core(WorkspacePanel::Right),
         panels_filmstrip: core.panel_shown_core(WorkspacePanel::Filmstrip),
+        panels_presets: core.panel_shown_core(WorkspacePanel::Presets),
+        panels_adjustments: core.panel_shown_core(WorkspacePanel::Adjustments),
         develop_tab: develop_tab_name(core.panels.develop_tab),
+        auto_advance: core.session.auto_advance,
+        auto_sync: core.session.auto_sync,
+        can_paste_settings: core.clipboard.is_some(),
+        can_paste_previous: core.previous_settings.is_some(),
+        sync_target_count: selected_count.saturating_sub(1),
+        display_description: if core.preview.hdr_potential > 1.05 {
+            format!("Display P3 · HDR ({:.1}x)", core.preview.hdr_headroom)
+        } else {
+            "Display P3".to_string()
+        },
         busy: core.activity.is_busy(),
         status_line: core.messages.line().to_string(),
         close_guard: CloseGuardSnapshotDto {
@@ -725,6 +749,10 @@ pub(crate) fn build_workspace_snapshot(core: &AppCore) -> WorkspaceSnapshotDto {
             zoom_on: core.preview.zoom.on,
             zoom_level: core.preview.zoom.level,
             zoom_label: zoom_label(core.preview.zoom.on, core.preview.zoom.level),
+            pan_x: core.preview.zoom.pan[0],
+            pan_y: core.preview.zoom.pan[1],
+            clipping_on: core.preview.clipping.any(),
+            before_on: core.preview.before_only,
             can_undo: core.can_undo_core(),
             can_redo: core.can_redo_core(),
             dirty: core.document.edit.save_state().needs_save(),
@@ -810,6 +838,7 @@ pub(crate) fn build_library_sidebar_snapshot(core: &mut AppCore) -> LibrarySideb
             lib.subfolders_shown,
             &lib.expanded,
             &lib.selected_folders,
+            lib,
             &mut folder_rows,
         );
     }
@@ -987,11 +1016,12 @@ fn flatten_folder_node(
     subfolders: bool,
     expanded: &std::collections::HashSet<String>,
     selected: &rawmakase_app::app::library::folder_selection::FolderSelection,
+    lib: &rawmakase_app::app::library::core::LibraryCore,
     out: &mut Vec<FolderRowDto>,
 ) {
     let is_expanded = depth == 0 || expanded.contains(&node.key);
     let has_children = !node.children.is_empty();
-    let missing = !node.path.exists();
+    let missing = !lib.is_available(&node.path);
     out.push(FolderRowDto {
         key: node.key.clone(),
         name: node.name.clone(),
@@ -1004,7 +1034,7 @@ fn flatten_folder_node(
     });
     if is_expanded {
         for child in node.children.values() {
-            flatten_folder_node(child, depth + 1, subfolders, expanded, selected, out);
+            flatten_folder_node(child, depth + 1, subfolders, expanded, selected, lib, out);
         }
     }
 }
@@ -1107,19 +1137,30 @@ pub(crate) fn build_develop_inspector_snapshot(core: &AppCore) -> DevelopInspect
         );
     }
 
-    // White balance preset name.
+    // White balance preset name: Auto, exact NamedWhiteBalance match, As Shot
+    // (matches the photo's as-shot WB), or Custom.
     let wb_preset = if recipe.auto_white_balance.is_some() {
         "Auto".to_string()
     } else if !is_rendered {
-        NamedWhiteBalance::ALL
-            .into_iter()
-            .find(|w| {
-                let v = w.values();
-                (recipe.temperature - v.temperature).abs() < 1.0
-                    && (recipe.tint - v.tint).abs() < 0.5
-            })
-            .map(|w| w.name().to_string())
-            .unwrap_or_else(|| "As Shot".to_string())
+        let as_shot_match = meta.is_some_and(|m| {
+            let mut base = Recipe::default();
+            base.reset_white_balance(m);
+            (recipe.temperature - base.temperature).abs() < 1.0
+                && (recipe.tint - base.tint).abs() < 0.5
+        });
+        if as_shot_match {
+            "As Shot".to_string()
+        } else {
+            NamedWhiteBalance::ALL
+                .into_iter()
+                .find(|w| {
+                    let v = w.values();
+                    (recipe.temperature - v.temperature).abs() < 1.0
+                        && (recipe.tint - v.tint).abs() < 0.5
+                })
+                .map(|w| w.name().to_string())
+                .unwrap_or_else(|| "Custom".to_string())
+        }
     } else if recipe.incremental_temperature.abs() < 0.5 && recipe.incremental_tint.abs() < 0.5 {
         "As Shot".to_string()
     } else {
@@ -1186,8 +1227,7 @@ pub(crate) fn build_develop_inspector_snapshot(core: &AppCore) -> DevelopInspect
                 shift: [s.shift[0] * 100.0, s.shift[1] * 100.0, s.shift[2] * 100.0],
                 range: s.range * 100.0,
                 variance: s.variance * 100.0,
-                visualizing: s.view
-                    == rawmakase_app::model::point_color::SwatchView::VisualizeRange,
+                visualizing: core.preview.visualized_point_color == Some(i),
             }
         })
         .collect();
@@ -1473,7 +1513,10 @@ pub(crate) fn build_histogram_data(core: &mut AppCore) -> RmHistogramData {
                     + hdr.hdr[2][i] as u64 * 722)
                     / 10_000) as u32;
             }
-            let stops = hdr.limit.clamp(1.0, 8.0);
+            let stops = hdr.limit.clamp(
+                *rawmakase_app::model::hdr::LIMIT_RANGE.start(),
+                *rawmakase_app::model::hdr::LIMIT_RANGE.end(),
+            );
             out.hdr_stops = stops;
             out.hdr_bins = ((stops * HDR_BINS_PER_STOP as f32).ceil() as u32).min(256);
             out.hdr_headroom_stops = if core.preview.hdr_potential > 1.05 {

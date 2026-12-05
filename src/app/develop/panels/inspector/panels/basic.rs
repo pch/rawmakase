@@ -517,30 +517,12 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 actions.push(Action::Auto(AutoKind::Slider(slider)));
             }
         }
-    }) {
-        r.wb = [1.; 3];
-        r.tint = 0.;
-        if let Some(m) = metadata {
-            r.reset_white_balance(m);
-        }
-        r.effects.monochrome = false;
-        // A black & white profile (Adobe Monochrome, which Black & White chooses) would
-        // keep the photo black and white: Color leaves it for the photo's default, as
-        // the Treatment switch does.
-        if crate::model::recipe::is_monochrome(r.profile.as_deref()) {
-            actions.push(Action::Treatment(Treatment::Color));
-        }
-        r.effects.texture = 0.;
-        r.effects.clarity = 0.;
-        r.effects.dehaze = 0.;
-        r.vibrance = 0.;
-        r.saturation = 0.;
-        r.exposure = Recipe::default().exposure;
-        r.contrast = 0.;
-        r.highlights = 0.;
-        r.shadows = 0.;
-        r.whites = 0.;
-        r.blacks = 0.;
+    }) && rawmakase_app::app::develop::controllers::reset_panel_fields(
+        r,
+        rawmakase_app::app::develop::controllers::DevelopPanel::Basic,
+        metadata,
+    ) {
+        actions.push(Action::Treatment(Treatment::Color));
     }
     actions
 }

@@ -6,16 +6,23 @@ import SwiftUI
 @Observable
 public final class DevelopSidebarModel {
     public var sidebar: DevelopSidebarSnapshot?
-    public var zoomOn: Bool = false
-    public var zoomLabel: String = "Fit"
-    public var activePhotoId: Int64? = nil
+    public var workspace: WorkspaceSnapshot?
+    public var tabPanelOpen: Bool = true
+    public var adjustmentsShown: Bool = true
+    public var activeTab: String = "presets"
+    public var onSelectRailTab: ((String) -> Void)?
+    public var onToggleEditRail: (() -> Void)?
     public init() {}
 }
 
-/// Collapsible Develop Left Sidebar: Navigator thumbnail + Zoom presets
-/// (`Fit`, `100%`, `200%`), Presets & Looks browsers (with collapse-aware
-/// thumbnail lifecycle), Snapshots (create/apply/rename/delete), and History.
-struct DevelopLeftSidebarView: View {
+/// Develop's right-hand Tab Panel (`presets`, ~245 pt, docked immediately LEFT
+/// of Adjustments — between the photo and Adjustments), matching
+/// `src/app/develop/panels/side_tabs.rs`.
+///
+/// Shows ONLY the active `DevelopTab` (Presets, Looks, or History with Snapshots
+/// over History). There is NO Navigator panel and NO duplicate tab bar here;
+/// tabs are switched and folded from the far-right 36 pt icon rail.
+struct DevelopTabPanelView: View {
     let runtime: AppRuntime
     var model: DevelopSidebarModel
 
@@ -29,34 +36,26 @@ struct DevelopLeftSidebarView: View {
     @FocusState private var activeFocus: FocusField?
 
     private enum FocusField: Hashable {
-        case presetSearch
-        case lookSearch
         case newSnapshot
         case renameSnapshot
     }
 
     var body: some View {
-        let activeTab = model.sidebar?.activeTab ?? "presets"
+        let activeTab = model.sidebar?.activeTab ?? model.activeTab
 
         VStack(spacing: 0) {
-            // Navigator preview + zoom presets
-            navigatorSection
-
-            Divider().overlay(DesignTokens.color(DesignTokens.Tone.outline))
-
-            // Tab switcher: Presets | Looks | History
-            HStack(spacing: 4) {
-                tabButton("Presets", id: "presets", active: activeTab == "presets")
-                tabButton("Looks", id: "looks", active: activeTab == "looks")
-                tabButton("History", id: "history", active: activeTab == "history")
+            // Subtle header showing active tab title
+            HStack {
+                Text(tabTitle(activeTab))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Spacer()
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(DesignTokens.color(DesignTokens.Tone.bar))
+            .padding(.horizontal, 12)
+            .frame(height: 32)
 
-            Divider().overlay(DesignTokens.color(DesignTokens.Tone.outline))
+            Divider()
 
-            // Active tab content
             Group {
                 if activeTab == "looks" {
                     looksTab
@@ -86,69 +85,12 @@ struct DevelopLeftSidebarView: View {
         }
     }
 
-    private var navigatorSection: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Text("NAVIGATOR")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(DesignTokens.color(DesignTokens.Tone.faint))
-                Spacer()
-                Text(model.zoomLabel)
-                    .font(.system(size: 10, weight: .medium).monospacedDigit())
-                    .foregroundStyle(DesignTokens.color(DesignTokens.Tone.secondary))
-            }
-
-            ZStack {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(DesignTokens.color(DesignTokens.Tone.deep))
-                if let pid = model.activePhotoId,
-                   let cg = runtime.thumbnailImage(for: pid) ?? runtime.snapshotViewportCGImage(widthPx: 220, heightPx: 140)
-                {
-                    Image(decorative: cg, scale: 1.0)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .padding(4)
-                }
-            }
-            .frame(height: 108)
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(DesignTokens.color(DesignTokens.Tone.outline), lineWidth: 1)
-            )
-
-            HStack(spacing: 4) {
-                zoomPresetButton("Fit", level: 0.0, active: !model.zoomOn)
-                zoomPresetButton("100%", level: 1.0, active: model.zoomOn && model.zoomLabel == "100%")
-                zoomPresetButton("200%", level: 2.0, active: model.zoomOn && model.zoomLabel == "200%")
-            }
+    private func tabTitle(_ tab: String) -> String {
+        switch tab {
+        case "looks": return "Looks"
+        case "history": return "History"
+        default: return "Presets"
         }
-        .padding(10)
-    }
-
-    private func zoomPresetButton(_ title: String, level: Float, active: Bool) -> some View {
-        Button {
-            runtime.dispatchCommand(["type": "set_zoom", "level": level])
-        } label: {
-            Text(title)
-                .font(.system(size: 11, weight: .medium).monospacedDigit())
-                .frame(maxWidth: .infinity)
-                .frame(height: 22)
-        }
-        .buttonStyle(StudioSwiftUIButtonStyle(primary: active, compact: true))
-        .accessibilityIdentifier("develop.zoom.\(title.lowercased())")
-    }
-
-    private func tabButton(_ title: String, id: String, active: Bool) -> some View {
-        Button {
-            runtime.dispatchCommand(["type": "set_develop_tab", "tab": id])
-        } label: {
-            Text(title)
-                .font(.system(size: 11, weight: .medium))
-                .frame(maxWidth: .infinity)
-                .frame(height: 24)
-        }
-        .buttonStyle(StudioSwiftUIButtonStyle(primary: active, compact: true))
-        .accessibilityIdentifier("develop.sidebar.tab.\(id)")
     }
 
     private var presetsTab: some View {
@@ -157,20 +99,25 @@ struct DevelopLeftSidebarView: View {
         let groupKeys = grouped.keys.sorted()
 
         return VStack(spacing: 0) {
-            searchBar(
+            NativeSearchField(
                 placeholder: "Filter presets…",
                 text: $presetSearch,
-                focus: .presetSearch,
-                id: "develop.presets.search"
-            ) { q in
+                runtime: runtime,
+                accessibilityId: "develop.presets.search"
+            )
+            .frame(height: 22)
+            .padding(8)
+            .onChange(of: presetSearch) { _, q in
                 runtime.dispatchCommand(["type": "set_preset_filter", "query": q])
             }
+
+            Divider()
 
             ScrollView(.vertical, showsIndicators: true) {
                 if presets.isEmpty {
                     Text("No presets found")
                         .font(.system(size: 11))
-                        .foregroundStyle(DesignTokens.color(DesignTokens.Tone.muted))
+                        .foregroundStyle(.secondary)
                         .padding(.top, 24)
                 } else {
                     VStack(alignment: .leading, spacing: 10) {
@@ -178,7 +125,7 @@ struct DevelopLeftSidebarView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(grp.uppercased())
                                     .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(DesignTokens.color(DesignTokens.Tone.faint))
+                                    .foregroundStyle(.secondary)
                                     .padding(.horizontal, 6)
                                     .padding(.bottom, 2)
 
@@ -190,11 +137,7 @@ struct DevelopLeftSidebarView: View {
                                             HStack(spacing: 6) {
                                                 Text(preset.name)
                                                     .font(.system(size: 12, weight: preset.selected ? .medium : .regular))
-                                                    .foregroundStyle(
-                                                        preset.selected
-                                                            ? DesignTokens.color(DesignTokens.Tone.bright)
-                                                            : DesignTokens.color(DesignTokens.Tone.text)
-                                                    )
+                                                    .foregroundStyle(preset.selected ? Color.white : Color.primary)
                                                     .lineLimit(1)
                                                     .truncationMode(.tail)
                                                 Spacer(minLength: 4)
@@ -211,16 +154,16 @@ struct DevelopLeftSidebarView: View {
                                                 .foregroundStyle(
                                                     preset.favorite
                                                         ? DesignTokens.color(DesignTokens.warning)
-                                                        : DesignTokens.color(DesignTokens.Tone.faint)
+                                                        : Color.secondary
                                                 )
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(.borderless)
                                     }
                                     .padding(.horizontal, 8)
                                     .frame(height: 24)
                                     .background(
-                                        RoundedRectangle(cornerRadius: 4)
-                                            .fill(preset.selected ? DesignTokens.color(DesignTokens.accent) : Color.clear)
+                                        RoundedRectangle(cornerRadius: 5)
+                                            .fill(preset.selected ? Color.accentColor : Color.clear)
                                     )
                                 }
                             }
@@ -238,20 +181,25 @@ struct DevelopLeftSidebarView: View {
         let groupKeys = grouped.keys.sorted()
 
         return VStack(spacing: 0) {
-            searchBar(
+            NativeSearchField(
                 placeholder: "Filter looks…",
                 text: $lookSearch,
-                focus: .lookSearch,
-                id: "develop.looks.search"
-            ) { q in
+                runtime: runtime,
+                accessibilityId: "develop.looks.search"
+            )
+            .frame(height: 22)
+            .padding(8)
+            .onChange(of: lookSearch) { _, q in
                 runtime.dispatchCommand(["type": "set_look_filter", "query": q])
             }
+
+            Divider()
 
             ScrollView(.vertical, showsIndicators: true) {
                 if looks.isEmpty {
                     Text("No profiles available")
                         .font(.system(size: 11))
-                        .foregroundStyle(DesignTokens.color(DesignTokens.Tone.muted))
+                        .foregroundStyle(.secondary)
                         .padding(.top, 24)
                 } else {
                     VStack(alignment: .leading, spacing: 10) {
@@ -259,7 +207,7 @@ struct DevelopLeftSidebarView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(grp.uppercased())
                                     .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(DesignTokens.color(DesignTokens.Tone.faint))
+                                    .foregroundStyle(.secondary)
                                     .padding(.horizontal, 6)
                                     .padding(.bottom, 2)
 
@@ -274,19 +222,15 @@ struct DevelopLeftSidebarView: View {
                                         HStack(spacing: 6) {
                                             Text(look.name)
                                                 .font(.system(size: 12, weight: look.selected ? .medium : .regular))
-                                                .foregroundStyle(
-                                                    look.selected
-                                                        ? DesignTokens.color(DesignTokens.Tone.bright)
-                                                        : DesignTokens.color(DesignTokens.Tone.text)
-                                                )
+                                                .foregroundStyle(look.selected ? Color.white : Color.primary)
                                                 .lineLimit(1)
                                             Spacer(minLength: 4)
                                         }
                                         .padding(.horizontal, 8)
                                         .frame(height: 24)
                                         .background(
-                                            RoundedRectangle(cornerRadius: 4)
-                                                .fill(look.selected ? DesignTokens.color(DesignTokens.accent) : Color.clear)
+                                            RoundedRectangle(cornerRadius: 5)
+                                                .fill(look.selected ? Color.accentColor : Color.clear)
                                         )
                                         .contentShape(Rectangle())
                                     }
@@ -307,7 +251,7 @@ struct DevelopLeftSidebarView: View {
 
         return ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 12) {
-                // Snapshots section
+                // Snapshots over History (`side_tabs.rs:356-374`)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Button {
@@ -319,7 +263,7 @@ struct DevelopLeftSidebarView: View {
                                 Text("SNAPSHOTS")
                                     .font(.system(size: 10, weight: .semibold))
                             }
-                            .foregroundStyle(DesignTokens.color(DesignTokens.Tone.faint))
+                            .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
 
@@ -333,81 +277,62 @@ struct DevelopLeftSidebarView: View {
                             }
                         } label: {
                             Image(systemName: "plus")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(DesignTokens.color(DesignTokens.Tone.secondary))
                         }
-                        .buttonStyle(.plain)
-                        .help("Create Snapshot")
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                        .help("Create Snapshot · ⌘N")
                         .accessibilityIdentifier("develop.snapshots.add")
                     }
 
                     if snapshotsExpanded {
                         if creatingSnapshot {
-                            HStack(spacing: 4) {
+                            HStack(spacing: 6) {
                                 TextField("Snapshot name", text: $newSnapshotName)
-                                    .textFieldStyle(.plain)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(DesignTokens.color(DesignTokens.Tone.bright))
-                                    .padding(.horizontal, 6)
-                                    .frame(height: 24)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 4)
-                                            .fill(DesignTokens.color(DesignTokens.Tone.field))
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 4)
-                                                    .stroke(DesignTokens.color(DesignTokens.accentHover), lineWidth: 1)
-                                            )
-                                    )
+                                    .textFieldStyle(.roundedBorder)
+                                    .controlSize(.small)
                                     .focused($activeFocus, equals: .newSnapshot)
                                     .onSubmit { commitNewSnapshot() }
                                     .accessibilityIdentifier("develop.snapshots.newName")
 
                                 Button("Save") { commitNewSnapshot() }
-                                    .buttonStyle(StudioSwiftUIButtonStyle(primary: true, compact: true))
-                                    .frame(width: 44, height: 24)
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
                             }
                         }
 
                         if snapshots.isEmpty {
                             Text("No snapshots saved")
                                 .font(.system(size: 11))
-                                .foregroundStyle(DesignTokens.color(DesignTokens.Tone.muted))
+                                .foregroundStyle(.secondary)
                                 .padding(.leading, 4)
                         } else {
                             ForEach(snapshots) { snap in
                                 if renamingSnapshotId == snap.id {
-                                    HStack(spacing: 4) {
+                                    HStack(spacing: 6) {
                                         TextField("Rename", text: $renameSnapshotDraft)
-                                            .textFieldStyle(.plain)
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(DesignTokens.color(DesignTokens.Tone.bright))
-                                            .padding(.horizontal, 6)
-                                            .frame(height: 24)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 4)
-                                                    .fill(DesignTokens.color(DesignTokens.Tone.field))
-                                            )
+                                            .textFieldStyle(.roundedBorder)
+                                            .controlSize(.small)
                                             .focused($activeFocus, equals: .renameSnapshot)
                                             .onSubmit { commitRenameSnapshot(id: snap.id) }
                                         Button("OK") { commitRenameSnapshot(id: snap.id) }
-                                            .buttonStyle(StudioSwiftUIButtonStyle(primary: true, compact: true))
-                                            .frame(width: 34, height: 24)
+                                            .buttonStyle(.borderedProminent)
+                                            .controlSize(.small)
                                     }
                                 } else {
                                     HStack(spacing: 6) {
                                         Image(systemName: "camera.aperture")
                                             .font(.system(size: 10))
-                                            .foregroundStyle(DesignTokens.color(DesignTokens.Tone.soft))
+                                            .foregroundStyle(.secondary)
                                         Text(snap.name)
                                             .font(.system(size: 12))
-                                            .foregroundStyle(DesignTokens.color(DesignTokens.Tone.text))
+                                            .foregroundStyle(.primary)
                                             .lineLimit(1)
                                         Spacer()
                                     }
                                     .padding(.horizontal, 8)
                                     .frame(height: 24)
                                     .background(
-                                        RoundedRectangle(cornerRadius: 4)
+                                        RoundedRectangle(cornerRadius: 5)
                                             .fill(DesignTokens.color(DesignTokens.Tone.card))
                                     )
                                     .contentShape(Rectangle())
@@ -423,55 +348,60 @@ struct DevelopLeftSidebarView: View {
                                             renameSnapshotDraft = snap.name
                                             activeFocus = .renameSnapshot
                                         }
-                                        Button("Delete", role: .destructive) {
+                                        Divider()
+                                        Button("Delete Snapshot", role: .destructive) {
                                             runtime.dispatchCommand(["type": "delete_snapshot", "id": snap.id])
                                         }
                                     }
+                                    .accessibilityIdentifier("develop.snapshot.\(snap.name)")
                                 }
                             }
                         }
                     }
                 }
 
-                Divider().overlay(DesignTokens.color(DesignTokens.Tone.outline))
+                Divider()
 
-                // History step list (newest first, Lightroom convention)
+                // History section
                 VStack(alignment: .leading, spacing: 4) {
                     Text("HISTORY")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(DesignTokens.color(DesignTokens.Tone.faint))
+                        .foregroundStyle(.secondary)
 
-                    ForEach(history.reversed()) { step in
-                        Button {
-                            runtime.dispatchCommand(["type": "jump_history", "index": step.index])
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text(step.name)
-                                    .font(.system(size: 12, weight: step.current ? .semibold : .regular))
-                                    .foregroundStyle(
-                                        step.current
-                                            ? DesignTokens.color(DesignTokens.Tone.bright)
-                                            : DesignTokens.color(DesignTokens.Tone.text)
-                                    )
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                if !step.value.isEmpty {
-                                    Text(step.value)
-                                        .font(.system(size: 11).monospacedDigit())
-                                        .foregroundStyle(DesignTokens.color(DesignTokens.Tone.secondary))
+                    if history.isEmpty {
+                        Text("Import")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 4)
+                    } else {
+                        ForEach(history) { item in
+                            Button {
+                                runtime.dispatchCommand(["type": "jump_history", "index": item.index])
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(item.name)
+                                        .font(.system(size: 12, weight: item.current ? .semibold : .regular))
+                                        .foregroundStyle(item.current ? Color.white : Color.primary)
                                         .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    if !item.value.isEmpty {
+                                        Text(item.value)
+                                            .font(.system(size: 11).monospacedDigit())
+                                            .foregroundStyle(item.current ? Color.white.opacity(0.85) : Color.secondary)
+                                            .lineLimit(1)
+                                    }
                                 }
+                                .padding(.horizontal, 8)
+                                .frame(height: 24)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 5)
+                                        .fill(item.current ? Color.accentColor : Color.clear)
+                                )
+                                .contentShape(Rectangle())
                             }
-                            .padding(.horizontal, 8)
-                            .frame(height: 24)
-                            .background(
-                                RoundedRectangle(cornerRadius: 4)
-                                    .fill(step.current ? DesignTokens.color(DesignTokens.accent) : Color.clear)
-                            )
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("develop.history.\(item.index)")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("develop.history.\(step.index)")
                     }
                 }
             }
@@ -480,11 +410,9 @@ struct DevelopLeftSidebarView: View {
     }
 
     private func commitNewSnapshot() {
-        let trimmed = newSnapshotName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = newSnapshotName.trimmingCharacters(in: .whitespacesAndNewlines)
         var payload: [String: Any] = ["type": "create_snapshot"]
-        if !trimmed.isEmpty {
-            payload["name"] = trimmed
-        }
+        if !name.isEmpty { payload["name"] = name }
         runtime.dispatchCommand(payload)
         creatingSnapshot = false
         newSnapshotName = ""
@@ -492,43 +420,273 @@ struct DevelopLeftSidebarView: View {
     }
 
     private func commitRenameSnapshot(id: Int64) {
-        let trimmed = renameSnapshotDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            runtime.dispatchCommand(["type": "rename_snapshot", "id": id, "name": trimmed])
+        let name = renameSnapshotDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty {
+            runtime.dispatchCommand(["type": "rename_snapshot", "id": id, "name": name])
         }
         renamingSnapshotId = nil
+        renameSnapshotDraft = ""
         activeFocus = nil
     }
+}
 
-    private func searchBar(
-        placeholder: String,
-        text: Binding<String>,
-        focus: FocusField,
-        id: String,
-        onChange: @escaping (String) -> Void
-    ) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 10))
-                .foregroundStyle(DesignTokens.color(DesignTokens.Tone.muted))
-            TextField(placeholder, text: text)
-                .textFieldStyle(.plain)
-                .font(.system(size: 11))
-                .foregroundStyle(DesignTokens.color(DesignTokens.Tone.bright))
-                .focused($activeFocus, equals: focus)
-                .onChange(of: text.wrappedValue) { _, next in onChange(next) }
-                .accessibilityIdentifier(id)
+/// Far-right slim 36 pt icon rail (`develop-rail`) matching
+/// `src/app/develop/panels/side_tabs.rs:206-354`:
+/// - Top group: Edit (toggles Adjustments), Crop, Remove, Red Eye, Masking
+/// - Divider
+/// - Bottom group: Presets, Looks, History (with 2 pt right-edge accent bar).
+struct DevelopRightRailView: View {
+    var model: DevelopSidebarModel
+
+    private static let drawerTools: [(id: String, icon: String, tip: String)] = [
+        ("crop", "crop", "Crop & Straighten · R"),
+        ("remove", "bandage", "Spot Removal · Q"),
+        ("red_eye", "eye", "Red Eye"),
+        ("masking", "circle.lefthalf.filled", "Masking · Shift+W"),
+    ]
+
+    private static let tabs: [(id: String, icon: String, name: String)] = [
+        ("presets", "square.grid.2x2", "Presets"),
+        ("looks", "swatchpalette", "Looks"),
+        ("history", "clock.arrow.circlepath", "History"),
+    ]
+
+    var body: some View {
+        let activeTab = model.sidebar?.activeTab ?? model.activeTab
+        VStack(spacing: 6) {
+            // Top group: Edit + drawer tools in exact `DRAWER_TOOLS` order
+            railButton(
+                icon: "slider.horizontal.3",
+                active: model.adjustmentsShown,
+                enabled: true,
+                tip: model.adjustmentsShown ? "Hide Edit" : "Show Edit",
+                id: "develop.rail.edit"
+            ) {
+                model.onToggleEditRail?()
+            }
+
+            ForEach(Self.drawerTools, id: \.id) { tool in
+                railButton(
+                    icon: tool.icon,
+                    active: false,
+                    enabled: false,
+                    tip: tool.tip,
+                    id: "develop.rail.\(tool.id)"
+                ) {}
+            }
+
+            Divider()
+                .padding(.horizontal, 6)
+                .padding(.vertical, 8)
+
+            // Bottom group: Presets, Looks, History
+            ForEach(Self.tabs, id: \.id) { tab in
+                let isActive = model.tabPanelOpen && activeTab == tab.id
+                railButton(
+                    icon: tab.icon,
+                    active: isActive,
+                    enabled: true,
+                    tip: isActive ? "Hide \(tab.name)" : "Show \(tab.name)",
+                    id: "develop.rail.\(tab.id)"
+                ) {
+                    model.onSelectRailTab?(tab.id)
+                }
+            }
+
+            Spacer()
         }
-        .padding(.horizontal, 7)
-        .frame(height: 24)
-        .background(
-            RoundedRectangle(cornerRadius: 5)
-                .fill(DesignTokens.color(DesignTokens.Tone.field))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5)
-                        .stroke(DesignTokens.color(DesignTokens.Tone.outline), lineWidth: 1)
-                )
-        )
-        .padding(8)
+        .padding(.top, 10)
+        .frame(width: 36)
+        .frame(maxHeight: .infinity)
+        .background(DesignTokens.color(DesignTokens.Tone.window))
+    }
+
+    private func railButton(
+        icon: String,
+        active: Bool,
+        enabled: Bool,
+        tip: String,
+        id: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        ZStack(alignment: .trailing) {
+            Button(action: action) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(
+                        !enabled
+                            ? DesignTokens.color(DesignTokens.Tone.outlineStrong)
+                            : (active ? Color.white : Color.secondary)
+                    )
+                    .frame(width: 28, height: 28)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(active ? DesignTokens.color(DesignTokens.Tone.outline) : Color.clear)
+                    )
+            }
+            .buttonStyle(.plain)
+            .disabled(!enabled)
+            .frame(maxWidth: .infinity)
+            .help(tip)
+            .accessibilityIdentifier(id)
+
+            // 2 pt right-edge accent indicator bar (`side_tabs.rs:258-267`)
+            if active {
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(Color.accentColor)
+                    .frame(width: 2, height: 14)
+            }
+        }
+        .frame(width: 36, height: 30)
+    }
+}
+
+/// Develop Photo Toolbar sitting directly below the Metal viewport (above the
+/// filmstrip), matching `src/app/develop/toolbar.rs:12-244`:
+/// Left: Undo, Redo, divider, Before (`\`), Clipping (`J`);
+/// Right: Magnifier (`Z`), Zoom slider (`Fit` / `100%` / %), Photo Settings menu (`•••`).
+struct DevelopPhotoToolbarView: View {
+    let runtime: AppRuntime
+    var model: DevelopSidebarModel
+
+    var body: some View {
+        let ws = model.workspace
+        let dev = ws?.develop
+        let canUndo = dev?.canUndo ?? false
+        let canRedo = dev?.canRedo ?? false
+        let beforeOn = dev?.beforeOn ?? false
+        let clippingOn = dev?.clippingOn ?? false
+        let zoomOn = dev?.zoomOn ?? false
+        let zoomLevel = dev?.zoomLevel ?? 1.0
+        let zoomLabel = dev?.zoomLabel ?? "Fit"
+
+        HStack(spacing: 6) {
+            // Left group: Undo, Redo, divider, Before, Clipping
+            Button {
+                runtime.undo()
+            } label: {
+                Image(systemName: "arrow.uturn.backward")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(!canUndo)
+            .help("Undo · ⌘Z")
+            .accessibilityIdentifier("develop.toolbar.undo")
+
+            Button {
+                runtime.redo()
+            } label: {
+                Image(systemName: "arrow.uturn.forward")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(!canRedo)
+            .help("Redo · ⇧⌘Z")
+            .accessibilityIdentifier("develop.toolbar.redo")
+
+            Divider().frame(height: 16)
+
+            Toggle(isOn: Binding(
+                get: { beforeOn },
+                set: { _ in runtime.dispatchCommand(["type": "toggle_before"]) }
+            )) {
+                Text("Before")
+            }
+            .toggleStyle(.button)
+            .controlSize(.small)
+            .fixedSize()
+            .help("Show Before · \\")
+            .accessibilityIdentifier("develop.toolbar.before")
+
+            Toggle(isOn: Binding(
+                get: { clippingOn },
+                set: { _ in runtime.dispatchCommand(["type": "toggle_clipping"]) }
+            )) {
+                Text("Clipping")
+            }
+            .toggleStyle(.button)
+            .controlSize(.small)
+            .fixedSize()
+            .help("Show clipped shadows and highlights · J")
+            .accessibilityIdentifier("develop.toolbar.clipping")
+
+            Spacer(minLength: 4)
+
+            // Right group: Magnifier, Zoom Slider, Zoom Readout, Photo Menu (•••)
+            Button {
+                runtime.dispatchCommand(["type": "toggle_zoom"])
+            } label: {
+                Image(systemName: zoomOn ? "minus.magnifyingglass" : "plus.magnifyingglass")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Toggle Zoom · Z")
+            .accessibilityIdentifier("develop.toolbar.magnifier")
+
+            Slider(
+                value: Binding(
+                    get: { zoomOn ? Double(min(max(zoomLevel, 0.25), 4.0)) : 0.0 },
+                    set: { v in
+                        runtime.dispatchCommand(["type": "set_zoom", "level": Float(v < 0.20 ? 0.0 : v)])
+                    }
+                ),
+                in: 0.0...4.0
+            )
+            .controlSize(.small)
+            .frame(width: 82)
+            .accessibilityIdentifier("develop.toolbar.zoomSlider")
+
+            Button(zoomLabel) {
+                runtime.dispatchCommand(["type": "toggle_zoom"])
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .font(.system(size: 11).monospacedDigit())
+            .fixedSize()
+            .frame(minWidth: 42)
+            .accessibilityIdentifier("develop.toolbar.zoomLabel")
+
+            Menu {
+                Button("Copy Settings") {
+                    runtime.dispatchCommand(["type": "copy_settings"])
+                }
+                Button("Paste Settings") {
+                    runtime.dispatchCommand(["type": "paste_settings"])
+                }
+                .disabled(!(ws?.canPasteSettings ?? false))
+
+                Button("Paste Settings from Previous") {
+                    runtime.dispatchCommand(["type": "paste_previous"])
+                }
+                .disabled(!(ws?.canPastePrevious ?? false))
+
+                Toggle("Auto Sync", isOn: Binding(
+                    get: { ws?.autoSync ?? false },
+                    set: { _ in runtime.dispatchCommand(["type": "toggle_auto_sync"]) }
+                ))
+
+                Divider()
+
+                Button("Reset All Settings") {
+                    runtime.dispatchCommand(["type": "reset_all"])
+                }
+
+                Divider()
+
+                Button("Export…") {
+                    runtime.invokeMenuAction("export")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+            }
+            .controlSize(.small)
+            .menuIndicator(.hidden)
+            .frame(width: 28)
+            .help("Photo Settings")
+            .accessibilityIdentifier("develop.toolbar.settingsMenu")
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 36)
+        .background(DesignTokens.color(DesignTokens.Tone.deep))
     }
 }

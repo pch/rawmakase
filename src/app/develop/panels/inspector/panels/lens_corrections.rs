@@ -167,22 +167,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
             });
         },
     ) {
-        if let Some(m) = metadata {
-            r.lens_builtin = m.lens.as_ref().is_none_or(|l| l.default_on);
-        }
-        let defaults = Recipe::default();
-        r.lens_file_correction = defaults.lens_file_correction;
-        r.lens_ca = defaults.lens_ca;
-        r.lens_profile = defaults.lens_profile;
-        r.lens_profile_choice = defaults.lens_profile_choice;
-        r.lens_distortion = defaults.lens_distortion;
-        r.lens_vignetting = defaults.lens_vignetting;
-        r.lens_manual_distortion = defaults.lens_manual_distortion;
-        let d = Recipe::default().effects;
-        r.effects.defringe = d.defringe;
-        r.effects.defringe_ranges = d.defringe_ranges;
-        r.effects.lens_vignette = d.lens_vignette;
-        r.effects.lens_vignette_midpoint = d.lens_vignette_midpoint;
+        rawmakase_app::app::develop::controllers::reset_panel_fields(
+            r,
+            rawmakase_app::app::develop::controllers::DevelopPanel::LensCorrections,
+            metadata,
+        );
     }
     switch.finish(r);
     actions

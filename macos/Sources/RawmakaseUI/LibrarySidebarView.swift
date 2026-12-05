@@ -6,12 +6,120 @@ import SwiftUI
 @Observable
 public final class LibrarySidebarModel {
     public var snapshot: LibrarySidebarSnapshot?
+    public var currentModule: String = "library"
+    public var syncTargetCount: Int = 0
+    public var presets: [PresetItemSnapshot] = []
+    /// Flushes any unsaved Copy Name / Title / Caption draft in
+    /// `LibraryMetadataPanelView`. Returns `true` if clean or saved
+    /// successfully, `false` if a save failed (keeping the draft intact).
+    public var commitPendingMetadataDrafts: (() -> Bool)?
     public init() {}
 }
 
-/// Native collapsible Library Left Sidebar: Catalog sources (All Photographs,
-/// Quick Collection, Previous Import), hierarchical Folders tree with counts
-/// and missing-folder indicators, and Collections / Smart Collections.
+/// Real AppKit `NSButton` wrapper so sidebar footer actions keep native dark
+/// `.push` chrome inside `NSSplitViewItem(sidebarWithViewController:)`.
+private struct NativePushButton: NSViewRepresentable {
+    let title: String
+    let symbolName: String?
+    let help: String
+    let accessibilityId: String
+    let action: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(action: action)
+    }
+
+    func makeNSView(context: Context) -> NSButton {
+        let btn = NSButton(title: title, target: context.coordinator, action: #selector(Coordinator.invoke))
+        btn.bezelStyle = .push
+        btn.controlSize = .small
+        btn.appearance = DesignTokens.darkAppearance()
+        if let symbolName {
+            btn.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: title)
+            btn.imagePosition = .imageLeading
+        }
+        btn.toolTip = help
+        btn.setAccessibilityIdentifier(accessibilityId)
+        return btn
+    }
+
+    func updateNSView(_ nsView: NSButton, context: Context) {
+        nsView.title = title
+        context.coordinator.action = action
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var action: () -> Void
+        init(action: @escaping () -> Void) { self.action = action }
+        @objc func invoke() { action() }
+    }
+}
+
+/// Real AppKit `NSSearchField` wrapper for authentic macOS search bars with
+/// native loupe icon, clear button, focus ring, and `hostState.textFocused` sync.
+struct NativeSearchField: NSViewRepresentable {
+    let placeholder: String
+    @Binding var text: String
+    let runtime: AppRuntime
+    var accessibilityId: String? = nil
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeNSView(context: Context) -> NSSearchField {
+        let field = NSSearchField()
+        field.placeholderString = placeholder
+        field.controlSize = .small
+        field.font = NSFont.systemFont(ofSize: 12)
+        field.delegate = context.coordinator
+        field.sendsSearchStringImmediately = true
+        field.sendsWholeSearchString = false
+        if let accessibilityId {
+            field.setAccessibilityIdentifier(accessibilityId)
+        }
+        return field
+    }
+
+    func updateNSView(_ nsView: NSSearchField, context: Context) {
+        if nsView.stringValue != text {
+            nsView.stringValue = text
+        }
+        nsView.placeholderString = placeholder
+        context.coordinator.parent = self
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSSearchFieldDelegate {
+        var parent: NativeSearchField
+        init(_ parent: NativeSearchField) {
+            self.parent = parent
+        }
+
+        func controlTextDidBeginEditing(_ obj: Notification) {
+            parent.runtime.hostState.textFocused = true
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            parent.runtime.hostState.textFocused = false
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSSearchField else { return }
+            if parent.text != field.stringValue {
+                parent.text = field.stringValue
+            }
+        }
+    }
+}
+
+/// Shared full-height Left Sidebar (`library-sidebar`, `WorkspacePanel::Left`)
+/// shown identically in BOTH Library and Develop, matching `src/app/shell/workspace.rs`:
+/// - Catalog switcher pull-down menu (`<Catalog Name>` + `"Catalog"` caption)
+/// - Catalog / Folders / Collections trees
+/// - Bottom footer with Preferences (gear), Keyboard Shortcuts, Report an Issue,
+///   and Library's `Export…` button.
 struct LibrarySidebarView: View {
     let runtime: AppRuntime
     var model: LibrarySidebarModel
@@ -25,28 +133,16 @@ struct LibrarySidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Catalog title header
-            HStack(spacing: 6) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("CATALOG")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(DesignTokens.color(DesignTokens.Tone.faint))
-                    Text(model.snapshot?.catalogName.isEmpty == false ? (model.snapshot?.catalogName ?? "Catalog") : "Catalog")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(DesignTokens.color(DesignTokens.Tone.bright))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 12)
-            .padding(.bottom, 10)
+            // Catalog switcher pull-down menu (matching `workspace.rs:1185-1265`)
+            catalogSwitcher
+                .padding(.horizontal, 10)
+                .padding(.top, 6)
+                .padding(.bottom, 6)
 
-            Divider().overlay(DesignTokens.color(DesignTokens.Tone.outline))
+            Divider()
 
             ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 12) {
                     catalogSection
                     foldersSection
                     collectionsSection
@@ -55,37 +151,128 @@ struct LibrarySidebarView: View {
                 .padding(.vertical, 10)
             }
 
-            Divider().overlay(DesignTokens.color(DesignTokens.Tone.outline))
+            Divider()
 
-            VStack(spacing: 6) {
+            // Sidebar footer (`workspace.rs:1648-1684`)
+            HStack(spacing: 4) {
                 Button {
-                    runtime.promptAddFolder()
+                    runtime.invokeMenuAction("preferences")
                 } label: {
-                    Text("Add Folder…")
-                        .font(.system(size: 12, weight: .medium))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 26)
+                    Image(systemName: "gearshape")
                 }
-                .buttonStyle(StudioSwiftUIButtonStyle(primary: true))
-                .accessibilityIdentifier("library.addFolder")
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .help("Preferences · ⌘,")
+                .accessibilityIdentifier("sidebar.preferences")
 
                 Button {
-                    runtime.promptOpenCatalog()
+                    runtime.dispatchCommand(["type": "dispatch_key", "key": "/", "command": true])
                 } label: {
-                    Text("Open Catalog…")
-                        .font(.system(size: 12, weight: .medium))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 26)
+                    Image(systemName: "keyboard")
                 }
-                .buttonStyle(StudioSwiftUIButtonStyle(primary: false))
-                .accessibilityIdentifier("library.openCatalog")
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .help("Keyboard Shortcuts · ⌘/")
+                .accessibilityIdentifier("sidebar.shortcuts")
+
+                Button {
+                    if let url = URL(string: "https://github.com/rawmakase/rawmakase/issues/new") {
+                        NSWorkspace.shared.open(url)
+                    }
+                } label: {
+                    Image(systemName: "ladybug")
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .help("Report an Issue")
+                .accessibilityIdentifier("sidebar.reportIssue")
+
+                Spacer()
+
+                if model.currentModule == "library" {
+                    NativePushButton(
+                        title: "Export…",
+                        symbolName: "square.and.arrow.up",
+                        help: "Export the selected photos · ⇧⌘E",
+                        accessibilityId: "library.export"
+                    ) {
+                        runtime.invokeMenuAction("export")
+                    }
+                    .fixedSize()
+                }
             }
-            .padding(10)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
         }
         .background(DesignTokens.color(DesignTokens.Tone.window))
+        .environment(\.colorScheme, .dark)
+        .preferredColorScheme(.dark)
         .onChange(of: nameFieldFocused) { _, focused in
             runtime.hostState.textFocused = focused
         }
+    }
+
+    private var catalogSwitcher: some View {
+        let catalogTitle = model.snapshot?.catalogName.isEmpty == false
+            ? (model.snapshot?.catalogName ?? "Catalog")
+            : "No catalog"
+        return Menu {
+            Button {
+                runtime.promptAddFolder()
+            } label: {
+                Label("Add Folder…", systemImage: "folder.badge.plus")
+            }
+
+            Button {
+                creatingCollection = true
+                newCollectionName = ""
+                nameFieldFocused = true
+            } label: {
+                Label("New Collection…", systemImage: "rectangle.stack.badge.plus")
+            }
+
+            Divider()
+
+            Button {
+                runtime.promptOpenCatalog()
+            } label: {
+                Label("Open Catalog…", systemImage: "folder")
+            }
+
+            Button {
+                runtime.promptCreateCatalog()
+            } label: {
+                Label("New Catalog…", systemImage: "plus")
+            }
+        } label: {
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(catalogTitle)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(DesignTokens.color(DesignTokens.Tone.bright))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text("Catalog")
+                        .font(.system(size: 10))
+                        .foregroundStyle(DesignTokens.color(DesignTokens.Tone.faint))
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(DesignTokens.color(DesignTokens.Tone.secondary))
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(DesignTokens.color(DesignTokens.Tone.card).opacity(0.65))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .help("Catalog: open, create, or add folder")
+        .accessibilityIdentifier("sidebar.catalogSwitcher")
     }
 
     @ViewBuilder
@@ -140,10 +327,9 @@ struct LibrarySidebarView: View {
                 runtime.promptAddFolder()
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(DesignTokens.color(DesignTokens.Tone.secondary))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
+            .controlSize(.small)
             .help("Add Folder…")
             .accessibilityIdentifier("library.folders.add")
         }
@@ -168,7 +354,7 @@ struct LibrarySidebarView: View {
                                 } label: {
                                     Image(systemName: folder.expanded ? "chevron.down" : "chevron.right")
                                         .font(.system(size: 9, weight: .semibold))
-                                        .foregroundStyle(DesignTokens.color(DesignTokens.Tone.muted))
+                                        .foregroundStyle(.secondary)
                                         .frame(width: 12, height: 16)
                                 }
                                 .buttonStyle(.plain)
@@ -181,16 +367,12 @@ struct LibrarySidebarView: View {
                                 .foregroundStyle(
                                     folder.missing
                                         ? DesignTokens.color(DesignTokens.warning)
-                                        : DesignTokens.color(DesignTokens.Tone.soft)
+                                        : Color.secondary
                                 )
 
                             Text(folder.name)
                                 .font(.system(size: 12, weight: folder.selected ? .medium : .regular))
-                                .foregroundStyle(
-                                    folder.selected
-                                        ? DesignTokens.color(DesignTokens.Tone.bright)
-                                        : DesignTokens.color(DesignTokens.Tone.text)
-                                )
+                                .foregroundStyle(folder.selected ? Color.white : DesignTokens.color(DesignTokens.Tone.text))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
 
@@ -198,18 +380,14 @@ struct LibrarySidebarView: View {
 
                             Text("\(folder.count)")
                                 .font(.system(size: 11).monospacedDigit())
-                                .foregroundStyle(DesignTokens.color(DesignTokens.Tone.secondary))
+                                .foregroundStyle(folder.selected ? Color.white.opacity(0.85) : DesignTokens.color(DesignTokens.Tone.secondary))
                         }
                         .padding(.leading, CGFloat(folder.depth * 12 + 4))
                         .padding(.trailing, 8)
                         .frame(height: 24)
                         .background(
-                            RoundedRectangle(cornerRadius: 5)
-                                .fill(
-                                    folder.selected
-                                        ? DesignTokens.color(DesignTokens.accent)
-                                        : Color.clear
-                                )
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(folder.selected ? Color.accentColor : Color.clear)
                         )
                         .contentShape(Rectangle())
                         .onTapGesture {
@@ -243,38 +421,26 @@ struct LibrarySidebarView: View {
                 }
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(DesignTokens.color(DesignTokens.Tone.secondary))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
+            .controlSize(.small)
             .help("Create Collection")
             .accessibilityIdentifier("library.collections.add")
         }
 
         if collectionsExpanded {
             if creatingCollection {
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
                     TextField("Collection name", text: $newCollectionName)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12))
-                        .foregroundStyle(DesignTokens.color(DesignTokens.Tone.bright))
-                        .padding(.horizontal, 6)
-                        .frame(height: 24)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(DesignTokens.color(DesignTokens.Tone.field))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 4)
-                                        .stroke(DesignTokens.color(DesignTokens.accentHover), lineWidth: 1)
-                                )
-                        )
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
                         .focused($nameFieldFocused)
                         .onSubmit { commitNewCollection() }
                         .accessibilityIdentifier("library.collections.newName")
 
                     Button("Add") { commitNewCollection() }
-                        .buttonStyle(StudioSwiftUIButtonStyle(primary: true))
-                        .frame(width: 40, height: 24)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
                         .disabled(newCollectionName.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
                 .padding(.vertical, 2)
@@ -292,15 +458,11 @@ struct LibrarySidebarView: View {
                         HStack(spacing: 6) {
                             Image(systemName: iconForCollection(col.kind))
                                 .font(.system(size: 11))
-                                .foregroundStyle(DesignTokens.color(DesignTokens.Tone.soft))
+                                .foregroundStyle(col.selected ? Color.white : DesignTokens.color(DesignTokens.Tone.soft))
 
                             Text(col.name)
                                 .font(.system(size: 12, weight: col.selected ? .medium : .regular))
-                                .foregroundStyle(
-                                    col.selected
-                                        ? DesignTokens.color(DesignTokens.Tone.bright)
-                                        : DesignTokens.color(DesignTokens.Tone.text)
-                                )
+                                .foregroundStyle(col.selected ? Color.white : DesignTokens.color(DesignTokens.Tone.text))
                                 .lineLimit(1)
                                 .truncationMode(.tail)
 
@@ -308,18 +470,14 @@ struct LibrarySidebarView: View {
 
                             Text("\(col.count)")
                                 .font(.system(size: 11).monospacedDigit())
-                                .foregroundStyle(DesignTokens.color(DesignTokens.Tone.secondary))
+                                .foregroundStyle(col.selected ? Color.white.opacity(0.85) : DesignTokens.color(DesignTokens.Tone.secondary))
                         }
                         .padding(.leading, CGFloat(col.depth * 12 + 8))
                         .padding(.trailing, 8)
                         .frame(height: 24)
                         .background(
-                            RoundedRectangle(cornerRadius: 5)
-                                .fill(
-                                    col.selected
-                                        ? DesignTokens.color(DesignTokens.accent)
-                                        : Color.clear
-                                )
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(col.selected ? Color.accentColor : Color.clear)
                         )
                         .contentShape(Rectangle())
                         .onTapGesture {
@@ -394,73 +552,29 @@ struct LibrarySidebarView: View {
             HStack(spacing: 7) {
                 Image(systemName: icon)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(
-                        selected
-                            ? DesignTokens.color(DesignTokens.Tone.bright)
-                            : DesignTokens.color(DesignTokens.Tone.soft)
-                    )
+                    .foregroundStyle(selected ? Color.white : DesignTokens.color(DesignTokens.Tone.soft))
+                    .frame(width: 14)
+
                 Text(title)
                     .font(.system(size: 12, weight: selected ? .medium : .regular))
-                    .foregroundStyle(
-                        selected
-                            ? DesignTokens.color(DesignTokens.Tone.bright)
-                            : DesignTokens.color(DesignTokens.Tone.text)
-                    )
+                    .foregroundStyle(selected ? Color.white : DesignTokens.color(DesignTokens.Tone.text))
                     .lineLimit(1)
+
                 Spacer(minLength: 4)
+
                 Text("\(count)")
                     .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(
-                        selected
-                            ? DesignTokens.color(DesignTokens.Tone.bright)
-                            : DesignTokens.color(DesignTokens.Tone.secondary)
-                    )
+                    .foregroundStyle(selected ? Color.white.opacity(0.85) : DesignTokens.color(DesignTokens.Tone.secondary))
             }
             .padding(.horizontal, 8)
-            .frame(height: 26)
+            .frame(height: 24)
             .background(
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(selected ? DesignTokens.color(DesignTokens.accent) : Color.clear)
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(selected ? Color.accentColor : Color.clear)
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(accessibilityId)
-    }
-}
-
-/// Shared flat dark studio SwiftUI button style matching `StudioButton`.
-struct StudioSwiftUIButtonStyle: ButtonStyle {
-    let primary: Bool
-    var compact: Bool = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(
-                primary
-                    ? DesignTokens.color(DesignTokens.Tone.bright)
-                    : DesignTokens.color(DesignTokens.Tone.strong)
-            )
-            .background(
-                RoundedRectangle(cornerRadius: compact ? 4 : DesignTokens.Radius.control)
-                    .fill(
-                        primary
-                            ? (configuration.isPressed
-                                ? DesignTokens.color(DesignTokens.accentHover)
-                                : DesignTokens.color(DesignTokens.accent))
-                            : (configuration.isPressed
-                                ? DesignTokens.color(DesignTokens.Tone.pressed)
-                                : DesignTokens.color(DesignTokens.Tone.raised))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: compact ? 4 : DesignTokens.Radius.control)
-                            .stroke(
-                                primary
-                                    ? DesignTokens.color(DesignTokens.accentHover)
-                                    : DesignTokens.color(DesignTokens.Tone.outline),
-                                lineWidth: 1
-                            )
-                    )
-            )
     }
 }

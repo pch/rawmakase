@@ -236,7 +236,7 @@ impl AppCore {
                 continue;
             }
             let defaults = map.defaults_of(binding);
-            if matches_any(&defaults, &press, Mods::NONE) {
+            if matches_any(&defaults, &press, binding.variants) {
                 return Some(binding.command);
             }
         }

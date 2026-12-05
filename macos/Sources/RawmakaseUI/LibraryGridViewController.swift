@@ -68,7 +68,7 @@ public final class LibraryPhotoItem: NSCollectionViewItem {
         let l = NSTextField(labelWithString: "VC")
         l.font = NSFont.systemFont(ofSize: 9, weight: .semibold)
         l.textColor = DesignTokens.Tone.bright
-        l.backgroundColor = DesignTokens.accent.withAlphaComponent(0.92)
+        l.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.92)
         l.drawsBackground = true
         l.alignment = .center
         l.wantsLayer = true
@@ -120,7 +120,6 @@ public final class LibraryPhotoItem: NSCollectionViewItem {
         return l
     }()
 
-    private var thumbBottomConstraint: NSLayoutConstraint?
     private var rowSelected = false
     private var rowActive = false
     public var onSelectClick: ((Int64, Bool, Bool) -> Void)?
@@ -153,9 +152,6 @@ public final class LibraryPhotoItem: NSCollectionViewItem {
         cardView.addSubview(detailsLabel)
         cardView.addSubview(metaLabel)
 
-        let thumbBottom = thumbWell.bottomAnchor.constraint(equalTo: nameLabel.topAnchor, constant: -6)
-        self.thumbBottomConstraint = thumbBottom
-
         NSLayoutConstraint.activate([
             cardView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             cardView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -165,7 +161,7 @@ public final class LibraryPhotoItem: NSCollectionViewItem {
             thumbWell.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 6),
             thumbWell.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -6),
             thumbWell.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 6),
-            thumbBottom,
+            thumbWell.bottomAnchor.constraint(equalTo: nameLabel.topAnchor, constant: -6),
 
             thumbImageView.leadingAnchor.constraint(equalTo: thumbWell.leadingAnchor),
             thumbImageView.trailingAnchor.constraint(equalTo: thumbWell.trailingAnchor),
@@ -369,7 +365,7 @@ public final class LibraryPhotoItem: NSCollectionViewItem {
 
         menu.addItem(.separator())
         menu.addItem(makeItem("Show in Finder", action: #selector(ctxReveal)))
-        menu.addItem(makeItem("Remove from Catalog", action: #selector(ctxRemove)))
+        menu.addItem(makeItem("Remove from Catalog…", action: #selector(ctxRemove)))
 
         NSMenu.popUpContextMenu(menu, with: event, for: view)
     }
@@ -401,7 +397,7 @@ public final class LibraryPhotoItem: NSCollectionViewItem {
         let selected = isSelected || rowSelected
         if active {
             cardView.layer?.backgroundColor = DesignTokens.Tone.field.cgColor
-            cardView.layer?.borderColor = DesignTokens.accentHover.cgColor
+            cardView.layer?.borderColor = NSColor.controlAccentColor.cgColor
             cardView.layer?.borderWidth = 2
         } else if selected {
             cardView.layer?.backgroundColor = DesignTokens.Tone.raised.cgColor
@@ -415,11 +411,12 @@ public final class LibraryPhotoItem: NSCollectionViewItem {
     }
 }
 
-/// Complete native macOS Library workspace: collapsible Left Sidebar
-/// (Catalog/Folders/Collections), Top Filter Bar + Metadata Facets, Multi-View
-/// Stage (Grid `G`, Loupe `E` sharing `DevelopViewportNSView`, Compare `C`,
-/// Survey `N`), collapsible Bottom Filmstrip (`F6`), and collapsible Right
-/// Metadata & Photo Info inspector (`F8`).
+/// Library module body (right of the shared Left Sidebar and above the shared
+/// Filmstrip + Status Bar), matching `src/app/shell/workspace.rs`:
+/// - Top Filter Bar + Metadata Facets
+/// - Multi-View Stage (Grid `G`, Loupe `E` with Loupe Toolbar, Compare `C`, Survey `N`)
+/// - Collapsible Right Panel (`library-info`, ~270 pt, `WorkspacePanel::Right`:
+///   Quick Develop, Metadata, Keywording, and Sync Settings footer).
 @MainActor
 public final class LibraryGridViewController: NSViewController,
     NSCollectionViewDataSource,
@@ -429,7 +426,7 @@ public final class LibraryGridViewController: NSViewController,
     private static let pageSize = 128
     private static let demandOverscan = 32
 
-    public let sidebarModel = LibrarySidebarModel()
+    public let sidebarModel: LibrarySidebarModel
     private var totalCount: Int = 0
     private var loadedCatalogKey: String?
     private var loadedVisibleCount: Int = -1
@@ -446,50 +443,30 @@ public final class LibraryGridViewController: NSViewController,
         lastDemandedIds
     }
 
-    public let sidebarView = NSView()
     public let metadataPanelView = NSView()
-    private let leftDivider = NSView()
     private let rightDivider = NSView()
-    private var leftWidthConstraint: NSLayoutConstraint?
     private var rightWidthConstraint: NSLayoutConstraint?
-    private var filmstripHeightConstraint: NSLayoutConstraint?
 
-    private var sidebarHosting: NSHostingView<LibrarySidebarView>?
     private var filterBarHosting: NSHostingView<LibraryFilterBarView>?
     private var metadataHosting: NSHostingView<LibraryMetadataPanelView>?
     private var compareHosting: NSHostingView<LibraryCompareStageView>?
     private var surveyHosting: NSHostingView<LibrarySurveyStageView>?
+    private var loupeToolbarHosting: NSHostingView<LibraryLoupeToolbarView>?
 
     public let collectionView = NSCollectionView()
     private let scrollView = NSScrollView()
     public let loupeContainer = NSView()
+    private let loupeWrapper = NSView()
     private let emptyStateView = NSView()
     private let emptyTitleLabel = NSTextField(labelWithString: "No photographs in this catalog yet")
     private let emptySubtitleLabel = NSTextField(labelWithString: "Add a folder of RAW or image files to begin organizing and developing.")
-    private let emptyActionButton = StudioButton(title: "Add Folder…", style: .primary)
+    private let emptyActionButton: NSButton
     private var emptyIsFilterState = false
 
-    public let filmstripController: FilmstripViewController
-
-    private let statusBar: NSView = {
-        let v = NSView()
-        v.wantsLayer = true
-        v.layer?.backgroundColor = DesignTokens.Tone.bar.cgColor
-        v.translatesAutoresizingMaskIntoConstraints = false
-        return v
-    }()
-
-    private let statusLabel: NSTextField = {
-        let l = NSTextField(labelWithString: "")
-        l.font = DesignTokens.Font.caption
-        l.textColor = DesignTokens.Tone.secondary
-        l.translatesAutoresizingMaskIntoConstraints = false
-        return l
-    }()
-
-    public init(runtime: AppRuntime) {
+    public init(runtime: AppRuntime, sidebarModel: LibrarySidebarModel = LibrarySidebarModel()) {
         self.runtime = runtime
-        self.filmstripController = FilmstripViewController(runtime: runtime, opensInDevelopOnClick: false)
+        self.sidebarModel = sidebarModel
+        self.emptyActionButton = NSButton(title: "Add Folder…", target: nil, action: nil)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -504,29 +481,22 @@ public final class LibraryGridViewController: NSViewController,
         }
     }
 
+    /// Commits any pending Copy Name / Title / Caption draft in the right panel.
+    /// Returns `true` if clean or saved, `false` if a save failed.
+    @discardableResult
+    public func commitPendingMetadataDrafts() -> Bool {
+        sidebarModel.commitPendingMetadataDrafts?() ?? true
+    }
+
     public override func loadView() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 1280, height: 760))
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 1020, height: 700))
         root.wantsLayer = true
         root.layer?.backgroundColor = DesignTokens.Tone.well.cgColor
         self.view = root
 
-        // Left collapsible sidebar
-        sidebarView.wantsLayer = true
-        sidebarView.layer?.backgroundColor = DesignTokens.Tone.window.cgColor
-        sidebarView.translatesAutoresizingMaskIntoConstraints = false
-        let sidebarHost = NSHostingView(rootView: LibrarySidebarView(runtime: runtime, model: sidebarModel))
-        sidebarHost.translatesAutoresizingMaskIntoConstraints = false
-        sidebarView.addSubview(sidebarHost)
-        pinEdges(sidebarHost, to: sidebarView)
-        sidebarHosting = sidebarHost
-
-        leftDivider.wantsLayer = true
-        leftDivider.layer?.backgroundColor = DesignTokens.Tone.outline.cgColor
-        leftDivider.translatesAutoresizingMaskIntoConstraints = false
-
-        // Right collapsible metadata inspector
+        // Right collapsible Library info/metadata panel (`library-info`, ~270 pt)
         metadataPanelView.wantsLayer = true
-        metadataPanelView.layer?.backgroundColor = DesignTokens.Tone.panel.cgColor
+        metadataPanelView.layer?.backgroundColor = DesignTokens.Tone.window.cgColor
         metadataPanelView.translatesAutoresizingMaskIntoConstraints = false
         let metaHost = NSHostingView(rootView: LibraryMetadataPanelView(runtime: runtime, model: sidebarModel))
         metaHost.translatesAutoresizingMaskIntoConstraints = false
@@ -538,7 +508,7 @@ public final class LibraryGridViewController: NSViewController,
         rightDivider.layer?.backgroundColor = DesignTokens.Tone.outline.cgColor
         rightDivider.translatesAutoresizingMaskIntoConstraints = false
 
-        // Center column
+        // Center column (Filter Bar + Stage)
         let centerColumn = NSView()
         centerColumn.translatesAutoresizingMaskIntoConstraints = false
 
@@ -547,13 +517,12 @@ public final class LibraryGridViewController: NSViewController,
         filterHost.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         filterBarHosting = filterHost
 
-        // Stage container holding Grid, Empty State, Loupe, Compare, and Survey
+        // Stage container holding Grid, Empty State, Loupe (+ Loupe Toolbar), Compare, Survey
         let stageContainer = NSView()
         stageContainer.wantsLayer = true
         stageContainer.layer?.backgroundColor = DesignTokens.Tone.well.cgColor
         stageContainer.translatesAutoresizingMaskIntoConstraints = false
 
-        // Grid NSCollectionView
         collectionView.collectionViewLayout = makeGridLayout()
         collectionView.register(LibraryPhotoItem.self, forItemWithIdentifier: photoItemIdentifier)
         collectionView.dataSource = self
@@ -579,14 +548,43 @@ public final class LibraryGridViewController: NSViewController,
             }
         }
 
-        // Empty state placeholder
         setupEmptyState()
 
-        // Loupe container (hosts shared DevelopViewportNSView when Library Loupe is active)
+        // Loupe wrapper: Metal viewport stage + Library Loupe Toolbar directly beneath
+        loupeWrapper.wantsLayer = true
+        loupeWrapper.layer?.backgroundColor = DesignTokens.Tone.deep.cgColor
+        loupeWrapper.translatesAutoresizingMaskIntoConstraints = false
+        loupeWrapper.isHidden = true
+
         loupeContainer.wantsLayer = true
         loupeContainer.layer?.backgroundColor = DesignTokens.Tone.deep.cgColor
         loupeContainer.translatesAutoresizingMaskIntoConstraints = false
-        loupeContainer.isHidden = true
+
+        let loupeBar = NSHostingView(
+            rootView: LibraryLoupeToolbarView(
+                runtime: runtime,
+                model: sidebarModel,
+                zoomOn: false,
+                zoomLevel: 1.0,
+                zoomLabel: "Fit"
+            )
+        )
+        loupeBar.translatesAutoresizingMaskIntoConstraints = false
+        loupeToolbarHosting = loupeBar
+
+        loupeWrapper.addSubview(loupeContainer)
+        loupeWrapper.addSubview(loupeBar)
+        NSLayoutConstraint.activate([
+            loupeContainer.leadingAnchor.constraint(equalTo: loupeWrapper.leadingAnchor),
+            loupeContainer.trailingAnchor.constraint(equalTo: loupeWrapper.trailingAnchor),
+            loupeContainer.topAnchor.constraint(equalTo: loupeWrapper.topAnchor),
+            loupeContainer.bottomAnchor.constraint(equalTo: loupeBar.topAnchor),
+
+            loupeBar.leadingAnchor.constraint(equalTo: loupeWrapper.leadingAnchor),
+            loupeBar.trailingAnchor.constraint(equalTo: loupeWrapper.trailingAnchor),
+            loupeBar.bottomAnchor.constraint(equalTo: loupeWrapper.bottomAnchor),
+            loupeBar.heightAnchor.constraint(equalToConstant: 36),
+        ])
 
         let cmpHost = NSHostingView(rootView: LibraryCompareStageView(runtime: runtime, model: sidebarModel, revision: 0))
         cmpHost.translatesAutoresizingMaskIntoConstraints = false
@@ -598,56 +596,24 @@ public final class LibraryGridViewController: NSViewController,
         survHost.isHidden = true
         surveyHosting = survHost
 
-        for sub in [scrollView, emptyStateView, loupeContainer, cmpHost, survHost] {
+        for sub in [scrollView, emptyStateView, loupeWrapper, cmpHost, survHost] {
             stageContainer.addSubview(sub)
             pinEdges(sub, to: stageContainer)
         }
 
-        // Filmstrip
-        let filmstripView = filmstripController.view
-        filmstripView.translatesAutoresizingMaskIntoConstraints = false
-
-        // Status bar
-        let statusDivider = NSView()
-        statusDivider.wantsLayer = true
-        statusDivider.layer?.backgroundColor = DesignTokens.Tone.outline.cgColor
-        statusDivider.translatesAutoresizingMaskIntoConstraints = false
-        statusBar.addSubview(statusDivider)
-        statusBar.addSubview(statusLabel)
-
         centerColumn.addSubview(filterHost)
         centerColumn.addSubview(stageContainer)
-        centerColumn.addSubview(filmstripView)
-        centerColumn.addSubview(statusBar)
 
-        root.addSubview(sidebarView)
-        root.addSubview(leftDivider)
         root.addSubview(centerColumn)
         root.addSubview(rightDivider)
         root.addSubview(metadataPanelView)
 
-        let leftW = sidebarView.widthAnchor.constraint(equalToConstant: 232)
-        leftW.priority = .init(999)
-        let rightW = metadataPanelView.widthAnchor.constraint(equalToConstant: 268)
+        let rightW = metadataPanelView.widthAnchor.constraint(equalToConstant: 270)
         rightW.priority = .init(999)
-        let filmH = filmstripView.heightAnchor.constraint(equalToConstant: 0)
-        filmH.priority = .init(999)
-        self.leftWidthConstraint = leftW
         self.rightWidthConstraint = rightW
-        self.filmstripHeightConstraint = filmH
 
         NSLayoutConstraint.activate([
-            sidebarView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            sidebarView.topAnchor.constraint(equalTo: root.topAnchor),
-            sidebarView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            leftW,
-
-            leftDivider.leadingAnchor.constraint(equalTo: sidebarView.trailingAnchor),
-            leftDivider.topAnchor.constraint(equalTo: root.topAnchor),
-            leftDivider.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            leftDivider.widthAnchor.constraint(equalToConstant: 1),
-
-            centerColumn.leadingAnchor.constraint(equalTo: leftDivider.trailingAnchor),
+            centerColumn.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             centerColumn.trailingAnchor.constraint(equalTo: rightDivider.leadingAnchor),
             centerColumn.topAnchor.constraint(equalTo: root.topAnchor),
             centerColumn.bottomAnchor.constraint(equalTo: root.bottomAnchor),
@@ -669,26 +635,7 @@ public final class LibraryGridViewController: NSViewController,
             stageContainer.leadingAnchor.constraint(equalTo: centerColumn.leadingAnchor),
             stageContainer.trailingAnchor.constraint(equalTo: centerColumn.trailingAnchor),
             stageContainer.topAnchor.constraint(equalTo: filterHost.bottomAnchor),
-            stageContainer.bottomAnchor.constraint(equalTo: filmstripView.topAnchor),
-
-            filmstripView.leadingAnchor.constraint(equalTo: centerColumn.leadingAnchor),
-            filmstripView.trailingAnchor.constraint(equalTo: centerColumn.trailingAnchor),
-            filmstripView.bottomAnchor.constraint(equalTo: statusBar.topAnchor),
-            filmH,
-
-            statusBar.leadingAnchor.constraint(equalTo: centerColumn.leadingAnchor),
-            statusBar.trailingAnchor.constraint(equalTo: centerColumn.trailingAnchor),
-            statusBar.bottomAnchor.constraint(equalTo: centerColumn.bottomAnchor),
-            statusBar.heightAnchor.constraint(equalToConstant: 26),
-
-            statusDivider.leadingAnchor.constraint(equalTo: statusBar.leadingAnchor),
-            statusDivider.trailingAnchor.constraint(equalTo: statusBar.trailingAnchor),
-            statusDivider.topAnchor.constraint(equalTo: statusBar.topAnchor),
-            statusDivider.heightAnchor.constraint(equalToConstant: 1),
-
-            statusLabel.leadingAnchor.constraint(equalTo: statusBar.leadingAnchor, constant: 12),
-            statusLabel.trailingAnchor.constraint(equalTo: statusBar.trailingAnchor, constant: -12),
-            statusLabel.centerYAnchor.constraint(equalTo: statusBar.centerYAnchor),
+            stageContainer.bottomAnchor.constraint(equalTo: centerColumn.bottomAnchor),
         ])
     }
 
@@ -715,6 +662,10 @@ public final class LibraryGridViewController: NSViewController,
         emptySubtitleLabel.alignment = .center
         emptySubtitleLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        emptyActionButton.bezelStyle = .push
+        emptyActionButton.controlSize = .large
+        emptyActionButton.keyEquivalent = "\r"
+        emptyActionButton.translatesAutoresizingMaskIntoConstraints = false
         emptyActionButton.target = self
         emptyActionButton.action = #selector(handleEmptyAction)
         emptyActionButton.setAccessibilityIdentifier("library.empty.action")
@@ -730,7 +681,6 @@ public final class LibraryGridViewController: NSViewController,
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: emptyStateView.centerXAnchor),
             stack.centerYAnchor.constraint(equalTo: emptyStateView.centerYAnchor, constant: -16),
-            emptyActionButton.heightAnchor.constraint(equalToConstant: 30),
         ])
     }
 
@@ -777,19 +727,10 @@ public final class LibraryGridViewController: NSViewController,
         currentSelectedId = snapshot.selectedPhotoId
         activeLibraryView = snapshot.libraryView
 
-        // Update collapsible panels from AppCore WorkspacePanels (`Tab`, `F6`–`F8`).
-        leftWidthConstraint?.constant = snapshot.panelsLeft ? 232 : 0
-        sidebarView.isHidden = !snapshot.panelsLeft
-        leftDivider.isHidden = !snapshot.panelsLeft
-
-        rightWidthConstraint?.constant = snapshot.panelsRight ? 268 : 0
+        // Right panel (`library-info`, ~270 pt, F8)
+        rightWidthConstraint?.constant = snapshot.panelsRight ? 270 : 0
         metadataPanelView.isHidden = !snapshot.panelsRight
         rightDivider.isHidden = !snapshot.panelsRight
-
-        let showFilmstrip = snapshot.panelsFilmstrip && (snapshot.libraryView != "grid")
-        filmstripHeightConstraint?.constant = showFilmstrip ? 84 : 0
-        filmstripController.view.isHidden = !showFilmstrip
-        filmstripController.reload(snapshot: snapshot, thumbsOnly: thumbsOnly)
 
         if sidebarChanged || sidebarModel.snapshot == nil {
             if let side = runtime.fetchLibrarySidebar() {
@@ -797,11 +738,7 @@ public final class LibraryGridViewController: NSViewController,
                 currentSelectedIds = Set(side.selectedIds)
             }
         }
-
-        let selCount = snapshot.selectedCount
-        let selectedText = selCount > 0 ? "  ·  \(selCount) selected  ·  Double-click or press Return to Develop" : ""
-        let sourceText = sidebarModel.snapshot?.activeSourceName ?? "All Photographs"
-        statusLabel.stringValue = "\(sourceText)  ·  \(snapshot.visibleCount) of \(snapshot.totalCount) photographs\(selectedText)"
+        sidebarModel.syncTargetCount = snapshot.syncTargetCount
 
         // Switch active stage view
         let isGrid = (snapshot.libraryView == "grid")
@@ -809,9 +746,19 @@ public final class LibraryGridViewController: NSViewController,
         let isCompare = (snapshot.libraryView == "compare")
         let isSurvey = (snapshot.libraryView == "survey")
 
-        loupeContainer.isHidden = !isLoupe
+        loupeWrapper.isHidden = !isLoupe
         compareHosting?.isHidden = !isCompare
         surveyHosting?.isHidden = !isSurvey
+
+        if isLoupe {
+            loupeToolbarHosting?.rootView = LibraryLoupeToolbarView(
+                runtime: runtime,
+                model: sidebarModel,
+                zoomOn: snapshot.develop.zoomOn,
+                zoomLevel: snapshot.develop.zoomLevel,
+                zoomLabel: snapshot.develop.zoomLabel
+            )
+        }
 
         if isCompare || isSurvey {
             stageRevision &+= 1
@@ -989,7 +936,8 @@ public final class LibraryGridViewController: NSViewController,
             cellStyle: loadedCellStyle
         )
         photoItem.onSelectClick = { [weak self] id, shift, cmd in
-            self?.runtime.dispatchCommand([
+            guard let self, self.commitPendingMetadataDrafts() else { return }
+            self.runtime.dispatchCommand([
                 "type": "click_photo",
                 "photo_id": id,
                 "shift": shift,
@@ -997,7 +945,8 @@ public final class LibraryGridViewController: NSViewController,
             ])
         }
         photoItem.onDoubleClick = { [weak self] id in
-            self?.runtime.openDevelopPhoto(id)
+            guard let self, self.commitPendingMetadataDrafts() else { return }
+            self.runtime.openDevelopPhoto(id)
         }
         photoItem.onContextMenuAction = { [weak self] id, action in
             self?.handleContextMenu(photoId: id, action: action)
@@ -1008,7 +957,9 @@ public final class LibraryGridViewController: NSViewController,
     private func handleContextMenu(photoId: Int64, action: LibraryPhotoItem.ContextAction) {
         switch action {
         case .openDevelop:
-            runtime.openDevelopPhoto(photoId)
+            if commitPendingMetadataDrafts() {
+                runtime.openDevelopPhoto(photoId)
+            }
         case .rating(let r):
             runtime.dispatchCommand(["type": "set_rating", "rating": r])
         case .flag(let f):
@@ -1021,6 +972,17 @@ public final class LibraryGridViewController: NSViewController,
             runtime.dispatchCommand(["type": "reveal_in_finder", "photo_id": photoId])
         case .removeFromCatalog:
             let targets = currentSelectedIds.contains(photoId) ? Array(currentSelectedIds) : [photoId]
+            if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                let noun = targets.count == 1 ? "photograph" : "\(targets.count) photographs"
+                alert.messageText = "Remove \(noun) from catalog?"
+                alert.informativeText = "The original files on disk will not be deleted."
+                let removeBtn = alert.addButton(withTitle: "Remove from Catalog")
+                removeBtn.hasDestructiveAction = true
+                alert.addButton(withTitle: "Cancel")
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+            }
             runtime.dispatchCommand(["type": "remove_from_catalog", "photo_ids": targets])
         }
     }

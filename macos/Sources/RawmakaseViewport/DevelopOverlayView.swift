@@ -2,7 +2,8 @@ import AppKit
 import RawmakaseCore
 
 /// Flipped-coordinate overlay placed over `DevelopViewportNSView` for crisp
-/// status badges and future Develop tool overlays (Crop, Masks, Pins).
+/// status badges, floating zoomed Minimap (replacing any Navigator panel,
+/// matching `egui`), and future Develop tool overlays (Crop, Masks, Pins).
 @MainActor
 public final class DevelopOverlayView: NSView {
     private let badgeContainer: NSView = {
@@ -25,6 +26,36 @@ public final class DevelopOverlayView: NSView {
         return l
     }()
 
+    private let minimapContainer: NSView = {
+        let v = NSView()
+        v.wantsLayer = true
+        v.layer?.backgroundColor = DesignTokens.Tone.deep.withAlphaComponent(0.90).cgColor
+        v.layer?.cornerRadius = 6
+        v.layer?.borderWidth = 1
+        v.layer?.borderColor = DesignTokens.Tone.outlineStrong.cgColor
+        v.layer?.masksToBounds = true
+        v.translatesAutoresizingMaskIntoConstraints = false
+        v.isHidden = true
+        return v
+    }()
+
+    private let minimapImageView: NSImageView = {
+        let iv = NSImageView()
+        iv.imageScaling = .scaleProportionallyUpOrDown
+        iv.imageAlignment = .alignCenter
+        iv.translatesAutoresizingMaskIntoConstraints = false
+        return iv
+    }()
+
+    private let minimapViewportBox: NSView = {
+        let v = NSView()
+        v.wantsLayer = true
+        v.layer?.borderColor = NSColor.white.withAlphaComponent(0.92).cgColor
+        v.layer?.borderWidth = 1.5
+        v.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
+        return v
+    }()
+
     public override var isFlipped: Bool { true }
 
     public override init(frame frameRect: NSRect) {
@@ -32,6 +63,11 @@ public final class DevelopOverlayView: NSView {
         translatesAutoresizingMaskIntoConstraints = false
         addSubview(badgeContainer)
         badgeContainer.addSubview(badgeLabel)
+
+        addSubview(minimapContainer)
+        minimapContainer.addSubview(minimapImageView)
+        minimapContainer.addSubview(minimapViewportBox)
+
         NSLayoutConstraint.activate([
             badgeContainer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: DesignTokens.Space.l),
             badgeContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -DesignTokens.Space.l),
@@ -39,6 +75,16 @@ public final class DevelopOverlayView: NSView {
             badgeLabel.trailingAnchor.constraint(equalTo: badgeContainer.trailingAnchor, constant: -DesignTokens.Space.m),
             badgeLabel.topAnchor.constraint(equalTo: badgeContainer.topAnchor, constant: DesignTokens.Space.xs),
             badgeLabel.bottomAnchor.constraint(equalTo: badgeContainer.bottomAnchor, constant: -DesignTokens.Space.xs),
+
+            minimapContainer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            minimapContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -14),
+            minimapContainer.widthAnchor.constraint(equalToConstant: 144),
+            minimapContainer.heightAnchor.constraint(equalToConstant: 96),
+
+            minimapImageView.leadingAnchor.constraint(equalTo: minimapContainer.leadingAnchor, constant: 2),
+            minimapImageView.trailingAnchor.constraint(equalTo: minimapContainer.trailingAnchor, constant: -2),
+            minimapImageView.topAnchor.constraint(equalTo: minimapContainer.topAnchor, constant: 2),
+            minimapImageView.bottomAnchor.constraint(equalTo: minimapContainer.bottomAnchor, constant: -2),
         ])
     }
 
@@ -62,5 +108,24 @@ public final class DevelopOverlayView: NSView {
         } else {
             badgeContainer.isHidden = true
         }
+    }
+
+    /// Shows the floating zoomed Minimap over the photo when zoomed in, matching
+    /// `egui`'s minimap (which replaces any Navigator panel).
+    public func setMinimap(visible: Bool, thumbnail: CGImage?, zoomLevel: Float, panX: Float, panY: Float) {
+        guard visible, let thumbnail else {
+            minimapContainer.isHidden = true
+            return
+        }
+        minimapContainer.isHidden = false
+        minimapImageView.image = NSImage(
+            cgImage: thumbnail,
+            size: NSSize(width: thumbnail.width, height: thumbnail.height)
+        )
+        let boxW = max(16.0, min(136.0, 136.0 / CGFloat(max(zoomLevel, 1.0))))
+        let boxH = max(12.0, min(88.0, 88.0 / CGFloat(max(zoomLevel, 1.0))))
+        let cx = 4.0 + CGFloat(min(max(panX, 0), 1)) * (136.0 - boxW)
+        let cy = 4.0 + CGFloat(min(max(panY, 0), 1)) * (88.0 - boxH)
+        minimapViewportBox.frame = NSRect(x: cx, y: cy, width: boxW, height: boxH)
     }
 }

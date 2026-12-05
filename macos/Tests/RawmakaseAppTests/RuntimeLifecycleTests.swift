@@ -580,4 +580,228 @@ final class RuntimeLifecycleTests: XCTestCase {
         XCTAssertEqual(snap.module, "library")
         XCTAssertTrue(snap.statusLine.contains("can't be opened"))
     }
+
+    func testNativeWindowChromeUsesUnifiedToolbarAndSharedSplitSidebar() throws {
+        ensureAppInitialized()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rm-native-chrome-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+        let controller = MainWindowController(runtime: runtime)
+        let window = try XCTUnwrap(controller.window)
+
+        XCTAssertNotNil(window.toolbar, "Main window must use a real NSToolbar")
+        XCTAssertEqual(window.toolbarStyle, .unified)
+        XCTAssertEqual(window.titleVisibility, .hidden)
+        XCTAssertTrue(window.contentViewController is NSSplitViewController)
+
+        XCTAssertTrue(runtime.testSeedSyntheticCatalog(directory: tempDir.path, photoCount: 3))
+        runtime.tickNow()
+        let firstId = try XCTUnwrap(runtime.fetchLibraryRange(offset: 0, limit: 1).items.first?.id)
+        let splitVC = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        XCTAssertFalse(splitVC.splitViewItems[0].isCollapsed, "Shared left sidebar visible in Library")
+
+        runtime.openDevelopPhoto(firstId)
+        runtime.tickNow()
+        XCTAssertEqual(runtime.latestSnapshot?.module, "develop")
+        XCTAssertFalse(splitVC.splitViewItems[0].isCollapsed, "Shared left sidebar stays visible in Develop")
+
+        // F7 toggles shared left sidebar; F8 toggles right panels; Edit rail toggles adjustments.
+        XCTAssertTrue(runtime.dispatchKey(name: "f7", physical: "f7"))
+        runtime.tickNow()
+        XCTAssertEqual(runtime.latestSnapshot?.panelsLeft, false)
+        XCTAssertTrue(splitVC.splitViewItems[0].isCollapsed)
+
+        XCTAssertTrue(runtime.dispatchCommand(["type": "change_panels", "change": "adjustments"]))
+        runtime.tickNow()
+        XCTAssertEqual(runtime.latestSnapshot?.panelsAdjustments, false)
+    }
+
+    func testCompareScreenCacheStaysBoundedAcrossTwentySteps() throws {
+        ensureAppInitialized()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rm-screen-bound-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+
+        XCTAssertTrue(runtime.testSeedSyntheticCatalog(directory: tempDir.path, photoCount: 24))
+        runtime.tickNow()
+        let rows = runtime.fetchLibraryRange(offset: 0, limit: 24).items
+        XCTAssertEqual(rows.count, 24)
+        XCTAssertTrue(runtime.dispatchCommand(["type": "set_library_view", "view": "compare"]))
+        runtime.tickNow()
+
+        let selectId = rows[0].id
+        for i in 1..<21 {
+            runtime.setScreenDemand(slot: RM_SCREEN_SLOT_COMPARE, photoIds: [selectId, rows[i].id], edgePx: 640)
+            runtime.tickNow()
+        }
+        let cached = runtime.testScreenCacheCount()
+        XCTAssertGreaterThanOrEqual(cached, 0)
+        XCTAssertLessThanOrEqual(cached, 6, "Compare screen cache must stay bounded (shown + KEPT=4), got \(cached)")
+
+        runtime.setScreenDemand(slot: RM_SCREEN_SLOT_COMPARE, photoIds: [], edgePx: 640)
+        runtime.tickNow()
+        XCTAssertLessThanOrEqual(runtime.testScreenCacheCount(), 4)
+    }
+
+    func testKeymapGuardsRepeatAndPhysicalShiftedNumberKeys() throws {
+        ensureAppInitialized()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rm-keymap-guards-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+
+        XCTAssertTrue(runtime.testSeedSyntheticCatalog(directory: tempDir.path, photoCount: 3))
+        runtime.tickNow()
+        let rows = runtime.fetchLibraryRange(offset: 0, limit: 3).items
+        let firstId = rows[0].id
+
+        // Shift+1 produces "!" on US layouts; physical key "1" must still rate 1 star.
+        XCTAssertTrue(runtime.dispatchKey(name: "!", physical: "1", shift: true))
+        runtime.tickNow()
+        let afterRate = runtime.fetchLibraryRange(offset: 0, limit: 3).items
+        XCTAssertEqual(afterRate.first(where: { $0.id == firstId })?.rating, 1)
+
+        // Repeated press of a `once_per_press` rating key must be ignored.
+        XCTAssertFalse(runtime.dispatchKey(name: "5", physical: "5", isRepeat: true))
+
+        // Open Develop, edit exposure, and verify Cmd+Shift+R is blocked while textFocused == true.
+        runtime.openDevelopPhoto(firstId)
+        let deadline = Date(timeIntervalSinceNow: 4.0)
+        while Date() < deadline {
+            runtime.tickNow()
+            if runtime.latestSnapshot?.develop.hasImage == true && runtime.latestSnapshot?.develop.loading == false {
+                break
+            }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+        runtime.setDevelopParam(name: "exposure", value: 1.25)
+        runtime.tickNow()
+        XCTAssertEqual(runtime.latestSnapshot?.develop.exposure ?? 0, 1.25, accuracy: 0.01)
+
+        runtime.hostState.textFocused = true
+        XCTAssertFalse(runtime.dispatchKey(name: "r", physical: "r", cmd: true, shift: true))
+        runtime.tickNow()
+        XCTAssertEqual(runtime.latestSnapshot?.develop.exposure ?? 0, 1.25, accuracy: 0.01)
+
+        runtime.hostState.textFocused = false
+        XCTAssertTrue(runtime.dispatchKey(name: "r", physical: "r", cmd: true, shift: true))
+        runtime.tickNow()
+        XCTAssertEqual(runtime.latestSnapshot?.develop.exposure ?? 99, 0.0, accuracy: 0.01)
+    }
+
+    func testPerPanelResetPreservesOtherDisabledPanelsAndVisualizeLeavesEditClean() throws {
+        ensureAppInitialized()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rm-panel-reset-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+
+        XCTAssertTrue(runtime.testSeedSyntheticCatalog(directory: tempDir.path, photoCount: 1))
+        runtime.tickNow()
+        let firstId = try XCTUnwrap(runtime.fetchLibraryRange(offset: 0, limit: 1).items.first?.id)
+        runtime.openDevelopPhoto(firstId)
+        let deadline = Date(timeIntervalSinceNow: 4.0)
+        while Date() < deadline {
+            runtime.tickNow()
+            if runtime.latestSnapshot?.develop.hasImage == true && runtime.latestSnapshot?.develop.loading == false {
+                break
+            }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+
+        // Disable Detail panel and raise sharpening, then edit Basic and reset ONLY Basic.
+        XCTAssertTrue(runtime.dispatchCommand(["type": "set_panel_enabled", "panel": "detail", "enabled": false]))
+        runtime.setDevelopParam(name: "exposure", value: 0.8)
+        XCTAssertTrue(runtime.dispatchCommand(["type": "reset_panel", "panel": "basic"]))
+        runtime.tickNow()
+
+        let insp = try XCTUnwrap(runtime.fetchDevelopInspector())
+        XCTAssertEqual(runtime.latestSnapshot?.develop.exposure ?? 99, 0.0, accuracy: 0.01)
+        XCTAssertEqual(insp.panelSwitches["detail"], false, "Resetting Basic must not wipe or re-enable Detail")
+
+        // Point Color Visualize Range must be transient (never records a History step).
+        XCTAssertTrue(runtime.dispatchCommand(["type": "add_point_color_swatch"]))
+        runtime.tickNow()
+        let historyBefore = runtime.fetchDevelopSidebar()?.history.count ?? 0
+        XCTAssertTrue(runtime.dispatchCommand(["type": "set_point_color_visualize", "index": 0]))
+        runtime.tickNow()
+        let historyAfter = runtime.fetchDevelopSidebar()?.history.count ?? 0
+        XCTAssertEqual(historyBefore, historyAfter, "Visualize Range must not mutate Document::edit or History")
+    }
+
+    func testRemoveFromCatalogRemovesRowsWithoutDeletingDiskFiles() throws {
+        ensureAppInitialized()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rm-remove-cat-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+
+        XCTAssertTrue(runtime.testSeedSyntheticCatalog(directory: tempDir.path, photoCount: 3))
+        runtime.tickNow()
+        let rows = runtime.fetchLibraryRange(offset: 0, limit: 3).items
+        XCTAssertEqual(rows.count, 3)
+
+        let target = rows[0]
+        let diskFile = tempDir.appendingPathComponent("photos/\(target.fileName)")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: diskFile.path))
+
+        XCTAssertTrue(runtime.dispatchCommand(["type": "remove_from_catalog", "photo_ids": [target.id]]))
+        runtime.tickNow()
+
+        XCTAssertEqual(runtime.libraryVisibleCount(), 2)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: diskFile.path), "Remove from Catalog must never delete disk files")
+    }
+
+    func testSliderDragGestureRecordsFormattedHistoryStepDetail() throws {
+        ensureAppInitialized()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rm-drag-history-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+
+        XCTAssertTrue(runtime.testSeedSyntheticCatalog(directory: tempDir.path, photoCount: 1))
+        runtime.tickNow()
+        let firstId = try XCTUnwrap(runtime.fetchLibraryRange(offset: 0, limit: 1).items.first?.id)
+        runtime.openDevelopPhoto(firstId)
+        let deadline = Date(timeIntervalSinceNow: 4.0)
+        while Date() < deadline {
+            runtime.tickNow()
+            if runtime.latestSnapshot?.develop.hasImage == true && runtime.latestSnapshot?.develop.loading == false {
+                break
+            }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+
+        runtime.hostState.pointerDown = true
+        runtime.updateDevelopGesture(id: 99, name: "exposure", value: 0.35)
+        runtime.updateDevelopGesture(id: 99, name: "exposure", value: 0.75)
+        runtime.hostState.pointerDown = false
+        runtime.endDevelopGesture(id: 99)
+        runtime.tickNow()
+
+        let history = runtime.fetchDevelopSidebar()?.history ?? []
+        let lastStep = try XCTUnwrap(history.last)
+        XCTAssertEqual(lastStep.name, "Exposure")
+        XCTAssertFalse(lastStep.value.isEmpty, "Dragged slider step must record formatted value (e.g. +0.75)")
+    }
 }

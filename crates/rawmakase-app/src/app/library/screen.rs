@@ -181,6 +181,26 @@ impl ScreenPreviews {
             .get(key)
             .is_some_and(|b| b.generation() == generation)
     }
+    /// Canonical quantized cache key for `photo` at `edge` pixels and edit `stamp`.
+    pub fn key_for(photo: &Photo, edge: u32, stamp: u64) -> Key {
+        (
+            photo.id,
+            photo.path.clone(),
+            edge.div_ceil(EDGE_STEP).max(1) * EDGE_STEP,
+            stamp,
+        )
+    }
+    /// Looks up an already-rendered preview without altering slot demand or
+    /// pinning keys in `wanted`.
+    pub fn get_ready(
+        &mut self,
+        photo: &Photo,
+        edge: u32,
+        stamp: u64,
+    ) -> Option<(Key, &mut RgbBuffer)> {
+        let key = Self::key_for(photo, edge, stamp);
+        self.images.get_mut(&key).map(|buf| (key, buf))
+    }
     /// `photo` at `edge` pixels with the edit `stamp` identifies (see
     /// `Catalog::edit_stamp`), asked for under consumer `slot` unless it is
     /// ready, failed or on its way; `edit` is looked up only when it is asked

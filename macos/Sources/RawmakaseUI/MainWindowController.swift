@@ -2,25 +2,110 @@ import AppKit
 import CRAWmakaseFFI
 import RawmakaseCore
 import RawmakaseViewport
+import SwiftUI
 
-/// Primary native macOS application window controller owning the unified dark
-/// top bar, Welcome / Library / Develop content switcher, shared
-/// `DevelopViewportNSView` (mounted into Library Loupe or Develop with zero
-/// layer contention), dynamic `NSMenu` synchronized to `AppCore::keymap`,
-/// global keyboard shortcut routing with strict `textFocused` guarding, and
-/// sheet-safe close-guard coordination.
+private extension NSToolbarItem.Identifier {
+    static let status = NSToolbarItem.Identifier("RAWmakase.Toolbar.Status")
+    static let modeSwitcher = NSToolbarItem.Identifier("RAWmakase.Toolbar.ModeSwitcher")
+    static let filmstripToggle = NSToolbarItem.Identifier("RAWmakase.Toolbar.FilmstripToggle")
+    static let rightPanelToggle = NSToolbarItem.Identifier("RAWmakase.Toolbar.RightPanelToggle")
+}
+
+@MainActor
+@Observable
+private final class ToolbarModeModel {
+    var selectedModule: String = "library"
+    var disabled: Bool = false
+    var canDevelop: Bool = false
+    var onSelect: ((String) -> Void)?
+}
+
+private struct ToolbarModePickerView: View {
+    var model: ToolbarModeModel
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Toggle(isOn: Binding(
+                get: { model.selectedModule == "library" },
+                set: { on in
+                    if on && model.selectedModule != "library" {
+                        model.selectedModule = "library"
+                        model.onSelect?("library")
+                    }
+                }
+            )) {
+                Text("Library")
+                    .frame(minWidth: 54)
+            }
+            .toggleStyle(.button)
+            .controlSize(.small)
+            .accessibilityIdentifier("topbar.library")
+
+            Toggle(isOn: Binding(
+                get: { model.selectedModule == "develop" },
+                set: { on in
+                    if on && model.selectedModule != "develop" && model.canDevelop {
+                        model.selectedModule = "develop"
+                        model.onSelect?("develop")
+                    }
+                }
+            )) {
+                Text("Develop")
+                    .frame(minWidth: 54)
+            }
+            .toggleStyle(.button)
+            .controlSize(.small)
+            .disabled(!model.canDevelop)
+            .accessibilityIdentifier("topbar.develop")
+        }
+        .disabled(model.disabled)
+        .environment(\.colorScheme, .dark)
+        .accessibilityIdentifier("topbar.modeSwitcher")
+    }
+}
+
+/// Primary native macOS application window controller implementing RAWmakase's
+/// 1:1 `egui` workspace layout with authentic AppKit chrome:
+///
+/// - **Real `NSToolbar` (`.unified`)**: native macOS traffic-light positioning,
+///   native double-click titlebar zoom/minimize, native window drag, built-in
+///   `.toggleSidebar` + `.sidebarTrackingSeparator`, activity indicator & status
+///   line, native `NSSegmentedControl` (`Library | Develop`), and Filmstrip (`F6`)
+///   / Right Panel (`F8`) toggles.
+/// - **Real `NSSplitViewController`**: full-height shared Left Sidebar
+///   (`library-sidebar`, 200–500 pt resizable, `WorkspacePanel::Left`) identical
+///   in BOTH Library and Develop.
+/// - **Shared Filmstrip + Shared Status Bar**: running full width right of the
+///   Left Sidebar (including under the right panels, matching `workspace.rs`).
+/// - **Dynamic `NSMenu`** synced to `AppCore::keymap`, authoritative keyboard
+///   dispatch via `rm_dispatch_key_event`, and sheet-safe close guard.
 @MainActor
 public final class MainWindowController: NSWindowController,
     NSWindowDelegate,
+    NSToolbarDelegate,
     AppRuntimeObserver
 {
     public let runtime: AppRuntime
+    public let sharedSidebarModel = LibrarySidebarModel()
     public let sharedViewportView: DevelopViewportNSView
     public let welcomeView = WelcomeView(frame: .zero)
     public let libraryController: LibraryGridViewController
     public let developController: DevelopViewController
+    public let sharedFilmstripController: FilmstripViewController
 
-    private let topBar: NSView = {
+    private let splitViewController = NSSplitViewController()
+    private let sidebarVC = NSViewController()
+    private let workspaceContentVC = NSViewController()
+    private var sidebarSplitItem: NSSplitViewItem!
+    private var contentSplitItem: NSSplitViewItem!
+
+    private let activeWorkspaceContainer = NSView()
+    private let moduleStageContainer = NSView()
+    private var filmstripHeightConstraint: NSLayoutConstraint?
+    private var statusBarHeightConstraint: NSLayoutConstraint?
+
+    // Shared bottom status bar (`STATUS_HEIGHT = 26`, visible with filmstrip)
+    private let statusBarView: NSView = {
         let v = NSView()
         v.wantsLayer = true
         v.layer?.backgroundColor = DesignTokens.Tone.bar.cgColor
@@ -28,46 +113,48 @@ public final class MainWindowController: NSWindowController,
         return v
     }()
 
-    private let topBarDivider: NSView = {
-        let v = NSView()
-        v.wantsLayer = true
-        v.layer?.backgroundColor = DesignTokens.Tone.outline.cgColor
-        v.translatesAutoresizingMaskIntoConstraints = false
-        return v
-    }()
-
-    private let titleLabel: NSTextField = {
-        let l = NSTextField(labelWithString: "RAWmakase")
-        l.font = DesignTokens.Font.section
-        l.textColor = DesignTokens.Tone.strong
-        l.translatesAutoresizingMaskIntoConstraints = false
-        return l
-    }()
-
-    private let statusPillLabel: NSTextField = {
+    private let statusBarLeftLabel: NSTextField = {
         let l = NSTextField(labelWithString: "")
         l.font = DesignTokens.Font.caption
         l.textColor = DesignTokens.Tone.secondary
         l.lineBreakMode = .byTruncatingTail
+        l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         l.translatesAutoresizingMaskIntoConstraints = false
         return l
     }()
 
-    public let libraryModeButton: StudioButton
-    public let developModeButton: StudioButton
-    private let contentContainer: NSView = {
-        let v = NSView()
-        v.wantsLayer = true
-        v.layer?.backgroundColor = DesignTokens.Tone.well.cgColor
-        v.translatesAutoresizingMaskIntoConstraints = false
-        return v
+    private let autoAdvanceCheckbox: NSButton = {
+        let b = NSButton(checkboxWithTitle: "Auto Advance", target: nil, action: nil)
+        b.controlSize = .small
+        b.translatesAutoresizingMaskIntoConstraints = false
+        return b
     }()
+
+    private let statusBarRightLabel: NSTextField = {
+        let l = NSTextField(labelWithString: "")
+        l.font = DesignTokens.Font.caption
+        l.textColor = DesignTokens.Tone.secondary
+        l.alignment = .right
+        l.setContentHuggingPriority(.required, for: .horizontal)
+        l.setContentCompressionResistancePriority(.required, for: .horizontal)
+        l.translatesAutoresizingMaskIntoConstraints = false
+        return l
+    }()
+
+    // Real native NSToolbar controls
+    private let modeModel = ToolbarModeModel()
+    private var modeHostingView: NSHostingView<ToolbarModePickerView>?
+    private let toolbarSpinner: NSProgressIndicator
+    private let toolbarStatusLabel: NSTextField
+    private let filmstripToggleButton: NSButton
+    private let rightPanelToggleButton: NSButton
 
     public private(set) var activeCloseGuardSheet: CloseGuardSheetController?
     private var menuItemsByAction: [String: NSMenuItem] = [:]
     private var terminationPendingReply = false
     private var activeScreenMode: String = ""
     private var viewportMountTarget: String = ""
+    private var syncingSidebarCollapse = false
     nonisolated(unsafe) private var keyEventMonitor: Any?
 
     /// Optional hook for tests to observe `NSApp.reply(toApplicationShouldTerminate:)`
@@ -80,10 +167,14 @@ public final class MainWindowController: NSWindowController,
     public init(runtime: AppRuntime, frame: NSRect = NSRect(x: 0, y: 0, width: 1360, height: 840)) {
         self.runtime = runtime
         self.sharedViewportView = DevelopViewportNSView(runtime: runtime)
-        self.libraryController = LibraryGridViewController(runtime: runtime)
+        self.libraryController = LibraryGridViewController(runtime: runtime, sidebarModel: sharedSidebarModel)
         self.developController = DevelopViewController(runtime: runtime, viewportView: sharedViewportView)
-        self.libraryModeButton = StudioButton(title: "Library", style: .primary)
-        self.developModeButton = StudioButton(title: "Develop", style: .secondary)
+        self.sharedFilmstripController = FilmstripViewController(runtime: runtime, opensInDevelopOnClick: false)
+
+        self.toolbarSpinner = NSProgressIndicator()
+        self.toolbarStatusLabel = NSTextField(labelWithString: "")
+        self.filmstripToggleButton = NSButton()
+        self.rightPanelToggleButton = NSButton()
 
         let window = NSWindow(
             contentRect: frame,
@@ -93,9 +184,9 @@ public final class MainWindowController: NSWindowController,
         )
         window.title = "RAWmakase"
         window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.isMovableByWindowBackground = false
+        window.toolbarStyle = .unified
         window.appearance = DesignTokens.darkAppearance()
+        NSApp.appearance = DesignTokens.darkAppearance()
         window.backgroundColor = DesignTokens.Tone.window
         window.minSize = NSSize(width: 960, height: 640)
         window.isReleasedWhenClosed = false
@@ -105,7 +196,18 @@ public final class MainWindowController: NSWindowController,
         runtime.mainWindow = window
         runtime.observer = self
 
-        setupLayout(in: window)
+        configureToolbarControls()
+        setupSplitViewHierarchy()
+        window.contentViewController = splitViewController
+        window.setContentSize(frame.size)
+
+        let toolbar = NSToolbar(identifier: "RAWmakase.MainToolbar")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = false
+        toolbar.autosavesConfiguration = false
+        window.toolbar = toolbar
+
         setupActions()
         installMainMenu()
         installKeyboardMonitor()
@@ -123,78 +225,179 @@ public final class MainWindowController: NSWindowController,
         }
     }
 
-    private func setupLayout(in window: NSWindow) {
-        let root = NSView(frame: window.contentLayoutRect)
-        root.wantsLayer = true
-        root.layer?.backgroundColor = DesignTokens.Tone.window.cgColor
-        window.contentView = root
+    private func configureToolbarControls() {
+        modeModel.onSelect = { [weak self] module in
+            self?.handleModeSelection(module)
+        }
+        let host = NSHostingView(rootView: ToolbarModePickerView(model: modeModel))
+        host.appearance = DesignTokens.darkAppearance()
+        host.frame = NSRect(x: 0, y: 0, width: 148, height: 24)
+        self.modeHostingView = host
 
-        let modeStack = NSStackView(views: [libraryModeButton, developModeButton])
-        modeStack.orientation = .horizontal
-        modeStack.alignment = .centerY
-        modeStack.spacing = DesignTokens.Space.s
-        modeStack.translatesAutoresizingMaskIntoConstraints = false
+        toolbarSpinner.style = .spinning
+        toolbarSpinner.controlSize = .small
+        toolbarSpinner.isDisplayedWhenStopped = false
+        toolbarSpinner.translatesAutoresizingMaskIntoConstraints = false
 
-        topBar.addSubview(titleLabel)
-        topBar.addSubview(statusPillLabel)
-        topBar.addSubview(modeStack)
-        topBar.addSubview(topBarDivider)
+        toolbarStatusLabel.font = DesignTokens.Font.caption
+        toolbarStatusLabel.textColor = DesignTokens.Tone.secondary
+        toolbarStatusLabel.lineBreakMode = .byTruncatingTail
+        toolbarStatusLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        root.addSubview(topBar)
-        root.addSubview(contentContainer)
-        contentContainer.frame = NSRect(
-            x: 0,
-            y: 0,
-            width: max(root.bounds.width, 960),
-            height: max(root.bounds.height - 44, 600)
+        filmstripToggleButton.appearance = DesignTokens.darkAppearance()
+        filmstripToggleButton.bezelStyle = .toolbar
+        filmstripToggleButton.image = NSImage(
+            systemSymbolName: "rectangle.bottomthird.inset.filled",
+            accessibilityDescription: "Toggle Filmstrip"
         )
+        filmstripToggleButton.target = self
+        filmstripToggleButton.action = #selector(handleToggleFilmstrip)
+        filmstripToggleButton.toolTip = "Show or Hide Filmstrip · F6"
+        filmstripToggleButton.setAccessibilityIdentifier("topbar.toggleFilmstrip")
 
+        rightPanelToggleButton.appearance = DesignTokens.darkAppearance()
+        rightPanelToggleButton.bezelStyle = .toolbar
+        rightPanelToggleButton.image = NSImage(
+            systemSymbolName: "sidebar.right",
+            accessibilityDescription: "Toggle Right Panel"
+        )
+        rightPanelToggleButton.target = self
+        rightPanelToggleButton.action = #selector(handleToggleRightPanel)
+        rightPanelToggleButton.toolTip = "Show or Hide Right Panel · F8"
+        rightPanelToggleButton.setAccessibilityIdentifier("topbar.toggleRightPanel")
+    }
+
+    private func setupSplitViewHierarchy() {
+        // 1. Shared Full-Height Left Sidebar (`library-sidebar`, 260 pt, 200..500 resizable)
+        let sidebarRoot = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 840))
+        sidebarRoot.appearance = DesignTokens.darkAppearance()
+        sidebarRoot.wantsLayer = true
+        sidebarRoot.layer?.backgroundColor = DesignTokens.Tone.window.cgColor
+        sidebarVC.view = sidebarRoot
+
+        let sidebarHost = NSHostingView(rootView: LibrarySidebarView(runtime: runtime, model: sharedSidebarModel))
+        sidebarHost.appearance = DesignTokens.darkAppearance()
+        sidebarHost.translatesAutoresizingMaskIntoConstraints = false
+        sidebarRoot.addSubview(sidebarHost)
         NSLayoutConstraint.activate([
-            topBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            topBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            topBar.topAnchor.constraint(equalTo: root.topAnchor),
-            topBar.heightAnchor.constraint(equalToConstant: 44),
-
-            topBarDivider.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
-            topBarDivider.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
-            topBarDivider.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
-            topBarDivider.heightAnchor.constraint(equalToConstant: 1),
-
-            titleLabel.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 82),
-            titleLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-
-            statusPillLabel.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 12),
-            statusPillLabel.trailingAnchor.constraint(lessThanOrEqualTo: modeStack.leadingAnchor, constant: -16),
-            statusPillLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-
-            modeStack.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -14),
-            modeStack.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-
-            libraryModeButton.heightAnchor.constraint(equalToConstant: 26),
-            libraryModeButton.widthAnchor.constraint(equalToConstant: 78),
-            developModeButton.heightAnchor.constraint(equalToConstant: 26),
-            developModeButton.widthAnchor.constraint(equalToConstant: 78),
-
-            contentContainer.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            contentContainer.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            contentContainer.topAnchor.constraint(equalTo: topBar.bottomAnchor),
-            contentContainer.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            sidebarHost.leadingAnchor.constraint(equalTo: sidebarRoot.leadingAnchor),
+            sidebarHost.trailingAnchor.constraint(equalTo: sidebarRoot.trailingAnchor),
+            sidebarHost.topAnchor.constraint(equalTo: sidebarRoot.safeAreaLayoutGuide.topAnchor),
+            sidebarHost.bottomAnchor.constraint(equalTo: sidebarRoot.bottomAnchor),
         ])
+
+        // 2. Main Workspace Content (Welcome OR Active Workspace [Module Stage + Shared Filmstrip + Status Bar])
+        let contentRoot = NSView(frame: NSRect(x: 0, y: 0, width: 1100, height: 840))
+        contentRoot.appearance = DesignTokens.darkAppearance()
+        contentRoot.wantsLayer = true
+        contentRoot.layer?.backgroundColor = DesignTokens.Tone.well.cgColor
+        workspaceContentVC.view = contentRoot
+
+        activeWorkspaceContainer.translatesAutoresizingMaskIntoConstraints = false
+        moduleStageContainer.translatesAutoresizingMaskIntoConstraints = false
 
         let libView = libraryController.view
         libView.translatesAutoresizingMaskIntoConstraints = false
         let devView = developController.view
         devView.translatesAutoresizingMaskIntoConstraints = false
 
-        for sub in [welcomeView, libView, devView] {
-            contentContainer.addSubview(sub)
-            NSLayoutConstraint.activate([
-                sub.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
-                sub.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
-                sub.topAnchor.constraint(equalTo: contentContainer.topAnchor),
-                sub.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
-            ])
-        }
+        moduleStageContainer.addSubview(libView)
+        moduleStageContainer.addSubview(devView)
+        pinEdges(libView, to: moduleStageContainer)
+        pinEdges(devView, to: moduleStageContainer)
+
+        let filmstripView = sharedFilmstripController.view
+        filmstripView.translatesAutoresizingMaskIntoConstraints = false
+
+        let statusDivider = NSView()
+        statusDivider.wantsLayer = true
+        statusDivider.layer?.backgroundColor = DesignTokens.Tone.outline.cgColor
+        statusDivider.translatesAutoresizingMaskIntoConstraints = false
+
+        statusBarView.addSubview(statusDivider)
+        statusBarView.addSubview(statusBarLeftLabel)
+        statusBarView.addSubview(autoAdvanceCheckbox)
+        statusBarView.addSubview(statusBarRightLabel)
+
+        activeWorkspaceContainer.addSubview(moduleStageContainer)
+        activeWorkspaceContainer.addSubview(filmstripView)
+        activeWorkspaceContainer.addSubview(statusBarView)
+
+        contentRoot.addSubview(welcomeView)
+        contentRoot.addSubview(activeWorkspaceContainer)
+
+        let filmH = filmstripView.heightAnchor.constraint(equalToConstant: 84)
+        filmH.priority = .init(999)
+        let statusH = statusBarView.heightAnchor.constraint(equalToConstant: 26)
+        statusH.priority = .init(999)
+        self.filmstripHeightConstraint = filmH
+        self.statusBarHeightConstraint = statusH
+
+        NSLayoutConstraint.activate([
+            welcomeView.leadingAnchor.constraint(equalTo: contentRoot.leadingAnchor),
+            welcomeView.trailingAnchor.constraint(equalTo: contentRoot.trailingAnchor),
+            welcomeView.topAnchor.constraint(equalTo: contentRoot.safeAreaLayoutGuide.topAnchor),
+            welcomeView.bottomAnchor.constraint(equalTo: contentRoot.bottomAnchor),
+
+            activeWorkspaceContainer.leadingAnchor.constraint(equalTo: contentRoot.leadingAnchor),
+            activeWorkspaceContainer.trailingAnchor.constraint(equalTo: contentRoot.trailingAnchor),
+            activeWorkspaceContainer.topAnchor.constraint(equalTo: contentRoot.safeAreaLayoutGuide.topAnchor),
+            activeWorkspaceContainer.bottomAnchor.constraint(equalTo: contentRoot.bottomAnchor),
+
+            moduleStageContainer.leadingAnchor.constraint(equalTo: activeWorkspaceContainer.leadingAnchor),
+            moduleStageContainer.trailingAnchor.constraint(equalTo: activeWorkspaceContainer.trailingAnchor),
+            moduleStageContainer.topAnchor.constraint(equalTo: activeWorkspaceContainer.topAnchor),
+            moduleStageContainer.bottomAnchor.constraint(equalTo: filmstripView.topAnchor),
+
+            filmstripView.leadingAnchor.constraint(equalTo: activeWorkspaceContainer.leadingAnchor),
+            filmstripView.trailingAnchor.constraint(equalTo: activeWorkspaceContainer.trailingAnchor),
+            filmstripView.bottomAnchor.constraint(equalTo: statusBarView.topAnchor),
+            filmH,
+
+            statusBarView.leadingAnchor.constraint(equalTo: activeWorkspaceContainer.leadingAnchor),
+            statusBarView.trailingAnchor.constraint(equalTo: activeWorkspaceContainer.trailingAnchor),
+            statusBarView.bottomAnchor.constraint(equalTo: activeWorkspaceContainer.bottomAnchor),
+            statusH,
+
+            statusDivider.leadingAnchor.constraint(equalTo: statusBarView.leadingAnchor),
+            statusDivider.trailingAnchor.constraint(equalTo: statusBarView.trailingAnchor),
+            statusDivider.topAnchor.constraint(equalTo: statusBarView.topAnchor),
+            statusDivider.heightAnchor.constraint(equalToConstant: 1),
+
+            statusBarLeftLabel.leadingAnchor.constraint(equalTo: statusBarView.leadingAnchor, constant: 12),
+            statusBarLeftLabel.trailingAnchor.constraint(lessThanOrEqualTo: autoAdvanceCheckbox.leadingAnchor, constant: -12),
+            statusBarLeftLabel.centerYAnchor.constraint(equalTo: statusBarView.centerYAnchor),
+
+            autoAdvanceCheckbox.trailingAnchor.constraint(equalTo: statusBarRightLabel.leadingAnchor, constant: -12),
+            autoAdvanceCheckbox.centerYAnchor.constraint(equalTo: statusBarView.centerYAnchor),
+
+            statusBarRightLabel.trailingAnchor.constraint(equalTo: statusBarView.trailingAnchor, constant: -12),
+            statusBarRightLabel.centerYAnchor.constraint(equalTo: statusBarView.centerYAnchor),
+        ])
+
+        sidebarSplitItem = NSSplitViewItem(sidebarWithViewController: sidebarVC)
+        sidebarSplitItem.canCollapse = true
+        sidebarSplitItem.minimumThickness = 200
+        sidebarSplitItem.maximumThickness = 500
+        sidebarSplitItem.holdingPriority = .init(260)
+
+        contentSplitItem = NSSplitViewItem(viewController: workspaceContentVC)
+        contentSplitItem.minimumThickness = 600
+        contentSplitItem.holdingPriority = .init(200)
+
+        splitViewController.view.appearance = DesignTokens.darkAppearance()
+        splitViewController.addSplitViewItem(sidebarSplitItem)
+        splitViewController.addSplitViewItem(contentSplitItem)
+        splitViewController.splitView.setPosition(260, ofDividerAt: 0)
+    }
+
+    private func pinEdges(_ child: NSView, to parent: NSView) {
+        NSLayoutConstraint.activate([
+            child.leadingAnchor.constraint(equalTo: parent.leadingAnchor),
+            child.trailingAnchor.constraint(equalTo: parent.trailingAnchor),
+            child.topAnchor.constraint(equalTo: parent.topAnchor),
+            child.bottomAnchor.constraint(equalTo: parent.bottomAnchor),
+        ])
     }
 
     private func setupActions() {
@@ -204,13 +407,84 @@ public final class MainWindowController: NSWindowController,
         welcomeView.onNewCatalog = { [weak self] in
             self?.runtime.promptCreateCatalog()
         }
-        libraryModeButton.target = self
-        libraryModeButton.action = #selector(switchToLibrary)
-        libraryModeButton.setAccessibilityIdentifier("topbar.library")
+        autoAdvanceCheckbox.target = self
+        autoAdvanceCheckbox.action = #selector(handleAutoAdvanceToggled)
+        autoAdvanceCheckbox.setAccessibilityIdentifier("statusBar.autoAdvance")
 
-        developModeButton.target = self
-        developModeButton.action = #selector(switchToDevelop)
-        developModeButton.setAccessibilityIdentifier("topbar.develop")
+        sharedFilmstripController.onBeforeNavigate = { [weak self] in
+            self?.libraryController.commitPendingMetadataDrafts() ?? true
+        }
+    }
+
+    // MARK: - NSToolbarDelegate
+
+    public func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [
+            .toggleSidebar,
+            .sidebarTrackingSeparator,
+            .status,
+            .flexibleSpace,
+            .modeSwitcher,
+            .filmstripToggle,
+            .rightPanelToggle,
+        ]
+    }
+
+    public func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+
+    public func toolbar(
+        _ toolbar: NSToolbar,
+        itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
+        willBeInsertedIntoToolbar flag: Bool
+    ) -> NSToolbarItem? {
+        switch itemIdentifier {
+        case .toggleSidebar:
+            let item = NSToolbarItem(itemIdentifier: .toggleSidebar)
+            item.label = "Sidebar"
+            item.toolTip = "Show or Hide Left Panel · F7"
+            item.image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: "Toggle Sidebar")
+            item.target = self
+            item.action = #selector(handleToggleLeftPanel)
+            return item
+
+        case .status:
+            let item = NSToolbarItem(itemIdentifier: .status)
+            item.label = "Status"
+            item.isBordered = false
+            let stack = NSStackView(views: [toolbarSpinner, toolbarStatusLabel])
+            stack.orientation = .horizontal
+            stack.alignment = .centerY
+            stack.spacing = 6
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            item.view = stack
+            return item
+
+        case .modeSwitcher:
+            let item = NSToolbarItem(itemIdentifier: .modeSwitcher)
+            item.label = "Module"
+            item.isBordered = false
+            item.view = modeHostingView
+            return item
+
+        case .filmstripToggle:
+            let item = NSToolbarItem(itemIdentifier: .filmstripToggle)
+            item.label = "Filmstrip"
+            item.toolTip = "Show or Hide Filmstrip · F6"
+            item.view = filmstripToggleButton
+            return item
+
+        case .rightPanelToggle:
+            let item = NSToolbarItem(itemIdentifier: .rightPanelToggle)
+            item.label = "Inspector"
+            item.toolTip = "Show or Hide Right Panel · F8"
+            item.view = rightPanelToggleButton
+            return item
+
+        default:
+            return nil
+        }
     }
 
     /// Mounts the single shared `DevelopViewportNSView` into either Develop or
@@ -247,23 +521,30 @@ public final class MainWindowController: NSWindowController,
         keyEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let eventWindowNumber = event.windowNumber
             let keyName = Self.mapKeyName(event)
+            let physicalName = Self.mapPhysicalKeyName(event.keyCode)
             let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let isRepeat = event.isARepeat
             let handled = MainActor.assumeIsolated { () -> Bool in
                 guard let self,
                       let window = self.window,
                       window.windowNumber == eventWindowNumber,
                       self.activeCloseGuardSheet == nil,
-                      let keyName
+                      (keyName != nil || physicalName != nil)
                 else {
                     return false
                 }
                 self.runtime.syncTextFocus(from: window)
+                if !self.runtime.hostState.textFocused {
+                    _ = self.libraryController.commitPendingMetadataDrafts()
+                }
                 return self.runtime.dispatchKey(
-                    name: keyName,
+                    name: keyName ?? "",
+                    physical: physicalName,
                     cmd: mods.contains(.command),
                     ctrl: mods.contains(.control),
                     alt: mods.contains(.option),
-                    shift: mods.contains(.shift)
+                    shift: mods.contains(.shift),
+                    isRepeat: isRepeat
                 )
             }
             return handled ? nil : event
@@ -301,6 +582,69 @@ public final class MainWindowController: NSWindowController,
         default:
             guard let chars = event.charactersIgnoringModifiers, !chars.isEmpty else { return nil }
             return String(chars.prefix(1))
+        }
+    }
+
+    /// Maps macOS virtual key codes (`Carbon` / `HIToolbox` ANSI layout) to
+    /// physical key names so shifted number-row shortcuts (`Shift+1..9` -> `!..(`)
+    /// and non-US keyboard layouts match `AppCore::keymap` physical bindings.
+    public nonisolated static func mapPhysicalKeyName(_ keyCode: UInt16) -> String? {
+        switch keyCode {
+        case 0: return "a"
+        case 1: return "s"
+        case 2: return "d"
+        case 3: return "f"
+        case 4: return "h"
+        case 5: return "g"
+        case 6: return "z"
+        case 7: return "x"
+        case 8: return "c"
+        case 9: return "v"
+        case 11: return "b"
+        case 12: return "q"
+        case 13: return "w"
+        case 14: return "e"
+        case 15: return "r"
+        case 16: return "y"
+        case 17: return "t"
+        case 18: return "1"
+        case 19: return "2"
+        case 20: return "3"
+        case 21: return "4"
+        case 22: return "6"
+        case 23: return "5"
+        case 24: return "="
+        case 25: return "9"
+        case 26: return "7"
+        case 27: return "-"
+        case 28: return "8"
+        case 29: return "0"
+        case 30: return "]"
+        case 31: return "o"
+        case 32: return "u"
+        case 33: return "["
+        case 34: return "i"
+        case 35: return "p"
+        case 37: return "l"
+        case 38: return "j"
+        case 40: return "k"
+        case 42: return "\\"
+        case 43: return ","
+        case 44: return "/"
+        case 45: return "n"
+        case 46: return "m"
+        case 47: return "."
+        case 36, 76: return "enter"
+        case 48: return "tab"
+        case 49: return "space"
+        case 51: return "backspace"
+        case 53: return "escape"
+        case 117: return "delete"
+        case 123: return "left"
+        case 124: return "right"
+        case 125: return "down"
+        case 126: return "up"
+        default: return nil
         }
     }
 
@@ -419,23 +763,59 @@ public final class MainWindowController: NSWindowController,
         if nextScreen != activeScreenMode {
             activeScreenMode = nextScreen
             welcomeView.isHidden = (nextScreen != "welcome")
+            activeWorkspaceContainer.isHidden = (nextScreen == "welcome")
             libraryController.view.isHidden = (nextScreen != "library")
             developController.view.isHidden = (nextScreen != "develop")
         }
 
         mountViewport(target: desiredViewportTarget)
 
-        titleLabel.stringValue = snapshot.hasCatalog && !snapshot.catalogName.isEmpty
-            ? snapshot.catalogName
-            : "RAWmakase"
-        statusPillLabel.stringValue = snapshot.hasCatalog ? snapshot.statusLine : ""
+        // Sync shared Left Sidebar collapse state (`NSSplitViewItem`)
+        let wantSidebarCollapsed = !snapshot.hasCatalog || !snapshot.panelsLeft
+        if sidebarSplitItem.isCollapsed != wantSidebarCollapsed && !syncingSidebarCollapse {
+            syncingSidebarCollapse = true
+            sidebarSplitItem.isCollapsed = wantSidebarCollapsed
+            syncingSidebarCollapse = false
+        }
 
-        libraryModeButton.isHidden = !snapshot.hasCatalog
-        developModeButton.isHidden = !snapshot.hasCatalog
-        libraryModeButton.style = (nextScreen == "library") ? .primary : .secondary
-        developModeButton.style = (nextScreen == "develop") ? .primary : .secondary
-        libraryModeButton.isEnabled = snapshot.hasCatalog && !snapshot.busy
-        developModeButton.isEnabled = snapshot.hasCatalog && !snapshot.busy && (snapshot.selectedPhotoId != nil || snapshot.develop.photoId != nil)
+        // Update native NSToolbar controls
+        if snapshot.busy {
+            toolbarSpinner.startAnimation(nil)
+        } else {
+            toolbarSpinner.stopAnimation(nil)
+        }
+        toolbarStatusLabel.stringValue = snapshot.hasCatalog ? snapshot.statusLine : ""
+
+        modeHostingView?.isHidden = !snapshot.hasCatalog
+        modeModel.selectedModule = (nextScreen == "develop") ? "develop" : "library"
+        modeModel.disabled = !snapshot.hasCatalog || snapshot.busy
+        modeModel.canDevelop = snapshot.selectedPhotoId != nil || snapshot.develop.photoId != nil
+        filmstripToggleButton.isEnabled = snapshot.hasCatalog && !snapshot.busy
+        rightPanelToggleButton.isEnabled = snapshot.hasCatalog && !snapshot.busy
+
+        // Keep shared Left Sidebar data fresh in BOTH Library and Develop!
+        sharedSidebarModel.currentModule = snapshot.module
+        if snapshot.hasCatalog && (dirty.contains(.librarySidebar) || dirty.contains(.library) || dirty.contains(.workspace) || sharedSidebarModel.snapshot == nil) {
+            if let side = runtime.fetchLibrarySidebar() {
+                sharedSidebarModel.snapshot = side
+            }
+        }
+
+        // Shared Filmstrip + Status Bar (full width right of Left Sidebar, matching `workspace.rs`)
+        let showFilmstrip = snapshot.hasCatalog && snapshot.panelsFilmstrip
+        let filmH = showFilmstrip ? sharedFilmstripController.preferredHeight(for: snapshot) : 0
+        filmstripHeightConstraint?.constant = filmH
+        sharedFilmstripController.view.isHidden = !showFilmstrip
+        statusBarHeightConstraint?.constant = showFilmstrip ? 26 : 0
+        statusBarView.isHidden = !showFilmstrip
+
+        if snapshot.hasCatalog {
+            sharedFilmstripController.reload(
+                snapshot: snapshot,
+                thumbsOnly: dirty.contains(.libraryThumbs) && !dirty.contains(.library) && !dirty.contains(.workspace)
+            )
+            updateStatusBar(snapshot: snapshot)
+        }
 
         if nextScreen == "library",
            dirty.contains(.library) || dirty.contains(.libraryThumbs) || dirty.contains(.librarySidebar) || dirty.contains(.workspace)
@@ -473,6 +853,23 @@ public final class MainWindowController: NSWindowController,
         }
     }
 
+    private func updateStatusBar(snapshot: WorkspaceSnapshot) {
+        if snapshot.module == "develop" {
+            autoAdvanceCheckbox.isHidden = true
+            let dev = snapshot.develop
+            let statusPart = dev.status.isEmpty ? (dev.loading ? "Loading RAW…" : "Ready") : dev.status
+            statusBarLeftLabel.stringValue = "Display: \(snapshot.displayDescription)   ·   \(statusPart)"
+            statusBarRightLabel.stringValue = dev.fileName.isEmpty ? "" : "\(dev.fileName)   ·   \(dev.zoomLabel)"
+        } else {
+            autoAdvanceCheckbox.isHidden = false
+            autoAdvanceCheckbox.state = snapshot.autoAdvance ? .on : .off
+            let sourceText = sharedSidebarModel.snapshot?.activeSourceName ?? "All Photographs"
+            let selText = snapshot.selectedCount > 0 ? "  ·  \(snapshot.selectedCount) selected" : ""
+            statusBarLeftLabel.stringValue = "\(sourceText)  ·  \(snapshot.visibleCount) of \(snapshot.totalCount) photographs\(selText)"
+            statusBarRightLabel.stringValue = snapshot.statusLine
+        }
+    }
+
     public func runtimeDidRequestCloseGuard(modal: QuitDecision, snapshot: WorkspaceSnapshot) {
         presentCloseGuardSheet(mode: modal, snapshot: snapshot)
     }
@@ -485,7 +882,7 @@ public final class MainWindowController: NSWindowController,
     public func runtimeDidBecomePoisoned() {
         dismissCloseGuardSheet()
         let detail = runtime.lastError() ?? "An internal error occurred."
-        statusPillLabel.stringValue = "Internal error — please restart RAWmakase"
+        toolbarStatusLabel.stringValue = "Internal error — please restart RAWmakase"
         runtime.emergencyCleanupAndDestroy()
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
             let alert = NSAlert()
@@ -499,6 +896,8 @@ public final class MainWindowController: NSWindowController,
 
     // MARK: - Sheet-safe close guard & termination
 
+    /// Coordinates window close (`windowShouldClose`) and application quit
+    /// (`applicationShouldTerminate`) with `AppCore`'s close guard.
     @discardableResult
     public func attemptClose(fromTerminate: Bool) -> Bool {
         if runtime.lifecycle != .running {
@@ -506,6 +905,9 @@ public final class MainWindowController: NSWindowController,
                 sendTerminateReply(true)
             }
             return true
+        }
+        if !libraryController.commitPendingMetadataDrafts() {
+            return false
         }
         runtime.cancelActiveHostPanels()
         let decision = runtime.requestClose()
@@ -661,17 +1063,44 @@ public final class MainWindowController: NSWindowController,
         runtime.scheduleImmediateTick()
     }
 
+    // MARK: - Toolbar & Control Actions
+
     @objc private func handleQuitMenuItem() {
         _ = attemptClose(fromTerminate: false)
     }
 
-    @objc private func switchToLibrary() {
-        runtime.backToLibrary()
+    private func handleModeSelection(_ module: String) {
+        if module == "library" {
+            runtime.backToLibrary()
+        } else {
+            guard libraryController.commitPendingMetadataDrafts() else {
+                modeModel.selectedModule = "library"
+                return
+            }
+            if let id = runtime.latestSnapshot?.selectedPhotoId ?? runtime.latestSnapshot?.develop.photoId {
+                runtime.openDevelopPhoto(id)
+            } else {
+                modeModel.selectedModule = "library"
+            }
+        }
     }
 
-    @objc private func switchToDevelop() {
-        if let id = runtime.latestSnapshot?.selectedPhotoId {
-            runtime.openDevelopPhoto(id)
-        }
+    @objc private func handleToggleLeftPanel() {
+        runtime.dispatchCommand(["type": "change_panels", "change": "left"])
+    }
+
+    @objc private func handleToggleFilmstrip() {
+        runtime.dispatchCommand(["type": "change_panels", "change": "filmstrip"])
+    }
+
+    @objc private func handleToggleRightPanel() {
+        runtime.dispatchCommand(["type": "change_panels", "change": "right"])
+    }
+
+    @objc private func handleAutoAdvanceToggled() {
+        runtime.dispatchCommand([
+            "type": "set_auto_advance",
+            "enabled": autoAdvanceCheckbox.state == .on,
+        ])
     }
 }

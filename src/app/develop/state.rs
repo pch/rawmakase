@@ -1,8 +1,8 @@
 //! State owned by the preview and viewport, re-exporting the headless
 //! [`Document`] and render-metadata types from [`super::document`].
 pub(in crate::app) use super::document::{
-    AltView, Document, EditOrigin, NegativeHolder, Orientation, Pending, PendingTreatment,
-    PhotoColorSource, RenderView, RenderedAi, TextureMode,
+    AltView, Document, EditOrigin, NegativeHolder, Orientation, Pending, PhotoColorSource,
+    RenderView, RenderedAi, TextureMode,
 };
 use crate::catalog::PhotoId;
 use crate::model::recipe::Recipe;

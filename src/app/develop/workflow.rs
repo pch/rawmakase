@@ -475,25 +475,7 @@ impl Editor {
     /// arrow keys. With none in that direction, the first one, so opening it
     /// says why it can't be.
     pub(in crate::app) fn develop_step(&self, id: PhotoId, step: i32) -> Option<PhotoId> {
-        let library = self.core.library.as_ref()?;
-        let first = library.navigate(id, step)?;
-        let mut at = first;
-        loop {
-            let photo = library.photo(at)?;
-            // An offline photo without a copy recorded is passed over by its file
-            // alone, as before; only the others ask the catalog.
-            let online = photo.path.is_file();
-            if at == id
-                || ((online || library.editable_preview(at).is_some())
-                    && library.develop_from(photo, online).is_ok())
-            {
-                return Some(at);
-            }
-            match library.navigate(at, step) {
-                Some(next) if next != at => at = next,
-                _ => return Some(first),
-            }
-        }
+        self.core.develop_step_core(id, step)
     }
 }
 

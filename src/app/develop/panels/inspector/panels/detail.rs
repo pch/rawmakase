@@ -75,13 +75,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
             }
         });
     }) {
-        r.ai_denoise = Default::default();
-        let d = Recipe::default().effects;
-        r.noise_luma = 0.;
-        r.effects.luma_detail = d.luma_detail;
-        r.effects.luma_contrast = d.luma_contrast;
-        r.set_color_noise_defaults();
-        r.set_sharpening_defaults();
+        rawmakase_app::app::develop::controllers::reset_panel_fields(
+            r,
+            rawmakase_app::app::develop::controllers::DevelopPanel::Detail,
+            None,
+        );
     }
     if let Some(preview) = sharpening_preview {
         view.alt_view = Some(crate::app::develop::state::AltView::Sharpening(preview));

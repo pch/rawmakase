@@ -178,6 +178,11 @@ impl CurveHistograms {
         self.request(key, image);
         self.measured.as_ref().map(|m| &m.histogram)
     }
+    /// Whether the measured histogram currently held matches `key` (rather than
+    /// an earlier edit of the same photo still shown while `key` renders).
+    pub fn is_current(&self, key: &Key) -> bool {
+        self.measured.as_ref().is_some_and(|m| m.key == *key)
+    }
     /// Sets whether the Tone Curve histogram is currently shown. When hidden
     /// (`false`: panel closed, Develop left, photo closed or still opening),
     /// cancels any render under way and drops what was asked for, measured, or

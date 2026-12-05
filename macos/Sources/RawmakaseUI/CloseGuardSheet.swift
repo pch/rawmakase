@@ -18,8 +18,8 @@ public final class CloseGuardSheetController: NSWindowController {
 
     public let titleField: NSTextField
     public let bodyField: NSTextField
-    public let destructiveButton: StudioButton
-    public let primaryButton: StudioButton
+    public let destructiveButton: NSButton
+    public let primaryButton: NSButton
     private let buttonRow: NSStackView
 
     public init(mode: QuitDecision, snapshot: WorkspaceSnapshot) {
@@ -28,8 +28,14 @@ public final class CloseGuardSheetController: NSWindowController {
 
         self.titleField = NSTextField(labelWithString: "")
         self.bodyField = NSTextField(wrappingLabelWithString: "")
-        self.destructiveButton = StudioButton(title: "Close Anyway", style: .danger)
-        self.primaryButton = StudioButton(title: "Keep Editing", style: .primary)
+        self.destructiveButton = NSButton(title: "Close Anyway", target: nil, action: nil)
+        self.destructiveButton.bezelStyle = .push
+        self.destructiveButton.controlSize = .regular
+        self.destructiveButton.translatesAutoresizingMaskIntoConstraints = false
+        self.primaryButton = NSButton(title: "Keep Editing", target: nil, action: nil)
+        self.primaryButton.bezelStyle = .push
+        self.primaryButton.controlSize = .regular
+        self.primaryButton.translatesAutoresizingMaskIntoConstraints = false
         self.buttonRow = NSStackView(views: [destructiveButton, primaryButton])
 
         let sheetWindow = NSWindow(
@@ -136,9 +142,11 @@ public final class CloseGuardSheetController: NSWindowController {
             titleField.stringValue = "Quit RAWmakase?"
             bodyField.stringValue = "RAWmakase will save your current place and close all background workers cleanly."
             destructiveButton.title = "Cancel"
+            destructiveButton.hasDestructiveAction = false
             primaryButton.title = "Quit"
         default:
             let guardState = snapshot.closeGuard
+            destructiveButton.hasDestructiveAction = true
             if guardState.saveFailed {
                 titleField.stringValue = "Edits could not be saved"
                 bodyField.stringValue = "The catalog rejected saving your latest edit. You can keep editing or close without saving."

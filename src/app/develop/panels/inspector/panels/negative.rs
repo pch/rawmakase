@@ -191,7 +191,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
             note(ui, "Measuring…", palette.tone(Tone::SOFT));
         }
     }) {
-        r.negative = None;
+        rawmakase_app::app::develop::controllers::reset_panel_fields(
+            r,
+            rawmakase_app::app::develop::controllers::DevelopPanel::Negative,
+            None,
+        );
     }
     // Turned off, reset or undone, the conversion takes its picker with it
     // (`Editor::reconcile_view` puts it away too, for undo).

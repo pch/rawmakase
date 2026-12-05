@@ -3,8 +3,9 @@
 use crate::images::ThumbnailPixelStore;
 use rawmakase_app::app::core::AppCore;
 use rawmakase_app::app::develop::auto_kind::AutoKind;
+use rawmakase_app::app::develop::controllers::DevelopPanel;
 use rawmakase_app::app::develop::gestures::HoldKind;
-use rawmakase_app::app::develop::ops::Param;
+use rawmakase_app::app::develop::ops::{Param, apply_param};
 use rawmakase_app::app::library::descriptive::DescriptiveEdit;
 use rawmakase_app::app::library::facets_data::Attribute;
 use rawmakase_app::app::library::filter::{Label, toggle};
@@ -15,20 +16,18 @@ use rawmakase_app::app::library::sort::Sort;
 use rawmakase_app::app::library::stacks_core::StackAction;
 use rawmakase_app::app::library::textures::{PreviewSlot, SlotDemand};
 use rawmakase_app::app::shell::commands::registry::bindings as b;
-use rawmakase_app::app::shell::key_match::shortcut_key;
-use rawmakase_app::app::shell::keymap::{KeyCode, Mods};
+use rawmakase_app::app::shell::keymap::{KeyCode, Mods, Press};
 use rawmakase_app::catalog::{CollectionId, PhotoId};
 use rawmakase_app::edit_session::GestureId;
 use rawmakase_app::edit_session::history::Step;
 use rawmakase_app::model::color_grading::{
     Region as GradingRegion, hue_from_degrees, luminance_from_percent, saturation_from_percent,
 };
-use rawmakase_app::model::edit::change_setting;
 use rawmakase_app::model::effects::VignetteStyle;
 use rawmakase_app::model::negative::FilmType;
 use rawmakase_app::model::panels::{Panel, PanelState};
 use rawmakase_app::model::params::ParameterId;
-use rawmakase_app::model::point_color::{MAX_SWATCHES, PointColor, SwatchView};
+use rawmakase_app::model::point_color::{MAX_SWATCHES, PointColor};
 use rawmakase_app::model::recipe::{Recipe, Treatment};
 use rawmakase_app::model::transform::UprightMode;
 use rawmakase_app::session::{DevelopTab, Module, PanelChange, WorkspacePanel};
@@ -50,7 +49,7 @@ pub(crate) fn parse_param_name(name: &str) -> Option<Param> {
 }
 
 /// Applies a named Develop parameter (either discrete step or pointer gesture)
-/// using `ParameterId::for_photo` and `rawmakase_model::edit::change_setting`.
+/// through the single authoritative [`apply_param`] core helper.
 pub(crate) fn apply_named_param(
     core: &mut AppCore,
     active_gestures: &mut HashMap<u64, GestureId>,
@@ -65,39 +64,18 @@ pub(crate) fn apply_named_param(
         return false;
     };
     let meta = core.document.metadata.clone();
-    let resolved = match param {
-        Param::Setting(id) => Param::Setting(id.for_photo(meta.as_ref())),
-        other => other,
-    };
-    let mut text = String::new();
-    let label = resolved.label(0);
-    let mut mutate = |r: &mut Recipe| {
-        if let Param::Setting(id) = resolved {
-            text = change_setting(r, id, meta.as_ref(), |r| resolved.set(r, value, 0));
-        } else {
-            text = resolved.set(r, value, 0);
-            if matches!(resolved, Param::Hsl(..) | Param::Band(_)) {
-                r.panels.set(Panel::ColorMixer, PanelState::On);
-            } else if matches!(resolved, Param::Gray(_)) {
-                r.panels.set(Panel::BlackWhiteMix, PanelState::On);
-            }
-        }
+    let mut draft = core.document.edit.recipe().clone();
+    let Ok(step) = apply_param(&mut draft, param, Some(value), 0, None, 0, meta.as_ref()) else {
+        return false;
     };
 
     let changed = if let Some(slot) = gesture_slot {
         let gid = *active_gestures.entry(slot).or_insert_with(GestureId::next);
         let (changed, _) =
-            core.edit_gesture_core(gid, HoldKind::Pointer, Some(Step::new(&label, "")), mutate);
-        // Update final step text on the gesture span.
-        if changed {
-            core.edit_gesture_core(gid, HoldKind::Pointer, Some(Step::new(label, text)), |_| {});
-        }
+            core.edit_gesture_core(gid, HoldKind::Pointer, step, |r| *r = draft.clone());
         changed
     } else {
-        let mut draft = core.document.edit.recipe().clone();
-        mutate(&mut draft);
-        let (changed, _) =
-            core.change_edit_core(Some(Step::new(label, text)), |r| *r = draft.clone());
+        let (changed, _) = core.change_edit_core(step, |r| *r = draft.clone());
         if changed {
             core.sync_undo_core();
         }
@@ -430,6 +408,15 @@ pub(crate) enum MacosCommand {
     SetDevelopTab {
         tab: String,
     },
+    SetAutoAdvance {
+        enabled: bool,
+    },
+    ToggleAutoSync,
+    ToggleClipping,
+    ToggleBefore,
+    CopySettings,
+    PasteSettings,
+    PastePrevious,
     DispatchKey {
         key: String,
         #[serde(default)]
@@ -443,14 +430,16 @@ pub(crate) enum MacosCommand {
         #[serde(default)]
         control: bool,
         #[serde(default)]
+        is_repeat: bool,
+        #[serde(default)]
         text_focused: bool,
     },
 }
 
-fn parse_panel(name: &str) -> Option<Panel> {
+fn parse_panel_switch(name: &str) -> Option<Panel> {
     match name.to_ascii_lowercase().as_str() {
         "tone_curve" => Some(Panel::ToneCurve),
-        "color_mixer" => Some(Panel::ColorMixer),
+        "color_mixer" | "point_color" => Some(Panel::ColorMixer),
         "black_white_mix" | "bw_mix" => Some(Panel::BlackWhiteMix),
         "color_grading" => Some(Panel::ColorGrading),
         "detail" => Some(Panel::Detail),
@@ -461,6 +450,24 @@ fn parse_panel(name: &str) -> Option<Panel> {
         "spot_removal" => Some(Panel::SpotRemoval),
         "red_eye" => Some(Panel::RedEye),
         "masks" => Some(Panel::Masks),
+        _ => None,
+    }
+}
+
+fn parse_develop_panel(name: &str) -> Option<DevelopPanel> {
+    match name.to_ascii_lowercase().as_str() {
+        "basic" => Some(DevelopPanel::Basic),
+        "tone_curve" => Some(DevelopPanel::ToneCurve),
+        "color_mixer" => Some(DevelopPanel::ColorMixer),
+        "black_white_mix" | "bw_mix" => Some(DevelopPanel::BlackWhiteMix),
+        "point_color" => Some(DevelopPanel::PointColor),
+        "color_grading" => Some(DevelopPanel::ColorGrading),
+        "detail" => Some(DevelopPanel::Detail),
+        "lens_corrections" | "lens" => Some(DevelopPanel::LensCorrections),
+        "transform" => Some(DevelopPanel::Transform),
+        "effects" => Some(DevelopPanel::Effects),
+        "calibration" => Some(DevelopPanel::Calibration),
+        "negative" => Some(DevelopPanel::Negative),
         _ => None,
     }
 }
@@ -731,27 +738,59 @@ pub(crate) fn dispatch_command(
         } => {
             if let Some(lib) = &mut core.library {
                 let parent = parent_id.map(CollectionId);
-                let _ = lib.create_collection(is_set, &name, parent, &[], false);
-                core.sync_undo_core();
-                return Ok(true);
+                match lib.create_collection(is_set, &name, parent, &[], false) {
+                    Ok(_) => {
+                        core.sync_undo_core();
+                        return Ok(true);
+                    }
+                    Err(e) => {
+                        let msg = format!("Collection not created: {e:#}");
+                        core.messages.fail(&msg);
+                        return Err(msg);
+                    }
+                }
             }
             Ok(false)
         }
         MacosCommand::DeleteCollection { id } => {
             if let Some(lib) = &mut core.library {
-                let _ = lib.delete_collection(CollectionId(id));
-                core.sync_undo_core();
-                return Ok(true);
+                match lib.delete_collection(CollectionId(id)) {
+                    Ok(_) => {
+                        core.sync_undo_core();
+                        return Ok(true);
+                    }
+                    Err(e) => {
+                        let msg = format!("Collection not deleted: {e:#}");
+                        core.messages.fail(&msg);
+                        return Err(msg);
+                    }
+                }
             }
             Ok(false)
         }
         MacosCommand::SetLibraryView { view } => {
             if let Some(lib) = &mut core.library {
                 match view.to_ascii_lowercase().as_str() {
-                    "grid" => lib.show_grid_view(),
-                    "loupe" => lib.open_loupe_view(),
-                    "compare" => lib.open_compare_view(),
-                    "survey" => lib.open_survey_view(),
+                    "grid" => {
+                        lib.show_grid_view();
+                        thumbs.clear_all_screen_slots(lib);
+                    }
+                    "loupe" => {
+                        lib.open_loupe_view();
+                        thumbs.clear_all_screen_slots(lib);
+                    }
+                    "compare" => {
+                        lib.open_compare_view();
+                        lib.clear_screen_slot(
+                            rawmakase_app::app::library::screen::ScreenSlot::Survey,
+                        );
+                    }
+                    "survey" => {
+                        lib.open_survey_view();
+                        lib.clear_screen_slot(
+                            rawmakase_app::app::library::screen::ScreenSlot::Compare,
+                        );
+                    }
                     _ => return Err(format!("Unknown library view: {view}")),
                 }
                 ensure_loupe_photo_loaded(core);
@@ -935,13 +974,11 @@ pub(crate) fn dispatch_command(
         }
         MacosCommand::SetRating { rating, advance } => {
             let edit = MetadataEdit::Rating(rating.clamp(0, 5));
-            apply_metadata_edit(core, edit, advance);
-            Ok(true)
+            Ok(apply_metadata_edit(core, edit, advance))
         }
         MacosCommand::SetFlag { flag, advance } => {
             let edit = MetadataEdit::Flag(flag.clamp(-1, 1));
-            apply_metadata_edit(core, edit, advance);
-            Ok(true)
+            Ok(apply_metadata_edit(core, edit, advance))
         }
         MacosCommand::SetColorLabel {
             label,
@@ -961,8 +998,7 @@ pub(crate) fn dispatch_command(
             } else {
                 MetadataEdit::Label(normalized.to_string())
             };
-            apply_metadata_edit(core, edit, advance);
-            Ok(true)
+            Ok(apply_metadata_edit(core, edit, advance))
         }
         MacosCommand::StackAction { action } => {
             let stack_action = match action.to_ascii_lowercase().as_str() {
@@ -989,20 +1025,32 @@ pub(crate) fn dispatch_command(
             if let Some(lib) = &mut core.library {
                 let id = PhotoId(photo_id);
                 if let Some(cn) = copy_name {
-                    let _ = lib.session.rename_copy(id, &cn);
-                    lib.shown_version += 1;
+                    if let Err(e) = lib.session.rename_copy(id, &cn) {
+                        let msg = format!("Copy name not saved: {e:#}");
+                        core.messages.fail(&msg);
+                        return Err(msg);
+                    }
+                    lib.reloaded();
                 }
-                if let Some(t) = title {
-                    let _ = lib.edit_descriptive(
+                if let Some(t) = title
+                    && let Err(e) = lib.edit_descriptive(
                         &[id],
                         DescriptiveEdit::Text(rawmakase_app::metadata::TextField::Title, t),
-                    );
+                    )
+                {
+                    let msg = format!("Title not saved: {e:#}");
+                    core.messages.fail(&msg);
+                    return Err(msg);
                 }
-                if let Some(c) = caption {
-                    let _ = lib.edit_descriptive(
+                if let Some(c) = caption
+                    && let Err(e) = lib.edit_descriptive(
                         &[id],
                         DescriptiveEdit::Text(rawmakase_app::metadata::TextField::Caption, c),
-                    );
+                    )
+                {
+                    let msg = format!("Caption not saved: {e:#}");
+                    core.messages.fail(&msg);
+                    return Err(msg);
                 }
                 core.sync_undo_core();
                 return Ok(true);
@@ -1022,18 +1070,15 @@ pub(crate) fn dispatch_command(
             Ok(false)
         }
         MacosCommand::RemoveFromCatalog { photo_ids } => {
-            if let Some(lib) = &mut core.library {
-                let ids: Vec<PhotoId> = photo_ids.into_iter().map(PhotoId).collect();
-                if !ids.is_empty() {
-                    lib.delete_command(
-                        rawmakase_app::app::library::requests::DeleteKey::Remove,
-                        ids,
-                    );
-                    let _ = thumbs.sync_from_library(lib);
-                    return Ok(true);
-                }
+            let ids: Vec<PhotoId> = photo_ids.into_iter().map(PhotoId).collect();
+            if ids.is_empty() {
+                return Ok(false);
             }
-            Ok(false)
+            let removed = core.remove_photos_from_catalog_headless(ids)?;
+            if let Some(lib) = &mut core.library {
+                let _ = thumbs.sync_from_library(lib);
+            }
+            Ok(removed > 0)
         }
         MacosCommand::SetTreatment { treatment } => {
             let t = match treatment.to_ascii_lowercase().as_str() {
@@ -1078,7 +1123,10 @@ pub(crate) fn dispatch_command(
             |r| r.hdr.enabled = enabled,
         )),
         MacosCommand::SetHdrLimit { limit } => {
-            let clamped = limit.clamp(1.0, 8.0);
+            let clamped = limit.clamp(
+                *rawmakase_app::model::hdr::LIMIT_RANGE.start(),
+                *rawmakase_app::model::hdr::LIMIT_RANGE.end(),
+            );
             Ok(edit_recipe_step(
                 core,
                 active_gestures,
@@ -1090,7 +1138,7 @@ pub(crate) fn dispatch_command(
         MacosCommand::SetSdrPreview { enabled } => {
             if core.preview.sdr_preview != enabled {
                 core.preview.sdr_preview = enabled;
-                if core.module == Module::Develop && core.document.full().is_some() {
+                if core.is_loupe_viewport_active() && core.document.full().is_some() {
                     core.schedule_headless(false);
                 }
                 Ok(true)
@@ -1099,13 +1147,13 @@ pub(crate) fn dispatch_command(
             }
         }
         MacosCommand::SetPanelEnabled { panel, enabled } => {
-            let Some(p) = parse_panel(&panel) else {
-                return Err(format!("Unknown panel: {panel}"));
+            let Some(p) = parse_panel_switch(&panel) else {
+                return Err(format!("Unknown panel switch: {panel}"));
             };
             Ok(core.set_panel_enabled_headless(p, enabled))
         }
         MacosCommand::ResetPanel { panel } => {
-            let Some(p) = parse_panel(&panel) else {
+            let Some(p) = parse_develop_panel(&panel) else {
                 return Err(format!("Unknown panel: {panel}"));
             };
             Ok(core.reset_panel_headless(p))
@@ -1233,21 +1281,8 @@ pub(crate) fn dispatch_command(
             ))
         }
         MacosCommand::SetPointColorVisualize { index } => {
-            let changed = core
-                .change_edit_core(None, |r| {
-                    for (i, swatch) in r.point_colors.iter_mut().enumerate() {
-                        swatch.view = if index == Some(i) {
-                            SwatchView::VisualizeRange
-                        } else {
-                            SwatchView::Adjust
-                        };
-                    }
-                })
-                .0;
-            if changed && core.document.full().is_some() {
-                core.schedule_headless(false);
-            }
-            Ok(changed)
+            core.set_visualized_point_color_headless(index);
+            Ok(true)
         }
         MacosCommand::SetColorGrading {
             region,
@@ -1469,6 +1504,7 @@ pub(crate) fn dispatch_command(
                 "right" => PanelChange::Toggle(WorkspacePanel::Right),
                 "filmstrip" => PanelChange::Toggle(WorkspacePanel::Filmstrip),
                 "presets" => PanelChange::Toggle(WorkspacePanel::Presets),
+                "adjustments" => PanelChange::Toggle(WorkspacePanel::Adjustments),
                 _ => return Err(format!("Unknown panel change: {change}")),
             };
             Ok(core.change_panels_headless(pc))
@@ -1482,6 +1518,113 @@ pub(crate) fn dispatch_command(
             core.set_develop_tab_headless(t);
             Ok(true)
         }
+        MacosCommand::SetAutoAdvance { enabled } => {
+            core.session.auto_advance = enabled;
+            let _ = core.save_session_core();
+            Ok(true)
+        }
+        MacosCommand::ToggleAutoSync => {
+            core.session.auto_sync = !core.session.auto_sync;
+            let _ = core.save_session_core();
+            Ok(true)
+        }
+        MacosCommand::ToggleClipping => {
+            core.toggle_clipping_headless();
+            Ok(true)
+        }
+        MacosCommand::ToggleBefore => {
+            core.toggle_before_headless();
+            Ok(true)
+        }
+        MacosCommand::CopySettings => {
+            let Some(metadata) = core.document.metadata.clone() else {
+                return Ok(false);
+            };
+            let settings = rawmakase_app::app::develop::settings_transfer_state::Settings {
+                recipe: core.document.edit.recipe().clone(),
+                metadata,
+            };
+            core.clipboard = Some(
+                rawmakase_app::app::develop::settings_transfer_state::Clipboard {
+                    settings,
+                    groups: rawmakase_app::model::settings_groups::GroupSelection::default(),
+                },
+            );
+            core.messages.note("Settings copied");
+            Ok(true)
+        }
+        MacosCommand::PasteSettings => {
+            let Some(cb) = core.clipboard.clone() else {
+                return Ok(false);
+            };
+            let Some(metadata) = core.document.metadata.clone() else {
+                return Ok(false);
+            };
+            let out = rawmakase_app::model::settings_groups::transfer(
+                rawmakase_app::model::settings_groups::Source {
+                    recipe: &cb.settings.recipe,
+                    metadata: &cb.settings.metadata,
+                },
+                core.document.edit.recipe(),
+                &cb.groups,
+                rawmakase_app::model::settings_groups::Target {
+                    metadata: &metadata,
+                    profiles: &core.document.profiles,
+                },
+                &core.libraries.lensfun,
+            );
+            let (changed, _) = core.change_edit_core(Some(Step::new("Paste Settings", "")), |r| {
+                *r = out.recipe;
+            });
+            if changed {
+                core.sync_undo_core();
+                core.schedule_headless(true);
+            }
+            if out.notes.is_empty() {
+                core.messages.note("Settings pasted");
+            } else {
+                core.messages
+                    .warn(format!("Settings pasted · {}", out.notes.join(" · ")));
+            }
+            Ok(changed)
+        }
+        MacosCommand::PastePrevious => {
+            let Some(previous) = core.previous_settings.clone() else {
+                return Ok(false);
+            };
+            let Some(metadata) = core.document.metadata.clone() else {
+                return Ok(false);
+            };
+            let groups = rawmakase_app::model::settings_groups::GroupSelection::default();
+            let out = rawmakase_app::model::settings_groups::transfer(
+                rawmakase_app::model::settings_groups::Source {
+                    recipe: &previous.recipe,
+                    metadata: &previous.metadata,
+                },
+                core.document.edit.recipe(),
+                &groups,
+                rawmakase_app::model::settings_groups::Target {
+                    metadata: &metadata,
+                    profiles: &core.document.profiles,
+                },
+                &core.libraries.lensfun,
+            );
+            let (changed, _) =
+                core.change_edit_core(Some(Step::new("Paste from Previous", "")), |r| {
+                    *r = out.recipe;
+                });
+            if changed {
+                core.sync_undo_core();
+                core.schedule_headless(true);
+            }
+            if out.notes.is_empty() {
+                core.messages.note("Settings pasted");
+            } else {
+                core.messages
+                    .warn(format!("Settings pasted · {}", out.notes.join(" · ")));
+            }
+            Ok(changed)
+        }
         MacosCommand::DispatchKey {
             key,
             physical,
@@ -1489,65 +1632,81 @@ pub(crate) fn dispatch_command(
             command,
             option,
             control,
+            is_repeat,
             text_focused,
         } => Ok(dispatch_key_event(
             core,
+            thumbs,
             &key,
             physical.as_deref(),
             shift,
             command,
             option,
             control,
+            is_repeat,
             text_focused,
         )),
     }
 }
 
-fn apply_metadata_edit(core: &mut AppCore, edit: MetadataEdit, advance: bool) {
+fn apply_metadata_edit(core: &mut AppCore, edit: MetadataEdit, advance: bool) -> bool {
+    let advance = advance || core.session.auto_advance;
     let Some(lib) = &mut core.library else {
-        return;
+        return false;
     };
-    let moved = if core.module == Module::Develop {
-        if let Some(id) = core.document.catalog_photo {
-            lib.edit_metadata(id, edit, advance).ok().flatten()
-        } else {
-            None
-        }
-    } else if lib.edits_active_only() {
-        if let Some(id) = lib.selected() {
-            lib.edit_metadata(id, edit, advance).ok().flatten()
-        } else {
-            None
+    if core.module == Module::Develop {
+        let Some(id) = core.document.catalog_photo else {
+            return false;
+        };
+        match lib.edit_metadata(id, edit, advance) {
+            Ok(moved) => {
+                core.sync_undo_core();
+                if let Some(next_id) = moved {
+                    let _ = core.open_catalog_photo_headless(next_id);
+                }
+                true
+            }
+            Err(e) => {
+                core.messages.fail(format!("Metadata not saved: {e:#}"));
+                false
+            }
         }
     } else {
-        lib.edit_selection(edit, advance).ok().flatten()
-    };
-    core.sync_undo_core();
-    if core.module == Module::Develop
-        && let Some(next_id) = moved
-    {
-        let _ = core.open_catalog_photo_headless(next_id);
+        match lib.edit_shown_headless(edit, advance) {
+            Ok(_) => {
+                core.sync_undo_core();
+                true
+            }
+            Err(e) => {
+                core.messages.fail(format!("Metadata not saved: {e:#}"));
+                false
+            }
+        }
     }
 }
 
-/// Authoritative keyboard shortcut dispatch routed through `AppCore::keymap`
-/// with strict `text_focused` guarding (`docs/shortcuts.md`).
+/// Authoritative keyboard shortcut dispatch routed through
+/// [`AppCore::resolve_key_command`] (`crates/rawmakase-app/src/app/shell/menu_core.rs`)
+/// so `Binding::context`, `Binding::guards` (`TYPING`, `BUSY`, `MODAL`),
+/// `once_per_press` repeat rules, and physical-key fallbacks (e.g. Shift+1..9)
+/// have one authoritative owner (`docs/shortcuts.md`).
 #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 pub(crate) fn dispatch_key_event(
     core: &mut AppCore,
+    thumbs: &mut ThumbnailPixelStore,
     key_str: &str,
     physical_str: Option<&str>,
     shift: bool,
     command: bool,
     option: bool,
     control: bool,
+    is_repeat: bool,
     text_focused: bool,
 ) -> bool {
-    let Some(raw_key) = parse_key_code(key_str) else {
+    let physical = physical_str.and_then(parse_key_code);
+    let Some(raw_key) = parse_key_code(key_str).or(physical) else {
         return false;
     };
-    let physical = physical_str.and_then(parse_key_code);
-    let key = shortcut_key(raw_key, physical);
     let mut mods = Mods::NONE;
     if command {
         mods = mods.with(Mods::CMD);
@@ -1561,77 +1720,93 @@ pub(crate) fn dispatch_key_event(
     if control {
         mods = mods.with(Mods::CTRL);
     }
-    // Strict `text_focused` guard: plain keys and Shift-only keys never steal
-    // typing when a text field / search bar / metadata input has focus.
-    if text_focused
-        && !command
-        && !matches!(
-            key,
-            KeyCode::F1
-                | KeyCode::F2
-                | KeyCode::F3
-                | KeyCode::F4
-                | KeyCode::F5
-                | KeyCode::F6
-                | KeyCode::F7
-                | KeyCode::F8
-                | KeyCode::F9
-                | KeyCode::F10
-                | KeyCode::F11
-                | KeyCode::F12
-        )
-    {
-        return false;
-    }
 
-    let press = rawmakase_app::app::shell::keymap::Press {
+    let press = Press {
         key: raw_key,
         physical,
         mods,
-        repeat: false,
+        repeat: is_repeat,
         occurrence: 0,
     };
-    let effective = core.keymap.effective();
-    let matches_binding = |binding: &'static rawmakase_app::app::shell::keymap::Binding| -> bool {
-        let defs = effective.defaults_of(binding);
-        rawmakase_app::app::shell::keymap::matches_any(&defs, &press, binding.variants)
-    };
 
-    // Panel visibility shortcuts (Tab, Shift+Tab, F6–F8, Shift+F8).
-    if matches_binding(&b::PANELS_ALL) {
+    if let Some(cmd) = core.resolve_key_command(press, text_focused) {
+        return execute_resolved_key_command(core, thumbs, cmd, shift);
+    }
+
+    // Non-keymap fallback keys when not typing and not busy/modal.
+    if text_focused
+        || core.activity.is_busy()
+        || core.close.is_asking_to_quit()
+        || core.close.is_confirming_work()
+    {
+        return false;
+    }
+    if raw_key == KeyCode::Enter
+        && mods == Mods::NONE
+        && core.module == Module::Library
+        && let Some(id) = core.library.as_mut().and_then(|l| l.selected_or_first())
+    {
+        if let Some(lib) = &mut core.library {
+            thumbs.clear_all_screen_slots(lib);
+        }
+        let _ = core.open_catalog_photo_headless(id);
+        return true;
+    }
+    if raw_key == KeyCode::Escape
+        && mods == Mods::NONE
+        && core.module == Module::Library
+        && let Some(lib) = &mut core.library
+        && lib.view != rawmakase_app::app::library::core::View::Grid
+    {
+        lib.show_grid_view();
+        thumbs.clear_all_screen_slots(lib);
+        return true;
+    }
+    false
+}
+
+fn execute_resolved_key_command(
+    core: &mut AppCore,
+    thumbs: &mut ThumbnailPixelStore,
+    cmd: &str,
+    shift: bool,
+) -> bool {
+    if cmd == b::PANELS_ALL.command {
         return core.change_panels_headless(PanelChange::All);
     }
-    if matches_binding(&b::PANELS_SIDES) {
+    if cmd == b::PANELS_SIDES.command {
         return core.change_panels_headless(PanelChange::Sides);
     }
-    if matches_binding(&b::PANELS_PRESETS) {
+    if cmd == b::PANELS_PRESETS.command {
         return core.change_panels_headless(PanelChange::Toggle(WorkspacePanel::Presets));
     }
-    if matches_binding(&b::PANELS_LEFT) {
+    if cmd == b::PANELS_LEFT.command {
         return core.change_panels_headless(PanelChange::Toggle(WorkspacePanel::Left));
     }
-    if matches_binding(&b::PANELS_RIGHT) {
+    if cmd == b::PANELS_RIGHT.command {
         return core.change_panels_headless(PanelChange::Toggle(WorkspacePanel::Right));
     }
-    if matches_binding(&b::PANELS_FILMSTRIP) {
+    if cmd == b::PANELS_FILMSTRIP.command {
         return core.change_panels_headless(PanelChange::Toggle(WorkspacePanel::Filmstrip));
     }
-
-    // Module switching (G = Library Grid, D = Develop).
-    if matches_binding(&b::LIBRARY) {
+    if cmd == b::LIBRARY.command {
         if core.module == Module::Develop && !core.flush_headless() {
             return true;
         }
         core.module = Module::Library;
         if let Some(lib) = &mut core.library {
             lib.show_grid_view();
+            thumbs.clear_all_screen_slots(lib);
         }
         return true;
     }
-    if matches_binding(&b::DEVELOP) {
+    if cmd == b::DEVELOP.command {
         if core.module == Module::Library
             && let Some(id) = core.library.as_mut().and_then(|l| l.selected_or_first())
         {
+            if let Some(lib) = &mut core.library {
+                thumbs.clear_all_screen_slots(lib);
+            }
             let _ = core.open_catalog_photo_headless(id);
             return true;
         }
@@ -1639,22 +1814,21 @@ pub(crate) fn dispatch_key_event(
     }
 
     // Ratings (0–5, Shift advances), Flags (P/X/U, Shift advances), Color labels (6–9).
-    let rating_bindings = [
+    for (binding, stars) in [
         (&b::RATING_0, 0),
         (&b::RATING_1, 1),
         (&b::RATING_2, 2),
         (&b::RATING_3, 3),
         (&b::RATING_4, 4),
         (&b::RATING_5, 5),
-    ];
-    for (binding, stars) in rating_bindings {
-        if matches_binding(binding) {
+    ] {
+        if cmd == binding.command {
             apply_metadata_edit(core, MetadataEdit::Rating(stars), shift);
             return true;
         }
     }
     for (binding, flag) in [(&b::PICK, 1), (&b::REJECT, -1), (&b::UNFLAG, 0)] {
-        if matches_binding(binding) {
+        if cmd == binding.command {
             apply_metadata_edit(core, MetadataEdit::Flag(flag), shift);
             return true;
         }
@@ -1666,160 +1840,165 @@ pub(crate) fn dispatch_key_event(
         (&b::LABEL_BLUE, "Blue"),
         (&b::LABEL_PURPLE, "Purple"),
     ] {
-        if matches_binding(binding) {
+        if cmd == binding.command {
             apply_metadata_edit(core, MetadataEdit::ToggleLabel(label.to_string()), shift);
             return true;
         }
     }
 
-    // Photo navigation (Left / Right).
-    if (matches_binding(&b::NEXT) || matches_binding(&b::GRID_NEXT))
-        && let Some(lib) = &mut core.library
-    {
-        if core.module == Module::Library && lib.compare_open() {
-            lib.compare_step_candidate(1);
-        } else {
-            lib.step(LibraryStep::By(1), shift);
-            if core.module == Module::Develop
-                && let Some(id) = lib.selected()
-            {
-                let _ = core.open_catalog_photo_headless(id);
+    // Navigation (Develop uses `navigate_develop_headless` so unreadable photos
+    // are skipped and selection never moves unless the load starts).
+    if cmd == b::NEXT.command || cmd == b::GRID_NEXT.command {
+        if core.module == Module::Develop {
+            let _ = core.navigate_develop_headless(1);
+            return true;
+        }
+        if let Some(lib) = &mut core.library {
+            if lib.compare_open() {
+                lib.compare_step_candidate(1);
             } else {
+                lib.step(LibraryStep::By(1), shift && cmd == b::GRID_NEXT.command);
                 ensure_loupe_photo_loaded(core);
             }
+            return true;
         }
-        return true;
     }
-    if (matches_binding(&b::PREVIOUS) || matches_binding(&b::GRID_PREVIOUS))
-        && let Some(lib) = &mut core.library
-    {
-        if core.module == Module::Library && lib.compare_open() {
-            lib.compare_step_candidate(-1);
-        } else {
-            lib.step(LibraryStep::By(-1), shift);
-            if core.module == Module::Develop
-                && let Some(id) = lib.selected()
-            {
-                let _ = core.open_catalog_photo_headless(id);
+    if cmd == b::PREVIOUS.command || cmd == b::GRID_PREVIOUS.command {
+        if core.module == Module::Develop {
+            let _ = core.navigate_develop_headless(-1);
+            return true;
+        }
+        if let Some(lib) = &mut core.library {
+            if lib.compare_open() {
+                lib.compare_step_candidate(-1);
             } else {
+                lib.step(
+                    LibraryStep::By(-1),
+                    shift && cmd == b::GRID_PREVIOUS.command,
+                );
                 ensure_loupe_photo_loaded(core);
             }
-        }
-        return true;
-    }
-
-    // Zoom keys work in both Develop and Library Loupe (`Context::LoupeZoom`).
-    let loupe_zoom_active = core.module == Module::Develop
-        || (core.module == Module::Library
-            && core.library.as_ref().is_some_and(|l| l.loupe_open()));
-    if loupe_zoom_active {
-        if matches_binding(&b::ZOOM) || (key == KeyCode::Space && mods == Mods::NONE) {
-            core.toggle_zoom_headless(None);
-            return true;
-        }
-        if matches_binding(&b::ZOOM_FIT) {
-            core.set_zoom_headless(0.0);
-            return true;
-        }
-        if matches_binding(&b::ZOOM_100) {
-            core.set_zoom_headless(1.0);
-            return true;
-        }
-        if matches_binding(&b::ZOOM_IN) {
-            core.step_zoom_headless(true);
-            return true;
-        }
-        if matches_binding(&b::ZOOM_OUT) {
-            core.step_zoom_headless(false);
             return true;
         }
     }
 
-    if core.module == Module::Library {
-        if matches_binding(&b::GRID_LOUPE)
-            && let Some(lib) = &mut core.library
-        {
-            lib.open_loupe_view();
-            ensure_loupe_photo_loaded(core);
-            return true;
-        }
-        if matches_binding(&b::GRID_COMPARE)
-            && let Some(lib) = &mut core.library
-        {
-            lib.open_compare_view();
-            return true;
-        }
-        if matches_binding(&b::GRID_SURVEY)
-            && let Some(lib) = &mut core.library
-        {
-            lib.open_survey_view();
-            return true;
-        }
-        if (matches_binding(&b::LOUPE_CLOSE) || key == KeyCode::Escape)
-            && let Some(lib) = &mut core.library
-            && lib.view != rawmakase_app::app::library::core::View::Grid
-        {
-            lib.show_grid_view();
-            return true;
-        }
-        if matches_binding(&b::GRID_CELL_STYLE)
-            && let Some(lib) = &mut core.library
-        {
-            lib.cycle_cell_style();
-            return true;
-        }
-        if matches_binding(&b::STACK_GROUP)
-            && let Some(lib) = &mut core.library
-        {
-            let ids = lib.selected_ids();
-            lib.stack_action(StackAction::Group, ids);
-            core.sync_undo_core();
-            return true;
-        }
-        if matches_binding(&b::STACK_UNSTACK)
-            && let Some(lib) = &mut core.library
-        {
-            let ids = lib.selected_ids();
-            lib.stack_action(StackAction::Unstack, ids);
-            core.sync_undo_core();
-            return true;
-        }
-        if matches_binding(&b::GRID_STACK_TOGGLE)
-            && let Some(lib) = &mut core.library
-        {
-            let ids = lib.selected_ids();
-            lib.stack_action(StackAction::Toggle, ids);
-            core.sync_undo_core();
-            return true;
-        }
-        if matches_binding(&b::FILTERS)
-            && let Some(lib) = &mut core.library
-        {
-            lib.filters.enabled = !lib.filters.enabled;
-            lib.filter();
-            return true;
-        }
-        if key == KeyCode::Enter
-            && mods == Mods::NONE
-            && let Some(id) = core.library.as_mut().and_then(|l| l.selected_or_first())
-        {
-            let _ = core.open_catalog_photo_headless(id);
-            return true;
-        }
-    } else if core.module == Module::Develop {
-        if matches_binding(&b::TOGGLE_BLACK_WHITE) {
-            return core.toggle_treatment_headless();
-        }
-        if matches_binding(&b::DEVELOP_AUTO) {
-            core.start_auto_core(AutoKind::Settings);
-            return true;
-        }
-        if matches_binding(&b::RESET) {
-            return core.reset_all_headless();
-        }
-        if matches_binding(&b::NEW_SNAPSHOT) {
-            return core.create_snapshot_headless(None).is_some();
-        }
+    // Zoom (Develop & Library Loupe — `Context::LoupeZoom`).
+    if cmd == b::ZOOM.command {
+        core.toggle_zoom_headless(None);
+        return true;
+    }
+    if cmd == b::ZOOM_FIT.command {
+        core.set_zoom_headless(0.0);
+        return true;
+    }
+    if cmd == b::ZOOM_100.command {
+        core.set_zoom_headless(1.0);
+        return true;
+    }
+    if cmd == b::ZOOM_IN.command {
+        core.step_zoom_headless(true);
+        return true;
+    }
+    if cmd == b::ZOOM_OUT.command {
+        core.step_zoom_headless(false);
+        return true;
+    }
+
+    // Library views, cell style, stacks, filters.
+    if cmd == b::GRID_LOUPE.command
+        && let Some(lib) = &mut core.library
+    {
+        lib.open_loupe_view();
+        thumbs.clear_all_screen_slots(lib);
+        ensure_loupe_photo_loaded(core);
+        return true;
+    }
+    if cmd == b::GRID_COMPARE.command
+        && let Some(lib) = &mut core.library
+    {
+        lib.open_compare_view();
+        lib.clear_screen_slot(rawmakase_app::app::library::screen::ScreenSlot::Survey);
+        return true;
+    }
+    if cmd == b::GRID_SURVEY.command
+        && let Some(lib) = &mut core.library
+    {
+        lib.open_survey_view();
+        lib.clear_screen_slot(rawmakase_app::app::library::screen::ScreenSlot::Compare);
+        return true;
+    }
+    if cmd == b::LOUPE_CLOSE.command
+        && let Some(lib) = &mut core.library
+        && lib.view != rawmakase_app::app::library::core::View::Grid
+    {
+        lib.show_grid_view();
+        thumbs.clear_all_screen_slots(lib);
+        return true;
+    }
+    if cmd == b::GRID_CELL_STYLE.command
+        && let Some(lib) = &mut core.library
+    {
+        lib.cycle_cell_style();
+        return true;
+    }
+    if cmd == b::STACK_GROUP.command
+        && let Some(lib) = &mut core.library
+    {
+        let ids = lib.selected_ids();
+        lib.stack_action(StackAction::Group, ids);
+        core.sync_undo_core();
+        return true;
+    }
+    if cmd == b::STACK_UNSTACK.command
+        && let Some(lib) = &mut core.library
+    {
+        let ids = lib.selected_ids();
+        lib.stack_action(StackAction::Unstack, ids);
+        core.sync_undo_core();
+        return true;
+    }
+    if cmd == b::GRID_STACK_TOGGLE.command
+        && let Some(lib) = &mut core.library
+    {
+        let ids = lib.selected_ids();
+        lib.stack_action(StackAction::Toggle, ids);
+        core.sync_undo_core();
+        return true;
+    }
+    if cmd == b::FILTERS.command
+        && let Some(lib) = &mut core.library
+    {
+        lib.filters.enabled = !lib.filters.enabled;
+        lib.filter();
+        return true;
+    }
+
+    // Develop commands.
+    if cmd == b::TOGGLE_BLACK_WHITE.command {
+        return core.toggle_treatment_headless();
+    }
+    if cmd == b::DEVELOP_AUTO.command {
+        core.start_auto_core(AutoKind::Settings);
+        return true;
+    }
+    if cmd == b::RESET.command {
+        return core.reset_all_headless();
+    }
+    if cmd == b::NEW_SNAPSHOT.command {
+        return core.create_snapshot_headless(None).is_some();
+    }
+    if cmd == b::CLIPPING.command {
+        core.toggle_clipping_headless();
+        return true;
+    }
+    if cmd == b::BEFORE_ONLY.command {
+        core.toggle_before_headless();
+        return true;
+    }
+    if cmd == b::AUTO_SYNC.command {
+        core.session.auto_sync = !core.session.auto_sync;
+        let _ = core.save_session_core();
+        return true;
     }
     false
 }

@@ -27,7 +27,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
             );
         });
     }) {
-        crate::model::color_grading::set_defaults(r, &Recipe::default());
+        rawmakase_app::app::develop::controllers::reset_panel_fields(
+            r,
+            rawmakase_app::app::develop::controllers::DevelopPanel::ColorGrading,
+            None,
+        );
     }
     switch.finish(r);
 }

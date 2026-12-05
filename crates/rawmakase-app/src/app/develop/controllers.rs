@@ -56,6 +56,220 @@ pub fn upright_inputs(r: &Recipe) -> (u8, bool, bool, LensInputs) {
     (r.rotation, r.flip_x, r.flip_y, LensInputs::of(r))
 }
 
+/// Every resettable Develop inspector panel, shared by both `egui` and native
+/// macOS frontends so per-panel resets have one authoritative owner and never
+/// touch other switched-off panels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DevelopPanel {
+    Basic,
+    ToneCurve,
+    ColorMixer,
+    BlackWhiteMix,
+    PointColor,
+    ColorGrading,
+    Detail,
+    LensCorrections,
+    Transform,
+    Effects,
+    Calibration,
+    Negative,
+}
+
+impl DevelopPanel {
+    /// Human-readable panel title used in History step names (e.g. `"Tone Curve"`).
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Basic => "Basic",
+            Self::ToneCurve => "Tone Curve",
+            Self::ColorMixer => "Color Mixer",
+            Self::BlackWhiteMix => "Black & White Mix",
+            Self::PointColor => "Point Color",
+            Self::ColorGrading => "Color Grading",
+            Self::Detail => "Detail",
+            Self::LensCorrections => "Lens Corrections",
+            Self::Transform => "Transform",
+            Self::Effects => "Effects",
+            Self::Calibration => "Calibration",
+            Self::Negative => "Negative",
+        }
+    }
+}
+
+/// Human-readable title for a [`Panel`] switch in History step names.
+pub const fn panel_title(panel: Panel) -> &'static str {
+    match panel {
+        Panel::ToneCurve => "Tone Curve",
+        Panel::ColorMixer => "Color Mixer",
+        Panel::BlackWhiteMix => "Black & White Mix",
+        Panel::ColorGrading => "Color Grading",
+        Panel::Detail => "Detail",
+        Panel::LensCorrections => "Lens Corrections",
+        Panel::Transform => "Transform",
+        Panel::Effects => "Effects",
+        Panel::Calibration => "Calibration",
+        Panel::SpotRemoval => "Spot Removal",
+        Panel::RedEye => "Red Eye",
+        Panel::Masks => "Masking",
+    }
+}
+
+/// Human-readable title for an [`UprightMode`] in History step names.
+pub const fn upright_mode_title(mode: UprightMode) -> &'static str {
+    match mode {
+        UprightMode::Off => "Off",
+        UprightMode::Auto => "Auto",
+        UprightMode::Full => "Full",
+        UprightMode::Level => "Level",
+        UprightMode::Vertical => "Vertical",
+        UprightMode::Guided => "Guided",
+    }
+}
+
+/// Resets ONLY `panel`'s own settings in `r` to their authoritative defaults,
+/// leaving every other panel and every panel switch untouched.
+///
+/// Returns `true` when resetting [`DevelopPanel::Basic`] encountered a
+/// monochrome profile that must also transition Treatment back to Color.
+pub fn reset_panel_fields(
+    r: &mut Recipe,
+    panel: DevelopPanel,
+    metadata: Option<&Metadata>,
+) -> bool {
+    match panel {
+        DevelopPanel::Basic => {
+            r.wb = [1.; 3];
+            r.tint = 0.;
+            if let Some(m) = metadata {
+                r.reset_white_balance(m);
+            }
+            r.effects.monochrome = false;
+            // A black & white profile (Adobe Monochrome, which Black & White chooses)
+            // would keep the photo black and white: Color leaves it for the photo's
+            // default, as the Treatment switch does.
+            let needs_color_treatment = crate::model::recipe::is_monochrome(r.profile.as_deref());
+            r.effects.texture = 0.;
+            r.effects.clarity = 0.;
+            r.effects.dehaze = 0.;
+            r.vibrance = 0.;
+            r.saturation = 0.;
+            r.exposure = Recipe::default().exposure;
+            r.contrast = 0.;
+            r.highlights = 0.;
+            r.shadows = 0.;
+            r.whites = 0.;
+            r.blacks = 0.;
+            needs_color_treatment
+        }
+        DevelopPanel::ToneCurve => {
+            r.black_point = 0.;
+            r.white_point = 1.;
+            r.midtone = 1.;
+            r.curve = Recipe::default().curve;
+            r.effects.channels = std::array::from_fn(|_| Default::default());
+            r.curve_saturation = 1.;
+            r.effects.parametric = [0.; 4];
+            false
+        }
+        DevelopPanel::ColorMixer => {
+            // Both tabs: the mixer and Point Color.
+            r.hsl = [[0.; 3]; 8];
+            r.point_colors.clear();
+            false
+        }
+        DevelopPanel::BlackWhiteMix => {
+            r.effects.gray_mix = [0.; 8];
+            false
+        }
+        DevelopPanel::PointColor => {
+            r.point_colors.clear();
+            false
+        }
+        DevelopPanel::ColorGrading => {
+            crate::model::color_grading::set_defaults(r, &Recipe::default());
+            false
+        }
+        DevelopPanel::Detail => {
+            r.ai_denoise = Default::default();
+            let d = Recipe::default().effects;
+            r.noise_luma = 0.;
+            r.effects.luma_detail = d.luma_detail;
+            r.effects.luma_contrast = d.luma_contrast;
+            r.set_color_noise_defaults();
+            r.set_sharpening_defaults();
+            false
+        }
+        DevelopPanel::LensCorrections => {
+            if let Some(m) = metadata {
+                r.lens_builtin = m.lens.as_ref().is_none_or(|l| l.default_on);
+            }
+            let defaults = Recipe::default();
+            r.lens_file_correction = defaults.lens_file_correction;
+            r.lens_ca = defaults.lens_ca;
+            r.lens_profile = defaults.lens_profile;
+            r.lens_profile_choice = defaults.lens_profile_choice;
+            r.lens_distortion = defaults.lens_distortion;
+            r.lens_vignetting = defaults.lens_vignetting;
+            r.lens_manual_distortion = defaults.lens_manual_distortion;
+            let d = Recipe::default().effects;
+            r.effects.defringe = d.defringe;
+            r.effects.defringe_ranges = d.defringe_ranges;
+            r.effects.lens_vignette = d.lens_vignette;
+            r.effects.lens_vignette_midpoint = d.lens_vignette_midpoint;
+            false
+        }
+        DevelopPanel::Transform => {
+            r.transform = Default::default();
+            r.upright = Default::default();
+            r.constrain_crop = false;
+            false
+        }
+        DevelopPanel::Effects => {
+            r.effects.reset_post_crop();
+            false
+        }
+        DevelopPanel::Calibration => {
+            r.effects.calibration = [[0.; 2]; 3];
+            r.effects.shadow_tint = 0.;
+            false
+        }
+        DevelopPanel::Negative => {
+            r.negative = None;
+            false
+        }
+    }
+}
+
+/// Validated inputs for a Treatment transition (`Color` or `BlackWhite`)
+/// prepared by [`AppCore::prepare_treatment_core`].
+pub struct PreparedTreatment {
+    pub step_name: &'static str,
+    pub colors: Option<PhotoColors>,
+    pub color_profile: Option<Arc<crate::camera_profiles::CameraProfile>>,
+    pub metadata: Option<Metadata>,
+    pub profiles: Vec<Arc<crate::camera_profiles::CameraProfile>>,
+}
+
+/// Applies `treatment` to `recipe` using the prepared transition inputs.
+pub fn apply_treatment_choice(
+    recipe: &mut Recipe,
+    treatment: Treatment,
+    prepared: &PreparedTreatment,
+) {
+    let first = prepared.colors.as_ref().map(PhotoColors::auto_mix);
+    match prepared.metadata.as_ref() {
+        Some(m) => {
+            recipe.choose_treatment(
+                treatment,
+                first,
+                prepared.color_profile.clone(),
+                &prepared.profiles,
+                m,
+            );
+        }
+        None => recipe.set_treatment(treatment, first),
+    }
+}
+
 /// What Auto black & white measures for the open photo: its colors and camera.
 pub struct PhotoColors {
     spread: ColorSpread,
@@ -117,40 +331,70 @@ impl AppCore {
         recipe.follow_profile_treatment(old, first);
     }
 
-    /// Sets Treatment (`Color` or `BlackWhite`) headlessly, deferring until
-    /// decoded if a first-conversion Auto mix is needed.
-    pub fn set_treatment_headless(&mut self, treatment: Treatment) -> bool {
-        self.document.pending_treatment = None;
+    /// Prepares a Treatment transition (`Color` or `BlackWhite`) shared by both
+    /// `egui` and native macOS frontends.
+    ///
+    /// Returns `Some(PreparedTreatment)` when ready to apply immediately, or
+    /// `None` when already in `treatment` or deferred into
+    /// `document.pending_treatment` until decoding finishes.
+    pub fn prepare_treatment_core(
+        &mut self,
+        treatment: Treatment,
+        from_pending: bool,
+    ) -> Option<PreparedTreatment> {
+        if !from_pending {
+            self.document.pending_treatment = None;
+        }
         if self.document.edit.recipe().treatment() == treatment {
-            return false;
+            if from_pending {
+                self.document.pending_treatment = None;
+            }
+            return None;
         }
         let needs_auto = treatment == Treatment::BlackWhite
             && self.session.first_conversion == FirstConversion::AutoMix
             && self.document.edit.recipe().effects.gray_mix == [0.; 8];
+        // Measured only when the conversion uses it.
         let colors = needs_auto.then(|| self.photo_colors_core()).flatten();
         if needs_auto && colors.is_none() {
-            self.document.pending_treatment = Some(PendingTreatment {
-                treatment,
-                recipe: self.document.edit.recipe().clone(),
-            });
-            self.messages
-                .note("Converting to Black & White once the photo is decoded");
-            return false;
+            if !from_pending {
+                self.document.pending_treatment = Some(PendingTreatment {
+                    treatment,
+                    recipe: self.document.edit.recipe().clone(),
+                });
+                self.messages
+                    .note("Converting to Black & White once the photo is decoded");
+            }
+            return None;
         }
-        let first = colors.as_ref().map(PhotoColors::auto_mix);
+        if from_pending {
+            self.document.pending_treatment = None;
+        }
         let color_profile = self.photo_defaults_core().and_then(|d| d.recipe.profile);
         let metadata = self.document.metadata.clone();
         let profiles = self.document.profiles.clone();
-        let name = match treatment {
+        let step_name = match treatment {
             Treatment::Color => "Convert to Color",
             Treatment::BlackWhite => "Convert to Black & White",
         };
+        Some(PreparedTreatment {
+            step_name,
+            colors,
+            color_profile,
+            metadata,
+            profiles,
+        })
+    }
+
+    /// Sets Treatment (`Color` or `BlackWhite`) headlessly, deferring until
+    /// decoded if a first-conversion Auto mix is needed.
+    pub fn set_treatment_headless(&mut self, treatment: Treatment) -> bool {
+        let Some(prepared) = self.prepare_treatment_core(treatment, false) else {
+            return false;
+        };
         let (changed, _) =
-            self.change_edit_core(Some(Step::new(name, "")), |recipe| match &metadata {
-                Some(m) => {
-                    recipe.choose_treatment(treatment, first, color_profile, &profiles, m);
-                }
-                None => recipe.set_treatment(treatment, first),
+            self.change_edit_core(Some(Step::new(prepared.step_name, "")), |recipe| {
+                apply_treatment_choice(recipe, treatment, &prepared);
             });
         if changed {
             self.sync_undo_core();
@@ -185,34 +429,13 @@ impl AppCore {
             return false;
         }
         let treatment = pending.treatment;
-        if self.document.edit.recipe().treatment() == treatment {
-            self.document.pending_treatment = None;
+        let Some(prepared) = self.prepare_treatment_core(treatment, true) else {
             return false;
-        }
-        let needs_auto = treatment == Treatment::BlackWhite
-            && self.session.first_conversion == FirstConversion::AutoMix
-            && self.document.edit.recipe().effects.gray_mix == [0.; 8];
-        let colors = needs_auto.then(|| self.photo_colors_core()).flatten();
-        if needs_auto && colors.is_none() {
-            return false;
-        }
-        self.document.pending_treatment = None;
-        let color_profile = self.photo_defaults_core().and_then(|d| d.recipe.profile);
-        let metadata = self.document.metadata.clone();
-        let profiles = self.document.profiles.clone();
-        let name = match treatment {
-            Treatment::Color => "Convert to Color",
-            Treatment::BlackWhite => "Convert to Black & White",
         };
-        let (changed, _) = self.change_edit_core(Some(Step::new(name, "")), |recipe| {
-            let first = colors.as_ref().map(PhotoColors::auto_mix);
-            match &metadata {
-                Some(m) => {
-                    recipe.choose_treatment(treatment, first, color_profile, &profiles, m);
-                }
-                None => recipe.set_treatment(treatment, first),
-            }
-        });
+        let (changed, _) =
+            self.change_edit_core(Some(Step::new(prepared.step_name, "")), |recipe| {
+                apply_treatment_choice(recipe, treatment, &prepared);
+            });
         if changed {
             self.sync_undo_core();
             self.schedule_headless(true);
@@ -332,14 +555,21 @@ impl AppCore {
         );
     }
 
-    /// Applies an [`Event::Auto`] reply headlessly as one History step.
-    pub fn apply_auto_ready_headless(
+    /// Validates an [`Event::Auto`] reply, rejects stale estimates whose inputs
+    /// changed mid-flight (re-running Auto), and caches [`AutoTone`] when the
+    /// decoded image generation still matches. Returns `Some(auto)` ready to
+    /// apply onto the current recipe after any active gesture / crop aspect is
+    /// settled.
+    pub fn validate_auto_ready_core(
         &mut self,
         kind: AutoKind,
         result: Result<Box<Recipe>, String>,
-    ) {
+    ) -> Option<Box<Recipe>> {
         self.document.auto.invalidate();
         let started_image = self.document.auto_started_image.take();
+        // The estimate was fitted to the photo as it was when Auto started. If
+        // any other setting changed since, it no longer fits, and neither does
+        // an error it hit: run again with the edit kept.
         let fitted = self
             .document
             .auto_input
@@ -348,40 +578,65 @@ impl AppCore {
         let current_inputs = auto_inputs(kind, self.document.edit.recipe());
         if fitted.is_some_and(|f| f != current_inputs) {
             self.start_auto_core(kind);
-            return;
+            return None;
         }
         let auto = match result {
             Ok(auto) => auto,
             Err(e) => {
                 self.messages.fail(e);
-                return;
+                return None;
             }
         };
+        // Cache only when the decoded image generation still matches, so a
+        // half-size estimate never masquerades as a full-size one.
         if matches!(kind, AutoKind::Settings | AutoKind::Slider(_))
             && started_image == Some(self.document.image_generation)
         {
             self.document.auto_tone_cache = Some((current_inputs, AutoTone::of(&auto)));
         }
-        if self.document.edit.history().in_gesture() {
-            self.finish_gesture_core();
-        }
+        Some(auto)
+    }
+
+    /// Builds the History [`Step`] and resulting [`Recipe`] for a validated
+    /// Auto estimate `auto` applied onto the current recipe.
+    pub fn build_auto_application_core(&mut self, kind: AutoKind, auto: &Recipe) -> (Step, Recipe) {
         let step = match kind {
             AutoKind::Settings => Step::new("Auto Settings", ""),
             AutoKind::WhiteBalance => Step::new("White Balance", "Auto"),
             AutoKind::Negative => Step::new("Negative", "Auto"),
-            AutoKind::Slider(slider) => slider.step(&auto),
+            AutoKind::Slider(slider) => slider.step(auto),
         };
         let mut applied = self.document.edit.recipe().clone();
         match kind {
             AutoKind::Settings => {
-                AutoTone::of(&auto).apply(&mut applied);
+                AutoTone::of(auto).apply(&mut applied);
+                // Remember the recipe Auto left so the Auto button stays lit
+                // only until the user moves a tone/presence slider away.
                 self.document.auto_applied = Some(applied.clone());
                 self.document.auto_effect.take();
             }
-            AutoKind::Slider(slider) => slider.apply(&auto, &mut applied),
-            AutoKind::WhiteBalance => apply_white_balance(&auto, &mut applied),
-            AutoKind::Negative => apply_negative_levels(&auto, &mut applied),
+            AutoKind::Slider(slider) => slider.apply(auto, &mut applied),
+            AutoKind::WhiteBalance => apply_white_balance(auto, &mut applied),
+            AutoKind::Negative => apply_negative_levels(auto, &mut applied),
         }
+        (step, applied)
+    }
+
+    /// Applies an [`Event::Auto`] reply headlessly as one History step.
+    pub fn apply_auto_ready_headless(
+        &mut self,
+        kind: AutoKind,
+        result: Result<Box<Recipe>, String>,
+    ) {
+        let Some(auto) = self.validate_auto_ready_core(kind, result) else {
+            return;
+        };
+        // A drag still under way is recorded first, so undoing it keeps Auto.
+        if self.document.edit.history().in_gesture() {
+            self.finish_gesture_core();
+        }
+        self.sync_command_revision();
+        let (step, applied) = self.build_auto_application_core(kind, &auto);
         let (changed, _) = self.change_edit_core(Some(step), |r| *r = applied);
         if changed {
             self.sync_undo_core();
@@ -509,7 +764,7 @@ impl AppCore {
         if self.document.edit.recipe().upright.mode == mode {
             return false;
         }
-        let label = format!("{mode:?}");
+        let label = upright_mode_title(mode);
         let (changed, _) = self.change_edit_core(Some(Step::new("Upright", label)), |r| {
             r.upright.mode = mode;
             if mode != UprightMode::Off {
@@ -854,6 +1109,22 @@ impl AppCore {
         if metadata.is_rendered() {
             return false;
         }
+        // A fitted matrix base reads As Shot as D65 whatever the light: its
+        // temperatures are relative, so named whites would be wrong (imported
+        // XMP keeps them as written).
+        let uncalibrated = self
+            .document
+            .edit
+            .recipe()
+            .profile
+            .as_ref()
+            .is_some_and(|p| crate::camera_profiles::fitted::is_uncalibrated_base(p));
+        if uncalibrated {
+            self.messages.note(
+                "Named white balance presets are disabled for uncalibrated fitted Camera Look profiles",
+            );
+            return false;
+        }
         let Some(named) = NamedWhiteBalance::ALL
             .into_iter()
             .find(|w| w.name().eq_ignore_ascii_case(preset))
@@ -877,12 +1148,17 @@ impl AppCore {
 
     // --- Reset, Panel switches, and Workspace panel visibility ---
 
-    /// Resets the open photo to its resolved raw defaults as one History step.
+    /// Resets the open photo to its resolved raw defaults (or [`Recipe::default`]
+    /// if no defaults are resolved yet) as one History step named `"Reset Settings"`.
     pub fn reset_all_headless(&mut self) -> bool {
-        let Some(defaults) = self.photo_defaults_core() else {
-            return false;
+        let (recipe, note) = match self.photo_defaults_core() {
+            Some(defaults) => (defaults.recipe, defaults.note),
+            None => (Recipe::default(), None),
         };
-        if self.replace_edit_core(defaults.recipe, Some(Step::new("Reset", ""))) {
+        if self.replace_edit_core(recipe, Some(Step::new("Reset Settings", ""))) {
+            if let Some(note) = note {
+                self.messages.note(note);
+            }
             self.sync_undo_core();
             self.schedule_headless(true);
             true
@@ -891,29 +1167,23 @@ impl AppCore {
         }
     }
 
-    /// Resets a single Develop panel's settings to defaults as one History step.
-    pub fn reset_panel_headless(&mut self, panel: Panel) -> bool {
-        let defaults = Recipe::default();
-        let label = format!("Reset {panel:?}");
+    /// Resets ONLY `panel`'s own settings to authoritative defaults as one
+    /// History step, without touching any other panel or panel switch.
+    pub fn reset_panel_headless(&mut self, panel: DevelopPanel) -> bool {
+        let metadata = self.document.metadata.clone();
+        let label = format!("Reset {}", panel.title());
+        let mut needs_color_treatment = false;
         let (changed, _) = self.change_edit_core(Some(Step::new(label, "")), |r| {
-            let mut copy = r.clone();
-            copy.panels.set(panel, PanelState::Off);
-            let bypassed = copy.as_rendered().into_owned();
-            // Keep all other panels and switches intact; reset only `panel`'s fields.
-            let saved_panels = r.panels.clone();
-            *r = bypassed;
-            r.panels = saved_panels;
-            if panel == Panel::Effects {
-                r.effects.reset_post_crop();
-            } else if panel == Panel::Detail {
-                r.sharpening = defaults.sharpening;
-            }
+            needs_color_treatment = reset_panel_fields(r, panel, metadata.as_ref());
         });
+        if needs_color_treatment {
+            let _ = self.set_treatment_headless(Treatment::Color);
+        }
         if changed {
             self.sync_undo_core();
             self.schedule_headless(true);
         }
-        changed
+        changed || needs_color_treatment
     }
 
     /// Switches a Develop panel on or off (`recipe.panels`) as one History step.
@@ -928,7 +1198,7 @@ impl AppCore {
         }
         let state_label = if enabled { "On" } else { "Off" };
         let (changed, _) =
-            self.change_edit_core(Some(Step::new(format!("{panel:?}"), state_label)), |r| {
+            self.change_edit_core(Some(Step::new(panel_title(panel), state_label)), |r| {
                 r.panels.set(panel, target);
             });
         if changed {
@@ -972,7 +1242,10 @@ impl AppCore {
     // --- Snapshots & History ---
 
     /// Creates a new snapshot of the open catalog photo and reloads the list.
+    /// Refused while the photo is still loading (`metadata.is_none()`) so we
+    /// never snapshot an unloaded default recipe or collide with unloaded names.
     pub fn create_snapshot_headless(&mut self, name: Option<String>) -> Option<i64> {
+        self.document.metadata.as_ref()?;
         let (Some(library), Some(photo)) = (&mut self.library, self.document.catalog_photo) else {
             return None;
         };
@@ -1106,28 +1379,111 @@ impl AppCore {
         }
     }
 
-    /// Toggles film negative conversion on/off headlessly.
+    /// Toggles film negative conversion on/off or switches film type headlessly
+    /// through [`Recipe::set_negative_film`], preserving B&W level averaging
+    /// and the RAWmakase Color → Standard profile swap.
     pub fn set_negative_enabled_headless(&mut self, enabled: bool, film: FilmType) -> bool {
-        let (changed, _) = self.change_edit_core(
-            Some(Step::new("Negative", if enabled { "On" } else { "Off" })),
-            |r| {
-                if enabled {
-                    let conv = r.negative.get_or_insert(NegativeConversion {
-                        film,
-                        base: crate::model::negative::UNPICKED_BASE,
-                        dmin: [0.; 3],
-                        dmax: [1.5; 3],
-                    });
-                    conv.film = film;
-                } else {
-                    r.negative = None;
-                }
-            },
-        );
+        let step_val = if enabled {
+            match film {
+                FilmType::Colour => "Color",
+                FilmType::BlackWhite => "Black & White",
+            }
+        } else {
+            "Off"
+        };
+        let (changed, _) = self.change_edit_core(Some(Step::new("Negative", step_val)), |r| {
+            r.set_negative_film(enabled.then_some(film));
+        });
         if changed {
             self.sync_undo_core();
             self.schedule_headless(true);
         }
         changed
+    }
+
+    /// Removes `photos` from the open catalog (files on disk are untouched)
+    /// using the authoritative `catalog::file_ops` journaled pipeline. Flushes
+    /// any dirty open Develop edit first; closes Develop if the open photo was
+    /// removed; reloads the Library on success.
+    pub fn remove_photos_from_catalog_headless(
+        &mut self,
+        photos: Vec<crate::catalog::PhotoId>,
+    ) -> Result<usize, String> {
+        if photos.is_empty() {
+            return Ok(0);
+        }
+        if self.activity.is_busy() {
+            let msg = "Another operation is already running".to_string();
+            self.messages.warn(&msg);
+            return Err(msg);
+        }
+        if !self.flush_headless() {
+            let msg = "Save failed; photos were not removed from the catalog".to_string();
+            self.messages.fail(&msg);
+            return Err(msg);
+        }
+        let location = match &self.library {
+            Some(lib) => lib.session.catalog().location().clone(),
+            None => return Err("No catalog is open".to_string()),
+        };
+        struct NoTrash;
+        impl crate::catalog::file_ops::Trash for NoTrash {
+            fn trash(
+                &self,
+                _: &Path,
+            ) -> Result<crate::catalog::file_ops::TrashReceipt, crate::catalog::file_ops::TrashError>
+            {
+                Err(crate::catalog::file_ops::TrashError::Unsupported)
+            }
+        }
+        let mut catalog = crate::catalog_environment::catalogs()
+            .open(&location)
+            .map_err(|e| format!("Could not open catalog: {e:#}"))?;
+        let plan = crate::catalog::file_ops::plan(
+            &catalog,
+            crate::catalog::file_ops::FileOp::RemoveFromCatalog { photos },
+        )
+        .map_err(|e| format!("Could not plan removal: {e:#}"))?;
+        if plan.is_empty() {
+            return Ok(0);
+        }
+        let confirmed = plan.confirm();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let outcome = crate::catalog::file_ops::execute(
+            &mut catalog,
+            confirmed,
+            &NoTrash,
+            Cancel::new(&cancel),
+        )
+        .map_err(|e| format!("Could not remove photos from catalog: {e:#}"))?;
+        drop(catalog);
+
+        let removed: std::collections::HashSet<crate::catalog::PhotoId> = outcome
+            .items
+            .iter()
+            .filter(|item| matches!(item.result, crate::catalog::file_ops::ItemResult::Removed))
+            .flat_map(|item| item.photos.iter().copied())
+            .collect();
+        let count = removed.len();
+        if let Some(open_id) = self.document.catalog_photo
+            && removed.contains(&open_id)
+        {
+            self.document.close();
+            self.preview.clear_document();
+            self.module = Module::Library;
+        }
+        if let Some(lib) = &mut self.library {
+            if let Err(e) = lib.session.reload() {
+                let msg = format!("Catalog reloaded with error: {e:#}");
+                self.messages.fail(&msg);
+                return Err(msg);
+            }
+            lib.reloaded();
+        }
+        self.messages.done(format!(
+            "Removed {count} {} from catalog",
+            if count == 1 { "photo" } else { "photos" }
+        ));
+        Ok(count)
     }
 }

@@ -73,10 +73,11 @@ final class ScreenshotTests: XCTestCase {
         overlayView: DevelopOverlayView? = nil
     ) throws -> CGImage {
         let contentView = try XCTUnwrap(window.contentView)
-        contentView.layoutSubtreeIfNeeded()
+        let captureRoot = contentView.superview ?? contentView
+        captureRoot.layoutSubtreeIfNeeded()
         let scale: CGFloat = 2.0
-        let widthPx = Int((contentView.bounds.width * scale).rounded())
-        let heightPx = Int((contentView.bounds.height * scale).rounded())
+        let widthPx = Int((captureRoot.bounds.width * scale).rounded())
+        let heightPx = Int((captureRoot.bounds.height * scale).rounded())
 
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
@@ -91,17 +92,17 @@ final class ScreenshotTests: XCTestCase {
             throw NSError(domain: "ScreenshotTests", code: 1)
         }
 
-        if let baseImage = renderViewToCGImage(contentView, scale: scale) {
+        if let baseImage = renderViewToCGImage(captureRoot, scale: scale) {
             ctx.draw(baseImage, in: CGRect(x: 0, y: 0, width: widthPx, height: heightPx))
         }
 
         if let vp = viewportView, !vp.isHidden, vp.superview != nil, vp.bounds.width > 1, vp.bounds.height > 1 {
-            let rectInWindow = vp.convert(vp.bounds, to: contentView)
+            let rectInRoot = vp.convert(vp.bounds, to: captureRoot)
             let vpPxRect = CGRect(
-                x: (rectInWindow.origin.x * scale).rounded(),
-                y: (rectInWindow.origin.y * scale).rounded(),
-                width: max(1, (rectInWindow.width * scale).rounded()),
-                height: max(1, (rectInWindow.height * scale).rounded())
+                x: (rectInRoot.origin.x * scale).rounded(),
+                y: (rectInRoot.origin.y * scale).rounded(),
+                width: max(1, (rectInRoot.width * scale).rounded()),
+                height: max(1, (rectInRoot.height * scale).rounded())
             )
             if let vpImage = runtime.snapshotViewportCGImage(
                 widthPx: UInt32(vpPxRect.width),

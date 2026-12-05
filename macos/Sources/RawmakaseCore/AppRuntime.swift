@@ -341,6 +341,18 @@ public final class AppRuntime {
         }
     }
 
+    public func setScreenDemand(slot: UInt32, photoIds: [Int64], edgePx: UInt32) {
+        let _ = withLiveHandle { h in
+            if photoIds.isEmpty {
+                return rm_library_set_screen_demand(h, slot, nil, 0, edgePx)
+            }
+            return photoIds.withUnsafeBufferPointer { buf in
+                rm_library_set_screen_demand(h, slot, buf.baseAddress, buf.count, edgePx)
+            }
+        }
+        scheduleImmediateTick()
+    }
+
     public func screenPreviewImage(slot: UInt32, photoId: Int64, edgePx: UInt32) -> CGImage? {
         var buf = RmImageBuffer()
         let status = withLiveHandle { h in
@@ -428,15 +440,44 @@ public final class AppRuntime {
     @discardableResult
     public func dispatchKey(
         name: String,
+        physical: String? = nil,
         cmd: Bool = false,
         ctrl: Bool = false,
         alt: Bool = false,
-        shift: Bool = false
+        shift: Bool = false,
+        isRepeat: Bool = false
     ) -> Bool {
         var handled = false
         let status = withLiveHandle { h in
             name.withCString { cName in
-                rm_dispatch_key_event(h, cName, cmd, ctrl, alt, shift, hostState.textFocused, &handled)
+                if let physical {
+                    return physical.withCString { cPhys in
+                        rm_dispatch_key_event(
+                            h,
+                            cName,
+                            cPhys,
+                            cmd,
+                            ctrl,
+                            alt,
+                            shift,
+                            isRepeat,
+                            hostState.textFocused,
+                            &handled
+                        )
+                    }
+                }
+                return rm_dispatch_key_event(
+                    h,
+                    cName,
+                    nil,
+                    cmd,
+                    ctrl,
+                    alt,
+                    shift,
+                    isRepeat,
+                    hostState.textFocused,
+                    &handled
+                )
             }
         }
         if status == RM_STATUS_OK && handled {
@@ -855,6 +896,12 @@ public final class AppRuntime {
 
     public func testSetConfirmQuit(_ enabled: Bool) -> Bool {
         withLiveHandle { h in rm_test_set_confirm_quit(h, enabled) } == RM_STATUS_OK
+    }
+
+    public func testScreenCacheCount() -> Int {
+        var count: Int = 0
+        let status = withLiveHandle { h in rm_test_screen_cache_count(h, &count) }
+        return status == RM_STATUS_OK ? count : -1
     }
     #endif
 }

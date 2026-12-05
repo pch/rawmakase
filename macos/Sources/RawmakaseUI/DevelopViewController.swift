@@ -4,12 +4,29 @@ import RawmakaseCore
 import RawmakaseViewport
 import SwiftUI
 
-/// Complete native Develop workspace: collapsible Left Sidebar (Navigator +
-/// Presets/Looks/Snapshots/History), Center `CAMetalLayer` Stage + Sibling
-/// Overlay + Shared Filmstrip, and Scrollable Right Inspector (Histogram,
-/// Vectorscope, and all 11 adjustment panels).
+/// Develop module body (right of the shared Left Sidebar and above the shared
+/// Filmstrip + Status Bar), matching `src/app/shell/workspace.rs:2441-2599` &
+/// `src/app/develop/panels/side_tabs.rs:1-375` 1:1:
+///
+/// Left-to-right docking order:
+/// 1. Center Stage: `CAMetalLayer` viewport + sibling `DevelopOverlayView`
+///    (status badge + floating zoomed Minimap) + Develop Photo Toolbar directly
+///    underneath (Undo/Redo, Before, Clipping, Magnifier, Zoom slider, Settings `•••`).
+/// 2. Develop Tab Panel (`presets`, ~245 pt, between photo and Adjustments):
+///    Presets | Looks | History (Snapshots over History). Auto-folds when photo
+///    width would drop below 400 pt, and peeks open when clicked on the rail.
+/// 3. Adjustments Panel (`adjustments`, ~330 pt, immediately left of rail):
+///    Pinned Scope Card (Histogram + optional Vectorscope) + scrollable 11
+///    adjustment sections (NO Undo/Redo/Reset footer).
+/// 4. Far-right 36 pt Slim Icon Rail (`develop-rail`):
+///    Edit + Crop/Remove/Red Eye/Masking | Presets/Looks/History.
 @MainActor
 public final class DevelopViewController: NSViewController {
+    private static let railWidth: CGFloat = 36
+    private static let adjustmentsWidth: CGFloat = 330
+    private static let tabPanelWidth: CGFloat = 245
+    private static let photoMinWidth: CGFloat = 400
+
     private let runtime: AppRuntime
     public let viewportView: DevelopViewportNSView
     public let overlayView = DevelopOverlayView(frame: .zero)
@@ -17,63 +34,31 @@ public final class DevelopViewController: NSViewController {
 
     public let sidebarModel = DevelopSidebarModel()
     public let inspectorModel = DevelopInspectorModel()
-    public let filmstripController: FilmstripViewController
 
-    public let leftSidebarView = NSView()
+    public let tabPanelView = NSView()
     public let inspectorView = NSView()
-    private let leftDivider = NSView()
-    private let rightDivider = NSView()
-    private var leftWidthConstraint: NSLayoutConstraint?
-    private var rightWidthConstraint: NSLayoutConstraint?
-    private var filmstripHeightConstraint: NSLayoutConstraint?
+    public let railView = NSView()
+    private let tabPanelDivider = NSView()
+    private let inspectorDivider = NSView()
+    private let railDivider = NSView()
 
-    private var leftHosting: NSHostingView<DevelopLeftSidebarView>?
+    private var tabPanelWidthConstraint: NSLayoutConstraint?
+    private var inspectorWidthConstraint: NSLayoutConstraint?
+    private var railWidthConstraint: NSLayoutConstraint?
+
+    private var tabPanelHosting: NSHostingView<DevelopTabPanelView>?
     private var inspectorHosting: NSHostingView<DevelopInspectorView>?
+    private var railHosting: NSHostingView<DevelopRightRailView>?
+    private var toolbarHosting: NSHostingView<DevelopPhotoToolbarView>?
 
-    private let stageStatusBar: NSView = {
-        let v = NSView()
-        v.wantsLayer = true
-        v.layer?.backgroundColor = DesignTokens.Tone.bar.cgColor
-        v.translatesAutoresizingMaskIntoConstraints = false
-        return v
-    }()
-
-    private let fileNameLabel: NSTextField = {
-        let l = NSTextField(labelWithString: "")
-        l.font = DesignTokens.Font.labelMedium
-        l.textColor = DesignTokens.Tone.strong
-        l.lineBreakMode = .byTruncatingMiddle
-        l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        l.translatesAutoresizingMaskIntoConstraints = false
-        return l
-    }()
-
-    private let zoomBadgeLabel: NSTextField = {
-        let l = NSTextField(labelWithString: "Fit")
-        l.font = DesignTokens.Font.smallReadout
-        l.textColor = DesignTokens.Tone.soft
-        l.alignment = .center
-        l.setContentHuggingPriority(.required, for: .horizontal)
-        l.setContentCompressionResistancePriority(.required, for: .horizontal)
-        l.translatesAutoresizingMaskIntoConstraints = false
-        return l
-    }()
-
-    private let stageStatusLabel: NSTextField = {
-        let l = NSTextField(labelWithString: "")
-        l.font = DesignTokens.Font.caption
-        l.textColor = DesignTokens.Tone.secondary
-        l.alignment = .right
-        l.setContentHuggingPriority(.required, for: .horizontal)
-        l.setContentCompressionResistancePriority(.required, for: .horizontal)
-        l.translatesAutoresizingMaskIntoConstraints = false
-        return l
-    }()
+    /// Matches `egui`'s `develop_tabs_peek`: allows opening the tab panel on
+    /// click even in a narrow window where it auto-folded.
+    private var tabPanelPeek: Bool = false
+    private var lastSnapshot: WorkspaceSnapshot?
 
     public init(runtime: AppRuntime, viewportView: DevelopViewportNSView) {
         self.runtime = runtime
         self.viewportView = viewportView
-        self.filmstripController = FilmstripViewController(runtime: runtime, opensInDevelopOnClick: true)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -83,28 +68,77 @@ public final class DevelopViewController: NSViewController {
     }
 
     public override func loadView() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 1280, height: 760))
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 1020, height: 700))
         root.wantsLayer = true
         root.layer?.backgroundColor = DesignTokens.Tone.deep.cgColor
         self.view = root
 
-        // Left collapsible sidebar
-        leftSidebarView.wantsLayer = true
-        leftSidebarView.layer?.backgroundColor = DesignTokens.Tone.window.cgColor
-        leftSidebarView.translatesAutoresizingMaskIntoConstraints = false
-        let leftHost = NSHostingView(rootView: DevelopLeftSidebarView(runtime: runtime, model: sidebarModel))
-        leftHost.translatesAutoresizingMaskIntoConstraints = false
-        leftSidebarView.addSubview(leftHost)
-        pinEdges(leftHost, to: leftSidebarView)
-        leftHosting = leftHost
+        // Wire rail callbacks (`side_tabs.rs:88-160`)
+        sidebarModel.onToggleEditRail = { [weak self] in
+            self?.runtime.dispatchCommand(["type": "change_panels", "change": "adjustments"])
+        }
+        sidebarModel.onSelectRailTab = { [weak self] tab in
+            guard let self else { return }
+            let currentTab = self.sidebarModel.sidebar?.activeTab ?? self.sidebarModel.activeTab
+            let currentlyOpen = self.isTabPanelEffectivelyOpen(for: self.lastSnapshot)
+            if currentlyOpen && currentTab == tab {
+                // Fold tab panel
+                if self.tabPanelPeek && !self.hasRoomForTabPanel(for: self.lastSnapshot) {
+                    self.tabPanelPeek = false
+                    if let snap = self.lastSnapshot {
+                        self.applyPanelLayout(snapshot: snap)
+                    }
+                } else {
+                    self.runtime.dispatchCommand(["type": "change_panels", "change": "presets"])
+                }
+            } else {
+                // Switch tab & open panel (peeking if narrow)
+                self.runtime.dispatchCommand(["type": "set_develop_tab", "tab": tab])
+                if self.lastSnapshot?.panelsPresets != true {
+                    self.runtime.dispatchCommand(["type": "change_panels", "change": "presets"])
+                }
+                self.tabPanelPeek = !self.hasRoomForTabPanel(for: self.lastSnapshot)
+                if let snap = self.lastSnapshot {
+                    self.applyPanelLayout(snapshot: snap)
+                }
+            }
+        }
 
-        leftDivider.wantsLayer = true
-        leftDivider.layer?.backgroundColor = DesignTokens.Tone.outline.cgColor
-        leftDivider.translatesAutoresizingMaskIntoConstraints = false
+        // Center column: Metal viewport stage + Develop Photo Toolbar directly beneath
+        let centerColumn = NSView()
+        centerColumn.wantsLayer = true
+        centerColumn.layer?.backgroundColor = DesignTokens.Tone.deep.cgColor
+        centerColumn.translatesAutoresizingMaskIntoConstraints = false
 
-        // Right collapsible inspector
+        stageContainer.wantsLayer = true
+        stageContainer.layer?.backgroundColor = DesignTokens.Tone.deep.cgColor
+        stageContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        let toolbarHost = NSHostingView(rootView: DevelopPhotoToolbarView(runtime: runtime, model: sidebarModel))
+        toolbarHost.translatesAutoresizingMaskIntoConstraints = false
+        toolbarHosting = toolbarHost
+
+        centerColumn.addSubview(stageContainer)
+        centerColumn.addSubview(overlayView)
+        centerColumn.addSubview(toolbarHost)
+
+        // Develop Tab Panel (`presets`, ~245 pt, between photo and Adjustments)
+        tabPanelView.wantsLayer = true
+        tabPanelView.layer?.backgroundColor = DesignTokens.Tone.window.cgColor
+        tabPanelView.translatesAutoresizingMaskIntoConstraints = false
+        let tabHost = NSHostingView(rootView: DevelopTabPanelView(runtime: runtime, model: sidebarModel))
+        tabHost.translatesAutoresizingMaskIntoConstraints = false
+        tabPanelView.addSubview(tabHost)
+        pinEdges(tabHost, to: tabPanelView)
+        tabPanelHosting = tabHost
+
+        tabPanelDivider.wantsLayer = true
+        tabPanelDivider.layer?.backgroundColor = DesignTokens.Tone.outline.cgColor
+        tabPanelDivider.translatesAutoresizingMaskIntoConstraints = false
+
+        // Adjustments Panel (`adjustments`, ~330 pt, immediately left of the rail)
         inspectorView.wantsLayer = true
-        inspectorView.layer?.backgroundColor = DesignTokens.Tone.panel.cgColor
+        inspectorView.layer?.backgroundColor = DesignTokens.Tone.window.cgColor
         inspectorView.translatesAutoresizingMaskIntoConstraints = false
         let inspHost = NSHostingView(rootView: DevelopInspectorView(runtime: runtime, model: inspectorModel))
         inspHost.translatesAutoresizingMaskIntoConstraints = false
@@ -112,114 +146,100 @@ public final class DevelopViewController: NSViewController {
         pinEdges(inspHost, to: inspectorView)
         inspectorHosting = inspHost
 
-        rightDivider.wantsLayer = true
-        rightDivider.layer?.backgroundColor = DesignTokens.Tone.outline.cgColor
-        rightDivider.translatesAutoresizingMaskIntoConstraints = false
+        inspectorDivider.wantsLayer = true
+        inspectorDivider.layer?.backgroundColor = DesignTokens.Tone.outline.cgColor
+        inspectorDivider.translatesAutoresizingMaskIntoConstraints = false
 
-        // Center column
-        let centerColumn = NSView()
-        centerColumn.translatesAutoresizingMaskIntoConstraints = false
+        // Far-right 36 pt slim icon rail (`develop-rail`)
+        railView.wantsLayer = true
+        railView.layer?.backgroundColor = DesignTokens.Tone.window.cgColor
+        railView.translatesAutoresizingMaskIntoConstraints = false
+        let railHost = NSHostingView(rootView: DevelopRightRailView(model: sidebarModel))
+        railHost.translatesAutoresizingMaskIntoConstraints = false
+        railView.addSubview(railHost)
+        pinEdges(railHost, to: railView)
+        railHosting = railHost
 
-        stageContainer.wantsLayer = true
-        stageContainer.layer?.backgroundColor = DesignTokens.Tone.deep.cgColor
-        stageContainer.translatesAutoresizingMaskIntoConstraints = false
+        railDivider.wantsLayer = true
+        railDivider.layer?.backgroundColor = DesignTokens.Tone.outline.cgColor
+        railDivider.translatesAutoresizingMaskIntoConstraints = false
 
-        let filmstripView = filmstripController.view
-        filmstripView.translatesAutoresizingMaskIntoConstraints = false
-
-        let statusDivider = NSView()
-        statusDivider.wantsLayer = true
-        statusDivider.layer?.backgroundColor = DesignTokens.Tone.outline.cgColor
-        statusDivider.translatesAutoresizingMaskIntoConstraints = false
-
-        stageStatusBar.addSubview(statusDivider)
-        stageStatusBar.addSubview(fileNameLabel)
-        stageStatusBar.addSubview(zoomBadgeLabel)
-        stageStatusBar.addSubview(stageStatusLabel)
-
-        centerColumn.addSubview(stageContainer)
-        centerColumn.addSubview(overlayView)
-        centerColumn.addSubview(filmstripView)
-        centerColumn.addSubview(stageStatusBar)
-
-        root.addSubview(leftSidebarView)
-        root.addSubview(leftDivider)
         root.addSubview(centerColumn)
-        root.addSubview(rightDivider)
+        root.addSubview(tabPanelDivider)
+        root.addSubview(tabPanelView)
+        root.addSubview(inspectorDivider)
         root.addSubview(inspectorView)
+        root.addSubview(railDivider)
+        root.addSubview(railView)
 
-        let leftW = leftSidebarView.widthAnchor.constraint(equalToConstant: 232)
-        leftW.priority = .init(999)
-        let rightW = inspectorView.widthAnchor.constraint(equalToConstant: 300)
-        rightW.priority = .init(999)
-        let filmH = filmstripView.heightAnchor.constraint(equalToConstant: 84)
-        filmH.priority = .init(999)
-        self.leftWidthConstraint = leftW
-        self.rightWidthConstraint = rightW
-        self.filmstripHeightConstraint = filmH
+        let tabW = tabPanelView.widthAnchor.constraint(equalToConstant: Self.tabPanelWidth)
+        tabW.priority = .init(999)
+        let inspW = inspectorView.widthAnchor.constraint(equalToConstant: Self.adjustmentsWidth)
+        inspW.priority = .init(999)
+        let railW = railView.widthAnchor.constraint(equalToConstant: Self.railWidth)
+        railW.priority = .init(999)
+        self.tabPanelWidthConstraint = tabW
+        self.inspectorWidthConstraint = inspW
+        self.railWidthConstraint = railW
 
         NSLayoutConstraint.activate([
-            leftSidebarView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            leftSidebarView.topAnchor.constraint(equalTo: root.topAnchor),
-            leftSidebarView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            leftW,
-
-            leftDivider.leadingAnchor.constraint(equalTo: leftSidebarView.trailingAnchor),
-            leftDivider.topAnchor.constraint(equalTo: root.topAnchor),
-            leftDivider.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            leftDivider.widthAnchor.constraint(equalToConstant: 1),
-
-            centerColumn.leadingAnchor.constraint(equalTo: leftDivider.trailingAnchor),
-            centerColumn.trailingAnchor.constraint(equalTo: rightDivider.leadingAnchor),
+            centerColumn.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            centerColumn.trailingAnchor.constraint(equalTo: tabPanelDivider.leadingAnchor),
             centerColumn.topAnchor.constraint(equalTo: root.topAnchor),
             centerColumn.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-
-            rightDivider.trailingAnchor.constraint(equalTo: inspectorView.leadingAnchor),
-            rightDivider.topAnchor.constraint(equalTo: root.topAnchor),
-            rightDivider.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            rightDivider.widthAnchor.constraint(equalToConstant: 1),
-
-            inspectorView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            inspectorView.topAnchor.constraint(equalTo: root.topAnchor),
-            inspectorView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            rightW,
 
             stageContainer.leadingAnchor.constraint(equalTo: centerColumn.leadingAnchor),
             stageContainer.trailingAnchor.constraint(equalTo: centerColumn.trailingAnchor),
             stageContainer.topAnchor.constraint(equalTo: centerColumn.topAnchor),
-            stageContainer.bottomAnchor.constraint(equalTo: filmstripView.topAnchor),
+            stageContainer.bottomAnchor.constraint(equalTo: toolbarHost.topAnchor),
 
             overlayView.leadingAnchor.constraint(equalTo: stageContainer.leadingAnchor),
             overlayView.trailingAnchor.constraint(equalTo: stageContainer.trailingAnchor),
             overlayView.topAnchor.constraint(equalTo: stageContainer.topAnchor),
             overlayView.bottomAnchor.constraint(equalTo: stageContainer.bottomAnchor),
 
-            filmstripView.leadingAnchor.constraint(equalTo: centerColumn.leadingAnchor),
-            filmstripView.trailingAnchor.constraint(equalTo: centerColumn.trailingAnchor),
-            filmstripView.bottomAnchor.constraint(equalTo: stageStatusBar.topAnchor),
-            filmH,
+            toolbarHost.leadingAnchor.constraint(equalTo: centerColumn.leadingAnchor),
+            toolbarHost.trailingAnchor.constraint(equalTo: centerColumn.trailingAnchor),
+            toolbarHost.bottomAnchor.constraint(equalTo: centerColumn.bottomAnchor),
+            toolbarHost.heightAnchor.constraint(equalToConstant: 36),
 
-            stageStatusBar.leadingAnchor.constraint(equalTo: centerColumn.leadingAnchor),
-            stageStatusBar.trailingAnchor.constraint(equalTo: centerColumn.trailingAnchor),
-            stageStatusBar.bottomAnchor.constraint(equalTo: centerColumn.bottomAnchor),
-            stageStatusBar.heightAnchor.constraint(equalToConstant: 26),
+            tabPanelDivider.trailingAnchor.constraint(equalTo: tabPanelView.leadingAnchor),
+            tabPanelDivider.topAnchor.constraint(equalTo: root.topAnchor),
+            tabPanelDivider.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            tabPanelDivider.widthAnchor.constraint(equalToConstant: 1),
 
-            statusDivider.leadingAnchor.constraint(equalTo: stageStatusBar.leadingAnchor),
-            statusDivider.trailingAnchor.constraint(equalTo: stageStatusBar.trailingAnchor),
-            statusDivider.topAnchor.constraint(equalTo: stageStatusBar.topAnchor),
-            statusDivider.heightAnchor.constraint(equalToConstant: 1),
+            tabPanelView.trailingAnchor.constraint(equalTo: inspectorDivider.leadingAnchor),
+            tabPanelView.topAnchor.constraint(equalTo: root.topAnchor),
+            tabPanelView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            tabW,
 
-            fileNameLabel.leadingAnchor.constraint(equalTo: stageStatusBar.leadingAnchor, constant: 12),
-            fileNameLabel.trailingAnchor.constraint(lessThanOrEqualTo: zoomBadgeLabel.leadingAnchor, constant: -14),
-            fileNameLabel.centerYAnchor.constraint(equalTo: stageStatusBar.centerYAnchor),
+            inspectorDivider.trailingAnchor.constraint(equalTo: inspectorView.leadingAnchor),
+            inspectorDivider.topAnchor.constraint(equalTo: root.topAnchor),
+            inspectorDivider.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            inspectorDivider.widthAnchor.constraint(equalToConstant: 1),
 
-            zoomBadgeLabel.centerXAnchor.constraint(equalTo: stageStatusBar.centerXAnchor),
-            zoomBadgeLabel.trailingAnchor.constraint(lessThanOrEqualTo: stageStatusLabel.leadingAnchor, constant: -14),
-            zoomBadgeLabel.centerYAnchor.constraint(equalTo: stageStatusBar.centerYAnchor),
+            inspectorView.trailingAnchor.constraint(equalTo: railDivider.leadingAnchor),
+            inspectorView.topAnchor.constraint(equalTo: root.topAnchor),
+            inspectorView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            inspW,
 
-            stageStatusLabel.trailingAnchor.constraint(equalTo: stageStatusBar.trailingAnchor, constant: -12),
-            stageStatusLabel.centerYAnchor.constraint(equalTo: stageStatusBar.centerYAnchor),
+            railDivider.trailingAnchor.constraint(equalTo: railView.leadingAnchor),
+            railDivider.topAnchor.constraint(equalTo: root.topAnchor),
+            railDivider.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            railDivider.widthAnchor.constraint(equalToConstant: 1),
+
+            railView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            railView.topAnchor.constraint(equalTo: root.topAnchor),
+            railView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            railW,
         ])
+    }
+
+    public override func viewDidLayout() {
+        super.viewDidLayout()
+        if let snap = lastSnapshot {
+            applyPanelLayout(snapshot: snap)
+        }
     }
 
     private func pinEdges(_ child: NSView, to parent: NSView) {
@@ -231,52 +251,68 @@ public final class DevelopViewController: NSViewController {
         ])
     }
 
+    private func hasRoomForTabPanel(for snapshot: WorkspaceSnapshot?) -> Bool {
+        let totalW = view.bounds.width
+        guard totalW > 0 else { return true }
+        let adjW: CGFloat = (snapshot?.panelsAdjustments ?? true) ? Self.adjustmentsWidth : 0
+        return (totalW - Self.railWidth - adjW - Self.tabPanelWidth) >= Self.photoMinWidth
+    }
+
+    private func isTabPanelEffectivelyOpen(for snapshot: WorkspaceSnapshot?) -> Bool {
+        guard let snapshot, snapshot.panelsRight, snapshot.panelsPresets else { return false }
+        return hasRoomForTabPanel(for: snapshot) || tabPanelPeek
+    }
+
+    private func applyPanelLayout(snapshot: WorkspaceSnapshot) {
+        let rightVisible = snapshot.panelsRight
+        let adjVisible = rightVisible && snapshot.panelsAdjustments
+        let tabVisible = isTabPanelEffectivelyOpen(for: snapshot)
+
+        railWidthConstraint?.constant = rightVisible ? Self.railWidth : 0
+        railView.isHidden = !rightVisible
+        railDivider.isHidden = !rightVisible
+
+        inspectorWidthConstraint?.constant = adjVisible ? Self.adjustmentsWidth : 0
+        inspectorView.isHidden = !adjVisible
+        inspectorDivider.isHidden = !adjVisible
+
+        tabPanelWidthConstraint?.constant = tabVisible ? Self.tabPanelWidth : 0
+        tabPanelView.isHidden = !tabVisible
+        tabPanelDivider.isHidden = !tabVisible
+
+        sidebarModel.adjustmentsShown = adjVisible
+        sidebarModel.tabPanelOpen = tabVisible
+        sidebarModel.activeTab = snapshot.developTab
+    }
+
     public func update(
         snapshot: WorkspaceSnapshot,
         dirty: DirtyFlags,
         surfaceChanged: Bool
     ) {
-        // Collapsible panels (`Tab`, `Shift+Tab`, `F6`–`F8`)
-        leftWidthConstraint?.constant = snapshot.panelsLeft ? 232 : 0
-        leftSidebarView.isHidden = !snapshot.panelsLeft
-        leftDivider.isHidden = !snapshot.panelsLeft
-
-        rightWidthConstraint?.constant = snapshot.panelsRight ? 300 : 0
-        inspectorView.isHidden = !snapshot.panelsRight
-        rightDivider.isHidden = !snapshot.panelsRight
-
-        let showFilmstrip = snapshot.panelsFilmstrip && snapshot.hasCatalog
-        filmstripHeightConstraint?.constant = showFilmstrip ? 84 : 0
-        filmstripController.view.isHidden = !showFilmstrip
-        filmstripController.reload(
-            snapshot: snapshot,
-            thumbsOnly: dirty.contains(.libraryThumbs) && !dirty.contains(.library) && !dirty.contains(.workspace)
-        )
+        lastSnapshot = snapshot
+        sidebarModel.workspace = snapshot
+        applyPanelLayout(snapshot: snapshot)
 
         let dev = snapshot.develop
-        fileNameLabel.stringValue = dev.fileName.isEmpty ? "No photo selected" : dev.fileName
-        zoomBadgeLabel.stringValue = dev.hdrEnabled
-            ? "\(dev.zoomLabel)  ·  \(dev.sdrPreview ? "HDR (SDR Preview)" : "HDR")"
-            : dev.zoomLabel
-
         if let err = dev.error, !err.isEmpty {
-            let status = dev.status.isEmpty ? err : dev.status
-            stageStatusLabel.stringValue = status
             overlayView.setStatusBadge("Could not open photo: \(err)")
         } else if dev.renderFailed && !dev.loading {
-            let status = dev.status.isEmpty ? "Preview render failed" : dev.status
-            stageStatusLabel.stringValue = status
             overlayView.setStatusBadge("Preview render failed")
         } else {
-            let status = dev.status.isEmpty ? (dev.loading ? "Loading RAW…" : "Ready") : dev.status
-            stageStatusLabel.stringValue = status
             overlayView.setStatusBadge(dev.loading ? "Loading…" : nil)
         }
         viewportView.setHdrMasterDue(dev.hdrMasterDue)
 
-        sidebarModel.zoomOn = dev.zoomOn
-        sidebarModel.zoomLabel = dev.zoomLabel
-        sidebarModel.activePhotoId = dev.photoId
+        // Floating Minimap overlay when zoomed in (`egui` has no Navigator panel)
+        let thumb = dev.photoId.flatMap { runtime.thumbnailImage(for: $0) }
+        overlayView.setMinimap(
+            visible: dev.zoomOn,
+            thumbnail: thumb,
+            zoomLevel: dev.zoomLevel,
+            panX: dev.panX,
+            panY: dev.panY
+        )
 
         if dirty.contains(.developParams) || dirty.contains(.developPanels) || dirty.contains(.workspace) || inspectorModel.inspector == nil {
             if let insp = runtime.fetchDevelopInspector() {

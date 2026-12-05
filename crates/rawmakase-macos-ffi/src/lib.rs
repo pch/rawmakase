@@ -59,7 +59,7 @@ use std::time::{Duration, Instant};
 
 static PENDING_LAUNCH: Mutex<Option<GuiLaunch>> = Mutex::new(None);
 
-pub const RM_ABI_VERSION: u32 = 1;
+pub const RM_ABI_VERSION: u32 = 2;
 
 pub const RM_STATUS_OK: i32 = 0;
 pub const RM_STATUS_NULL_ARG: i32 = 1;
@@ -1035,6 +1035,36 @@ pub unsafe extern "C" fn rm_library_thumbnail_rgba8(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_library_set_screen_demand(
+    app: *mut RmApp,
+    slot: u32,
+    photo_ids: *const i64,
+    count: usize,
+    edge_px: u32,
+) -> i32 {
+    if count > 0 && photo_ids.is_null() {
+        return RM_STATUS_NULL_ARG;
+    }
+    let screen_slot = match slot {
+        RM_SCREEN_SLOT_SURVEY => ScreenSlot::Survey,
+        _ => ScreenSlot::Compare,
+    };
+    let ids: Vec<PhotoId> = if count == 0 {
+        Vec::new()
+    } else {
+        let slice = unsafe { std::slice::from_raw_parts(photo_ids, count.min(256)) };
+        slice.iter().copied().map(PhotoId).collect()
+    };
+    with_app(app, false, |app| {
+        if let Some(library) = &mut app.core.library {
+            app.thumbs
+                .set_screen_demand(library, screen_slot, &ids, edge_px);
+        }
+        RM_STATUS_OK
+    })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rm_library_screen_rgba8(
     app: *mut RmApp,
     slot: u32,
@@ -1171,6 +1201,9 @@ pub unsafe extern "C" fn rm_complete_host_dialog_json(
 pub unsafe extern "C" fn rm_develop_open_photo(app: *mut RmApp, photo_id: i64) -> i32 {
     with_app(app, false, |app| {
         if app.core.open_catalog_photo_headless(PhotoId(photo_id)) {
+            if let Some(lib) = &mut app.core.library {
+                app.thumbs.clear_all_screen_slots(lib);
+            }
             RM_STATUS_OK
         } else {
             RM_STATUS_ERROR
@@ -1432,28 +1465,34 @@ pub unsafe extern "C" fn rm_dispatch_json(
 pub unsafe extern "C" fn rm_dispatch_key_event(
     app: *mut RmApp,
     key_name_utf8: *const c_char,
+    physical_utf8: *const c_char,
     cmd: bool,
     ctrl: bool,
     alt: bool,
     shift: bool,
+    is_repeat: bool,
     text_focused: bool,
     out_handled: *mut bool,
 ) -> i32 {
     if out_handled.is_null() {
         return RM_STATUS_NULL_ARG;
     }
-    let Some(key_name) = (unsafe { cstr_to_string(key_name_utf8) }) else {
+    let key_name = unsafe { cstr_to_string(key_name_utf8) }.unwrap_or_default();
+    let physical = unsafe { cstr_to_string(physical_utf8) };
+    if key_name.is_empty() && physical.is_none() {
         return RM_STATUS_NULL_ARG;
-    };
+    }
     with_app(app, false, |app| {
         let handled = dispatch_key_event(
             &mut app.core,
+            &mut app.thumbs,
             &key_name,
-            None,
+            physical.as_deref(),
             shift,
             cmd,
             alt,
             ctrl,
+            is_repeat,
             text_focused,
         );
         unsafe {
@@ -2198,6 +2237,21 @@ pub unsafe extern "C" fn rm_test_mark_dirty_edit(app: *mut RmApp, exposure: f32)
 pub unsafe extern "C" fn rm_test_set_confirm_quit(app: *mut RmApp, enabled: bool) -> i32 {
     with_app(app, false, |app| {
         app.core.close.set_confirm_quit(enabled);
+        RM_STATUS_OK
+    })
+}
+
+#[cfg(any(test, feature = "test-probes"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_test_screen_cache_count(app: *mut RmApp, out_count: *mut usize) -> i32 {
+    if out_count.is_null() {
+        return RM_STATUS_NULL_ARG;
+    }
+    with_app(app, false, |app| {
+        let count = app.thumbs.screen_cache_len();
+        unsafe {
+            *out_count = count;
+        }
         RM_STATUS_OK
     })
 }

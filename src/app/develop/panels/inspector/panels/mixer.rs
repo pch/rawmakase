@@ -235,13 +235,12 @@ pub(in crate::app::develop::panels::inspector) fn show(
             }
         }
     }) {
-        if black_white {
-            r.effects.gray_mix = [0.; 8];
+        let panel = if black_white {
+            rawmakase_app::app::develop::controllers::DevelopPanel::BlackWhiteMix
         } else {
-            // Both tabs: the mixer and Point Color.
-            r.hsl = [[0.; 3]; 8];
-            r.point_colors.clear();
-        }
+            rawmakase_app::app::develop::controllers::DevelopPanel::ColorMixer
+        };
+        rawmakase_app::app::develop::controllers::reset_panel_fields(r, panel, None);
     }
     switch.finish(r);
     actions

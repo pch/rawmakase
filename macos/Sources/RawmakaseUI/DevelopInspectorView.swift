@@ -2,7 +2,7 @@ import AppKit
 import RawmakaseCore
 import SwiftUI
 
-/// Observable state model driving the full Develop Inspector and Scopes.
+/// Observable state model driving the Develop Adjustments Panel and Scope Card.
 @MainActor
 @Observable
 public final class DevelopInspectorModel {
@@ -11,9 +11,14 @@ public final class DevelopInspectorModel {
     public var curveHistogram: HistogramSnapshot = .empty
     public var vectorscopeImage: CGImage? = nil
 
-    // Expanded state per inspector card (exposed so tests & ScreenshotTests can
-    // deterministically expand specific panels like Tone Curve or Color Mixer).
+    // Scope visibility matching `egui`'s `scope_cards` (`workspace.rs:2480-2563`):
+    // right-click context menu toggles Histogram and Vectorscope (no disclosure
+    // header on Vectorscope).
+    public var histogramShown: Bool = true
     public var vectorscopeExpanded: Bool = false
+
+    // Expanded state per adjustment section (exposed so tests & ScreenshotTests
+    // can deterministically expand specific panels like Tone Curve or Color Mixer).
     public var basicExpanded: Bool = true
     public var toneCurveExpanded: Bool = false
     public var colorMixerExpanded: Bool = false
@@ -29,11 +34,17 @@ public final class DevelopInspectorModel {
     public init() {}
 }
 
-/// Complete scrollable native Develop Inspector hosting:
-/// Histogram & collapsible Vectorscope, Basic, Tone Curve (parametric + point
-/// curve), Color Mixer / B&W Mixer, Point Color, Color Grading (3-way wheels),
-/// Detail (+ AI Denoise), Lens Corrections, Transform (+ Upright), Effects,
-/// Calibration, Negative, and the pinned Undo / Redo / Reset All action bar.
+/// Native Develop Adjustments Panel (`adjustments`, immediately left of the
+/// 36 pt right icon rail) matching `src/app/shell/workspace.rs:2480-2599`:
+/// - Pinned top Scope card (`Tone.well` rounded card): Histogram + optional
+///   Vectorscope stacked inside the same card with right-click context menu
+///   (`Show Histogram` / `Show Vectorscope`).
+/// - Scrollable 11 adjustment panels using native macOS controls (segmented
+///   `Picker`, menu `Picker`, `.bordered`/`.borderedProminent` buttons, native
+///   switches/checkboxes) plus specialized photography widgets (Histogram,
+///   Vectorscope, Tone Curve, Color Grading wheels, bipolar Develop sliders).
+/// - NO bottom `Undo / Redo / Reset` footer (those live in the Develop Photo
+///   Toolbar directly below the photo, 1:1 with `egui`).
 struct DevelopInspectorView: View {
     let runtime: AppRuntime
     @Bindable var model: DevelopInspectorModel
@@ -57,76 +68,13 @@ struct DevelopInspectorView: View {
     var body: some View {
         let insp = model.inspector
         VStack(spacing: 0) {
-            // Fixed Histogram & collapsible Vectorscope at top of inspector
-            VStack(spacing: 6) {
-                HistogramView(
-                    histogram: model.histogram,
-                    hdrEnabled: insp?.hdrEnabled ?? false,
-                    sdrPreview: insp?.sdrPreview ?? false
-                )
+            // Pinned Scope Card (`Tone.well` rounded card, `workspace.rs:2480-2563`)
+            scopeCard(insp)
+                .padding(.horizontal, 10)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
 
-                // Collapsible Vectorscope
-                VStack(spacing: 0) {
-                    Button {
-                        model.vectorscopeExpanded.toggle()
-                        runtime.dispatchCommand([
-                            "type": "set_vectorscope_shown",
-                            "shown": model.vectorscopeExpanded,
-                        ])
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: model.vectorscopeExpanded ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 8, weight: .bold))
-                                .foregroundStyle(DesignTokens.color(DesignTokens.Tone.muted))
-                            Text("Vectorscope")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(DesignTokens.color(DesignTokens.Tone.soft))
-                            Spacer()
-                            Text("Rec. 709")
-                                .font(.system(size: 9))
-                                .foregroundStyle(DesignTokens.color(DesignTokens.Tone.faint))
-                        }
-                        .padding(.horizontal, 8)
-                        .frame(height: 22)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5)
-                                .fill(DesignTokens.color(DesignTokens.Tone.card))
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("develop.vectorscope.toggle")
-
-                    if model.vectorscopeExpanded {
-                        ZStack {
-                            DesignTokens.color(DesignTokens.Tone.deep)
-                            if let cg = model.vectorscopeImage {
-                                Image(decorative: cg, scale: 1.0)
-                                    .interpolation(.high)
-                                    .resizable()
-                                    .aspectRatio(1, contentMode: .fit)
-                                    .padding(6)
-                            } else {
-                                Text("Measuring scope…")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(DesignTokens.color(DesignTokens.Tone.muted))
-                            }
-                        }
-                        .frame(height: 156)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(DesignTokens.color(DesignTokens.Tone.outline), lineWidth: 1)
-                        )
-                        .padding(.top, 4)
-                    }
-                }
-            }
-            .padding(10)
-            .background(DesignTokens.color(DesignTokens.Tone.panel))
-
-            Divider().overlay(DesignTokens.color(DesignTokens.Tone.outline))
-
-            // Scrollable Adjustment Cards
+            // Scrollable Adjustment Sections
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(spacing: 8) {
                     if let insp {
@@ -144,46 +92,96 @@ struct DevelopInspectorView: View {
                     } else {
                         Text("Open a photograph to edit")
                             .font(.system(size: 12))
-                            .foregroundStyle(DesignTokens.color(DesignTokens.Tone.muted))
+                            .foregroundStyle(.secondary)
                             .padding(.top, 40)
                     }
                 }
-                .padding(10)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
             }
-
-            Divider().overlay(DesignTokens.color(DesignTokens.Tone.outline))
-
-            // Bottom pinned Undo / Redo / Reset All bar
-            HStack(spacing: 6) {
-                Button("Undo") { runtime.undo() }
-                    .buttonStyle(StudioSwiftUIButtonStyle(primary: false, compact: true))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 26)
-                    .disabled(!(insp?.canUndo ?? false))
-                    .opacity((insp?.canUndo ?? false) ? 1.0 : 0.45)
-                    .accessibilityIdentifier("develop.undo")
-
-                Button("Redo") { runtime.redo() }
-                    .buttonStyle(StudioSwiftUIButtonStyle(primary: false, compact: true))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 26)
-                    .disabled(!(insp?.canRedo ?? false))
-                    .opacity((insp?.canRedo ?? false) ? 1.0 : 0.45)
-                    .accessibilityIdentifier("develop.redo")
-
-                Button("Reset") {
-                    runtime.dispatchCommand(["type": "reset_all"])
-                }
-                .buttonStyle(StudioSwiftUIButtonStyle(primary: false, compact: true))
-                .frame(width: 64, height: 26)
-                .accessibilityIdentifier("develop.resetAll")
-            }
-            .padding(10)
-            .background(DesignTokens.color(DesignTokens.Tone.bar))
         }
-        .background(DesignTokens.color(DesignTokens.Tone.panel))
+        .background(DesignTokens.color(DesignTokens.Tone.window))
         .onChange(of: model.toneCurveExpanded) { _, shown in
             runtime.dispatchCommand(["type": "set_curve_histogram_shown", "shown": shown])
+        }
+    }
+
+    // MARK: - Pinned Scope Card (Histogram + Optional Vectorscope)
+
+    @ViewBuilder
+    private func scopeCard(_ insp: DevelopInspectorSnapshot?) -> some View {
+        if !model.histogramShown && !model.vectorscopeExpanded {
+            // Empty band when both scopes are hidden (`workspace.rs:2550-2563`)
+            Color.clear
+                .frame(maxWidth: .infinity)
+                .frame(height: 26)
+                .contentShape(Rectangle())
+                .help("Right-click to show the histogram or vectorscope")
+                .contextMenu { scopeMenuItems }
+                .accessibilityIdentifier("develop.scopes.hiddenBand")
+        } else {
+            VStack(spacing: 12) {
+                if model.histogramShown {
+                    HistogramView(
+                        histogram: model.histogram,
+                        hdrEnabled: insp?.hdrEnabled ?? false,
+                        sdrPreview: insp?.sdrPreview ?? false
+                    )
+                }
+
+                if model.vectorscopeExpanded {
+                    ZStack {
+                        DesignTokens.color(DesignTokens.Tone.well)
+                        if let cg = model.vectorscopeImage {
+                            Image(decorative: cg, scale: 1.0)
+                                .interpolation(.high)
+                                .resizable()
+                                .aspectRatio(1, contentMode: .fit)
+                                .padding(4)
+                        } else {
+                            Text("Measuring scope…")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(height: 156)
+                    .accessibilityIdentifier("develop.vectorscope.canvas")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: DesignTokens.Radius.card)
+                    .fill(DesignTokens.color(DesignTokens.Tone.well))
+            )
+            .contextMenu { scopeMenuItems }
+            .accessibilityIdentifier("develop.scopes.card")
+        }
+    }
+
+    @ViewBuilder
+    private var scopeMenuItems: some View {
+        Button {
+            model.histogramShown.toggle()
+        } label: {
+            if model.histogramShown {
+                Label("Show Histogram", systemImage: "checkmark")
+            } else {
+                Text("Show Histogram")
+            }
+        }
+        Button {
+            model.vectorscopeExpanded.toggle()
+            runtime.dispatchCommand([
+                "type": "set_vectorscope_shown",
+                "shown": model.vectorscopeExpanded,
+            ])
+        } label: {
+            if model.vectorscopeExpanded {
+                Label("Show Vectorscope", systemImage: "checkmark")
+            } else {
+                Text("Show Vectorscope")
+            }
         }
     }
 
@@ -199,123 +197,128 @@ struct DevelopInspectorView: View {
                 runtime.dispatchCommand(["type": "reset_panel", "panel": "basic"])
             }
         ) {
-            // Treatment: Color | Black & White
-            HStack(spacing: 6) {
+            // Treatment: native segmented control (Color | B&W)
+            HStack(spacing: 8) {
                 Text("Treatment")
                     .font(.system(size: 11))
-                    .foregroundStyle(DesignTokens.color(DesignTokens.Tone.muted))
+                    .foregroundStyle(.secondary)
                 Spacer()
-                HStack(spacing: 2) {
-                    segmentButton("Color", active: insp.treatment == "color") {
-                        runtime.dispatchCommand(["type": "set_treatment", "treatment": "color"])
+                Picker("Treatment", selection: Binding(
+                    get: { insp.treatment },
+                    set: { next in
+                        runtime.dispatchCommand(["type": "set_treatment", "treatment": next])
                     }
-                    segmentButton("B&W", active: insp.treatment == "bw") {
-                        runtime.dispatchCommand(["type": "set_treatment", "treatment": "bw"])
-                    }
+                )) {
+                    Text("Color").tag("color")
+                    Text("B&W").tag("bw")
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(width: 128)
             }
 
-            // Camera Profile dropdown
-            HStack(spacing: 6) {
+            // Camera Profile native pop-up menu
+            HStack(spacing: 8) {
                 Text("Profile")
                     .font(.system(size: 11))
-                    .foregroundStyle(DesignTokens.color(DesignTokens.Tone.muted))
+                    .foregroundStyle(.secondary)
                 Spacer()
-                Menu {
+                Menu(insp.profileName.isEmpty ? "Default" : insp.profileName) {
                     ForEach(insp.profiles) { prof in
                         Button {
                             var payload: [String: Any] = ["type": "set_profile"]
                             if let idx = prof.index { payload["index"] = idx }
                             runtime.dispatchCommand(payload)
                         } label: {
-                            HStack {
+                            if prof.selected {
+                                Label(prof.name, systemImage: "checkmark")
+                            } else {
                                 Text(prof.name)
-                                if prof.selected { Image(systemName: "checkmark") }
                             }
                         }
                     }
-                } label: {
-                    dropdownPill(insp.profileName.isEmpty ? "Default" : insp.profileName)
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+                .controlSize(.small)
+                .frame(maxWidth: 180, alignment: .trailing)
                 .accessibilityIdentifier("develop.basic.profile")
             }
 
-            // HDR Toggle + Preview for SDR
+            // HDR Toggle + Preview for SDR + Auto
             HStack(spacing: 6) {
-                Button {
-                    runtime.dispatchCommand(["type": "set_hdr_enabled", "enabled": !insp.hdrEnabled])
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "sun.max.fill")
-                            .font(.system(size: 10))
-                        Text("HDR")
-                            .font(.system(size: 11, weight: .semibold))
+                Toggle(isOn: Binding(
+                    get: { insp.hdrEnabled },
+                    set: { on in
+                        runtime.dispatchCommand(["type": "set_hdr_enabled", "enabled": on])
                     }
-                    .padding(.horizontal, 10)
-                    .frame(height: 24)
+                )) {
+                    Label("HDR", systemImage: "sun.max.fill")
                 }
-                .buttonStyle(StudioSwiftUIButtonStyle(primary: insp.hdrEnabled, compact: true))
+                .toggleStyle(.button)
+                .controlSize(.small)
                 .accessibilityIdentifier("develop.basic.hdr")
 
                 if insp.hdrEnabled {
-                    Toggle("Preview for SDR", isOn: Binding(
+                    Toggle("SDR", isOn: Binding(
                         get: { insp.sdrPreview },
                         set: { runtime.setSdrPreview($0) }
                     ))
                     .toggleStyle(.checkbox)
-                    .font(.system(size: 11))
-                    .foregroundStyle(DesignTokens.color(DesignTokens.Tone.text))
+                    .controlSize(.small)
+                    .help("Preview for SDR display")
                     .accessibilityIdentifier("develop.basic.sdrPreview")
                 }
 
                 Spacer()
 
-                Button {
-                    runtime.dispatchCommand(["type": "auto_tone"])
-                } label: {
-                    Text(insp.autoRunning ? "Auto…" : "Auto")
-                        .font(.system(size: 11, weight: .medium))
-                        .padding(.horizontal, 10)
-                        .frame(height: 24)
+                if insp.autoInEffect {
+                    Button(insp.autoRunning ? "Auto…" : "Auto") {
+                        runtime.dispatchCommand(["type": "auto_tone"])
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(insp.autoRunning)
+                    .accessibilityIdentifier("develop.basic.auto")
+                } else {
+                    Button(insp.autoRunning ? "Auto…" : "Auto") {
+                        runtime.dispatchCommand(["type": "auto_tone"])
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(insp.autoRunning)
+                    .accessibilityIdentifier("develop.basic.auto")
                 }
-                .buttonStyle(StudioSwiftUIButtonStyle(primary: insp.autoInEffect, compact: true))
-                .disabled(insp.autoRunning)
-                .accessibilityIdentifier("develop.basic.auto")
             }
 
             if insp.hdrEnabled && !insp.hdrNote.isEmpty {
                 Text(insp.hdrNote)
                     .font(.system(size: 10))
-                    .foregroundStyle(DesignTokens.color(DesignTokens.Tone.secondary))
+                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Divider().overlay(DesignTokens.color(DesignTokens.Tone.outline))
+            Divider()
 
-            // White Balance Preset + Temp/Tint
-            HStack(spacing: 6) {
+            // White Balance Preset native pop-up menu
+            HStack(spacing: 8) {
                 Text("WB")
                     .font(.system(size: 11))
-                    .foregroundStyle(DesignTokens.color(DesignTokens.Tone.muted))
+                    .foregroundStyle(.secondary)
                 Spacer()
-                Menu {
-                    ForEach(insp.whiteBalancePresets, id: \.self) { preset in
-                        Button {
-                            runtime.dispatchCommand(["type": "set_white_balance_preset", "preset": preset])
-                        } label: {
-                            HStack {
-                                Text(preset)
-                                if preset == insp.whiteBalancePreset { Image(systemName: "checkmark") }
-                            }
-                        }
+                Picker("WB", selection: Binding(
+                    get: { insp.whiteBalancePreset },
+                    set: { preset in
+                        runtime.dispatchCommand(["type": "set_white_balance_preset", "preset": preset])
                     }
-                } label: {
-                    dropdownPill(insp.whiteBalancePreset)
+                )) {
+                    ForEach(insp.whiteBalancePresets, id: \.self) { preset in
+                        Text(preset).tag(preset)
+                    }
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(maxWidth: 160)
                 .accessibilityIdentifier("develop.basic.wbPreset")
             }
 
@@ -351,13 +354,17 @@ struct DevelopInspectorView: View {
                 runtime.dispatchCommand(["type": "reset_panel", "panel": "tone_curve"])
             }
         ) {
-            HStack(spacing: 4) {
-                ForEach([("rgb", "RGB"), ("r", "Red"), ("g", "Green"), ("b", "Blue")], id: \.0) { ch, label in
-                    segmentButton(label, active: curveChannel == ch) {
-                        curveChannel = ch
-                    }
+            HStack(spacing: 6) {
+                Picker("Channel", selection: $curveChannel) {
+                    Text("RGB").tag("rgb")
+                    Text("Red").tag("r")
+                    Text("Green").tag("g")
+                    Text("Blue").tag("b")
                 }
-                Spacer()
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+
                 Button("Linear") {
                     runtime.dispatchCommand([
                         "type": "set_tone_curve_points",
@@ -365,9 +372,8 @@ struct DevelopInspectorView: View {
                         "points": [[Float(0), Float(0)], [Float(1), Float(1)]],
                     ])
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(DesignTokens.color(DesignTokens.Tone.secondary))
+                .buttonStyle(.borderless)
+                .controlSize(.small)
             }
 
             ToneCurveCanvas(
@@ -406,13 +412,13 @@ struct DevelopInspectorView: View {
                 HStack {
                     Text("8-Channel Monochrome Mix")
                         .font(.system(size: 11))
-                        .foregroundStyle(DesignTokens.color(DesignTokens.Tone.muted))
+                        .foregroundStyle(.secondary)
                     Spacer()
                     Button("Auto") {
                         runtime.dispatchCommand(["type": "auto_black_white_mix"])
                     }
-                    .buttonStyle(StudioSwiftUIButtonStyle(primary: false, compact: true))
-                    .frame(width: 48, height: 22)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
                 ForEach(insp.hslBands) { band in
                     let paramName = "band\(band.index + 1).gray"
@@ -437,11 +443,15 @@ struct DevelopInspectorView: View {
                     )
                 }
             } else {
-                HStack(spacing: 4) {
-                    segmentButton("Hue", active: mixerTab == "hue") { mixerTab = "hue" }
-                    segmentButton("Saturation", active: mixerTab == "sat") { mixerTab = "sat" }
-                    segmentButton("Luminance", active: mixerTab == "lum") { mixerTab = "lum" }
+                Picker("Channel", selection: $mixerTab) {
+                    Text("Hue").tag("hue")
+                    Text("Saturation").tag("sat")
+                    Text("Luminance").tag("lum")
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+
                 ForEach(insp.hslBands) { band in
                     let current: Float = switch mixerTab {
                     case "sat": band.saturation
@@ -480,10 +490,11 @@ struct DevelopInspectorView: View {
         let safeIdx = min(activeSwatchIndex, max(pc.swatches.count - 1, 0))
         let swatch = pc.swatches.indices.contains(safeIdx) ? pc.swatches[safeIdx] : nil
 
+        // Point Color shares `Panel::ColorMixer` switch in `rawmakase-model`.
         return CollapsibleInspectorCard(
             title: "Point Color",
             panelKey: "point_color",
-            panelEnabled: insp.panelSwitches["point_color"] ?? true,
+            panelEnabled: insp.panelSwitches["color_mixer"] ?? true,
             expanded: $model.pointColorExpanded,
             onTogglePanel: { on in
                 runtime.dispatchCommand(["type": "set_panel_enabled", "panel": "point_color", "enabled": on])
@@ -504,7 +515,7 @@ struct DevelopInspectorView: View {
                             .overlay(
                                 Circle()
                                     .stroke(
-                                        safeIdx == sw.index ? DesignTokens.color(DesignTokens.Tone.bright) : DesignTokens.color(DesignTokens.Tone.outlineStrong),
+                                        safeIdx == sw.index ? Color.white : DesignTokens.color(DesignTokens.Tone.outlineStrong),
                                         lineWidth: safeIdx == sw.index ? 2 : 1
                                     )
                             )
@@ -518,10 +529,9 @@ struct DevelopInspectorView: View {
                         activeSwatchIndex = pc.swatches.count
                     } label: {
                         Image(systemName: "plus.circle")
-                            .font(.system(size: 16))
-                            .foregroundStyle(DesignTokens.color(DesignTokens.Tone.soft))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
                     .help("Add Swatch")
                 }
 
@@ -532,10 +542,9 @@ struct DevelopInspectorView: View {
                         runtime.dispatchCommand(["type": "delete_point_color_swatch", "index": sw.index])
                     } label: {
                         Image(systemName: "trash")
-                            .font(.system(size: 11))
-                            .foregroundStyle(DesignTokens.color(DesignTokens.Tone.muted))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
                     .help("Remove Swatch")
                 }
             }
@@ -660,12 +669,11 @@ struct DevelopInspectorView: View {
                     }
                 ))
                 .toggleStyle(.checkbox)
-                .font(.system(size: 11))
-                .foregroundStyle(DesignTokens.color(DesignTokens.Tone.text))
+                .controlSize(.small)
             } else {
                 Text("Add a swatch to target a specific color")
                     .font(.system(size: 11))
-                    .foregroundStyle(DesignTokens.color(DesignTokens.Tone.muted))
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -693,12 +701,15 @@ struct DevelopInspectorView: View {
                 runtime.dispatchCommand(["type": "reset_panel", "panel": "color_grading"])
             }
         ) {
-            HStack(spacing: 3) {
-                segmentButton("Shadows", active: gradingTab == "shadows") { gradingTab = "shadows" }
-                segmentButton("Midtones", active: gradingTab == "midtones") { gradingTab = "midtones" }
-                segmentButton("Highlights", active: gradingTab == "highlights") { gradingTab = "highlights" }
-                segmentButton("Global", active: gradingTab == "global") { gradingTab = "global" }
+            Picker("Region", selection: $gradingTab) {
+                Text("Shadows").tag("shadows")
+                Text("Midtones").tag("midtones")
+                Text("Highlights").tag("highlights")
+                Text("Global").tag("global")
             }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
 
             ColorWheelControl(
                 runtime: runtime,
@@ -770,12 +781,11 @@ struct DevelopInspectorView: View {
                     }
                 ))
                 .toggleStyle(.checkbox)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(DesignTokens.color(DesignTokens.Tone.text))
+                .controlSize(.small)
                 Spacer()
                 Text(insp.aiDenoiseStatus)
                     .font(.system(size: 10))
-                    .foregroundStyle(DesignTokens.color(DesignTokens.Tone.secondary))
+                    .foregroundStyle(.secondary)
             }
 
             ForEach(Array(insp.detail.enumerated()), id: \.element.id) { idx, spec in
@@ -811,8 +821,7 @@ struct DevelopInspectorView: View {
                 }
             ))
             .toggleStyle(.checkbox)
-            .font(.system(size: 11))
-            .foregroundStyle(DesignTokens.color(DesignTokens.Tone.text))
+            .controlSize(.small)
 
             Toggle("Remove Chromatic Aberration", isOn: Binding(
                 get: { insp.lensCaEnabled },
@@ -821,8 +830,7 @@ struct DevelopInspectorView: View {
                 }
             ))
             .toggleStyle(.checkbox)
-            .font(.system(size: 11))
-            .foregroundStyle(DesignTokens.color(DesignTokens.Tone.text))
+            .controlSize(.small)
 
             ForEach(Array(insp.lensCorrections.enumerated()), id: \.element.id) { idx, spec in
                 StudioDevelopSlider(runtime: runtime, spec: spec, gestureSlot: UInt64(800 + idx))
@@ -846,13 +854,21 @@ struct DevelopInspectorView: View {
             }
         ) {
             groupSubheading("UPRIGHT")
-            HStack(spacing: 3) {
-                ForEach([("off", "Off"), ("auto", "Auto"), ("level", "Level"), ("vertical", "Vert"), ("full", "Full")], id: \.0) { mode, label in
-                    segmentButton(label, active: insp.uprightMode == mode) {
-                        runtime.dispatchCommand(["type": "set_upright_mode", "mode": mode])
-                    }
+            Picker("Upright", selection: Binding(
+                get: { insp.uprightMode },
+                set: { mode in
+                    runtime.dispatchCommand(["type": "set_upright_mode", "mode": mode])
                 }
+            )) {
+                Text("Off").tag("off")
+                Text("Auto").tag("auto")
+                Text("Level").tag("level")
+                Text("Vert").tag("vertical")
+                Text("Full").tag("full")
             }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
 
             Toggle("Constrain Crop", isOn: Binding(
                 get: { insp.constrainCrop },
@@ -861,8 +877,7 @@ struct DevelopInspectorView: View {
                 }
             ))
             .toggleStyle(.checkbox)
-            .font(.system(size: 11))
-            .foregroundStyle(DesignTokens.color(DesignTokens.Tone.text))
+            .controlSize(.small)
 
             ForEach(Array(insp.transform.enumerated()), id: \.element.id) { idx, spec in
                 StudioDevelopSlider(runtime: runtime, spec: spec, gestureSlot: UInt64(900 + idx))
@@ -885,18 +900,25 @@ struct DevelopInspectorView: View {
                 runtime.dispatchCommand(["type": "reset_panel", "panel": "effects"])
             }
         ) {
-            HStack {
+            HStack(spacing: 8) {
                 Text("Style")
                     .font(.system(size: 11))
-                    .foregroundStyle(DesignTokens.color(DesignTokens.Tone.muted))
+                    .foregroundStyle(.secondary)
                 Spacer()
-                HStack(spacing: 3) {
-                    ForEach([("highlight_priority", "Highlight"), ("color_priority", "Color"), ("paint_overlay", "Overlay")], id: \.0) { st, label in
-                        segmentButton(label, active: insp.vignetteStyle == st) {
-                            runtime.dispatchCommand(["type": "set_vignette_style", "style": st])
-                        }
+                Picker("Style", selection: Binding(
+                    get: { insp.vignetteStyle },
+                    set: { st in
+                        runtime.dispatchCommand(["type": "set_vignette_style", "style": st])
                     }
+                )) {
+                    Text("Highlight").tag("highlight_priority")
+                    Text("Color").tag("color_priority")
+                    Text("Overlay").tag("paint_overlay")
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(width: 196)
             }
 
             ForEach(Array(insp.effects.enumerated()), id: \.element.id) { idx, spec in
@@ -944,29 +966,29 @@ struct DevelopInspectorView: View {
                 runtime.dispatchCommand(["type": "reset_panel", "panel": "negative"])
             }
         ) {
-            HStack(spacing: 6) {
-                HStack(spacing: 3) {
-                    segmentButton("Color Film", active: insp.negativeFilmType == "color") {
+            HStack(spacing: 8) {
+                Picker("Film", selection: Binding(
+                    get: { insp.negativeFilmType },
+                    set: { film in
                         runtime.dispatchCommand([
                             "type": "set_negative_enabled",
                             "enabled": true,
-                            "film": "color",
+                            "film": film,
                         ])
                     }
-                    segmentButton("B&W Film", active: insp.negativeFilmType == "bw") {
-                        runtime.dispatchCommand([
-                            "type": "set_negative_enabled",
-                            "enabled": true,
-                            "film": "bw",
-                        ])
-                    }
+                )) {
+                    Text("Color Film").tag("color")
+                    Text("B&W Film").tag("bw")
                 }
-                Spacer()
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+
                 Button("Auto") {
                     runtime.dispatchCommand(["type": "auto_negative"])
                 }
-                .buttonStyle(StudioSwiftUIButtonStyle(primary: false, compact: true))
-                .frame(width: 48, height: 22)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
 
             ForEach(Array(insp.negative.enumerated()), id: \.element.id) { idx, spec in
@@ -980,41 +1002,7 @@ struct DevelopInspectorView: View {
     private func groupSubheading(_ text: String) -> some View {
         Text(text)
             .font(.system(size: 9, weight: .semibold))
-            .foregroundStyle(DesignTokens.color(DesignTokens.Tone.faint))
+            .foregroundStyle(.secondary)
             .padding(.top, 2)
-    }
-
-    private func segmentButton(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 10, weight: .medium))
-                .padding(.horizontal, 7)
-                .frame(height: 22)
-                .background(
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(active ? DesignTokens.color(DesignTokens.accent) : DesignTokens.color(DesignTokens.Tone.field))
-                )
-                .foregroundStyle(
-                    active ? DesignTokens.color(DesignTokens.Tone.bright) : DesignTokens.color(DesignTokens.Tone.secondary)
-                )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func dropdownPill(_ title: String) -> some View {
-        Text(title)
-            .font(.system(size: 11))
-            .foregroundStyle(DesignTokens.color(DesignTokens.Tone.strong))
-            .lineLimit(1)
-            .padding(.horizontal, 8)
-            .frame(height: 22)
-            .background(
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(DesignTokens.color(DesignTokens.Tone.field))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4)
-                            .stroke(DesignTokens.color(DesignTokens.Tone.outline), lineWidth: 1)
-                    )
-            )
     }
 }

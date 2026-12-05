@@ -140,9 +140,17 @@ pub struct PreviewCoordinator {
     pub scope_frame: Option<crate::app::develop::vectorscope::Frame>,
     pub vectorscope_shown: bool,
     pub vectorscope_revision: u64,
+    last_vectorscope_attempt: u64,
     pub curve_histogram_shown: bool,
     hdr_histogram_settled: bool,
     curve_histogram_settled: bool,
+    /// Transient Point Color "Visualize Range" swatch index (view-only: never
+    /// written into `Document::edit` or catalog thumbnails).
+    pub visualized_point_color: Option<usize>,
+    /// Transient clipping overlay (shadow/highlight warnings, toggled via `J`).
+    pub clipping: crate::rendered::ClipOverlay,
+    /// Transient Before-only comparison view (toggled via `\`).
+    pub before_only: bool,
     pub status: String,
     pub failed: bool,
     pub zoom: Zoom,
@@ -188,9 +196,13 @@ impl Default for PreviewCoordinator {
             scope_frame: None,
             vectorscope_shown: false,
             vectorscope_revision: 0,
+            last_vectorscope_attempt: 0,
             curve_histogram_shown: false,
             hdr_histogram_settled: false,
             curve_histogram_settled: false,
+            visualized_point_color: None,
+            clipping: crate::rendered::ClipOverlay::NONE,
+            before_only: false,
             status: String::new(),
             failed: false,
             zoom: Zoom::default(),
@@ -283,13 +295,15 @@ impl PreviewCoordinator {
         self.histogram = Histogram::EMPTY;
         self.histogram_revision = self.histogram_revision.wrapping_add(1);
         self.scope_frame = None;
+        self.last_vectorscope_attempt = 0;
         self.vectorscope_revision = self.vectorscope_revision.wrapping_add(1);
+        self.visualized_point_color = None;
+        self.before_only = false;
         self.status.clear();
         self.failed = false;
         self.whole_surface = None;
         self.region_surface = None;
         self.embedded = None;
-        self.zoom.fit();
         self.surface_revision = self.surface_revision.wrapping_add(1);
     }
 
@@ -655,8 +669,64 @@ impl AppCore {
         driver::load_raw(&mut HeadlessHost(self), path, photo)
     }
 
-    /// Updates viewport logical/pixel size for headless Develop rendering and
-    /// schedules a re-render if an image is open and fit edge grew.
+    /// Whether the shared Develop / Library Loupe Metal viewport is currently active.
+    pub fn is_loupe_viewport_active(&self) -> bool {
+        self.module == Module::Develop
+            || (self.module == Module::Library
+                && self.library.as_ref().is_some_and(|l| l.loupe_open()))
+    }
+
+    /// The photo `step` photos from `id` in the filmstrip that Develop can
+    /// open, passing over photos it cannot (offline without an editable
+    /// preview, unsupported HDR/animated/CMYK). With none in that direction,
+    /// returns the first neighbour so opening it reports why it can't be opened.
+    pub fn develop_step_core(&self, id: PhotoId, step: i32) -> Option<PhotoId> {
+        let library = self.library.as_ref()?;
+        let first = library.navigate(id, step)?;
+        let mut at = first;
+        loop {
+            let photo = library.photo(at)?;
+            let online = photo.path.is_file();
+            if at == id
+                || ((online || library.editable_preview(at).is_some())
+                    && library.develop_from(photo, online).is_ok())
+            {
+                return Some(at);
+            }
+            match library.navigate(at, step) {
+                Some(next) if next != at => at = next,
+                _ => return Some(first),
+            }
+        }
+    }
+
+    /// Steps to the next/previous openable photo in Develop without moving the
+    /// Library selection unless the photo load actually starts.
+    pub fn navigate_develop_headless(&mut self, step: i32) -> bool {
+        let Some(id) = self.document.catalog_photo else {
+            return false;
+        };
+        let Some(next) = self.develop_step_core(id, step) else {
+            return false;
+        };
+        self.open_catalog_photo_headless(next)
+    }
+
+    /// Sets transient Point Color "Visualize Range" view state without
+    /// modifying `Document::edit`, History, dirty state, or catalog thumbnails.
+    pub fn set_visualized_point_color_headless(&mut self, index: Option<usize>) {
+        let valid = index.filter(|&i| i < self.document.edit.recipe().point_colors.len());
+        if self.preview.visualized_point_color == valid {
+            return;
+        }
+        self.preview.visualized_point_color = valid;
+        if self.is_loupe_viewport_active() && self.document.full().is_some() {
+            self.schedule_headless(false);
+        }
+    }
+
+    /// Updates viewport logical/pixel size for headless Develop / Library Loupe
+    /// rendering and schedules a re-render if an image is open.
     pub fn set_viewport_size_headless(&mut self, width: f32, height: f32) {
         let next = [width.max(1.0), height.max(1.0)];
         if (self.preview.viewport_size[0] - next[0]).abs() < 1.0
@@ -665,7 +735,7 @@ impl AppCore {
             return;
         }
         self.preview.viewport_size = next;
-        if self.module == Module::Develop && self.document.full().is_some() {
+        if self.is_loupe_viewport_active() && self.document.full().is_some() {
             self.schedule_headless(false);
         }
     }
@@ -676,7 +746,7 @@ impl AppCore {
     pub fn set_hdr_display_headless(&mut self, current: f32, potential: f32) {
         self.preview.hdr_headroom = current.max(1.0);
         self.preview.hdr_potential = potential.max(1.0);
-        if self.module != Module::Develop || self.document.full().is_none() {
+        if !self.is_loupe_viewport_active() || self.document.full().is_none() {
             return;
         }
         let next_hdr = self.preview.hdr_headroom_due(self.document.edit.recipe());
@@ -695,16 +765,47 @@ impl AppCore {
         let Some(image) = self.document.full().cloned() else {
             return;
         };
-        let mut recipe = self.document.edit.recipe().clone();
+        let mut recipe = if self.preview.before_only {
+            let before = self.document.before.clone().unwrap_or_else(|| {
+                self.photo_defaults_core()
+                    .map(|d| d.recipe)
+                    .unwrap_or_default()
+            });
+            crate::edit_session::before_after::framed_like(before, self.document.edit.recipe())
+        } else {
+            self.document.edit.recipe().clone()
+        };
         if !recipe.panels.all_on() {
             recipe = recipe.as_rendered().into_owned();
         }
+        // Apply transient Point Color Visualize Range ONLY to the cloned render
+        // recipe — never to Document::edit — and suppress thumbnail updates
+        // while visualizing so catalog thumbnails never capture the matte.
+        let visualizing_point_color = if !self.preview.before_only
+            && let Some(idx) = self.preview.visualized_point_color
+            && let Some(sw) = recipe.point_colors.get_mut(idx)
+        {
+            sw.view = crate::model::point_color::SwatchView::VisualizeRange;
+            true
+        } else {
+            false
+        };
         let geometry = Geometry::new(&image, &recipe, 0);
         self.preview.frame_size = [geometry.width, geometry.height];
-        let max_edge = (self.preview.viewport_size[0]
-            .max(self.preview.viewport_size[1])
-            .ceil() as u32)
-            .clamp(256, 4096);
+        let fit_edge = crate::develop::quality::fit_edge(
+            geometry.width,
+            geometry.height,
+            [
+                self.preview.viewport_size[0].ceil() as u32,
+                self.preview.viewport_size[1].ceil() as u32,
+            ],
+        );
+        let max_edge = if self.preview.zoom.on && self.preview.zoom.level < 1.0 {
+            ((geometry.width.max(geometry.height) as f32 * self.preview.zoom.level).round() as u32)
+                .clamp(256, 4096)
+        } else {
+            fit_edge.clamp(256, 4096)
+        };
         // Only render a 1:1 region once a whole-photo base exists so the
         // viewport always has a fitted base layer underneath.
         let region = if self.preview.whole_surface.is_some() {
@@ -750,6 +851,7 @@ impl AppCore {
             Some(r) => TextureMode::Region(r),
             None => TextureMode::Whole,
         };
+        let alt_view = visualizing_point_color || self.preview.before_only;
         let (id, cancel) = self.preview.start(
             let_finish,
             Pending {
@@ -759,11 +861,14 @@ impl AppCore {
                 frame: [geometry.width, geometry.height],
                 crop: geometry.crop(),
                 ai: rendered_ai,
-                alt_view: false,
+                alt_view,
             },
         );
-        let thumbnail =
-            region.is_none() && self.library.is_some() && self.document.catalog_photo.is_some();
+        let thumbnail = !alt_view
+            && !self.preview.clipping.any()
+            && region.is_none()
+            && self.library.is_some()
+            && self.document.catalog_photo.is_some();
         let replaced = self.renderer.submit(RenderJob {
             pane: Pane::After,
             max_edge,
@@ -773,7 +878,7 @@ impl AppCore {
             recipe: recipe.clone(),
             region,
             monitor: self.preview.monitor_profile.clone(),
-            clipping: Default::default(),
+            clipping: self.preview.clipping,
             navigator: false,
             thumbnail,
             samples: false,
@@ -817,28 +922,40 @@ impl AppCore {
             self.preview.last_region = None;
         }
         self.preview.surface_revision = self.preview.surface_revision.wrapping_add(1);
-        if self.module == Module::Develop && self.document.full().is_some() {
+        if self.is_loupe_viewport_active() && self.document.full().is_some() {
             self.schedule_headless(false);
         }
     }
 
     /// Toggles between Fit and the remembered zoom level (default 100%).
+    /// When `anchor_norm` (viewport-normalized `[0..1, 0..1]` top-left origin)
+    /// is provided, anchors on the exact photo pixel via [`Zoom::toggle_at`],
+    /// accounting for letterboxing around the fitted photo rectangle.
     pub fn toggle_zoom_headless(&mut self, anchor_norm: Option<[f32; 2]>) {
         if self.preview.zoom.on {
             self.preview.zoom.fit();
             self.preview.region_surface = None;
             self.preview.region_rect = None;
             self.preview.last_region = None;
+        } else if let Some([ax, ay]) = anchor_norm {
+            let vp = self.preview.viewport_size;
+            let area = crate::app::image_buffer::Rect2::from_min_size([0.0, 0.0], vp);
+            let frame = [
+                self.preview.frame_size[0].max(1) as f32,
+                self.preview.frame_size[1].max(1) as f32,
+            ];
+            let rect = self.preview.zoom.photo_rect(area, frame, 1.0);
+            let pos = [
+                (ax.clamp(0.0, 1.0) * vp[0]).clamp(rect.min[0], rect.max[0]),
+                (ay.clamp(0.0, 1.0) * vp[1]).clamp(rect.min[1], rect.max[1]),
+            ];
+            self.preview.zoom.toggle_at(pos, rect, area, frame, 1.0);
         } else {
             self.preview.zoom.on = true;
-            if let Some([ax, ay]) = anchor_norm {
-                self.preview.zoom.pan = [ax.clamp(0.0, 1.0), ay.clamp(0.0, 1.0)];
-            } else {
-                self.preview.zoom.pan = [0.5, 0.5];
-            }
+            self.preview.zoom.pan = [0.5, 0.5];
         }
         self.preview.surface_revision = self.preview.surface_revision.wrapping_add(1);
-        if self.module == Module::Develop && self.document.full().is_some() {
+        if self.is_loupe_viewport_active() && self.document.full().is_some() {
             self.schedule_headless(false);
         }
     }
@@ -874,7 +991,7 @@ impl AppCore {
             self.preview.zoom.pan[1] = (self.preview.zoom.pan[1] - dy_px / frame_h).clamp(0.0, 1.0);
         }
         self.preview.surface_revision = self.preview.surface_revision.wrapping_add(1);
-        if self.module == Module::Develop && self.document.full().is_some() {
+        if self.is_loupe_viewport_active() && self.document.full().is_some() {
             let next_region = self.preview.zoom.render_region(
                 self.preview.viewport_size,
                 self.preview.frame_size[0].max(1),
@@ -884,6 +1001,25 @@ impl AppCore {
             if next_region != self.preview.last_region {
                 self.schedule_headless(false);
             }
+        }
+    }
+
+    /// Toggles shadow and highlight clipping overlays together (`J`), matching
+    /// `egui`'s `Clipping::toggle_both`.
+    pub fn toggle_clipping_headless(&mut self) {
+        let next = !self.preview.clipping.any();
+        self.preview.clipping.shadows = next;
+        self.preview.clipping.highlights = next;
+        if self.module == Module::Develop && self.document.full().is_some() {
+            self.schedule_headless(false);
+        }
+    }
+
+    /// Toggles Before-only full-frame comparison (`\`).
+    pub fn toggle_before_headless(&mut self) {
+        self.preview.before_only = !self.preview.before_only;
+        if self.module == Module::Develop && self.document.full().is_some() {
+            self.schedule_headless(false);
         }
     }
 
@@ -953,7 +1089,8 @@ impl AppCore {
         }
         if self.preview.curve_histogram_shown && !self.preview.curve_histogram_settled {
             let key = crate::app::develop::curve_histogram::Key::new(&image, &recipe, ai.as_ref());
-            if self.curve_histogram.shown(key, image.clone()).is_some() {
+            let _ = self.curve_histogram.shown(key.clone(), image.clone());
+            if self.curve_histogram.is_current(&key) {
                 self.preview.curve_histogram_settled = true;
                 self.preview.histogram_revision = self.preview.histogram_revision.wrapping_add(1);
             }
@@ -964,9 +1101,11 @@ impl AppCore {
                 None => crate::app::develop::vectorscope::Key::new(&image, &recipe, ai.as_ref()),
             };
             if let Some(measured) = self.vectorscope.shown(Some((key, image)))
-                && measured.attempt() != self.preview.vectorscope_revision
+                && measured.attempt() != self.preview.last_vectorscope_attempt
             {
-                self.preview.vectorscope_revision = measured.attempt();
+                self.preview.last_vectorscope_attempt = measured.attempt();
+                self.preview.vectorscope_revision =
+                    self.preview.vectorscope_revision.wrapping_add(1);
             }
         }
     }

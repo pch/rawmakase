@@ -4,7 +4,8 @@ import RawmakaseCore
 import SwiftUI
 
 /// Compare View (`C`): side-by-side Select vs Candidate stage rendered via
-/// `ScreenSlot::Compare` (`rm_library_screen_rgba8`).
+/// `ScreenSlot::Compare` (`rm_library_set_screen_demand` + `rm_library_screen_rgba8`)
+/// with bounded screen cache demand and native macOS toolbar buttons.
 struct LibraryCompareStageView: View {
     let runtime: AppRuntime
     var model: LibrarySidebarModel
@@ -15,6 +16,7 @@ struct LibraryCompareStageView: View {
         let selectId = snap?.compareSelectId ?? snap?.activePhotoId
         let candidateId = snap?.compareCandidateId
         let activeCandidate = snap?.compareActiveCandidate ?? false
+        let demanded: [Int64] = [selectId, candidateId].compactMap { $0 }
 
         VStack(spacing: 0) {
             HStack(spacing: 12) {
@@ -38,20 +40,22 @@ struct LibraryCompareStageView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(DesignTokens.color(DesignTokens.Tone.deep))
 
-            // Compare action strip
+            Divider()
+
+            // Native Compare action strip
             HStack(spacing: 8) {
                 Button("Swap") {
                     runtime.dispatchCommand(["type": "compare_swap"])
                 }
-                .buttonStyle(StudioSwiftUIButtonStyle(primary: false, compact: true))
-                .frame(width: 64, height: 24)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
                 .accessibilityIdentifier("library.compare.swap")
 
                 Button("Make Select") {
                     runtime.dispatchCommand(["type": "compare_make_select"])
                 }
-                .buttonStyle(StudioSwiftUIButtonStyle(primary: false, compact: true))
-                .frame(width: 96, height: 24)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
                 .accessibilityIdentifier("library.compare.makeSelect")
 
                 Spacer()
@@ -60,29 +64,39 @@ struct LibraryCompareStageView: View {
                     runtime.dispatchCommand(["type": "compare_step_candidate", "delta": -1])
                 } label: {
                     Image(systemName: "chevron.left")
-                        .frame(width: 24, height: 24)
                 }
-                .buttonStyle(StudioSwiftUIButtonStyle(primary: false, compact: true))
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Previous Candidate")
 
                 Button {
                     runtime.dispatchCommand(["type": "compare_step_candidate", "delta": 1])
                 } label: {
                     Image(systemName: "chevron.right")
-                        .frame(width: 24, height: 24)
                 }
-                .buttonStyle(StudioSwiftUIButtonStyle(primary: false, compact: true))
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Next Candidate")
 
                 Button("Done") {
                     runtime.dispatchCommand(["type": "set_library_view", "view": "grid"])
                 }
-                .buttonStyle(StudioSwiftUIButtonStyle(primary: true, compact: true))
-                .frame(width: 60, height: 24)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
             }
             .padding(.horizontal, 14)
             .frame(height: 36)
             .background(DesignTokens.color(DesignTokens.Tone.bar))
         }
-        .id(revision)
+        .onAppear {
+            runtime.setScreenDemand(slot: RM_SCREEN_SLOT_COMPARE, photoIds: demanded, edgePx: 1280)
+        }
+        .onChange(of: demanded) { _, next in
+            runtime.setScreenDemand(slot: RM_SCREEN_SLOT_COMPARE, photoIds: next, edgePx: 1280)
+        }
+        .onDisappear {
+            runtime.setScreenDemand(slot: RM_SCREEN_SLOT_COMPARE, photoIds: [], edgePx: 1280)
+        }
     }
 
     @ViewBuilder
@@ -96,11 +110,7 @@ struct LibraryCompareStageView: View {
             HStack {
                 Text(title)
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(
-                        isActive
-                            ? DesignTokens.color(DesignTokens.Tone.bright)
-                            : DesignTokens.color(DesignTokens.Tone.muted)
-                    )
+                    .foregroundStyle(isActive ? .primary : .secondary)
                 Spacer()
             }
             .padding(.horizontal, 10)
@@ -119,7 +129,7 @@ struct LibraryCompareStageView: View {
                 } else {
                     Text(photoId == nil ? "No candidate" : "Loading…")
                         .font(.system(size: 12))
-                        .foregroundStyle(DesignTokens.color(DesignTokens.Tone.muted))
+                        .foregroundStyle(.secondary)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -128,9 +138,7 @@ struct LibraryCompareStageView: View {
         .overlay(
             RoundedRectangle(cornerRadius: DesignTokens.Radius.card)
                 .stroke(
-                    isActive
-                        ? DesignTokens.color(DesignTokens.accentHover)
-                        : DesignTokens.color(DesignTokens.Tone.outline),
+                    isActive ? Color.accentColor : DesignTokens.color(DesignTokens.Tone.outline),
                     lineWidth: isActive ? 2 : 1
                 )
         )
@@ -140,7 +148,7 @@ struct LibraryCompareStageView: View {
 }
 
 /// Survey View (`N`): adaptive multi-selected photo grid rendered via
-/// `ScreenSlot::Survey` (`rm_library_screen_rgba8`).
+/// `ScreenSlot::Survey` with bounded screen demand.
 struct LibrarySurveyStageView: View {
     let runtime: AppRuntime
     var model: LibrarySidebarModel
@@ -157,7 +165,7 @@ struct LibrarySurveyStageView: View {
                 if selected.isEmpty {
                     Text("Select two or more photos to compare in Survey view")
                         .font(.system(size: 13))
-                        .foregroundStyle(DesignTokens.color(DesignTokens.Tone.muted))
+                        .foregroundStyle(.secondary)
                         .padding(.top, 80)
                 } else {
                     LazyVGrid(columns: gridCols, spacing: 12) {
@@ -181,9 +189,7 @@ struct LibrarySurveyStageView: View {
                                 .overlay(
                                     RoundedRectangle(cornerRadius: DesignTokens.Radius.card)
                                         .stroke(
-                                            isActive
-                                                ? DesignTokens.color(DesignTokens.accentHover)
-                                                : DesignTokens.color(DesignTokens.Tone.outline),
+                                            isActive ? Color.accentColor : DesignTokens.color(DesignTokens.Tone.outline),
                                             lineWidth: isActive ? 2 : 1
                                         )
                                 )
@@ -201,10 +207,10 @@ struct LibrarySurveyStageView: View {
                                     } label: {
                                         Image(systemName: "xmark.circle.fill")
                                             .font(.system(size: 15))
-                                            .foregroundStyle(DesignTokens.color(DesignTokens.Tone.strong))
+                                            .foregroundStyle(.secondary)
                                             .padding(6)
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.borderless)
                                     .help("Remove from Survey")
                                 }
                             }
@@ -216,6 +222,80 @@ struct LibrarySurveyStageView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(DesignTokens.color(DesignTokens.Tone.deep))
         }
-        .id(revision)
+        .onAppear {
+            runtime.setScreenDemand(slot: RM_SCREEN_SLOT_SURVEY, photoIds: selected, edgePx: 960)
+        }
+        .onChange(of: selected) { _, next in
+            runtime.setScreenDemand(slot: RM_SCREEN_SLOT_SURVEY, photoIds: next, edgePx: 960)
+        }
+        .onDisappear {
+            runtime.setScreenDemand(slot: RM_SCREEN_SLOT_SURVEY, photoIds: [], edgePx: 960)
+        }
+    }
+}
+
+/// Library Loupe Toolbar directly under the Loupe viewport (`workspace.rs:1797-1814`):
+/// Left: view buttons; Right: Magnifier + Zoom slider (`Fit` / `100%` / zoom %).
+struct LibraryLoupeToolbarView: View {
+    let runtime: AppRuntime
+    var model: LibrarySidebarModel
+    var zoomOn: Bool
+    var zoomLevel: Float
+    var zoomLabel: String
+
+    var body: some View {
+        let currentView = model.snapshot?.view ?? "loupe"
+        HStack(spacing: 10) {
+            Picker("View", selection: Binding(
+                get: { currentView },
+                set: { next in
+                    runtime.dispatchCommand(["type": "set_library_view", "view": next])
+                }
+            )) {
+                Image(systemName: "square.grid.2x2").tag("grid")
+                Image(systemName: "photo").tag("loupe")
+                Image(systemName: "rectangle.split.2x1").tag("compare")
+                Image(systemName: "rectangle.grid.2x2").tag("survey")
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .frame(width: 132)
+
+            Spacer()
+
+            Button {
+                runtime.dispatchCommand(["type": "toggle_zoom"])
+            } label: {
+                Image(systemName: zoomOn ? "minus.magnifyingglass" : "plus.magnifyingglass")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Toggle Zoom · Z")
+
+            Slider(
+                value: Binding(
+                    get: { zoomOn ? Double(min(max(zoomLevel, 0.25), 4.0)) : 0.0 },
+                    set: { v in
+                        runtime.dispatchCommand(["type": "set_zoom", "level": Float(v < 0.20 ? 0.0 : v)])
+                    }
+                ),
+                in: 0.0...4.0
+            )
+            .controlSize(.small)
+            .frame(width: 110)
+
+            Button(zoomLabel) {
+                runtime.dispatchCommand(["type": "toggle_zoom"])
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .font(.system(size: 11).monospacedDigit())
+            .frame(minWidth: 46)
+            .accessibilityIdentifier("library.loupe.zoomLabel")
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 36)
+        .background(DesignTokens.color(DesignTokens.Tone.deep))
     }
 }

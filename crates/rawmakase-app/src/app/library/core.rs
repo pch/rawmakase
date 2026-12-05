@@ -407,6 +407,43 @@ impl LibraryCore {
         self.compare_active_candidate = false;
         self.make_active(cand);
     }
+    /// Active photo shown in Compare view (Candidate when active, else Select).
+    pub fn compare_active_photo(&self) -> Option<PhotoId> {
+        if self.compare_active_candidate {
+            self.compare_candidate.or(self.compare_select)
+        } else {
+            self.compare_select.or(self.compare_candidate)
+        }
+    }
+    /// Applies a rating, flag, or label edit according to the current Library
+    /// view (Grid = whole selection; Loupe = active photo; Compare = active
+    /// side, with Shift advancing the Candidate; Survey = active photo).
+    pub fn edit_shown_headless(
+        &mut self,
+        edit: super::metadata::Edit,
+        advance: bool,
+    ) -> anyhow::Result<bool> {
+        match self.view {
+            View::Compare => {
+                let Some(id) = self.compare_active_photo() else {
+                    return Ok(false);
+                };
+                let changed = self.edit_metadata(id, edit, false)?.is_some();
+                if advance {
+                    self.compare_step_candidate(1);
+                }
+                Ok(changed)
+            }
+            View::Survey | View::Loupe => {
+                let Some(id) = self.selected() else {
+                    return Ok(false);
+                };
+                let changed = self.edit_metadata(id, edit, advance)?.is_some();
+                Ok(changed)
+            }
+            View::Grid => Ok(self.edit_selection(edit, advance)?.is_some()),
+        }
+    }
     /// Cycles grid cell style (0 = Compact, 1 = Expanded, 2 = Minimal; `J`).
     pub fn cycle_cell_style(&mut self) {
         self.cell_style = (self.cell_style + 1) % 3;

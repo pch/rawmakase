@@ -68,8 +68,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
             });
         }
     }) {
-        r.effects.calibration = [[0.; 2]; 3];
-        r.effects.shadow_tint = 0.;
+        rawmakase_app::app::develop::controllers::reset_panel_fields(
+            r,
+            rawmakase_app::app::develop::controllers::DevelopPanel::Calibration,
+            None,
+        );
     }
     switch.finish(r);
 }

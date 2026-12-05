@@ -7,8 +7,8 @@ public final class WelcomeView: NSView {
     public var onOpenCatalog: (() -> Void)?
     public var onNewCatalog: (() -> Void)?
 
-    public let openCatalogButton: StudioButton
-    public let newCatalogButton: StudioButton
+    public let openCatalogButton: NSButton
+    public let newCatalogButton: NSButton
 
     private let cardView: NSView = {
         let v = NSView()
@@ -59,17 +59,24 @@ public final class WelcomeView: NSView {
     }()
 
     public override init(frame frameRect: NSRect) {
-        self.openCatalogButton = StudioButton(title: "Open Catalog…", style: .primary)
-        self.newCatalogButton = StudioButton(title: "New Catalog…", style: .secondary)
+        self.openCatalogButton = NSButton(title: "Open Catalog…", target: nil, action: nil)
+        self.newCatalogButton = NSButton(title: "New Catalog…", target: nil, action: nil)
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
         layer?.backgroundColor = DesignTokens.Tone.well.cgColor
 
+        openCatalogButton.bezelStyle = .push
+        openCatalogButton.controlSize = .large
+        openCatalogButton.keyEquivalent = "\r"
+        openCatalogButton.translatesAutoresizingMaskIntoConstraints = false
         openCatalogButton.target = self
         openCatalogButton.action = #selector(handleOpenCatalog)
         openCatalogButton.setAccessibilityIdentifier("welcome.openCatalog")
 
+        newCatalogButton.bezelStyle = .push
+        newCatalogButton.controlSize = .large
+        newCatalogButton.translatesAutoresizingMaskIntoConstraints = false
         newCatalogButton.target = self
         newCatalogButton.action = #selector(handleNewCatalog)
         newCatalogButton.setAccessibilityIdentifier("welcome.newCatalog")

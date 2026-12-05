@@ -71,6 +71,10 @@ public struct DevelopSnapshot: Codable, Equatable, Sendable {
     public let zoomOn: Bool
     public let zoomLevel: Float
     public let zoomLabel: String
+    public let panX: Float
+    public let panY: Float
+    public let clippingOn: Bool
+    public let beforeOn: Bool
     public let canUndo: Bool
     public let canRedo: Bool
     public let dirty: Bool
@@ -99,6 +103,10 @@ public struct DevelopSnapshot: Codable, Equatable, Sendable {
         case zoomOn = "zoom_on"
         case zoomLevel = "zoom_level"
         case zoomLabel = "zoom_label"
+        case panX = "pan_x"
+        case panY = "pan_y"
+        case clippingOn = "clipping_on"
+        case beforeOn = "before_on"
         case canUndo = "can_undo"
         case canRedo = "can_redo"
         case dirty
@@ -120,7 +128,15 @@ public struct WorkspaceSnapshot: Codable, Equatable, Sendable {
     public let panelsLeft: Bool
     public let panelsRight: Bool
     public let panelsFilmstrip: Bool
+    public let panelsPresets: Bool
+    public let panelsAdjustments: Bool
     public let developTab: String
+    public let autoAdvance: Bool
+    public let autoSync: Bool
+    public let canPasteSettings: Bool
+    public let canPastePrevious: Bool
+    public let syncTargetCount: Int
+    public let displayDescription: String
     public let busy: Bool
     public let statusLine: String
     public let closeGuard: CloseGuardSnapshot
@@ -141,7 +157,15 @@ public struct WorkspaceSnapshot: Codable, Equatable, Sendable {
         case panelsLeft = "panels_left"
         case panelsRight = "panels_right"
         case panelsFilmstrip = "panels_filmstrip"
+        case panelsPresets = "panels_presets"
+        case panelsAdjustments = "panels_adjustments"
         case developTab = "develop_tab"
+        case autoAdvance = "auto_advance"
+        case autoSync = "auto_sync"
+        case canPasteSettings = "can_paste_settings"
+        case canPastePrevious = "can_paste_previous"
+        case syncTargetCount = "sync_target_count"
+        case displayDescription = "display_description"
         case busy
         case statusLine = "status_line"
         case closeGuard = "close_guard"

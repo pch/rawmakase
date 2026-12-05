@@ -152,36 +152,88 @@ impl ThumbnailPixelStore {
         self.thumbs.get(&photo.path).map(Arc::clone)
     }
 
-    /// Requests (or retrieves) a full screen-resolution preview for Compare /
-    /// Survey via [`LibraryCore::screen`], falling back to the cached grid
-    /// thumbnail while the worker renders.
-    pub(crate) fn get_screen_for_photo(
+    /// Replaces the bounded `ScreenPreviews` demand for `slot` (`Compare` or
+    /// `Survey`) using `begin_slot` / `get_in` / `commit_slot` (or `clear_slot`
+    /// when `photo_ids` is empty), so unused Compare/Survey previews are evicted
+    /// immediately instead of accumulating unboundedly in memory.
+    pub(crate) fn set_screen_demand(
         &mut self,
         library: &mut LibraryCore,
         slot: ScreenSlot,
+        photo_ids: &[PhotoId],
+        edge_px: u32,
+    ) {
+        if photo_ids.is_empty() {
+            library.clear_screen_slot(slot);
+            self.screen
+                .retain(|key, owned| library.screen.has_image_gen(key, owned.generation));
+            return;
+        }
+        let edge = edge_px.clamp(256, 4096);
+        library.screen.begin_slot(slot);
+        for &id in photo_ids {
+            let Some(photo) = library.photo(id).cloned() else {
+                continue;
+            };
+            let stamp = library.session.catalog().edit_stamp(id).unwrap_or(0);
+            let (catalog, defaults) = (library.session.catalog(), &library.defaults);
+            let edit = || {
+                edit_source(catalog, id).or_else(|| Some(EditSource::Defaults(defaults.clone())))
+            };
+            if let Shown::Ready(key, buf) = library.screen.get_in(slot, &photo, edge, stamp, edit)
+                && let Some(rgb) = buf.take_pixels()
+            {
+                let [w, h] = buf.usize_size();
+                let owned = OwnedPixels::from_rgb8(w as u32, h as u32, &rgb, buf.generation());
+                self.screen.insert(key, owned);
+            }
+        }
+        library.screen.commit_slot(slot);
+        library.poll_previews();
+        self.screen
+            .retain(|key, owned| library.screen.has_image_gen(key, owned.generation));
+    }
+
+    /// Clears all Compare and Survey screen-preview slots and evicts their
+    /// RGBA8 copies immediately.
+    pub(crate) fn clear_all_screen_slots(&mut self, library: &mut LibraryCore) {
+        library.clear_screen_slot(ScreenSlot::Compare);
+        library.clear_screen_slot(ScreenSlot::Survey);
+        self.screen
+            .retain(|key, owned| library.screen.has_image_gen(key, owned.generation));
+    }
+
+    #[cfg(any(test, feature = "test-probes"))]
+    pub(crate) fn screen_cache_len(&self) -> usize {
+        self.screen.len()
+    }
+
+    /// Retrieves a full screen-resolution preview for Compare / Survey from
+    /// the bounded `slot` demand, falling back to the cached grid thumbnail
+    /// while the worker renders. Never pins keys outside a `set_screen_demand`
+    /// (`begin_slot` / `commit_slot`) pass.
+    pub(crate) fn get_screen_for_photo(
+        &mut self,
+        library: &mut LibraryCore,
+        _slot: ScreenSlot,
         id: PhotoId,
         edge_px: u32,
     ) -> Option<Arc<OwnedPixels>> {
         let photo = library.photo(id)?.clone();
         let stamp = library.session.catalog().edit_stamp(id).unwrap_or(0);
         let edge = edge_px.clamp(256, 4096);
-        let (catalog, defaults) = (library.session.catalog(), &library.defaults);
-        let edit =
-            || edit_source(catalog, id).or_else(|| Some(EditSource::Defaults(defaults.clone())));
-        match library.screen.get_in(slot, &photo, edge, stamp, edit) {
-            Shown::Ready(key, buf) => {
-                if let Some(rgb) = buf.take_pixels() {
-                    let [w, h] = buf.usize_size();
-                    let owned = OwnedPixels::from_rgb8(w as u32, h as u32, &rgb, buf.generation());
-                    self.screen.insert(key, Arc::clone(&owned));
-                    return Some(owned);
-                }
-                if let Some(cached) = self.screen.get(&key) {
-                    return Some(Arc::clone(cached));
-                }
-                self.get_for_photo(library, id)
-            }
-            Shown::Loading | Shown::Failed => self.get_for_photo(library, id),
+        let key = rawmakase_app::app::library::screen::ScreenPreviews::key_for(&photo, edge, stamp);
+        if let Some(cached) = self.screen.get(&key) {
+            return Some(Arc::clone(cached));
         }
+        if let Some((k, buf)) = library.screen.get_ready(&photo, edge, stamp)
+            && let Some(rgb) = buf.take_pixels()
+        {
+            let [w, h] = buf.usize_size();
+            let owned = OwnedPixels::from_rgb8(w as u32, h as u32, &rgb, buf.generation());
+            self.screen.insert(k, Arc::clone(&owned));
+            return Some(owned);
+        }
+        self.get_for_photo(library, id)
     }
 }

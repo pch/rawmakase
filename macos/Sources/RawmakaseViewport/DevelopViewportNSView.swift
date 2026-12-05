@@ -155,29 +155,14 @@ public final class DevelopViewportNSView: NSView {
         super.mouseUp(with: event)
     }
 
-    public override func magnify(with event: NSEvent) {
-        guard let runtime else { return }
-        let current = runtime.latestSnapshot?.develop.zoomLevel ?? 1.0
-        let zoomed = runtime.latestSnapshot?.develop.zoomOn ?? false
-        let base: Float = zoomed ? current : 0.5
-        let next = base * Float(1.0 + event.magnification)
-        if next <= 0.25 {
-            runtime.dispatchCommand(["type": "set_zoom", "level": Float(0.0)])
-        } else {
-            runtime.dispatchCommand(["type": "set_zoom", "level": min(max(next, 0.25), 8.0)])
-        }
-    }
-
     public override func scrollWheel(with event: NSEvent) {
         guard let runtime else {
             super.scrollWheel(with: event)
             return
         }
-        if event.modifierFlags.contains(.option) || event.modifierFlags.contains(.command) {
-            if abs(event.scrollingDeltaY) > 0.5 {
-                runtime.dispatchCommand(["type": "step_zoom", "up": event.scrollingDeltaY > 0])
-            }
-        } else if runtime.latestSnapshot?.develop.zoomOn == true {
+        // Only pan when zoomed in (matching `egui` / #1215: wheel and pinch do
+        // not zoom the photo viewport; zoom uses Z, click, Cmd+=/-, or toolbar).
+        if runtime.latestSnapshot?.develop.zoomOn == true {
             let scale = window?.backingScaleFactor ?? 2.0
             let dx = Float(event.scrollingDeltaX * scale)
             let dy = Float(event.scrollingDeltaY * scale)

@@ -296,8 +296,10 @@ pub(crate) struct CoreChangeTracker {
     filter_hash: u64,
     thumb_revision: u64,
     screen_revision: u64,
-    panels: (bool, bool, bool),
+    panels: (bool, bool, bool, bool, bool),
+    session_flags: (bool, bool, bool, bool),
     develop_tab: Option<DevelopTab>,
+    develop_view_flags: (bool, bool),
     develop_photo: Option<PhotoId>,
     develop_is_rendered: bool,
     develop_recipe: Option<Box<Recipe>>,
@@ -444,19 +446,30 @@ impl CoreChangeTracker {
             core.panel_shown_core(WorkspacePanel::Left),
             core.panel_shown_core(WorkspacePanel::Right),
             core.panel_shown_core(WorkspacePanel::Filmstrip),
+            core.panel_shown_core(WorkspacePanel::Presets),
+            core.panel_shown_core(WorkspacePanel::Adjustments),
+        );
+        let session_flags = (
+            core.session.auto_advance,
+            core.session.auto_sync,
+            core.clipboard.is_some(),
+            core.previous_settings.is_some(),
         );
         let develop_tab = Some(core.panels.develop_tab);
+        let develop_view_flags = (core.preview.clipping.any(), core.preview.before_only);
         let busy = core.activity.is_busy();
 
         if self.module != Some(core.module)
             || self.has_library != has_library
             || self.busy != busy
             || self.panels != panels
+            || self.session_flags != session_flags
             || self.develop_tab != develop_tab
+            || self.develop_view_flags != develop_view_flags
             || self.library_view != library_view
             || self.cell_style != cell_style
         {
-            mask |= RM_DIRTY_WORKSPACE | RM_DIRTY_MENUS;
+            mask |= RM_DIRTY_WORKSPACE | RM_DIRTY_MENUS | RM_DIRTY_DEVELOP_PANELS;
         }
         if self.catalog_path != catalog_path
             || self.catalog_generation != catalog_generation
@@ -612,7 +625,9 @@ impl CoreChangeTracker {
         self.thumb_revision = thumb_revision;
         self.screen_revision = screen_revision;
         self.panels = panels;
+        self.session_flags = session_flags;
         self.develop_tab = develop_tab;
+        self.develop_view_flags = develop_view_flags;
         self.develop_photo = core.document.catalog_photo;
         self.develop_is_rendered = is_rendered;
         if recipe_changed {

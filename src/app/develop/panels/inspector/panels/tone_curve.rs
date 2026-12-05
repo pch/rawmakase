@@ -182,13 +182,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
         );
         setting_slider(ui, step, ParameterId::Midtone, &mut r.midtone, 1.);
     }) {
-        r.black_point = 0.;
-        r.white_point = 1.;
-        r.midtone = 1.;
-        r.curve = Recipe::default().curve;
-        r.effects.channels = std::array::from_fn(|_| Default::default());
-        r.curve_saturation = 1.;
-        r.effects.parametric = [0.; 4];
+        rawmakase_app::app::develop::controllers::reset_panel_fields(
+            r,
+            rawmakase_app::app::develop::controllers::DevelopPanel::ToneCurve,
+            None,
+        );
     }
     switch.finish(r);
     actions

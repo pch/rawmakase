@@ -158,9 +158,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
             r.transform = shown.recorded(axes);
         }
     }) {
-        r.transform = Default::default();
-        r.upright = Default::default();
-        r.constrain_crop = false;
+        rawmakase_app::app::develop::controllers::reset_panel_fields(
+            r,
+            rawmakase_app::app::develop::controllers::DevelopPanel::Transform,
+            None,
+        );
     }
     switch.finish(r);
     actions

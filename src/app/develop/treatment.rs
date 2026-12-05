@@ -1,7 +1,6 @@
 //! The Basic panel's Treatment and the B&W panel's Auto. Each runs during an edit
 //! frame, which records it as one History step under the name it gives.
 use crate::app::{Editor, history::Step};
-use crate::develop::black_white::TreatmentChoice;
 use crate::model::recipe::{Recipe, Treatment};
 
 pub(in crate::app) use crate::app::preferences::session::FirstConversion;
@@ -19,39 +18,13 @@ impl Editor {
     /// While the photo is still decoding, a conversion that needs the Auto mix waits
     /// for it ([`Editor::finish_pending_treatment`]).
     pub(in crate::app) fn set_treatment(&mut self, treatment: Treatment) {
-        self.core.document.pending_treatment = None;
-        if self.core.document.edit.recipe().treatment() == treatment {
+        let Some(prepared) = self.core.prepare_treatment_core(treatment, false) else {
             return;
-        }
-        let needs_auto = treatment == Treatment::BlackWhite
-            && self.core.session.first_conversion == FirstConversion::AutoMix
-            && self.core.document.edit.recipe().effects.gray_mix == [0.; 8];
-        // Measured only when the conversion uses it.
-        let colors = needs_auto.then(|| self.photo_colors()).flatten();
-        if needs_auto && colors.is_none() {
-            self.core.document.pending_treatment =
-                Some(crate::app::develop::state::PendingTreatment {
-                    treatment,
-                    recipe: self.core.document.edit.recipe().clone(),
-                });
-            self.core
-                .messages
-                .note("Converting to Black & White once the photo is decoded");
-            return;
-        }
-        let first = colors.as_ref().map(PhotoColors::auto_mix);
-        let color_profile = self.photo_defaults().and_then(|d| d.recipe.profile);
-        let metadata = self.core.document.metadata.clone();
-        let profiles = self.core.document.profiles.clone();
-        let name = match treatment {
-            Treatment::Color => "Convert to Color",
-            Treatment::BlackWhite => "Convert to Black & White",
         };
-        self.change_edit(Some(Step::new(name, "")), |recipe| match &metadata {
-            Some(m) => {
-                recipe.choose_treatment(treatment, first, color_profile, &profiles, m);
-            }
-            None => recipe.set_treatment(treatment, first),
+        self.change_edit(Some(Step::new(prepared.step_name, "")), |recipe| {
+            rawmakase_app::app::develop::controllers::apply_treatment_choice(
+                recipe, treatment, &prepared,
+            );
         });
     }
 
@@ -70,33 +43,13 @@ impl Editor {
             return;
         }
         let treatment = pending.treatment;
-        if self.core.document.edit.recipe().treatment() == treatment {
-            self.core.document.pending_treatment = None;
+        let Some(prepared) = self.core.prepare_treatment_core(treatment, true) else {
             return;
-        }
-        let needs_auto = treatment == Treatment::BlackWhite
-            && self.core.session.first_conversion == FirstConversion::AutoMix
-            && self.core.document.edit.recipe().effects.gray_mix == [0.; 8];
-        let colors = needs_auto.then(|| self.photo_colors()).flatten();
-        if needs_auto && colors.is_none() {
-            return;
-        }
-        self.core.document.pending_treatment = None;
-        let color_profile = self.photo_defaults().and_then(|d| d.recipe.profile);
-        let metadata = self.core.document.metadata.clone();
-        let profiles = self.core.document.profiles.clone();
-        let name = match treatment {
-            Treatment::Color => "Convert to Color",
-            Treatment::BlackWhite => "Convert to Black & White",
         };
-        self.change_edit(Some(Step::new(name, "")), |recipe| {
-            let first = colors.as_ref().map(PhotoColors::auto_mix);
-            match &metadata {
-                Some(m) => {
-                    recipe.choose_treatment(treatment, first, color_profile, &profiles, m);
-                }
-                None => recipe.set_treatment(treatment, first),
-            }
+        self.change_edit(Some(Step::new(prepared.step_name, "")), |recipe| {
+            rawmakase_app::app::develop::controllers::apply_treatment_choice(
+                recipe, treatment, &prepared,
+            );
         });
     }
 

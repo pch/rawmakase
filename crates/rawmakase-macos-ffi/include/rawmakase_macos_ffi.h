@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-#define RM_ABI_VERSION 1u
+#define RM_ABI_VERSION 2u
 
 /* Return status codes for every FFI entry point. */
 #define RM_STATUS_OK 0
@@ -214,6 +214,13 @@ int32_t rm_library_thumbnail_rgba8(
     int64_t photo_id,
     RmImageBuffer *out_buf
 );
+int32_t rm_library_set_screen_demand(
+    RmApp *app,
+    uint32_t slot,
+    const int64_t *photo_ids,
+    size_t count,
+    uint32_t edge_px
+);
 int32_t rm_library_screen_rgba8(
     RmApp *app,
     uint32_t slot,
@@ -271,10 +278,12 @@ int32_t rm_dispatch_json(RmApp *app, const char *command_json_utf8);
 int32_t rm_dispatch_key_event(
     RmApp *app,
     const char *key_name_utf8,
+    const char *physical_utf8,
     bool cmd,
     bool ctrl,
     bool alt,
     bool shift,
+    bool is_repeat,
     bool text_focused,
     bool *out_handled
 );
@@ -331,6 +340,7 @@ int32_t rm_test_begin_blocking_folder_change(RmApp *app);
 int32_t rm_test_finish_blocking_work(RmApp *app);
 int32_t rm_test_mark_dirty_edit(RmApp *app, float exposure);
 int32_t rm_test_set_confirm_quit(RmApp *app, bool enabled);
+int32_t rm_test_screen_cache_count(RmApp *app, size_t *out_count);
 
 #ifdef __cplusplus
 }

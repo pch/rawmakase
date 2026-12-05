@@ -120,7 +120,7 @@ final class FilmstripPhotoItem: NSCollectionViewItem {
 
         if row.active {
             frameView.layer?.backgroundColor = DesignTokens.Tone.field.cgColor
-            frameView.layer?.borderColor = DesignTokens.accentHover.cgColor
+            frameView.layer?.borderColor = NSColor.controlAccentColor.cgColor
             frameView.layer?.borderWidth = 2
         } else if row.selected {
             frameView.layer?.backgroundColor = DesignTokens.Tone.raised.cgColor
@@ -148,8 +148,10 @@ final class FilmstripPhotoItem: NSCollectionViewItem {
     }
 }
 
-/// Shared bottom horizontal filmstrip backed by `PreviewSlot::Filmstrip`
-/// (`rm_library_set_filmstrip_demand`). Used by both Library views and Develop.
+/// Shared bottom horizontal filmstrip (`WorkspacePanel::Filmstrip`, `F6`)
+/// running full-width right of the Left Sidebar (including under the right
+/// panels, matching `src/app/shell/workspace.rs`). In Develop, displays a
+/// compact native Copy / Paste / Sync / Auto Sync transfer bar at the top edge.
 @MainActor
 public final class FilmstripViewController: NSViewController, NSCollectionViewDataSource {
     private let runtime: AppRuntime
@@ -160,16 +162,30 @@ public final class FilmstripViewController: NSViewController, NSCollectionViewDa
     private let scrollView = NSScrollView()
     private let topDivider = NSView()
 
+    // Develop transfer header bar (`Copy`, `Paste`, `Sync`, `Auto Sync`)
+    private let transferBar = NSView()
+    private let copyButton: NSButton
+    private let pasteButton: NSButton
+    private let syncButton: NSButton
+    private let autoSyncCheckbox: NSButton
+    private var transferBarHeightConstraint: NSLayoutConstraint?
+
     private var totalCount = 0
     private var loadedCatalogKey: String?
     private var cachedRows: [Int: LibraryPhotoRow] = [:]
     private var lastDemandedIds: [Int64] = []
     nonisolated(unsafe) private var scrollObserver: NSObjectProtocol?
-    private var opensInDevelopOnClick: Bool
 
-    public init(runtime: AppRuntime, opensInDevelopOnClick: Bool) {
+    public var opensInDevelopOnClick: Bool = false
+    public var onBeforeNavigate: (() -> Bool)?
+
+    public init(runtime: AppRuntime, opensInDevelopOnClick: Bool = false) {
         self.runtime = runtime
         self.opensInDevelopOnClick = opensInDevelopOnClick
+        self.copyButton = NSButton(title: "Copy", target: nil, action: nil)
+        self.pasteButton = NSButton(title: "Paste", target: nil, action: nil)
+        self.syncButton = NSButton(title: "Sync…", target: nil, action: nil)
+        self.autoSyncCheckbox = NSButton(checkboxWithTitle: "Auto Sync", target: nil, action: nil)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -194,6 +210,46 @@ public final class FilmstripViewController: NSViewController, NSCollectionViewDa
         topDivider.wantsLayer = true
         topDivider.layer?.backgroundColor = DesignTokens.Tone.outline.cgColor
         topDivider.translatesAutoresizingMaskIntoConstraints = false
+
+        transferBar.wantsLayer = true
+        transferBar.layer?.backgroundColor = DesignTokens.Tone.window.cgColor
+        transferBar.translatesAutoresizingMaskIntoConstraints = false
+
+        for btn in [copyButton, pasteButton, syncButton] {
+            btn.bezelStyle = .push
+            btn.controlSize = .small
+            btn.translatesAutoresizingMaskIntoConstraints = false
+        }
+        copyButton.target = self
+        copyButton.action = #selector(handleCopy)
+        copyButton.setAccessibilityIdentifier("filmstrip.copy")
+
+        pasteButton.target = self
+        pasteButton.action = #selector(handlePaste)
+        pasteButton.setAccessibilityIdentifier("filmstrip.paste")
+
+        syncButton.target = self
+        syncButton.action = #selector(handleSync)
+        syncButton.setAccessibilityIdentifier("filmstrip.sync")
+
+        autoSyncCheckbox.controlSize = .small
+        autoSyncCheckbox.translatesAutoresizingMaskIntoConstraints = false
+        autoSyncCheckbox.target = self
+        autoSyncCheckbox.action = #selector(handleAutoSync)
+        autoSyncCheckbox.setAccessibilityIdentifier("filmstrip.autoSync")
+
+        let transferStack = NSStackView(views: [copyButton, pasteButton, syncButton, autoSyncCheckbox])
+        transferStack.orientation = .horizontal
+        transferStack.alignment = .centerY
+        transferStack.spacing = 6
+        transferStack.translatesAutoresizingMaskIntoConstraints = false
+        transferBar.addSubview(transferStack)
+
+        let transferDivider = NSView()
+        transferDivider.wantsLayer = true
+        transferDivider.layer?.backgroundColor = DesignTokens.Tone.outline.cgColor
+        transferDivider.translatesAutoresizingMaskIntoConstraints = false
+        transferBar.addSubview(transferDivider)
 
         let layout = NSCollectionViewFlowLayout()
         layout.scrollDirection = .horizontal
@@ -228,7 +284,12 @@ public final class FilmstripViewController: NSViewController, NSCollectionViewDa
         }
 
         root.addSubview(topDivider)
+        root.addSubview(transferBar)
         root.addSubview(scrollView)
+
+        let tbH = transferBar.heightAnchor.constraint(equalToConstant: 0)
+        tbH.priority = .init(999)
+        self.transferBarHeightConstraint = tbH
 
         NSLayoutConstraint.activate([
             topDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -236,14 +297,39 @@ public final class FilmstripViewController: NSViewController, NSCollectionViewDa
             topDivider.topAnchor.constraint(equalTo: root.topAnchor),
             topDivider.heightAnchor.constraint(equalToConstant: 1),
 
+            transferBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            transferBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            transferBar.topAnchor.constraint(equalTo: topDivider.bottomAnchor),
+            tbH,
+
+            transferStack.leadingAnchor.constraint(equalTo: transferBar.leadingAnchor, constant: 10),
+            transferStack.centerYAnchor.constraint(equalTo: transferBar.centerYAnchor),
+
+            transferDivider.leadingAnchor.constraint(equalTo: transferBar.leadingAnchor),
+            transferDivider.trailingAnchor.constraint(equalTo: transferBar.trailingAnchor),
+            transferDivider.bottomAnchor.constraint(equalTo: transferBar.bottomAnchor),
+            transferDivider.heightAnchor.constraint(equalToConstant: 1),
+
             scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: topDivider.bottomAnchor),
+            scrollView.topAnchor.constraint(equalTo: transferBar.bottomAnchor),
             scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
     }
 
     public func reload(snapshot: WorkspaceSnapshot, thumbsOnly: Bool = false) {
+        let isDevelop = (snapshot.module == "develop")
+        opensInDevelopOnClick = isDevelop
+        transferBar.isHidden = !isDevelop
+        transferBarHeightConstraint?.constant = isDevelop ? 28 : 0
+
+        if isDevelop {
+            copyButton.isEnabled = !snapshot.busy && snapshot.develop.photoId != nil
+            pasteButton.isEnabled = !snapshot.busy && snapshot.canPasteSettings
+            syncButton.isEnabled = !snapshot.busy && snapshot.syncTargetCount > 0
+            autoSyncCheckbox.state = snapshot.autoSync ? .on : .off
+        }
+
         guard !view.isHidden else {
             clearDemandIfNeeded()
             return
@@ -264,6 +350,10 @@ public final class FilmstripViewController: NSViewController, NSCollectionViewDa
             refreshVisibleItems()
         }
         updateDemand()
+    }
+
+    public func preferredHeight(for snapshot: WorkspaceSnapshot) -> CGFloat {
+        snapshot.module == "develop" ? 112 : 84
     }
 
     public func clearDemandIfNeeded() {
@@ -325,6 +415,22 @@ public final class FilmstripViewController: NSViewController, NSCollectionViewDa
         }
     }
 
+    @objc private func handleCopy() {
+        runtime.dispatchCommand(["type": "copy_settings"])
+    }
+
+    @objc private func handlePaste() {
+        runtime.dispatchCommand(["type": "paste_settings"])
+    }
+
+    @objc private func handleSync() {
+        runtime.dispatchCommand(["type": "copy_settings"])
+    }
+
+    @objc private func handleAutoSync() {
+        runtime.dispatchCommand(["type": "toggle_auto_sync"])
+    }
+
     public func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
         totalCount
     }
@@ -340,6 +446,9 @@ public final class FilmstripViewController: NSViewController, NSCollectionViewDa
         cell.configure(row: row, thumbnail: runtime.thumbnailImage(for: row.id))
         cell.onClick = { [weak self] id, shift, cmd in
             guard let self else { return }
+            if let check = self.onBeforeNavigate, !check() {
+                return
+            }
             if self.opensInDevelopOnClick {
                 self.runtime.openDevelopPhoto(id)
             } else {
@@ -352,7 +461,11 @@ public final class FilmstripViewController: NSViewController, NSCollectionViewDa
             }
         }
         cell.onDoubleClick = { [weak self] id in
-            self?.runtime.openDevelopPhoto(id)
+            guard let self else { return }
+            if let check = self.onBeforeNavigate, !check() {
+                return
+            }
+            self.runtime.openDevelopPhoto(id)
         }
         return cell
     }
