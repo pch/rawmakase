@@ -470,6 +470,7 @@ impl Raw {
             hdr_source: None,
             // A RAW is never one: the rule is a rendered file's (`raster`).
             linear_scan: false,
+            has_infrared: false,
             lens_profiles: Default::default(),
             lateral_ca: Default::default(),
             embedded_dcp: None,
@@ -585,6 +586,7 @@ impl Raw {
                 scale_factor: 1.,
                 scale_clipped: 0,
                 hdr: Default::default(),
+                infrared: Default::default(),
             });
         }
         let cfa = self.own.cfa(cancel)?;
@@ -651,6 +653,7 @@ impl Raw {
             scale_factor: 1.,
             scale_clipped: clipped,
             hdr: Default::default(),
+            infrared: Default::default(),
         }))
     }
 }

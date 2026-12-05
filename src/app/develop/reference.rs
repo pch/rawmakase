@@ -1133,6 +1133,7 @@ mod tests {
                 scale_factor: 1.,
                 scale_clipped: 0,
                 hdr: Default::default(),
+                infrared: Default::default(),
             })
         };
         let texture = |name: &str, color: Color32| {
@@ -1177,6 +1178,7 @@ mod tests {
                 scale_factor: 1.,
                 scale_clipped: 0,
                 hdr: Default::default(),
+                infrared: Default::default(),
             })
         };
         let texture = |name: &str, color: Color32| {
@@ -1665,6 +1667,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         });
         // Landscape edit (600x400) and portrait reference (400x600) in 800x750:
         // LeftRight fits best, whereas a 3:2 stand-in would pick TopBottom.

@@ -176,6 +176,7 @@ fn editor(dir: &Path) -> (Editor, Vec<PhotoId>) {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         }));
     let photos = dir.join("photos");
     std::fs::create_dir(&photos).unwrap();

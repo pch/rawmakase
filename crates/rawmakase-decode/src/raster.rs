@@ -969,6 +969,7 @@ pub(crate) fn open(path: &Path, cancel: Cancel<'_>) -> Result<CameraImage> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     match light {
         Some(light) => image
@@ -1059,6 +1060,7 @@ pub fn open_bytes(bytes: &[u8], filename: &str, cancel: Cancel<'_>) -> Result<Ca
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     })
 }
 

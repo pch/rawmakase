@@ -193,6 +193,7 @@ pub(super) fn synthetic(width: u32, height: u32) -> CameraImage {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }
 }
 

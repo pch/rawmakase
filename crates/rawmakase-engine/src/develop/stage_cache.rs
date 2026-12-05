@@ -782,6 +782,7 @@ mod tests {
             metadata: Default::default(),
             recovered: Default::default(),
             hdr: Default::default(),
+            infrared: Default::default(),
             fast: false,
             scale_factor: 1.,
             scale_clipped: 0,

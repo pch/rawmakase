@@ -536,6 +536,7 @@ fn reconcile_view_is_pure_frame_free_and_idempotent() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     // Stale tool state: FilmBase open while recipe has no negative conversion.
     editor.view.set_tool(Tool::FilmBase);

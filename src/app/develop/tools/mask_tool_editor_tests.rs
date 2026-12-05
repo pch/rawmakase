@@ -31,6 +31,7 @@ fn a_mask_brush_paints_live_and_preserves_the_overlay_choice() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     editor.core.document.set_image(image);
     editor.preview.texture = Some(
@@ -249,6 +250,7 @@ fn dragging_a_mask_pin_moves_the_mask() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     editor.core.document.set_image(image);
     editor.preview.texture = Some(
@@ -483,6 +485,7 @@ fn masking_tool_draws_gradients_paints_brushes_and_edits_handles() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     editor.core.document.set_image(image);
     editor.preview.texture = Some(
@@ -720,6 +723,7 @@ fn radial_mask_can_be_drawn_and_edited_outside_a_zoomed_out_photo() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     editor.core.document.set_image(image);
     editor.preview.texture = Some(
@@ -942,6 +946,7 @@ fn shots_of_radial_mask_outside_zoomed_out_photo() {
                         scale_factor: 1.,
                         scale_clipped: 0,
                         hdr: Default::default(),
+                        infrared: Default::default(),
                     });
                     e.core.document.set_image(image);
                     e.preview.texture = Some(
@@ -1116,6 +1121,7 @@ fn a_waiting_gradient_with_an_operation_does_not_outlive_undo() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     editor.preview.texture = Some(
         ctx.load_texture(
@@ -1226,6 +1232,7 @@ fn masking_on(
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     editor.preview.texture = Some(
         ctx.load_texture(
@@ -2937,6 +2944,7 @@ fn dragging_a_box_samples_the_ai_denoised_photo_when_active() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let source = AiSource::recover(denoised, rawmakase_cancel::Cancel::NEVER).unwrap();
     let full = editor.core.document.full().unwrap().clone();
@@ -3030,6 +3038,7 @@ fn shots_gradient_handles() {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         }));
         e.preview.texture = Some(
             ctx.load_texture(

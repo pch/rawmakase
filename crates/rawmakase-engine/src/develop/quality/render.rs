@@ -820,6 +820,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         };
         let profile = Arc::new(
             CameraProfile::camera_matrix_default(&metadata)
