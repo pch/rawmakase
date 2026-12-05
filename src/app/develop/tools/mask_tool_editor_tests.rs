@@ -690,9 +690,12 @@ fn the_range_pickers_sample_without_the_sdr_rendition_sliders() {
     editor.core.document.edit.setup_mut().hdr.enabled = true;
     let rect = Rect::from_min_size(Pos2::ZERO, egui::Vec2::splat(100.));
     let at = Pos2::new(50., 50.);
-    let plain = editor.developed_lab(at, rect).unwrap();
+    let plain = editor.developed_lab(at, rect).ok().flatten().unwrap();
     editor.core.document.edit.setup_mut().hdr.sdr.brightness = 0.8;
-    assert_eq!(editor.developed_lab(at, rect).unwrap(), plain);
+    assert_eq!(
+        editor.developed_lab(at, rect).ok().flatten().unwrap(),
+        plain
+    );
 }
 
 /// Zoomed out below Fit, a radial gradient can be created and edited with its
@@ -4947,5 +4950,41 @@ fn a_new_color_range_waits_for_the_heal_and_is_made_after() {
             editor.core.document.edit.recipe().masks.len()
         })
         .collect();
+    assert_eq!(made, [1, 1]);
+}
+
+/// A new Color Range keeps waiting for its first sample when the heal that sample
+/// asked for finishes before the sample is handled: the sample was still not taken.
+/// Made again, it makes the mask.
+#[test]
+fn a_heal_finishing_before_the_sample_is_handled_keeps_the_color_range_waiting() {
+    use crate::app::develop::tools::mask_tool::{HEAL_AT_ONCE, Kind};
+    HEAL_AT_ONCE.set(true);
+    let made: Vec<usize> = [true, false]
+        .into_iter()
+        .map(|boxed| {
+            let ctx = egui::Context::default();
+            let (mut editor, _, _) = masking_on_scan(&ctx, 1600, 1200, 50., vec![]);
+            in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Color, None));
+            let sample = |editor: &mut Editor| match boxed {
+                true => drag_box(
+                    editor,
+                    Pos2::new(96., 96.),
+                    Pos2::new(104., 104.),
+                    egui::Modifiers::NONE,
+                ),
+                false => click_middle(editor),
+            };
+            sample(&mut editor);
+            assert!(editor.core.document.edit.recipe().masks.is_empty());
+            assert!(
+                editor.waiting_shape().is_some(),
+                "boxed {boxed}: gave up waiting"
+            );
+            sample(&mut editor);
+            editor.core.document.edit.recipe().masks.len()
+        })
+        .collect();
+    HEAL_AT_ONCE.set(false);
     assert_eq!(made, [1, 1]);
 }

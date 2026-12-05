@@ -214,6 +214,16 @@ struct BoxSource {
     reduced: crate::camera_data::CameraImage,
     renderer: crate::develop::PreviewRenderer,
 }
+#[cfg(test)]
+thread_local! {
+    /// Tests set it to have the heal a waiting range sample starts finish at once,
+    /// before that sample is handled, as a fast worker or a render may.
+    pub(in crate::app) static HEAL_AT_ONCE: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+/// A range sample not taken because the scan's dust isn't healed yet at its
+/// sensitivity ([`Editor::range_source`]): what it was to make keeps waiting.
+pub(in crate::app) struct SampleDeferred;
 /// What a box says when it samples nothing because the scan's dust hasn't been
 /// healed at this sensitivity yet.
 const DUST_PENDING: &str = "Sample again once the scan's dust is healed";
@@ -1095,7 +1105,7 @@ impl Editor {
                 return;
             }
             match self.developed_lab(pos, rect) {
-                Some(lab) => {
+                Ok(Some(lab)) => {
                     let shape = MaskShape::ColorRange {
                         samples: vec![ColorSample::point(lab)],
                         amount: 0.5,
@@ -1103,8 +1113,8 @@ impl Editor {
                     self.add_component(MaskComponent::new(shape), p.op);
                 }
                 // Waiting for the scan's dust to be healed: a click then makes it.
-                None if self.range_sample_deferred() => return,
-                None => {}
+                Err(SampleDeferred) => return,
+                Ok(None) => {}
             }
             self.view.masking.pending = None;
             return;
@@ -1117,7 +1127,7 @@ impl Editor {
             Some(MaskShape::ColorRange { .. } | MaskShape::LuminanceRange { .. })
         );
         let lab = if range && rect.contains(pos) {
-            self.developed_lab(pos, rect)
+            self.developed_lab(pos, rect).ok().flatten()
         } else {
             None
         };
@@ -1412,11 +1422,22 @@ impl Editor {
     }
     /// Oklab of the photo's developed color, without masks, at screen position `pos`
     /// over the photo drawn in `rect`: a 3×3 average of a small full-resolution render.
-    fn developed_lab(&mut self, pos: Pos2, rect: Rect) -> Option<[f32; 3]> {
-        let im = self.core.document.full()?.clone();
+    fn developed_lab(&mut self, pos: Pos2, rect: Rect) -> Result<Option<[f32; 3]>, SampleDeferred> {
+        let Some(im) = self.core.document.full().cloned() else {
+            return Ok(None);
+        };
         let mut r = self.range_source_recipe();
         let (im, _) = self.range_source(&im, &mut r)?;
-        let g = crate::develop::Geometry::new(&im, &r, 0);
+        Ok(Self::lab_at(&im, &r, pos, rect))
+    }
+    /// [`Self::developed_lab`] of `im`, healed as it is, with `r`.
+    fn lab_at(
+        im: &crate::camera_data::CameraImage,
+        r: &crate::model::recipe::Recipe,
+        pos: Pos2,
+        rect: Rect,
+    ) -> Option<[f32; 3]> {
+        let g = crate::develop::Geometry::new(im, r, 0);
         let (w, h) = (3.min(g.width), 3.min(g.height));
         let u = ((pos.x - rect.left()) / rect.width()).clamp(0., 1.);
         let v = ((pos.y - rect.top()) / rect.height()).clamp(0., 1.);
@@ -1426,7 +1447,7 @@ impl Editor {
         let y = ((v * g.height as f32) as u32)
             .saturating_sub(1)
             .min(g.height - h);
-        let out = crate::develop::render_region(&im, &r.checked().ok()?, [x, y, w, h]).ok()?;
+        let out = crate::develop::render_region(im, &r.checked().ok()?, [x, y, w, h]).ok()?;
         let n = out.pixels.len() as f32;
         let mean = out
             .pixels
@@ -1439,12 +1460,14 @@ impl Editor {
     /// and the Infrared Dust Removal it was healed by; `recipe` then leaves the
     /// removal out, the source being as it makes it. This runs on the interface's
     /// thread, which never heals a scan itself: until a render has healed it at
-    /// this sensitivity, `None`, and the message says to sample again.
+    /// this sensitivity, [`SampleDeferred`], the message saying to sample again and
+    /// the heal started off that thread. That outcome is the attempt's own: its
+    /// caller never asks again, as the heal may have finished meanwhile.
     fn range_source(
         &mut self,
         im: &Arc<crate::camera_data::CameraImage>,
         recipe: &mut crate::model::recipe::Recipe,
-    ) -> Option<(Arc<crate::camera_data::CameraImage>, Option<u32>)> {
+    ) -> Result<(Arc<crate::camera_data::CameraImage>, Option<u32>), SampleDeferred> {
         use crate::develop::retouch::infrared::{Source, applies, source_now};
         let dust = applies(im, &recipe.infrared_dust);
         let source = match source_now(im, &recipe.infrared_dust) {
@@ -1453,21 +1476,11 @@ impl Editor {
             Source::Pending => {
                 self.core.messages.warn(DUST_PENDING);
                 self.heal_for_sampling(im, &recipe.infrared_dust);
-                return None;
+                return Err(SampleDeferred);
             }
         };
         recipe.infrared_dust = Default::default();
-        Some((source, dust))
-    }
-    /// Whether a range sample of the photo now would wait for its dust to be
-    /// healed ([`Self::range_source`]): it then keeps what it was asked to make.
-    fn range_sample_deferred(&self) -> bool {
-        use crate::develop::retouch::infrared::{Source, source_now};
-        let Some(im) = self.core.document.full() else {
-            return false;
-        };
-        let recipe = self.range_source_recipe();
-        matches!(source_now(im, &recipe.infrared_dust), Source::Pending)
+        Ok((source, dust))
     }
     /// Heals `im` of its dust as `dust` asks, off the UI thread, unless that is
     /// already under way: what a range sample waits for when no render has made it,
@@ -1481,6 +1494,19 @@ impl Editor {
         dust: &crate::model::infrared_dust::InfraredDust,
     ) {
         let key = crate::develop::retouch::infrared::applies(im, dust);
+        #[cfg(test)]
+        if HEAL_AT_ONCE.get() {
+            // The heal finishing before the sample that asked for it is handled.
+            let recipe = crate::model::recipe::Recipe {
+                infrared_dust: dust.clone(),
+                ..Default::default()
+            };
+            let _ = crate::develop::quality::prepare_source(
+                im,
+                &recipe,
+                rawmakase_cancel::Cancel::NEVER,
+            );
+        }
         let document = &mut self.core.document;
         if document.infrared_heal.is_running() && document.infrared_heal_for == key {
             return;
@@ -1523,17 +1549,19 @@ impl Editor {
     /// The Oklab colors of the developed photo in the box from `from` to `to`
     /// (fractions of the photo's width and height), from a reduced rendering:
     /// at least the one pixel under the box, however small it is.
-    fn developed_labs(&mut self, from: [f32; 2], to: [f32; 2]) -> Vec<[f32; 3]> {
+    fn developed_labs(
+        &mut self,
+        from: [f32; 2],
+        to: [f32; 2],
+    ) -> Result<Vec<[f32; 3]>, SampleDeferred> {
         let Some(im) = self.core.document.full().cloned() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let mut recipe = self.range_source_recipe();
         if recipe.validate().is_err() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let Some((base, dust)) = self.range_source(&im, &mut recipe) else {
-            return Vec::new();
-        };
+        let (base, dust) = self.range_source(&im, &mut recipe)?;
         let ai = self
             .shown_ai_source(&im, &recipe.ai_denoise)
             .filter(|a| a.fits(&im));
@@ -1583,7 +1611,7 @@ impl Editor {
             None,
             rawmakase_cancel::Cancel::NEVER,
         ) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let (w, h) = (out.width as f32, out.height as f32);
         let span = |a: f32, b: f32, n: f32| {
@@ -1592,9 +1620,10 @@ impl Editor {
             lo..hi
         };
         let (xs, ys) = (span(from[0], to[0], w), span(from[1], to[1], h));
-        ys.flat_map(|y| xs.clone().map(move |x| (x, y)))
+        Ok(ys
+            .flat_map(|y| xs.clone().map(move |x| (x, y)))
             .map(|(x, y)| masks::oklab(out.pixels[y * out.width as usize + x]))
-            .collect()
+            .collect())
     }
     /// Samples the box dragged from `from` to `to` (fractions of the photo's
     /// width and height) for `target`: a Color Range waiting for its first
@@ -1610,11 +1639,10 @@ impl Editor {
                 else {
                     return;
                 };
-                let labs = self.developed_labs(from, to);
-                if labs.is_empty() && self.range_sample_deferred() {
+                let Ok(labs) = self.developed_labs(from, to) else {
                     // Waiting for the scan's dust to be healed: a box then makes it.
                     return;
-                }
+                };
                 if let Some(sample) = masks::area_sample(&labs) {
                     let shape = MaskShape::ColorRange {
                         samples: vec![sample],
@@ -1638,7 +1666,7 @@ impl Editor {
                 }) else {
                     return;
                 };
-                let labs = self.developed_labs(from, to);
+                let labs = self.developed_labs(from, to).unwrap_or_default();
                 let mut full = false;
                 self.change_edit(None, |r| {
                     let Some(comp) = r
