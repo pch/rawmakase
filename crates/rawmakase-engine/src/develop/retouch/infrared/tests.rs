@@ -358,12 +358,10 @@ fn a_region_without_a_clean_donor_is_filled_by_the_membrane() {
     }
 }
 
-/// A plane without a quarter of film, or a holder inside the film, is refused, and
-/// so is a mask covering more of the film than dust does: nothing is healed, and
-/// the photo renders as it is.
-#[test]
-fn a_plane_that_doesnt_look_like_a_scan_heals_nothing() {
-    let film = Film::default();
+/// Planes [`mask`]'s rules refuse, over `film`'s grid, each with what it is and the
+/// refusal: film in one corner only, a holder's bar inside the film, and a pattern
+/// as dark as dust everywhere.
+fn refused_planes(film: &Film) -> Vec<(&'static str, InfraredPlane, Refusal)> {
     let (w, h) = (film.width, film.height);
     // Film in one corner only: the rest is the holder.
     let corner = InfraredPlane::new(
@@ -406,11 +404,20 @@ fn a_plane_that_doesnt_look_like_a_scan_heals_nothing() {
             })
             .collect::<Vec<_>>(),
     );
-    for (what, plane, want) in [
+    vec![
         ("film in a corner", corner, Refusal::NoFilm),
         ("a holder inside", bar, Refusal::Holder),
         ("a mask on everything", patterned, Refusal::TooMuch(0.)),
-    ] {
+    ]
+}
+
+/// A plane without a quarter of film, or a holder inside the film, is refused, and
+/// so is a mask covering more of the film than dust does: nothing is healed, and
+/// the photo renders as it is.
+#[test]
+fn a_plane_that_doesnt_look_like_a_scan_heals_nothing() {
+    let film = Film::default();
+    for (what, plane, want) in refused_planes(&film) {
         let photo = film.photo(&[], Plane::Other(plane));
         let before = recovered(&photo);
         let healed = cleaned(&before, &ON, Cancel::NEVER).unwrap();
@@ -424,6 +431,33 @@ fn a_plane_that_doesnt_look_like_a_scan_heals_nothing() {
             (got, want) => assert_eq!(got, Some(want), "{what}"),
         }
     }
+}
+
+/// A photo is let go of once nothing else holds it, whether its plane was refused
+/// or healed: what its recovered image keeps of the plane never holds the recovered
+/// image itself.
+#[test]
+fn a_refused_or_healed_photo_is_let_go_of() {
+    let film = Film::default();
+    let marks = [Mark::Speck([100, 80], 4, 0.2)];
+    let planes = refused_planes(&film)
+        .into_iter()
+        .map(|(what, plane, refusal)| (what, plane, Some(refusal)))
+        .chain([("healed", film.plane(&marks), None)]);
+    let mut kept = Vec::new();
+    for (what, plane, refusal) in planes {
+        let photo = film.photo(&marks, Plane::Other(plane));
+        let before = recovered(&photo);
+        let weak = Arc::downgrade(&before);
+        let out = cleaned(&before, &ON, Cancel::NEVER).unwrap();
+        let found = found(&photo, &ON).expect("found");
+        assert_eq!(found.refused.is_some(), refusal.is_some(), "{what}");
+        drop((out, found, before, photo));
+        if weak.upgrade().is_some() {
+            kept.push(what);
+        }
+    }
+    assert!(kept.is_empty(), "photos kept: {kept:?}");
 }
 
 /// A plane that isn't the colour image's size is never used, nor resampled: the

@@ -43,7 +43,10 @@ struct State {
 /// The image healed at one threshold, and what was found.
 struct Cleaned {
     threshold: u32,
-    image: Arc<CameraImage>,
+    /// The healed image; `None` when nothing was healed ([`Refusal`]), which renders
+    /// the recovered image as it is. Never the recovered image itself: this is kept
+    /// in that image's own slot, and holding it would keep the photo forever.
+    image: Option<Arc<CameraImage>>,
     found: Arc<Found>,
 }
 
@@ -103,7 +106,7 @@ pub(crate) fn cleaned(
     if let Some(cleaned) = state.as_ref().and_then(|s| s.cleaned.as_ref())
         && cleaned.threshold == key
     {
-        return Ok(cleaned.image.clone());
+        return Ok(cleaned.image.clone().unwrap_or_else(|| recovered.clone()));
     }
     let started = std::time::Instant::now();
     let (analysis, analysed) = match &state {
@@ -122,7 +125,7 @@ pub(crate) fn cleaned(
     if let Some(found) = Arc::get_mut(&mut made.found) {
         found.analysis_seconds = analysed;
     }
-    let image = made.image.clone();
+    let image = made.image.clone().unwrap_or_else(|| recovered.clone());
     *slot = Some(Arc::new(State {
         analysis,
         cleaned: Some(Arc::new(made)),
@@ -167,7 +170,7 @@ fn heal(
     let started = std::time::Instant::now();
     let refused = |refusal, started: std::time::Instant| Cleaned {
         threshold: threshold.to_bits(),
-        image: recovered.clone(),
+        image: None,
         found: Arc::new(Found {
             refused: Some(refusal),
             seconds: started.elapsed().as_secs_f32(),
@@ -226,7 +229,7 @@ fn heal(
     };
     Ok(Cleaned {
         threshold: threshold.to_bits(),
-        image: Arc::new(image),
+        image: Some(Arc::new(image)),
         found: Arc::new(found),
     })
 }
