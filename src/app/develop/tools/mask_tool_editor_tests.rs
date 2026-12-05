@@ -3271,13 +3271,12 @@ fn the_mask_menu_and_a_parts_remove_change_the_masks() {
     assert!(masks(&h).is_empty());
 }
 
-/// The mask's Invert lives in the mask's menu and a part's Invert lives in
-/// that part's menu; each inverts only its own.
+/// The inline Invert mask button and a part's menu invert different things.
 #[test]
 fn mask_and_part_invert_are_apart() {
     use crate::model::masks::{MaskComponent, MaskOp, MaskShape};
     use egui_kittest::kittest::Queryable;
-    let mut a = brush_mask("A");
+    let mut a = brush_mask("Subject light");
     a.components.push(MaskComponent {
         op: MaskOp::Subtract,
         ..MaskComponent::new(MaskShape::Linear {
@@ -3297,9 +3296,12 @@ fn mask_and_part_invert_are_apart() {
             .masks[0]
             .clone()
     };
-    h.get_by_label("A mask options").click();
-    h.run_steps(4);
-    h.get_by_label("Invert").click();
+    let row = h.get_by_label("Subject light").rect();
+    let invert = h.get_by_label("Invert mask").rect();
+    let brush = h.get_by_label("Brush").rect();
+    assert!(row.bottom() <= invert.top() && invert.bottom() <= brush.top());
+    assert_eq!(h.get_by_label("Add").rect().center().y, invert.center().y);
+    h.get_by_label("Invert mask").click();
     h.run_steps(4);
     assert!(mask(&h).invert);
     assert!(!mask(&h).components[0].invert);
@@ -3309,6 +3311,99 @@ fn mask_and_part_invert_are_apart() {
     h.get_by_label("Invert").click();
     h.run_steps(4);
     assert!(mask(&h).components[0].invert);
+    assert!(mask(&h).invert);
+    h.get_by_label("Invert mask").click();
+    h.run_steps(4);
+    assert!(!mask(&h).invert);
+    assert!(mask(&h).components[0].invert);
+}
+
+#[test]
+fn moving_the_mask_palette_does_not_paint_the_photo() {
+    use crate::model::masks::MaskShape;
+    use egui_kittest::kittest::Queryable;
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(880., 640.))
+        .with_step_dt(0.05)
+        .build_ui_state(
+            |ui, editor: &mut Option<Editor>| {
+                if let Some(e) = editor {
+                    egui::Panel::bottom("mask-brush-test").show(ui, |ui| e.mask_brush_controls(ui));
+                    e.mask_palette(ui, ui.available_rect_before_wrap());
+                    e.viewport_ui(ui);
+                    e.reconcile_view();
+                }
+            },
+            None,
+        );
+    let mut editor = masking_on_photo(&h.ctx, vec![brush_mask("Subject light")]);
+    editor.select_mask(Some(0), Some(0));
+    *h.state_mut() = Some(editor);
+    h.set_size(egui::vec2(880., 640.));
+    h.run_steps(5);
+
+    let position = |h: &egui_kittest::Harness<'_, Option<Editor>>| {
+        h.ctx
+            .memory(|m| m.area_rect(egui::Id::new("develop-mask-palette")))
+            .expect("mask palette rect")
+    };
+    let densities = |h: &egui_kittest::Harness<'_, Option<Editor>>| {
+        let e = h.state().as_ref().unwrap();
+        let MaskShape::Brush { strokes } =
+            &e.core.document.edit.recipe().masks[0].components[0].shape
+        else {
+            panic!("expected a brush component");
+        };
+        strokes
+            .iter()
+            .map(|stroke| stroke.density)
+            .collect::<Vec<_>>()
+    };
+    assert!(h.get_by_label("Invert mask").rect().is_positive());
+    let before = position(&h);
+    let from = Pos2::new(before.center().x, before.top() + 17.);
+    let to = from + Vec2::new(-80., 65.);
+    h.hover_at(from);
+    h.run_steps(2);
+    h.drag_at(from);
+    h.run_steps(2);
+    for step in 1..=4 {
+        h.hover_at(from + (to - from) * (step as f32 / 4.));
+        h.run_steps(2);
+    }
+    h.drop_at(to);
+    h.run_steps(3);
+    let after = position(&h);
+    assert!(
+        after.left() < before.left() - 50.,
+        "before={before:?}, after={after:?}"
+    );
+    assert!(densities(&h).is_empty());
+
+    let size = h.get_by_label("Size");
+    let opacity = h.get_by_label("Opacity");
+    assert_eq!(size.rect().center().y, opacity.rect().center().y);
+    opacity.focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    let density = h.state().as_ref().unwrap().view.masking.brushes[0].density;
+    assert!(density < 1., "the Opacity control sets brush density");
+    assert!(
+        densities(&h).is_empty(),
+        "brush settings do not add strokes"
+    );
+    let from = Pos2::new(200., 360.);
+    let to = Pos2::new(270., 360.);
+    h.hover_at(from);
+    h.run_steps(2);
+    h.drag_at(from);
+    h.run_steps(2);
+    h.hover_at(to);
+    h.run_steps(2);
+    h.drop_at(to);
+    h.run_steps(3);
+    assert_eq!(densities(&h), vec![density]);
 }
 
 /// Linear Gradient has no tool settings card of its own, while parts with
