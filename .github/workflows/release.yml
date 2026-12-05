@@ -163,6 +163,63 @@ jobs:
           path: dist/upload/*
           if-no-files-found: error
 
+  # Standalone headless `rawmakase-cli` built in a glibc 2.34 container
+  # (Amazon Linux 2023) so it runs on Amazon Linux 2023, AWS Lambda, RHEL 9,
+  # Ubuntu 22.04+, Debian 12+ and newer servers without GUI or SQLite packages.
+  linux-cli:
+    name: Linux headless CLI (${{ matrix.arch }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            target: linux-cli-amd64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+            target: linux-cli-arm64
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out the exact release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          path: release-source
+          persist-credentials: false
+      # Tags from before standalone `rawmakase-cli` (v0.11.0 and earlier) skip
+      # this job so rehearsals of older releases continue to work.
+      - name: Headless CLI in the release source
+        id: source
+        run: echo "cli=$(test -f release-source/crates/rawmakase-cli/Cargo.toml && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - if: steps.source.outputs.cli == 'true'
+        name: Build, bundle and verify rawmakase-cli (glibc 2.34)
+        run: |
+          bash packaging/linux/build-cli-in-container.sh release-source "$GITHUB_WORKSPACE/target" 1.98.1
+          dir="rawmakase-cli-$VERSION-$ARCH-linux"
+          python3 packaging/linux/bundle_cli.py target/release/rawmakase-cli "dist/cli-stage/$dir" --arch "$ARCH"
+          mkdir -p dist/upload
+          tar -C dist/cli-stage -czf "dist/upload/$dir.tar.gz" "$dir"
+          docker run --rm \
+            -v "$PWD/dist/upload:/archives:ro" \
+            -v "$PWD/packaging:/checks:ro" \
+            -v "$PWD/release-source/tests/corpus/charts/synthetic-d65.dng:/fixtures/synthetic-d65.dng:ro" \
+            amazonlinux:2023 \
+            bash /checks/linux/verify-cli.sh "/archives/$dir.tar.gz" "$VERSION"
+      - if: steps.source.outputs.cli == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/upload/*
+          if-no-files-found: error
+
   arch:
     name: Arch package and source recipe
     needs: prepare
@@ -543,7 +600,7 @@ jobs:
         with:
           name: package-inputs
           path: |
-            dist/*-linux.tar.gz
+            dist/rawmakase-[0-9]*-linux.tar.gz
             dist/*.dmg
           if-no-files-found: error
 
@@ -558,7 +615,7 @@ jobs:
 
   publish:
     name: Publish verified packages
-    needs: [prepare, ci, linux, arch, macos-sign, windows, packages]
+    needs: [prepare, ci, linux, linux-cli, arch, macos-sign, windows, packages]
     if: github.event_name == 'push' || inputs.publish
     runs-on: ubuntu-24.04
     timeout-minutes: 15

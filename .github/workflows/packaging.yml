@@ -158,6 +158,48 @@ jobs:
           path: ${{ runner.temp }}/windows-packages/packages/${{ matrix.target }}/inno/*.exe
           if-no-files-found: error
 
+  # The release's older-glibc headless CLI job, from this checkout: build in
+  # Amazon Linux 2023 (glibc 2.34), check ldd and objdump -T, and run a CPU +
+  # AI Denoise render inside a clean Amazon Linux 2023 container.
+  linux-cli:
+    name: linux-cli (${{ matrix.arch }})
+    if: inputs.version == ''
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build, bundle and verify rawmakase-cli (glibc 2.34)
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          bash packaging/linux/build-cli-in-container.sh "$PWD" "$GITHUB_WORKSPACE/target" stable
+          dir="rawmakase-cli-$version-$ARCH-linux"
+          python3 packaging/linux/bundle_cli.py target/release/rawmakase-cli "dist/cli-stage/$dir" --arch "$ARCH"
+          mkdir -p dist/upload
+          tar -C dist/cli-stage -czf "dist/upload/$dir.tar.gz" "$dir"
+          docker run --rm \
+            -v "$PWD/dist/upload:/archives:ro" \
+            -v "$PWD/packaging:/checks:ro" \
+            -v "$PWD/tests/corpus/charts/synthetic-d65.dng:/fixtures/synthetic-d65.dng:ro" \
+            amazonlinux:2023 \
+            bash /checks/linux/verify-cli.sh "/archives/$dir.tar.gz" "$version"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rawmakase-cli-linux-${{ matrix.arch }}
+          path: dist/upload/*
+          if-no-files-found: error
+
   # native-packages' shared workflow installs nfpm and builds the DEB, RPM and
   # AppImage packages and the Homebrew cask. Pull requests package the published v0.1.8
   # x86_64 archive, the last release before aarch64 builds; a release packages

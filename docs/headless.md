@@ -39,16 +39,21 @@ option, and [XMP presets](xmp-presets.md) for what a preset carries.
 
 ## What a server needs
 
-- **The binary.** Build `rawmakase-cli` from source (`cargo build --release -p
-  rawmakase-cli`) for a standalone binary with no GUI or SQLite dependencies, or
-  use the release Linux tarball (`rawmakase-<version>-<arch>-linux.tar.gz`, DEB
-  or RPM) for prebuilt `rawmakase`. In the tarball, `usr/bin/rawmakase` is a
-  launcher for `usr/lib/rawmakase/rawmakase`; keep the folder together, as ONNX
-  Runtime (`libonnxruntime.so`, for AI Denoise) sits beside the binary.
-- **A new enough system.** The Linux build needs glibc 2.39 or newer: Ubuntu
-  24.04+, Debian 13+, Fedora 43+. AWS Lambda's own runtimes (Amazon Linux 2023,
-  glibc 2.34) are too old: use a container-image function on one of those
-  bases.
+- **The binary.** Download the prebuilt Linux `rawmakase-cli` tarball
+  (`rawmakase-cli-<version>-x86_64-linux.tar.gz` or
+  `rawmakase-cli-<version>-aarch64-linux.tar.gz`, containing `rawmakase-cli`,
+  `libonnxruntime.so` for AI Denoise, and their notices — zero GUI or SQLite
+  dependencies), or build from source (`cargo build --release -p
+  rawmakase-cli`). Keep `libonnxruntime.so` beside `rawmakase-cli` (a symlink
+  to `rawmakase-cli` works; `rawmakase-cli` resolves its real path when looking
+  for the runtime). For `--catalog` commands, use the desktop `rawmakase`
+  tarball (`rawmakase-<version>-<arch>-linux.tar.gz`, DEB or RPM) instead; in
+  that tarball `usr/bin/rawmakase` is a launcher for `usr/lib/rawmakase/rawmakase`.
+- **A new enough system.** The prebuilt `rawmakase-cli` Linux archives target
+  **glibc 2.34 or newer**: Amazon Linux 2023 and AWS Lambda, RHEL 9 / Rocky 9 /
+  AlmaLinux 9, Ubuntu 22.04+, Debian 12+, and Fedora 35+. The desktop
+  `rawmakase` Linux build needs glibc 2.39 or newer (Ubuntu 24.04+, Debian 13+,
+  Fedora 43+).
 - **Memory.** A full-size render of a 24–60 MP RAW needs several gigabytes;
   `--max-edge` reduces the render, not the decode.
 - **No GPU, no display server, no desktop session.**
@@ -263,14 +268,15 @@ rclone copyto /tmp/out.jpg "remote:bucket/renders/$(basename "$in" .ARW).jpg"
 ## A container
 
 ```dockerfile
-FROM ubuntu:24.04
+FROM amazonlinux:2023
 ARG VERSION
-ADD rawmakase-${VERSION}-x86_64-linux.tar.gz /opt/rawmakase/
-ENV PATH=/opt/rawmakase/usr/bin:$PATH \
-    RAWMAKASE_DATA_DIR=/opt/rawmakase/data \
+RUN dnf install -y --setopt=install_weak_deps=False tar gzip && dnf clean all
+ADD rawmakase-cli-${VERSION}-x86_64-linux.tar.gz /opt/
+RUN ln -s /opt/rawmakase-cli-${VERSION}-x86_64-linux/rawmakase-cli /usr/local/bin/rawmakase-cli
+ENV RAWMAKASE_DATA_DIR=/opt/rawmakase/data \
     RAWMAKASE_CACHE_DIR=/tmp/rawmakase-cache
 COPY profiles/ /tmp/profiles/
-RUN rawmakase import-profiles /tmp/profiles && rm -rf /tmp/profiles
+RUN rawmakase-cli import-profiles /tmp/profiles && rm -rf /tmp/profiles
 ```
 
 Each render is its own process, so a queue worker runs one command per photo;
@@ -288,9 +294,9 @@ develops a photo once for several presets or sizes.
 - Remote sources come only from configured S3 profiles (no arbitrary HTTP/HTTPS
   URLs).
 - The desktop Export dialog writes local files only (S3 is server-mode only).
-- Prebuilt Linux release archives target glibc 2.39 (older-glibc 2.34 container
-  release archives for `rawmakase-cli` remain a follow-up in the
-  [headless plan](headless-plan.md)).
+- Prebuilt `rawmakase-cli` release archives are published for Linux (`x86_64`
+  and `aarch64`, glibc 2.34+); on macOS and Windows, build `rawmakase-cli` from
+  source with `cargo build --release -p rawmakase-cli`.
 
-What remains (older-glibc release packaging) is in the
+Design notes and open review items are tracked in the
 [headless plan](headless-plan.md).
