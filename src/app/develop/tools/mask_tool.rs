@@ -1466,6 +1466,9 @@ impl Editor {
             *kept = Some(BoxSource {
                 photo: Arc::downgrade(&im),
                 ai: ai_weak(),
+                // Not healed of a scan's dust: this runs on the interface's
+                // thread, which must not wait for a full-size heal, and the
+                // reduced copy averages the dust away.
                 reduced: crate::develop::preview(&im, BOX_SOURCE_EDGE),
                 renderer,
             });

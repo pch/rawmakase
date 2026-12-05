@@ -266,12 +266,21 @@ The healed image takes the place of the highlight-recovered image as the source 
 every stage after it (`quality::source_recovered`): noise reduction, the recipe's own
 spots and red eye corrections (which still apply over it), Develop at every zoom
 (its pyramid is built from it), the GPU's develop and export paths, exports, the
-Library's stored previews and Loupe, the CLI, and preset tiles, whose reduced copy
-is reduced from the healed image. A photo renders identically with the switch on or
-off when it has no plane. Auto, Auto White Balance and Negative's Auto levels
-measure the scan as decoded, before healing: the dust is a fraction of a percent of
-the frame, and a toggle must not move the saved levels. AI Denoise works on RAW
-mosaics only, so it never meets a scan with an infrared plane.
+Library's stored previews and Loupe, the CLI, the histogram, clipping, Navigator and
+magnifier (all drawn from Develop's renders), and AI Remove's patches. What renders
+from a reduced copy, which has no plane to heal from, reduces it from the healed
+image (`quality::healed_preview`): preset tiles, the Tone Curve's histogram, the
+vectorscope of a photo without a frame of its own (the reference photo), and the
+input a selection model (Select Subject, Sky) is given. A photo renders identically
+with the switch on or off when it has no plane. Auto, Auto White Balance and
+Negative's Auto levels measure the scan as decoded, before healing: the dust is a
+fraction of a percent of the frame, and a toggle must not move the saved levels.
+So do the camera look's fit and a range mask's box sample, which runs on the
+interface's thread and must not wait for a full-size heal; on their reduced copies
+the dust is averaged away. AI Denoise works on RAW mosaics only, so it never meets
+a scan with an infrared plane. AI Remove's and a selection's results are dropped
+when the switch or the sensitivity changed while they ran, as for a spot added
+meanwhile.
 
 **Kept, and when it is made again.** The analysis is kept with the decoded photo's
 recovered image, and the mask and the healed image for the last sensitivity asked:
@@ -312,6 +321,8 @@ off.
 - One scanner's files and one film (a colour negative) measured. Silver black and
   white film and Kodachrome block much of the infrared; the mask cap refuses most such
   planes, but not every one.
+- A speck wider than about half the local level's median (some 15 samples) raises
+  that level itself, so only its rim is found (seen on synthetic specks).
 - Hairs and scratches thinner than three samples are lost in the opening, and faint
   long scratches are partly missed; a scratch is healed region by region, and one
   with no clean film near it is filled smoothly, without grain.

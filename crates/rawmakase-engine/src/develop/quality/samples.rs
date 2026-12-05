@@ -34,6 +34,22 @@ pub(crate) fn source_recovered(
     let recovered = recovered(im, cancel)?;
     develop::retouch::infrared::cleaned(&recovered, &r.infrared_dust, cancel)
 }
+/// `im` reduced to `max` as [`develop::preview`] reduces it, from the image a render
+/// of `r` starts from: healed by Infrared Dust Removal when `r` asks and `im` has a
+/// plane ([`source_recovered`]), since the reduced copy has no plane to heal from.
+/// Anything else is reduced from `im` itself, recovered later on the copy as
+/// before. Stops with an error once `cancel` is set.
+pub fn healed_preview(
+    im: &CameraImage,
+    r: &Recipe,
+    max: u32,
+    cancel: Cancel<'_>,
+) -> Result<CameraImage> {
+    match develop::retouch::infrared::applies(im, &r.infrared_dust) {
+        Some(_) => Ok(develop::preview(&*source_recovered(im, r, cancel)?, max)),
+        None => Ok(develop::preview(im, max)),
+    }
+}
 /// `image` with its highlight-recovered image made, which [`recovered`] then returns,
 /// the two holding one buffer between them: for whoever owns a decode before it
 /// is shared. Highlights are recovered in the decode's own buffer, which becomes
@@ -307,7 +323,8 @@ pub fn render_stage_sized(
 }
 /// The histogram of what the tone curves take in ([`PixelOutput::CurveInput`]), for
 /// the Tone Curve panel: the whole photo within `max_edge`, reduced to twice that
-/// edge first as [`render_hdr_preview`] reduces it, with lens corrections, retouching
+/// edge first as [`render_hdr_preview`] reduces it (from the image Infrared Dust
+/// Removal healed, [`healed_preview`]), with lens corrections, retouching
 /// and masks as the render applies them. An HDR edit's is its SDR rendition's, whose
 /// curves work on the same encoded values. The tone curves themselves change
 /// nothing here, so their settings may be left out of a cache's key.
@@ -322,7 +339,7 @@ pub fn curve_input_histogram(
     cancel: Cancel<'_>,
 ) -> Result<crate::rendered::Histogram> {
     let reduce = max_edge.saturating_mul(2);
-    let reduced = crate::develop::preview(im, reduce);
+    let reduced = healed_preview(im, r, reduce, cancel)?;
     let ai = ai.filter(|a| a.fits(im)).map(|a| a.reduced(reduce));
     let resolved = resolve(&reduced, r);
     let source = resolved.source(&reduced, ai.as_ref(), cancel, None)?;
