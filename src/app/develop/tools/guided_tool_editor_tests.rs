@@ -33,6 +33,7 @@ fn guided_upright_gestures_are_one_history_step_each() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     // The other modes analysed already, so the guides are solved at once.
     e.core.document.edit.setup_mut().upright.corrections =

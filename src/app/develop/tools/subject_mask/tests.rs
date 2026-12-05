@@ -197,6 +197,7 @@ fn image(level: f32) -> Arc<CameraImage> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     })
 }
 
@@ -3064,4 +3065,21 @@ fn status_card_unpins_drawer_instead_of_squeezing_adjustments() {
         midtones_after.top() < midtones_before.top() - 80.,
         "setup card should unpin the drawer so mask list and adjustments scroll together (before={midtones_before:?}, after={midtones_after:?})"
     );
+}
+
+/// What the model is given changes with Infrared Dust Removal, which heals a scan's
+/// pixels before they are sent: its switch, and its sensitivity while it is on. A
+/// sensitivity kept while it is off changes nothing.
+#[test]
+fn infrared_dust_removal_is_part_of_what_the_model_is_given() {
+    use crate::model::infrared_dust::InfraredDust;
+    let with = |dust| crate::model::recipe::Recipe {
+        infrared_dust: dust,
+        ..Default::default()
+    };
+    let off = super::content(&with(InfraredDust::default()));
+    let on = super::content(&with(InfraredDust::new(true, 50.)));
+    assert_ne!(off, on);
+    assert_ne!(on, super::content(&with(InfraredDust::new(true, 80.))));
+    assert_eq!(off, super::content(&with(InfraredDust::new(false, 80.))));
 }

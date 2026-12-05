@@ -140,8 +140,8 @@ pub fn selection_input_identity(
 
 /// The settings a selection model sees the photo with: the camera's rendering
 /// without the user's tone, color, profile or geometry, so one photo gives one input
-/// however it is edited. Spot removal and red eye stay, since they change the content
-/// to select; lens distortion, crop, rotation and finishing do not, so the result
+/// however it is edited. Spot removal, red eye and Infrared Dust Removal stay, since
+/// they change the content to select; lens distortion, crop, rotation and finishing do not, so the result
 /// registers exactly with the image frame.
 pub fn selection_input_recipe(user: &crate::model::recipe::Recipe) -> crate::model::recipe::Recipe {
     let mut r = crate::model::recipe::Recipe {
@@ -150,6 +150,7 @@ pub fn selection_input_recipe(user: &crate::model::recipe::Recipe) -> crate::mod
         camera_exposure: user.camera_exposure,
         retouch: user.retouch.clone(),
         red_eye: user.red_eye.clone(),
+        infrared_dust: user.infrared_dust.clone(),
         ..Default::default()
     };
     // A switched-off Spot Removal or Red Eye renders nothing, here as in the edit.
@@ -172,8 +173,9 @@ pub fn selection_input(
     let max_edge = SELECTION_INPUT_EDGE;
     let recipe = selection_input_recipe(user);
     // The model looks at about a megapixel: reduce the sensor image first, as Fit
-    // does, instead of developing every pixel only to throw most of them away.
-    let reduced = crate::develop::preview(image, max_edge);
+    // does, instead of developing every pixel only to throw most of them away (a
+    // scan's dust healed first, which the reduced copy can't be).
+    let reduced = crate::develop::quality::healed_preview(image, &recipe, max_edge, cancel)?;
     crate::develop::render(&reduced, &recipe.checked()?, max_edge, cancel)
 }
 

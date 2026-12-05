@@ -172,12 +172,16 @@ fn raster_extent(id: &str) -> Option<[f32; 4]> {
 }
 /// What the model is given besides pixels the settings do not change: spots and red
 /// eye, which alter the content to select (and the content AI Remove regenerates
-/// from).
+/// from), and Infrared Dust Removal, which heals a scan's dust before both (its
+/// threshold while on; on a photo without a plane a change of it drops a result it
+/// didn't affect, which is only redone).
 pub(in crate::app) fn content(recipe: &Recipe) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    let dust = &recipe.infrared_dust;
     serde_json::to_string(&(
         &recipe.retouch,
         &recipe.red_eye,
+        dust.enabled.then(|| dust.threshold().to_bits()),
         recipe.camera_exposure.to_bits(),
         [
             crate::model::panels::Panel::SpotRemoval,

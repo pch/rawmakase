@@ -26,6 +26,7 @@ fn fixture() -> CameraImage {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }
 }
 /// A rendered file of one row of 8-bit sRGB pixels as `photo::open_source` gives it:
@@ -62,6 +63,7 @@ pub(crate) fn rendered_fixture(srgb: &[[u8; 3]]) -> CameraImage {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     })
 }
 /// An untouched edit of a rendered file reproduces it (on the CPU): deep shadows, mid
@@ -287,6 +289,7 @@ fn hdr_master_leaves_rendered_tone_disabled() -> anyhow::Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     // HDR master path: rendered_tone stays false and GPU P_RENDERED_TONE stays 0.
     let mut r_hdr = Recipe::for_rendered(&im.metadata);
@@ -1312,6 +1315,7 @@ fn measurement_copies_clamp_corners_cropped_by_builtin_distortion() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
         recovered: Default::default(),
     };
     let copy = measurement_source((&im).into(), 64, true);
@@ -1353,6 +1357,7 @@ fn measurement_copies_clamp_optical_black_outside_default_crop() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
         recovered: Default::default(),
     };
     for max in [64, 32] {
@@ -1392,6 +1397,7 @@ fn measurement_copies_clamp_optical_black_outside_default_crop() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
         recovered: Default::default(),
     };
     let copy_np = measurement_source((&non_pow2).into(), 512, true);
@@ -1418,6 +1424,7 @@ fn measurement_copies_clamp_optical_black_outside_default_crop() {
         scale_factor: 0.5,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
         recovered: Default::default(),
     };
     assert_eq!(
@@ -1463,6 +1470,7 @@ fn measurement_copies_preserve_illuminated_outer_borders_and_sony_camera_crop() 
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
         recovered: Default::default(),
     };
     let copy = measurement_source((&im).into(), 64, true);
@@ -1482,6 +1490,7 @@ fn zero_metadata_dimensions_do_not_panic_in_crop_helpers() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
         recovered: Default::default(),
     };
     assert_eq!(crate::develop::local_tone::active_crop_rect(&im), None);
@@ -1520,6 +1529,7 @@ fn cached_and_uncached_renders_match_on_cropped_sensor_with_shadows_and_highligh
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
         recovered: Default::default(),
     };
     let r = Recipe {
@@ -1562,6 +1572,7 @@ fn shadows_default_black_shift_is_resolution_invariant() {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
             recovered: Default::default(),
         }
     };
@@ -1906,6 +1917,7 @@ fn constrain_crop_renders_no_white() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let mut r = Recipe::default();
     r.transform.vertical = 0.6;
@@ -2228,6 +2240,7 @@ fn targeted_adjustments_sample_the_photo_where_each_control_sees_it() -> anyhow:
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let r = Recipe {
         ..Default::default()
@@ -2327,6 +2340,7 @@ fn lens_photo() -> CameraImage {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }
 }
 fn profile_recipe(setup: crate::lens::choice::LensProfileSetup, filename: &str) -> Recipe {
@@ -2865,6 +2879,7 @@ fn new_edits_render_grain_at_camera_raw_strength() -> anyhow::Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let mut r = Recipe::with_profiles(&m, &[]);
     r.sharpening = 0.;
@@ -2928,6 +2943,7 @@ fn new_edits_reduce_colour_noise_as_camera_raw() -> anyhow::Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let mut r = Recipe::with_profiles(&m, &[]);
     assert_eq!(r.noise_chroma, 0.25);
@@ -3007,6 +3023,7 @@ fn colour_blotches_are_taken_out() -> anyhow::Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     // The color noise of 8×8 block averages: the blotches, without the finest noise.
     let blotches = |im: &CameraImage, r: &Recipe| -> anyhow::Result<f32> {
@@ -3279,6 +3296,7 @@ fn a_lensfun_choice_reaches_the_warp_and_the_gpu() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let mut r = Recipe {
         lens_profile: true,

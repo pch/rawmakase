@@ -31,6 +31,7 @@ fn a_mask_brush_paints_live_and_preserves_the_overlay_choice() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     editor.core.document.set_image(image);
     editor.preview.texture = Some(
@@ -249,6 +250,7 @@ fn dragging_a_mask_pin_moves_the_mask() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     editor.core.document.set_image(image);
     editor.preview.texture = Some(
@@ -482,6 +484,7 @@ fn masking_tool_draws_gradients_paints_brushes_and_edits_handles() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     editor.core.document.set_image(image);
     editor.preview.texture = Some(
@@ -687,9 +690,12 @@ fn the_range_pickers_sample_without_the_sdr_rendition_sliders() {
     editor.core.document.edit.setup_mut().hdr.enabled = true;
     let rect = Rect::from_min_size(Pos2::ZERO, egui::Vec2::splat(100.));
     let at = Pos2::new(50., 50.);
-    let plain = editor.developed_lab(at, rect).unwrap();
+    let plain = editor.developed_lab(at, rect).ok().flatten().unwrap();
     editor.core.document.edit.setup_mut().hdr.sdr.brightness = 0.8;
-    assert_eq!(editor.developed_lab(at, rect).unwrap(), plain);
+    assert_eq!(
+        editor.developed_lab(at, rect).ok().flatten().unwrap(),
+        plain
+    );
 }
 
 /// Zoomed out below Fit, a radial gradient can be created and edited with its
@@ -719,6 +725,7 @@ fn radial_mask_can_be_drawn_and_edited_outside_a_zoomed_out_photo() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     editor.core.document.set_image(image);
     editor.preview.texture = Some(
@@ -941,6 +948,7 @@ fn shots_of_radial_mask_outside_zoomed_out_photo() {
                         scale_factor: 1.,
                         scale_clipped: 0,
                         hdr: Default::default(),
+                        infrared: Default::default(),
                     });
                     e.core.document.set_image(image);
                     e.preview.texture = Some(
@@ -1114,6 +1122,7 @@ fn a_waiting_gradient_with_an_operation_does_not_outlive_undo() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     editor.preview.texture = Some(
         ctx.load_texture(
@@ -1224,6 +1233,7 @@ fn masking_on(
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     editor.preview.texture = Some(
         ctx.load_texture(
@@ -2829,6 +2839,7 @@ fn dragging_a_box_samples_the_ai_denoised_photo_when_active() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let source = AiSource::recover(denoised, rawmakase_cancel::Cancel::NEVER).unwrap();
     let full = editor.core.document.full().unwrap().clone();
@@ -2922,6 +2933,7 @@ fn shots_gradient_handles() {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         }));
         e.preview.texture = Some(
             ctx.load_texture(
@@ -4682,4 +4694,287 @@ fn keyboard_toggle_across_pin_threshold_preserves_focus() {
         None,
         "second Space on Sky should deselect it because focus survived the unpinned->pinned switch"
     );
+}
+
+/// A film scan of `width` × `height` with an infrared plane and dark specks of
+/// `radius` samples, three by three 16 samples apart, at its middle, which
+/// Infrared Dust Removal heals: a light film (0.6), the specks 0.1, a holder 12
+/// samples wide around it.
+fn speckled_scan(width: u32, height: u32, radius: f32) -> Arc<CameraImage> {
+    use crate::camera_data::{InfraredPlane, InfraredSlot, Source};
+    let speck = |x: u32, y: u32| {
+        let (dx, dy) = (x as f32 - width as f32 / 2., y as f32 - height as f32 / 2.);
+        let near = |d: f32| d - 16. * (d / 16.).round().clamp(-1., 1.);
+        near(dx).hypot(near(dy)) <= radius
+    };
+    let holder = |x: u32, y: u32| x < 12 || y < 12 || x >= width - 12 || y >= height - 12;
+    let samples = (0..width * height)
+        .map(
+            |i| match (holder(i % width, i / width), speck(i % width, i / width)) {
+                (true, _) => 2000,
+                (_, true) => 40000,
+                _ => 60000,
+            },
+        )
+        .collect();
+    let image = CameraImage {
+        recovered: Default::default(),
+        width,
+        height,
+        pixels: (0..width * height)
+            .map(|i| {
+                [if speck(i % width, i / width) {
+                    0.1
+                } else {
+                    0.6
+                }; 3]
+            })
+            .collect(),
+        metadata: Metadata {
+            width,
+            height,
+            source: Source::Rendered,
+            wb: [1.; 3],
+            daylight_wb: [1.; 3],
+            matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            has_infrared: true,
+            ..Default::default()
+        },
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: InfraredSlot::new(Arc::new(
+            InfraredPlane::new(width, height, samples).unwrap(),
+        )),
+    };
+    Arc::new(
+        crate::develop::quality::with_recovered(image, rawmakase_cancel::Cancel::NEVER).unwrap(),
+    )
+}
+
+/// A Luminance Range box over a speck Infrared Dust Removal healed samples the
+/// healed photo, as it is shown and the mask renders it, on a scan larger than the
+/// box's reduced copy and on a smaller one, and so does a click. Before a render
+/// has healed the scan at this sensitivity, neither samples anything, and each says
+/// why, rather than save the dust's tones; the interface never heals a scan itself.
+/// Each gesture's first sample is the first on a scan of its own, so the heal it
+/// starts can't have finished before.
+#[test]
+fn a_box_over_healed_dust_samples_the_healed_photo() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    for (width, height) in [(1600, 1200), (400, 300)] {
+        for boxed in [true, false] {
+            let what = if boxed { "box" } else { "click" };
+            let ctx = egui::Context::default();
+            let range = MaskGroup {
+                components: vec![MaskComponent::new(MaskShape::LuminanceRange {
+                    low: 0.,
+                    high: 0.05,
+                    falloff: [0.15, 0.],
+                })],
+                ..Default::default()
+            };
+            let (mut editor, image, recipe) =
+                masking_on_scan(&ctx, width, height, 50., vec![range]);
+            editor.select_mask(Some(0), Some(0));
+            photo_frame(&mut editor, vec![]);
+            let range = |editor: &Editor| match editor.core.document.edit.recipe().masks[0]
+                .components[0]
+                .shape
+            {
+                MaskShape::LuminanceRange { low, high, .. } => (low, high),
+                _ => unreachable!(),
+            };
+            // The specks at the photo's middle, under a box over them or a click.
+            let sample = |editor: &mut Editor| match boxed {
+                true => drag_box(
+                    editor,
+                    Pos2::new(96., 96.),
+                    Pos2::new(104., 104.),
+                    egui::Modifiers::NONE,
+                ),
+                false => click_middle(editor),
+            };
+            sample(&mut editor);
+            assert_eq!(
+                range(&editor),
+                (0., 0.05),
+                "{width} {what}: sampled before the heal"
+            );
+            assert!(
+                editor.core.messages.line().contains("dust"),
+                "{width} {what}: {}",
+                editor.core.messages.line()
+            );
+            // As the render worker heals it for Develop.
+            crate::develop::render_fitted(&image, &recipe, 64, rawmakase_cancel::Cancel::NEVER)
+                .unwrap();
+            sample(&mut editor);
+            let (low, high) = range(&editor);
+            // The healed film's tone, which the dust's is far below: the range covers
+            // the area as shown. A click takes a tenth either side of it.
+            let healed = match boxed {
+                true => low > 0.75 && high > 0.75,
+                false => low > 0.7 && high > 0.9,
+            };
+            assert!(healed, "{width} {what}: sampled ({low}, {high})");
+        }
+    }
+}
+
+/// An editor in Masking on a speckled scan, Infrared Dust Removal on at
+/// `sensitivity`, with `masks`; nothing healed yet. Its preview renders nothing, so
+/// only what a test renders, and the heal a sample starts, heal the scan: a
+/// render the edit schedules can't heal it before a sample that must wait.
+fn masking_on_scan(
+    ctx: &egui::Context,
+    width: u32,
+    height: u32,
+    sensitivity: f32,
+    masks: Vec<crate::model::masks::MaskGroup>,
+) -> (Editor, Arc<CameraImage>, crate::model::recipe::Recipe) {
+    let mut editor = masking_on(ctx, vec![[0.5; 3]; 400 * 400], striped_metadata(), vec![]);
+    // Each job taken and let go of at once, unrendered.
+    let (_, release) = std::sync::mpsc::channel::<()>();
+    editor.core.renderer = crate::app::worker::holding(std::sync::mpsc::channel().0, release);
+    let image = speckled_scan(width, height, 5.);
+    editor.core.document.metadata = Some(image.metadata.clone());
+    editor.core.document.set_image(image.clone());
+    let mut recipe = crate::model::recipe::Recipe::for_rendered(&image.metadata);
+    recipe.infrared_dust = crate::model::infrared_dust::InfraredDust::new(true, sensitivity);
+    recipe.masks = masks;
+    editor.change_edit(None, |r| *r = recipe.clone());
+    photo_frame(&mut editor, vec![]);
+    (editor, image, recipe)
+}
+
+/// A click at the photo's middle, where the specks are.
+fn click_middle(editor: &mut Editor) {
+    let at = Pos2::new(100., 100.);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    photo_frame(editor, vec![egui::Event::PointerMoved(at)]);
+    photo_frame(editor, vec![button(true)]);
+    photo_frame(editor, vec![button(false)]);
+    photo_frame(editor, vec![]);
+}
+
+/// A sample that finds the scan not healed at its sensitivity, though nothing will
+/// render it again (Before rendered another sensitivity, which replaced the healed
+/// image, and After's frame came from its cache), has it healed off the interface's
+/// thread: sampled again once that is done, it takes the healed tones.
+#[test]
+fn a_sample_waiting_for_the_heal_has_it_made() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    let ctx = egui::Context::default();
+    let range = MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::LuminanceRange {
+            low: 0.,
+            high: 0.05,
+            falloff: [0.15, 0.],
+        })],
+        ..Default::default()
+    };
+    let (mut editor, image, after) = masking_on_scan(&ctx, 1600, 1200, 80., vec![range]);
+    editor.select_mask(Some(0), Some(0));
+    let mut before = after.clone();
+    before.infrared_dust.sensitivity = 50.;
+    for r in [&after, &before] {
+        crate::develop::render_fitted(&image, r, 64, rawmakase_cancel::Cancel::NEVER).unwrap();
+    }
+    let range =
+        |editor: &Editor| match editor.core.document.edit.recipe().masks[0].components[0].shape {
+            MaskShape::LuminanceRange { low, high, .. } => (low, high),
+            _ => unreachable!(),
+        };
+    let (a, b) = (Pos2::new(96., 96.), Pos2::new(104., 104.));
+    drag_box(&mut editor, a, b, egui::Modifiers::NONE);
+    assert_eq!(range(&editor), (0., 0.05), "sampled before the heal");
+    let started = std::time::Instant::now();
+    while editor.core.document.infrared_heal.is_running() {
+        assert!(started.elapsed().as_secs() < 60, "the heal never finished");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        editor.events(&ctx);
+    }
+    drag_box(&mut editor, a, b, egui::Modifiers::NONE);
+    let (low, high) = range(&editor);
+    assert!(low > 0.75 && high > 0.75, "sampled again ({low}, {high})");
+}
+
+/// A new Color Range whose first sample waits for the scan's dust to be healed is
+/// still waiting for it after, so the same box or click made again once the scan
+/// is healed makes it.
+#[test]
+fn a_new_color_range_waits_for_the_heal_and_is_made_after() {
+    use crate::app::develop::tools::mask_tool::Kind;
+    let made: Vec<usize> = [true, false]
+        .into_iter()
+        .map(|boxed| {
+            let ctx = egui::Context::default();
+            let (mut editor, image, recipe) = masking_on_scan(&ctx, 1600, 1200, 50., vec![]);
+            in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Color, None));
+            let sample = |editor: &mut Editor| match boxed {
+                true => drag_box(
+                    editor,
+                    Pos2::new(96., 96.),
+                    Pos2::new(104., 104.),
+                    egui::Modifiers::NONE,
+                ),
+                false => click_middle(editor),
+            };
+            sample(&mut editor);
+            assert!(editor.core.document.edit.recipe().masks.is_empty());
+            assert!(
+                editor.waiting_shape().is_some(),
+                "boxed {boxed}: gave up waiting"
+            );
+            crate::develop::render_fitted(&image, &recipe, 64, rawmakase_cancel::Cancel::NEVER)
+                .unwrap();
+            sample(&mut editor);
+            editor.core.document.edit.recipe().masks.len()
+        })
+        .collect();
+    assert_eq!(made, [1, 1]);
+}
+
+/// A new Color Range keeps waiting for its first sample when the heal that sample
+/// asked for finishes before the sample is handled: the sample was still not taken.
+/// Made again, it makes the mask.
+#[test]
+fn a_heal_finishing_before_the_sample_is_handled_keeps_the_color_range_waiting() {
+    use crate::app::develop::tools::mask_tool::{HEAL_AT_ONCE, Kind};
+    HEAL_AT_ONCE.set(true);
+    let made: Vec<usize> = [true, false]
+        .into_iter()
+        .map(|boxed| {
+            let ctx = egui::Context::default();
+            let (mut editor, _, _) = masking_on_scan(&ctx, 1600, 1200, 50., vec![]);
+            in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Color, None));
+            let sample = |editor: &mut Editor| match boxed {
+                true => drag_box(
+                    editor,
+                    Pos2::new(96., 96.),
+                    Pos2::new(104., 104.),
+                    egui::Modifiers::NONE,
+                ),
+                false => click_middle(editor),
+            };
+            sample(&mut editor);
+            assert!(editor.core.document.edit.recipe().masks.is_empty());
+            assert!(
+                editor.waiting_shape().is_some(),
+                "boxed {boxed}: gave up waiting"
+            );
+            sample(&mut editor);
+            editor.core.document.edit.recipe().masks.len()
+        })
+        .collect();
+    HEAL_AT_ONCE.set(false);
+    assert_eq!(made, [1, 1]);
 }

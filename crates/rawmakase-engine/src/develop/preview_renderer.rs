@@ -187,7 +187,7 @@ impl PreviewRenderer {
         cancel: Cancel<'_>,
     ) -> Result<()> {
         use super::recipe::RenderedRecipe;
-        let recovered = quality::recovered(image, cancel)?;
+        let recovered = quality::source_recovered(image, recipe, cancel)?;
         let d = recipe.denoise_with(ai.filter(|a| a.fits(image)));
         if let Some(old) = self.retouch.replaced_by(&recovered, d.as_ref()) {
             let old_key = super::stage_cache::ImageKey::cpu(&old);
@@ -252,7 +252,7 @@ impl PreviewRenderer {
         if d.chroma.is_none() && d.luminance.is_none() {
             return Ok(None);
         }
-        let recovered = quality::recovered(image, cancel)?;
+        let recovered = quality::source_recovered(image, &resolved.recipe, cancel)?;
         if self.retouch.has_denoised(&recovered, &d)
             || !self
                 .backend
@@ -1187,6 +1187,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         }
     }
     /// The GPU renders the HDR master of what the CPU's master renders, no more: a look's

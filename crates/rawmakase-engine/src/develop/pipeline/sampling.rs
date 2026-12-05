@@ -290,6 +290,7 @@ fn crop_clamped_preview_mode(im: Source, max: u32, clip_black: bool) -> CameraIm
         scale_factor: im.scale_factor,
         scale_clipped: im.scale_clipped,
         hdr: Default::default(),
+        infrared: Default::default(),
     }
 }
 pub(crate) fn preview_source(im: Source, max: u32) -> CameraImage {
@@ -319,6 +320,7 @@ pub(crate) fn preview_source(im: Source, max: u32) -> CameraImage {
             scale_factor: im.scale_factor,
             scale_clipped: im.scale_clipped,
             hdr: Default::default(),
+            infrared: Default::default(),
         };
     }
     let pixels = box_reduce(im.width, im.height, w, h, |i| {
@@ -334,6 +336,7 @@ pub(crate) fn preview_source(im: Source, max: u32) -> CameraImage {
         scale_factor: im.scale_factor,
         scale_clipped: im.scale_clipped,
         hdr: Default::default(),
+        infrared: Default::default(),
     }
 }
 /// A `width` × `height` image whose pixel `i` is `px(i)` reduced to `w` × `h` by box

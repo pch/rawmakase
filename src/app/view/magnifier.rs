@@ -578,6 +578,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         });
         editor.core.document.set_image(image);
         editor.core.module = crate::app::Module::Develop;

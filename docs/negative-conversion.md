@@ -377,8 +377,12 @@ Auto refuses a blank or flat frame.
   file's own facts count, in the packet's top-level `rdf:RDF`; the snapshot of scan
   settings SilverFast embeds (`OriginalScanFrame`) contradicts them and is never
   read. A `Software` or XMP tag larger than SilverFast writes (1 KB, 1 MiB) is
-  refused by its size before it is read. An HDRi file's infrared,
-  a page of its own or a fourth sample, is ignored. The scanner's own primaries are
+  refused by its size before it is read. An HDRi file's infrared
+  page is read for [Infrared Dust Removal](retouching.md#infrared-dust-removal),
+  which heals the scan before it is converted, and never touches the colour: the RGB
+  decodes sample for sample as without it, and the conversion's Auto measures the
+  scan as decoded, so turning the removal on or off moves no saved levels. Turning
+  the conversion off leaves the removal as it is. A fourth sample is ignored. The scanner's own primaries are
   unknown, so sRGB's are assumed: colours can still differ from SilverFast's own
   positive. Every other TIFF, 8-bit scans and greyscale ones included, decodes as
   before.

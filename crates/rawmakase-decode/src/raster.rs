@@ -18,6 +18,7 @@ mod heif;
 mod hevc;
 #[cfg(target_vendor = "apple")]
 mod imageio;
+mod infrared;
 mod jpeg;
 mod jxl;
 mod linear_scan;
@@ -723,7 +724,11 @@ pub(crate) fn metadata(path: &Path) -> Result<Metadata> {
     }
     let (w, h) = prepared.decoder.dimensions();
     let (width, height) = oriented_dimensions(w, h, prepared.orientation);
-    Ok(rendered_metadata(path, width, height, prepared.linear_scan))
+    Ok(Metadata {
+        // As `open` finds it, from the infrared page's tags alone.
+        has_infrared: infrared::present(path, w, h),
+        ..rendered_metadata(path, width, height, prepared.linear_scan)
+    })
 }
 
 fn oriented_dimensions(w: u32, h: u32, orientation: Orientation) -> (u32, u32) {
@@ -894,6 +899,14 @@ pub(crate) fn open(path: &Path, cancel: Cancel<'_>) -> Result<CameraImage> {
     if let Some(refused) = refused {
         return Err(refused.into());
     }
+    // A film scan's infrared plane, when its scanner software keeps one beside the
+    // colour: optional, so a plane that doesn't read leaves the photo without one.
+    let (file_width, file_height) = decoder.dimensions();
+    let infrared = match infrared::read(path, file_width, file_height) {
+        infrared::Infrared::Available(plane) => infrared::oriented(plane, orientation),
+        infrared::Infrared::Absent | infrared::Infrared::Unsupported(_) => None,
+    };
+    cancel.check("Opening cancelled")?;
     let mut image = DynamicImage::from_decoder(decoder).map_err(read_error(path))?;
     image.apply_orientation(orientation);
     // The map: a HEIC's decoded with the image, turned as it is.
@@ -953,7 +966,10 @@ pub(crate) fn open(path: &Path, cancel: Cancel<'_>) -> Result<CameraImage> {
             (None, linear.apply(image, cancel)?)
         }
     };
-    let metadata = rendered_metadata(path, width, height, linear_scan);
+    let metadata = Metadata {
+        has_infrared: infrared.is_some(),
+        ..rendered_metadata(path, width, height, linear_scan)
+    };
     let image = CameraImage {
         width,
         height,
@@ -964,6 +980,11 @@ pub(crate) fn open(path: &Path, cancel: Cancel<'_>) -> Result<CameraImage> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: infrared
+            .map(|plane| {
+                rawmakase_model::camera_data::InfraredSlot::new(std::sync::Arc::new(plane))
+            })
+            .unwrap_or_default(),
     };
     match light {
         Some(light) => image

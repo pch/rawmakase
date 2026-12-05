@@ -45,6 +45,7 @@ fn keyboard_fit_and_physical_pixel_region() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     e.core.document.set_image(image);
     e.view.zoom.on = true;
@@ -85,6 +86,7 @@ fn zoom_keys_go_to_100_percent_fit_and_step_by_a_factor() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     editor.core.document.set_image(image);
     // Fits at 0.2: 200 pixels of view for 1000 of photo.
@@ -203,6 +205,7 @@ fn crop_stays_open_zoomed_out_and_closes_when_zoomed_in() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     editor.core.document.set_image(image);
     editor.preview.texture = Some(
@@ -299,6 +302,7 @@ fn photo_click_zooms_and_drag_pans_without_editing() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     editor.core.document.set_image(image);
     editor.preview.texture = Some(
@@ -379,6 +383,7 @@ fn a_zoomed_in_photo_sits_on_whole_screen_pixels() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     e.core.module = Module::Develop;
     e.preview.texture = Some(
@@ -897,6 +902,7 @@ fn the_camera_jpeg_sits_on_the_frame_it_shows() {
                 scale_factor: 1.,
                 scale_clipped: 0,
                 hdr: Default::default(),
+                infrared: Default::default(),
             }));
         } else {
             e.core.document.metadata = Some(metadata);
@@ -968,6 +974,7 @@ fn photo_of(width: u32, height: u32, draft: bool) -> (Metadata, Arc<CameraImage>
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     (metadata, image)
 }

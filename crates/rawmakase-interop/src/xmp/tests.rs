@@ -4150,6 +4150,51 @@ fn a_negative_conversion_is_never_written_to_xmp_and_survives_applying_it() -> R
     Ok(())
 }
 
+/// Infrared Dust Removal is RAWmakase's own: an export's XMP and an XMP preset write
+/// nothing of it, even with its group chosen (the preset still offers an Amount),
+/// no XMP reads it, and applying XMP
+/// settings or a preset to a photo leaves it as it was.
+#[test]
+fn infrared_dust_removal_is_never_written_to_xmp_and_survives_applying_it() -> Result<()> {
+    use crate::model::infrared_dust::InfraredDust;
+    use crate::model::settings_groups::{GroupInclusion, GroupSelection, SettingGroup};
+    let plain = Recipe {
+        exposure: 0.5,
+        ..Default::default()
+    };
+    let healed = Recipe {
+        infrared_dust: InfraredDust::new(true, 70.),
+        ..plain.clone()
+    };
+    let photo = write::Photo {
+        settings: true,
+        ..Default::default()
+    };
+    let m = Metadata::default();
+    let packet = write::packet(&healed, &m, &photo);
+    assert_eq!(packet, write::packet(&plain, &m, &photo));
+    assert!(!packet.to_lowercase().contains("infrared"), "{packet}");
+    let info = preset_write::PresetInfo {
+        uuid: "0".repeat(32),
+        ..preset_write::PresetInfo::new("Roll", "User Presets")
+    };
+    let mut groups = GroupSelection::none();
+    for group in [SettingGroup::Exposure, SettingGroup::InfraredDustRemoval] {
+        groups.set(group, GroupInclusion::Included);
+    }
+    let preset = preset_write::preset(&healed, &m, &info, &groups);
+    assert_eq!(preset, preset_write::preset(&plain, &m, &info, &groups));
+    // Nothing of it is written, so it doesn't take Lightroom's Amount away.
+    assert!(preset.contains(r#"crs:SupportsAmount="True""#), "{preset}");
+    let parsed = parse(Path::new("Roll.xmp"), &preset)?;
+    let lensfun = crate::lens::lensfun::installed::Handle::none();
+    let applied = parsed.apply(&healed, &m, &[], None, &lensfun)?;
+    assert_eq!(applied.infrared_dust, healed.infrared_dust);
+    let applied = parsed.apply(&plain, &m, &[], None, &lensfun)?;
+    assert_eq!(applied.infrared_dust, InfraredDust::default());
+    Ok(())
+}
+
 /// Lightroom's correction names come in whole up to the longest a mask
 /// holds; a longer one is cut there, at a character's start, and its mask
 /// still comes in. A cut that ends on a space leaves none at the end.

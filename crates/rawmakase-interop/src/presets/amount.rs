@@ -129,6 +129,7 @@ fn fixed_change(a: &Recipe, b: &Recipe) -> Option<SettingGroup> {
         (a.ai_denoise != b.ai_denoise, AiDenoise),
         (a.hdr != b.hdr, HighDynamicRange),
         (a.negative != b.negative, NegativeConversion),
+        (a.infrared_dust != b.infrared_dust, InfraredDustRemoval),
         (!same_swatches(a, b), ColorAdjustments),
         // Settings from a newer release: their kind is unknown.
         (a.unknown != b.unknown, ProcessVersion),
@@ -347,6 +348,7 @@ fn blend(a: &Recipe, b: &Recipe, t: f32, m: &Metadata) -> Recipe {
         lens_manual_distortion,
         lens_ca,
         negative,
+        infrared_dust,
         effects: b_effects,
         preset_name,
         profile,
@@ -450,6 +452,7 @@ fn blend(a: &Recipe, b: &Recipe, t: f32, m: &Metadata) -> Recipe {
         lens_ca: *lens_ca,
         // `fixed_change` has made sure it is the same before and after.
         negative: negative.clone(),
+        infrared_dust: infrared_dust.clone(),
         effects: effects(&a.effects, b_effects, t),
         preset_name: preset_name.clone(),
         profile: profile.clone(),

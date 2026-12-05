@@ -169,6 +169,7 @@ fn blue_photo() -> Arc<crate::camera_data::CameraImage> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     })
 }
 

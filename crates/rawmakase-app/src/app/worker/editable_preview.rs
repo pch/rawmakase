@@ -169,6 +169,7 @@ pub mod stand_in {
                     scale_factor: 1.,
                     scale_clipped: 0,
                     hdr: Default::default(),
+                    infrared: Default::default(),
                 },
                 default_look: None,
             })

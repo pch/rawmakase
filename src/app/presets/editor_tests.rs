@@ -26,6 +26,7 @@ fn refreshing_preset_support_cancels_the_hover_render() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     editor.core.document.set_image(image);
     editor.core.presets.preview = Some(Recipe {
