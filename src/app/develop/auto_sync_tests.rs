@@ -167,6 +167,7 @@ fn with_auto_sync_off_an_edit_changes_only_the_open_photo() -> anyhow::Result<()
     let (_d, mut e, photos) = three_selected()?;
     assert!(!e.core.session.auto_sync);
     edit(&mut e, |r| r.exposure = 0.5);
+    assert_eq!(e.auto_sync.started, 0);
     assert!(!e.auto_sync_busy() && !e.core.activity.is_syncing());
     assert_eq!(saved(&e, &photos[1]).exposure, 0.);
     assert_eq!(saved(&e, &photos[2]).exposure, 0.);
@@ -201,7 +202,9 @@ fn auto_sync_takes_the_changed_groups_synchronize_chose() -> anyhow::Result<()> 
     assert!(e.core.session.auto_sync);
 
     edit(&mut e, |r| r.exposure = 0.5);
-    assert!(e.auto_sync_busy(), "{}", e.core.messages.line());
+    // A fast batch started at the top of `draw` can finish before `draw`'s
+    // trailing `run_auto_sync`, so check `started` rather than `auto_sync_busy`.
+    assert_eq!(e.auto_sync.started, 1, "{}", e.core.messages.line());
     settle(&mut e);
     for target in &photos[1..] {
         assert_eq!(saved(&e, target).exposure, 0.5);
@@ -211,6 +214,7 @@ fn auto_sync_takes_the_changed_groups_synchronize_chose() -> anyhow::Result<()> 
 
     // Contrast is not among Synchronize's groups.
     edit(&mut e, |r| r.contrast = -0.2);
+    assert_eq!(e.auto_sync.started, 1);
     assert!(!e.auto_sync_busy());
     assert_eq!(saved(&e, &photos[1]).contrast, 0.3);
 
@@ -218,6 +222,7 @@ fn auto_sync_takes_the_changed_groups_synchronize_chose() -> anyhow::Result<()> 
     crate::app::testing::press(&mut e, egui::Key::A, keys);
     assert!(!e.core.session.auto_sync);
     edit(&mut e, |r| r.exposure = 1.);
+    assert_eq!(e.auto_sync.started, 1);
     assert!(!e.auto_sync_busy());
     assert_eq!(saved(&e, &photos[1]).exposure, 0.5);
     Ok(())
@@ -388,6 +393,7 @@ fn auto_is_measured_on_each_photo() -> anyhow::Result<()> {
         !e.core.document.auto.is_running()
     });
     panel_frame(&mut e, Vec::new(), FocusedButton::No);
+    assert_eq!(e.auto_sync.started, 1);
     assert!(!e.auto_sync_busy());
     assert!(saved(&e, &photos[1]).auto_white_balance.is_none());
     e.undo();
@@ -1010,6 +1016,7 @@ fn with_one_photo_selected_auto_sync_does_nothing() -> anyhow::Result<()> {
     let (_d, mut e, photos) = auto_syncing()?;
     e.core.library.as_mut().unwrap().select(Some(photos[0].0));
     edit(&mut e, |r| r.exposure = 0.5);
+    assert_eq!(e.auto_sync.started, 0);
     assert!(!e.auto_sync_busy());
     assert_eq!(saved(&e, &photos[1]).exposure, 0.);
     Ok(())
@@ -1030,6 +1037,7 @@ fn a_history_click_is_not_synced() -> anyhow::Result<()> {
     });
     panel_frame(&mut e, Vec::new(), FocusedButton::No);
     assert_eq!(e.core.document.edit.recipe().exposure, 0.);
+    assert_eq!(e.auto_sync.started, 1);
     assert!(!e.auto_sync_busy());
     assert_eq!(saved(&e, &photos[1]).exposure, 0.5);
     Ok(())
