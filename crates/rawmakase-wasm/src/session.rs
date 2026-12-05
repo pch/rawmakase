@@ -30,6 +30,8 @@ use std::sync::Arc;
 
 /// Default preview proxy long edge (px) to bound memory for 40–60 MP RAWs.
 pub const DEFAULT_MAX_PREVIEW_EDGE: u32 = 1600;
+/// Maximum raw input file size (150 MiB) accepted in 32-bit WASM linear memory.
+pub const MAX_INPUT_BYTES: usize = 150 * 1024 * 1024;
 const MAX_HISTORY_STEPS: usize = 80;
 
 /// Entry in the catalog of looks/profiles exposed to the browser UI.
@@ -173,6 +175,7 @@ struct OpenPhoto {
     base_recipe: Recipe,
     recipe: Recipe,
     active_preset: Option<ActivePresetState>,
+    pending_gesture: Option<HistorySnapshot>,
     undo_stack: Vec<HistorySnapshot>,
     redo_stack: Vec<HistorySnapshot>,
 }
@@ -233,6 +236,16 @@ impl Session {
         filename: &str,
         max_preview_edge: u32,
     ) -> Result<PhotoOpened> {
+        ensure!(
+            bytes.len() <= MAX_INPUT_BYTES,
+            "Photo is too large for in-browser editing ({:.1} MB; maximum is {} MB).",
+            bytes.len() as f64 / (1024. * 1024.),
+            MAX_INPUT_BYTES / (1024 * 1024),
+        );
+        // Release the previous photo and CPU preview caches first to minimize peak 32-bit WASM memory.
+        self.photo = None;
+        self.cpu_renderer = PreviewRenderer::default();
+
         let edge = if max_preview_edge == 0 {
             DEFAULT_MAX_PREVIEW_EDGE
         } else {
@@ -280,6 +293,7 @@ impl Session {
             base_recipe: base_recipe.clone(),
             recipe: base_recipe,
             active_preset: None,
+            pending_gesture: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         };
@@ -311,7 +325,15 @@ impl Session {
 
     /// Selects a camera profile / Fuji-ish film look by ID or name and sets its
     /// Look Amount (`0.0..=2.0`, where `1.0` = 100%).
-    pub fn set_look(&mut self, look_id: &str, amount: f32) -> Result<EditState> {
+    ///
+    /// Pass `record_history = false` during continuous Look Amount slider drags
+    /// and `true` on release so the entire drag collapses into one Undo step.
+    pub fn set_look(
+        &mut self,
+        look_id: &str,
+        amount: f32,
+        record_history: bool,
+    ) -> Result<EditState> {
         let photo = self.photo_mut()?;
         let found = find_profile(&photo.profiles, look_id)
             .ok_or_else(|| anyhow!("Unknown look or camera profile: {look_id}"))?;
@@ -324,9 +346,18 @@ impl Session {
         next.choose_profile(Some(found), Some(&photo.image.metadata));
         next.profile_amount = clamped_amount;
         next.validate()?;
-        if next != photo.recipe {
-            push_undo(photo);
-            photo.recipe = next;
+
+        let changed = next != photo.recipe;
+        if !record_history {
+            if changed && photo.pending_gesture.is_none() {
+                photo.pending_gesture = Some(snapshot_of(photo));
+            }
+            if changed {
+                photo.recipe = next;
+                invalidate_preset_scaler(photo);
+            }
+        } else {
+            commit_gesture_change(photo, next, true);
         }
         Ok(build_edit_state(photo))
     }
@@ -358,8 +389,8 @@ impl Session {
         } else {
             1.
         };
-        // Apply over the base recipe (or current recipe before any previous preset) so
-        // switching between PixelPeeper presets is clean and predictable.
+        // Apply over the current recipe so presets compose cleanly with the user's open edit.
+        photo.pending_gesture = None;
         let before = photo.recipe.clone();
         let measures = Measures(&photo.image);
         let lensfun = LensfunHandle::none();
@@ -411,6 +442,9 @@ impl Session {
     }
 
     /// Scales the currently applied XMP/built-in preset between `0.0` (0%) and `2.0` (200%).
+    ///
+    /// Pass `record_history = false` while dragging the Amount slider and `true`
+    /// on release so Undo restores the pre-drag state in one step.
     pub fn set_preset_amount(&mut self, amount: f32, record_history: bool) -> Result<EditState> {
         let photo = self.photo_mut()?;
         let clamped = if amount.is_finite() {
@@ -429,27 +463,63 @@ impl Session {
                 .ok_or_else(|| anyhow!("The active preset does not support Amount scaling"))?;
             scaler.at(clamped, &photo.image.metadata)
         };
-        if record_history {
-            push_undo(photo);
-        }
-        photo.recipe = next_recipe;
-        if let Some(active) = &mut photo.active_preset {
-            active.amount = clamped;
+        let amount_changed = photo
+            .active_preset
+            .as_ref()
+            .is_some_and(|a| (a.amount - clamped).abs() > 1e-4);
+        let changed = next_recipe != photo.recipe || amount_changed;
+        if !record_history {
+            if changed && photo.pending_gesture.is_none() {
+                photo.pending_gesture = Some(snapshot_of(photo));
+            }
+            if changed {
+                photo.recipe = next_recipe;
+                if let Some(active) = &mut photo.active_preset {
+                    active.amount = clamped;
+                }
+            }
+        } else {
+            if let Some(pre) = photo.pending_gesture.take() {
+                photo.recipe = next_recipe;
+                if let Some(active) = &mut photo.active_preset {
+                    active.amount = clamped;
+                }
+                if pre.recipe != photo.recipe {
+                    push_undo_snapshot(photo, pre);
+                }
+            } else if changed {
+                push_undo(photo);
+                photo.recipe = next_recipe;
+                if let Some(active) = &mut photo.active_preset {
+                    active.amount = clamped;
+                }
+            }
         }
         Ok(build_edit_state(photo))
     }
 
     /// Applies a JSON Develop parameter patch.
+    ///
+    /// When `patch.record_history` is `Some(false)` (during continuous slider or
+    /// curve drags), captures a single pre-gesture snapshot and commits it once
+    /// the release event arrives with `record_history != Some(false)`.
     pub fn set_params(&mut self, patch: ParamsPatch) -> Result<EditState> {
         let photo = self.photo_mut()?;
         let record_history = patch.record_history.unwrap_or(true);
         let mut next = photo.recipe.clone();
         apply_patch(&mut next, &patch, &photo.image)?;
-        if next != photo.recipe {
-            if record_history {
-                push_undo(photo);
+
+        let changed = next != photo.recipe;
+        if !record_history {
+            if changed && photo.pending_gesture.is_none() {
+                photo.pending_gesture = Some(snapshot_of(photo));
             }
-            photo.recipe = next;
+            if changed {
+                photo.recipe = next;
+                invalidate_preset_scaler(photo);
+            }
+        } else {
+            commit_gesture_change(photo, next, true);
         }
         Ok(build_edit_state(photo))
     }
@@ -457,6 +527,7 @@ impl Session {
     /// Resets all Develop edits back to the photo's initial neutral/as-shot state.
     pub fn reset(&mut self) -> Result<EditState> {
         let photo = self.photo_mut()?;
+        photo.pending_gesture = None;
         if photo.recipe != photo.base_recipe || photo.active_preset.is_some() {
             push_undo(photo);
             photo.recipe = photo.base_recipe.clone();
@@ -468,11 +539,9 @@ impl Session {
     /// Steps backward one edit in Undo history.
     pub fn undo(&mut self) -> Result<EditState> {
         let photo = self.photo_mut()?;
+        photo.pending_gesture = None;
         if let Some(prev) = photo.undo_stack.pop() {
-            let current = HistorySnapshot {
-                recipe: photo.recipe.clone(),
-                active_preset: photo.active_preset.clone(),
-            };
+            let current = snapshot_of(photo);
             photo.redo_stack.push(current);
             photo.recipe = prev.recipe;
             photo.active_preset = prev.active_preset;
@@ -483,11 +552,9 @@ impl Session {
     /// Steps forward one edit in Redo history.
     pub fn redo(&mut self) -> Result<EditState> {
         let photo = self.photo_mut()?;
+        photo.pending_gesture = None;
         if let Some(next) = photo.redo_stack.pop() {
-            let current = HistorySnapshot {
-                recipe: photo.recipe.clone(),
-                active_preset: photo.active_preset.clone(),
-            };
+            let current = snapshot_of(photo);
             photo.undo_stack.push(current);
             photo.recipe = next.recipe;
             photo.active_preset = next.active_preset;
@@ -599,15 +666,49 @@ pub fn pack_frame(rendered: &Rendered, engine: &'static str, render_ms: f64) -> 
     }
 }
 
-fn push_undo(photo: &mut OpenPhoto) {
-    photo.undo_stack.push(HistorySnapshot {
+fn snapshot_of(photo: &OpenPhoto) -> HistorySnapshot {
+    HistorySnapshot {
         recipe: photo.recipe.clone(),
         active_preset: photo.active_preset.clone(),
-    });
+    }
+}
+
+fn push_undo_snapshot(photo: &mut OpenPhoto, snapshot: HistorySnapshot) {
+    photo.undo_stack.push(snapshot);
     if photo.undo_stack.len() > MAX_HISTORY_STEPS {
         photo.undo_stack.remove(0);
     }
     photo.redo_stack.clear();
+}
+
+fn push_undo(photo: &mut OpenPhoto) {
+    let snap = snapshot_of(photo);
+    push_undo_snapshot(photo, snap);
+}
+
+fn invalidate_preset_scaler(photo: &mut OpenPhoto) {
+    if let Some(active) = &mut photo.active_preset {
+        active.scaler = None;
+    }
+}
+
+fn commit_gesture_change(photo: &mut OpenPhoto, next: Recipe, invalidate_scaler: bool) {
+    if let Some(pre) = photo.pending_gesture.take() {
+        let differed = next != pre.recipe;
+        photo.recipe = next;
+        if invalidate_scaler && differed {
+            invalidate_preset_scaler(photo);
+        }
+        if differed {
+            push_undo_snapshot(photo, pre);
+        }
+    } else if next != photo.recipe {
+        push_undo(photo);
+        photo.recipe = next;
+        if invalidate_scaler {
+            invalidate_preset_scaler(photo);
+        }
+    }
 }
 
 fn available_profiles(metadata: &Metadata) -> Vec<Arc<CameraProfile>> {
@@ -837,7 +938,7 @@ mod tests {
         let base_sum: u64 = base_frame.rgba.iter().map(|&b| u64::from(b)).sum();
 
         // Apply Fuji-ish look
-        let look_state = session.set_look("classic-chrome-ish", 1.25).unwrap();
+        let look_state = session.set_look("classic-chrome-ish", 1.25, true).unwrap();
         assert_eq!(look_state.active_look_name, "Classic Chrome-ish");
         assert!((look_state.look_amount - 1.25).abs() < 1e-4);
         assert!(look_state.can_undo);
@@ -940,7 +1041,75 @@ mod tests {
         assert!((scaled.params.contrast - 30.).abs() < 1.);
 
         // Scale to 0% restores pre-preset values
-        let zeroed = session.set_preset_amount(0.0, false).unwrap();
+        let zeroed = session.set_preset_amount(0.0, true).unwrap();
         assert!(zeroed.params.contrast.abs() < 1.);
+
+        // Manual edit invalidates preset amount scaler so subsequent Amount drags cannot drop edits
+        let manual = session
+            .set_params(ParamsPatch {
+                exposure: Some(0.9),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!manual.active_preset.as_ref().unwrap().supports_amount);
+    }
+
+    #[test]
+    fn drag_gesture_records_single_undo_step_back_to_pre_drag_state() {
+        let mut session = Session::new();
+        session
+            .open_photo(sample_jpeg_bytes(), "drag.jpg", 800)
+            .unwrap();
+
+        // Simulate slider drag (multiple record_history=false updates followed by commit with same value)
+        session
+            .set_params(ParamsPatch {
+                record_history: Some(false),
+                exposure: Some(0.25),
+                ..Default::default()
+            })
+            .unwrap();
+        session
+            .set_params(ParamsPatch {
+                record_history: Some(false),
+                exposure: Some(0.75),
+                ..Default::default()
+            })
+            .unwrap();
+        let committed = session
+            .set_params(ParamsPatch {
+                record_history: Some(true),
+                exposure: Some(0.75),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(committed.can_undo);
+        assert!((committed.params.exposure - 0.75).abs() < 1e-2);
+
+        // One Undo must jump all the way back to 0.0 (pre-drag), not 0.25 or 0.75.
+        let undone = session.undo().unwrap();
+        assert!(undone.params.exposure.abs() < 1e-2);
+        assert!(!undone.can_undo);
+        assert!(undone.can_redo);
+
+        // Redo restores 0.75
+        let redone = session.redo().unwrap();
+        assert!((redone.params.exposure - 0.75).abs() < 1e-2);
+
+        // Look amount drag collapses into one Undo step too
+        session.set_look("classic-chrome-ish", 0.5, false).unwrap();
+        let look_done = session.set_look("classic-chrome-ish", 1.4, true).unwrap();
+        assert!((look_done.look_amount - 1.4).abs() < 1e-3);
+        let look_undone = session.undo().unwrap();
+        assert_eq!(look_undone.active_look_name, "Embedded");
+    }
+
+    #[test]
+    fn rejects_oversized_input_before_decoding() {
+        let mut session = Session::new();
+        let err = session
+            .open_photo(vec![0u8; MAX_INPUT_BYTES + 1], "huge.dng", 1600)
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("too large"));
     }
 }

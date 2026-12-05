@@ -84,9 +84,12 @@ impl WasmEditor {
     }
 
     /// Decodes a RAW or rendered photo into a bounded preview proxy.
+    ///
+    /// Takes owned `Vec<u8>` directly from `wasm-bindgen` to avoid an extra
+    /// full-file copy in 32-bit WASM linear memory.
     pub fn open_photo(
         &mut self,
-        bytes: &[u8],
+        bytes: Vec<u8>,
         filename: &str,
         max_preview_edge: u32,
     ) -> Result<String, JsValue> {
@@ -96,14 +99,22 @@ impl WasmEditor {
         }
         let opened = self
             .session
-            .open_photo(bytes.to_vec(), filename, max_preview_edge)
+            .open_photo(bytes, filename, max_preview_edge)
             .map_err(js_err)?;
         to_json_string(&opened)
     }
 
     /// Selects a profile or Fuji-ish film look and Look Amount (`0.0..=2.0`).
-    pub fn set_look(&mut self, look_id: &str, amount: f32) -> Result<String, JsValue> {
-        let state = self.session.set_look(look_id, amount).map_err(js_err)?;
+    pub fn set_look(
+        &mut self,
+        look_id: &str,
+        amount: f32,
+        record_history: bool,
+    ) -> Result<String, JsValue> {
+        let state = self
+            .session
+            .set_look(look_id, amount, record_history)
+            .map_err(js_err)?;
         to_json_string(&state)
     }
 
@@ -173,25 +184,21 @@ impl WasmEditor {
     pub async fn render_preview(&mut self, max_edge: u32) -> Result<JsValue, JsValue> {
         let start = now_ms();
         #[cfg(feature = "webgpu")]
-        if self.webgpu.is_some() {
+        if let Some(gpu) = &mut self.webgpu {
             let (image, recipe) = self.session.current_image_and_recipe().map_err(js_err)?;
-            let image_clone = image.clone();
-            let recipe_clone = recipe.clone();
-            if let Some(gpu) = &mut self.webgpu {
-                match gpu
-                    .render_preview(&image_clone, &recipe_clone, max_edge, Cancel::NEVER)
-                    .await
-                {
-                    Ok(Some(rendered)) => {
-                        let elapsed = (now_ms() - start).max(0.);
-                        let frame = pack_frame(&rendered, "webgpu", elapsed);
-                        return frame_to_js(frame);
-                    }
-                    Ok(None) => {}
-                    Err(_) => {
-                        // Disable broken WebGPU device for this session and fall back cleanly.
-                        self.webgpu = None;
-                    }
+            match gpu
+                .render_preview(image, recipe, max_edge, Cancel::NEVER)
+                .await
+            {
+                Ok(Some(rendered)) => {
+                    let elapsed = (now_ms() - start).max(0.);
+                    let frame = pack_frame(&rendered, "webgpu", elapsed);
+                    return frame_to_js(frame);
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    // Disable broken WebGPU device for this session and fall back cleanly.
+                    self.webgpu = None;
                 }
             }
         }
