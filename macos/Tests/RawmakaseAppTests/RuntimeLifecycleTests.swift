@@ -317,4 +317,82 @@ final class RuntimeLifecycleTests: XCTestCase {
             "Slider update must never leave hostState.pointerDown stuck at true"
         )
     }
+
+    func testLibraryGridSelectionAndThumbnailRefreshStayConsistent() throws {
+        ensureAppInitialized()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rm-grid-sel-thumb-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+        let controller = MainWindowController(runtime: runtime)
+        let window = try XCTUnwrap(controller.window)
+        window.setContentSize(NSSize(width: 1200, height: 760))
+
+        XCTAssertTrue(runtime.testSeedSyntheticCatalog(directory: tempDir.path, photoCount: 4))
+        runtime.tickNow()
+        let gridVC = controller.libraryController
+        gridVC.view.layoutSubtreeIfNeeded()
+        gridVC.collectionView.layoutSubtreeIfNeeded()
+
+        let rows = runtime.fetchLibraryRange(offset: 0, limit: 2).items
+        XCTAssertEqual(rows.count, 2)
+        let photoA = rows[0]
+        let photoB = rows[1]
+
+        // Initially photo A is selected and cached with row.selected == true.
+        // Switch selection to photo B (hits selection-only fast path).
+        runtime.selectLibraryPhoto(photoB.id)
+        runtime.tickNow()
+        let snapB = try XCTUnwrap(runtime.latestSnapshot)
+
+        // Trigger a thumbs-only reload (must NOT re-highlight photo A from stale cached row.selected).
+        gridVC.reload(snapshot: snapB, thumbsOnly: true)
+        let visibleAfterThumb = gridVC.collectionView.visibleItems().compactMap { $0 as? LibraryPhotoItem }
+        let itemA = try XCTUnwrap(visibleAfterThumb.first(where: { $0.photoId == photoA.id }))
+        let itemB = try XCTUnwrap(visibleAfterThumb.first(where: { $0.photoId == photoB.id }))
+        XCTAssertFalse(itemA.isShowingSelectedHighlight, "Photo A must not re-highlight after thumbnail refresh")
+        XCTAssertTrue(itemB.isShowingSelectedHighlight, "Photo B must remain highlighted")
+
+        // Edit photo B in Develop and return to Library: fast path must repaint the updated thumbnail.
+        let beforeCG = try XCTUnwrap(itemB.displayedThumbnailCGImage)
+        runtime.openDevelopPhoto(photoB.id)
+        let decodeDeadline = Date(timeIntervalSinceNow: 4.0)
+        while Date() < decodeDeadline {
+            runtime.tickNow()
+            if let s = runtime.latestSnapshot, s.develop.hasImage && !s.develop.loading {
+                break
+            }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+        let revBeforeEdit = runtime.latestSnapshot?.develop.surfaceRevision ?? 0
+        runtime.setDevelopParam(RM_PARAM_EXPOSURE, value: 2.5)
+        let renderDeadline = Date(timeIntervalSinceNow: 4.0)
+        while Date() < renderDeadline {
+            runtime.tickNow()
+            if let s = runtime.latestSnapshot,
+               s.develop.surfaceRevision > revBeforeEdit,
+               s.develop.status.contains("full quality")
+            {
+                break
+            }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+
+        // Return to Library (triggers fast-path reload because catalog key and visible count match).
+        runtime.backToLibrary()
+        runtime.tickNow()
+        let visibleAfterReturn = gridVC.collectionView.visibleItems().compactMap { $0 as? LibraryPhotoItem }
+        let itemAAfterReturn = try XCTUnwrap(visibleAfterReturn.first(where: { $0.photoId == photoA.id }))
+        let itemBAfterReturn = try XCTUnwrap(visibleAfterReturn.first(where: { $0.photoId == photoB.id }))
+        XCTAssertFalse(itemAAfterReturn.isShowingSelectedHighlight, "Photo A must stay unselected after returning from Develop")
+        XCTAssertTrue(itemBAfterReturn.isShowingSelectedHighlight, "Photo B must stay selected after returning from Develop")
+        let afterCG = try XCTUnwrap(itemBAfterReturn.displayedThumbnailCGImage)
+        XCTAssertFalse(
+            beforeCG === afterCG,
+            "Returning from Develop must repaint photo B's cell with its newly generated edited CGImage"
+        )
+    }
 }

@@ -122,9 +122,16 @@ public final class LibraryPhotoItem: NSCollectionViewItem {
         didSet { updateHighlight() }
     }
 
-    public func configure(row: LibraryPhotoRow, thumbnail: CGImage?) {
+    public var isShowingSelectedHighlight: Bool {
+        isSelected || rowSelected
+    }
+
+    public private(set) var displayedThumbnailCGImage: CGImage?
+
+    public func configure(row: LibraryPhotoRow, thumbnail: CGImage?, selected: Bool) {
         photoId = row.id
-        rowSelected = row.selected
+        rowSelected = selected
+        displayedThumbnailCGImage = thumbnail
         nameLabel.stringValue = row.fileName
         if row.rating > 0 {
             metaLabel.stringValue = String(repeating: "★", count: Int(min(row.rating, 5)))
@@ -174,6 +181,7 @@ public final class LibraryGridViewController: NSViewController,
     private var totalCount: Int = 0
     private var loadedCatalogKey: String?
     private var loadedVisibleCount: Int = -1
+    private var currentSelectedId: Int64?
     private var cachedRows: [Int: LibraryPhotoRow] = [:]
     private var lastDemandedIds: [Int64] = []
     private var scrollObserver: NSObjectProtocol?
@@ -437,6 +445,7 @@ public final class LibraryGridViewController: NSViewController,
     }
 
     public func reload(snapshot: WorkspaceSnapshot, thumbsOnly: Bool = false) {
+        currentSelectedId = snapshot.selectedPhotoId
         catalogTitleLabel.stringValue = snapshot.catalogName.isEmpty ? "Catalog" : snapshot.catalogName
         allPhotosCountLabel.stringValue = "\(snapshot.visibleCount)"
         let selectedText = snapshot.selectedPhotoId != nil ? "  ·  1 selected  ·  Double-click or press Return to Develop" : ""
@@ -451,12 +460,14 @@ public final class LibraryGridViewController: NSViewController,
         let nextTotal = Int(runtime.libraryVisibleCount())
 
         // Skip full collection-view reload and row cache eviction when only
-        // selection or metadata changed within the same catalog and count.
+        // selection, active screen, or thumbnails changed within the same
+        // catalog and visible count.
         if loadedCatalogKey == nextCatalogKey,
            loadedVisibleCount == nextTotal,
            totalCount == nextTotal
         {
             syncSelection(selectedId: snapshot.selectedPhotoId)
+            refreshVisibleThumbnails()
             updateVisibleDemand()
             return
         }
@@ -477,6 +488,7 @@ public final class LibraryGridViewController: NSViewController,
     }
 
     private func syncSelection(selectedId: Int64?) {
+        currentSelectedId = selectedId
         for item in collectionView.visibleItems() {
             if let photoItem = item as? LibraryPhotoItem {
                 photoItem.updateSelection(selectedId: selectedId)
@@ -489,7 +501,7 @@ public final class LibraryGridViewController: NSViewController,
             if collectionView.selectionIndexPaths != target {
                 collectionView.selectionIndexPaths = target
             }
-        } else if selectedId == nil, !collectionView.selectionIndexPaths.isEmpty {
+        } else if !collectionView.selectionIndexPaths.isEmpty {
             collectionView.selectionIndexPaths = []
         }
     }
@@ -516,7 +528,7 @@ public final class LibraryGridViewController: NSViewController,
                   let row = ensureRowLoaded(at: indexPath.item)
             else { continue }
             let thumb = runtime.thumbnailImage(for: row.id)
-            photoItem.configure(row: row, thumbnail: thumb)
+            photoItem.configure(row: row, thumbnail: thumb, selected: row.id == currentSelectedId)
         }
     }
 
@@ -593,7 +605,7 @@ public final class LibraryGridViewController: NSViewController,
             return item
         }
         let thumb = runtime.thumbnailImage(for: row.id)
-        photoItem.configure(row: row, thumbnail: thumb)
+        photoItem.configure(row: row, thumbnail: thumb, selected: row.id == currentSelectedId)
         photoItem.onDoubleClick = { [weak self] id in
             self?.runtime.openDevelopPhoto(id)
         }

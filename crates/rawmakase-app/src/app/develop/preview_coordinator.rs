@@ -556,7 +556,7 @@ impl AppCore {
             current,
             vec![folder],
             label,
-            "(choose a specific target folder in the catalog)",
+            "(resolve the duplicate folder link in the catalog first)",
         );
     }
 
