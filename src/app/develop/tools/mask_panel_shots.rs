@@ -475,4 +475,17 @@ fn shots_mask_palette() {
             draw,
         );
     }
+    shots::shot_clicking(
+        "mask-palette-intersect",
+        egui::vec2(670., 410.),
+        &["Intersect"],
+        None,
+        |e, _| {
+            e.core.module = crate::app::Module::Develop;
+            e.view.set_tool(Tool::Mask);
+            e.core.document.edit.setup_mut().masks = masks();
+            e.select_mask(Some(0), Some(0));
+        },
+        draw,
+    );
 }

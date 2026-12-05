@@ -3138,10 +3138,7 @@ impl Editor {
             ui.add_space(PART_INDENT);
             ui.spacing_mut().item_spacing.x = space::XXS;
             ui.spacing_mut().button_padding.x = space::XS;
-            let button = |label| {
-                egui::Button::new(egui::RichText::new(label).size(text::SMALL))
-                    .min_size(Vec2::new(0., size::ROW))
-            };
+            let glyph_id = egui::Id::new("mask-operation-icon");
             for (op, label, tip) in [
                 (
                     MaskOp::Add,
@@ -3156,15 +3153,36 @@ impl Editor {
                 (
                     MaskOp::Intersect,
                     "Intersect",
-                    "Keep only where this mask and another shape overlap",
+                    "Intersect\nKeep only where this mask and another shape overlap",
                 ),
             ] {
+                let mut atoms = egui::Atoms::new(egui::Atom::custom(glyph_id, Vec2::splat(10.)));
+                if op != MaskOp::Intersect {
+                    atoms.push_right(egui::RichText::new(label).size(text::SMALL));
+                }
                 let response = ui
-                    .add_enabled(!suppress_clicks, button(label))
-                    .on_hover_text(tip);
+                    .add_enabled_ui(!suppress_clicks, |ui| {
+                        let button = egui::Button::new(atoms)
+                            .min_size(Vec2::splat(size::FIELD))
+                            .gap(space::XS)
+                            .atom_ui(ui);
+                        if let Some(rect) = button.rect(glyph_id) {
+                            let ink = ui.style().interact(&button.response).fg_stroke.color;
+                            op_icon(ui.painter(), rect.center(), op, ink);
+                        }
+                        button.response
+                    })
+                    .inner;
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), label)
+                });
+                let response = response.on_hover_text(tip);
                 egui::Popup::menu(&response).show(|ui| {
                     widgets::menu_width(ui, 190.);
                     ui.spacing_mut().item_spacing.y = 0.;
+                    if op == MaskOp::Intersect {
+                        widgets::menu_heading(ui, "Intersect mask");
+                    }
                     for (kind, name, _) in Kind::ALL {
                         let response = widgets::menu_item_with_custom_icon(
                             ui,
@@ -3183,11 +3201,17 @@ impl Editor {
                     self.selection_menu(ui, Some((i, op)));
                 });
             }
-            let invert = ui.add_enabled(!suppress_clicks, button("Invert").selected(inverted));
+            ui.add_space(space::XS);
+            let invert = ui.add_enabled(
+                !suppress_clicks,
+                egui::Button::new(egui::RichText::new("Invert").size(text::SMALL))
+                    .min_size(Vec2::new(0., size::FIELD))
+                    .selected(inverted),
+            );
             invert.widget_info(|| {
                 egui::WidgetInfo::selected(
                     egui::WidgetType::SelectableLabel,
-                    !suppress_clicks,
+                    invert.enabled(),
                     inverted,
                     "Invert mask",
                 )

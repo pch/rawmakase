@@ -176,9 +176,10 @@ model's; removing the sky model removes it.
   masks. Click to select, click the selected mask again to select none (a clear
   view of the photo without leaving Masking), double-click to rename, the eye
   hides a mask's effect. The selected mask expands inline with **Add**,
-  **Subtract**, **Intersect** and **Invert** immediately below its name. Invert
-  flips the combined mask. The parts below those controls each show how they
-  combine (`+`, `−`, `∩`) and have a **⋯** menu to invert or delete them.
+  **Subtract**, **Intersect** (the overlapping squares) and **Invert** immediately
+  below its name. Invert flips the combined mask. The parts below those controls
+  each show how they combine (`+`, `−`, `∩`) and have a **⋯** menu to invert or
+  delete them.
   The mask's **⋯** menu renames,
   duplicates, inverts, resets edits on, or deletes it. Closed mask rows show their primary part's
   kind icon (and part count when a mask has more than one) in place of a
