@@ -559,7 +559,7 @@ fn ordinary_and_linear_scans(
     crate::app::testing::linear_scan_tif(&folder.join("001.tif"), 0.2, 1.4)?;
     let path = d.path().join("test.rawmakase");
     crate::catalog::Catalog::create(&path)?.add_folder(&folder)?;
-    let library = crate::app::library::Library::load(&path, ctx.clone())?;
+    let library = crate::app::library::Library::load(&path, ctx)?;
     let mut photos: Vec<Photo> = library
         .session
         .photos()
