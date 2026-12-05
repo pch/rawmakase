@@ -14,7 +14,9 @@ public final class DevelopSliderRow: NSView {
 
     private let paramId: UInt32
     private let gestureSlot: UInt64
-    private let formatter: (Float) -> String
+    private var unitSuffix: String = ""
+    private var decimals: Int = 0
+    private var signed: Bool = true
     private var isSyncingFromCore = false
 
     public var onUpdate: ((UInt64, UInt32, Float) -> Void)?
@@ -27,14 +29,18 @@ public final class DevelopSliderRow: NSView {
         min: Double,
         max: Double,
         initial: Double,
-        formatter: @escaping (Float) -> String
+        decimals: Int = 0,
+        signed: Bool = true,
+        unit: String = ""
     ) {
         self.paramId = paramId
         self.gestureSlot = gestureSlot
-        self.formatter = formatter
+        self.decimals = decimals
+        self.signed = signed
+        self.unitSuffix = unit
 
         self.titleLabel = NSTextField(labelWithString: title)
-        self.valueLabel = NSTextField(labelWithString: formatter(Float(initial)))
+        self.valueLabel = NSTextField(labelWithString: Self.formatLocal(Float(initial), decimals: decimals, signed: signed, unit: unit))
         self.slider = NSSlider(value: initial, minValue: min, maxValue: max, target: nil, action: nil)
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -78,17 +84,35 @@ public final class DevelopSliderRow: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    public func setValueFromCore(_ value: Float) {
+    public func syncFromCore(_ spec: ParamSliderSnapshot) {
         isSyncingFromCore = true
-        slider.doubleValue = Double(value)
-        valueLabel.stringValue = formatter(value)
+        if slider.minValue != Double(spec.min) {
+            slider.minValue = Double(spec.min)
+        }
+        if slider.maxValue != Double(spec.max) {
+            slider.maxValue = Double(spec.max)
+        }
+        unitSuffix = spec.unit
+        signed = spec.min < 0
+        slider.doubleValue = Double(spec.value)
+        valueLabel.stringValue = "\(spec.text)\(spec.unit)"
         isSyncingFromCore = false
+    }
+
+    private static func formatLocal(_ value: Float, decimals: Int, signed: Bool, unit: String) -> String {
+        if decimals > 0 {
+            let fmt = signed ? "%+.\(decimals)f" : "%.\(decimals)f"
+            return "\(String(format: fmt, value))\(unit)"
+        }
+        let n = Int(value.rounded())
+        let num = (signed && n > 0) ? "+\(n)" : "\(n)"
+        return "\(num)\(unit)"
     }
 
     @objc private func sliderChanged(_ sender: NSSlider) {
         guard !isSyncingFromCore else { return }
         let val = Float(sender.doubleValue)
-        valueLabel.stringValue = formatter(val)
+        valueLabel.stringValue = Self.formatLocal(val, decimals: decimals, signed: signed, unit: unitSuffix)
         let event = NSApp.currentEvent
         onUpdate?(gestureSlot, paramId, val)
         if event?.type == .leftMouseUp || event?.type == .keyDown {
@@ -98,12 +122,13 @@ public final class DevelopSliderRow: NSView {
 }
 
 /// Native Develop workspace: dedicated `CAMetalLayer` stage (`DevelopViewportNSView`)
-/// paired with the Basic adjustments inspector (Temperature, Tint, Exposure, Contrast)
-/// and Undo/Redo controls.
+/// paired with a sibling `DevelopOverlayView` and the Basic adjustments inspector
+/// (Temperature, Tint, Exposure, Contrast) plus Undo/Redo controls.
 @MainActor
 public final class DevelopViewController: NSViewController {
     private let runtime: AppRuntime
     public let viewportView: DevelopViewportNSView
+    public let overlayView = DevelopOverlayView(frame: .zero)
 
     public let inspectorView: NSView = {
         let v = NSView()
@@ -169,7 +194,9 @@ public final class DevelopViewController: NSViewController {
             min: 2000,
             max: 15000,
             initial: 5500,
-            formatter: { "\(Int($0.rounded())) K" }
+            decimals: 0,
+            signed: false,
+            unit: " K"
         )
         self.tintRow = DevelopSliderRow(
             title: "Tint",
@@ -178,10 +205,8 @@ public final class DevelopViewController: NSViewController {
             min: -150,
             max: 150,
             initial: 0,
-            formatter: {
-                let n = Int($0.rounded())
-                return n > 0 ? "+\(n)" : "\(n)"
-            }
+            decimals: 0,
+            signed: true
         )
         self.exposureRow = DevelopSliderRow(
             title: "Exposure",
@@ -190,7 +215,8 @@ public final class DevelopViewController: NSViewController {
             min: -5.0,
             max: 5.0,
             initial: 0.0,
-            formatter: { String(format: "%+.2f", $0) }
+            decimals: 2,
+            signed: true
         )
         self.contrastRow = DevelopSliderRow(
             title: "Contrast",
@@ -199,10 +225,8 @@ public final class DevelopViewController: NSViewController {
             min: -100,
             max: 100,
             initial: 0,
-            formatter: {
-                let n = Int($0.rounded())
-                return n > 0 ? "+\(n)" : "\(n)"
-            }
+            decimals: 0,
+            signed: true
         )
         self.undoButton = StudioButton(title: "Undo", style: .secondary)
         self.redoButton = StudioButton(title: "Redo", style: .secondary)
@@ -250,10 +274,14 @@ public final class DevelopViewController: NSViewController {
 
         for row in [temperatureRow, tintRow, exposureRow, contrastRow] {
             row.onUpdate = { [weak self] gestureId, param, value in
-                self?.runtime.updateDevelopGesture(id: gestureId, param: param, value: value)
+                guard let self else { return }
+                self.runtime.hostState.pointerDown = true
+                self.runtime.updateDevelopGesture(id: gestureId, param: param, value: value)
             }
             row.onEnd = { [weak self] gestureId in
-                self?.runtime.endDevelopGesture(id: gestureId)
+                guard let self else { return }
+                self.runtime.hostState.pointerDown = false
+                self.runtime.endDevelopGesture(id: gestureId)
             }
         }
 
@@ -288,6 +316,7 @@ public final class DevelopViewController: NSViewController {
         inspectorView.addSubview(historyRow)
 
         root.addSubview(viewportView)
+        root.addSubview(overlayView)
         root.addSubview(stageStatusBar)
         root.addSubview(inspectorDivider)
         root.addSubview(inspectorView)
@@ -297,6 +326,11 @@ public final class DevelopViewController: NSViewController {
             viewportView.trailingAnchor.constraint(equalTo: inspectorDivider.leadingAnchor),
             viewportView.topAnchor.constraint(equalTo: root.topAnchor),
             viewportView.bottomAnchor.constraint(equalTo: stageStatusBar.topAnchor),
+
+            overlayView.leadingAnchor.constraint(equalTo: viewportView.leadingAnchor),
+            overlayView.trailingAnchor.constraint(equalTo: viewportView.trailingAnchor),
+            overlayView.topAnchor.constraint(equalTo: viewportView.topAnchor),
+            overlayView.bottomAnchor.constraint(equalTo: viewportView.bottomAnchor),
 
             stageStatusBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             stageStatusBar.trailingAnchor.constraint(equalTo: inspectorDivider.leadingAnchor),
@@ -371,12 +405,13 @@ public final class DevelopViewController: NSViewController {
         fileNameLabel.stringValue = dev.fileName.isEmpty ? "No photo selected" : dev.fileName
         let status = dev.status.isEmpty ? (dev.loading ? "Loading RAW…" : "Ready") : dev.status
         stageStatusLabel.stringValue = status
-        viewportView.overlayView.setStatusBadge(dev.loading ? "Loading…" : nil)
+        overlayView.setStatusBadge(dev.loading ? "Loading…" : nil)
+        viewportView.setHdrMasterDue(dev.hdrMasterDue)
 
-        temperatureRow.setValueFromCore(dev.temperature)
-        tintRow.setValueFromCore(dev.tint)
-        exposureRow.setValueFromCore(dev.exposure)
-        contrastRow.setValueFromCore(dev.contrast)
+        temperatureRow.syncFromCore(dev.temperatureSlider)
+        tintRow.syncFromCore(dev.tintSlider)
+        exposureRow.syncFromCore(dev.exposureSlider)
+        contrastRow.syncFromCore(dev.contrastSlider)
         undoButton.isEnabled = dev.canUndo
         redoButton.isEnabled = dev.canRedo
 

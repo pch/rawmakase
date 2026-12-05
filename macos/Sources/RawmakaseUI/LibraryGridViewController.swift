@@ -164,7 +164,12 @@ public final class LibraryGridViewController: NSViewController,
     NSCollectionViewDelegate
 {
     private let runtime: AppRuntime
-    private var rows: [LibraryPhotoRow] = []
+    private static let pageSize = 128
+    private static let demandOverscan = 32
+    private var totalCount: Int = 0
+    private var cachedRows: [Int: LibraryPhotoRow] = [:]
+    private var lastDemandedIds: [Int64] = []
+    private var scrollObserver: NSObjectProtocol?
 
     public let sidebarView: NSView = {
         let v = NSView()
@@ -312,6 +317,16 @@ public final class LibraryGridViewController: NSViewController,
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        scrollObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.updateVisibleDemand()
+            }
+        }
 
         statusBar.addSubview(statusDivider)
         statusBar.addSubview(statusLabel)
@@ -416,27 +431,90 @@ public final class LibraryGridViewController: NSViewController,
         let selectedText = snapshot.selectedPhotoId != nil ? "  ·  1 selected  ·  Double-click or press Return to Develop" : ""
         statusLabel.stringValue = "\(snapshot.visibleCount) photographs\(selectedText)"
 
-        let total = runtime.libraryVisibleCount()
-        let limit = min(total, 500)
-        let range = runtime.fetchLibraryRange(offset: 0, limit: limit)
-        rows = range.items
+        if thumbsOnly {
+            refreshVisibleThumbnails()
+            return
+        }
 
-        if !rows.isEmpty {
-            runtime.setGridDemand(photoIds: rows.prefix(64).map(\.id), targetEdgePx: 384)
+        let nextTotal = Int(runtime.libraryVisibleCount())
+        totalCount = nextTotal
+        cachedRows.removeAll(keepingCapacity: true)
+        lastDemandedIds.removeAll(keepingCapacity: true)
+
+        // Pre-warm the initial page around the current viewport so the first
+        // frame has rows ready before layout queries items.
+        if totalCount > 0 {
+            _ = ensureRowLoaded(at: 0)
         }
         collectionView.reloadData()
+        updateVisibleDemand()
 
-        if !thumbsOnly, let selectedId = snapshot.selectedPhotoId,
-           let idx = rows.firstIndex(where: { $0.id == selectedId })
+        if let selectedId = snapshot.selectedPhotoId,
+           let (idx, _) = cachedRows.first(where: { $0.value.id == selectedId })
         {
             collectionView.selectionIndexPaths = [IndexPath(item: idx, section: 0)]
         }
     }
 
+    private func ensureRowLoaded(at index: Int) -> LibraryPhotoRow? {
+        guard index >= 0 && index < totalCount else { return nil }
+        if let cached = cachedRows[index] {
+            return cached
+        }
+        let pageStart = (index / Self.pageSize) * Self.pageSize
+        let count = min(Self.pageSize, totalCount - pageStart)
+        guard count > 0 else { return nil }
+        let range = runtime.fetchLibraryRange(offset: UInt64(pageStart), limit: UInt64(count))
+        for (i, row) in range.items.enumerated() {
+            cachedRows[pageStart + i] = row
+        }
+        return cachedRows[index]
+    }
+
+    private func refreshVisibleThumbnails() {
+        for item in collectionView.visibleItems() {
+            guard let photoItem = item as? LibraryPhotoItem,
+                  let indexPath = collectionView.indexPath(for: photoItem),
+                  let row = ensureRowLoaded(at: indexPath.item)
+            else { continue }
+            let thumb = runtime.thumbnailImage(for: row.id)
+            photoItem.configure(row: row, thumbnail: thumb)
+        }
+    }
+
+    private func updateVisibleDemand() {
+        guard totalCount > 0 else { return }
+        let visibleIndices = collectionView.indexPathsForVisibleItems().map(\.item)
+        let lower: Int
+        let upper: Int
+        if let minIdx = visibleIndices.min(), let maxIdx = visibleIndices.max() {
+            lower = max(0, minIdx - Self.demandOverscan)
+            upper = min(totalCount - 1, maxIdx + Self.demandOverscan)
+        } else {
+            lower = 0
+            upper = min(totalCount - 1, Self.demandOverscan * 2 - 1)
+        }
+        var ids: [Int64] = []
+        ids.reserveCapacity(upper - lower + 1)
+        for idx in lower...upper {
+            if let row = ensureRowLoaded(at: idx) {
+                ids.append(row.id)
+            }
+        }
+        if ids != lastDemandedIds {
+            lastDemandedIds = ids
+            runtime.setGridDemand(photoIds: ids, targetEdgePx: 384)
+        }
+    }
+
     public override func keyDown(with event: NSEvent) {
         if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
-            if let sel = rows.first(where: \.selected) ?? rows.first {
-                runtime.openDevelopPhoto(sel.id)
+            if let selectedId = runtime.latestSnapshot?.selectedPhotoId {
+                runtime.openDevelopPhoto(selectedId)
+                return
+            }
+            if let first = ensureRowLoaded(at: 0) {
+                runtime.openDevelopPhoto(first.id)
                 return
             }
         }
@@ -446,7 +524,7 @@ public final class LibraryGridViewController: NSViewController,
     // MARK: - NSCollectionViewDataSource & Delegate
 
     public func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
-        rows.count
+        totalCount
     }
 
     public func collectionView(
@@ -454,10 +532,11 @@ public final class LibraryGridViewController: NSViewController,
         itemForRepresentedObjectAt indexPath: IndexPath
     ) -> NSCollectionViewItem {
         let item = collectionView.makeItem(withIdentifier: photoItemIdentifier, for: indexPath)
-        guard let photoItem = item as? LibraryPhotoItem, indexPath.item < rows.count else {
+        guard let photoItem = item as? LibraryPhotoItem,
+              let row = ensureRowLoaded(at: indexPath.item)
+        else {
             return item
         }
-        let row = rows[indexPath.item]
         let thumb = runtime.thumbnailImage(for: row.id)
         photoItem.configure(row: row, thumbnail: thumb)
         photoItem.onDoubleClick = { [weak self] id in
@@ -467,8 +546,8 @@ public final class LibraryGridViewController: NSViewController,
     }
 
     public func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
-        guard let first = indexPaths.first, first.item < rows.count else { return }
-        runtime.selectLibraryPhoto(rows[first.item].id)
+        guard let first = indexPaths.first, let row = ensureRowLoaded(at: first.item) else { return }
+        runtime.selectLibraryPhoto(row.id)
     }
 
     @objc private func handleAddFolder() {

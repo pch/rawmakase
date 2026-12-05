@@ -119,4 +119,106 @@ final class RuntimeLifecycleTests: XCTestCase {
 
         runtime.terminateCleanly(deadlineMs: 1000)
     }
+
+    func testConfirmQuitUnderTerminateLaterSendsTerminateReplyAndCleansUp() throws {
+        ensureAppInitialized()
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        let controller = MainWindowController(runtime: runtime)
+        XCTAssertTrue(runtime.testSetConfirmQuit(true))
+
+        var terminateReplies: [Bool] = []
+        controller.onTerminateReply = { reply in
+            terminateReplies.append(reply)
+        }
+
+        // First attempt (simulating applicationShouldTerminate -> .terminateLater) defers with ConfirmQuit.
+        XCTAssertFalse(controller.attemptClose(fromTerminate: true))
+        XCTAssertNotNil(controller.activeCloseGuardSheet)
+        XCTAssertEqual(terminateReplies, [])
+
+        // Cancel ("Keep Editing") must send reply(false) and keep runtime alive.
+        controller.handleCloseGuardAction(.keepEditing)
+        XCTAssertEqual(terminateReplies, [false])
+        XCTAssertEqual(runtime.lifecycle, .running)
+
+        // Second attempt followed by Quit must cleanly terminate AND send reply(true).
+        XCTAssertFalse(controller.attemptClose(fromTerminate: true))
+        controller.handleCloseGuardAction(.confirmQuit)
+        XCTAssertEqual(terminateReplies, [false, true])
+        XCTAssertEqual(runtime.lifecycle, .exited)
+
+        // Once exited, non-OK close-guard queries must never return .allow.
+        XCTAssertEqual(runtime.requestClose(), .none)
+        XCTAssertEqual(runtime.closeAnyway(), .none)
+        XCTAssertEqual(runtime.closeWithoutSaving(), .none)
+    }
+
+    func testIdleRuntimeHasZeroActiveTimersInWelcomeAndSdrDevelop() throws {
+        ensureAppInitialized()
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+
+        let controller = MainWindowController(runtime: runtime)
+        runtime.tickNow()
+
+        XCTAssertFalse(runtime.hasActiveDeadlineTimer, "Idle runtime must have no active deadline timer")
+        XCTAssertFalse(
+            controller.developController.viewportView.hasActiveEdrTimer,
+            "Idle Welcome/Library must have no active 2 s EDR timer"
+        )
+    }
+
+    func testSliderGestureCoalescesIntoSingleUndoStepAndRenderedTempUsesRelativeRange() throws {
+        ensureAppInitialized()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rm-gesture-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+        let controller = MainWindowController(runtime: runtime)
+        XCTAssertTrue(runtime.testSeedSyntheticCatalog(directory: tempDir.path, photoCount: 1))
+        runtime.tickNow()
+
+        let firstId = try XCTUnwrap(runtime.fetchLibraryRange(offset: 0, limit: 1).items.first?.id)
+        runtime.openDevelopPhoto(firstId)
+
+        let deadline = Date(timeIntervalSinceNow: 4.0)
+        while Date() < deadline {
+            runtime.tickNow()
+            if let snap = runtime.latestSnapshot, snap.develop.hasImage && !snap.develop.loading {
+                break
+            }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+
+        // Rendered PNG must configure Temp slider to relative -100...100 (not 2000...15000 K).
+        let snap = try XCTUnwrap(runtime.latestSnapshot)
+        XCTAssertTrue(snap.develop.isRendered)
+        XCTAssertEqual(controller.developController.temperatureRow.slider.minValue, -100, accuracy: 0.01)
+        XCTAssertEqual(controller.developController.temperatureRow.slider.maxValue, 100, accuracy: 0.01)
+
+        // Simulate continuous slider drag across ticks: must coalesce into ONE undo step.
+        runtime.hostState.focused = true
+        runtime.hostState.pointerDown = true
+        runtime.updateDevelopGesture(id: 99, param: RM_PARAM_EXPOSURE, value: 0.25)
+        runtime.tickNow()
+        runtime.updateDevelopGesture(id: 99, param: RM_PARAM_EXPOSURE, value: 0.65)
+        runtime.tickNow()
+        runtime.updateDevelopGesture(id: 99, param: RM_PARAM_EXPOSURE, value: 1.10)
+        runtime.hostState.pointerDown = false
+        runtime.endDevelopGesture(id: 99)
+        runtime.tickNow()
+        XCTAssertEqual(runtime.latestSnapshot?.develop.exposure ?? 0, 1.10, accuracy: 0.01)
+
+        runtime.undo()
+        runtime.tickNow()
+        XCTAssertEqual(
+            runtime.latestSnapshot?.develop.exposure ?? 99,
+            0.0,
+            accuracy: 0.01,
+            "Single Undo must revert the entire slider drag back to 0.0"
+        )
+    }
 }

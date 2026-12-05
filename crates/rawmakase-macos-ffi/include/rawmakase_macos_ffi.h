@@ -19,6 +19,7 @@ extern "C" {
 #define RM_STATUS_PANIC 4
 #define RM_STATUS_POISONED 5
 #define RM_STATUS_ERROR 6
+#define RM_STATUS_UNSUPPORTED 7
 
 /* Quit decisions returned by close-guard and tick APIs. */
 #define RM_QUIT_NONE 0u
@@ -79,9 +80,11 @@ typedef struct RmAbiLayoutInfo {
 typedef struct RmHostState {
     uint64_t now_ns;
     bool visible;
+    bool focused;
     bool pointer_down;
     bool text_focused;
     bool fullscreen;
+    uint8_t _pad0[3];
     float display_hdr_current;
     float display_hdr_potential;
     float backing_scale;
@@ -146,6 +149,7 @@ int32_t rm_app_create(
 );
 void rm_app_destroy(RmApp *app);
 void rm_app_emergency_cleanup(RmApp *app);
+int32_t rm_app_last_error(RmApp *app, RmBytes *out_utf8);
 
 /* Tick & snapshots */
 int32_t rm_app_tick(RmApp *app, const RmHostState *host, RmTickOutcome *out_outcome);
@@ -249,6 +253,7 @@ int32_t rm_test_seed_synthetic_catalog(
 int32_t rm_test_begin_blocking_folder_change(RmApp *app);
 int32_t rm_test_finish_blocking_work(RmApp *app);
 int32_t rm_test_mark_dirty_edit(RmApp *app, float exposure);
+int32_t rm_test_set_confirm_quit(RmApp *app, bool enabled);
 
 #ifdef __cplusplus
 }

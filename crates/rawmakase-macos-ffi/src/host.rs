@@ -9,10 +9,12 @@ use crate::{
 };
 use rawmakase_app::app::core::AppCore;
 use rawmakase_app::app::shell::host::{DialogRunner, HostDialogResult, Wake};
-use rawmakase_app::catalog::PhotoId;
+use rawmakase_app::catalog::{CatalogLocation, PhotoId};
+use rawmakase_app::model::params::ParameterId;
 use rawmakase_app::session::Module;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -236,16 +238,16 @@ impl DialogOutbox {
 /// Maps monotonic `uint64_t` nanoseconds from Swift (`DispatchTime.now().uptimeNanoseconds`
 /// or deterministic test timestamps) onto Rust [`Instant`] cleanly.
 pub(crate) struct MonotonicClock {
-    origin_ns: Option<u64>,
-    origin_instant: Instant,
+    /// Captured together on the first non-zero timestamp so mapped instants
+    /// never lag behind wall-clock monotonic time by startup duration.
+    origin: Option<(u64, Instant)>,
     last_ns: u64,
 }
 
 impl MonotonicClock {
     pub(crate) fn new() -> Self {
         Self {
-            origin_ns: None,
-            origin_instant: Instant::now(),
+            origin: None,
             last_ns: 0,
         }
     }
@@ -254,10 +256,11 @@ impl MonotonicClock {
         if now_ns == 0 {
             return Instant::now();
         }
-        let origin = *self.origin_ns.get_or_insert(now_ns);
-        let clamped = now_ns.max(self.last_ns).max(origin);
+        let (origin_ns, origin_instant) =
+            *self.origin.get_or_insert_with(|| (now_ns, Instant::now()));
+        let clamped = now_ns.max(self.last_ns).max(origin_ns);
         self.last_ns = clamped;
-        self.origin_instant + Duration::from_nanos(clamped - origin)
+        origin_instant + Duration::from_nanos(clamped - origin_ns)
     }
 
     pub(crate) fn ns_for_deadline(&self, now_ns: u64, delta: Duration) -> u64 {
@@ -272,15 +275,19 @@ pub(crate) struct CoreChangeTracker {
     initialized: bool,
     module: Option<Module>,
     has_library: bool,
+    catalog_path: Option<PathBuf>,
+    catalog_generation: u64,
     catalog_name: String,
     visible_count: usize,
     selected_photo: Option<PhotoId>,
     thumb_revision: u64,
     develop_photo: Option<PhotoId>,
+    develop_is_rendered: bool,
     develop_exposure: u32,
     develop_temp: u32,
     develop_tint: u32,
     develop_contrast: u32,
+    develop_hdr_due: bool,
     develop_can_undo: bool,
     develop_can_redo: bool,
     develop_loading: bool,
@@ -314,6 +321,11 @@ impl CoreChangeTracker {
         };
 
         let has_library = core.library.is_some();
+        let catalog_path = core.library.as_ref().map(|l| {
+            let CatalogLocation::File(path) = l.session.catalog().location();
+            path.clone()
+        });
+        let catalog_generation = core.library.as_ref().map_or(0, |l| l.session.generation());
         let catalog_name = core
             .library
             .as_ref()
@@ -328,7 +340,9 @@ impl CoreChangeTracker {
         {
             mask |= RM_DIRTY_WORKSPACE | RM_DIRTY_MENUS;
         }
-        if self.catalog_name != catalog_name
+        if self.catalog_path != catalog_path
+            || self.catalog_generation != catalog_generation
+            || self.catalog_name != catalog_name
             || self.visible_count != visible_count
             || self.selected_photo != selected_photo
         {
@@ -339,18 +353,25 @@ impl CoreChangeTracker {
         }
 
         let recipe = core.document.edit.recipe();
-        let exp = recipe.exposure.to_bits();
-        let temp = recipe.temperature.to_bits();
-        let tint = recipe.tint.to_bits();
-        let contrast = recipe.contrast.to_bits();
+        let meta = core.document.metadata.as_ref();
+        let is_rendered = meta.is_some_and(|m| m.is_rendered());
+        let temp_id = ParameterId::Temperature.for_photo(meta);
+        let tint_id = ParameterId::Tint.for_photo(meta);
+        let exp = ParameterId::Exposure.value(recipe).to_bits();
+        let temp = temp_id.value(recipe).to_bits();
+        let tint = tint_id.value(recipe).to_bits();
+        let contrast = ParameterId::Contrast.value(recipe).to_bits();
+        let hdr_due = core.preview.hdr_headroom_due(recipe).is_some();
         let can_undo = core.can_undo_core();
         let can_redo = core.can_redo_core();
         let loading = core.document.loading();
         if self.develop_photo != core.document.catalog_photo
+            || self.develop_is_rendered != is_rendered
             || self.develop_exposure != exp
             || self.develop_temp != temp
             || self.develop_tint != tint
             || self.develop_contrast != contrast
+            || self.develop_hdr_due != hdr_due
             || self.develop_can_undo != can_undo
             || self.develop_can_redo != can_redo
             || self.develop_loading != loading
@@ -381,15 +402,19 @@ impl CoreChangeTracker {
 
         self.module = Some(core.module);
         self.has_library = has_library;
+        self.catalog_path = catalog_path;
+        self.catalog_generation = catalog_generation;
         self.catalog_name = catalog_name;
         self.visible_count = visible_count;
         self.selected_photo = selected_photo;
         self.thumb_revision = thumb_revision;
         self.develop_photo = core.document.catalog_photo;
+        self.develop_is_rendered = is_rendered;
         self.develop_exposure = exp;
         self.develop_temp = temp;
         self.develop_tint = tint;
         self.develop_contrast = contrast;
+        self.develop_hdr_due = hdr_due;
         self.develop_can_undo = can_undo;
         self.develop_can_redo = can_redo;
         self.develop_loading = loading;

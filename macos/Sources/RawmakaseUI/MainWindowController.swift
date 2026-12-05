@@ -63,6 +63,12 @@ public final class MainWindowController: NSWindowController,
     private var menuItemsByAction: [String: NSMenuItem] = [:]
     private var terminationPendingReply = false
     private var activeScreenMode: String = ""
+    /// Optional hook for tests to observe `NSApp.reply(toApplicationShouldTerminate:)`
+    /// without terminating the `xctest` host process.
+    public var onTerminateReply: ((Bool) -> Void)?
+    /// Optional hook for tests to intercept exit/termination instead of calling
+    /// `NSApp.terminate(nil)`.
+    public var onWindowExit: (() -> Void)?
 
     public init(runtime: AppRuntime, frame: NSRect = NSRect(x: 0, y: 0, width: 1280, height: 820)) {
         self.runtime = runtime
@@ -198,7 +204,13 @@ public final class MainWindowController: NSWindowController,
         appMenu.addItem(.separator())
         appMenu.addItem(makeActionItem("Preferences…", actionId: "preferences", defaultKey: ","))
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit RAWmakase", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let quitItem = NSMenuItem(
+            title: "Quit RAWmakase",
+            action: #selector(handleQuitMenuItem),
+            keyEquivalent: "q"
+        )
+        quitItem.target = self
+        appMenu.addItem(quitItem)
         appItem.submenu = appMenu
         mainMenu.addItem(appItem)
 
@@ -282,6 +294,7 @@ public final class MainWindowController: NSWindowController,
             welcomeView.isHidden = (nextScreen != "welcome")
             libraryController.view.isHidden = (nextScreen != "library")
             developController.view.isHidden = (nextScreen != "develop")
+            developController.viewportView.setActiveForDevelop(nextScreen == "develop")
             if nextScreen == "develop" {
                 developController.viewportView.attachIfNeeded()
                 developController.viewportView.presentNow()
@@ -330,12 +343,24 @@ public final class MainWindowController: NSWindowController,
 
     public func runtimeDidRequestExitNow() {
         dismissCloseGuardSheet()
-        finishExit()
+        // Always re-enter `attemptClose` so a late save failure still presents
+        // the save-failed close guard rather than discarding dirty edits.
+        _ = attemptClose(fromTerminate: terminationPendingReply)
     }
 
     public func runtimeDidBecomePoisoned() {
         dismissCloseGuardSheet()
+        let detail = runtime.lastError() ?? "An internal error occurred."
         statusPillLabel.stringValue = "Internal error — please restart RAWmakase"
+        runtime.emergencyCleanupAndDestroy()
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            let alert = NSAlert()
+            alert.alertStyle = .critical
+            alert.messageText = "RAWmakase encountered an internal error"
+            alert.informativeText = "\(detail)\n\nRAWmakase will now quit safely without overwriting your edits."
+            alert.runModal()
+            exit(1)
+        }
     }
 
     // MARK: - Sheet-safe close guard & termination
@@ -346,13 +371,22 @@ public final class MainWindowController: NSWindowController,
     @discardableResult
     public func attemptClose(fromTerminate: Bool) -> Bool {
         if runtime.lifecycle != .running {
+            if terminationPendingReply {
+                sendTerminateReply(true)
+            }
             return true
         }
+        runtime.cancelActiveHostPanels()
         let decision = runtime.requestClose()
         switch decision {
         case .allow, .exitNow:
             dismissCloseGuardSheet()
-            if fromTerminate {
+            if terminationPendingReply {
+                // Resolving a previously deferred `.terminateLater`: reply to AppKit.
+                finishExit()
+                return true
+            } else if fromTerminate {
+                // Synchronous `.terminateNow` path inside `applicationShouldTerminate`.
                 runtime.terminateCleanly()
                 return true
             } else {
@@ -394,15 +428,14 @@ public final class MainWindowController: NSWindowController,
         syncMenus()
     }
 
-    private func handleCloseGuardAction(_ action: CloseGuardSheetController.Action) {
+    public func handleCloseGuardAction(_ action: CloseGuardSheetController.Action) {
         switch action {
         case .keepEditing:
             _ = runtime.answerQuit(quit: false)
             runtime.keepEditing()
             dismissCloseGuardSheet()
             if terminationPendingReply {
-                terminationPendingReply = false
-                NSApp.reply(toApplicationShouldTerminate: false)
+                sendTerminateReply(false)
             }
         case .confirmQuit:
             let decision = runtime.answerQuit(quit: true)
@@ -411,21 +444,35 @@ public final class MainWindowController: NSWindowController,
                 _ = attemptClose(fromTerminate: terminationPendingReply)
             }
         case .closeAnyway:
-            _ = runtime.closeAnyway()
+            let decision = runtime.closeAnyway()
             dismissCloseGuardSheet()
-            finishExit()
+            if decision == .exitNow || decision == .allow {
+                _ = attemptClose(fromTerminate: terminationPendingReply)
+            }
         case .closeWithoutSaving:
-            _ = runtime.closeWithoutSaving()
+            let decision = runtime.closeWithoutSaving()
             dismissCloseGuardSheet()
-            finishExit()
+            if decision == .exitNow || decision == .allow {
+                finishExit()
+            }
+        }
+    }
+
+    private func sendTerminateReply(_ shouldTerminate: Bool) {
+        terminationPendingReply = false
+        if let onTerminateReply {
+            onTerminateReply(shouldTerminate)
+        } else {
+            NSApp.reply(toApplicationShouldTerminate: shouldTerminate)
         }
     }
 
     private func finishExit() {
         runtime.terminateCleanly()
         if terminationPendingReply {
-            terminationPendingReply = false
-            NSApp.reply(toApplicationShouldTerminate: true)
+            sendTerminateReply(true)
+        } else if let onWindowExit {
+            onWindowExit()
         } else {
             window?.orderOut(nil)
             NSApp.terminate(nil)
@@ -436,6 +483,16 @@ public final class MainWindowController: NSWindowController,
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
         attemptClose(fromTerminate: false)
+    }
+
+    public func windowDidBecomeKey(_ notification: Notification) {
+        runtime.hostState.focused = true
+        runtime.scheduleImmediateTick()
+    }
+
+    public func windowDidResignKey(_ notification: Notification) {
+        runtime.hostState.focused = false
+        runtime.scheduleImmediateTick()
     }
 
     public func windowDidChangeOcclusionState(_ notification: Notification) {
@@ -452,6 +509,10 @@ public final class MainWindowController: NSWindowController,
     public func windowDidExitFullScreen(_ notification: Notification) {
         runtime.hostState.fullscreen = false
         runtime.scheduleImmediateTick()
+    }
+
+    @objc private func handleQuitMenuItem() {
+        _ = attemptClose(fromTerminate: false)
     }
 
     @objc private func switchToLibrary() {

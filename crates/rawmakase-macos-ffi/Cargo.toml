@@ -11,6 +11,12 @@ description = "C ABI bridge and Metal/HDR viewport presenter for the native macO
 # builds the static archive on demand via `cargo rustc --lib --crate-type=staticlib`.
 crate-type = ["lib"]
 
+[features]
+default = []
+# Exports deterministic `rm_test_*` probe symbols for Swift XCTest suites;
+# disabled in `--release` production archives.
+test-probes = []
+
 [dependencies]
 rawmakase-app = { path = "../rawmakase-app", version = "0.1.0" }
 rawmakase-desktop-cli = { path = "../rawmakase-desktop-cli", version = "0.1.0" }

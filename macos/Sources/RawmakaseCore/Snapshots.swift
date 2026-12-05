@@ -18,9 +18,28 @@ public struct CloseGuardSnapshot: Codable, Equatable, Sendable {
     }
 }
 
+public struct ParamSliderSnapshot: Codable, Equatable, Sendable {
+    public let value: Float
+    public let min: Float
+    public let max: Float
+    public let defaultValue: Float
+    public let text: String
+    public let unit: String
+
+    enum CodingKeys: String, CodingKey {
+        case value
+        case min
+        case max
+        case defaultValue = "default_value"
+        case text
+        case unit
+    }
+}
+
 public struct DevelopSnapshot: Codable, Equatable, Sendable {
     public let photoId: Int64?
     public let fileName: String
+    public let isRendered: Bool
     public let loading: Bool
     public let hasImage: Bool
     public let status: String
@@ -29,7 +48,12 @@ public struct DevelopSnapshot: Codable, Equatable, Sendable {
     public let temperature: Float
     public let tint: Float
     public let contrast: Float
+    public let exposureSlider: ParamSliderSnapshot
+    public let temperatureSlider: ParamSliderSnapshot
+    public let tintSlider: ParamSliderSnapshot
+    public let contrastSlider: ParamSliderSnapshot
     public let hdrEnabled: Bool
+    public let hdrMasterDue: Bool
     public let sdrPreview: Bool
     public let canUndo: Bool
     public let canRedo: Bool
@@ -38,6 +62,7 @@ public struct DevelopSnapshot: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case photoId = "photo_id"
         case fileName = "file_name"
+        case isRendered = "is_rendered"
         case loading
         case hasImage = "has_image"
         case status
@@ -46,7 +71,12 @@ public struct DevelopSnapshot: Codable, Equatable, Sendable {
         case temperature
         case tint
         case contrast
+        case exposureSlider = "exposure_slider"
+        case temperatureSlider = "temperature_slider"
+        case tintSlider = "tint_slider"
+        case contrastSlider = "contrast_slider"
         case hdrEnabled = "hdr_enabled"
+        case hdrMasterDue = "hdr_master_due"
         case sdrPreview = "sdr_preview"
         case canUndo = "can_undo"
         case canRedo = "can_redo"
@@ -58,6 +88,8 @@ public struct WorkspaceSnapshot: Codable, Equatable, Sendable {
     public let module: String
     public let hasCatalog: Bool
     public let catalogName: String
+    public let catalogPath: String?
+    public let catalogGeneration: UInt64
     public let visibleCount: UInt64
     public let selectedPhotoId: Int64?
     public let busy: Bool
@@ -69,6 +101,8 @@ public struct WorkspaceSnapshot: Codable, Equatable, Sendable {
         case module
         case hasCatalog = "has_catalog"
         case catalogName = "catalog_name"
+        case catalogPath = "catalog_path"
+        case catalogGeneration = "catalog_generation"
         case visibleCount = "visible_count"
         case selectedPhotoId = "selected_photo_id"
         case busy

@@ -33,6 +33,8 @@ export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 CARGO_ARGS=(rustc --locked -p rawmakase-macos-ffi --lib --crate-type=staticlib)
 if [ "$PROFILE" = "release" ]; then
     CARGO_ARGS+=(--release)
+else
+    CARGO_ARGS+=(--features test-probes)
 fi
 if [ -n "$TARGET" ]; then
     CARGO_ARGS+=(--target "$TARGET")

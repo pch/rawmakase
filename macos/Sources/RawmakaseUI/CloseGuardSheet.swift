@@ -164,7 +164,7 @@ public final class CloseGuardSheetController: NSWindowController {
     }
 
     /// Presents this sheet anchored on `topmostSheet(of: parentWindow)` so nested
-    /// sheets always stack cleanly (Fable Round 4 Reminder #1).
+    /// sheets always stack cleanly without replacing an active sheet.
     public func present(over parentWindow: NSWindow) {
         guard let sheetWindow = window else { return }
         let anchor = topmostSheet(of: parentWindow)

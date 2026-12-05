@@ -40,8 +40,8 @@ use rawmakase_app::edit_session::history::Step;
 use rawmakase_app::model::params::ParameterId;
 use rawmakase_app::platform::menu::Action as MenuAction;
 use rawmakase_app::session::Module;
-use rawmakase_desktop_cli::{DispatchOutcome, try_run};
-use std::collections::HashSet;
+use rawmakase_desktop_cli::{DispatchOutcome, GuiLaunch, try_run};
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
@@ -49,6 +49,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
+
+static PENDING_LAUNCH: Mutex<Option<GuiLaunch>> = Mutex::new(None);
 
 pub const RM_ABI_VERSION: u32 = 1;
 
@@ -59,6 +61,7 @@ pub const RM_STATUS_REENTRANT: i32 = 3;
 pub const RM_STATUS_PANIC: i32 = 4;
 pub const RM_STATUS_POISONED: i32 = 5;
 pub const RM_STATUS_ERROR: i32 = 6;
+pub const RM_STATUS_UNSUPPORTED: i32 = 7;
 
 pub const RM_QUIT_NONE: u32 = 0;
 pub const RM_QUIT_ALLOW: u32 = 1;
@@ -113,9 +116,11 @@ pub struct RmAbiLayoutInfo {
 pub struct RmHostState {
     pub now_ns: u64,
     pub visible: bool,
+    pub focused: bool,
     pub pointer_down: bool,
     pub text_focused: bool,
     pub fullscreen: bool,
+    pub _pad0: [u8; 3],
     pub display_hdr_current: f32,
     pub display_hdr_potential: f32,
     pub backing_scale: f32,
@@ -197,6 +202,8 @@ pub struct RmApp {
     entered: AtomicBool,
     poisoned: AtomicBool,
     exited: bool,
+    last_error: Mutex<Option<String>>,
+    active_gestures: HashMap<u64, GestureId>,
     wake: WakeBridge,
     dialogs: Arc<Mutex<DialogOutbox>>,
     clock: MonotonicClock,
@@ -206,11 +213,25 @@ pub struct RmApp {
     core: Box<AppCore>,
 }
 
-struct EntryGuard<'a>(&'a AtomicBool);
+/// Releases `RmApp::entered` on scope exit via raw pointer so no shared
+/// reference aliases the `&mut RmApp` created inside [`with_app`].
+struct EntryGuard(*const AtomicBool);
 
-impl Drop for EntryGuard<'_> {
+impl Drop for EntryGuard {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        // SAFETY: `RmApp` outlives `EntryGuard` (never destroyed during an active
+        // call) and the `&mut RmApp` borrow has already ended before `Drop` runs.
+        unsafe { (*self.0).store(false, Ordering::Release) };
+    }
+}
+
+fn format_panic_payload(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "internal panic".to_string()
     }
 }
 
@@ -254,29 +275,36 @@ where
         return RM_STATUS_NULL_ARG;
     }
     // SAFETY: Caller passes a valid non-null `RmApp` pointer until `rm_app_destroy`.
-    let app_ref = unsafe { &*app };
-    if !app_ref.check_owner_thread() {
-        return RM_STATUS_WRONG_THREAD;
-    }
-    if app_ref.poisoned.load(Ordering::Acquire) {
-        return RM_STATUS_POISONED;
-    }
-    if app_ref
-        .entered
-        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
+    let entered_ptr = unsafe { std::ptr::addr_of!((*app).entered) };
     {
-        return RM_STATUS_REENTRANT;
+        let app_ref = unsafe { &*app };
+        if !app_ref.check_owner_thread() {
+            return RM_STATUS_WRONG_THREAD;
+        }
+        if app_ref.poisoned.load(Ordering::Acquire) {
+            return RM_STATUS_POISONED;
+        }
+        if app_ref
+            .entered
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            return RM_STATUS_REENTRANT;
+        }
     }
-    let _guard = EntryGuard(&app_ref.entered);
-    // SAFETY: Exclusivity is guaranteed by owner-thread check + `EntryGuard`.
+    let _guard = EntryGuard(entered_ptr);
+    // SAFETY: Exclusivity is guaranteed by owner-thread check + `EntryGuard`,
+    // and the shared `app_ref` borrow above has ended.
     let app_mut = unsafe { &mut *app };
     if app_mut.exited && !allow_exited {
         return RM_STATUS_ERROR;
     }
     match catch_unwind(AssertUnwindSafe(|| f(app_mut))) {
         Ok(status) => status,
-        Err(_) => {
+        Err(payload) => {
+            let msg = format_panic_payload(payload);
+            eprintln!("RAWmakase FFI panic: {msg}");
+            *app_mut.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
             app_mut.poisoned.store(true, Ordering::Release);
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 app_mut.emergency_cleanup_inner();
@@ -380,7 +408,11 @@ pub unsafe extern "C" fn rm_cli_try_run(
     let result = catch_unwind(AssertUnwindSafe(|| match try_run(None) {
         Ok(DispatchOutcome::Handled) => (1, 0),
         Ok(DispatchOutcome::Exited(code)) => (1, code),
-        Ok(DispatchOutcome::LaunchGui(_)) => (0, 0),
+        Ok(DispatchOutcome::LaunchGui(gui)) => {
+            rawmakase_app::app::shell::crash_log::install();
+            *PENDING_LAUNCH.lock().unwrap_or_else(|e| e.into_inner()) = Some(*gui);
+            (0, 0)
+        }
         Err(e) => {
             eprintln!("error: {e:#}");
             (1, 1)
@@ -424,12 +456,13 @@ pub unsafe extern "C" fn rm_app_create(
         let dialogs = DialogOutbox::new_shared();
         let dialog_runner = DialogOutbox::make_runner(Arc::clone(&dialogs), wake_fn.clone());
 
-        let (session, session_file, libraries, launch) = if isolated_test {
+        let (session, session_file, libraries, launch, launch_path) = if isolated_test {
             let explicit_session = unsafe { cstr_to_string(session_file_utf8) }.map(PathBuf::from);
             (
                 Session::default(),
                 explicit_session,
                 rawmakase_app::libraries::Libraries::default(),
+                None,
                 None,
             )
         } else {
@@ -440,19 +473,46 @@ pub unsafe extern "C" fn rm_app_create(
                 .ok()
                 .and_then(|s| serde_json::from_str::<Session>(&s).ok())
                 .unwrap_or_default();
-            let libraries = rawmakase_app::environment::libraries();
-            (
-                session,
-                Some(file),
-                libraries,
-                Some(rawmakase_app::updates::Launch {
-                    arguments: Vec::new(),
-                    receipt: None,
-                    error: None,
-                    failure: None,
-                }),
-            )
+            if let Some(gui) = PENDING_LAUNCH
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                (
+                    session,
+                    Some(file),
+                    gui.libraries,
+                    Some(gui.launch),
+                    gui.path,
+                )
+            } else {
+                let libraries = rawmakase_app::environment::libraries();
+                (
+                    session,
+                    Some(file),
+                    libraries,
+                    Some(rawmakase_app::updates::Launch {
+                        arguments: Vec::new(),
+                        receipt: None,
+                        error: None,
+                        failure: None,
+                    }),
+                    None,
+                )
+            }
         };
+
+        let update_notice = launch.as_ref().and_then(|l| {
+            l.error
+                .as_ref()
+                .map(|e| format!("Update could not complete: {e}"))
+                .or_else(|| {
+                    l.failure
+                        .as_ref()
+                        .map(|f| format!("Previous update rolled back: {f}"))
+                })
+        });
+        let onboarding_shown = !session.onboarding_done;
 
         let (presenter, backend) = ViewportPresenter::create_with_backend(isolated_test);
         let mut boot = AppCore::bootstrap(BootstrapConfig {
@@ -464,17 +524,21 @@ pub unsafe extern "C" fn rm_app_create(
             backend,
             libraries,
             launch,
-            onboarding_shown: false,
+            onboarding_shown,
         });
         boot.core.module = Module::Library;
+        if let Some(notice) = update_notice {
+            boot.core.messages.warn(notice);
+        }
 
-        // Open last catalog (or default catalog on first launch) in real desktop runs.
+        // Open CLI path argument, last catalog, or default catalog on first launch.
         if !isolated_test {
-            if let Some(last) = boot.last.clone() {
-                if last.extension().is_some_and(|e| e == "rawmakase") {
-                    boot.core.open_catalog_headless(last, false);
+            let initial = launch_path.or_else(|| boot.last.clone());
+            if let Some(path) = initial {
+                if path.extension().is_some_and(|e| e == "rawmakase") {
+                    boot.core.open_catalog_headless(path, false);
                 } else {
-                    boot.core.load_raw_headless(last, None);
+                    boot.core.load_raw_headless(path, None);
                     boot.core.module = Module::Develop;
                 }
             } else if boot.first_catalog {
@@ -488,6 +552,8 @@ pub unsafe extern "C" fn rm_app_create(
             entered: AtomicBool::new(false),
             poisoned: AtomicBool::new(false),
             exited: false,
+            last_error: Mutex::new(None),
+            active_gestures: HashMap::new(),
             wake,
             dialogs,
             clock: MonotonicClock::new(),
@@ -514,28 +580,57 @@ pub unsafe extern "C" fn rm_app_emergency_cleanup(app: *mut RmApp) {
         return;
     }
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        let app_ref = unsafe { &*app };
-        if !app_ref.check_owner_thread() {
-            return;
-        }
-        app_ref.poisoned.store(true, Ordering::Release);
-        if app_ref
-            .entered
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
-        {
-            let _guard = EntryGuard(&app_ref.entered);
+        let entered_ptr = unsafe { std::ptr::addr_of!((*app).entered) };
+        let acquired = {
+            let app_ref = unsafe { &*app };
+            if !app_ref.check_owner_thread() {
+                return;
+            }
+            app_ref.poisoned.store(true, Ordering::Release);
+            let ok = app_ref
+                .entered
+                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok();
+            if !ok {
+                app_ref.wake.disable();
+                app_ref
+                    .dialogs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .cancel_all();
+            }
+            ok
+        };
+        if acquired {
+            let _guard = EntryGuard(entered_ptr);
             let app_mut = unsafe { &mut *app };
             app_mut.emergency_cleanup_inner();
-        } else {
-            app_ref.wake.disable();
-            app_ref
-                .dialogs
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .cancel_all();
         }
     }));
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_app_last_error(app: *mut RmApp, out_utf8: *mut RmBytes) -> i32 {
+    if app.is_null() || out_utf8.is_null() {
+        return RM_STATUS_NULL_ARG;
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let app_ref = unsafe { &*app };
+        if !app_ref.check_owner_thread() {
+            return RM_STATUS_WRONG_THREAD;
+        }
+        let text = app_ref
+            .last_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_default();
+        unsafe {
+            *out_utf8 = RmBytes::from_vec(text.into_bytes());
+        }
+        RM_STATUS_OK
+    }));
+    result.unwrap_or(RM_STATUS_PANIC)
 }
 
 #[unsafe(no_mangle)]
@@ -544,9 +639,13 @@ pub unsafe extern "C" fn rm_app_destroy(app: *mut RmApp) {
         return;
     }
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: Swift calls `rm_app_destroy` once after `rm_app_exit` or
-        // `rm_app_emergency_cleanup` and never touches the handle again.
+        // SAFETY: Swift calls `rm_app_destroy` once on `@MainActor` after
+        // `rm_app_exit` or `rm_app_emergency_cleanup` and never touches the handle again.
         let mut boxed = unsafe { Box::from_raw(app) };
+        debug_assert!(
+            boxed.check_owner_thread(),
+            "rm_app_destroy must be called on the owner thread"
+        );
         boxed.wake.disable();
         boxed
             .dialogs
@@ -576,10 +675,17 @@ pub unsafe extern "C" fn rm_app_tick(
         let now = app.clock.instant_from_ns(host_c.now_ns);
         app.core
             .set_hdr_display_headless(host_c.display_hdr_current, host_c.display_hdr_potential);
+        if host_c.visible
+            && let Some(receipt) = app.core.updates.receipt.take()
+        {
+            std::thread::spawn(move || {
+                let _ = receipt.acknowledge();
+            });
+        }
         let state = HostState {
             now,
             visible: host_c.visible,
-            focused: host_c.visible,
+            focused: host_c.focused,
             pointer_down: host_c.pointer_down,
             text_focused: host_c.text_focused,
             closing: false,
@@ -588,6 +694,8 @@ pub unsafe extern "C" fn rm_app_tick(
             let mut host = HeadlessHost(&mut app.core);
             driver::tick(&mut host, state)
         };
+        app.active_gestures
+            .retain(|_, id| app.core.gestures.contains(*id));
         app.presenter.poll_completed();
         let thumbs_changed = app
             .core
@@ -951,9 +1059,12 @@ pub unsafe extern "C" fn rm_develop_gesture_update(
         return RM_STATUS_ERROR;
     };
     with_app(app, false, |app| {
-        let slot = ((gesture_id.max(1) - 1) % (u16::MAX as u64)) as u16;
+        let id = *app
+            .active_gestures
+            .entry(gesture_id)
+            .or_insert_with(GestureId::next);
         app.core.update_develop_gesture_headless(
-            GestureId::reserved(slot),
+            id,
             HoldKind::Pointer,
             p,
             value,
@@ -964,10 +1075,16 @@ pub unsafe extern "C" fn rm_develop_gesture_update(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rm_develop_gesture_end(app: *mut RmApp, _gesture_id: u64) -> i32 {
+pub unsafe extern "C" fn rm_develop_gesture_end(app: *mut RmApp, gesture_id: u64) -> i32 {
     with_app(app, false, |app| {
-        app.core.finish_gesture_core();
-        app.core.sync_undo_core();
+        if let Some(id) = app.active_gestures.remove(&gesture_id) {
+            app.core.gestures.release(id);
+            app.core.document.edit.finish_gesture_if(id);
+            app.core.sync_undo_core();
+        } else {
+            app.core.finish_gesture_core();
+            app.core.sync_undo_core();
+        }
         RM_STATUS_OK
     })
 }
@@ -975,10 +1092,11 @@ pub unsafe extern "C" fn rm_develop_gesture_end(app: *mut RmApp, _gesture_id: u6
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rm_develop_gesture_cancel(app: *mut RmApp, gesture_id: u64) -> i32 {
     with_app(app, false, |app| {
-        let slot = ((gesture_id.max(1) - 1) % (u16::MAX as u64)) as u16;
-        app.core.cancel_gesture_id_core(GestureId::reserved(slot));
-        if app.core.document.full().is_some() {
-            app.core.schedule_headless(false);
+        if let Some(id) = app.active_gestures.remove(&gesture_id) {
+            app.core.cancel_gesture_id_core(id);
+            if app.core.document.full().is_some() {
+                app.core.schedule_headless(false);
+            }
         }
         RM_STATUS_OK
     })
@@ -1169,7 +1287,7 @@ pub unsafe extern "C" fn rm_menu_invoke(app: *mut RmApp, action_name_utf8: *cons
             MenuAction::Close => {
                 app.core.close.request_host_close();
             }
-            _ => {}
+            _ => return RM_STATUS_UNSUPPORTED,
         }
         RM_STATUS_OK
     })
@@ -1319,6 +1437,7 @@ pub unsafe extern "C" fn rm_app_exit(app: *mut RmApp, deadline_ms: u64) -> i32 {
 
 // --- Deterministic test probes for RuntimeLifecycleTests & ScreenshotTests ---
 
+#[cfg(any(test, feature = "test-probes"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rm_test_trigger_panic(app: *mut RmApp) -> i32 {
     with_app(app, false, |_app| {
@@ -1326,6 +1445,7 @@ pub unsafe extern "C" fn rm_test_trigger_panic(app: *mut RmApp) -> i32 {
     })
 }
 
+#[cfg(any(test, feature = "test-probes"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rm_test_trigger_reentrancy(
     app: *mut RmApp,
@@ -1341,6 +1461,7 @@ pub unsafe extern "C" fn rm_test_trigger_reentrancy(
     })
 }
 
+#[cfg(any(test, feature = "test-probes"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rm_test_seed_synthetic_catalog(
     app: *mut RmApp,
@@ -1463,6 +1584,7 @@ pub unsafe extern "C" fn rm_test_seed_synthetic_catalog(
     })
 }
 
+#[cfg(any(test, feature = "test-probes"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rm_test_begin_blocking_folder_change(app: *mut RmApp) -> i32 {
     with_app(app, false, |app| {
@@ -1474,6 +1596,7 @@ pub unsafe extern "C" fn rm_test_begin_blocking_folder_change(app: *mut RmApp) -
     })
 }
 
+#[cfg(any(test, feature = "test-probes"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rm_test_finish_blocking_work(app: *mut RmApp) -> i32 {
     with_app(app, false, |app| {
@@ -1482,6 +1605,7 @@ pub unsafe extern "C" fn rm_test_finish_blocking_work(app: *mut RmApp) -> i32 {
     })
 }
 
+#[cfg(any(test, feature = "test-probes"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rm_test_mark_dirty_edit(app: *mut RmApp, exposure: f32) -> i32 {
     with_app(app, false, |app| {
@@ -1504,9 +1628,19 @@ pub unsafe extern "C" fn rm_test_mark_dirty_edit(app: *mut RmApp, exposure: f32)
     })
 }
 
+#[cfg(any(test, feature = "test-probes"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_test_set_confirm_quit(app: *mut RmApp, enabled: bool) -> i32 {
+    with_app(app, false, |app| {
+        app.core.close.set_confirm_quit(enabled);
+        RM_STATUS_OK
+    })
+}
+
 /// Generates a rich synthetic photographic gradient/landscape scene (sky, horizon,
 /// mountain silhouettes, sun glow) so visual screenshot tests never depend on
 /// private RAW files while clearly exercising thumbnails and Develop rendering.
+#[cfg(any(test, feature = "test-probes"))]
 fn render_synthetic_scene(seed: u32, w: u32, h: u32) -> image::RgbImage {
     type ScenePalette = ([f32; 3], [f32; 3], [f32; 3], [f32; 3]);
     let palettes: &[ScenePalette] = &[
@@ -1682,6 +1816,147 @@ mod tests {
             unsafe { rm_test_trigger_reentrancy(app, Some(reentrant_probe), app as *mut c_void) },
             RM_STATUS_OK
         );
+        assert_eq!(unsafe { rm_app_exit(app, 1000) }, RM_STATUS_OK);
+        unsafe { rm_app_destroy(app) };
+    }
+
+    #[test]
+    fn slider_drag_coalesces_across_ticks_and_rendered_wb_uses_relative_units() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir_c = CString::new(dir.path().to_string_lossy().as_ref()).unwrap();
+        let mut app: *mut RmApp = std::ptr::null_mut();
+        assert_eq!(
+            unsafe { rm_app_create(None, std::ptr::null_mut(), std::ptr::null(), true, &mut app) },
+            RM_STATUS_OK
+        );
+        assert_eq!(
+            unsafe { rm_test_seed_synthetic_catalog(app, dir_c.as_ptr(), 1) },
+            RM_STATUS_OK
+        );
+        assert_eq!(unsafe { rm_develop_open_photo(app, 1) }, RM_STATUS_OK);
+
+        let mut tick_out = RmTickOutcome::default();
+        let mut now_ns = 1_000_000_000u64;
+        // Wait for synthetic PNG header + decode to arrive.
+        for _ in 0..80 {
+            let host = RmHostState {
+                now_ns,
+                visible: true,
+                focused: true,
+                pointer_down: false,
+                text_focused: false,
+                fullscreen: false,
+                _pad0: [0; 3],
+                display_hdr_current: 1.0,
+                display_hdr_potential: 1.0,
+                backing_scale: 2.0,
+            };
+            assert_eq!(
+                unsafe { rm_app_tick(app, &host, &mut tick_out) },
+                RM_STATUS_OK
+            );
+            let mut snap_bytes = RmBytes {
+                ptr: std::ptr::null_mut(),
+                len: 0,
+                cap: 0,
+            };
+            assert_eq!(
+                unsafe { rm_app_snapshot_json(app, &mut snap_bytes) },
+                RM_STATUS_OK
+            );
+            let json = unsafe {
+                std::str::from_utf8(std::slice::from_raw_parts(snap_bytes.ptr, snap_bytes.len))
+                    .unwrap()
+                    .to_owned()
+            };
+            unsafe { rm_bytes_free(snap_bytes) };
+            let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+            if v["develop"]["is_rendered"] == true && v["develop"]["has_image"] == true {
+                assert_eq!(v["develop"]["temperature_slider"]["min"], -100.0);
+                assert_eq!(v["develop"]["temperature_slider"]["max"], 100.0);
+                assert_eq!(v["develop"]["temperature_slider"]["unit"], "");
+                break;
+            }
+            now_ns += 25_000_000;
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        // Scrub Exposure across multiple ticks while pointer_down + focused stay true.
+        let gesture_id = 42_000u64;
+        assert_eq!(
+            unsafe { rm_develop_gesture_update(app, gesture_id, RM_PARAM_EXPOSURE, 0.25) },
+            RM_STATUS_OK
+        );
+        for val in [0.50f32, 0.75, 1.00] {
+            now_ns += 16_000_000;
+            let host = RmHostState {
+                now_ns,
+                visible: true,
+                focused: true,
+                pointer_down: true,
+                text_focused: false,
+                fullscreen: false,
+                _pad0: [0; 3],
+                display_hdr_current: 1.0,
+                display_hdr_potential: 1.0,
+                backing_scale: 2.0,
+            };
+            assert_eq!(
+                unsafe { rm_app_tick(app, &host, &mut tick_out) },
+                RM_STATUS_OK
+            );
+            assert_eq!(
+                unsafe { rm_develop_gesture_update(app, gesture_id, RM_PARAM_EXPOSURE, val) },
+                RM_STATUS_OK
+            );
+        }
+        assert_eq!(
+            unsafe { rm_develop_gesture_end(app, gesture_id) },
+            RM_STATUS_OK
+        );
+        // One single Undo must revert the entire scrub back to 0.0!
+        assert_eq!(unsafe { rm_develop_undo(app) }, RM_STATUS_OK);
+        let mut snap_bytes = RmBytes {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        assert_eq!(
+            unsafe { rm_app_snapshot_json(app, &mut snap_bytes) },
+            RM_STATUS_OK
+        );
+        let json = unsafe {
+            std::str::from_utf8(std::slice::from_raw_parts(snap_bytes.ptr, snap_bytes.len))
+                .unwrap()
+                .to_owned()
+        };
+        unsafe { rm_bytes_free(snap_bytes) };
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["develop"]["exposure"], 0.0);
+
+        // Scrub relative Temperature on the rendered PNG to +24 and verify exact value survives.
+        assert_eq!(
+            unsafe { rm_develop_set_param(app, RM_PARAM_TEMPERATURE, 24.0) },
+            RM_STATUS_OK
+        );
+        let mut snap_bytes = RmBytes {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        assert_eq!(
+            unsafe { rm_app_snapshot_json(app, &mut snap_bytes) },
+            RM_STATUS_OK
+        );
+        let json = unsafe {
+            std::str::from_utf8(std::slice::from_raw_parts(snap_bytes.ptr, snap_bytes.len))
+                .unwrap()
+                .to_owned()
+        };
+        unsafe { rm_bytes_free(snap_bytes) };
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["develop"]["temperature"], 24.0);
+
         assert_eq!(unsafe { rm_app_exit(app, 1000) }, RM_STATUS_OK);
         unsafe { rm_app_destroy(app) };
     }

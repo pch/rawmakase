@@ -5,19 +5,27 @@ import RawmakaseCore
 
 /// Layer-hosting `CAMetalLayer` view for the Develop stage.
 ///
-/// Tracks backing scale, display color space / EDR headroom (with 2 s ambient
-/// EDR recheck while visible), live resize (`presentsWithTransaction` only
-/// while `inLiveResize`), and occlusion state.
+/// Tracks backing scale, display color space / EDR headroom (event-driven via
+/// screen/occlusion notifications, plus a 2 s ambient EDR recheck ONLY while
+/// Develop is visible and an HDR master is due), live resize, and occlusion.
+/// `DevelopOverlayView` is hosted as a sibling above this view in
+/// `DevelopViewController` rather than as a subview of the layer-hosting view.
 @MainActor
 public final class DevelopViewportNSView: NSView {
     public let metalLayer = CAMetalLayer()
-    public let overlayView = DevelopOverlayView(frame: .zero)
 
     private weak var runtime: AppRuntime?
     private var attached = false
+    private var isDevelopActive = false
+    private var isHdrMasterDue = false
     private var edrTimer: Timer?
+    private var windowObservers: [NSObjectProtocol] = []
     private var lastHdrCurrent: Float = 1.0
     private var lastHdrPotential: Float = 1.0
+
+    public var hasActiveEdrTimer: Bool {
+        edrTimer != nil
+    }
 
     public init(runtime: AppRuntime) {
         self.runtime = runtime
@@ -28,13 +36,6 @@ public final class DevelopViewportNSView: NSView {
         metalLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2.0
         metalLayer.backgroundColor = DesignTokens.Tone.deep.cgColor
         metalLayer.framebufferOnly = true
-        addSubview(overlayView)
-        NSLayoutConstraint.activate([
-            overlayView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            overlayView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            overlayView.topAnchor.constraint(equalTo: topAnchor),
-            overlayView.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
     }
 
     @available(*, unavailable)
@@ -42,12 +43,29 @@ public final class DevelopViewportNSView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    public func setActiveForDevelop(_ active: Bool) {
+        guard isDevelopActive != active else { return }
+        isDevelopActive = active
+        if active {
+            syncScreenMetrics()
+        }
+        updateEdrPolling()
+    }
+
+    public func setHdrMasterDue(_ due: Bool) {
+        guard isHdrMasterDue != due else { return }
+        isHdrMasterDue = due
+        updateEdrPolling()
+    }
+
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil {
+        removeWindowObservers()
+        if let window {
+            installWindowObservers(for: window)
             attachIfNeeded()
-            startEdrPolling()
             syncScreenMetrics()
+            updateEdrPolling()
             presentNow()
         } else {
             stopEdrPolling()
@@ -101,7 +119,11 @@ public final class DevelopViewportNSView: NSView {
     }
 
     public func presentNow() {
-        guard let runtime, let window, window.isVisible else { return }
+        guard let runtime,
+              let window,
+              window.isVisible,
+              window.occlusionState.contains(.visible)
+        else { return }
         attachIfNeeded()
         guard attached else { return }
         let scale = Float(window.backingScaleFactor)
@@ -144,13 +166,58 @@ public final class DevelopViewportNSView: NSView {
         }
     }
 
+    private func installWindowObservers(for window: NSWindow) {
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [
+            NSWindow.didChangeScreenNotification,
+            NSWindow.didChangeScreenProfileNotification,
+            NSWindow.didChangeOcclusionStateNotification,
+        ]
+        for name in names {
+            let token = center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.syncScreenMetrics()
+                    self.updateEdrPolling()
+                    if self.isDevelopActive {
+                        self.presentNow()
+                    }
+                }
+            }
+            windowObservers.append(token)
+        }
+    }
+
+    private func removeWindowObservers() {
+        let center = NotificationCenter.default
+        for token in windowObservers {
+            center.removeObserver(token)
+        }
+        windowObservers.removeAll()
+    }
+
+    private func updateEdrPolling() {
+        let shouldPoll = isDevelopActive
+            && isHdrMasterDue
+            && window != nil
+            && (window?.isVisible ?? false)
+            && (window?.occlusionState.contains(.visible) ?? false)
+        if shouldPoll {
+            startEdrPolling()
+        } else {
+            stopEdrPolling()
+        }
+    }
+
     private func startEdrPolling() {
         guard edrTimer == nil else { return }
         edrTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, let window = self.window else { return }
-                if window.occlusionState.contains(.visible) {
+                if self.isDevelopActive && self.isHdrMasterDue && window.occlusionState.contains(.visible) {
                     self.syncScreenMetrics()
+                } else {
+                    self.stopEdrPolling()
                 }
             }
         }

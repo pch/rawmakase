@@ -53,6 +53,7 @@ final class ScreenshotTests: XCTestCase {
         window: NSWindow,
         runtime: AppRuntime,
         viewportView: DevelopViewportNSView? = nil,
+        overlayView: DevelopOverlayView? = nil,
         sheetWindow: NSWindow? = nil
     ) throws -> CGImage {
         let contentView = try XCTUnwrap(window.contentView)
@@ -94,7 +95,7 @@ final class ScreenshotTests: XCTestCase {
             ) {
                 ctx.draw(vpImage, in: vpPxRect)
             }
-            if let overlayImg = renderViewToCGImage(vp.overlayView, scale: scale) {
+            if let overlay = overlayView, let overlayImg = renderViewToCGImage(overlay, scale: scale) {
                 ctx.draw(overlayImg, in: vpPxRect)
             }
         }
@@ -312,7 +313,8 @@ final class ScreenshotTests: XCTestCase {
         let shot = try captureComposite(
             window: window,
             runtime: runtime,
-            viewportView: dev.viewportView
+            viewportView: dev.viewportView,
+            overlayView: dev.overlayView
         )
         try writePNG(shot, named: "develop_basic.png")
     }

@@ -13,6 +13,8 @@ pub(crate) struct WorkspaceSnapshotDto {
     pub(crate) module: &'static str,
     pub(crate) has_catalog: bool,
     pub(crate) catalog_name: String,
+    pub(crate) catalog_path: Option<String>,
+    pub(crate) catalog_generation: u64,
     pub(crate) visible_count: u64,
     pub(crate) selected_photo_id: Option<i64>,
     pub(crate) busy: bool,
@@ -32,9 +34,20 @@ pub(crate) struct CloseGuardSnapshotDto {
 }
 
 #[derive(Serialize)]
+pub(crate) struct ParamSliderDto {
+    pub(crate) value: f32,
+    pub(crate) min: f32,
+    pub(crate) max: f32,
+    pub(crate) default_value: f32,
+    pub(crate) text: String,
+    pub(crate) unit: &'static str,
+}
+
+#[derive(Serialize)]
 pub(crate) struct DevelopSnapshotDto {
     pub(crate) photo_id: Option<i64>,
     pub(crate) file_name: String,
+    pub(crate) is_rendered: bool,
     pub(crate) loading: bool,
     pub(crate) has_image: bool,
     pub(crate) status: String,
@@ -43,7 +56,12 @@ pub(crate) struct DevelopSnapshotDto {
     pub(crate) temperature: f32,
     pub(crate) tint: f32,
     pub(crate) contrast: f32,
+    pub(crate) exposure_slider: ParamSliderDto,
+    pub(crate) temperature_slider: ParamSliderDto,
+    pub(crate) tint_slider: ParamSliderDto,
+    pub(crate) contrast_slider: ParamSliderDto,
     pub(crate) hdr_enabled: bool,
+    pub(crate) hdr_master_due: bool,
     pub(crate) sdr_preview: bool,
     pub(crate) can_undo: bool,
     pub(crate) can_redo: bool,
@@ -256,7 +274,37 @@ pub(crate) fn build_workspace_snapshot(core: &AppCore) -> WorkspaceSnapshotDto {
         });
         mut_unused.map(|cow| cow.into_owned())
     };
+    let catalog_path = core.library.as_ref().map(|l| {
+        let rawmakase_app::catalog::CatalogLocation::File(path) = l.session.catalog().location();
+        path.to_string_lossy().into_owned()
+    });
+    let catalog_generation = core.library.as_ref().map_or(0, |l| l.session.generation());
     let recipe = core.document.edit.recipe();
+    let meta = core.document.metadata.as_ref();
+    let is_rendered = meta.is_some_and(|m| m.is_rendered());
+    let default_recipe = rawmakase_app::model::recipe::Recipe::default();
+    let slider_for = |id: rawmakase_app::model::params::ParameterId| -> ParamSliderDto {
+        let resolved = id.for_photo(meta);
+        let d = resolved.descriptor();
+        let raw = resolved.value(recipe);
+        let unit = if resolved == rawmakase_app::model::params::ParameterId::Temperature {
+            " K"
+        } else {
+            ""
+        };
+        ParamSliderDto {
+            value: resolved.shown(raw) as f32,
+            min: resolved.shown(*d.interactive.start()) as f32,
+            max: resolved.shown(*d.interactive.end()) as f32,
+            default_value: resolved.shown(resolved.value(&default_recipe)) as f32,
+            text: resolved.text(raw),
+            unit,
+        }
+    };
+    let exposure_slider = slider_for(rawmakase_app::model::params::ParameterId::Exposure);
+    let temperature_slider = slider_for(rawmakase_app::model::params::ParameterId::Temperature);
+    let tint_slider = slider_for(rawmakase_app::model::params::ParameterId::Tint);
+    let contrast_slider = slider_for(rawmakase_app::model::params::ParameterId::Contrast);
     let file_name = core
         .document
         .path
@@ -272,6 +320,8 @@ pub(crate) fn build_workspace_snapshot(core: &AppCore) -> WorkspaceSnapshotDto {
         },
         has_catalog,
         catalog_name,
+        catalog_path,
+        catalog_generation,
         visible_count,
         selected_photo_id,
         busy: core.activity.is_busy(),
@@ -289,20 +339,23 @@ pub(crate) fn build_workspace_snapshot(core: &AppCore) -> WorkspaceSnapshotDto {
         develop: DevelopSnapshotDto {
             photo_id: core.document.catalog_photo.map(|id| id.0),
             file_name,
+            is_rendered,
             loading: core.document.loading(),
             has_image: core.document.full().is_some()
                 || core.preview.whole_surface.is_some()
                 || core.preview.embedded.is_some(),
             status: core.preview.status.clone(),
             surface_revision: core.preview.surface_revision,
-            exposure: rawmakase_app::model::params::ParameterId::Exposure.shown(recipe.exposure)
-                as f32,
-            temperature: rawmakase_app::model::params::ParameterId::Temperature
-                .shown(recipe.temperature) as f32,
-            tint: rawmakase_app::model::params::ParameterId::Tint.shown(recipe.tint) as f32,
-            contrast: rawmakase_app::model::params::ParameterId::Contrast.shown(recipe.contrast)
-                as f32,
+            exposure: exposure_slider.value,
+            temperature: temperature_slider.value,
+            tint: tint_slider.value,
+            contrast: contrast_slider.value,
+            exposure_slider,
+            temperature_slider,
+            tint_slider,
+            contrast_slider,
             hdr_enabled: recipe.hdr.enabled,
+            hdr_master_due: core.preview.hdr_headroom_due(recipe).is_some(),
             sdr_preview: core.preview.sdr_preview,
             can_undo: core.can_undo_core(),
             can_redo: core.can_redo_core(),

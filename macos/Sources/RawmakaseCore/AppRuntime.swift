@@ -19,6 +19,7 @@ public func topmostSheet(of window: NSWindow) -> NSWindow {
 @MainActor
 public struct HostStateTracker {
     public var visible: Bool = true
+    public var focused: Bool = true
     public var pointerDown: Bool = false
     public var textFocused: Bool = false
     public var fullscreen: Bool = false
@@ -29,12 +30,15 @@ public struct HostStateTracker {
     public init() {}
 
     public func makeFfiState(nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) -> RmHostState {
-        RmHostState(
+        let livePointer = pointerDown || (NSEvent.pressedMouseButtons != 0)
+        return RmHostState(
             now_ns: nowNs,
             visible: visible,
-            pointer_down: pointerDown,
+            focused: focused,
+            pointer_down: livePointer,
             text_focused: textFocused,
             fullscreen: fullscreen,
+            _pad0: (0, 0, 0),
             display_hdr_current: displayHdrCurrent,
             display_hdr_potential: displayHdrPotential,
             backing_scale: backingScale
@@ -86,7 +90,13 @@ public final class AppRuntime {
     nonisolated(unsafe) private var deadlineTimer: DispatchSourceTimer?
     private var tickScheduled: Bool = false
     private var activeDialogIds: Set<UInt64> = []
+    private var activePanels: [UInt64: NSSavePanel] = [:]
+    private var lastCatalogKey: String?
     private let decoder = JSONDecoder()
+
+    public var hasActiveDeadlineTimer: Bool {
+        deadlineTimer != nil
+    }
 
     private final class WakeBox: @unchecked Sendable {
         weak var runtime: AppRuntime?
@@ -124,16 +134,31 @@ public final class AppRuntime {
     }
 
     deinit {
-        // Explicit `terminateCleanly()` / `emergencyCleanup()` should already
-        // have destroyed the handle; guard here only as a last safety net.
-        if let h = handle {
-            rm_app_destroy(h)
-            handle = nil
-        }
-        wakeContextBox?.release()
+        // Explicit `terminateCleanly()` / `emergencyCleanupAndDestroy()` should
+        // already have destroyed the handle on `@MainActor`. If `deinit` runs
+        // off the main thread, dispatch `rm_app_destroy` onto the main queue so
+        // the owner-thread contract is never violated.
+        let remainingHandle = handle
+        let remainingBox = wakeContextBox
+        handle = nil
         wakeContextBox = nil
         deadlineTimer?.cancel()
         deadlineTimer = nil
+        if let h = remainingHandle {
+            if Thread.isMainThread {
+                rm_app_destroy(h)
+                remainingBox?.release()
+            } else {
+                nonisolated(unsafe) let ptr = h
+                let box = remainingBox
+                DispatchQueue.main.async {
+                    rm_app_destroy(ptr)
+                    box?.release()
+                }
+            }
+        } else {
+            remainingBox?.release()
+        }
     }
 
     /// Executes an FFI call against a live `.running` handle.
@@ -203,6 +228,11 @@ public final class AppRuntime {
 
         if !dirty.isEmpty || latestSnapshot == nil {
             if let snap = fetchSnapshot() {
+                let catalogKey = snap.catalogPath.map { "\($0)#\(snap.catalogGeneration)" }
+                if catalogKey != lastCatalogKey {
+                    imageCache.clear()
+                    lastCatalogKey = catalogKey
+                }
                 latestSnapshot = snap
                 observer?.runtimeDidUpdate(dirty: dirty, snapshot: snap)
             }
@@ -423,7 +453,7 @@ public final class AppRuntime {
     public func requestClose(nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) -> QuitDecision {
         var raw: UInt32 = RM_QUIT_NONE
         let status = withLiveHandle { h in rm_app_request_close(h, nowNs, &raw) }
-        guard status == RM_STATUS_OK else { return .allow }
+        guard status == RM_STATUS_OK else { return .none }
         return QuitDecision(rawValue: raw) ?? .none
     }
 
@@ -437,15 +467,33 @@ public final class AppRuntime {
     public func closeAnyway() -> QuitDecision {
         var raw: UInt32 = RM_QUIT_NONE
         let status = withLiveHandle { h in rm_app_close_anyway(h, &raw) }
-        guard status == RM_STATUS_OK else { return .allow }
+        guard status == RM_STATUS_OK else { return .none }
         return QuitDecision(rawValue: raw) ?? .none
     }
 
     public func closeWithoutSaving() -> QuitDecision {
         var raw: UInt32 = RM_QUIT_NONE
         let status = withLiveHandle { h in rm_app_close_without_saving(h, &raw) }
-        guard status == RM_STATUS_OK else { return .allow }
+        guard status == RM_STATUS_OK else { return .none }
         return QuitDecision(rawValue: raw) ?? .none
+    }
+
+    public func lastError() -> String? {
+        guard let handle else { return nil }
+        var bytes = RmBytes(ptr: nil, len: 0, cap: 0)
+        guard rm_app_last_error(handle, &bytes) == RM_STATUS_OK else { return nil }
+        defer { rm_bytes_free(bytes) }
+        guard let ptr = bytes.ptr, bytes.len > 0 else { return nil }
+        return String(bytes: UnsafeBufferPointer(start: ptr, count: bytes.len), encoding: .utf8)
+    }
+
+    /// Cancels any open `NSOpenPanel` / `NSSavePanel` sheet before evaluating
+    /// the close guard so host panels are never orphaned under a quit prompt.
+    public func cancelActiveHostPanels() {
+        let panels = Array(activePanels.values)
+        for panel in panels {
+            panel.cancel(nil)
+        }
     }
 
     public func keepEditing() {
@@ -503,6 +551,7 @@ public final class AppRuntime {
         let finish: @MainActor (String) -> Void = { [weak self] json in
             guard let self else { return }
             self.activeDialogIds.remove(req.id)
+            self.activePanels.removeValue(forKey: req.id)
             self.withLiveHandle { h in
                 json.withCString { cJson in rm_complete_host_dialog_json(h, req.id, cJson) }
             }
@@ -512,6 +561,7 @@ public final class AppRuntime {
         switch req.kind {
         case "save_file":
             let panel = NSSavePanel()
+            activePanels[req.id] = panel
             panel.appearance = DesignTokens.darkAppearance()
             panel.title = req.title ?? "Save"
             if let name = req.fileName { panel.nameFieldStringValue = name }
@@ -533,6 +583,7 @@ public final class AppRuntime {
 
         default:
             let panel = NSOpenPanel()
+            activePanels[req.id] = panel
             panel.appearance = DesignTokens.darkAppearance()
             panel.title = req.title ?? "Open"
             panel.canChooseDirectories = (req.kind == "pick_folder")
@@ -603,8 +654,8 @@ public final class AppRuntime {
         return try? decoder.decode(type, from: data)
     }
 
-    // --- Deterministic test probes ---
-
+    // --- Deterministic test probes (debug/test builds only; omitted from release archives) ---
+    #if DEBUG
     public func testTriggerPanic() -> Int32 {
         withLiveHandle { h in rm_test_trigger_panic(h) }
     }
@@ -650,4 +701,9 @@ public final class AppRuntime {
     public func testMarkDirtyEdit(exposure: Float) -> Bool {
         withLiveHandle { h in rm_test_mark_dirty_edit(h, exposure) } == RM_STATUS_OK
     }
+
+    public func testSetConfirmQuit(_ enabled: Bool) -> Bool {
+        withLiveHandle { h in rm_test_set_confirm_quit(h, enabled) } == RM_STATUS_OK
+    }
+    #endif
 }
