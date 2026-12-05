@@ -414,3 +414,23 @@ fn a_profile_tag_whose_bytes_dont_read_still_keeps_precedence() {
     std::fs::write(&path, bytes).unwrap();
     assert!(max_error(&path, false) < 5e-4);
 }
+
+/// An ICC tag of a field type the TIFF reader doesn't know, which it drops from the
+/// directory it reads, still says the file has a profile: it opens as before.
+#[test]
+fn a_profile_tag_of_an_unknown_type_still_keeps_precedence() {
+    let (_dir, path) = write(&Scan {
+        icc: Some(vec![0; 64]),
+        ..Scan::marked()
+    });
+    let mut bytes = std::fs::read(&path).unwrap();
+    let ifd = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    let entries = u16::from_le_bytes(bytes[ifd..ifd + 2].try_into().unwrap()) as usize;
+    let icc = (0..entries)
+        .map(|i| ifd + 2 + 12 * i)
+        .find(|at| u16::from_le_bytes(bytes[*at..*at + 2].try_into().unwrap()) == 34675)
+        .expect("the ICC tag");
+    bytes[icc + 2..icc + 4].copy_from_slice(&65535u16.to_le_bytes());
+    std::fs::write(&path, bytes).unwrap();
+    assert!(max_error(&path, false) < 5e-4);
+}
