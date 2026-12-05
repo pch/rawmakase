@@ -382,11 +382,19 @@ Auto refuses a blank or flat frame.
   unknown, so sRGB's are assumed: colours can still differ from SilverFast's own
   positive. Every other TIFF, 8-bit scans and greyscale ones included, decodes as
   before.
-- Native JSON presets carry it with the rest of the recipe. XMP doesn't: Lightroom has
+- Native JSON presets carry it with the rest of the recipe. One saved from a rendered
+  scan keeps its conversion in this release's decode of that scan, marked as such
+  (`NegativeConversion::resolved`), so it applies to a SilverFast linear scan as it
+  is. A native preset that doesn't say (one saved before linear scans decoded as
+  linear light, or on a RAW) isn't applied to a linear scan's conversion: its levels
+  could be an ordinary scan's or an earlier release's of a linear scan, and either
+  guess renders some such presets far too bright or almost black, so the scan keeps
+  its own conversion and Develop says so. On any other photo it applies as before.
+  XMP doesn't carry the conversion: Lightroom has
   no such setting, so exports' XMP, XMP presets and New Develop Preset leave it out,
   and applying an XMP preset keeps the photo's conversion as it was.
-- Between a RAW and a rendered file, Paste and Sync keep the target's conversion: the
-  base is in decoded values, which the two don't share.
+- Between a RAW and a rendered file, Paste and Sync keep the target's conversion, even
+  an equal one: the base is in decoded values, which the two don't share.
 - Between rendered files, Paste, Sync and Auto Sync move a conversion in the light it
   was measured in (`NegativeConversion::transferred`): one an earlier release saved on
   a SilverFast linear scan is carried on that scan first, and one measured on an
