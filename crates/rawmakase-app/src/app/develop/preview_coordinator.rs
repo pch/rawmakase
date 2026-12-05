@@ -10,17 +10,18 @@ use crate::app::develop::document::{
     EditOrigin, Orientation, Pending, RenderView, RenderedAi, TextureMode,
 };
 use crate::app::develop::gestures::HoldKind;
-use crate::app::library::refusal::Refusal;
-use crate::app::shell::host::{DialogId, DialogOrigin, FileFilter, HostDialogResult, HostRequest};
-use crate::app::shell::messages_state::Topic;
+use crate::app::driver::{self, HeadlessHost};
+use crate::app::shell::host::{
+    DialogId, DialogOrigin, FileFilter, HostDialogResult, HostRequest, Wake,
+};
+use crate::app::shell::messages_state::{Messages, Topic};
 use crate::app::shell::undo_core::UndoStepOutcome;
 use crate::app::task::Task;
 use crate::app::view::zoom::Zoom;
 use crate::app::worker::{
-    Event, LoadJob, LoadedHeader, OpenedFrom, Overlay, Pane, PreviewSurface, RenderJob,
-    RenderStage, TaskKind,
+    Event, LoadedHeader, Overlay, Pane, PreviewSurface, RenderJob, RenderStage, TaskKind,
 };
-use crate::catalog::{CatalogLocation, PhotoId};
+use crate::catalog::{CatalogLocation, Conflict, PhotoId};
 use crate::develop::Geometry;
 use crate::edit_session::{GestureId, Opening, Stored, history::Step};
 use crate::export_settings::ExportOptions;
@@ -31,6 +32,58 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+
+/// Opens a catalog for interactive use, reporting upgrade progress and removing
+/// earlier backups once open.
+pub fn open_for_user(
+    location: &CatalogLocation,
+    progress: &mut dyn FnMut(crate::catalog::OpeningProgress),
+) -> anyhow::Result<crate::catalog_session::Opened> {
+    let opened = crate::catalog_session::CatalogSession::open_reporting(location, progress)?;
+    opened.session.catalog().remove_earlier_backups();
+    Ok(opened)
+}
+
+/// Reports catalog format-upgrade progress through `tx` and wakes the UI.
+pub fn upgrade_progress<'a>(
+    tx: &'a std::sync::mpsc::Sender<Event>,
+    wake: &'a Wake,
+) -> impl FnMut(crate::catalog::OpeningProgress) + 'a {
+    move |progress| {
+        let _ = tx.send(Event::CatalogWorking(progress.to_string()));
+        wake();
+    }
+}
+
+/// Reports what adding a folder skipped on the status line: unreadable sidecars
+/// and folders linked elsewhere on this computer.
+pub fn folder_added(
+    messages: &mut Messages,
+    report: &crate::catalog::SidecarReport,
+    conflicts: &[Conflict],
+) {
+    let mut summary: Vec<String> = report.summary().into_iter().collect();
+    let mut detail = report.details();
+    if let Some(first) = conflicts.first() {
+        summary.push(if conflicts.len() == 1 {
+            first.message()
+        } else {
+            format!(
+                "{} folders not added: they are linked elsewhere on this computer",
+                conflicts.len()
+            )
+        });
+        for conflict in conflicts {
+            if !detail.is_empty() {
+                detail.push('\n');
+            }
+            detail.push_str(&conflict.message());
+        }
+    }
+    if !summary.is_empty() {
+        messages.warn_with_detail(format!("Folder added · {}", summary.join(" · ")), detail);
+    }
+}
 
 /// Headless dialog continuations owned by [`AppCore`] for core catalog/folder
 /// file-picker flows.
@@ -289,42 +342,134 @@ impl AppCore {
         );
     }
 
+    /// Spawns the shared background worker that opens (or creates if `create`)
+    /// a catalog file and delivers [`Event::CatalogReady`]. Callers are
+    /// responsible for flushing and beginning dialog activity first.
+    pub fn spawn_open_catalog_file(&mut self, path: PathBuf, create: bool) {
+        self.messages.note("Opening catalog…");
+        let tx = self.tx.clone();
+        let wake = self.wake.clone();
+        crate::app::task::spawn(
+            tx,
+            self.wake.clone(),
+            move |tx| {
+                let result = (|| -> anyhow::Result<_> {
+                    if create && !path.exists() {
+                        crate::catalog_environment::catalogs()
+                            .create(&path)?
+                            .add_default_smart_collections()?;
+                    }
+                    open_for_user(
+                        &CatalogLocation::File(path),
+                        &mut upgrade_progress(tx, &wake),
+                    )
+                })()
+                .map(|opened| Box::new(ReadyCatalog::new(opened)))
+                .map_err(|e| format!("{e:#}"));
+                let _ = tx.send(Event::CatalogReady(result));
+            },
+            |tx, error| {
+                let _ = tx.send(Event::CatalogReady(Err(error)));
+            },
+        );
+    }
+
+    /// Spawns the shared background worker that imports `folders` into
+    /// `current` with full ambiguity, conflict, and sidecar reporting,
+    /// delivering [`Event::FoldersAdded`]. Callers are responsible for
+    /// flushing and beginning folder-change activity first.
+    pub fn spawn_add_folders(&mut self, current: CatalogLocation, folders: Vec<PathBuf>) {
+        self.messages.note(if folders.len() == 1 {
+            format!(
+                "Adding {}…",
+                folders[0].file_name().unwrap_or_default().to_string_lossy()
+            )
+        } else {
+            format!("Adding {} folders to the Library…", folders.len())
+        });
+        let tx = self.tx.clone();
+        crate::app::task::spawn(
+            tx,
+            self.wake.clone(),
+            move |tx| {
+                let mut imported = Vec::new();
+                let result = (|| -> anyhow::Result<_> {
+                    let mut catalog = crate::catalog_environment::catalogs().open(&current)?;
+                    let defaults = crate::catalog_session::new_photo_defaults();
+                    let mut report = crate::catalog::SidecarReport::default();
+                    let mut conflicts = Vec::new();
+                    // Folders the catalog has twice over (Add Folder… asks
+                    // which), and ones that failed: each folder is added on
+                    // its own, so the others still are.
+                    let mut skipped = Vec::new();
+                    let mut failed = Vec::new();
+                    for folder in &folders {
+                        let name = folder
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned();
+                        match catalog.import_folder(folder, &defaults, &[]) {
+                            Ok(added) if !added.ambiguous.is_empty() => skipped.push(name),
+                            Ok(added) => {
+                                imported.push(folder.clone());
+                                report.unreadable.extend(added.report.unreadable);
+                                report.ignored.extend(added.report.ignored);
+                                conflicts.extend(added.conflicts);
+                            }
+                            Err(e) => failed.push(format!("{name} ({e:#})")),
+                        }
+                    }
+                    drop(catalog);
+                    let mut ready =
+                        ReadyCatalog::new(crate::catalog_session::CatalogSession::open(&current)?);
+                    folder_added(&mut ready.messages, &report, &conflicts);
+                    let mut not_added = Vec::new();
+                    if !failed.is_empty() {
+                        not_added.push(format!("Not added: {}", failed.join(", ")));
+                    }
+                    if !skipped.is_empty() {
+                        not_added.push(format!(
+                            "Not added, as they match more than one folder of the catalog \
+                             (add each with Add Folder…): {}",
+                            skipped.join(", ")
+                        ));
+                    }
+                    if !not_added.is_empty() {
+                        ready.messages.warn(not_added.join(". "));
+                    }
+                    Ok(ready)
+                })()
+                .map(Box::new)
+                .map_err(|e| format!("{e:#}"));
+                let source = result
+                    .as_ref()
+                    .map(|ready| {
+                        crate::app::library::sidebar_core::added_folder_keys_of(
+                            &ready.opened.session,
+                            &imported,
+                        )
+                    })
+                    .unwrap_or_default();
+                let _ = tx.send(Event::FoldersAdded { result, source });
+            },
+            |tx, error| {
+                let _ = tx.send(Event::CatalogReady(Err(error)));
+            },
+        );
+    }
+
     /// Opens an existing catalog (or creates it if `create` is true) on a
     /// background worker, delivering [`Event::CatalogReady`].
     pub fn open_catalog_headless(&mut self, path: PathBuf, create: bool) {
         if !self.flush_headless() || !self.activity.begin_dialog() {
             return;
         }
-        let tx = self.tx.clone();
-        let wake = self.wake.clone();
         self.set_catalog_work(Some(format!(
             "Opening {}…",
             path.file_name().unwrap_or_default().to_string_lossy()
         )));
-        crate::app::task::spawn(
-            tx,
-            wake.clone(),
-            move |tx| {
-                let result = (|| -> anyhow::Result<ReadyCatalog> {
-                    let location = CatalogLocation::File(path.clone());
-                    if create && !path.exists() {
-                        crate::catalog_environment::catalogs()
-                            .create(&path)?
-                            .add_default_smart_collections()?;
-                    }
-                    let opened = crate::catalog_session::CatalogSession::open(&location)?;
-                    Ok(ReadyCatalog::new(opened))
-                })();
-                let event = match result {
-                    Ok(ready) => Event::CatalogReady(Ok(Box::new(ready))),
-                    Err(e) => Event::CatalogReady(Err(format!("{e:#}"))),
-                };
-                let _ = tx.send(event);
-            },
-            |tx, error| {
-                let _ = tx.send(Event::CatalogReady(Err(error)));
-            },
-        );
+        self.spawn_open_catalog_file(path, create);
     }
 
     /// Creates a new catalog at `path` on a background worker and opens it.
@@ -332,38 +477,15 @@ impl AppCore {
         if !self.flush_headless() || !self.activity.begin_dialog() {
             return;
         }
-        let tx = self.tx.clone();
-        let wake = self.wake.clone();
         self.set_catalog_work(Some(format!(
             "Creating {}…",
             path.file_name().unwrap_or_default().to_string_lossy()
         )));
-        crate::app::task::spawn(
-            tx,
-            wake,
-            move |tx| {
-                let result = (|| -> anyhow::Result<ReadyCatalog> {
-                    crate::catalog_environment::catalogs()
-                        .create(&path)?
-                        .add_default_smart_collections()?;
-                    let location = CatalogLocation::File(path);
-                    let opened = crate::catalog_session::CatalogSession::open(&location)?;
-                    Ok(ReadyCatalog::new(opened))
-                })();
-                let event = match result {
-                    Ok(ready) => Event::CatalogReady(Ok(Box::new(ready))),
-                    Err(e) => Event::CatalogReady(Err(format!("{e:#}"))),
-                };
-                let _ = tx.send(event);
-            },
-            |tx, error| {
-                let _ = tx.send(Event::CatalogReady(Err(error)));
-            },
-        );
+        self.spawn_open_catalog_file(path, true);
     }
 
     /// Imports `folder` into the open catalog under `FolderChange` activity so
-    /// the close guard waits for it cleanly.
+    /// the close guard waits for it cleanly, delivering [`Event::FoldersAdded`].
     pub fn add_folder_headless(&mut self, folder: PathBuf) {
         let Some(current) = self
             .library
@@ -376,85 +498,32 @@ impl AppCore {
         if !self.flush_headless() || !self.activity.begin_folder_change() {
             return;
         }
-        let tx = self.tx.clone();
-        let wake = self.wake.clone();
         self.set_catalog_work(Some(format!(
             "Adding {}…",
             folder.file_name().unwrap_or_default().to_string_lossy()
         )));
-        crate::app::task::spawn(
-            tx,
-            wake,
-            move |tx| {
-                let result = (|| -> anyhow::Result<ReadyCatalog> {
-                    let mut cat = crate::catalog_environment::catalogs().open(&current)?;
-                    let _ = cat.import_folder(
-                        &folder,
-                        &crate::catalog_session::new_photo_defaults(),
-                        &[],
-                    )?;
-                    drop(cat);
-                    let opened = crate::catalog_session::CatalogSession::open(&current)?;
-                    Ok(ReadyCatalog::new(opened))
-                })();
-                let event = match result {
-                    Ok(ready) => Event::CatalogReady(Ok(Box::new(ready))),
-                    Err(e) => Event::CatalogReady(Err(format!("{e:#}"))),
-                };
-                let _ = tx.send(event);
-            },
-            |tx, error| {
-                let _ = tx.send(Event::CatalogReady(Err(error)));
-            },
-        );
+        self.spawn_add_folders(current, vec![folder]);
     }
 
-    /// Synchronously flushes any dirty Develop edit in a headless frontend.
+    /// The photo next to `id` in the current direction of travel.
+    pub fn neighbour_of_core(&self, id: PhotoId) -> Option<PhotoId> {
+        let library = self.library.as_ref()?;
+        let step = match self.document.catalog_photo {
+            Some(previous) if previous != id && library.navigate(previous, -1) == Some(id) => -1,
+            _ => 1,
+        };
+        library.navigate(id, step).filter(|n| *n != id)
+    }
+
+    /// The photo file to decode ahead of time while `id` is shown.
+    pub fn prefetch_neighbour_core(&self, id: PhotoId) -> Option<PathBuf> {
+        let photo = self.library.as_ref()?.photo(self.neighbour_of_core(id)?)?;
+        photo.path.is_file().then(|| photo.path.clone())
+    }
+
+    /// Synchronously flushes any dirty Develop edit through [`driver::flush`].
     pub fn flush_headless(&mut self) -> bool {
-        if self.activity.holds_catalog_writes() {
-            return false;
-        }
-        if let Some(completion) = self.autosave.wait() {
-            self.background_saved_core(completion);
-        }
-        self.finish_gesture_core();
-        let job = match self.start_save_core() {
-            None => return true,
-            Some(Err(())) => return false,
-            Some(Ok(job)) => job,
-        };
-        let (to, edit) = (&job.to, &job.edit);
-        let Some(l) = &mut self.library else {
-            return false;
-        };
-        let saved = l
-            .session
-            .save_edit(
-                to.photo,
-                crate::edits::Original {
-                    path: &to.raw,
-                    recorded: to.recorded.as_ref(),
-                },
-                &to.source,
-                &edit.recipe,
-                &job.export,
-                edit.history_update(),
-            )
-            .map(|()| l.session.catalog().location().clone())
-            .map_err(|e| e.to_string());
-        let result = saved.as_ref().map(|_| ()).map_err(Clone::clone);
-        self.document.edit.finish_save(edit.ticket, result);
-        match saved {
-            Ok(p) => {
-                self.saved_to_core(&p);
-                true
-            }
-            Err(e) => {
-                self.messages
-                    .fail_on(Topic::Save, format!("Edits not saved: {e}"));
-                false
-            }
-        }
+        driver::flush(&mut HeadlessHost(self))
     }
 
     /// Opens catalog photo `id` in Develop headlessly and switches `self.module`
@@ -479,67 +548,9 @@ impl AppCore {
         }
     }
 
-    /// Starts loading `path` into `self.document` headlessly without `egui`.
+    /// Starts loading `path` into `self.document` through [`driver::load_raw`].
     pub fn load_raw_headless(&mut self, path: PathBuf, photo: Option<PhotoId>) -> bool {
-        if self.activity.is_busy() {
-            return false;
-        }
-        if !self.flush_headless() {
-            return false;
-        }
-        let from = match photo {
-            Some(id) if !path.is_file() => {
-                let chosen = self
-                    .library
-                    .as_ref()
-                    .and_then(|l| l.photo(id).map(|p| (l, p)))
-                    .filter(|(_, p)| p.path == path)
-                    .map(|(l, p)| l.develop_from(p, false));
-                match chosen {
-                    Some(Ok(from)) => from,
-                    Some(Err(refusal @ Refusal::Copy(_))) => {
-                        let name = path.file_name().unwrap_or_default().to_string_lossy();
-                        self.messages
-                            .warn(format!("{name} can't be opened: {}", refusal.detail()));
-                        return false;
-                    }
-                    _ => OpenedFrom::Original,
-                }
-            }
-            _ => OpenedFrom::Original,
-        };
-        let ahead = photo.and_then(|id| {
-            let library = self.library.as_ref()?;
-            let next = library.navigate(id, 1).filter(|n| *n != id)?;
-            let p = library.photo(next)?;
-            p.path.is_file().then(|| p.path.clone())
-        });
-        self.neighbour_prefetch.open(ahead, self.session.demosaic);
-        self.clear_gesture_holds();
-        let (id, cancel) = self.document.open(photo);
-        self.preview.clear_document();
-        self.presets.clear_document();
-        self.looks.clear_document();
-        self.messages.settle(Topic::Load);
-        self.messages.settle(Topic::Render);
-        let text = if from.editable_preview().is_some() {
-            "Reading editable preview…"
-        } else if crate::storage::is_raw(&path) {
-            "Reading RAW…"
-        } else {
-            "Reading photo…"
-        };
-        self.messages.note(text);
-        self.loader.submit(LoadJob {
-            id,
-            path,
-            from,
-            copies: self.copies().clone(),
-            cancel,
-            defaults: self.raw_defaults().clone(),
-            demosaic: self.session.demosaic,
-        });
-        true
+        driver::load_raw(&mut HeadlessHost(self), path, photo)
     }
 
     /// Updates viewport logical/pixel size for headless Develop rendering and
@@ -990,7 +1001,10 @@ impl AppCore {
         }
     }
 
-    fn handle_headless_header(&mut self, header: LoadedHeader) {
+    /// Applies a loaded photo header to `self.document` and `self.library`.
+    /// Shared by both `egui` (`Editor::header_ready`) and headless/native
+    /// frontends so catalog edit/history/snapshot loading has one owner.
+    pub fn apply_header_core(&mut self, header: LoadedHeader) {
         let LoadedHeader {
             path: p,
             from,
@@ -1001,6 +1015,8 @@ impl AppCore {
             status,
             ..
         } = header;
+        // Opened from its original, the Library learns which file it is now: a
+        // copy built from another file goes out of date.
         if from.editable_preview().is_none()
             && let (Some(l), Some(photo), Some(now)) =
                 (&mut self.library, self.document.catalog_photo, &file)
@@ -1020,6 +1036,8 @@ impl AppCore {
                 .lightroom_history(photo)
                 .unwrap_or_default();
             self.document.snapshots.list = l.session.catalog().snapshots(photo).unwrap_or_default();
+            // The edit as the catalog stores it, read once: the Lightroom settings
+            // applied below are the ones read with it.
             let start = l
                 .session
                 .catalog()
@@ -1042,6 +1060,9 @@ impl AppCore {
                     }
                 }
                 Ok(start) => {
+                    // No RAWmakase edit yet: start from the Lightroom edit, as
+                    // Lightroom shows it, once camera profiles are known. Without
+                    // one, the raw defaults the photo opened with stay.
                     self.document.pending_lightroom = match start {
                         crate::edits::Start::Lightroom(text) => Some(text),
                         _ => None,
@@ -1056,6 +1077,7 @@ impl AppCore {
                     }
                 }
                 Err(e) => {
+                    // Unreadable is not unedited: it must not follow the defaults.
                     self.document.origin = EditOrigin::Saved;
                     Opening {
                         recipe: r,
@@ -1071,6 +1093,10 @@ impl AppCore {
         };
         self.document.lightroom_notice = self.document.edit.open(opening).unwrap_or_default();
         self.document.path = Some(p);
+    }
+
+    fn handle_headless_header(&mut self, header: LoadedHeader) {
+        self.apply_header_core(header);
         let _ = Orientation::of(self.document.edit.recipe());
         self.remember_place_core();
         let _ = self.save_session_core();

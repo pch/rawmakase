@@ -1,15 +1,10 @@
-use crate::app::shell::messages::Topic;
-use crate::app::worker::{LoadJob, RenderJob};
+use crate::app::worker::RenderJob;
 use crate::app::{
     Editor,
     develop::state::{Orientation, Picture},
 };
 use crate::model::recipe::Recipe;
-use crate::{
-    app::Module,
-    catalog::{CatalogLocation, PhotoId},
-    develop::Geometry,
-};
+use crate::{app::Module, catalog::PhotoId, develop::Geometry};
 use eframe::egui::{self, Vec2};
 #[cfg(test)]
 use std::time::Instant;
@@ -60,95 +55,7 @@ impl Editor {
     /// the Library's Loupe shows it through the same pipeline as Develop.
     /// False when work in progress or an unsaved edit prevents it.
     pub(in crate::app) fn load_raw(&mut self, path: PathBuf, photo: Option<PhotoId>) -> bool {
-        if self.core.activity.is_busy() {
-            return false;
-        }
-        if !self.flush() {
-            return false;
-        }
-        // An offline catalog photo opens from its editable preview when the
-        // Library says it can; one without a copy opens from its file, whose
-        // load says it can't be read, and one whose copy can't stand in says why.
-        let from = match photo {
-            Some(id) if !path.is_file() => {
-                let chosen = self
-                    .core
-                    .library
-                    .as_ref()
-                    .and_then(|l| l.photo(id).map(|p| (l, p)))
-                    .filter(|(_, p)| p.path == path)
-                    .map(|(l, p)| l.develop_from(p, false));
-                match chosen {
-                    Some(Ok(from)) => from,
-                    Some(Err(refusal @ crate::app::library::Refusal::Copy(_))) => {
-                        let name = path.file_name().unwrap_or_default().to_string_lossy();
-                        self.core
-                            .messages
-                            .warn(format!("{name} can't be opened: {}", refusal.detail()));
-                        return false;
-                    }
-                    _ => crate::app::worker::OpenedFrom::Original,
-                }
-            }
-            _ => crate::app::worker::OpenedFrom::Original,
-        };
-        // The photo left, saved with another edit: its built previews follow it.
-        if let Some(left) = self.core.document.catalog_photo
-            && self.left_edited(left)
-        {
-            self.refresh_previews(&[left]);
-        }
-        let neighbour = photo.and_then(|id| self.neighbour_of(id));
-        // Moving on cancels the previous photo's prefetch; this photo's waits
-        // for its first full-size render (`start_neighbour_prefetch`).
-        let ahead = photo.and_then(|id| self.prefetch_neighbour(id));
-        self.core
-            .neighbour_prefetch
-            .open(ahead, self.core.session.demosaic);
-        // The photo being left is Paste from Previous's source; opening the same photo
-        // again (as a new demosaic setting does) leaves Previous as it was.
-        let another = self.core.document.catalog_photo != photo
-            || self.core.document.path.as_ref() != Some(&path);
-        if another && let Some(settings) = self.current_settings() {
-            self.core.previous_settings = Some(settings);
-        }
-        self.clear_gesture_holds();
-        let (id, cancel) = self.core.document.open(photo);
-        // The reference photo stays on screen from photo to photo, as
-        // `clear_document` keeps its render; Before goes.
-        self.preview.clear_document();
-        self.core.presets.clear_document();
-        self.core.looks.clear_document();
-        self.view.next_document();
-        self.selection.clear_document();
-        self.ai_remove.clear_document();
-        if let Some(photo) = photo {
-            self.request_stand_ins(id, photo, neighbour);
-        }
-        // What failed for the photo left says nothing of this one.
-        self.core.messages.settle(Topic::Load);
-        self.core.messages.settle(Topic::Render);
-        let text: String = if from.editable_preview().is_some() {
-            "Reading editable preview…"
-        } else if crate::storage::is_raw(&path) {
-            "Reading RAW…"
-        } else {
-            "Reading photo…"
-        }
-        .into();
-        self.core.messages.note(text);
-        self.core.loader.submit(LoadJob {
-            id,
-            path,
-            from,
-            copies: self.core.copies().clone(),
-            cancel,
-            defaults: self.core.raw_defaults().clone(),
-            demosaic: self.core.session.demosaic,
-        });
-        // The photo left may be the reference, or its edit may have changed.
-        self.load_reference();
-        true
+        rawmakase_app::app::driver::load_raw(self, path, photo)
     }
     /// Starts developing the open photo's neighbour ahead of time, now that the
     /// photo's first full-size render is over (shown, or failed): that render's
@@ -163,18 +70,9 @@ impl Editor {
     }
     /// The photo to decode ahead of time while `id` is shown: the next one in
     /// the filmstrip, or the previous one after stepping back.
+    #[cfg(test)]
     pub(in crate::app) fn prefetch_neighbour(&self, id: PhotoId) -> Option<PathBuf> {
-        let photo = self.core.library.as_ref()?.photo(self.neighbour_of(id)?)?;
-        photo.path.is_file().then(|| photo.path.clone())
-    }
-    /// The photo next to `id` in the direction of travel.
-    fn neighbour_of(&self, id: PhotoId) -> Option<PhotoId> {
-        let library = self.core.library.as_ref()?;
-        let step = match self.core.document.catalog_photo {
-            Some(previous) if previous != id && library.navigate(previous, -1) == Some(id) => -1,
-            _ => 1,
-        };
-        library.navigate(id, step).filter(|n| *n != id)
+        self.core.prefetch_neighbour_core(id)
     }
     /// Saves a Copy Name or metadata field still being typed in the Library;
     /// false, with the error on the top bar, if it could not be saved.
@@ -191,59 +89,7 @@ impl Editor {
     /// Sync to write every step to the other photos; false if either could not be
     /// done, when nothing that waits on it may go on.
     pub(in crate::app) fn flush(&mut self) -> bool {
-        // A Sync may be writing the open photo: nothing is saved over it until it is
-        // done (see `autosave`).
-        if self.core.activity.holds_catalog_writes() {
-            return false;
-        }
-        if !self.commit_library_drafts() {
-            return false;
-        }
-        // A snapshot name still being typed, as leaving the photo any way commits it.
-        self.commit_snapshot_rename();
-        if let Some(completion) = self.core.autosave.wait() {
-            self.background_saved(completion);
-        }
-        // A slider or histogram drag still held when the photo is left (Left or
-        // Right with the button down) is a step of its own, saved with the rest;
-        // Auto Sync takes it too.
-        self.finish_gesture();
-        let job = match self.start_save() {
-            None => return self.settle_auto_sync(),
-            Some(Err(())) => return false,
-            Some(Ok(job)) => job,
-        };
-        let (to, edit) = (&job.to, &job.edit);
-        let Some(l) = &mut self.core.library else {
-            unreachable!("a save target is a photo of the open catalog")
-        };
-        let saved = l
-            .session
-            .save_edit(
-                to.photo,
-                crate::edits::Original {
-                    path: &to.raw,
-                    recorded: to.recorded.as_ref(),
-                },
-                &to.source,
-                &edit.recipe,
-                &job.export,
-                edit.history_update(),
-            )
-            .map(|()| l.session.catalog().location().clone())
-            .map_err(|e| e.to_string());
-        let result = saved.as_ref().map(|_| ()).map_err(Clone::clone);
-        self.core.document.edit.finish_save(edit.ticket, result);
-        match saved {
-            Ok(p) => self.saved_to(&p),
-            Err(e) => {
-                self.core
-                    .messages
-                    .fail_on(Topic::Save, format!("Edits not saved: {e}"));
-                return false;
-            }
-        }
-        self.settle_auto_sync()
+        rawmakase_app::app::driver::flush(self)
     }
     /// Autosave: collects a finished background save and, once the edit
     /// has settled, starts the next.
@@ -262,24 +108,12 @@ impl Editor {
     /// Starts saving the edit to the catalog photo it belongs to, as
     /// [`EditSession::begin_save`](crate::edit_session::EditSession::begin_save)
     /// does. `None` when there is nothing to save, or nowhere: a photo that
-    /// belongs to no catalog has nothing to save, which is no failure. A file
-    /// that could not be identified when it opened fails the save at once: the
-    /// edit can't be checked against it.
-    fn start_save(&mut self) -> Option<Result<crate::app::develop::autosave::Job, ()>> {
-        self.core.start_save_core()
-    }
     /// Saves the edit as [`flush`](Self::flush) does, but on the autosave thread,
     /// giving up at `until`: a catalog on a stalled network share must not hold up
     /// closing. A save still running then goes on, and the edit stays unsaved.
     #[cfg(test)]
     pub(in crate::app) fn flush_by(&mut self, until: Instant) -> Flushed {
         rawmakase_app::app::driver::flush_by(self, until)
-    }
-    fn background_saved(&mut self, completion: crate::app::develop::autosave::Completion) {
-        self.core.background_saved_core(completion);
-    }
-    fn saved_to(&mut self, location: &CatalogLocation) {
-        self.core.saved_to_core(location);
     }
     pub(in crate::app) fn effective_recipe(&self) -> Recipe {
         let mut r = if self.view.compare.renders_before_alone() {

@@ -3,7 +3,6 @@ use crate::app::Module;
 use crate::app::catalog::folder_locations::{FolderQuestion, folder_added, reopened};
 use crate::app::catalog::types::ReadyCatalog;
 use crate::app::shell::dialogs::{CatalogDialog, FolderAction};
-use crate::app::shell::host::Wake;
 use crate::app::ui::widgets::confirm_modal;
 use crate::app::worker::Event;
 use crate::catalog::{CatalogLocation, PhotoId};
@@ -251,32 +250,7 @@ impl Editor {
         if !self.core.activity.begin_dialog() {
             return;
         }
-        self.core.messages.note("Opening catalog…");
-        let tx = self.core.tx.clone();
-        let wake = self.core.wake.clone();
-        crate::app::task::spawn(
-            tx,
-            self.core.wake.clone(),
-            move |tx| {
-                let result = (|| -> anyhow::Result<_> {
-                    if create && !path.exists() {
-                        crate::catalog_environment::catalogs()
-                            .create(&path)?
-                            .add_default_smart_collections()?;
-                    }
-                    open_for_user(
-                        &CatalogLocation::File(path),
-                        &mut upgrade_progress(tx, &wake),
-                    )
-                })()
-                .map(|opened| Box::new(ReadyCatalog::new(opened)))
-                .map_err(|e| format!("{e:#}"));
-                let _ = tx.send(Event::CatalogReady(result));
-            },
-            |tx, error| {
-                let _ = tx.send(Event::CatalogReady(Err(error)));
-            },
-        );
+        self.core.spawn_open_catalog_file(path, create);
     }
     pub(in crate::app) fn begin_catalog_dialog(&mut self, kind: &CatalogDialog) -> bool {
         if !self.ready_for_catalog() {
@@ -701,79 +675,7 @@ impl Editor {
         {
             return;
         }
-        self.core
-            .messages
-            .note(format!("Adding {} folders to the Library…", folders.len()));
-        let tx = self.core.tx.clone();
-        crate::app::task::spawn(
-            tx,
-            self.core.wake.clone(),
-            move |tx| {
-                let mut imported = Vec::new();
-                let result = (|| -> anyhow::Result<_> {
-                    let mut catalog = crate::catalog_environment::catalogs().open(&current)?;
-                    let defaults = crate::catalog_session::new_photo_defaults();
-                    let mut report = crate::catalog::SidecarReport::default();
-                    let mut conflicts = Vec::new();
-                    // Folders the catalog has twice over (Add Folder… asks
-                    // which), and ones that failed: each folder is added on
-                    // its own, so the others still are.
-                    let mut skipped = Vec::new();
-                    let mut failed = Vec::new();
-                    for folder in &folders {
-                        let name = folder
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .into_owned();
-                        match catalog.import_folder(folder, &defaults, &[]) {
-                            Ok(added) if !added.ambiguous.is_empty() => skipped.push(name),
-                            Ok(added) => {
-                                imported.push(folder.clone());
-                                report.unreadable.extend(added.report.unreadable);
-                                report.ignored.extend(added.report.ignored);
-                                conflicts.extend(added.conflicts);
-                            }
-                            Err(e) => failed.push(format!("{name} ({e:#})")),
-                        }
-                    }
-                    drop(catalog);
-                    let mut ready =
-                        ReadyCatalog::new(crate::catalog_session::CatalogSession::open(&current)?);
-                    folder_added(&mut ready.messages, &report, &conflicts);
-                    let mut not_added = Vec::new();
-                    if !failed.is_empty() {
-                        not_added.push(format!("Not added: {}", failed.join(", ")));
-                    }
-                    if !skipped.is_empty() {
-                        not_added.push(format!(
-                            "Not added, as they match more than one folder of the catalog \
-                             (add each with Add Folder…): {}",
-                            skipped.join(", ")
-                        ));
-                    }
-                    if !not_added.is_empty() {
-                        ready.messages.warn(not_added.join(". "));
-                    }
-                    Ok(ready)
-                })()
-                .map(Box::new)
-                .map_err(|e| format!("{e:#}"));
-                let source = result
-                    .as_ref()
-                    .map(|ready| {
-                        crate::app::library::sidebar::added_folder_keys_of(
-                            &ready.opened.session,
-                            &imported,
-                        )
-                    })
-                    .unwrap_or_default();
-                let _ = tx.send(Event::FoldersAdded { result, source });
-            },
-            |tx, error| {
-                let _ = tx.send(Event::CatalogReady(Err(error)));
-            },
-        );
+        self.core.spawn_add_folders(current, folders);
     }
     /// Adds a photo from outside the Library (dropped on the window or passed
     /// on the command line) by adding its folder to the catalog, then opens it
@@ -1378,26 +1280,9 @@ pub(crate) use rawmakase_app::app::catalog::types;
 /// ([`Catalog::remove_earlier_backups`](crate::catalog::Catalog::remove_earlier_backups)),
 /// once it has opened. Reopening it after a folder change is not a new open:
 /// the session that upgraded it may be the one going on.
-pub(in crate::app) fn open_for_user(
-    location: &CatalogLocation,
-    progress: &mut dyn FnMut(crate::catalog::OpeningProgress),
-) -> anyhow::Result<crate::catalog_session::Opened> {
-    let opened = crate::catalog_session::CatalogSession::open_reporting(location, progress)?;
-    opened.session.catalog().remove_earlier_backups();
-    Ok(opened)
-}
-
-/// Says through `tx` how far upgrading a catalog of an earlier format as it opens
-/// has got: it can take a while on a large catalog.
-pub(in crate::app) fn upgrade_progress<'a>(
-    tx: &'a std::sync::mpsc::Sender<Event>,
-    wake: &'a Wake,
-) -> impl FnMut(crate::catalog::OpeningProgress) + 'a {
-    move |progress| {
-        let _ = tx.send(Event::CatalogWorking(progress.to_string()));
-        wake();
-    }
-}
+pub(in crate::app) use rawmakase_app::app::develop::preview_coordinator::{
+    open_for_user, upgrade_progress,
+};
 
 /// Says on the Library's status line what Import from Another Catalog added from
 /// catalog `name`, and what it left out and why.

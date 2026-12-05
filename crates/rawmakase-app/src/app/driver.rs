@@ -75,29 +75,70 @@ const fn frontend_row(
 
 /// Every kind of background work in the canonical order closing names them,
 /// the status line lists them, and quitting stops them (`docs/shutdown.md`).
+/// Where a row has no status-line entry, its comment says where its progress
+/// shows instead.
 pub const WORK: &[WorkRow] = &[
+    // Shows on the photo (its badge) and the Develop toolbar's spinner.
     core_row(Kind::Loader),
+    // The Develop toolbar's spinner, shared with the loader.
     core_row(Kind::Renderer),
+    // Reference View's own pane.
     core_row(Kind::ReferenceLoader),
+    // Develop's HDR preview, on a worker of its own.
     core_row(Kind::HdrPreview),
+    // Develop's HDR histogram, on a worker of its own.
     core_row(Kind::HdrHistogram),
+    // The Tone Curve panel's histogram, on a worker of its own.
     core_row(Kind::CurveHistogram),
+    // Develop's vectorscope and its Reference View ghost, each on a worker of its own.
     core_row(Kind::Vectorscope),
+    // The Presets and Looks tabs' tiles, each on a worker of its own.
     core_row(Kind::PresetThumbnails),
+    // Its progress in the bar. Queued exports count, not only the one running.
     frontend_row(Kind::Export, Some("the export"), true, true, true),
+    // Its progress and Stop in the top bar. Quitting would cut off what a
+    // destination still sends, so closing waits; the extension host ends the
+    // programs at exit.
     frontend_row(Kind::Sending, Some(SENDING), false, false, false),
+    // Its window, with its progress and Cancel.
     core_row(Kind::Batch),
+    // The spinner beside Auto Sync's switch. Closing waits until every step is
+    // written; the batch writing is joined under the deadline.
     frontend_row(Kind::AutoSync, Some(AUTO_SYNC), false, false, true),
+    // Its dialog, until the catalog has opened again.
     core_row(Kind::FolderChange),
+    // Its progress in the bar, from planning and confirming to the outcome.
     core_row(Kind::FileChange),
+    // Its progress and Cancel in the bar, from Merge until its DNG waits to
+    // be added; once the import has begun, the folder change it holds is
+    // what closing waits for. Quitting cancels it, and a cancel publishes
+    // nothing.
     frontend_row(Kind::MergeHdr, Some(MERGE_HDR), true, true, true),
+    // As Merge to HDR's, from Merge until its DNG waits to be added. Its
+    // window's solve isn't running work: closing the window, or quitting,
+    // cancels it, and quitting waits for its thread.
     frontend_row(Kind::MergePano, Some(MERGE_PANO), true, true, true),
+    // Its progress in the bar; a finished build's report is not running.
     core_row(Kind::PreviewBuilds),
+    // Its progress and Cancel in the bar; a finished build's report is not
+    // running. Quitting cancels it: the originals are still there to build
+    // from again. It goes at the edited previews' pace without slowing them,
+    // sharing the cores with their renders at the same priority. Measured on
+    // macOS, a 640 px render on 17 threads beside a 17-thread build was still
+    // faster than one on two threads with no build (#1351).
     core_row(Kind::EditableBuilds),
+    // Stand-ins replace a preview where it shows.
     core_row(Kind::StandIns),
+    // Its tile (Subject, Sky, an extension's mask generator), and the status
+    // line while a request is in flight, until its reply, error, cancel, the
+    // program's crash or hang, disabling or a new photo ends it.
     frontend_row(Kind::Selection, None, false, false, true),
+    // Experimental AI Remove: the shape's card on the photo and the Remove
+    // drawer, and the status line while a request is in flight.
     frontend_row(Kind::AiRemove, None, false, false, true),
+    // Detail's AI Denoise status line; its model installer is stopped with it.
     core_row(Kind::AiDenoise),
+    // The Loupe's load of a finished AI Denoise result.
     core_row(Kind::AiLoupe),
     core_row(Kind::Auto),
     core_row(Kind::CameraLook),
@@ -107,11 +148,18 @@ pub const WORK: &[WorkRow] = &[
     core_row(Kind::MetadataReread),
     core_row(Kind::CatalogWork),
     core_row(Kind::Import),
+    // A library operation: shown wherever the user is, not only in its offer.
     core_row(Kind::ProfileDownload),
+    // An output a command started reports to the command; counts while running
+    // and not cancelled.
     core_row(Kind::Outputs),
+    // The MIDI listeners and the control socket.
     core_row(Kind::Controls),
+    // Extensions' programs.
     core_row(Kind::Extensions),
+    // Its own progress in the folder's row.
     frontend_row(Kind::FolderSync, None, false, false, true),
+    // Edit In's file watcher for external editors.
     frontend_row(Kind::EditInWatch, None, false, false, true),
     core_row(Kind::LibraryPreviews),
     core_row(Kind::SidecarWrite),
@@ -149,6 +197,28 @@ pub trait FrontendHost {
         let core = self.core();
         core.finish_gesture_core();
         let _ = core.sync_undo_core();
+    }
+    fn settle_auto_sync(&mut self) -> bool {
+        true
+    }
+    fn before_load_raw(
+        &mut self,
+        _path: &std::path::Path,
+        _photo: Option<crate::catalog::PhotoId>,
+    ) {
+    }
+    fn after_load_raw(
+        &mut self,
+        _load_id: u64,
+        _photo: Option<crate::catalog::PhotoId>,
+        _neighbour: Option<crate::catalog::PhotoId>,
+    ) {
+    }
+    fn can_stack_import_bursts(&self) -> bool {
+        let core = self.core_ref();
+        core.module == Module::Library
+            && !core.activity.is_busy()
+            && !core.close.is_confirming_work()
     }
     fn auto_sync_busy(&self) -> bool {
         false
@@ -242,11 +312,138 @@ pub trait FrontendHost {
     fn tick_visible_before_frame(&mut self) {
         let extra_slow = ui_work_slows_previews(self);
         let extra_checksums = ui_work_pauses_checksums(self);
-        let core = self.core();
-        core.poll_update_replies_core();
-        core.tick_visible_core(true, extra_checksums, extra_slow);
+        self.core()
+            .tick_visible_core(true, extra_checksums, extra_slow);
     }
     fn tick_visible_after_frame(&mut self) {}
+}
+
+/// Synchronously flushes any pending drafts, in-flight autosave, open gesture,
+/// dirty Develop edit, and Auto Sync work. Shared by both `egui` (`Editor::flush`)
+/// and headless/native frontends so there is one authoritative flush path.
+pub fn flush<H: FrontendHost + ?Sized>(host: &mut H) -> bool {
+    if host.core_ref().activity.holds_catalog_writes() {
+        return false;
+    }
+    if !host.commit_library_drafts() {
+        return false;
+    }
+    host.commit_snapshot_rename();
+    if let Some(completion) = host.core().autosave.wait() {
+        host.core().background_saved_core(completion);
+    }
+    host.finish_gesture();
+    let job = match host.core().start_save_core() {
+        None => return host.settle_auto_sync(),
+        Some(Err(())) => return false,
+        Some(Ok(job)) => job,
+    };
+    let (to, edit) = (&job.to, &job.edit);
+    let saved = {
+        let Some(l) = &mut host.core().library else {
+            unreachable!("a save target is a photo of the open catalog")
+        };
+        l.session
+            .save_edit(
+                to.photo,
+                crate::edits::Original {
+                    path: &to.raw,
+                    recorded: to.recorded.as_ref(),
+                },
+                &to.source,
+                &edit.recipe,
+                &job.export,
+                edit.history_update(),
+            )
+            .map(|()| l.session.catalog().location().clone())
+            .map_err(|e| e.to_string())
+    };
+    let result = saved.as_ref().map(|_| ()).map_err(Clone::clone);
+    host.core().document.edit.finish_save(edit.ticket, result);
+    match saved {
+        Ok(p) => host.core().saved_to_core(&p),
+        Err(e) => {
+            host.core().messages.fail_on(
+                crate::app::shell::messages_state::Topic::Save,
+                format!("Edits not saved: {e}"),
+            );
+            return false;
+        }
+    }
+    host.settle_auto_sync()
+}
+
+/// Starts loading a photo into `document`, staying in the current module.
+/// Shared by both `egui` (`Editor::load_raw`) and headless/native frontends so
+/// offline editable-preview resolution, flush, prefetch, and `LoadJob` submission
+/// have one authoritative owner.
+pub fn load_raw<H: FrontendHost + ?Sized>(
+    host: &mut H,
+    path: std::path::PathBuf,
+    photo: Option<crate::catalog::PhotoId>,
+) -> bool {
+    if host.core_ref().activity.is_busy() {
+        return false;
+    }
+    if !flush(host) {
+        return false;
+    }
+    let from = match photo {
+        Some(id) if !path.is_file() => {
+            let chosen = host
+                .core_ref()
+                .library
+                .as_ref()
+                .and_then(|l| l.photo(id).map(|p| (l, p)))
+                .filter(|(_, p)| p.path == path)
+                .map(|(l, p)| l.develop_from(p, false));
+            match chosen {
+                Some(Ok(from)) => from,
+                Some(Err(refusal @ crate::app::library::refusal::Refusal::Copy(_))) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    host.core()
+                        .messages
+                        .warn(format!("{name} can't be opened: {}", refusal.detail()));
+                    return false;
+                }
+                _ => crate::app::worker::OpenedFrom::Original,
+            }
+        }
+        _ => crate::app::worker::OpenedFrom::Original,
+    };
+    let neighbour = photo.and_then(|id| host.core_ref().neighbour_of_core(id));
+    let ahead = photo.and_then(|id| host.core_ref().prefetch_neighbour_core(id));
+    host.before_load_raw(&path, photo);
+    let core = host.core();
+    core.neighbour_prefetch.open(ahead, core.session.demosaic);
+    core.clear_gesture_holds();
+    let (id, cancel) = core.document.open(photo);
+    core.preview.clear_document();
+    core.presets.clear_document();
+    core.looks.clear_document();
+    core.messages
+        .settle(crate::app::shell::messages_state::Topic::Load);
+    core.messages
+        .settle(crate::app::shell::messages_state::Topic::Render);
+    let text = if from.editable_preview().is_some() {
+        "Reading editable preview…"
+    } else if crate::storage::is_raw(&path) {
+        "Reading RAW…"
+    } else {
+        "Reading photo…"
+    };
+    core.messages.note(text);
+    core.loader.submit(crate::app::worker::LoadJob {
+        id,
+        path,
+        from,
+        copies: core.copies().clone(),
+        cancel,
+        defaults: core.raw_defaults().clone(),
+        demosaic: core.session.demosaic,
+    });
+    host.after_load_raw(id, photo, neighbour);
+    true
 }
 
 /// Bare headless host wrapping `&mut AppCore` with all default no-op hooks and
@@ -613,6 +810,12 @@ pub fn tick<H: FrontendHost + ?Sized>(host: &mut H, state: HostState) -> TickSch
     let prev_now = host.core().begin_tick(state);
     tick_ungated(host, state);
     if state.visible {
+        host.core().poll_update_replies_core();
+        if host.can_stack_import_bursts()
+            && let Some(library) = &mut host.core().library
+        {
+            library.make_import_stacks();
+        }
         host.tick_visible_before_frame();
         host.tick_visible_after_frame();
     }
@@ -812,7 +1015,7 @@ impl AppCore {
                     self.preview_builds.discard_one_to_one_after.unwrap_or(0),
                 ),
                 ai_denoise_neural_engine: self.ai_denoise().neural_engine(),
-                ..Default::default()
+                ..self.session.preserved().clone()
             },
             path,
         )
@@ -903,5 +1106,57 @@ mod tests {
         let sched = tick(&mut host, HostState::visible_at(now));
         assert!(!sched.immediate);
         assert_eq!(sched.next_deadline, None);
+    }
+
+    #[test]
+    fn save_session_core_preserves_frontend_owned_fields() {
+        use crate::app::preferences::session::Session;
+        let dir = tempfile::tempdir().unwrap();
+        let session_file = dir.path().join("session.json");
+        let original = Session {
+            monitor: Some("Display P3 Custom.icc".into()),
+            monitor_srgb: true,
+            theme: Some("lightroom-classic".into()),
+            theme_chosen: true,
+            backdrop: Some("mid_gray".into()),
+            minimap_corner: Some("bottom_right".into()),
+            histogram_hidden: true,
+            crop_remember_aspect: true,
+            crop_aspect: "4:5".into(),
+            edit_in_color_space: Some("ProPhoto".into()),
+            onboarding_done: false,
+            ..Default::default()
+        };
+        crate::storage::atomic_json(&session_file, &original).unwrap();
+
+        let loaded: Session =
+            serde_json::from_str(&std::fs::read_to_string(&session_file).unwrap()).unwrap();
+        let onboarding_shown = !loaded.onboarding_done;
+        let boot = AppCore::bootstrap(BootstrapConfig {
+            wake: noop_wake(),
+            now: Instant::now(),
+            dialog_runner: Arc::new(|_, _, done| done(HostDialogResult::Cancelled)),
+            session: loaded,
+            session_file: Some(session_file.clone()),
+            backend: RenderBackend::Cpu,
+            libraries: Default::default(),
+            launch: None,
+            onboarding_shown,
+        });
+        boot.core.save_session_core().unwrap();
+
+        let reloaded: Session =
+            serde_json::from_str(&std::fs::read_to_string(&session_file).unwrap()).unwrap();
+        assert_eq!(reloaded.monitor, original.monitor);
+        assert_eq!(reloaded.monitor_srgb, original.monitor_srgb);
+        assert_eq!(reloaded.theme, original.theme);
+        assert_eq!(reloaded.theme_chosen, original.theme_chosen);
+        assert_eq!(reloaded.backdrop, original.backdrop);
+        assert_eq!(reloaded.minimap_corner, original.minimap_corner);
+        assert_eq!(reloaded.histogram_hidden, original.histogram_hidden);
+        assert_eq!(reloaded.crop_remember_aspect, original.crop_remember_aspect);
+        assert_eq!(reloaded.crop_aspect, original.crop_aspect);
+        assert_eq!(reloaded.edit_in_color_space, original.edit_in_color_space);
+        assert!(!reloaded.onboarding_done);
     }
 }

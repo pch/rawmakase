@@ -104,11 +104,6 @@ impl Editor {
         self.reconcile_view_invariants();
         self.schedule();
     }
-    /// Clears all gesture leases and any active control-surface dial turn
-    /// together (for document open/close or catalog switches).
-    pub(in crate::app) fn clear_gesture_holds(&mut self) {
-        self.core.clear_gesture_holds();
-    }
     /// Clears `automation.turn` if the session's active gesture no longer
     /// matches it (for example because another edit or Undo ended the turn).
     pub(in crate::app) fn sync_turn_state(&mut self) {

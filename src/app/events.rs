@@ -6,7 +6,6 @@ use crate::app::{
     Editor,
     worker::{self, Event, LoadedHeader, Pane, RenderStage, TaskKind},
 };
-use crate::export_settings::ExportOptions;
 use eframe::egui;
 
 impl Editor {
@@ -720,108 +719,12 @@ impl Editor {
     }
 
     fn header_ready(&mut self, header: LoadedHeader) {
-        let LoadedHeader {
-            path: p,
-            from,
-            file,
-            metadata: m,
-            recipe: r,
-            export: ex,
-            status,
-            ..
-        } = header;
-        // Opened from its original, the Library learns which file it is now: a
-        // copy built from another file goes out of date.
-        if from.editable_preview().is_none()
-            && let (Some(l), Some(photo), Some(now)) = (
-                &mut self.core.library,
-                self.core.document.catalog_photo,
-                &file,
-            )
-        {
-            l.note_original(photo, now);
-        }
-        self.core.document.file = file;
-        self.core.document.from = from;
-        self.core.document.metadata = Some(m);
-        self.core.messages.settle(Topic::Save);
-        self.core.messages.note(status);
-        self.core.document.export = ex;
-        use crate::edit_session::{Opening, Stored};
-        let opening = if let (Some(l), Some(photo)) =
-            (&self.core.library, self.core.document.catalog_photo)
-        {
-            self.core.document.lightroom_history = l
-                .session
-                .catalog()
-                .lightroom_history(photo)
-                .unwrap_or_default();
-            self.core.document.snapshots.list =
-                l.session.catalog().snapshots(photo).unwrap_or_default();
-            // The edit as the catalog stores it, read once: the Lightroom settings
-            // applied below are the ones read with it.
-            let start = l
-                .session
-                .catalog()
-                .edit_record(photo)
-                .map_err(|e| anyhow::anyhow!("{e:#}"))
-                .and_then(|r| {
-                    crate::edits::Start::capture(
-                        &r,
-                        self.core.document.original(&p),
-                        self.core.raw_defaults().clone(),
-                    )
-                });
-            match start {
-                Ok(crate::edits::Start::Saved(saved)) => {
-                    self.core.document.origin = crate::app::develop::state::EditOrigin::Saved;
-                    self.core.document.export = saved.export;
-                    Opening {
-                        recipe: saved.recipe,
-                        stored: Stored::Edit(l.session.catalog().load_history(photo)),
-                    }
-                }
-                Ok(start) => {
-                    // No RAWmakase edit yet: start from the Lightroom edit, as
-                    // Lightroom shows it, once camera profiles are known. Without
-                    // one, the raw defaults the photo opened with stay.
-                    self.core.document.pending_lightroom = match start {
-                        crate::edits::Start::Lightroom(text) => Some(text),
-                        _ => None,
-                    };
-                    if self.core.document.pending_lightroom.is_some() {
-                        self.core.document.origin =
-                            crate::app::develop::state::EditOrigin::Lightroom;
-                    }
-                    self.core.document.export = ExportOptions::default();
-                    Opening {
-                        recipe: r,
-                        stored: Stored::Nothing,
-                    }
-                }
-                Err(e) => {
-                    // Unreadable is not unedited: it must not follow the defaults.
-                    self.core.document.origin = crate::app::develop::state::EditOrigin::Saved;
-                    Opening {
-                        recipe: r,
-                        stored: Stored::Unreadable(e.to_string()),
-                    }
-                }
-            }
-        } else {
-            Opening {
-                recipe: r,
-                stored: Stored::Nothing,
-            }
-        };
-        self.core.document.lightroom_notice =
-            self.core.document.edit.open(opening).unwrap_or_default();
+        self.core.apply_header_core(header);
         // The Library thumbnail the minimap stands in with was made from this edit.
         self.preview.opened_orientation = Some(crate::app::develop::state::Orientation::of(
             self.core.document.edit.recipe(),
         ));
         self.preview.library_thumbnail = Some(self.core.document.edit.recipe().clone());
-        self.core.document.path = Some(p);
         let _ = self.save_session();
     }
 }

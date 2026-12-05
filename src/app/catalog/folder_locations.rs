@@ -7,7 +7,6 @@ use crate::app::Editor;
 use crate::app::preferences::{gap, group, hint};
 use crate::app::shell::dialogs::{CatalogDialog, FolderAction};
 use crate::app::shell::host::Wake;
-use crate::app::shell::messages_state::Messages;
 use crate::app::ui::design::{Tone, inset, radius, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{confirm_modal, form_row, pretty_path};
@@ -598,32 +597,4 @@ pub(in crate::app) struct FolderChange {
     pub(in crate::app) report: crate::catalog::SidecarReport,
     pub(in crate::app) conflicts: Vec<Conflict>,
 }
-/// Reports what adding a folder skipped, if anything, on the status line:
-/// sidecars that could not be read and folders found elsewhere.
-pub(in crate::app) fn folder_added(
-    messages: &mut Messages,
-    report: &crate::catalog::SidecarReport,
-    conflicts: &[Conflict],
-) {
-    let mut summary: Vec<String> = report.summary().into_iter().collect();
-    let mut detail = report.details();
-    if let Some(first) = conflicts.first() {
-        summary.push(if conflicts.len() == 1 {
-            first.message()
-        } else {
-            format!(
-                "{} folders not added: they are linked elsewhere on this computer",
-                conflicts.len()
-            )
-        });
-        for conflict in conflicts {
-            if !detail.is_empty() {
-                detail.push('\n');
-            }
-            detail.push_str(&conflict.message());
-        }
-    }
-    if !summary.is_empty() {
-        messages.warn_with_detail(format!("Folder added · {}", summary.join(" · ")), detail);
-    }
-}
+pub(in crate::app) use rawmakase_app::app::develop::preview_coordinator::folder_added;

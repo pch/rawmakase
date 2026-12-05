@@ -4,6 +4,7 @@ pub(crate) use rawmakase_app::app::develop::ai_denoise_state;
 pub(in crate::app) mod auto;
 pub(in crate::app) use rawmakase_app::app::develop::auto_kind;
 pub(in crate::app) mod auto_sync;
+#[cfg(test)]
 pub(in crate::app) use rawmakase_app::app::develop::autosave;
 #[cfg(test)]
 mod autosave_editor_tests;

@@ -139,6 +139,10 @@ pub struct SessionState {
     /// Held while running when this instance owns `session.lock`; cleared only
     /// on a clean exit.
     guard: Option<LaunchGuard>,
+    /// Snapshot of the session as loaded at startup so a frontend writing only
+    /// core-owned fields preserves fields owned by another frontend (e.g.
+    /// monitor profile, theme, external editors, map/backdrop/crop preferences).
+    preserved: Session,
     /// Fields a newer release wrote, carried to every write.
     unknown: Unknown,
     /// The path the session opened with, saved while no catalog or photo is open.
@@ -194,6 +198,7 @@ impl SessionState {
         Self {
             file,
             guard,
+            preserved: session.clone(),
             unknown: session.unknown.clone(),
             fallback_path,
             place,
@@ -226,6 +231,12 @@ impl SessionState {
     /// Where the session is written, if anywhere.
     pub fn file(&self) -> Option<&std::path::Path> {
         self.file.as_deref()
+    }
+    /// The session as loaded at startup, used as the base when writing only
+    /// core-owned fields so frontend-specific preferences survive across
+    /// frontends sharing one `session.json`.
+    pub(crate) fn preserved(&self) -> &Session {
+        &self.preserved
     }
     /// The Library layout last remembered.
     pub fn layout(&self) -> &LibraryLayout {

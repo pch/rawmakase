@@ -392,7 +392,11 @@ impl Editor {
         &mut self,
         host: crate::app::shell::host::HostState,
     ) -> crate::app::shell::host::TickSchedule {
-        rawmakase_app::app::driver::tick(self, host)
+        let schedule = rawmakase_app::app::driver::tick(self, host);
+        if host.visible {
+            self.poll_frontend_only();
+        }
+        schedule
     }
     #[cfg(test)]
     fn tick_with_ctx(
@@ -400,29 +404,23 @@ impl Editor {
         host: crate::app::shell::host::HostState,
         _ctx: &egui::Context,
     ) -> crate::app::shell::host::TickSchedule {
-        rawmakase_app::app::driver::tick(self, host)
+        self.tick(host)
     }
     /// Ungated tier: runs even when the window is occluded or minimized.
     fn tick_ungated(&mut self, host: crate::app::shell::host::HostState, _ctx: &egui::Context) {
         rawmakase_app::app::driver::tick_ungated(self, host);
     }
-    /// `host.visible`-gated polls that run before the Develop frame.
-    fn tick_visible_before_frame(&mut self) {
+    /// `egui`-only visible-frame polls kept cleanly beside the core tick so
+    /// [`rawmakase_app::app::driver::FrontendHost`] retires without
+    /// frontend-only hooks at Milestone 4.
+    fn poll_frontend_only(&mut self) {
         if self.core.module == Module::Develop {
             self.ensure_aspect_read();
         }
-        self.poll_update_replies();
         self.themes.poll_state();
-        // Bursts of photos added are stacked in the Library alone, with
-        // nothing over it and nothing else changing the catalog.
-        let stack_bursts = self.core.module == Module::Library
-            && !self.onboarding.visible
-            && !self.core.activity.is_busy()
-            && !self.workspace_modal()
-            && !self.core.close.is_confirming_work();
-        if stack_bursts && let Some(library) = &mut self.core.library {
-            library.make_import_stacks();
-        }
+    }
+    /// `host.visible`-gated polls that run before the Develop frame.
+    fn tick_visible_before_frame(&mut self) {
         self.poll_preview_builds();
         self.poll_editable_builds();
     }
@@ -500,7 +498,14 @@ impl Editor {
             library.sync_textures(&ctx);
         }
         self.egui_views = Default::default();
+        self.poll_update_replies();
+        if rawmakase_app::app::driver::FrontendHost::can_stack_import_bursts(self)
+            && let Some(library) = &mut self.core.library
+        {
+            library.make_import_stacks();
+        }
         self.tick_visible_before_frame();
+        self.poll_frontend_only();
         self.themes.apply_if_dirty(&ctx);
         // Entering a module draws its chrome: the whole-window mode belongs to
         // the module it was turned on in.
@@ -3348,6 +3353,49 @@ impl rawmakase_app::app::driver::FrontendHost for Editor {
     }
     fn finish_gesture(&mut self) {
         Editor::finish_gesture(self);
+    }
+    fn settle_auto_sync(&mut self) -> bool {
+        Editor::settle_auto_sync(self)
+    }
+    fn before_load_raw(&mut self, path: &std::path::Path, photo: Option<crate::catalog::PhotoId>) {
+        // The photo left, saved with another edit: its built previews follow it.
+        if let Some(left) = self.core.document.catalog_photo
+            && self.left_edited(left)
+        {
+            self.refresh_previews(&[left]);
+        }
+        // The photo being left is Paste from Previous's source; opening the same photo
+        // again (as a new demosaic setting does) leaves Previous as it was.
+        let another = self.core.document.catalog_photo != photo
+            || self.core.document.path.as_deref() != Some(path);
+        if another && let Some(settings) = self.current_settings() {
+            self.core.previous_settings = Some(settings);
+        }
+        // The reference photo stays on screen from photo to photo, as
+        // `clear_document` keeps its render; Before goes.
+        self.preview.clear_document();
+        self.view.next_document();
+        self.selection.clear_document();
+        self.ai_remove.clear_document();
+    }
+    fn after_load_raw(
+        &mut self,
+        load_id: u64,
+        photo: Option<crate::catalog::PhotoId>,
+        neighbour: Option<crate::catalog::PhotoId>,
+    ) {
+        if let Some(photo) = photo {
+            self.request_stand_ins(load_id, photo, neighbour);
+        }
+        // The photo left may be the reference, or its edit may have changed.
+        self.load_reference();
+    }
+    fn can_stack_import_bursts(&self) -> bool {
+        self.core.module == Module::Library
+            && !self.onboarding.visible
+            && !self.core.activity.is_busy()
+            && !self.workspace_modal()
+            && !self.core.close.is_confirming_work()
     }
     fn auto_sync_busy(&self) -> bool {
         Editor::auto_sync_busy(self)

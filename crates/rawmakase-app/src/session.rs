@@ -360,7 +360,7 @@ where
     Ok(T::deserialize(serde_json::Value::deserialize(d)?).unwrap_or_default())
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Session {
     #[serde(default, deserialize_with = "lenient")]
     pub last_path: Option<PathBuf>,

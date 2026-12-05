@@ -1910,6 +1910,23 @@ def check_desktop_cli_crate(root=ROOT, report_errors=True):
                 errors.append(
                     f"{rel}:{line}: rawmakase-desktop-cli::denoise_command must not reach crate `{m.group(1)}`"
                 )
+    for cmd_file in ("catalog_command.rs", "merge_command.rs", "pano_command.rs"):
+        cmd_rs = cli_src / cmd_file
+        if cmd_rs.is_file():
+            code = read_stripped(cmd_rs)
+            excluded = test_spans(code)
+            rel = cmd_rs.relative_to(root).as_posix()
+            for pat in (
+                r"\brawmakase_app::(app|platform|catalog_session|edit_session|library)\b",
+                r"\bcrate::(app|platform|catalog_session|edit_session|library)\b",
+            ):
+                for m in re.finditer(pat, code):
+                    if any(start <= m.start() < end for start, end in excluded):
+                        continue
+                    line = code.count("\n", 0, m.start()) + 1
+                    errors.append(
+                        f"{rel}:{line}: rawmakase-desktop-cli::{cmd_file[:-3]} must not reach `{m.group(0)}`"
+                    )
     if report_errors:
         for err in errors:
             print(err)
