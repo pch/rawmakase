@@ -30,6 +30,24 @@ pub struct LoadedPreset {
     pub recipe: Recipe,
     rendered: bool,
 }
+impl LoadedPreset {
+    /// Whether applying this preset to a photo `m` describes leaves out its negative
+    /// conversion, the photo keeping its own: a scan SilverFast declares linear, and
+    /// a conversion the preset doesn't say the decode of. Presets made on a rendered
+    /// file since linear scans decoded as linear light say it ([`save_preset`]); one
+    /// made before, or on a RAW, doesn't, and its levels could be either an ordinary
+    /// scan's, already in the light the linear scan decodes to, or an earlier
+    /// release's of a linear scan, through sRGB's curve. Either guess renders some
+    /// such presets far too bright or almost black.
+    pub fn leaves_out_conversion(&self, m: &Metadata) -> bool {
+        m.linear_scan
+            && self
+                .recipe
+                .negative
+                .as_ref()
+                .is_some_and(|n| n.decode == crate::model::negative::ScanDecode::Earlier)
+    }
+}
 /// Saves `r`, the edit of a photo `m` describes, as a preset.
 pub fn save_preset(path: &Path, r: &Recipe, m: &Metadata) -> Result<()> {
     r.validate()?;
@@ -49,6 +67,12 @@ pub fn save_preset(path: &Path, r: &Recipe, m: &Metadata) -> Result<()> {
     recipe.auto_white_balance = None;
     // Upright's corrections were analysed from this photo; the mode stays.
     recipe.upright.clear_analysis();
+    // A rendered scan's conversion in this release's decode of it, marked so: a
+    // linear scan it is applied to takes it as it is
+    // (`NegativeConversion::resolved`). A RAW's stays as it was.
+    if m.is_rendered() {
+        recipe.negative = recipe.negative.map(|n| n.resolved(m));
+    }
     // The masks are saved beside the recipe, but the version is of both: one
     // with a Color Range area sample needs its own.
     let schema = schema_for(&Recipe {
@@ -95,6 +119,8 @@ pub fn load_preset(path: &Path) -> Result<LoadedPreset> {
 /// or red eye, so the photo keeps its own and their panel switches; the preset's masks
 /// replace the photo's only when it has any, as in Lightroom. Between a RAW and a
 /// rendered file the photo keeps its white balance and profile, as with Copy and Sync.
+/// A linear scan keeps its own negative conversion where the preset can't say which
+/// decode its conversion is in ([`LoadedPreset::leaves_out_conversion`]).
 pub fn applied_to(
     preset: LoadedPreset,
     photo: &Recipe,
@@ -102,6 +128,7 @@ pub fn applied_to(
     lensfun: &crate::lens::lensfun::installed::Handle,
 ) -> Recipe {
     use crate::model::panels::Panel;
+    let leaves_out_conversion = preset.leaves_out_conversion(m);
     let LoadedPreset {
         recipe: mut preset,
         rendered,
@@ -116,6 +143,9 @@ pub fn applied_to(
     }
     if rendered != m.is_rendered() {
         preset.keep_white_balance_and_profile(photo);
+    }
+    if leaves_out_conversion {
+        preset.negative = photo.negative.clone();
     }
     // A Lensfun lens takes this photo's camera.
     preset.lens_profile_choice.for_photo(m, lensfun);

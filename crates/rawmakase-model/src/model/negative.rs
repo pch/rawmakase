@@ -325,11 +325,21 @@ impl NegativeConversion {
     /// (Measured on an ordinary TIFF, its values are already in this release's decoded
     /// light, which carrying would take for an earlier release's.)
     pub fn transferred(&self, source: &Metadata, target: &Metadata) -> Self {
-        let mut n = self.for_photo(source);
-        if target.linear_scan {
-            n.decode = ScanDecode::Current;
+        match target.linear_scan {
+            true => self.resolved(source),
+            false => self.for_photo(source),
         }
-        n
+    }
+
+    /// This conversion in this release's decode of the photo `m` describes
+    /// ([`Self::for_photo`]), marked as such ([`ScanDecode::Current`]): what leaves the
+    /// photo for another, or for a preset made on it, so a linear scan it reaches
+    /// takes it as it is.
+    pub fn resolved(&self, m: &Metadata) -> Self {
+        Self {
+            decode: ScanDecode::Current,
+            ..self.for_photo(m)
+        }
     }
 
     /// This conversion's film with `measured`'s levels: Auto's, measured with this

@@ -285,6 +285,77 @@ fn a_native_preset_carries_a_negative_conversion() -> Result<()> {
     Ok(())
 }
 
+/// A native preset made on a rendered scan carries its conversion in the light it was
+/// measured in, as Paste does: one measured on an ordinary TIFF reaches a scan
+/// SilverFast declares linear as it is, not carried again; one an earlier release
+/// saved on a linear scan is carried on that scan before it goes to an ordinary one.
+/// A preset made before, which can't say which, isn't applied to a linear scan: the
+/// photo keeps its own conversion. On an ordinary scan it applies as it did.
+#[test]
+fn a_native_preset_carries_a_conversion_in_the_light_it_was_measured_in() -> Result<()> {
+    use crate::camera_data::{Metadata, Source};
+    use crate::model::negative::{FilmType, NegativeConversion};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("roll.json");
+    let ordinary = Metadata {
+        source: Source::Rendered,
+        ..Default::default()
+    };
+    let linear = Metadata {
+        linear_scan: true,
+        ..ordinary.clone()
+    };
+    let n = NegativeConversion::from_levels(FilmType::Colour, [0.4; 3], [1.4; 3]);
+    let converted = Recipe {
+        negative: Some(n.clone()),
+        ..Default::default()
+    };
+    let own = NegativeConversion::from_levels(FilmType::BlackWhite, [0.2; 3], [1.2; 3]);
+    let photo = Recipe {
+        negative: Some(own.clone()),
+        ..Default::default()
+    };
+    let apply = |m: &Metadata| -> Result<Option<NegativeConversion>> {
+        let loaded = load_preset(&path)?;
+        Ok(applied_to(
+            loaded,
+            &photo,
+            m,
+            &crate::lens::lensfun::installed::Handle::none(),
+        )
+        .negative)
+    };
+    // What decoded light renders at through a conversion on its photo.
+    let light = [0.1053029f32; 3];
+    let rendered = |n: &NegativeConversion, m: &Metadata| {
+        let n = n.for_photo(m);
+        n.levels()
+            .render(std::array::from_fn(|c| (n.base[c] / light[c]).log10()))
+    };
+    save_preset(&path, &converted, &ordinary)?;
+    let onto_linear = apply(&linear)?.expect("the preset's conversion");
+    let (was, is) = (rendered(&n, &ordinary), rendered(&onto_linear, &linear));
+    assert!(
+        (0..3).all(|c| (is[c] - was[c]).abs() < 1e-4),
+        "{was:?} -> {is:?}"
+    );
+    save_preset(&path, &converted, &linear)?;
+    assert_eq!(apply(&ordinary)?, Some(n.for_photo(&linear)));
+    // A preset from before, made on a rendered file, without the mark.
+    let older = serde_json::json!({
+        "schema": crate::model::saved_format::SCHEMA,
+        "pipeline": crate::model::saved_format::SCHEMA,
+        "recipe": serde_json::to_value(&converted)?,
+        "rendered": true,
+    });
+    fs::write(&path, older.to_string())?;
+    assert!(load_preset(&path)?.leaves_out_conversion(&linear));
+    assert_eq!(apply(&linear)?, Some(own.clone()));
+    assert!(!load_preset(&path)?.leaves_out_conversion(&ordinary));
+    assert_eq!(apply(&ordinary)?, Some(n.clone()));
+    Ok(())
+}
+
 /// A preset with a Color Range area sample in its masks is saved in the version
 /// that holds area samples, so releases before them refuse it, and loads back.
 #[test]
