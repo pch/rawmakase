@@ -81,6 +81,10 @@ pub fn identity(
     if record.recipe.as_deref().is_some_and(converts_a_negative) {
         crate::develop::negatives_rendered().hash(&mut h);
     }
+    // Likewise an edit with Infrared Dust Removal on follows how it renders.
+    if record.recipe.as_deref().is_some_and(removes_infrared_dust) {
+        crate::develop::retouch::infrared::rendered().hash(&mut h);
+    }
     format!("{:016x}", h.finish())
 }
 
@@ -94,6 +98,17 @@ pub fn converts_a_negative(text: &str) -> bool {
         negative: Option<serde::de::IgnoredAny>,
     }
     serde_json::from_str::<Fields>(text).is_ok_and(|f| f.negative.is_some())
+}
+
+/// Whether the stored recipe `text` has Infrared Dust Removal on, read from its one
+/// field.
+pub fn removes_infrared_dust(text: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Fields {
+        #[serde(default)]
+        infrared_dust: Option<crate::model::infrared_dust::InfraredDust>,
+    }
+    serde_json::from_str::<Fields>(text).is_ok_and(|f| f.infrared_dust.is_some_and(|d| d.enabled))
 }
 
 /// Whether a photo has an edit of its own, saved or from Lightroom; the grid

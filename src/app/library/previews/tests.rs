@@ -1460,3 +1460,35 @@ fn a_converted_negatives_previews_follow_its_rendering() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// An edit with Infrared Dust Removal on carries how it renders
+/// ([`crate::develop::retouch::infrared::rendered`]) in its tag, so its previews are
+/// made again when it changes; with it off the tag is the one it had.
+#[test]
+fn previews_of_an_edit_removing_infrared_dust_follow_its_rendering() {
+    use std::hash::{Hash, Hasher};
+    let at = |r: &Recipe, rendered: Option<&str>| {
+        let mut identity = std::collections::hash_map::DefaultHasher::new();
+        crate::model::stored_recipe::to_text(r).hash(&mut identity);
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        ("stored recipe", identity.finish()).hash(&mut h);
+        if let Some(rendered) = rendered {
+            rendered.hash(&mut h);
+        }
+        crate::raw::developed().hash(&mut h);
+        format!("edit-{:016x}", h.finish())
+    };
+    let dust = |enabled| Recipe {
+        exposure: 0.4,
+        infrared_dust: crate::model::infrared_dust::InfraredDust::new(enabled, 60.),
+        ..Default::default()
+    };
+    assert_eq!(EditSource::saved(dust(false)).tag(), at(&dust(false), None));
+    assert_eq!(
+        EditSource::saved(dust(true)).tag(),
+        at(
+            &dust(true),
+            Some(crate::develop::retouch::infrared::rendered())
+        )
+    );
+}

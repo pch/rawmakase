@@ -1450,3 +1450,37 @@ fn a_converted_negatives_previews_follow_its_rendering() {
         at(&negative, Some(crate::develop::negatives_rendered()))
     );
 }
+
+/// An edit with Infrared Dust Removal on carries how it renders
+/// ([`crate::develop::retouch::infrared::rendered`]) in its previews' identity, so
+/// they are built again when it changes; one with it off, or with only a
+/// sensitivity kept while off, keeps the identity it had.
+#[test]
+fn previews_of_an_edit_removing_infrared_dust_follow_its_rendering() {
+    let defaults = DevelopDefaults::default();
+    let at = |record: &EditRecord, rendered: Option<&str>| {
+        let mut h = DefaultHasher::new();
+        "preview-identity-1".hash(&mut h);
+        record.recipe.hash(&mut h);
+        record.local.hash(&mut h);
+        record.lightroom().hash(&mut h);
+        format!("{:?}", Demosaic::Rawmakase).hash(&mut h);
+        crate::raw::developed().hash(&mut h);
+        if let Some(rendered) = rendered {
+            rendered.hash(&mut h);
+        }
+        format!("{:016x}", h.finish())
+    };
+    let record = |text: &str| EditRecord {
+        recipe: Some(text.into()),
+        ..Default::default()
+    };
+    let on = record("{\"exposure\":1,\"infrared_dust\":{\"enabled\":true,\"sensitivity\":60}}");
+    let off = record("{\"exposure\":1,\"infrared_dust\":{\"enabled\":false,\"sensitivity\":60}}");
+    let now = |r: &EditRecord| identity(r, &defaults, "", Demosaic::Rawmakase);
+    assert_eq!(now(&off), at(&off, None));
+    assert_eq!(
+        now(&on),
+        at(&on, Some(crate::develop::retouch::infrared::rendered()))
+    );
+}
