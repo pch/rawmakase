@@ -615,10 +615,10 @@ impl AppCore {
             self.module = Module::Develop;
             return true;
         }
-        if let Some(l) = self.library.as_mut() {
-            l.make_active(id);
-        }
         if self.load_raw_headless(photo.path, Some(id)) {
+            if let Some(l) = self.library.as_mut() {
+                l.make_active(id);
+            }
             self.module = Module::Develop;
             true
         } else {

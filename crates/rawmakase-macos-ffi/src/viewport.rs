@@ -1118,4 +1118,39 @@ mod tests {
         );
         assert!(res.is_err());
     }
+
+    #[test]
+    fn skip_returns_none_without_reconfiguring() {
+        let mut state = (0usize, 0usize, 0usize);
+        let frame: Option<u32> = acquire_surface_frame_with_retry(
+            &mut state,
+            |s| {
+                s.0 += 1;
+                SurfaceAcquire::Skip
+            },
+            |s| s.1 += 1,
+            |s| s.2 += 1,
+        )
+        .unwrap();
+        assert_eq!(frame, None);
+        assert_eq!(state, (1, 0, 0));
+
+        let mut retry_state = (0usize, 0usize, 0usize);
+        let retry_frame: Option<u32> = acquire_surface_frame_with_retry(
+            &mut retry_state,
+            |s| {
+                s.0 += 1;
+                if s.0 == 1 {
+                    SurfaceAcquire::Reconfigure
+                } else {
+                    SurfaceAcquire::Skip
+                }
+            },
+            |s| s.1 += 1,
+            |s| s.2 += 1,
+        )
+        .unwrap();
+        assert_eq!(retry_frame, None);
+        assert_eq!(retry_state, (2, 1, 0));
+    }
 }

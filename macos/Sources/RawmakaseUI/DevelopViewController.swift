@@ -405,6 +405,10 @@ public final class DevelopViewController: NSViewController {
             let status = dev.status.isEmpty ? err : dev.status
             stageStatusLabel.stringValue = status
             overlayView.setStatusBadge("Could not open photo: \(err)")
+        } else if dev.renderFailed && !dev.loading {
+            let status = dev.status.isEmpty ? "Preview render failed" : dev.status
+            stageStatusLabel.stringValue = status
+            overlayView.setStatusBadge("Preview render failed")
         } else {
             let status = dev.status.isEmpty ? (dev.loading ? "Loading RAW…" : "Ready") : dev.status
             stageStatusLabel.stringValue = status

@@ -52,6 +52,7 @@ pub(crate) struct DevelopSnapshotDto {
     pub(crate) has_image: bool,
     pub(crate) status: String,
     pub(crate) error: Option<String>,
+    pub(crate) render_failed: bool,
     pub(crate) surface_revision: u64,
     pub(crate) exposure: f32,
     pub(crate) temperature: f32,
@@ -320,11 +321,8 @@ pub(crate) fn build_workspace_snapshot(core: &AppCore) -> WorkspaceSnapshotDto {
                 .map(|p| p.filename.clone())
         })
         .unwrap_or_default();
-    let develop_error = core.document.failed.clone().or_else(|| {
-        core.preview
-            .failed
-            .then(|| "Preview render failed".to_string())
-    });
+    let load_error = core.document.failed.clone();
+    let render_failed = core.preview.failed;
 
     WorkspaceSnapshotDto {
         module: match core.module {
@@ -358,7 +356,8 @@ pub(crate) fn build_workspace_snapshot(core: &AppCore) -> WorkspaceSnapshotDto {
                 || core.preview.whole_surface.is_some()
                 || core.preview.embedded.is_some(),
             status: core.preview.status.clone(),
-            error: develop_error,
+            error: load_error,
+            render_failed,
             surface_revision: core.preview.surface_revision,
             exposure: exposure_slider.value,
             temperature: temperature_slider.value,
