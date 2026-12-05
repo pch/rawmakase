@@ -200,6 +200,130 @@ finer than the patch (lettering, a fence) isn't recreated; grain is matched in
 strength, not in its pattern or color; Lightroom never sees these spots; the
 photo's region leaves the computer.
 
+## Infrared Dust Removal
+
+Status: experimental, early. RAWmakase's own: Lightroom has no such setting, and
+it is tuned on one scanner's files.
+
+A film scanner that scans the film in infrared as well keeps a map of its dust: the
+dyes are nearly transparent to infrared, while dust, hairs and scratches block it.
+For a photo whose file carries that scan, the top of the Remove drawer shows:
+
+- **Remove dust using infrared**, the switch, off to start.
+- **Sensitivity**, 0 to 100, 50 to start: higher finds fainter defects. It is kept
+  while the switch is off.
+- **Show detected dust**, which outlines on the photo the regions the last render
+  healed. It is the view's, not the photo's: no History step, not saved.
+- A line saying what the last render did: "N regions healed (M px)", "No defects
+  detected at this sensitivity.", "Finding dust…" while it works, "Turn on to remove
+  dust using the infrared scan." while off, or why nothing was healed (below).
+
+A rule sets the section apart from the spot controls under it. The switch and each
+Sensitivity change are one History step (a drag is one, as other sliders'); Undo
+takes them back.
+
+**Which files.** SilverFast's HDRi TIFFs: beside the RGB page and a reduced preview
+(`NewSubfileType` 1), a page of 16-bit single-sample BlackIsZero samples of exactly
+the RGB page's size, marked with `NewSubfileType`'s transparency-mask bit (4), in a
+file whose `Software` names SilverFast (`raster::infrared`). That bit alone isn't
+infrared (TIFF uses it for masks), nor a fourth sample, an alpha channel, any grey
+page, or a page of another size, which is never resampled onto the colour: those
+files open as the RGB photos they are, without the section. A DNG's or a RAW's
+infrared isn't read. The plane never changes the colour: the RGB decodes sample for
+sample as it does without it. The header-only metadata Library Sync and Auto Sync read
+(`raster::metadata`) says whether a file has the page from its tags alone, as
+opening it does, without reading the page.
+
+**What is saved.** Only the switch and the sensitivity, as `infrared_dust` at the
+recipe's top level, omitted at its default (off, 50), without a new schema version:
+0.10.0 and 0.11.0, which predate it, keep it as a setting they don't know and render
+the dust untreated. A member a later release adds to it is kept and written back.
+XMP neither writes nor reads it (an XMP preset with its group chosen still offers
+Lightroom's Amount), and applying XMP settings or an XMP preset leaves it as it was. Copy, Paste and Sync carry it in a group of its own, **Infrared Dust
+Removal**, beside Spot Removal: a roll shares its sensitivity but not its dust, so
+Spot Removal never carries it and it never carries spots. Paste leaves it out until
+it is chosen (`session.json`'s `copy_infrared_dust`, apart from `copy_groups`, which
+older releases read strictly). Presets, which are XMP, never hold it. On a photo
+without an infrared plane the setting renders nothing.
+
+**How it renders** (`develop/retouch/infrared/`). The plane is analysed once a decoded
+photo: the film's area, samples brighter than half the plane's 99th percentile with
+holes filled, the largest such region, 24 samples in from its edge (the holder darkens
+the infrared as dust does); and each sample's local level, a median 31 samples wide
+along rows and then along columns, narrow enough to follow the faint ghost of the
+picture the dyes leave in the infrared. A defect is a sample of the film whose
+infrared is below a fraction of its level: 92% at Sensitivity 0, 97% at 50, 98% at
+100, linearly between. The mask is opened by one step (dropping lone noisy samples)
+and dilated by two within the film, covering the defect's soft edge and the plane's
+registration. Each 4-connected region is healed from a nearby clean patch of film,
+its donor (24 angles at 1.5 to 6 times its size; the best match of log values on a
+ring around it; no donor may cover a defect or leave the film), through Heal's
+membrane, or by the membrane alone when it has under 30 pixels or no donor fits.
+A rendered file is healed in its linear values, not its pseudo-scene, and only the
+masked pixels change.
+
+The healed image takes the place of the highlight-recovered image as the source of
+every stage after it (`quality::source_recovered`): noise reduction, the recipe's own
+spots and red eye corrections (which still apply over it), Develop at every zoom
+(its pyramid is built from it), the GPU's develop and export paths, exports, the
+Library's stored previews and Loupe, the CLI, and preset tiles, whose reduced copy
+is reduced from the healed image. A photo renders identically with the switch on or
+off when it has no plane. Auto, Auto White Balance and Negative's Auto levels
+measure the scan as decoded, before healing: the dust is a fraction of a percent of
+the frame, and a toggle must not move the saved levels. AI Denoise works on RAW
+mosaics only, so it never meets a scan with an infrared plane.
+
+**Kept, and when it is made again.** The analysis is kept with the decoded photo's
+recovered image, and the mask and the healed image for the last sensitivity asked:
+asking again costs nothing, another sensitivity heals again without analysing again,
+and another decode (a replaced file, another photo) starts from nothing. What the
+drawer shows is read for the sensitivity it shows; a result for another sensitivity
+or another decode is never shown. A cancelled render keeps nothing healed. Previews
+of an edit with the switch on carry its rendering version
+(`retouch::infrared::rendered`), so they are made again when it changes.
+
+**When nothing is healed.** The film's area and the mask follow rules measured on one
+scan, so a plane they don't fit heals nothing rather than smear the picture, and the
+line says why: the film covers less than a quarter of the plane ("shows too little
+film"); dark areas enclosed by the film are more than 1% of it, as a holder's would be
+("the film can't be told from its holder"); or the mask covers more than 2% of the
+film, as the picture's ghost or a film that blocks infrared would ("N% of the film
+looks like dust"; the one scan measured has 0.15% at 50 and 0.28% at 100).
+
+**Registration.** The plane is taken to lie exactly on the colour, sample for sample.
+On the one scan measured (5184 × 3588, both pages), the picture's ghost in the
+infrared puts it within about half a pixel of the colour (vertically +0.4 to +0.6
+px, horizontally within ±0.3 px by region; phase correlation and cross-correlation
+of band-passed patches), with no consistent offset to apply; the two-step dilation
+covers it.
+
+**Cost**, measured on that scan (18.6 MP) on a 32-thread Core i9-13900HX, release
+build, single runs: reading the plane, 35.5 MiB (2 bytes a sample; the decode's
+resident memory grew 36 MB); the analysis 0.6 to 1.0 s, kept as 3 bytes a sample
+(53 MiB); the mask and healing at a sensitivity 0.2 to 0.5 s; the healed image, 12
+bytes a pixel (213 MiB), kept while the photo is open. With the switch on, the
+process's resident memory settled 293 MB above the same render with it off, and
+peaked at 825 MB (550 MB off) for a full-size CLI export. Reduced copies (the
+pyramid, Auto's and the tiles') hold no plane; a copy at the photo's own size
+shares the one plane. The plane is read whenever such a file opens, the switch on or
+off.
+
+**Limits.**
+- One scanner's files and one film (a colour negative) measured. Silver black and
+  white film and Kodachrome block much of the infrared; the mask cap refuses most such
+  planes, but not every one.
+- Hairs and scratches thinner than three samples are lost in the opening, and faint
+  long scratches are partly missed; a scratch is healed region by region, and one
+  with no clean film near it is filled smoothly, without grain.
+- Dust at the film's very edge (within 24 samples of the holder) isn't looked for.
+- The healed image is a full-size copy of the photo while the switch is on.
+- An editable preview (the offline copy) has no plane: the setting is kept and
+  renders nothing there.
+- A page that is SilverFast's but doesn't read (a damaged file) leaves the photo
+  without the section; nothing says why yet.
+- The GPU paths start from the healed image as the CPU's do, but no test with a
+  hardware GPU has run yet.
+
 ## Not verified against Lightroom
 
 - Heal's correction was compared with Camera Raw 18.7 on flat and gradient
