@@ -30,6 +30,8 @@ impl Editor {
         let mut draft = self.begin_draft();
         let mut step = crate::app::develop::step_name::StepName::default();
         let mut dust = draft.infrared_dust.clone();
+        // A held Sensitivity label shows its default without editing anything.
+        crate::app::ui::widgets::take_peeked(ui);
         indented(ui, |ui| {
             if crate::app::ui::widgets::switch(ui, dust.enabled, "Remove dust using infrared")
                 .on_hover_text(
@@ -72,15 +74,22 @@ impl Editor {
         }
         hint(ui, &status(&dust, found.as_deref()));
         draft.infrared_dust = dust;
-        let primary_down = ui.input(|i| i.pointer.primary_down());
-        let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
-        self.commit_pointer_draft(
-            crate::app::develop::gestures::id::RETOUCH_DRAG,
-            primary_down,
-            drag_cancelled,
-            step.take(),
-            draft,
-        );
+        if crate::app::ui::widgets::take_peeked(ui) {
+            // Shown while held, as the spot sliders' peeks are; never committed.
+            self.report_peek(
+                (*draft != *self.core.document.edit.recipe()).then(|| draft.into_recipe()),
+            );
+        } else {
+            let primary_down = ui.input(|i| i.pointer.primary_down());
+            let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
+            self.commit_pointer_draft(
+                crate::app::develop::gestures::id::RETOUCH_DRAG,
+                primary_down,
+                drag_cancelled,
+                step.take(),
+                draft,
+            );
+        }
         crate::app::ui::widgets::set_edit_context(ui, "Spot");
         // The spot controls below are another tool's: a rule keeps the section's
         // Sensitivity from reading as their setting.

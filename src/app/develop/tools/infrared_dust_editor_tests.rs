@@ -325,3 +325,64 @@ fn draw_drawer(e: &mut Editor, ctx: &egui::Context) {
                 });
         });
 }
+
+/// Holding Sensitivity's label shows the photo at the default sensitivity until it
+/// is released, as every slider label does, and edits nothing: no History step, no
+/// unsaved change, the edit's sensitivity kept. Drawn as the app draws the drawer,
+/// inside Develop's peek scope.
+#[test]
+fn holding_sensitivitys_label_shows_the_default_and_edits_nothing() {
+    use crate::app::ui::widgets::LABEL_CLICK;
+    let ctx = egui::Context::default();
+    let mut e = editor_with(&ctx, scan(Some(plane(&[], true))));
+    e.onboarding.visible = false;
+    e.core.document.edit.setup_mut().infrared_dust = InfraredDust::new(true, 80.);
+    let mut time = 0.;
+    let mut frame = |e: &mut Editor, after: f64, events: Vec<egui::Event>| {
+        time += after;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 1600.),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| e.draw(ui),
+        );
+        output.textures_delta.clear();
+        output.platform_output.accesskit_update.unwrap()
+    };
+    frame(&mut e, 0.1, vec![]);
+    let tree = frame(&mut e, 0.1, vec![]);
+    let slider = node(&tree, Role::SpinButton, "Sensitivity").expect("the slider");
+    // The label: the start of the row the value sits at the end of.
+    let value = slider.bounds().unwrap();
+    let row = tree
+        .nodes
+        .iter()
+        .filter_map(|(_, n)| n.bounds())
+        .filter(|b| b.y0 == value.y0 && b.x1 < value.x0)
+        .min_by(|a, b| a.x0.total_cmp(&b.x0))
+        .expect("the label's row");
+    let at = egui::pos2(row.x0 as f32 + 10., ((row.y0 + row.y1) / 2.) as f32);
+    let [down, up] = press_and_release(at);
+    frame(&mut e, 0.01, down);
+    frame(&mut e, LABEL_CLICK + 0.05, vec![]);
+    frame(&mut e, 0.1, vec![]);
+    assert_eq!(
+        e.effective_recipe().infrared_dust.sensitivity,
+        50.,
+        "the default shows while held"
+    );
+    assert_eq!(e.core.document.edit.recipe().infrared_dust.sensitivity, 80.);
+    frame(&mut e, 0.5, vec![]);
+    frame(&mut e, 0.01, up);
+    frame(&mut e, 0.1, vec![]);
+    assert_eq!(e.effective_recipe().infrared_dust.sensitivity, 80.);
+    assert_eq!(e.core.document.edit.recipe().infrared_dust.sensitivity, 80.);
+    assert!(!e.core.document.edit.history().can_undo());
+    assert!(!e.core.document.edit.save_state().needs_save());
+}
