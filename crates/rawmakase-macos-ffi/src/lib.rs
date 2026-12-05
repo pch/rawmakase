@@ -502,16 +502,6 @@ pub unsafe extern "C" fn rm_app_create(
             }
         };
 
-        let update_notice = launch.as_ref().and_then(|l| {
-            l.error
-                .as_ref()
-                .map(|e| format!("Update could not complete: {e}"))
-                .or_else(|| {
-                    l.failure
-                        .as_ref()
-                        .map(|f| format!("Previous update rolled back: {f}"))
-                })
-        });
         let onboarding_shown = !session.onboarding_done;
 
         let (presenter, backend) = ViewportPresenter::create_with_backend(isolated_test);
@@ -527,9 +517,6 @@ pub unsafe extern "C" fn rm_app_create(
             onboarding_shown,
         });
         boot.core.module = Module::Library;
-        if let Some(notice) = update_notice {
-            boot.core.messages.warn(notice);
-        }
 
         // Open CLI path argument, last catalog, or default catalog on first launch.
         if !isolated_test {
@@ -1081,9 +1068,6 @@ pub unsafe extern "C" fn rm_develop_gesture_end(app: *mut RmApp, gesture_id: u64
             app.core.gestures.release(id);
             app.core.document.edit.finish_gesture_if(id);
             app.core.sync_undo_core();
-        } else {
-            app.core.finish_gesture_core();
-            app.core.sync_undo_core();
         }
         RM_STATUS_OK
     })
@@ -1477,7 +1461,7 @@ pub unsafe extern "C" fn rm_test_seed_synthetic_catalog(
         if std::fs::create_dir_all(&photos_dir).is_err() {
             return RM_STATUS_ERROR;
         }
-        let count = photo_count.clamp(1, 24);
+        let count = photo_count.clamp(1, 300);
         let names = [
             "ALPINE_001.png",
             "COASTLINE_002.png",
@@ -1492,19 +1476,38 @@ pub unsafe extern "C" fn rm_test_seed_synthetic_catalog(
             "ORCHARD_011.png",
             "PASSAGE_012.png",
         ];
-        let mut generated = Vec::with_capacity(count as usize);
-        for i in 0..count {
-            let name = names
-                .get(i as usize)
-                .copied()
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("STUDIO_{:03}.png", i + 1));
-            let path = photos_dir.join(&name);
-            let img = render_synthetic_scene(i, 480, 320);
-            if img.save(&path).is_err() {
+        let mut generated = Vec::new();
+        if count <= 24 {
+            generated.reserve(count as usize);
+            for i in 0..count {
+                let name = names
+                    .get(i as usize)
+                    .copied()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("STUDIO_{:03}.png", i + 1));
+                let path = photos_dir.join(&name);
+                let img = render_synthetic_scene(i, 480, 320);
+                if img.save(&path).is_err() {
+                    return RM_STATUS_ERROR;
+                }
+                generated.push((path, img));
+            }
+        } else {
+            let tiny = render_synthetic_scene(0, 16, 12);
+            let mut png_bytes = std::io::Cursor::new(Vec::new());
+            if tiny
+                .write_to(&mut png_bytes, image::ImageFormat::Png)
+                .is_err()
+            {
                 return RM_STATUS_ERROR;
             }
-            generated.push((path, img));
+            let png_bytes = png_bytes.into_inner();
+            for i in 0..count {
+                let path = photos_dir.join(format!("STUDIO_{:03}.png", i + 1));
+                if std::fs::write(&path, &png_bytes).is_err() {
+                    return RM_STATUS_ERROR;
+                }
+            }
         }
 
         let catalog_path = dir.join("Studio.rawmakase");
@@ -1838,6 +1841,7 @@ mod tests {
         let mut tick_out = RmTickOutcome::default();
         let mut now_ns = 1_000_000_000u64;
         // Wait for synthetic PNG header + decode to arrive.
+        let mut loaded_rendered = false;
         for _ in 0..80 {
             let host = RmHostState {
                 now_ns,
@@ -1875,11 +1879,16 @@ mod tests {
                 assert_eq!(v["develop"]["temperature_slider"]["min"], -100.0);
                 assert_eq!(v["develop"]["temperature_slider"]["max"], 100.0);
                 assert_eq!(v["develop"]["temperature_slider"]["unit"], "");
+                loaded_rendered = true;
                 break;
             }
             now_ns += 25_000_000;
             std::thread::sleep(Duration::from_millis(15));
         }
+        assert!(
+            loaded_rendered,
+            "synthetic PNG should finish decoding as a rendered image"
+        );
 
         // Scrub Exposure across multiple ticks while pointer_down + focused stay true.
         let gesture_id = 42_000u64;

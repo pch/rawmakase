@@ -559,38 +559,39 @@ impl PreviewState {
         edit: bool,
         pending: Pending,
     ) -> (u64, Arc<std::sync::atomic::AtomicBool>) {
-        if edit && self.task.is_running() {
-            let earlier = std::mem::replace(&mut self.pending, pending);
-            self.overtaken.push_back((self.task.id(), earlier));
-            self.task.supersede()
-        } else {
-            self.pending = pending;
-            self.overtaken.clear();
-            self.task.start()
-        }
+        rawmakase_app::app::develop::preview_coordinator::render_queue_start(
+            &mut self.task,
+            &mut self.pending,
+            &mut self.overtaken,
+            edit,
+            pending,
+        )
     }
     /// What render `id` was asked for, if its result is still to show: the latest
     /// render's, or an earlier one an edit let finish and not older than the shown.
     pub(in crate::app) fn request(&self, id: u64) -> Option<Pending> {
-        if !self.task.counts(id) || id < self.shown {
-            None
-        } else if id == self.task.id() {
-            Some(self.pending.clone())
-        } else {
-            self.overtaken
-                .iter()
-                .find(|(i, _)| *i == id)
-                .map(|(_, p)| p.clone())
-        }
+        rawmakase_app::app::develop::preview_coordinator::render_queue_request(
+            &self.task,
+            &self.pending,
+            &self.overtaken,
+            self.shown,
+            id,
+        )
     }
     /// Forgets render `id`, which the renderer replaced before taking it.
     pub(in crate::app) fn replaced(&mut self, id: u64) {
-        self.overtaken.retain(|(i, _)| *i != id);
+        rawmakase_app::app::develop::preview_coordinator::render_queue_replaced(
+            &mut self.overtaken,
+            id,
+        );
     }
     /// Notes that render `id`'s result is shown: earlier ones no longer are.
     pub(in crate::app) fn showing(&mut self, id: u64) {
-        self.shown = id;
-        self.overtaken.retain(|(i, _)| *i >= id);
+        rawmakase_app::app::develop::preview_coordinator::render_queue_showing(
+            &mut self.overtaken,
+            &mut self.shown,
+            id,
+        );
     }
     /// Lets go of the frames of a slider's Alt view, whole and region.
     pub(in crate::app) fn forget_alt_view_frames(&mut self) {

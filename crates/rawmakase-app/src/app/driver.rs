@@ -159,10 +159,14 @@ pub const WORK: &[WorkRow] = &[
     core_row(Kind::Extensions),
     // Its own progress in the folder's row.
     frontend_row(Kind::FolderSync, None, false, false, true),
-    // Edit In's file watcher for external editors.
+    // Following Edit In's files: nothing shows, and it costs nothing while
+    // they rest; its thread drops the system watcher and ends.
     frontend_row(Kind::EditInWatch, None, false, false, true),
+    // Their own spinner and "Preparing previews…"/"Rendering …".
     core_row(Kind::LibraryPreviews),
+    // Background XMP sidecar writing and manual Save Metadata to Files.
     core_row(Kind::SidecarWrite),
+    // Map tiles are fetched only while the map shows; no status or spinner.
     frontend_row(Kind::MapTiles, None, false, false, true),
 ];
 

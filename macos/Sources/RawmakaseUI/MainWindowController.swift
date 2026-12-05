@@ -453,7 +453,7 @@ public final class MainWindowController: NSWindowController,
             let decision = runtime.closeWithoutSaving()
             dismissCloseGuardSheet()
             if decision == .exitNow || decision == .allow {
-                finishExit()
+                _ = attemptClose(fromTerminate: terminationPendingReply)
             }
         }
     }

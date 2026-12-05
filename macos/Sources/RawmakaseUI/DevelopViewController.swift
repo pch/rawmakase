@@ -115,7 +115,7 @@ public final class DevelopSliderRow: NSView {
         valueLabel.stringValue = Self.formatLocal(val, decimals: decimals, signed: signed, unit: unitSuffix)
         let event = NSApp.currentEvent
         onUpdate?(gestureSlot, paramId, val)
-        if event?.type == .leftMouseUp || event?.type == .keyDown {
+        if event?.type != .leftMouseDown && event?.type != .leftMouseDragged {
             onEnd?(gestureSlot)
         }
     }
@@ -275,12 +275,10 @@ public final class DevelopViewController: NSViewController {
         for row in [temperatureRow, tintRow, exposureRow, contrastRow] {
             row.onUpdate = { [weak self] gestureId, param, value in
                 guard let self else { return }
-                self.runtime.hostState.pointerDown = true
                 self.runtime.updateDevelopGesture(id: gestureId, param: param, value: value)
             }
             row.onEnd = { [weak self] gestureId in
                 guard let self else { return }
-                self.runtime.hostState.pointerDown = false
                 self.runtime.endDevelopGesture(id: gestureId)
             }
         }

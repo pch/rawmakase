@@ -221,4 +221,100 @@ final class RuntimeLifecycleTests: XCTestCase {
             "Single Undo must revert the entire slider drag back to 0.0"
         )
     }
+
+    func testScrolledLibraryGridReloadPreservesVisibleDemand() throws {
+        ensureAppInitialized()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rm-grid-demand-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+        let controller = MainWindowController(runtime: runtime)
+        let window = try XCTUnwrap(controller.window)
+        window.setContentSize(NSSize(width: 1200, height: 760))
+
+        // Seed 240 photos so scrolling far down moves completely past indices 0...63.
+        XCTAssertTrue(runtime.testSeedSyntheticCatalog(directory: tempDir.path, photoCount: 240))
+        runtime.tickNow()
+        let initialSnap = try XCTUnwrap(runtime.latestSnapshot)
+        let gridVC = controller.libraryController
+        gridVC.view.layoutSubtreeIfNeeded()
+        gridVC.collectionView.layoutSubtreeIfNeeded()
+
+        let firstRow = try XCTUnwrap(runtime.fetchLibraryRange(offset: 0, limit: 1).items.first)
+        let deepRow = try XCTUnwrap(runtime.fetchLibraryRange(offset: 180, limit: 1).items.first)
+
+        // Scroll to item 180 and force layout + scroll demand update.
+        gridVC.collectionView.scrollToItems(
+            at: [IndexPath(item: 180, section: 0)],
+            scrollPosition: .centeredVertically
+        )
+        gridVC.view.layoutSubtreeIfNeeded()
+        gridVC.collectionView.layoutSubtreeIfNeeded()
+
+        // Selection-only reload must keep demand centered around item 180, not snap back to 0...63.
+        runtime.selectLibraryPhoto(deepRow.id)
+        runtime.tickNow()
+        XCTAssertTrue(
+            gridVC.demandedPhotoIds.contains(deepRow.id),
+            "Selection reload on a scrolled grid must demand the visible item around index 180"
+        )
+        XCTAssertFalse(
+            gridVC.demandedPhotoIds.contains(firstRow.id),
+            "Selection reload on a scrolled grid must not snap demand back to item 0"
+        )
+
+        // Full reload (simulated by catalog generation bump) must also keep demand around the scrolled rect.
+        let bumpedSnap = WorkspaceSnapshot(
+            module: initialSnap.module,
+            hasCatalog: initialSnap.hasCatalog,
+            catalogName: initialSnap.catalogName,
+            catalogPath: initialSnap.catalogPath,
+            catalogGeneration: initialSnap.catalogGeneration + 1,
+            visibleCount: initialSnap.visibleCount,
+            selectedPhotoId: deepRow.id,
+            busy: initialSnap.busy,
+            statusLine: initialSnap.statusLine,
+            closeGuard: initialSnap.closeGuard,
+            develop: initialSnap.develop
+        )
+        gridVC.reload(snapshot: bumpedSnap)
+        XCTAssertTrue(
+            gridVC.demandedPhotoIds.contains(deepRow.id),
+            "Full reload on a scrolled grid must demand the visible items after layout"
+        )
+        XCTAssertFalse(
+            gridVC.demandedPhotoIds.contains(firstRow.id),
+            "Full reload on a scrolled grid must not snap demand back to 0...63"
+        )
+    }
+
+    func testNonDragSliderActionEndsGestureWithoutStickingPointerDown() throws {
+        ensureAppInitialized()
+        let runtime = try AppRuntime(sessionFile: nil, isolatedTest: true)
+        defer { runtime.terminateCleanly(deadlineMs: 1000) }
+        let controller = MainWindowController(runtime: runtime)
+        let developVC = controller.developController
+        _ = developVC.view
+
+        var endedSlots: [UInt64] = []
+        let row = developVC.exposureRow
+        let origEnd = row.onEnd
+        row.onEnd = { slot in
+            endedSlots.append(slot)
+            origEnd?(slot)
+        }
+
+        // Trigger slider action with no active mouse drag (simulating VoiceOver / accessibility increment).
+        row.slider.doubleValue = 0.5
+        XCTAssertTrue(row.slider.sendAction(row.slider.action, to: row.slider.target))
+
+        XCTAssertEqual(endedSlots, [3], "Non-drag slider change must end the gesture immediately")
+        XCTAssertFalse(
+            runtime.hostState.pointerDown,
+            "Slider update must never leave hostState.pointerDown stuck at true"
+        )
+    }
 }

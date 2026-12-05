@@ -189,11 +189,67 @@ impl Default for PreviewCoordinator {
     }
 }
 
+/// Starts a preview render on a `(task, pending, overtaken)` queue, cancelling
+/// any running job unless `let_finish` lets an edit of the same view land on
+/// the way. Shared by both the `egui` `PreviewState` and [`PreviewCoordinator`].
+pub fn render_queue_start(
+    task: &mut Task,
+    pending: &mut Pending,
+    overtaken: &mut VecDeque<(u64, Pending)>,
+    let_finish: bool,
+    next: Pending,
+) -> (u64, Arc<AtomicBool>) {
+    if let_finish && task.is_running() {
+        let earlier = std::mem::replace(pending, next);
+        overtaken.push_back((task.id(), earlier));
+        task.supersede()
+    } else {
+        *pending = next;
+        overtaken.clear();
+        task.start()
+    }
+}
+
+/// Forgets render `id`, which the renderer replaced before taking it.
+pub fn render_queue_replaced(overtaken: &mut VecDeque<(u64, Pending)>, id: u64) {
+    overtaken.retain(|(queued, _)| *queued != id);
+}
+
+/// Returns the [`Pending`] request for render `id` if its result should still
+/// be shown: the latest render's, or an earlier superseded render not older
+/// than `shown` (allowing progressive `Fast` -> `Final` updates for `id == shown`).
+pub fn render_queue_request(
+    task: &Task,
+    pending: &Pending,
+    overtaken: &VecDeque<(u64, Pending)>,
+    shown: u64,
+    id: u64,
+) -> Option<Pending> {
+    if !task.counts(id) || id < shown {
+        None
+    } else if id == task.id() {
+        Some(pending.clone())
+    } else {
+        overtaken
+            .iter()
+            .find(|(queued, _)| *queued == id)
+            .map(|(_, p)| p.clone())
+    }
+}
+
+/// Records that render `id`'s result is now shown, dropping older superseded
+/// renders while keeping `id` itself so a later stage of the same render lands.
+pub fn render_queue_showing(overtaken: &mut VecDeque<(u64, Pending)>, shown: &mut u64, id: u64) {
+    *shown = id;
+    overtaken.retain(|(queued, _)| *queued >= id);
+}
+
 impl PreviewCoordinator {
     /// Clears document-specific render state and drops leased GPU textures so
     /// pooled slots return promptly to the compute renderer.
     pub fn clear_document(&mut self) {
         self.task.invalidate();
+        self.pending = Pending::default();
         self.overtaken.clear();
         self.shown = 0;
         self.last_view = None;
@@ -214,38 +270,25 @@ impl PreviewCoordinator {
     }
 
     pub(crate) fn start(&mut self, let_finish: bool, pending: Pending) -> (u64, Arc<AtomicBool>) {
-        if let_finish && self.task.is_running() {
-            let old = std::mem::replace(&mut self.pending, pending);
-            self.overtaken.push_back((self.task.id(), old));
-            self.task.supersede()
-        } else {
-            self.overtaken.clear();
-            self.pending = pending;
-            self.task.start()
-        }
+        render_queue_start(
+            &mut self.task,
+            &mut self.pending,
+            &mut self.overtaken,
+            let_finish,
+            pending,
+        )
     }
 
     pub(crate) fn replaced(&mut self, id: u64) {
-        self.overtaken.retain(|(queued, _)| *queued != id);
+        render_queue_replaced(&mut self.overtaken, id);
     }
 
     pub(crate) fn request(&self, id: u64) -> Option<Pending> {
-        if id <= self.shown {
-            return None;
-        }
-        if id == self.task.id() {
-            Some(self.pending.clone())
-        } else {
-            self.overtaken
-                .iter()
-                .find(|(queued, _)| *queued == id)
-                .map(|(_, pending)| pending.clone())
-        }
+        render_queue_request(&self.task, &self.pending, &self.overtaken, self.shown, id)
     }
 
     pub(crate) fn showing(&mut self, id: u64) {
-        self.shown = id;
-        self.overtaken.retain(|(queued, _)| *queued > id);
+        render_queue_showing(&mut self.overtaken, &mut self.shown, id);
     }
 
     /// Whether the HDR master preview is currently due for `recipe` on the
@@ -379,14 +422,18 @@ impl AppCore {
     /// delivering [`Event::FoldersAdded`]. Callers are responsible for
     /// flushing and beginning folder-change activity first.
     pub fn spawn_add_folders(&mut self, current: CatalogLocation, folders: Vec<PathBuf>) {
-        self.messages.note(if folders.len() == 1 {
-            format!(
-                "Adding {}…",
-                folders[0].file_name().unwrap_or_default().to_string_lossy()
-            )
-        } else {
-            format!("Adding {} folders to the Library…", folders.len())
-        });
+        let note = format!("Adding {} folders to the Library…", folders.len());
+        self.spawn_add_folders_inner(current, folders, note, "(add each with Add Folder…)");
+    }
+
+    fn spawn_add_folders_inner(
+        &mut self,
+        current: CatalogLocation,
+        folders: Vec<PathBuf>,
+        note: String,
+        ambiguous_hint: &'static str,
+    ) {
+        self.messages.note(note);
         let tx = self.tx.clone();
         crate::app::task::spawn(
             tx,
@@ -431,7 +478,7 @@ impl AppCore {
                     if !skipped.is_empty() {
                         not_added.push(format!(
                             "Not added, as they match more than one folder of the catalog \
-                             (add each with Add Folder…): {}",
+                             {ambiguous_hint}: {}",
                             skipped.join(", ")
                         ));
                     }
@@ -498,11 +545,19 @@ impl AppCore {
         if !self.flush_headless() || !self.activity.begin_folder_change() {
             return;
         }
-        self.set_catalog_work(Some(format!(
-            "Adding {}…",
-            folder.file_name().unwrap_or_default().to_string_lossy()
-        )));
-        self.spawn_add_folders(current, vec![folder]);
+        let name = folder
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let label = format!("Adding {name}…");
+        self.set_catalog_work(Some(label.clone()));
+        self.spawn_add_folders_inner(
+            current,
+            vec![folder],
+            label,
+            "(choose a specific target folder in the catalog)",
+        );
     }
 
     /// The photo next to `id` in the current direction of travel.
@@ -1100,5 +1155,42 @@ impl AppCore {
         let _ = Orientation::of(self.document.edit.recipe());
         self.remember_place_core();
         let _ = self.save_session_core();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_queue_accepts_final_stage_after_fast_stage_for_same_id() {
+        let mut preview = PreviewCoordinator::default();
+        let (id1, _) = preview.start(false, Pending::default());
+        assert!(preview.request(id1).is_some());
+
+        // Fast stage lands and is shown for id1.
+        preview.showing(id1);
+
+        // Final stage for the SAME render id1 must still be accepted, not rejected as stale.
+        assert!(
+            preview.request(id1).is_some(),
+            "Final stage for the currently shown render id must not be dropped"
+        );
+
+        // Supersede id1 with id2 while id1 is running (edit of same view).
+        let (id2, _) = preview.start(true, Pending::default());
+        assert_ne!(id1, id2);
+        // Both id1 (same as shown) and id2 (current) are valid until id2 lands.
+        assert!(preview.request(id1).is_some());
+        assert!(preview.request(id2).is_some());
+
+        // Once id2 is shown, older id1 must be rejected and evicted from overtaken.
+        preview.showing(id2);
+        assert!(preview.request(id1).is_none());
+        assert!(preview.request(id2).is_some());
+
+        // After document clear, stale ids are rejected by task.counts(id).
+        preview.clear_document();
+        assert!(preview.request(id2).is_none());
     }
 }

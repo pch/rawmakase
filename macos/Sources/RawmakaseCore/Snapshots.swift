@@ -97,6 +97,32 @@ public struct WorkspaceSnapshot: Codable, Equatable, Sendable {
     public let closeGuard: CloseGuardSnapshot
     public let develop: DevelopSnapshot
 
+    public init(
+        module: String,
+        hasCatalog: Bool,
+        catalogName: String,
+        catalogPath: String?,
+        catalogGeneration: UInt64,
+        visibleCount: UInt64,
+        selectedPhotoId: Int64?,
+        busy: Bool,
+        statusLine: String,
+        closeGuard: CloseGuardSnapshot,
+        develop: DevelopSnapshot
+    ) {
+        self.module = module
+        self.hasCatalog = hasCatalog
+        self.catalogName = catalogName
+        self.catalogPath = catalogPath
+        self.catalogGeneration = catalogGeneration
+        self.visibleCount = visibleCount
+        self.selectedPhotoId = selectedPhotoId
+        self.busy = busy
+        self.statusLine = statusLine
+        self.closeGuard = closeGuard
+        self.develop = develop
+    }
+
     enum CodingKeys: String, CodingKey {
         case module
         case hasCatalog = "has_catalog"

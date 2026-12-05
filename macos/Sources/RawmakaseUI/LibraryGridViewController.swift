@@ -141,6 +141,11 @@ public final class LibraryPhotoItem: NSCollectionViewItem {
         updateHighlight()
     }
 
+    public func updateSelection(selectedId: Int64?) {
+        rowSelected = (selectedId != nil && photoId == selectedId)
+        updateHighlight()
+    }
+
     public override func mouseDown(with event: NSEvent) {
         super.mouseDown(with: event)
         if event.clickCount == 2 && photoId > 0 {
@@ -167,9 +172,15 @@ public final class LibraryGridViewController: NSViewController,
     private static let pageSize = 128
     private static let demandOverscan = 32
     private var totalCount: Int = 0
+    private var loadedCatalogKey: String?
+    private var loadedVisibleCount: Int = -1
     private var cachedRows: [Int: LibraryPhotoRow] = [:]
     private var lastDemandedIds: [Int64] = []
     private var scrollObserver: NSObjectProtocol?
+
+    public var demandedPhotoIds: [Int64] {
+        lastDemandedIds
+    }
 
     public let sidebarView: NSView = {
         let v = NSView()
@@ -436,23 +447,50 @@ public final class LibraryGridViewController: NSViewController,
             return
         }
 
+        let nextCatalogKey = "\(snapshot.catalogPath ?? "")#\(snapshot.catalogGeneration)"
         let nextTotal = Int(runtime.libraryVisibleCount())
+
+        // Skip full collection-view reload and row cache eviction when only
+        // selection or metadata changed within the same catalog and count.
+        if loadedCatalogKey == nextCatalogKey,
+           loadedVisibleCount == nextTotal,
+           totalCount == nextTotal
+        {
+            syncSelection(selectedId: snapshot.selectedPhotoId)
+            updateVisibleDemand()
+            return
+        }
+
+        loadedCatalogKey = nextCatalogKey
+        loadedVisibleCount = nextTotal
         totalCount = nextTotal
         cachedRows.removeAll(keepingCapacity: true)
         lastDemandedIds.removeAll(keepingCapacity: true)
 
-        // Pre-warm the initial page around the current viewport so the first
-        // frame has rows ready before layout queries items.
-        if totalCount > 0 {
-            _ = ensureRowLoaded(at: 0)
-        }
         collectionView.reloadData()
+        if isViewLoaded {
+            view.layoutSubtreeIfNeeded()
+        }
+        collectionView.layoutSubtreeIfNeeded()
         updateVisibleDemand()
+        syncSelection(selectedId: snapshot.selectedPhotoId)
+    }
 
-        if let selectedId = snapshot.selectedPhotoId,
+    private func syncSelection(selectedId: Int64?) {
+        for item in collectionView.visibleItems() {
+            if let photoItem = item as? LibraryPhotoItem {
+                photoItem.updateSelection(selectedId: selectedId)
+            }
+        }
+        if let selectedId,
            let (idx, _) = cachedRows.first(where: { $0.value.id == selectedId })
         {
-            collectionView.selectionIndexPaths = [IndexPath(item: idx, section: 0)]
+            let target: Set<IndexPath> = [IndexPath(item: idx, section: 0)]
+            if collectionView.selectionIndexPaths != target {
+                collectionView.selectionIndexPaths = target
+            }
+        } else if selectedId == nil, !collectionView.selectionIndexPaths.isEmpty {
+            collectionView.selectionIndexPaths = []
         }
     }
 
@@ -482,9 +520,26 @@ public final class LibraryGridViewController: NSViewController,
         }
     }
 
+    private func visibleItemIndices() -> [Int] {
+        let realized = collectionView.indexPathsForVisibleItems().map(\.item)
+        if !realized.isEmpty {
+            return realized
+        }
+        let visible = collectionView.visibleRect
+        guard !visible.isEmpty,
+              let layout = collectionView.collectionViewLayout
+        else {
+            return []
+        }
+        return layout
+            .layoutAttributesForElements(in: visible)
+            .compactMap { $0.indexPath?.item }
+            .filter { $0 >= 0 && $0 < totalCount }
+    }
+
     private func updateVisibleDemand() {
         guard totalCount > 0 else { return }
-        let visibleIndices = collectionView.indexPathsForVisibleItems().map(\.item)
+        let visibleIndices = visibleItemIndices()
         let lower: Int
         let upper: Int
         if let minIdx = visibleIndices.min(), let maxIdx = visibleIndices.max() {
