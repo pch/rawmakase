@@ -218,6 +218,13 @@ For a photo whose file carries that scan, the top of the Remove drawer shows:
   detected at this sensitivity.", "Finding dust…" while it works, "Turn on to remove
   dust using the infrared scan." while off, or why nothing was healed (below).
 
+When the edit's render isn't under way and nothing has healed the scan at the shown
+sensitivity, as when Before rendered another sensitivity and After's frame came from
+the cache, the line and Show Detected Dust have the scan healed off the interface's
+thread, as a range sample does (below); its end, as a render's, draws the result.
+Nothing asks for frames on a timer, and on a photo without a plane, where nothing
+will be found, they ask for nothing.
+
 A rule sets the section apart from the spot controls under it. The switch and each
 Sensitivity change are one History step (a drag is one, as other sliders'); Undo
 takes them back.
@@ -259,8 +266,13 @@ registration. Each 4-connected region is healed from a nearby clean patch of fil
 its donor (24 angles at 1.5 to 6 times its size; the best match of log values on a
 ring around it; no donor may cover a defect or leave the film), through Heal's
 membrane, or by the membrane alone when it has under 30 pixels or no donor fits.
-A rendered file is healed in its linear values, not its pseudo-scene, and only the
-masked pixels change.
+A region whose window (its bounds and 4 samples around them) would hold more than
+65,536 pixels, such as a hair or scratch running diagonally across the film, whose
+bounds can be most of the frame, is healed in pieces: the cells of a 128-sample grid
+over it, each with 16 samples of film around it and a donor of its own, so a heal's
+memory and the time between its checks for cancellation are a piece's, however long
+the region. A rendered file is healed in its linear values, not its pseudo-scene, and
+only the masked pixels change.
 
 The healed image takes the place of the highlight-recovered image as the source of
 every stage after it (`quality::source_recovered`): noise reduction, the recipe's own
@@ -315,12 +327,16 @@ covers it.
 build, single runs: reading the plane, 35.5 MiB (2 bytes a sample; the decode's
 resident memory grew 36 MB); the analysis 0.6 to 1.0 s, kept as 3 bytes a sample
 (53 MiB); the mask and healing at a sensitivity 0.2 to 0.5 s; the healed image, 12
-bytes a pixel (213 MiB), kept while the photo is open. With the switch on, the
+bytes a pixel (213 MiB), kept while the photo is open; a render of it, a range
+sample's on the interface's thread among them, takes it as its own recovered image
+without copying it. With the switch on, the
 process's resident memory settled 293 MB above the same render with it off, and
 peaked at 825 MB (550 MB off) for a full-size CLI export. Reduced copies (the
 pyramid, Auto's and the tiles') hold no plane; a copy at the photo's own size
 shares the one plane. The plane is read whenever such a file opens, the switch on or
-off.
+off. The CLI's server mode reserves 24 bytes a pixel more for a job whose recipe
+turns the switch on for a rendered file (`memory::INFRARED_DUST_BYTES_PER_PIXEL`: the
+plane, the healed copy and the mask's working planes).
 
 **Limits.**
 - One scanner's files and one film (a colour negative) measured. Silver black and
