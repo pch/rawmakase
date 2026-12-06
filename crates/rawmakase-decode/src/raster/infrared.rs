@@ -79,9 +79,13 @@ fn limits(samples: usize) -> tiff::decoder::Limits {
     // A page's own tables (its strip offsets) are checked against it too, so a
     // small image still needs room for them.
     limits.decoding_buffer_size = (samples * 2).max(1 << 20);
-    // A strip is read whole before it's decoded, and a page may be one strip: the
-    // default (128 MiB) would refuse an uncompressed plane past 64 MP.
-    limits.intermediate_buffer_size = limits.decoding_buffer_size;
+    // A strip is read whole before it's decoded, and a page may be one strip, whose
+    // compressed bytes are checked against this: room for the decoded plane, half
+    // as much again for compression that grows incompressible samples (LZW by up to
+    // 12 bits a byte), and never less than the decoder's own default (128 MiB). At
+    // 150 MP, 451 MiB at most.
+    let decoded = samples * 2;
+    limits.intermediate_buffer_size = (decoded + decoded / 2 + (1 << 20)).max(128 << 20);
     limits
 }
 
@@ -391,6 +395,58 @@ mod tests {
             let strip = samples as u64 * 2;
             assert!(limits.decoding_buffer_size as u64 >= strip, "{samples}");
             assert!(limits.intermediate_buffer_size as u64 >= strip, "{samples}");
+        }
+    }
+
+    /// A plane SilverFast compressed, in one strip, reads sample for sample: LZW and
+    /// Deflate grow samples that don't compress past the plane's decoded size, which
+    /// the strip's compressed bytes are allowed beyond.
+    #[test]
+    fn a_compressed_plane_in_one_strip_reads_whole() {
+        use tiff::encoder::Compression;
+        let (w, h) = (1024u32, 1024u32);
+        let mut state = 0x1234_5678u32;
+        let samples: Vec<u16> = (0..w * h)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u16
+            })
+            .collect();
+        for (name, compression) in [
+            ("LZW", Compression::Lzw),
+            ("Deflate", Compression::Deflate(Default::default())),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("scan.tif");
+            let file = std::fs::File::create(&path).unwrap();
+            let mut tiff = TiffEncoder::new(file)
+                .unwrap()
+                .with_compression(compression);
+            let mut colour = tiff.new_image::<colortype::RGB16>(w, h).unwrap();
+            colour
+                .encoder()
+                .write_tag(Tag::Software, SILVERFAST)
+                .unwrap();
+            colour
+                .write_data(&vec![30000u16; (w * h * 3) as usize])
+                .unwrap();
+            let mut ir = tiff.new_image::<colortype::Gray16>(w, h).unwrap();
+            ir.rows_per_strip(h).unwrap();
+            ir.encoder().write_tag(Tag::NewSubfileType, MASK).unwrap();
+            ir.write_data(&samples).unwrap();
+            drop(tiff);
+            let mut decoder =
+                tiff::decoder::Decoder::new(std::fs::File::open(&path).unwrap()).unwrap();
+            decoder.next_image().unwrap();
+            let strips = decoder.get_tag_u64_vec(Tag::StripByteCounts).unwrap();
+            assert_eq!(strips.len(), 1);
+            assert!(strips[0] > u64::from(w * h * 2), "{name} didn't grow");
+            let im = open(&path, Cancel::NEVER).unwrap();
+            let plane = im.infrared.plane();
+            let plane = plane.unwrap_or_else(|| panic!("{name}: no plane"));
+            assert_eq!(plane.samples(), &samples[..], "{name}");
         }
     }
 }
