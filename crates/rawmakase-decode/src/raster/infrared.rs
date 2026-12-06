@@ -70,6 +70,21 @@ fn find(path: &Path, width: u32, height: u32) -> Result<Option<InfraredPlane>, S
     }
 }
 
+/// The limits an infrared page of `samples` samples is read in. The plane is read
+/// whole: as large as the colour page's samples of one channel, which the decoder
+/// has already allowed (150 MP at most).
+fn limits(samples: usize) -> tiff::decoder::Limits {
+    let mut limits = tiff::decoder::Limits::default();
+    limits.ifd_value_size = 1 << 20;
+    // A page's own tables (its strip offsets) are checked against it too, so a
+    // small image still needs room for them.
+    limits.decoding_buffer_size = (samples * 2).max(1 << 20);
+    // A strip is read whole before it's decoded, and a page may be one strip: the
+    // default (128 MiB) would refuse an uncompressed plane past 64 MP.
+    limits.intermediate_buffer_size = limits.decoding_buffer_size;
+    limits
+}
+
 /// A TIFF opened within the limits its infrared page is read in, and the index of
 /// that page.
 type Located = (
@@ -81,7 +96,7 @@ type Located = (
 /// the index of SilverFast's infrared page ([module docs](self)) when it has one,
 /// found by the pages' tags along a bounded page walk.
 fn locate(path: &Path, width: u32, height: u32) -> Result<Option<Located>, String> {
-    use std::io::Read;
+    use std::io::{Read, Seek};
     use tiff::ColorType;
     use tiff::tags::{Tag, Type};
     let Ok(file) = std::fs::File::open(path) else {
@@ -94,24 +109,18 @@ fn locate(path: &Path, width: u32, height: u32) -> Result<Option<Located>, Strin
     {
         return Ok(None);
     }
-    let Ok(file) = std::fs::File::open(path) else {
+    // The same handle, back at its start: the file isn't opened twice.
+    if file.rewind().is_err() {
         return Ok(None);
-    };
-    // The plane is read whole: as large as the colour page's samples of one
-    // channel, which the decoder has already allowed (150 MP at most).
+    }
     let samples = (width as usize)
         .checked_mul(height as usize)
         .filter(|n| *n > 0 && *n <= 150_000_000)
         .ok_or("the colour page's size")?;
-    let mut limits = tiff::decoder::Limits::default();
-    limits.ifd_value_size = 1 << 20;
-    // A page's own tables (its strip offsets) are checked against it too, so a
-    // small image still needs room for them.
-    limits.decoding_buffer_size = (samples * 2).max(1 << 20);
-    let Ok(decoder) = tiff::decoder::Decoder::new(std::io::BufReader::new(file)) else {
+    let Ok(decoder) = tiff::decoder::Decoder::new(file) else {
         return Ok(None);
     };
-    let mut tiff = decoder.with_limits(limits);
+    let mut tiff = decoder.with_limits(limits(samples));
     // SilverFast's own convention, by its name on the first page.
     let software = {
         let page = tiff.image_ifd();
@@ -370,5 +379,18 @@ mod tests {
         let turned = oriented(plane, image::metadata::Orientation::Rotate90).unwrap();
         assert_eq!((turned.width(), turned.height()), (1, 2));
         assert_eq!(turned.samples(), &[1, 2]);
+    }
+
+    /// A plane up to the largest colour page reads even when it is one uncompressed
+    /// strip, which the decoder reads whole before decoding it. Such a file is too
+    /// large to write in a test (300 MB at 150 MP), so the limits are checked.
+    #[test]
+    fn a_plane_kept_as_one_strip_is_read_within_its_limits() {
+        for samples in [1, 64_000_000, 150_000_000] {
+            let limits = limits(samples);
+            let strip = samples as u64 * 2;
+            assert!(limits.decoding_buffer_size as u64 >= strip, "{samples}");
+            assert!(limits.intermediate_buffer_size as u64 >= strip, "{samples}");
+        }
     }
 }
