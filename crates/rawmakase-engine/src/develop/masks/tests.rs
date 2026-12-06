@@ -145,6 +145,158 @@ fn components_combine_and_invert() {
     let w = weights(&im, inverted, None);
     assert!((at(&w, 80, 50) - 0.5).abs() < 0.01 && at(&w, 20, 50) == 1.);
 }
+
+#[test]
+fn components_added_to_an_inverted_mask_act_on_the_visible_mask() {
+    let im = image(100, 100);
+    let left = || {
+        MaskComponent::new(MaskShape::Linear {
+            from: [0.4, 0.5],
+            to: [0.41, 0.5],
+        })
+    };
+    let top = || {
+        MaskComponent::new(MaskShape::Linear {
+            from: [0.5, 0.4],
+            to: [0.5, 0.41],
+        })
+    };
+    let soft_top = || {
+        MaskComponent::new(MaskShape::Linear {
+            from: [0.5, 0.0],
+            to: [0.5, 1.0],
+        })
+    };
+    let bottom_right = || {
+        MaskComponent::new(MaskShape::Radial {
+            center: [0.8, 0.8],
+            radii: [0.15, 0.15],
+            angle: 0.,
+            feather: 0.,
+        })
+    };
+    let at = |w: &[f32], x: usize, y: usize| w[y * 100 + x];
+
+    // 1. Single component, inverted, then Add / Subtract / Intersect.
+    let mut base = group(vec![left()]);
+    base.invert = true;
+    for (op, expected) in [
+        // Visible mask before adding `top` is right half: (80, 20)=1, (80, 80)=1, (20, 20)=0, (20, 80)=0.
+        (MaskOp::Add, [1., 0., 1., 1.]),
+        (MaskOp::Subtract, [0., 0., 0., 1.]),
+        (MaskOp::Intersect, [0., 0., 1., 0.]),
+    ] {
+        let mut g = base.clone();
+        g.add_component(MaskComponent { op, ..top() }).unwrap();
+        let w = weights(&im, g, None);
+        assert_eq!(
+            [
+                at(&w, 20, 20),
+                at(&w, 20, 80),
+                at(&w, 80, 20),
+                at(&w, 80, 80)
+            ],
+            expected,
+            "single-component inverted + {op:?}"
+        );
+    }
+
+    // 2. Multi-component Add (left + top), inverted -> visible is bottom-right (80, 80) only.
+    // Adding `top` should select (20, 20), (80, 20) and (80, 80), leaving (20, 80) at 0.
+    let mut multi_add = group(vec![left(), top()]);
+    multi_add.invert = true;
+    multi_add.add_component(top()).unwrap();
+    let w = weights(&im, multi_add, None);
+    assert_eq!(
+        [
+            at(&w, 20, 20),
+            at(&w, 20, 80),
+            at(&w, 80, 20),
+            at(&w, 80, 80)
+        ],
+        [1., 0., 1., 1.],
+        "multi-add inverted + Add"
+    );
+
+    // 3. Multi-component Subtract with soft feather: (left - soft_top), inverted, then Add bottom_right.
+    // At (20, 50), left = 1 and soft_top = 0.5, so before invert m = 0.5; inverted is 0.5.
+    // At (80, 80), left = 0, so inverted is 1.0.
+    // Adding bottom_right must preserve the exact feathered weight 0.5 at (20, 50)
+    // and add coverage where bottom_right hits, while subtracting bottom_right removes it.
+    let mut sub_base = group(vec![
+        left(),
+        MaskComponent {
+            op: MaskOp::Subtract,
+            ..soft_top()
+        },
+    ]);
+    sub_base.invert = true;
+    let before = weights(&im, sub_base.clone(), None);
+    assert!((at(&before, 20, 50) - 0.5).abs() < 0.02);
+    assert_eq!(at(&before, 80, 80), 1.);
+
+    let mut sub_then_sub = sub_base;
+    sub_then_sub
+        .add_component(MaskComponent {
+            op: MaskOp::Subtract,
+            ..bottom_right()
+        })
+        .unwrap();
+    let after = weights(&im, sub_then_sub, None);
+    assert!(
+        (at(&after, 20, 50) - 0.5).abs() < 0.02,
+        "feathered inverted weight at (20, 50) must stay 0.5, got {}",
+        at(&after, 20, 50)
+    );
+    assert_eq!(
+        at(&after, 80, 80),
+        0.,
+        "subtracting bottom_right from the visible inverted mask must remove (80, 80)"
+    );
+}
+/// Removing the first part of an inverted mask that gained a part keeps
+/// what the other parts show: the part after it, an Intersect once the
+/// inversion was folded in, adds again rather than selecting nothing.
+#[test]
+fn removing_the_first_part_after_folding_an_inversion_keeps_the_rest() {
+    let im = image(100, 100);
+    let left = || {
+        MaskComponent::new(MaskShape::Linear {
+            from: [0.4, 0.5],
+            to: [0.41, 0.5],
+        })
+    };
+    let top = || {
+        MaskComponent::new(MaskShape::Linear {
+            from: [0.5, 0.4],
+            to: [0.5, 0.41],
+        })
+    };
+    let bottom_right = || {
+        MaskComponent::new(MaskShape::Radial {
+            center: [0.8, 0.8],
+            radii: [0.15, 0.15],
+            angle: 0.,
+            feather: 0.,
+        })
+    };
+    let at = |w: &[f32], x: usize, y: usize| w[y * 100 + x];
+    let mut g = group(vec![left(), top()]);
+    g.invert = true;
+    g.add_component(bottom_right()).unwrap();
+    g.remove_component(0);
+    // What is left is `top` inverted (the bottom half) and `bottom_right`.
+    let w = weights(&im, g, None);
+    assert_eq!(
+        [
+            at(&w, 20, 20),
+            at(&w, 20, 80),
+            at(&w, 80, 20),
+            at(&w, 80, 80)
+        ],
+        [0., 1., 0., 1.]
+    );
+}
 #[test]
 fn brush_strokes_build_up_to_density_and_erase() {
     let im = image(200, 100);
@@ -858,4 +1010,219 @@ fn a_selections_input_is_known_by_the_texts_saved_masks_record() {
     );
     // The image a selection model is given is this long on its long edge.
     assert_eq!(super::SELECTION_INPUT_EDGE, 1280);
+}
+
+#[test]
+fn selection_crop_rect_pads_small_boxes_and_skips_large_ones() {
+    // Coat button (~1.2% x 1.8% = 72x72 px on 6000x4000): padded to at least 512x512
+    // native px so SAM 2 gets high decoder resolution while keeping surrounding coat context.
+    let button = [0.494, 0.491, 0.506, 0.509];
+    let rect = selection_crop_rect(6000, 4000, button).expect("small button crops");
+    assert!(rect[0] < button[0] && rect[2] > button[2]);
+    assert!(rect[1] < button[1] && rect[3] > button[3]);
+    let cw = (rect[2] - rect[0]) * 6000.0;
+    let ch = (rect[3] - rect[1]) * 4000.0;
+    assert!((cw - 512.0).abs() < 1.0, "expected ~512 px wide, got {cw}");
+    assert!((ch - 512.0).abs() < 1.0, "expected ~512 px tall, got {ch}");
+
+    // Lips (6% x 3% = 360x120 px on 6000x4000): 6x long side = 2160x2160 px
+    // so SAM 2 sees the whole face around the lips.
+    let lips = [0.47, 0.485, 0.53, 0.515];
+    let rect = selection_crop_rect(6000, 4000, lips).expect("lips crop");
+    let cw = (rect[2] - rect[0]) * 6000.0;
+    let ch = (rect[3] - rect[1]) * 4000.0;
+    assert!(
+        (cw - 2160.0).abs() < 2.0,
+        "expected ~2160 px wide, got {cw}"
+    );
+    assert!(
+        (ch - 2160.0).abs() < 2.0,
+        "expected ~2160 px tall, got {ch}"
+    );
+
+    // Corner box shifts inside [0, 1]² without shrinking the context window.
+    let corner = [0.001, 0.001, 0.011, 0.016];
+    let rect = selection_crop_rect(6000, 4000, corner).expect("corner box crops");
+    assert_eq!(rect[0], 0.0);
+    assert_eq!(rect[1], 0.0);
+    assert!(rect[2] > corner[2] && rect[3] > corner[3]);
+    assert!(((rect[2] - rect[0]) * 6000.0 - 512.0).abs() < 1.0);
+
+    // Large object (40% x 50%): stays on the full-photo fast path.
+    assert_eq!(
+        selection_crop_rect(6000, 4000, [0.3, 0.25, 0.7, 0.75]),
+        None
+    );
+
+    // Small photo where MIN_CROP_SIDE exceeds half the area: never crops.
+    assert_eq!(selection_crop_rect(640, 480, [0.45, 0.45, 0.5, 0.5]), None);
+}
+
+#[test]
+fn selection_focus_viewport_crops_when_zoomed_in_and_skips_fit() {
+    // Zoomed in to a 20% x 25% region (1200x1000 px on 6000x4000): used directly.
+    let view = [0.40, 0.30, 0.60, 0.55];
+    let rect = selection_focus_crop_rect(6000, 4000, SelectionFocus::Viewport(view))
+        .expect("zoomed-in viewport crops");
+    assert!((rect[0] - view[0]).abs() < 1e-5);
+    assert!((rect[1] - view[1]).abs() < 1e-5);
+    assert!((rect[2] - view[2]).abs() < 1e-5);
+    assert!((rect[3] - view[3]).abs() < 1e-5);
+
+    // Very tight zoom (240x160 px): expanded to MIN_CROP_SIDE (512x512 px) so the
+    // model keeps surrounding context.
+    let tight = [0.48, 0.48, 0.52, 0.52];
+    let rect = selection_focus_crop_rect(6000, 4000, SelectionFocus::Viewport(tight))
+        .expect("tight viewport crops");
+    let cw = (rect[2] - rect[0]) * 6000.0;
+    let ch = (rect[3] - rect[1]) * 4000.0;
+    assert!((cw - 512.0).abs() < 1.0, "got {cw}");
+    assert!((ch - 512.0).abs() < 1.0, "got {ch}");
+
+    // Zoomed out (Fit, or > 50% of area): stays on the full photo.
+    assert_eq!(
+        selection_focus_crop_rect(6000, 4000, SelectionFocus::Viewport([0.0, 0.0, 1.0, 1.0])),
+        None
+    );
+    assert_eq!(
+        selection_focus_crop_rect(6000, 4000, SelectionFocus::Viewport([0.1, 0.1, 0.9, 0.9])),
+        None
+    );
+}
+
+#[test]
+fn selection_input_region_renders_small_box_at_native_detail_and_pastes_back() {
+    let mut im = image(2400, 1800);
+    // Paint a bright button at [0.50..0.52, 0.40..0.42] = pixels [1200..1248, 720..756].
+    for y in 720..756 {
+        for x in 1200..1248 {
+            im.pixels[(y * 2400 + x) as usize] = [0.9, 0.9, 0.9];
+        }
+    }
+    let bounds = [0.50, 0.40, 0.52, 0.42];
+    let (rendered, crop) = selection_input_region(
+        &im,
+        &Recipe::default(),
+        SelectionFocus::Box(bounds),
+        Cancel::NEVER,
+    )
+    .unwrap();
+    let crop = crop.expect("small box on 2400x1800 should crop");
+    assert_eq!((crop.full_width, crop.full_height), (2400, 1800));
+    assert!(crop.rect[0] < bounds[0] && crop.rect[2] > bounds[2]);
+    assert!(crop.rect[1] < bounds[1] && crop.rect[3] > bounds[3]);
+    // Native 512x512 crop (not downscaled by 2400 -> 1280).
+    assert!(rendered.width >= 512 && rendered.width <= 516);
+    assert!(rendered.height >= 512 && rendered.height <= 516);
+
+    // Verify the bright button actually sits at the remapped centre in the crop's RGB.
+    let [x0, y0, x1, y1] = crop.rect;
+    let rgb = rendered.rgb8();
+    let bx = (((0.51 - x0) / (x1 - x0)) * rendered.width as f32) as usize;
+    let by = (((0.41 - y0) / (y1 - y0)) * rendered.height as f32) as usize;
+    let center_r = rgb[(by * rendered.width as usize + bx) * 3];
+    let corner_r = rgb[0];
+    assert!(
+        center_r > corner_r.saturating_add(40),
+        "bright button should appear at remapped centre ({center_r} vs corner {corner_r})"
+    );
+
+    // Stamp a solid coverage covering the remapped button back into full frame.
+    let mut cov = vec![0u8; (rendered.width * rendered.height) as usize];
+    for cy in 0..rendered.height {
+        let v = y0 + (cy as f32 + 0.5) / rendered.height as f32 * (y1 - y0);
+        for cx in 0..rendered.width {
+            let u = x0 + (cx as f32 + 0.5) / rendered.width as f32 * (x1 - x0);
+            if (bounds[0]..=bounds[2]).contains(&u) && (bounds[1]..=bounds[3]).contains(&v) {
+                cov[(cy * rendered.width + cx) as usize] = 255;
+            }
+        }
+    }
+    let (out_w, out_h, pasted) =
+        paste_cropped_coverage(rendered.width, rendered.height, &cov, crop, 4096);
+    assert_eq!((out_w, out_h), (2400, 1800));
+    // Centre of the button is selected; corners of the photo are zero.
+    assert_eq!(pasted[(738 * out_w + 1224) as usize], 255);
+    assert_eq!(pasted[0], 0);
+    assert_eq!(pasted[(out_w * out_h - 1) as usize], 0);
+
+    // Large box stays uncropped.
+    let (_, none) = selection_input_region(
+        &im,
+        &Recipe::default(),
+        SelectionFocus::Box([0.1, 0.1, 0.8, 0.8]),
+        Cancel::NEVER,
+    )
+    .unwrap();
+    assert!(none.is_none());
+}
+
+#[test]
+fn selection_input_region_matches_oriented_portrait_coordinates() {
+    // 2400x1800 sensor rotated 90° CW (LibRaw flip 6) -> 1800x2400 portrait.
+    let mut im = image(2400, 1800);
+    im.metadata.flip = 6;
+    // Paint a bright marker at oriented portrait coords u=0.30, v=0.25.
+    // Under orientation 6 (90° CW): oriented (u, v) samples sensor (v, 1 - u).
+    let sx_center = (0.25 * 2400.0) as u32;
+    let sy_center = ((1.0 - 0.30) * 1800.0) as u32;
+    for y in (sy_center - 20)..(sy_center + 20) {
+        for x in (sx_center - 20)..(sx_center + 20) {
+            im.pixels[(y * 2400 + x) as usize] = [0.95, 0.95, 0.95];
+        }
+    }
+    let bounds = [0.29, 0.24, 0.31, 0.26];
+    let (rendered, crop) = selection_input_region(
+        &im,
+        &Recipe::default(),
+        SelectionFocus::Box(bounds),
+        Cancel::NEVER,
+    )
+    .unwrap();
+    let crop = crop.expect("portrait small box should crop");
+    assert_eq!((crop.full_width, crop.full_height), (1800, 2400));
+    let [x0, y0, x1, y1] = crop.rect;
+    let rgb = rendered.rgb8();
+    let bx = (((0.30 - x0) / (x1 - x0)) * rendered.width as f32) as usize;
+    let by = (((0.25 - y0) / (y1 - y0)) * rendered.height as f32) as usize;
+    let marker_r = rgb[(by * rendered.width as usize + bx) * 3];
+    let corner_r = rgb[0];
+    assert!(
+        marker_r > corner_r.saturating_add(60),
+        "marker on EXIF-rotated portrait should sit at remapped centre ({marker_r} vs {corner_r})"
+    );
+}
+
+#[test]
+fn resample_coverage_preserves_spatial_position_across_resolutions() {
+    // 100x80 raster with a bright patch at the centre [40..60, 30..50].
+    let mut src = vec![0u8; 100 * 80];
+    for y in 30..50 {
+        for x in 40..60 {
+            src[y * 100 + x] = 255;
+        }
+    }
+    let dst = resample_coverage(100, 80, &src, 200, 160);
+    assert_eq!(dst.len(), 200 * 160);
+    assert_eq!(dst[80 * 200 + 100], 255);
+    assert_eq!(dst[0], 0);
+    assert_eq!(dst[159 * 200 + 199], 0);
+}
+
+#[test]
+fn paste_cropped_coverage_handles_small_or_zero_max_side_without_panicking() {
+    let crop = SelectionCrop {
+        rect: [0.25, 0.25, 0.75, 0.75],
+        full_width: 2400,
+        full_height: 1800,
+    };
+    let cov = vec![255u8; 64 * 48];
+    for max_side in [0, 1, 128] {
+        let (w, h, out) = paste_cropped_coverage(64, 48, &cov, crop, max_side);
+        assert!(w >= 1 && h >= 1);
+        assert_eq!(out.len(), (w * h) as usize);
+        if max_side > 0 {
+            assert!(w <= max_side && h <= max_side);
+        }
+    }
 }

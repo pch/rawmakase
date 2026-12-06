@@ -464,6 +464,13 @@ impl PreviewRenderer {
         self.render_in(image, recipe, max_edge, region, cancel, None, None)?
             .into_pixels()
     }
+    /// Drops cached per-region geometry samples while keeping photo-wide
+    /// preparations (retouched source, measurements, texture). Used by strip
+    /// loops where each strip has unique coordinates and is never reused.
+    pub(crate) fn clear_region_samples(&mut self) {
+        self.cache.samples.clear();
+        self.cache.masks.clear();
+    }
     /// As [`Self::render`], presented into a texture for `display` when the GPU renders
     /// the recipe, and otherwise as pixels.
     pub fn render_to(

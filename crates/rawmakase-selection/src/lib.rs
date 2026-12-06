@@ -34,4 +34,8 @@ mod sky_edge;
 
 pub use manifest::{ModelSpec, PANOPTIC, PanopticSpec, SKY, SUBJECT, SkySpec};
 pub use process::{Coverage, Point, Prompt, RgbImage};
-pub use runtime::{Analysis, Decoder, Embedding, Session, Sky, SkySession, SkyTimings, Subject};
+pub use refine::{EdgeMode, EdgeOptions, Refiner};
+pub use runtime::{
+    Analysis, Decoder, Embedding, RawCandidates, SegmentResult, Session, Sky, SkySession,
+    SkyTimings, Subject,
+};

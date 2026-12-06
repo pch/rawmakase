@@ -9,7 +9,8 @@
 use rawmakase_cancel::Cancel;
 use rawmakase_inference::{InferenceError, LoadOptions};
 use rawmakase_selection::{
-    Analysis, Coverage, Prompt, RgbImage, SKY, SUBJECT, Session, Sky, SkySession, Subject,
+    Analysis, Coverage, EdgeOptions, Prompt, RgbImage, SKY, SUBJECT, Session, Sky, SkySession,
+    Subject,
 };
 use std::collections::{HashMap, VecDeque};
 use std::net::{TcpListener, TcpStream};
@@ -46,6 +47,21 @@ pub trait Engine: Send {
         prompt: &Prompt,
         cancel: Cancel<'_>,
     ) -> Result<Coverage, EngineError>;
+    /// The mask for `prompt` on the analysis `key` names, refined with `edge`.
+    fn segment_with_edge(
+        &mut self,
+        key: &str,
+        prompt: &Prompt,
+        edge: EdgeOptions,
+        cancel: Cancel<'_>,
+    ) -> Result<Coverage, EngineError> {
+        if !edge.is_default() {
+            return Err(EngineError::Failed(InferenceError::Failed(
+                "edge refinement is not supported by this worker".to_owned(),
+            )));
+        }
+        self.segment(key, prompt, cancel)
+    }
     /// The photo's sky, from its own model.
     fn sky(&mut self, photo: &RgbImage, cancel: Cancel<'_>) -> Result<Coverage, EngineError>;
     /// What a `ping` says about this worker, as the runtime reported it.
@@ -160,6 +176,16 @@ impl Engine for Model {
         prompt: &Prompt,
         cancel: Cancel<'_>,
     ) -> Result<Coverage, EngineError> {
+        self.segment_with_edge(key, prompt, EdgeOptions::default(), cancel)
+    }
+
+    fn segment_with_edge(
+        &mut self,
+        key: &str,
+        prompt: &Prompt,
+        edge: EdgeOptions,
+        cancel: Cancel<'_>,
+    ) -> Result<Coverage, EngineError> {
         let entry = match self.cache.get(key) {
             Some(entry) => entry,
             None => {
@@ -167,7 +193,8 @@ impl Engine for Model {
             }
         };
         self.session
-            .segment(entry.analysis.embedding(), prompt, cancel)
+            .segment_candidate_with_edge(entry.analysis.embedding(), prompt, None, edge, cancel)
+            .map(|r| r.coverage)
             .map_err(engine_error)
     }
 
@@ -447,7 +474,7 @@ impl<E: Engine + 'static> Server<E> {
                         }
                     }
                 }
-                Op::Segment { key, prompt } => {
+                Op::Segment { key, prompt, edge } => {
                     if key.len() > MAX_LABEL_BYTES {
                         self.refuse(
                             &mut stream,
@@ -464,11 +491,22 @@ impl<E: Engine + 'static> Server<E> {
                             return Ok(());
                         }
                     };
+                    let edge = match edge {
+                        Some(edge) => match edge.to_edge() {
+                            Ok(edge) => edge,
+                            Err(why) => {
+                                self.refuse(&mut stream, &request_id, Code::Invalid, why)?;
+                                return Ok(());
+                            }
+                        },
+                        None => EdgeOptions::default(),
+                    };
                     if let Err(why) = self.register(&request_id, running.clone()) {
                         self.refuse(&mut stream, &request_id, Code::Invalid, why)?;
                         return Ok(());
                     }
-                    let coverage = self.run(|e| e.segment(&key, &prompt, Cancel::new(&running)));
+                    let coverage = self
+                        .run(|e| e.segment_with_edge(&key, &prompt, edge, Cancel::new(&running)));
                     self.cancels
                         .lock()
                         .expect("cancel registry")

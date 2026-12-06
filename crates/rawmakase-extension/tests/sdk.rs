@@ -539,6 +539,8 @@ impl MaskGenerator for Subject {
             model: "sam2.1-hiera-small@0123456789abcdef".into(),
             model_key: "sam2.1/v3".into(),
             empty,
+            candidate: None,
+            candidates: None,
         })
     }
     fn setup(&mut self, cx: &Context, generator: &str) -> Result<(), RemoteError> {
@@ -603,6 +605,8 @@ fn mask_request(input: Option<ViewerInput>) -> MaskGenerate {
         image,
         coverage,
         image_key: "0123456789abcdef".into(),
+        candidate: None,
+        edge: None,
     }
 }
 
@@ -722,6 +726,8 @@ impl MaskGenerator for LongModel {
             model: "m".repeat(129),
             model_key: "k".into(),
             empty: None,
+            candidate: None,
+            candidates: None,
         })
     }
 }

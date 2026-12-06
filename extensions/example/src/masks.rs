@@ -6,6 +6,7 @@
 //! - `blob`: automatic, the left half of the photo where it isn't black (no
 //!   subject when it is all black); with a prompt, the box, then a disc of a
 //!   fifth of the photo around each click, added or taken away;
+//! - `pick`: only a prompt, answered as `blob` answers one;
 //! - `flat`: the whole photo; `nothing`: all-zero coverage, unannounced;
 //!   `absent`: `no_subject`; `unnamed`: a model with an empty name;
 //! - `setup`: `needs_setup` until `mask.setup` has run, which reports half
@@ -43,6 +44,8 @@ impl MaskGenerator for Generator {
             model: format!("example-{}@1", self.0),
             model_key: format!("example-{}/1", self.0),
             empty,
+            candidate: None,
+            candidates: None,
         };
         match self.0 {
             "flat" => {
@@ -165,6 +168,7 @@ fn blob(ask: &mut MaskAsk<'_>) -> Option<EmptyMask> {
 pub fn extension() -> Extension {
     [
         "blob",
+        "pick",
         "flat",
         "nothing",
         "absent",

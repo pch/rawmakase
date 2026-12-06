@@ -24,7 +24,7 @@ impl Editor {
         // A shape that no longer waits goes first, spending the press made
         // to draw it; then the spent press is followed once a frame, whatever
         // tool is open, so its release zooms nothing once Masking is closed.
-        if self.view.is(Tool::Mask) && self.selection.prompting.is_none() {
+        if self.view.is(Tool::Mask) {
             self.drop_stale_shape();
         }
         let spent = self.view.masking.spent.frame(ui.ctx());

@@ -5,15 +5,15 @@ against Lightroom yet, and details may change.
 
 The Masking tool (Shift+W) works like Lightroom Classic's Masking panel for the
 masks that need no AI model: Brush, Linear Gradient, Radial Gradient, Color Range and
-Luminance Range, plus **Select Subject**, **Select Sky** and **Select Background**,
-which run models on this computer (below). Objects, People and Depth masks are not
-implemented yet.
+Luminance Range, plus **Select Subject**, **Select Sky**, **Select Background** and
+**Select Object**, which run models on this computer (below). People and Depth masks
+are not implemented yet.
 
-## Select Subject, Sky and Background
+## Select Subject, Sky, Background and Objects
 
-Three tiles above the Create row (Subject, Sky, Background; also in each mask's Add,
-Subtract and Intersect menus) make a mask from the photo with one click, with models
-running on this computer. The result is one named mask and one History step with
+Four tiles above the Create row (Subject, Sky, Background and Object; also in each
+mask's Add, Subtract and Intersect menus) make a mask from the photo, with models
+running on this computer. Subject, Sky and Background take one click. The result is one named mask and one History step with
 neutral sliders and its overlay shown.
 
 - **Subject** is the people and animals in the photo (as many as there are, up to
@@ -37,12 +37,37 @@ neutral sliders and its overlay shown.
   seam. "No sky found" when less than 1% of the frame is sky.
 - **Background** is the subject inverted as a component, so adding a brush to it still
   adds coverage.
-- **Regenerate** on a selected generated component finds it again, replacing only that
-  component's raster. **Refine with clicks…** (subject and background) lets you click the
-  photo: a click adds to the selection, **Alt-click** leaves something out, a dragged
-  box starts from that box, **Start over** forgets the clicks, **Done** or Escape
-  finishes. Each click is a History step ("Refine Subject"). Clean up further with
-  ordinary Add or Subtract brush components.
+- **Object** is whatever you point at, picked on the photo with Subject's models
+  (Segment Anything 2 alone, so it shares their download). Like a gradient, the tile
+  waits for the photo; while an Object component is selected, the photo picks it:
+  - a **click** or a **dragged box** selects a part, replacing what was selected;
+  - **Shift-click** or **Shift-drag** adds another part, so a row of windows is one
+    Object;
+  - **Alt-click** or **Alt-drag** deselects: what the model finds there is taken out,
+    so a sleeve comes off a shirt, or one cow out of a herd. The component's
+    **Select | Deselect** switch makes every click and box deselect, as the brush's
+    Paint | Erase does, and Alt switches for the moment, as it does on the brush.
+    What is left of an outline the model drew slightly differently the second time
+    (under a tenth of what it was) goes with it.
+  - A floating pill beneath the picked part lets you switch between the model's
+    scopes (tightest to broadest) and open **Refine Edge** for that pick:
+    **Soft** (the default; local color-line matting that preserves fractional
+    coverage for hair, fur, feathers and soft transitions) or **Crisp**
+    (color-guided edge snapping), plus **Expand / Contract** and **Feather Edge**.
+
+  There is no mode to enter or leave: selecting another mask or component, or another
+  tool, ends picking, and Escape stops a tile still waiting for its first part. The
+  parts make one component, as the people Subject finds do, and each is a History step
+  ("Select Object"). Undo and Redo take parts out and put them back. Selecting an
+  Object again splits it into its separate patches, each a part with its own box, so
+  three cows picked together are three parts again. From a mask's Add, Subtract or Intersect menu the parts make one
+  component combined that way, and Background's are inverted together.
+- **Subject**, **Sky** and **Background** are automatic. To fix one, add or subtract
+  an Object from its mask's menu: Subtract › Object, then a click on what should not
+  be there. When no person or animal is found, the card offers **Select Object**
+  instead, inverted for Background.
+- **Regenerate** on a selected automatic component finds it again, replacing only that
+  component's raster. Clean up further with ordinary Add or Subtract brush components.
 
 Setting up: the first use shows a card in place of the tiles with the steps that are
 left, in order, with the finished ones ticked: download the models.
@@ -70,7 +95,9 @@ left, in order, with the finished ones ticked: download the models.
   (see [catalogs](catalogs.md)).
 - **What the models see:** the photo at the camera's default crop with the camera
   rendering (no tone, color, profile or geometry edits; spots and red eye included),
-  about 1280 pixels on the long side. Sliders and crop edits during
+  about 1280 pixels on the long side—or, for a small dragged box or a click while
+  zoomed in, a crop around that region rendered from the full-resolution photo so
+  fine details (like buttons, earrings or lips) are not lost to downscaling. Sliders and crop edits during
   or after selecting do not matter; changing spots or red eye meanwhile discards the
   result, as does any change to the masks' structure (adding, removing, Undo).
 - **Not copied:** masks made from a selection belong to their photo. Copy, Paste and
@@ -176,12 +203,12 @@ model's; removing the sky model removes it.
   sizes, a curved one where a drag turns. Hold **Shift** while drawing for a
   linear gradient straight across or down the photo, or a radial one that is a
   circle.
-- **O** toggles the selected mask's red overlay, which is on by default. Painting
-  and erasing keep the choice made with **O** or the Show overlay switch. Moving one of the
-  mask's sliders (or its Reset) hides the overlay, as in Lightroom, so the change
-  shows; **O** brings it back, as does selecting or making another mask, and
-  hovering the mask's pin or row still shows it. An overlay turned off with **O**
-  stays off.
+- **O** toggles the selected mask's red overlay, which is on by default. Painting,
+  erasing, and resetting sliders keep the choice made with **O** or the Show
+  overlay switch. Holding or dragging one of the mask's adjustment sliders (or
+  holding Slider Keys to move one) hides the overlay for the duration of the
+  adjustment so the change shows, then restores your toggle choice when you let
+  go. Hovering a mask's row or pin still previews its overlay.
 - Adjustments sit under **Amount** in four collapsible subsections—**Tone**
   (Exposure, Contrast, Highlights, Shadows, Whites, Blacks), **Color** (Temp,
   Tint, Hue, Saturation, Color Hue, Color Sat), **Presence** (Texture, Clarity,
@@ -197,7 +224,11 @@ model's; removing the sky model removes it.
   [retouching](retouching.md)), in image space, so they follow crop, straighten, Transform and lens
   corrections. Components combine in order: Add takes the larger weight, Subtract
   removes (not below zero), Intersect takes the smaller; each component and the
-  whole mask can be inverted.
+  whole mask can be inverted. When a component is added to an inverted mask, the
+  inversion is folded into the existing parts first (directly onto a single part,
+  by De Morgan's law for Add/Intersect chains, or as a mid-stack inversion
+  boundary—saved as schema 17—when a Subtract or partial-opacity part precedes
+  it) so the new part acts on the visible inverted mask.
 - For every rendered pixel the weight of each mask is evaluated at its image
   position: gradients analytically, brushes from an image-space raster (at least four
   pixels per brush radius, up to 2048 on the long side, cached by the strokes), and

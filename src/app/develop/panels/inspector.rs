@@ -428,7 +428,7 @@ impl Editor {
                 return drawer(ui, &mut |ui| self.red_eye_panel(ui));
             }
             Tool::Mask => {
-                experimental_tag(ui, header, UNMEASURED);
+                self.selection_header_progress(ui, header);
                 ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::S);
                 return self.mask_panel(ui);
             }
@@ -1365,9 +1365,8 @@ fn eyedropper_icon(painter: &egui::Painter, c: Pos2, strong: bool) {
     let color = theme::palette(painter.ctx()).tone(if strong { Tone::STRONG } else { Tone::LABEL });
     icons::paint_at(painter, Icon::Eyedropper, c, 14., color);
 }
-/// What the experimental label's tooltip says in the Remove and Masking drawers:
-/// both tools are new.
-const UNMEASURED: &str = "Not yet measured against Lightroom. Spots and masks are saved apart \
+/// What the experimental label's tooltip says in the Remove drawer.
+const UNMEASURED: &str = "Not yet measured against Lightroom. Spots are saved apart \
      from the rest of the edit, so older RAWmakase releases open the photo without them.";
 const RED_EYE_NOTE: &str = "Fitted to Camera Raw on synthetic eyes. Corrections are saved apart \
      from the rest of the edit, so older RAWmakase releases open the photo without them.";

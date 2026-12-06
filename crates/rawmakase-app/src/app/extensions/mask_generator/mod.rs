@@ -28,10 +28,11 @@
 //!
 use super::host::{Extension, Host, Pending};
 use crate::app::develop::tools::subject_mask::types::{Done, Failure, Feature, Generated};
-use crate::app::develop::tools::subject_mask::worker::{keep, render_input};
+use crate::app::develop::tools::subject_mask::worker::{keep, render_input_region};
 use crate::app::worker::Event;
 use crate::camera_data::CameraImage;
-use crate::model::masks::{BitmapSource, FEATURE_SKY, FEATURE_SUBJECT};
+use crate::develop::masks::{SelectionCrop, SelectionFocus, paste_cropped_coverage};
+use crate::model::masks::{BitmapSource, FEATURE_OBJECT, FEATURE_SKY, FEATURE_SUBJECT};
 use crate::model::recipe::Recipe;
 use crate::storage::mask_assets::MAX_SIDE;
 use rawmakase_extensions::protocol::buffer::{Access, Buffer, Meaning, Region, Sample, Space};
@@ -69,7 +70,8 @@ pub struct Offer {
     pub provenance: String,
     /// It takes `none`: an automatic mask.
     pub auto: bool,
-    /// It takes `prompt`: aiming and refining with clicks and a box.
+    /// It takes `prompt`: picked in parts with clicks and boxes, when it
+    /// takes no `none`.
     pub prompt: bool,
     /// The manifest's `prompt-hint`.
     pub hint: Option<String>,
@@ -80,12 +82,14 @@ impl Offer {
     pub fn name(&self) -> &str {
         &self.name
     }
-    /// Which of the selections that came before extensions it is: the
-    /// bundled AI masks' generators, the only ones that may record `subject`
-    /// or `sky`. The drawer gives them the icons and wording it always had.
+    /// Which of the bundled AI masks' selections it is: the only generators
+    /// that may record `subject` or `sky`, and Object, whose provenance only
+    /// that extension's `object` generator has. The drawer gives them their
+    /// own icons and wording.
     pub fn feature(&self) -> Option<Feature> {
         match self.provenance.as_str() {
             FEATURE_SKY => Some(Feature::Sky),
+            FEATURE_OBJECT => Some(Feature::Object),
             FEATURE_SUBJECT if self.invert => Some(Feature::Background),
             FEATURE_SUBJECT => Some(Feature::Subject),
             _ => None,
@@ -157,8 +161,8 @@ impl Host {
         tiles
     }
 
-    /// The generator whose rasters record `provenance`, for refining or
-    /// regenerating one: named as its tile of the same inversion is, else by
+    /// The generator whose rasters record `provenance`, for picking the parts
+    /// of one or regenerating it: named as its tile of the same inversion is, else by
     /// its id. `Err` says why it can't run: its extension is disabled, Failed
     /// or not installed at all. Saved masks render either way.
     pub fn mask_generator(&self, provenance: &str, invert: bool) -> Result<Offer, String> {
@@ -392,6 +396,17 @@ pub fn failure(error: RemoteError) -> Failure {
     }
 }
 
+/// A rendered selection input kept so switching scopes or refining edges of
+/// the same pick skips re-developing the RAW photo on CPU.
+#[derive(Clone, Debug)]
+pub struct CachedInput {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Arc<Vec<u8>>,
+    pub image_key: String,
+    pub crop: Option<SelectionCrop>,
+}
+
 /// A request's input to render on the worker thread, as it was asked for.
 pub struct Prepare {
     pub load: u64,
@@ -402,6 +417,16 @@ pub struct Prepare {
     pub ledger: Ledger,
     pub generator: String,
     pub input: Option<ViewerInput>,
+    /// Visible photo region in `[0, 1]²` image-frame space, used to crop
+    /// zoomed-in click prompts so fine details keep native resolution.
+    pub viewport: Option<[f32; 4]>,
+    /// Optional area-ordered candidate index to request from the generator.
+    pub candidate: Option<u8>,
+    /// Optional edge refinement settings to pass to the generator.
+    pub edge: Option<rawmakase_extensions::protocol::method::MaskEdge>,
+    /// Previously rendered input for the same photo content and focus, when
+    /// re-running the same pick with a different scope or edge setting.
+    pub cached_input: Option<CachedInput>,
 }
 
 /// A request's input, rendered into its buffers, or why it couldn't be.
@@ -415,34 +440,128 @@ pub struct Prepared {
 pub struct Ready {
     pub params: MaskGenerate,
     pub buffers: Buffers,
+    /// Present when the input was cropped to a padded sub-region around a small
+    /// prompt box, so [`finish`] can paste the coverage back into the full
+    /// image frame.
+    pub crop: Option<SelectionCrop>,
+    /// Rendered RGB input and digest for reuse when switching scopes or
+    /// refining edges of this same pick.
+    pub cached_input: CachedInput,
+}
+
+/// Remaps a prompt's normalised `[0, 1]²` image-frame coordinates into the
+/// cropped sub-region `rect = [x0, y0, x1, y1]`.
+fn remap_input_for_crop(input: ViewerInput, rect: [f32; 4]) -> ViewerInput {
+    let [x0, y0, x1, y1] = rect;
+    let span_x = (x1 - x0).max(1e-6);
+    let span_y = (y1 - y0).max(1e-6);
+    let map_x = |x: f32| ((x - x0) / span_x).clamp(0.0, 1.0);
+    let map_y = |y: f32| ((y - y0) / span_y).clamp(0.0, 1.0);
+    match input {
+        ViewerInput::Prompt { clicks, bounds } => ViewerInput::Prompt {
+            clicks: clicks
+                .into_iter()
+                .map(|c| rawmakase_extensions::protocol::viewer::Click {
+                    x: map_x(c.x),
+                    y: map_y(c.y),
+                    positive: c.positive,
+                })
+                .collect(),
+            bounds: bounds.map(|b| rawmakase_extensions::protocol::viewer::Bounds {
+                x0: map_x(b.x0),
+                y0: map_y(b.y0),
+                x1: map_x(b.x1),
+                y1: map_y(b.y1),
+            }),
+        },
+        other => other,
+    }
+}
+
+/// Which sub-region of the photo to crop for `input`, if any: a dragged box
+/// takes precedence, and click-only prompts use the zoomed-in `viewport` when
+/// every click lies inside it.
+fn selection_focus(
+    input: Option<&ViewerInput>,
+    viewport: Option<[f32; 4]>,
+) -> Option<SelectionFocus> {
+    match input {
+        Some(ViewerInput::Prompt {
+            bounds: Some(b), ..
+        }) => Some(SelectionFocus::Box([b.x0, b.y0, b.x1, b.y1])),
+        Some(ViewerInput::Prompt {
+            clicks,
+            bounds: None,
+        }) if !clicks.is_empty() => viewport.and_then(|v| {
+            let inside = clicks
+                .iter()
+                .all(|c| c.x >= v[0] && c.x <= v[2] && c.y >= v[1] && c.y <= v[3]);
+            inside.then_some(SelectionFocus::Viewport(v))
+        }),
+        _ => None,
+    }
 }
 
 /// Renders the photo for a request into its buffers: an input of 8-bit sRGB,
-/// sealed once written, and a zeroed coverage of the same size. Runs on the
-/// selection worker thread.
+/// sealed once written, and a zeroed coverage of the same size. When the
+/// request carries a small prompt box, or a click inside a zoomed-in viewport,
+/// only that sub-region is rendered at full detail and the prompt is remapped
+/// into that crop. Runs on the selection worker thread.
 pub fn prepare(job: Prepare) -> Event {
     let result = (|| {
-        let (width, height, rgb) = render_input(&job.image, &job.recipe, &job.cancel)?;
-        let image_key = image_key(width, height, &rgb);
+        if job.cancel.load(Ordering::Relaxed) {
+            return Err(Failure::Cancelled);
+        }
+        let cached_input = match job.cached_input {
+            Some(cached) => cached,
+            None => {
+                let focus = selection_focus(job.input.as_ref(), job.viewport);
+                let (width, height, rgb, crop) =
+                    render_input_region(&job.image, &job.recipe, focus, &job.cancel)?;
+                let image_key = image_key(width, height, &rgb);
+                CachedInput {
+                    width,
+                    height,
+                    rgb: Arc::new(rgb),
+                    image_key,
+                    crop,
+                }
+            }
+        };
+        let (width, height, crop) = (cached_input.width, cached_input.height, cached_input.crop);
+        let input = match (job.input, crop) {
+            (Some(input), Some(crop)) => Some(remap_input_for_crop(input, crop.rect)),
+            (input, _) => input,
+        };
+        let image_key = cached_input.image_key.clone();
         let refused = |e: RemoteError| Failure::Failed(e.message);
         let mut buffers = Buffers::new(&job.ledger);
         let image = buffers
-            .input(rgb.len() as u64, |bytes| bytes.copy_from_slice(&rgb))
+            .input(cached_input.rgb.len() as u64, |bytes| {
+                bytes.copy_from_slice(&cached_input.rgb);
+            })
             .map_err(refused)?;
         let coverage = buffers
             .output(u64::from(width) * u64::from(height))
             .map_err(refused)?;
-        // Buffer pixels per pixel of the photo, along its long side.
-        let long = job.image.width.max(job.image.height).max(1);
+        // Buffer pixels per pixel of the photo (or crop), along its long side.
+        let long = match crop {
+            Some(c) => {
+                let cw = (c.rect[2] - c.rect[0]) * c.full_width as f32;
+                let ch = (c.rect[3] - c.rect[1]) * c.full_height as f32;
+                cw.max(ch).max(1.0)
+            }
+            None => job.image.width.max(job.image.height).max(1) as f32,
+        };
         let region = Region {
             space: Space::ImageFrame,
             rect: [0., 0., 1., 1.],
-            scale: width.max(height) as f32 / long as f32,
+            scale: width.max(height) as f32 / long,
             overlap: 0,
         };
         let image = Buffer {
             handle: image,
-            bytes: rgb.len() as u64,
+            bytes: cached_input.rgb.len() as u64,
             width,
             height,
             stride: width * 3,
@@ -463,17 +582,24 @@ pub fn prepare(job: Prepare) -> Event {
         };
         let params = MaskGenerate {
             generator: job.generator,
-            input: job.input,
+            input,
             image,
             coverage,
             image_key,
+            candidate: job.candidate,
+            edge: job.edge.filter(|e| !e.is_default()),
         };
         params.validate().map_err(refused)?;
         // Refused before the model runs, not once its answer is recorded.
         if let Some(refusal) = params.input.as_ref().and_then(unsupported) {
             return Err(refusal);
         }
-        Ok(Ready { params, buffers })
+        Ok(Ready {
+            params,
+            buffers,
+            crop,
+            cached_input,
+        })
     })();
     Event::MaskPrepared(Box::new(Prepared {
         load: job.load,
@@ -492,6 +618,7 @@ pub struct Finish {
     pub answer: MaskGenerated,
     pub buffers: Returned,
     pub provenance: String,
+    pub crop: Option<SelectionCrop>,
 }
 
 /// Copies the coverage out of a request's buffers and keeps it as an
@@ -513,11 +640,15 @@ pub fn finish(job: Finish) -> Event {
             None if job.asked.input.is_some() => Failure::NothingThere,
             None => Failure::NothingFound,
         };
-        if job.answer.empty.is_some() {
+        if job.answer.empty.is_some() || data.iter().all(|v| *v == 0) {
             return Err(empty);
         }
         let input = input_identity(&job.asked, &job.answer.model_key)?;
-        keep(
+        let (width, height, data) = match job.crop {
+            Some(crop) => paste_cropped_coverage(width, height, &data, crop, MAX_SIDE),
+            None => (width, height, data),
+        };
+        let mut generated = keep(
             width,
             height,
             data,
@@ -527,7 +658,10 @@ pub fn finish(job: Finish) -> Event {
                 model: job.answer.model,
                 input,
             },
-        )
+        )?;
+        generated.candidate = job.answer.candidate;
+        generated.candidates = job.answer.candidates;
+        Ok(generated)
     })();
     done(job.load, job.generation, result)
 }
@@ -578,8 +712,8 @@ pub fn input_identity(asked: &MaskGenerate, model_key: &str) -> Result<String, F
     use crate::develop::masks::{PromptClick, SelectionAsked, selection_input_identity};
     let identity =
         |input| selection_input_identity(&asked.image_key, model_key, &asked.generator, input);
-    match &asked.input {
-        None => Ok(identity(SelectionAsked::Auto)),
+    let base = match &asked.input {
+        None => identity(SelectionAsked::Auto),
         Some(ViewerInput::Prompt { clicks, bounds }) => {
             let clicks: Vec<PromptClick> = clicks
                 .iter()
@@ -589,17 +723,49 @@ pub fn input_identity(asked: &MaskGenerate, model_key: &str) -> Result<String, F
                     positive: c.positive,
                 })
                 .collect();
-            Ok(identity(SelectionAsked::Prompt {
+            identity(SelectionAsked::Prompt {
                 clicks: &clicks,
                 bounds: bounds.map(|b| [b.x0, b.y0, b.x1, b.y1]),
-            }))
+            })
         }
         Some(
             other @ (ViewerInput::Point { .. }
             | ViewerInput::Points { .. }
             | ViewerInput::Box { .. }),
-        ) => Err(unsupported(other).expect("not a prompt")),
+        ) => return Err(unsupported(other).expect("not a prompt")),
+    };
+    if asked.candidate.is_none() && asked.edge.is_none() {
+        return Ok(base);
     }
+    let mut text = base;
+    if let Some(c) = asked.candidate {
+        text.push_str(&format!("|c={c}"));
+    }
+    if let Some(edge) = asked.edge {
+        let mode = match edge.mode {
+            rawmakase_extensions::protocol::method::MaskEdgeMode::Crisp => "crisp",
+            rawmakase_extensions::protocol::method::MaskEdgeMode::Soft => "soft",
+        };
+        let shift = if edge.shift == 0.0 {
+            0.0f32
+        } else {
+            edge.shift
+        };
+        let feather = if edge.feather == 0.0 {
+            0.0f32
+        } else {
+            edge.feather
+        };
+        text.push_str(&format!(
+            "|e={mode},{:08x},{:08x}",
+            shift.to_bits(),
+            feather.to_bits()
+        ));
+    }
+    Ok(format!(
+        "{:016x}",
+        rawmakase_model::storage::fnv1a(rawmakase_model::storage::FNV_OFFSET, text.as_bytes())
+    ))
 }
 
 /// Why a mask generator can't be given `input`, if it can't: it takes a

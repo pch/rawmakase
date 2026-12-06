@@ -132,6 +132,9 @@ impl<K: PartialEq, V> Lru<K, V> {
             }
         }
     }
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
     /// Removes the entries whose image is gone; how many went.
     fn forget_gone(&mut self) -> usize
     where

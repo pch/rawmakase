@@ -1462,6 +1462,9 @@ fn slider_drag_id() -> egui::Id {
 fn slider_cancelled_id() -> egui::Id {
     egui::Id::new("rawmakase-slider-drag-cancelled")
 }
+fn slider_held_id() -> egui::Id {
+    egui::Id::new("rawmakase-slider-held")
+}
 /// Takes an Escape pressed during a slider drag, before the frame's keys are
 /// read, so that it cancels the drag and doesn't also close a tool, Masking
 /// or the whole-window mode. egui itself drops the drag on Escape; the slider
@@ -1511,12 +1514,35 @@ pub(in crate::app) fn take_slider_escape(ctx: &egui::Context) {
         ctx.data_mut(|d| d.insert_temp(slider_drag_id(), drag));
     }
 }
+/// Whether a drag that stopped this frame ended by letting go of a button,
+/// and so is to be applied. egui also stops a drag on any Escape press in
+/// the frame, with the button still down or let go in the same frame; this
+/// reads the frame's input as egui received it, so an Escape that something
+/// drawn earlier took (Shift+Escape dismissing the messages) still cancels.
+pub(in crate::app) fn drag_released(i: &egui::InputState) -> bool {
+    let escaped = i.raw.events.iter().any(|e| {
+        matches!(
+            e,
+            egui::Event::Key {
+                key: egui::Key::Escape,
+                pressed: true,
+                ..
+            }
+        )
+    });
+    i.pointer.any_released() && !escaped
+}
 /// Whether a slider drag was cancelled with Escape in this pass, for the edit
 /// frame to put back what else the drag changed with
 /// [`crate::edit_session::EditSession::cancel_gesture`].
 pub(in crate::app) fn slider_drag_cancelled(ctx: &egui::Context) -> bool {
     let pass = ctx.cumulative_pass_nr();
     ctx.data(|d| d.get_temp::<u64>(slider_cancelled_id())) == Some(pass)
+}
+/// Whether a slider rail or value field is held or dragged in this pass.
+pub(in crate::app) fn slider_drag_active(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<u64>(slider_held_id())) == Some(pass)
 }
 /// Registers a custom control drag with [`take_slider_escape`] so pressing
 /// Escape cancels the drag instead of leaking to tool/panel Escape handlers.
@@ -2424,6 +2450,16 @@ pub(in crate::app) fn slider_styled(
             && !value_response.dragged()
         {
             ui.data_mut(|d| d.remove::<SliderDrag>(slider_drag_id()));
+        }
+        if !drag_cancelled
+            && response.enabled()
+            && ui.input(|i| i.pointer.primary_down())
+            && (response.is_pointer_button_down_on()
+                || response.dragged()
+                || value_response.is_pointer_button_down_on()
+                || value_response.dragged())
+        {
+            ui.data_mut(|d| d.insert_temp(slider_held_id(), pass));
         }
         // A disabled slider (Before alone) keeps a press it had, but shows no view.
         if !drag_cancelled

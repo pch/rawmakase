@@ -194,12 +194,12 @@ fn each_kind_is_sent_once_as_its_viewer_input() {
     };
     assert_eq!(clicks.len(), MAX_CLICKS);
 
-    // A box: a drag under 1% of the photo on either side is none; the first
+    // A box: a drag under 0.2% of the photo on either side is none; the first
     // that isn't is sent, with the open photo it applies to, read then.
     begin(&mut e, "pick-box");
     e.command_input_click([0.5, 0.5], true);
-    e.command_input_drag([0.5, 0.2], [0.509, 0.8]);
-    e.command_input_drag([0.2, 0.5], [0.8, 0.509]);
+    e.command_input_drag([0.5, 0.2], [0.501, 0.8]);
+    e.command_input_drag([0.2, 0.5], [0.8, 0.501]);
     nothing_sent(&e);
     assert!(e.command_input().is_some());
     e.command_input_drag([0.75, 0.5], [0.25, 0.125]);

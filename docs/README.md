@@ -34,7 +34,7 @@ Start with the [code map](code-map.md) to find where a change belongs, the
 | [XMP presets](xmp-presets.md) | Current | Presets, raw defaults, supported XMP settings and their limits |
 | [Lightroom profiles](lightroom-profiles.md) | Current | RAWmakase's own profiles, imported and community profiles, `.cube` LUTs, Camera Look |
 | [Cameras](cameras.md) | Current | `data/cameras.toml`: per-camera facts beyond the RAW file |
-| [Masking](masking.md) | Current (experimental feature) | The Masking tool, including Select Subject, Sky and Background |
+| [Masking](masking.md) | Current (experimental feature) | The Masking tool, including Select Subject, Sky, Background and Objects |
 | [Retouching](retouching.md) | Current (experimental feature) | Remove (Heal and Clone) and Red Eye |
 | [Transform](transform.md) | Current | Crop, Straighten, the Transform sliders and Upright |
 | [Negative conversion](negative-conversion.md) | Current | Turning scanned film negatives into positives: the Negative panel, the film base picker, Auto, syncing a roll, limits |

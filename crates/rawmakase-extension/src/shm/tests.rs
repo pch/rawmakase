@@ -35,6 +35,8 @@ impl MaskGenerator for Fill {
             model: "fill".into(),
             model_key: "fill/1".into(),
             empty: None,
+            candidate: None,
+            candidates: None,
         })
     }
 }
@@ -91,6 +93,8 @@ fn mask_request() -> MaskGenerate {
         image,
         coverage,
         image_key: "k".into(),
+        candidate: None,
+        edge: None,
     }
 }
 

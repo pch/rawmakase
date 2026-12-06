@@ -6,7 +6,7 @@ use crate::model::masks::{MaskComponent, MaskGroup, MaskOp, MaskShape};
 use eframe::egui;
 
 /// The adjustments panel's usual width, less its frame.
-const WIDTH: f32 = 320.;
+pub(in crate::app) const WIDTH: f32 = 320.;
 
 fn brush() -> MaskComponent {
     MaskComponent::new(MaskShape::Brush { strokes: vec![] })
@@ -70,7 +70,7 @@ fn drawer(name: &str, height: f32, setup: impl FnOnce(&mut Editor)) {
 }
 /// Draws the Masking drawer inside a fixed-height panel matching Develop's
 /// right-hand adjustments panel.
-fn draw_drawer(e: &mut Editor, ctx: &egui::Context, height: f32) {
+pub(in crate::app) fn draw_drawer(e: &mut Editor, ctx: &egui::Context, height: f32) {
     let fill = crate::app::ui::theme::palette(ctx).tone(crate::app::ui::design::Tone::WINDOW);
     egui::Area::new(egui::Id::new("shot-panel"))
         .fixed_pos(egui::Pos2::ZERO)
@@ -319,6 +319,15 @@ fn shots_mask_panel() {
         masks[0].invert = true;
         e.core.document.edit.setup_mut().masks = masks;
         e.select_mask(Some(0), Some(0));
+    });
+    drawer("mask-panel-inverted-boundary", 720., |e| {
+        let mut sub = linear();
+        sub.op = MaskOp::Subtract;
+        let mut m = group("Subject", vec![brush(), sub]);
+        m.invert = true;
+        m.add_component(radial()).unwrap();
+        e.core.document.edit.setup_mut().masks = vec![m];
+        e.select_mask(Some(0), Some(2));
     });
     // Realistic right-panel height with adjustments scrolled underneath the
     // pinned mask list and Luminance Range card.

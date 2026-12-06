@@ -1,16 +1,18 @@
 //! Window-free selection types and worker result payloads for Select Subject,
 //! Sky, Background and extension mask generators.
-use crate::model::masks::{BitmapMask, BitmapSource, FEATURE_SKY, MaskId, MaskOp};
+use crate::model::masks::{BitmapMask, BitmapSource, FEATURE_OBJECT, FEATURE_SKY, MaskId, MaskOp};
 use rawmakase_extensions::protocol::message::NeedsSetup;
 
-/// The selections that came before extensions, as their saved masks name them:
-/// Subject, Sky, and Background, the same coverage as Subject with the
-/// component inverted, so adding a brush to it still adds coverage.
+/// The bundled AI masks' selections, as their saved masks name them:
+/// Subject, Sky, Background, the same coverage as Subject with the component
+/// inverted, so adding a brush to it still adds coverage, and Object,
+/// anything picked with clicks and boxes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
     Subject,
     Sky,
     Background,
+    Object,
 }
 
 /// Which selection a generated component is, from where it came from and whether it
@@ -18,6 +20,7 @@ pub enum Feature {
 pub fn feature_of(b: &BitmapMask, invert: bool) -> Feature {
     match b.source.as_ref().map(|s| s.feature.as_str()) {
         Some(FEATURE_SKY) => Feature::Sky,
+        Some(FEATURE_OBJECT) => Feature::Object,
         _ if invert => Feature::Background,
         _ => Feature::Subject,
     }
@@ -70,7 +73,9 @@ impl Failure {
             Self::Cancelled => "Cancelled".into(),
             Self::NoSubject => "No person or animal found".into(),
             Self::NoSky => "No sky found".into(),
-            Self::NothingThere => "Nothing selected there; click on the subject itself".into(),
+            Self::NothingThere => {
+                "Nothing found there. Click directly on an object or drag a box around it.".into()
+            }
             Self::NothingFound => "Nothing found".into(),
             Self::NeedsSetup(setup) => format!("{} has to be downloaded first", setup.what),
             Self::RuntimeUnavailable(why) => format!("Selection is unavailable here: {why}"),
@@ -86,6 +91,11 @@ pub struct Generated {
     pub width: u32,
     pub height: u32,
     pub source: BitmapSource,
+    /// Candidate index (`0..candidates`, ordered smallest to largest) when the
+    /// generator offered more than one scope for the prompt.
+    pub candidate: Option<u8>,
+    /// Number of distinct candidate scopes offered for the prompt, when > 1.
+    pub candidates: Option<u8>,
 }
 
 /// A selection's outcome, tagged with what it was started for.
