@@ -5104,7 +5104,8 @@ fn a_new_color_range_waits_for_the_heal_and_is_made_after() {
 /// Made again, it makes the mask.
 #[test]
 fn a_heal_finishing_before_the_sample_is_handled_keeps_the_color_range_waiting() {
-    use crate::app::develop::tools::mask_tool::{HEAL_AT_ONCE, Kind};
+    use crate::app::develop::tools::infrared_dust::HEAL_AT_ONCE;
+    use crate::app::develop::tools::mask_tool::Kind;
     HEAL_AT_ONCE.set(true);
     let made: Vec<usize> = [true, false]
         .into_iter()

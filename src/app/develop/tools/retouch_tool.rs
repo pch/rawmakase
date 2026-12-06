@@ -253,6 +253,9 @@ impl Editor {
             }
         }
 
+        let dust = (!generating && self.view.retouch.show_dust)
+            .then(|| self.found_dust(&im, &recipe.infrared_dust))
+            .flatten();
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         let tool = &self.view.retouch;
         for (i, op) in self.core.document.edit.recipe().retouch.iter().enumerate() {
@@ -279,19 +282,13 @@ impl Editor {
             }
         }
         // Infrared Dust Removal's regions, where the photo's last render found them.
-        if !generating && tool.show_dust && recipe.infrared_dust.enabled {
-            match crate::develop::retouch::infrared::found(&im, &recipe.infrared_dust) {
-                Some(found) => crate::app::develop::tools::infrared_dust::draw_regions(
-                    &painter,
-                    &found,
-                    to_screen,
-                    radius_on_screen,
-                ),
-                // Still being found: shown once the render has it.
-                None => ui
-                    .ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(250)),
-            }
+        if let Some(found) = &dust {
+            crate::app::develop::tools::infrared_dust::draw_regions(
+                &painter,
+                found,
+                to_screen,
+                radius_on_screen,
+            );
         }
         if let Drag::Stroke(stroke) = &tool.drag {
             let dabs = stroke.dabs();

@@ -217,13 +217,6 @@ struct BoxSource {
     reduced: crate::camera_data::CameraImage,
     renderer: crate::develop::PreviewRenderer,
 }
-#[cfg(test)]
-thread_local! {
-    /// Tests set it to have the heal a waiting range sample starts finish at once,
-    /// before that sample is handled, as a fast worker or a render may.
-    pub(in crate::app) static HEAL_AT_ONCE: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
-}
 /// A range sample not taken because the scan's dust isn't healed yet at its
 /// sensitivity ([`Editor::range_source`]): what it was to make keeps waiting.
 pub(in crate::app) struct SampleDeferred;
@@ -1549,67 +1542,12 @@ impl Editor {
             Source::Ready(healed) => healed,
             Source::Pending => {
                 self.core.messages.warn(DUST_PENDING);
-                self.heal_for_sampling(im, &recipe.infrared_dust);
+                self.heal_infrared_dust(im, &recipe.infrared_dust);
                 return Err(SampleDeferred);
             }
         };
         recipe.infrared_dust = Default::default();
         Ok((source, dust))
-    }
-    /// Heals `im` of its dust as `dust` asks, off the UI thread, unless that is
-    /// already under way: what a range sample waits for when no render has made it,
-    /// such as after Before rendered another sensitivity and After's frame came
-    /// from its cache. [`Event::InfraredHealed`] says when it is done.
-    ///
-    /// [`Event::InfraredHealed`]: crate::app::worker::Event::InfraredHealed
-    fn heal_for_sampling(
-        &mut self,
-        im: &Arc<crate::camera_data::CameraImage>,
-        dust: &crate::model::infrared_dust::InfraredDust,
-    ) {
-        let key = crate::develop::retouch::infrared::applies(im, dust);
-        #[cfg(test)]
-        if HEAL_AT_ONCE.get() {
-            // The heal finishing before the sample that asked for it is handled.
-            let recipe = crate::model::recipe::Recipe {
-                infrared_dust: dust.clone(),
-                ..Default::default()
-            };
-            let _ = crate::develop::quality::prepare_source(
-                im,
-                &recipe,
-                rawmakase_cancel::Cancel::NEVER,
-            );
-        }
-        let document = &mut self.core.document;
-        if document.infrared_heal.is_running() && document.infrared_heal_for == key {
-            return;
-        }
-        let (generation, cancel) = document.infrared_heal.start();
-        document.infrared_heal_for = key;
-        let id = document.load_id();
-        let im = im.clone();
-        let recipe = crate::model::recipe::Recipe {
-            infrared_dust: dust.clone(),
-            ..Default::default()
-        };
-        crate::app::task::spawn(
-            self.core.tx.clone(),
-            self.core.wake.clone(),
-            move |tx| {
-                // Its result is kept with the photo; a failure or a cancel only
-                // leaves the next sample waiting again.
-                let _ = crate::develop::quality::prepare_source(
-                    &im,
-                    &recipe,
-                    rawmakase_cancel::Cancel::new(&cancel),
-                );
-                let _ = tx.send(crate::app::worker::Event::InfraredHealed { id, generation });
-            },
-            move |tx, _| {
-                let _ = tx.send(crate::app::worker::Event::InfraredHealed { id, generation });
-            },
-        );
     }
     /// The recipe ranges select from: the edit without its masks, sharpening or
     /// the SDR rendition's sliders, as the renderer weighs range masks.

@@ -246,6 +246,105 @@ fn the_switch_sits_on_its_labels_middle_and_the_section_on_one_edge() {
     assert!((switch.x0 - status.x0).abs() <= 1., "{switch:?} {status:?}");
 }
 
+/// The files of the section and of Show Detected Dust's overlay that asked for a
+/// frame while `editor`'s drawer and the overlay over a `W` × `H` photo were drawn.
+fn dust_repaints(ctx: &egui::Context, editor: &mut Editor) -> Vec<String> {
+    let mut causes = Vec::new();
+    // egui hands a pass the requests the pass before it made.
+    for _ in 0..2 {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(340. + W as f32, 900.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                causes = ui.ctx().repaint_causes();
+                let photo =
+                    egui::Rect::from_min_size(egui::pos2(340., 0.), egui::vec2(W as f32, H as f32));
+                let response = ui.allocate_rect(photo, egui::Sense::click_and_drag());
+                editor.retouch_overlay(ui, &response, photo);
+                ui.scope_builder(
+                    egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(340., 900.),
+                    )),
+                    |ui| in_drawer(editor, ui),
+                );
+            },
+        );
+        output.textures_delta.clear();
+    }
+    causes
+        .iter()
+        .map(|cause| cause.file.to_string())
+        .filter(|file| file.ends_with("retouch_tool.rs") || file.ends_with("infrared_dust.rs"))
+        .collect()
+}
+
+/// Show Detected Dust on a photo the removal doesn't apply to (one without a plane,
+/// its edit pasted from a scan's) draws nothing and asks for no frame, as nothing
+/// will ever be found in it, and heals nothing.
+#[test]
+fn show_detected_dust_on_a_photo_without_a_plane_asks_for_nothing() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_with(&ctx, scan(None));
+    editor.core.document.edit.setup_mut().infrared_dust = InfraredDust::new(true, 50.);
+    editor.view.retouch.show_dust = true;
+    assert_eq!(dust_repaints(&ctx, &mut editor), Vec::<String>::new());
+    assert!(!editor.core.document.infrared_heal.is_running());
+}
+
+/// While the edit's render is finding the dust, the section and Show Detected Dust
+/// wait for it to land, which asks for the frame that shows it: they ask for no
+/// frames on a timer, and start no heal of their own.
+#[test]
+fn while_the_edits_render_finds_the_dust_nothing_polls() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_with(&ctx, scan(Some(plane(&[([160, 120], 5)], true))));
+    editor.core.document.edit.setup_mut().infrared_dust = InfraredDust::new(true, 50.);
+    editor.view.retouch.show_dust = true;
+    editor.preview.task.start();
+    assert_eq!(dust_repaints(&ctx, &mut editor), Vec::<String>::new());
+    assert!(!editor.core.document.infrared_heal.is_running());
+}
+
+/// With nothing rendering the edit's sensitivity (Before rendered another, and
+/// After's frame came from its cache), the section has the scan healed at the
+/// edit's sensitivity off the interface's thread, and says what it found once that
+/// is done, in place of finding it forever.
+#[test]
+fn the_section_has_the_scan_healed_when_no_render_will() {
+    const FINDING: &str = "Finding dust…";
+    let ctx = egui::Context::default();
+    let image = scan(Some(plane(&[([160, 120], 5)], true)));
+    let mut editor = editor_with(&ctx, image.clone());
+    editor.core.document.edit.setup_mut().infrared_dust = InfraredDust::new(true, 80.);
+    let mut before = editor.core.document.edit.recipe().clone();
+    before.infrared_dust.sensitivity = 50.;
+    crate::develop::quality::prepare_source(&image, &before, rawmakase_cancel::Cancel::NEVER)
+        .unwrap();
+    let shown = controls_frame(&ctx, &mut editor, vec![]);
+    assert!(node(&shown, Role::Label, FINDING).is_some());
+    assert!(
+        editor.core.document.infrared_heal.is_running(),
+        "no heal started"
+    );
+    let started = std::time::Instant::now();
+    while editor.core.document.infrared_heal.is_running() {
+        assert!(started.elapsed().as_secs() < 60, "the heal never finished");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        editor.events(&ctx);
+    }
+    let shown = controls_frame(&ctx, &mut editor, vec![]);
+    assert!(
+        node(&shown, Role::Label, FINDING).is_none(),
+        "still finding"
+    );
+}
+
 /// What the section says in each state, for `RAWMAKASE_UI_SHOTS`
 /// ([`crate::app::ui::shots`]): a photo without a plane (no section), the removal
 /// off (Sensitivity disabled), on while finding, on with what it healed, on with
@@ -291,6 +390,10 @@ fn shots_of_infrared_dust_removal() {
                 e.core.document.edit.setup_mut().infrared_dust.enabled = on;
                 e.view.retouch.show_dust = on;
                 e.view.set_tool(crate::app::develop::state::Tool::Remove);
+                if rendered.is_none() && on {
+                    // Still finding: the edit's render, which heals it, under way.
+                    e.preview.task.start();
+                }
                 if rendered == Some(true) {
                     // As the render worker heals it before the drawer reads it.
                     let recipe = e.core.document.edit.recipe().clone();
