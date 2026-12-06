@@ -3546,6 +3546,24 @@ fn moving_the_mask_palette_does_not_paint_the_photo() {
     assert_eq!(densities(&h), vec![density]);
 }
 
+#[test]
+fn floating_brush_controls_follow_temporary_erase() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = floating_mask_harness(vec![brush_mask("Subject light")]);
+    assert!(h.query_by_label("Opacity").is_some());
+    h.input_mut()
+        .events
+        .push(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run_steps(2);
+    assert!(h.query_by_label("Strength").is_some());
+    assert!(h.query_by_label("Opacity").is_none());
+    h.input_mut()
+        .events
+        .push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(2);
+    assert!(h.query_by_label("Opacity").is_some());
+}
+
 /// Adding a part to an inverted mask folds the inversion into the parts above
 /// it so the new part acts on the visible mask, and removing that new part
 /// restores the mask-level invert.
@@ -3582,8 +3600,8 @@ fn adding_a_part_to_an_inverted_mask_preserves_the_visible_invert() {
     assert_eq!(after_remove.components.len(), 2);
     assert!(!after_remove.components[1].invert_after);
 
-    // The row invert buttons toggle mask and part inversion directly in one click.
-    click_through(&mut h, &["Invert Subject"]);
+    // The mask and part invert buttons toggle inversion directly in one click.
+    click_through(&mut h, &["Invert mask"]);
     assert!(!masks_of(&h)[0].invert);
     {
         use egui_kittest::kittest::Queryable;

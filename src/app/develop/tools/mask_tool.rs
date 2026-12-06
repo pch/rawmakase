@@ -2595,7 +2595,7 @@ impl Editor {
                 (false, true) => Tone::BRIGHT,
                 (false, false) => Tone::TEXT,
             });
-            let show_invert = mask.invert || show_more;
+            let show_invert = !active && (mask.invert || show_more);
             let name_end = row_label_width(
                 ui,
                 Pos2::new(name_rect.left(), rect.center().y),
@@ -3419,7 +3419,8 @@ impl Editor {
         ) {
             t.brush = if shown { ERASE } else { t.paint };
         }
-        let b = &mut t.brushes[if shown { ERASE } else { t.brush }];
+        let showing_erase = t.brush == ERASE || alt;
+        let b = &mut t.brushes[if showing_erase { ERASE } else { t.brush }];
         // The next stroke's, not the photo's: nothing to peek at.
         let _no_peek = crate::app::ui::widgets::PeekScope::forbid(ui);
         let mut brush_step = crate::app::develop::step_name::StepName::default();
@@ -3437,7 +3438,7 @@ impl Editor {
             percent,
             None,
         );
-        if !erasing {
+        if !showing_erase {
             slider_with(
                 ui,
                 &mut brush_step,
@@ -3450,7 +3451,7 @@ impl Editor {
             );
         }
         if !quick_controls {
-            brush_opacity(ui, &mut brush_step, b, erasing);
+            brush_opacity(ui, &mut brush_step, b, showing_erase);
         }
         let auto_tip = "Keep the brush within areas like the color under its centre";
         let palette = theme::palette(ui.ctx());
@@ -3486,7 +3487,7 @@ impl Editor {
         ui.add_space(space::XXS);
         note(
             ui,
-            if erasing {
+            if showing_erase {
                 "Drag to erase. [ and ] size the brush; with Shift, its feather."
             } else {
                 "Drag to paint; hold Option/Alt to erase. [ and ] size the brush; with \
@@ -3496,9 +3497,10 @@ impl Editor {
     }
     /// Size and coverage for the active brush preset, next to the photo.
     pub(in crate::app) fn mask_brush_controls(&mut self, ui: &mut egui::Ui) {
+        let alt = ui.input(|i| i.modifiers.alt);
         let tool = &mut self.view.masking;
-        let erasing = tool.brush == ERASE;
-        let brush = &mut tool.brushes[tool.brush];
+        let erasing = tool.brush == ERASE || alt;
+        let brush = &mut tool.brushes[if erasing { ERASE } else { tool.brush }];
         let _no_peek = widgets::PeekScope::forbid(ui);
         let mut step = crate::app::develop::step_name::StepName::default();
         let height = widgets::SLIDER_GAP + widgets::SLIDER_ROW;
