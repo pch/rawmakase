@@ -870,3 +870,43 @@ fn a_long_diagonal_scratch_is_healed_in_bounded_pieces() {
         "a healed pixel {worst:.3} from its clean value"
     );
 }
+
+/// A dense cluster of scratches, dilated into one solid region larger than a whole
+/// region's window, is healed in pieces that each reach the clean film around it:
+/// no piece is filled from nothing (black), and every pixel meets the film's level.
+#[test]
+fn a_dense_cluster_healed_in_pieces_meets_the_film_around_it() {
+    let (w, h) = (700, 700);
+    let block = 200..500;
+    let inside = |i: usize| block.contains(&(i % w)) && block.contains(&(i / w));
+    let defects: Vec<bool> = (0..w * h).map(inside).collect();
+    let film = vec![true; w * h];
+    let mut pixels: Vec<[f32; 3]> = (0..w * h)
+        .map(|i| match inside(i) && i % w % 7 < 3 {
+            true => [0.35; 3],
+            false => [0.7; 3],
+        })
+        .collect();
+    let regions = mask::components(&defects, w, h);
+    assert_eq!(regions.len(), 1);
+    let counts = repair::heal(
+        &mut pixels,
+        w,
+        &defects,
+        &film,
+        &regions,
+        repair::Space::Own,
+        Cancel::NEVER,
+    )
+    .unwrap();
+    assert_eq!(counts.unhealed, 0);
+    assert!(counts.largest_window <= 640 * 640, "{counts:?}");
+    let worst = (0..w * h)
+        .filter(|i| inside(*i))
+        .map(|i| (pixels[i][0] / 0.7 - 1.).abs())
+        .fold(0f32, f32::max);
+    assert!(
+        worst < 0.05,
+        "a healed pixel {worst:.3} from the film's level"
+    );
+}

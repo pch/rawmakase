@@ -7,7 +7,8 @@
 //! A region whose window would be large (a long diagonal hair or scratch, whose
 //! bounding box may be most of the photo) is healed in pieces, each with the film
 //! around it: memory and the time between cancellation checks stay those of a
-//! piece, however long the region.
+//! piece, however long the region. A piece's window reaches clean film on every
+//! side, as a whole region's does, so the membrane always has a boundary to meet.
 //!
 //! Every value is healed in `space`'s terms: a rendered file's pseudo-scene goes back
 //! to the file's linear values first, where a log-domain repair means what it does
@@ -31,8 +32,11 @@ const MAX_WINDOW: usize = 256 * 256;
 const PIECE: usize = 128;
 /// The film a piece is healed with on each side: the region goes on past it, so its
 /// cut is kept this far from the pixels the piece writes (the membrane takes the
-/// window's edge as mirrored).
+/// window's edge as mirrored). Where the region is solid (a dense cluster of
+/// scratches dilated into one), it grows by as much again until clean film is in
+/// reach on every side, up to [`MAX_MARGIN`].
 const MARGIN: usize = 16;
+const MAX_MARGIN: usize = 256;
 
 /// A region's healed pixels, as (index, value), and whether a donor gave their
 /// texture.
@@ -68,6 +72,9 @@ impl Space {
 pub(super) struct Counts {
     pub(super) donor: usize,
     pub(super) diffused: usize,
+    /// Pixels left as scanned: those of a piece whose window found no clean film
+    /// within [`MAX_MARGIN`], which the membrane would fill with nothing to meet.
+    pub(super) unhealed: usize,
     /// The most pixels one window held, which bounds what a heal holds at once
     /// with the number of threads healing.
     #[cfg(test)]
@@ -93,12 +100,19 @@ impl Piece<'_> {
     }
 }
 
-/// `regions` (the `index`-th of an image `width` × `height`) as the pieces they
-/// are healed in: whole when its window is at most [`MAX_WINDOW`], else the cells
-/// of a [`PIECE`]-square grid over its bounds that hold any of it, each with
-/// [`MARGIN`] around it.
-fn pieces(regions: &[Component], width: usize, height: usize) -> Vec<Piece<'_>> {
+/// `regions` (of `mask`, `width` × `height`) as the pieces they are healed in:
+/// whole when its window is at most [`MAX_WINDOW`], else the cells of a
+/// [`PIECE`]-square grid over its bounds that hold any of it, each with the film
+/// [`margin`] finds around it. A cell with no clean film within reach is left out,
+/// and its pixels counted as the second value.
+fn pieces<'a>(
+    regions: &'a [Component],
+    mask: &[bool],
+    width: usize,
+    height: usize,
+) -> (Vec<Piece<'a>>, usize) {
     let mut out = Vec::new();
+    let mut unhealed = 0;
     for (index, region) in regions.iter().enumerate() {
         let whole = Piece {
             region: index,
@@ -117,7 +131,7 @@ fn pieces(regions: &[Component], width: usize, height: usize) -> Vec<Piece<'_>> 
             let cell = ((i / width - by0) / PIECE, (i % width - bx0) / PIECE);
             cells.entry(cell).or_default().push(*i);
         }
-        out.extend(cells.into_values().map(|pixels| {
+        for pixels in cells.into_values() {
             let mut bounds = [usize::MAX, usize::MAX, 0, 0];
             for i in &pixels {
                 let (x, y) = (i % width, i / width);
@@ -128,15 +142,51 @@ fn pieces(regions: &[Component], width: usize, height: usize) -> Vec<Piece<'_>> 
                     bounds[3].max(y + 1),
                 ];
             }
-            Piece {
-                region: index,
-                pixels: pixels.into(),
-                bounds,
-                pad: MARGIN,
+            match margin(bounds, mask, width, height) {
+                Some(pad) => out.push(Piece {
+                    region: index,
+                    pixels: pixels.into(),
+                    bounds,
+                    pad,
+                }),
+                None => unhealed += pixels.len(),
             }
-        }));
+        }
     }
-    out
+    (out, unhealed)
+}
+
+/// The film a piece with `bounds` is healed with on each side: [`MARGIN`], grown by
+/// as much again until each side of its window holds clean film (or the image ends
+/// there), up to [`MAX_MARGIN`], where clean film on some side will do. `None` when
+/// the window then holds no clean film at all: the membrane would fill it from
+/// nothing.
+fn margin(bounds: [usize; 4], mask: &[bool], width: usize, height: usize) -> Option<usize> {
+    let [bx0, by0, bx1, by1] = bounds;
+    let mut pad = MARGIN;
+    loop {
+        let (x0, y0) = (bx0.saturating_sub(pad), by0.saturating_sub(pad));
+        let (x1, y1) = ((bx1 + pad).min(width), (by1 + pad).min(height));
+        // Each side's strip of the window beyond the piece: `None` where the image
+        // ends, else whether it holds clean film.
+        let clean = |xs: std::ops::Range<usize>, ys: std::ops::Range<usize>| {
+            (!xs.is_empty() && !ys.is_empty())
+                .then(|| ys.clone().any(|y| xs.clone().any(|x| !mask[y * width + x])))
+        };
+        let sides = [
+            clean(x0..bx0, y0..y1),
+            clean(bx1..x1, y0..y1),
+            clean(x0..x1, y0..by0),
+            clean(x0..x1, by1..y1),
+        ];
+        if sides.iter().all(|s| *s != Some(false)) {
+            return Some(pad);
+        }
+        if pad >= MAX_MARGIN {
+            return sides.contains(&Some(true)).then_some(pad);
+        }
+        pad += MARGIN;
+    }
 }
 
 /// `pixels` (`width` wide) with every one of `regions` healed: only pixels of the
@@ -154,17 +204,34 @@ pub(super) fn heal(
 ) -> Result<Counts> {
     let height = pixels.len() / width.max(1);
     let source: &[[f32; 3]] = pixels;
-    let pieces = pieces(regions, width, height);
-    let patches: Vec<Result<Patch>> = pieces
+    let (pieces, unhealed) = pieces(regions, mask, width, height);
+    let heal_one = |piece: &Piece| -> Result<Patch> {
+        cancel.check("Render superseded")?;
+        Ok(heal_piece(source, width, height, mask, film, piece, space))
+    };
+    // Pieces whose margin grew are healed one at a time, so only one window that
+    // large is held at once; the others, as many as there are threads.
+    let large = |piece: &&Piece| {
+        let [_, _, w, h] = piece.window(width, height);
+        w * h > MAX_WINDOW
+    };
+    let small: Vec<Result<Patch>> = pieces
         .par_iter()
-        .map(|piece| {
-            cancel.check("Render superseded")?;
-            Ok(heal_piece(source, width, height, mask, film, piece, space))
-        })
+        .filter(|p| !large(p))
+        .map(heal_one)
         .collect();
+    let mut large_patches = Vec::new();
+    for piece in pieces.iter().filter(large) {
+        large_patches.push(heal_one(piece)?);
+    }
     let mut donors = vec![false; regions.len()];
-    let mut writes = Vec::with_capacity(patches.len());
-    for (piece, patch) in pieces.iter().zip(patches) {
+    let mut writes = Vec::with_capacity(pieces.len());
+    let ordered = pieces
+        .iter()
+        .filter(|p| !large(p))
+        .chain(pieces.iter().filter(large));
+    let patches = small.into_iter().chain(large_patches.into_iter().map(Ok));
+    for (piece, patch) in ordered.zip(patches) {
         let (values, donor) = patch?;
         donors[piece.region] |= donor;
         writes.push(values);
@@ -173,6 +240,7 @@ pub(super) fn heal(
     let counts = Counts {
         donor,
         diffused: regions.len() - donor,
+        unhealed,
         #[cfg(test)]
         largest_window: pieces
             .iter()

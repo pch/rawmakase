@@ -270,7 +270,7 @@ fn heal(
                 (centre, radius)
             })
             .collect(),
-        pixels: regions.iter().map(|r| r.pixels.len()).sum(),
+        pixels: regions.iter().map(|r| r.pixels.len()).sum::<usize>() - counts.unhealed,
         from_donor: counts.donor,
         diffused: counts.diffused,
         refused: None,
