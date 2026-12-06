@@ -238,9 +238,25 @@ fn heal(
         space,
         cancel,
     )?;
-    let mut image = recovered.as_ref().clone();
-    image.recovered = Default::default();
-    image.pixels = pixels.into();
+    // Built from its parts, not cloned from `recovered`, whose pixels would be copied
+    // only to be replaced. Shared, as a rendered file's are (`quality::with_recovered`):
+    // a render of it, a range sample's on the interface's thread among them, takes it
+    // as its own recovered image without copying it. Healed already, it keeps no
+    // plane to heal from again.
+    let mut pixels: crate::camera_data::Pixels = pixels.into();
+    pixels.share();
+    let image = CameraImage {
+        width: recovered.width,
+        height: recovered.height,
+        recovered: Default::default(),
+        pixels,
+        metadata: recovered.metadata.clone(),
+        fast: recovered.fast,
+        scale_factor: recovered.scale_factor,
+        scale_clipped: recovered.scale_clipped,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    };
     let frame = ImageFrame::new(recovered);
     let long = frame.long_edge().max(1.);
     let found = Found {

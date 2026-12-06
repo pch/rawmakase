@@ -767,3 +767,49 @@ fn a_selection_model_is_given_the_healed_scan() {
     assert!(dusty < 0.9, "the dust shows with the removal off ({dusty})");
     assert!((healed - 1.).abs() < 0.04, "healed to {healed}");
 }
+
+/// The healed image holds its pixels as a buffer a render's recovered image shares
+/// rather than copies (a rendered file's recovered image is the file itself), and
+/// no plane: rendering it, as a range sample does on the interface's thread, makes
+/// no second full-size copy and never heals it again.
+#[test]
+fn the_healed_image_shares_its_pixels_and_has_no_plane() {
+    let film = Film::default();
+    let photo = film.photo(&[Mark::Speck([100, 80], 4, 0.2)], Plane::Own);
+    let healed = cleaned(&recovered(&photo), &ON, Cancel::NEVER).unwrap();
+    assert!(
+        healed.infrared.plane().is_none(),
+        "the healed image keeps the plane"
+    );
+    let its_recovered = crate::develop::quality::recovered(&healed, Cancel::NEVER).unwrap();
+    assert!(
+        its_recovered.pixels.shares_buffer(&healed.pixels),
+        "a render of the healed image copies its pixels"
+    );
+}
+
+/// An Object mask's selection on a small part of a scan is rendered from the
+/// full-size photo around it, healed as the edit asks.
+#[test]
+fn an_object_masks_crop_is_given_the_healed_scan() {
+    let (photo, on, off) = large_speckled();
+    let input = |r: &Recipe| {
+        let (rendered, crop) = crate::develop::masks::selection_input_region(
+            &photo,
+            r,
+            crate::develop::masks::SelectionFocus::Viewport([0.45, 0.45, 0.55, 0.55]),
+            Cancel::NEVER,
+        )
+        .unwrap();
+        assert!(crop.is_some(), "rendered whole");
+        rendered
+    };
+    let (healed, dusty) = (input(&on), input(&off));
+    let (w, h) = (healed.width as usize, healed.height as usize);
+    let (healed, dusty) = (
+        darkness(&healed, w / 2, h / 2, w / 10),
+        darkness(&dusty, w / 2, h / 2, w / 10),
+    );
+    assert!(dusty < 0.9, "the dust shows with the removal off ({dusty})");
+    assert!((healed - 1.).abs() < 0.04, "healed to {healed}");
+}
