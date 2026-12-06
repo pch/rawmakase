@@ -45,6 +45,8 @@ pub(crate) struct Editor {
     presentation: crate::app::shell::presentation::Presentation,
     /// Reads the window's display's HDR headroom.
     headroom: crate::app::shell::display::HeadroomReader,
+    #[cfg(target_os = "linux")]
+    tablet: Option<crate::window_platform::tablet::Tablet>,
     /// Auto Sync's steps waiting to go to the other selected photos, and its batch.
     auto_sync: crate::app::develop::auto_sync::AutoSync,
     /// The Point Curve menu's saved curves and its Save window.
@@ -254,6 +256,10 @@ impl Editor {
             cc.wgpu_render_state.clone(),
             libraries,
         );
+        #[cfg(target_os = "linux")]
+        {
+            editor.tablet = crate::window_platform::tablet::Tablet::from_window(cc);
+        }
         editor.core.controls = crate::app::shell::automation::Hub::start(editor.core.wake.clone());
         editor.core.keymap = crate::app::shell::keymap::file::KeymapFile::load(
             crate::app::shell::keymap::file::KeymapFile::path_in_data_dir(),
@@ -549,6 +555,8 @@ impl Editor {
                 ),
             presentation: crate::app::shell::presentation::Presentation::new(render_state),
             headroom: Default::default(),
+            #[cfg(target_os = "linux")]
+            tablet: None,
             auto_sync: Default::default(),
             curves: Default::default(),
             profile_manager: None,
@@ -846,6 +854,10 @@ impl eframe::App for Editor {
         );
     }
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        #[cfg(target_os = "linux")]
+        if let Some(tablet) = &self.tablet {
+            tablet.add_input(ctx, raw_input);
+        }
         crate::app::shell::workspace::clipboard_shortcut_keys(ctx, raw_input);
         self.slider_key_input(ctx, raw_input);
         #[cfg(target_os = "macos")]
@@ -853,6 +865,8 @@ impl eframe::App for Editor {
     }
     // fastframe-titlebar turns on eframe's glow feature, which adds the context.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        #[cfg(target_os = "linux")]
+        drop(self.tablet.take());
         #[cfg(target_os = "macos")]
         if self.native_menu {
             crate::window_platform::menu::clear();
