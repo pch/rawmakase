@@ -2828,6 +2828,7 @@ fn a_mouse_wheel_over_the_filmstrip_scrolls_it_sideways() -> Result<()> {
             .collect::<Vec<_>>(),
     )?;
     let ctx = egui::Context::default();
+    let _editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200., 800.));
     let over_strip = egui::Event::PointerMoved(egui::Pos2::new(600., 780.));
     let wheel = |unit, delta| egui::Event::MouseWheel {
@@ -2865,19 +2866,18 @@ fn a_mouse_wheel_over_the_filmstrip_scrolls_it_sideways() -> Result<()> {
         egui::scroll_area::State::load(&ctx, strip.get().unwrap()).map_or(0., |s| s.offset.x)
     };
     assert_eq!(frames(&mut library, vec![over_strip]), 0.);
-    // The regular mouse wheel is routed sideways over the filmstrip.
+    // A vertical wheel notch moves sideways in the filmstrip.
     let on = frames(
         &mut library,
         vec![wheel(egui::MouseWheelUnit::Line, Vec2::new(0., -1.))],
     );
     assert!((on - 80.).abs() < 1., "one notch scrolled {on} points");
-    // High-resolution horizontal input uses the same multiplier.
     let back = frames(
         &mut library,
         vec![wheel(egui::MouseWheelUnit::Point, Vec2::new(18., 0.))],
     );
     assert!(
-        (on - back - 36.).abs() < 1.,
+        (on - back - 18.).abs() < 1.,
         "pan moved {} points",
         on - back
     );
@@ -2885,96 +2885,50 @@ fn a_mouse_wheel_over_the_filmstrip_scrolls_it_sideways() -> Result<()> {
 }
 
 #[test]
-fn the_metadata_strip_doubles_horizontal_travel() -> Result<()> {
-    use super::facets::Attribute;
-
-    let (_directory, mut library) = library_of(&["a.RAF"])?;
-    library.ui.metadata_bar.open = true;
-    let ctx = egui::Context::default();
-    let mut time = 0.;
-    // A narrow view makes the four columns overflow horizontally.
-    let mut frame = |events| {
-        time += 1. / 60.;
-        let mut out = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    Vec2::new(580., 280.),
-                )),
-                time: Some(time),
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                egui::CentralPanel::default().show(ui, |ui| library.metadata_strip(ui));
-            },
-        );
-        out.textures_delta.clear();
-        out.shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                egui::Shape::Text(t) if t.galley.text() == Attribute::Lens.name() => Some(t.pos.x),
-                _ => None,
-            })
-            .unwrap()
-    };
-    frame(vec![]);
-    let start = frame(vec![egui::Event::PointerMoved(egui::Pos2::new(270., 55.))]);
-    frame(vec![egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Point,
-        delta: Vec2::new(-18., 0.),
-        phase: egui::TouchPhase::Move,
-        modifiers: egui::Modifiers::NONE,
-    }]);
-    let end = (0..45).fold(start, |_, _| frame(vec![]));
-    let travel = start - end;
-    assert!(
-        (travel - 36.).abs() < 1.,
-        "metadata scrolled {travel} points"
-    );
-    Ok(())
-}
-
-#[test]
-fn one_vertical_wheel_notch_moves_the_library_grid_eighty_points() -> Result<()> {
+fn the_library_grid_scrolls_eighty_points_per_line_and_preserves_point_input() -> Result<()> {
     let names: Vec<_> = (0..60).map(|n| format!("{n:02}.RAF")).collect();
     let names: Vec<_> = names.iter().map(String::as_str).collect();
-    let (_directory, mut library) = library_of(&names)?;
-    let ctx = egui::Context::default();
+    let (_directory, mut editor, _) = crate::app::testing::editor_with_catalog(&names)?;
+    let ctx = editor.context.clone();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000., 700.));
     let mut time = 0.;
-    let mut frame = |events| {
-        time += 1. / 60.;
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    Vec2::new(1000., 700.),
-                )),
-                events,
-                time: Some(time),
-                ..Default::default()
-            },
-            |ui| {
-                library.grid(ui, &mut Default::default(), true, None, Default::default());
-            },
-        );
-        output.textures_delta.clear();
-        library.ui.grid_offset
+    let mut frames = |events: Vec<egui::Event>| {
+        let mut events = Some(events);
+        for _ in 0..30 {
+            time += 1. / 30.;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    events: events.take().unwrap_or_default(),
+                    ..Default::default()
+                },
+                |ui| editor.draw(ui),
+            );
+            out.textures_delta.clear();
+        }
+        editor.library_ui.as_ref().unwrap().grid_offset
     };
-    frame(vec![]);
-    let start = frame(vec![egui::Event::PointerMoved(egui::Pos2::new(500., 300.))]);
-    frame(vec![egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Line,
-        delta: Vec2::new(0., -1.),
-        phase: egui::TouchPhase::Move,
-        modifiers: egui::Modifiers::NONE,
-    }]);
-    let end = (0..45).fold(start, |_, _| frame(vec![]));
-    let travel = end - start;
-    assert!((travel - 80.).abs() < 1., "grid scrolled {travel} points");
+    let mut offset = frames(vec![egui::Event::PointerMoved(egui::Pos2::new(500., 300.))]);
+    for (unit, delta, expected) in [
+        (egui::MouseWheelUnit::Line, -1., 80.),
+        (egui::MouseWheelUnit::Point, -18., 18.),
+    ] {
+        let next = frames(vec![egui::Event::MouseWheel {
+            unit,
+            delta: Vec2::new(0., delta),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let travel = next - offset;
+        assert!(
+            (travel - expected).abs() < 1.,
+            "{unit:?} scrolled {travel} points"
+        );
+        offset = next;
+    }
     Ok(())
 }
-
 #[test]
 fn the_filmstrip_follows_a_change_made_after_it_was_drawn() -> Result<()> {
     let (_directory, mut library) = library_of(&["a.RAF", "b.RAF"])?;

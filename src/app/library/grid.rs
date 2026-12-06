@@ -3,7 +3,6 @@ use super::Action;
 use super::cell::{self, photo_cell};
 use crate::app::ui::design::{self, Tone, inset, space, text};
 use crate::app::ui::theme;
-use crate::app::ui::widgets::vertical_scroll;
 use crate::catalog::{Photo, PhotoId};
 use eframe::egui::{self, Vec2};
 
@@ -124,7 +123,9 @@ impl<
         let mut metadata_edit = None;
         let spacing = ui.spacing().item_spacing;
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        let mut scroll = vertical_scroll().id_salt("library-grid").auto_shrink(false);
+        let mut scroll = egui::ScrollArea::vertical()
+            .id_salt("library-grid")
+            .auto_shrink(false);
         // A re-sort moved the selected photo: scroll by the rows it moved.
         if drawn != self.ui.cell_style {
             self.ui.grid_kinetic.stop();

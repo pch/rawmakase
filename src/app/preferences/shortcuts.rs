@@ -19,7 +19,6 @@ use crate::app::ui::design::{Tone, radius, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::search_field;
-use crate::app::ui::widgets::vertical_scroll;
 use eframe::egui::{self, Pos2, Rect, Sense, Stroke, Vec2};
 
 /// What the page keeps between frames.
@@ -383,7 +382,7 @@ impl Editor {
         let refused = self.preferences.shortcuts.refused.clone();
         let unknown = self.core.keymap.unknown().to_vec();
         let skipped = self.core.keymap.skipped().to_vec();
-        vertical_scroll()
+        egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
                 cards(ui, |ui| {

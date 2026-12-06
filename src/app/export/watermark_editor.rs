@@ -7,7 +7,6 @@ use crate::app::shell::dialogs::DialogPurpose;
 use crate::app::shell::host::{DialogId, FileFilter, HostRequest};
 use crate::app::ui::design::{Tone, button, radius, size, space, text};
 use crate::app::ui::theme;
-use crate::app::ui::widgets::vertical_scroll;
 use crate::app::ui::widgets::{modal_frame, primary_button};
 use crate::rendered::unit_to_u8;
 use crate::watermark::{self, Align, Anchor, Size, Style, Watermark};
@@ -121,7 +120,7 @@ impl Editor {
                     rect.right_bottom() - Vec2::new(24., 72.),
                 );
                 let mut content = ui.new_child(egui::UiBuilder::new().max_rect(panel));
-                vertical_scroll()
+                egui::ScrollArea::vertical()
                     .auto_shrink(false)
                     .show(&mut content, |ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(space::M, space::S);

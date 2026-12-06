@@ -33,7 +33,6 @@ use crate::app::export::naming::menu::{self, Choice};
 use crate::app::export::naming::presets::{Library, Preset};
 use crate::app::export::naming::read::{self as name_read, NameRead, Reads, Status, ToRead};
 use crate::app::ui::design::{self, Tone, button, inset, space, text};
-use crate::app::ui::widgets::vertical_scroll;
 use crate::app::{Editor, ui::widgets};
 use crate::catalog::file_ops::{self, FileOp, Plan, RenameOrder, Skip};
 use crate::catalog::{CatalogLocation, PhotoId, RootId};
@@ -914,7 +913,7 @@ impl Editor {
                         }
                     };
                     if r.order.photos().len() > 1 {
-                        vertical_scroll().max_height(260.).show(ui, rows);
+                        egui::ScrollArea::vertical().max_height(260.).show(ui, rows);
                         ui.add_space(space::XS);
                         ui.label(
                             egui::RichText::new(

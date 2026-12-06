@@ -206,7 +206,7 @@ impl<
                 });
                 ui.add_space(space::S);
                 let mut change = None;
-                crate::app::ui::widgets::vertical_scroll()
+                egui::ScrollArea::vertical()
                     .max_height(360.)
                     .show(ui, |ui| {
                         group_rows(

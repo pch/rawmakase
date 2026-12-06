@@ -7,7 +7,6 @@ use super::{Editor, Scope};
 use crate::app::ui::design::{Tone, radius, size, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets;
-use crate::app::ui::widgets::vertical_scroll;
 use crate::export_settings::ExportSettings;
 use eframe::egui;
 use std::collections::{BTreeSet, VecDeque};
@@ -206,7 +205,7 @@ impl Editor {
             buttons.top()
         };
         let list_height = list_bottom - space::M - ui.cursor().top();
-        vertical_scroll()
+        egui::ScrollArea::vertical()
             .id_salt("export-presets")
             .max_height(list_height)
             .min_scrolled_height(list_height)

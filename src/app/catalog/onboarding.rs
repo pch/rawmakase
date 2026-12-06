@@ -341,7 +341,7 @@ impl Editor {
         let area = egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::palette(ui.ctx()).tone(Tone::WINDOW)))
             .show(ui, |ui| {
-                crate::app::ui::widgets::vertical_scroll()
+                egui::ScrollArea::vertical()
                     .auto_shrink(false)
                     .show(ui, |ui| {
                         let width = (ui.available_width() - 48.).min(640.);

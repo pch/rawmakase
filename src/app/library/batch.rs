@@ -8,7 +8,6 @@ use crate::app::develop::state::PresetBrowser;
 use crate::app::library::sync::{BatchChange, BatchPreset, BatchStage};
 use crate::app::ui::design::{self, Tone, inset, space, text};
 use crate::app::ui::theme;
-use crate::app::ui::widgets::vertical_scroll;
 use eframe::egui::{self, Vec2};
 use std::time::Duration;
 
@@ -121,7 +120,7 @@ fn preset_chooser(ui: &mut egui::Ui, presets: &mut PresetBrowser) -> Option<usiz
     );
     let favorites: Vec<(usize, String)> = favorites.into_iter().flat_map(|g| g.presets).collect();
     let mut clicked = None;
-    vertical_scroll()
+    egui::ScrollArea::vertical()
         .id_salt("preset-chooser")
         .max_height(360.)
         .show(ui, |ui| {

@@ -11,7 +11,6 @@ use crate::app::Editor;
 use crate::app::ui::design::{self, Tone, button, inset, radius, space, text};
 use crate::app::ui::icons::Icon;
 use crate::app::ui::theme;
-use crate::app::ui::widgets::vertical_scroll;
 use crate::app::worker::Event;
 use crate::catalog::folder_sync::{
     Accepted, Applied, PlanKind, SyncPlan, SyncScope, find_on_disk, scan,
@@ -703,7 +702,7 @@ impl Editor {
                         );
                     });
                 separator(ui, &palette);
-                vertical_scroll()
+                egui::ScrollArea::vertical()
                     .max_height((ctx.content_rect().height() - 220.).max(240.))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {

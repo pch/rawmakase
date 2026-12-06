@@ -30,7 +30,6 @@ use crate::app::shell::dialogs::DialogPurpose;
 use crate::app::shell::host::HostRequest;
 use crate::app::ui::design::{self, Tone, button, inset, radius, size, space, text};
 use crate::app::ui::icons::{self, Icon};
-use crate::app::ui::widgets::vertical_scroll;
 use crate::app::ui::widgets::{self, plural, pretty_path};
 use crate::catalog::file_ops::{
     self, DateFolders, Duplicate, ExtensionCase, ImportMetadata, ImportOutcome, ImportPlan,
@@ -1181,7 +1180,7 @@ fn draw(
             |ui| {
                 ui.set_width(SETTINGS_WIDTH);
                 ui.set_height(body);
-                vertical_scroll()
+                egui::ScrollArea::vertical()
                     .id_salt("import-settings")
                     .max_height(body)
                     .auto_shrink([false, false])
@@ -1365,7 +1364,7 @@ fn photos_section(
                 });
                 return;
             }
-            vertical_scroll()
+            egui::ScrollArea::vertical()
                 .id_salt("import-grid")
                 .max_height(inner.y)
                 .auto_shrink([false, false])
@@ -1856,7 +1855,7 @@ fn preview_section(
         path.strip_prefix(&destination)
             .map_or_else(|_| pretty_path(path), |p| p.display().to_string())
     };
-    vertical_scroll()
+    egui::ScrollArea::vertical()
         .id_salt("import-preview")
         .max_height((ui.available_height() - FIELD).max(0.))
         .auto_shrink([false, true])

@@ -11,7 +11,6 @@ use super::rows::{
 };
 use crate::app::ui::design::{size, space, text};
 use crate::app::ui::theme;
-use crate::app::ui::widgets::vertical_scroll;
 use crate::catalog::PhotoId;
 use crate::metadata::{Descriptive, Keyword, Location, TextField, Value};
 use eframe::egui::{self, Vec2};
@@ -649,7 +648,7 @@ fn text_row(
     let response = crate::app::ui::widgets::named(
         if multiline {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field));
-            vertical_scroll()
+            egui::ScrollArea::vertical()
                 .id_salt(("metadata-field", key))
                 .max_height(field.height())
                 .show(&mut child, |ui| {

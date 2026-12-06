@@ -3,7 +3,6 @@ use super::Action;
 use super::rows::{ROW, caption_at, paint_truncated, value_at};
 use crate::app::ui::design::{Tone, space};
 use crate::app::ui::theme;
-use crate::app::ui::widgets::vertical_scroll;
 use crate::app::ui::widgets::{HeaderButton, section, section_with};
 use crate::catalog::{Photo, PhotoId};
 use crate::metadata::PhotoInfo;
@@ -30,7 +29,7 @@ impl<
             .as_ref()
             .and_then(|p| self.editable_preview(p.id))
             .map(super::cell::CopyState::of);
-        vertical_scroll()
+        egui::ScrollArea::vertical()
             .id_salt("library-info")
             .auto_shrink(false)
             .show(ui, |ui| {

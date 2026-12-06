@@ -9,7 +9,6 @@ pub(in crate::app) use super::messages_state::{
 };
 use crate::app::ui::design::{Tone, radius, space, text};
 use crate::app::ui::theme;
-use crate::app::ui::widgets::vertical_scroll;
 use eframe::egui::{self, Color32, Rect, Stroke, Vec2};
 
 /// The running line's share of its track, and its seconds per sweep.
@@ -194,7 +193,7 @@ impl MessagesUi {
                         ui.set_width(OPEN_WIDTH);
                         // Its own state per list, none from a longer or shorter one.
                         let listed: Vec<u64> = messages.entries().iter().map(|c| c.id).collect();
-                        vertical_scroll()
+                        egui::ScrollArea::vertical()
                             .id_salt(("messages-open", listed))
                             .max_height(OPEN_HEIGHT)
                             .auto_shrink([false, true])

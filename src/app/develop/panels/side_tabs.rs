@@ -11,7 +11,6 @@ use crate::app::shell::panels::{DevelopTab, PanelChange, WorkspacePanel};
 use crate::app::ui::design::{Tone, radius, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
-use crate::app::ui::widgets::vertical_scroll;
 use crate::app::ui::widgets::{SectionGroup, SectionSide};
 use eframe::egui::{self, Pos2, Rect, Sense, Vec2};
 
@@ -218,7 +217,7 @@ impl Editor {
                 // the rail then scrolls, without a bar it is too narrow for.
                 let rows = 1 + DRAWER_TOOLS.len() + self.rail_generators().len() + TABS.len();
                 let height = 24. + 36. * rows as f32 + 32.;
-                vertical_scroll()
+                egui::ScrollArea::vertical()
                     .id_salt("develop-rail-scroll")
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .auto_shrink([false; 2])
@@ -365,7 +364,7 @@ impl Editor {
             return;
         }
         ui.spacing_mut().item_spacing.y = 0.;
-        vertical_scroll()
+        egui::ScrollArea::vertical()
             .id_salt("history-list")
             .auto_shrink([false; 2])
             .show(ui, |ui| {

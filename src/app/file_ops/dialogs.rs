@@ -8,7 +8,6 @@
 //! keep as it is, or add (a folder made).
 use super::{State, Verb};
 use crate::app::ui::design::{self, Tone, button, inset, space, text};
-use crate::app::ui::widgets::vertical_scroll;
 use crate::app::{Editor, ui::widgets};
 use crate::catalog::file_ops::{
     self, FileOp, ItemOutcome, ItemResult, OperationId, Outcome, Recovery, Resolution, Unfinished,
@@ -171,7 +170,7 @@ impl Editor {
                         .desired_width(f32::INFINITY),
                 );
                 ui.add_space(space::S);
-                vertical_scroll()
+                egui::ScrollArea::vertical()
                     .max_height(320.)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
@@ -533,7 +532,7 @@ impl Editor {
                     .color(palette.tone(Tone::SECONDARY)),
                 );
                 ui.add_space(space::L);
-                vertical_scroll()
+                egui::ScrollArea::vertical()
                     .max_height(380.)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {

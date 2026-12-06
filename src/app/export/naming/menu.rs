@@ -3,7 +3,6 @@
 //! user's saved ones, the template made in the editor, and Edit… to make
 //! one.
 use super::presets::{Library, Preset};
-use crate::app::ui::widgets::Dropdown;
 use crate::export_settings::{BUILTIN, IMPORT_BUILTIN, Naming};
 use eframe::egui;
 
@@ -23,7 +22,7 @@ pub(in crate::app) enum Choice {
 /// templates too.
 pub(in crate::app) fn combo(
     ui: &mut egui::Ui,
-    combo: Dropdown,
+    combo: egui::ComboBox,
     name: &str,
     naming: Naming,
     custom: Option<&str>,
