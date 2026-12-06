@@ -322,10 +322,12 @@ winit = { git = "https://github.com/crmne/winit", rev = "dc09323e032a405a8a165ae
 [profile.release]
 lto = "thin"
 
-# Compact WebAssembly release profile for `crates/rawmakase-wasm` (`scripts/build-wasm.sh`).
+# Fast WebAssembly release profile for `crates/rawmakase-wasm` (`scripts/build-wasm.sh`).
+# Uses opt-level = 3 (with +simd128 in build-wasm.sh) so single-threaded WASM
+# RAW decoding and CPU fallback rendering stay interactive; Brotli absorbs the size delta.
 [profile.wasm-release]
 inherits = "release"
-opt-level = "z"
+opt-level = 3
 lto = true
 codegen-units = 1
 strip = "symbols"

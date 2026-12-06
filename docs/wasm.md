@@ -29,7 +29,7 @@ inside a standard ES-module Web Worker with **no** `SharedArrayBuffer` and
 ```
 
 By default this builds `crates/rawmakase-wasm` with the `wasm-release` profile
-(opt-level `z`, LTO, panic `abort`, WebGPU enabled with automatic CPU fallback)
+(opt-level `3`, `+simd128`, LTO, panic `abort`, WebGPU enabled with automatic CPU fallback)
 and writes the bundle into `target/wasm-pkg/` (or the path passed as
 `output-dir`):
 
@@ -72,7 +72,7 @@ returned as `Uint8Array` / `JsValue` frame objects.
 | `set_params(patchJson)` | Applies an incremental Develop parameter patch (WB, Basic, Tone Curve, HSL, Color Grading, Presence, Grain, Vignette, Auto WB/Tone) with drag-coalesced history. |
 | `undo()` / `redo()` / `reset()` | Navigates the edit history stack or resets edits to RAW defaults. |
 | `render_preview(maxEdge)` *(async)* | Renders the current edit via WebGPU (or CPU fallback), returning `{ width, height, rgba, histogram, engine, renderMs }`. |
-| `render_original(maxEdge)` | Renders the unedited baseline for before/after comparison. |
+| `render_original(maxEdge)` *(async)* | Renders the unedited baseline via WebGPU (or CPU fallback) for before/after comparison. |
 | `export_jpeg(quality, maxEdge)` | Encodes the current edited image to JPEG bytes (`Uint8Array`). |
 
 ## Rendering backends

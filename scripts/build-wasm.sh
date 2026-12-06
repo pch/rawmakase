@@ -24,8 +24,9 @@ if ! command -v wasm-bindgen >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "==> Building rawmakase-wasm (wasm-release, wasm32-unknown-unknown, webgpu + cpu fallback)..."
-cargo build --target wasm32-unknown-unknown --profile wasm-release -p rawmakase-wasm
+echo "==> Building rawmakase-wasm (wasm-release, wasm32-unknown-unknown +simd128, webgpu + cpu fallback)..."
+RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+simd128" \
+  cargo build --target wasm32-unknown-unknown --profile wasm-release -p rawmakase-wasm
 
 WASM_IN="$REPO_ROOT/target/wasm32-unknown-unknown/wasm-release/rawmakase_wasm.wasm"
 mkdir -p "$OUT_DIR"
@@ -40,8 +41,8 @@ wasm-bindgen \
 WASM_OUT="$OUT_DIR/rawmakase_wasm_bg.wasm"
 JS_OUT="$OUT_DIR/rawmakase_wasm.js"
 if command -v wasm-opt >/dev/null 2>&1; then
-  echo "==> Optimizing with wasm-opt -Oz..."
-  wasm-opt -Oz "$WASM_OUT" -o "$WASM_OUT"
+  echo "==> Optimizing with wasm-opt -O3 --enable-simd..."
+  wasm-opt -O3 --enable-simd "$WASM_OUT" -o "$WASM_OUT"
 fi
 
 # Emit precompressed .gz and .br sidecars for static file servers (Rails/Rack/CDN)

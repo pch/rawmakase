@@ -182,6 +182,55 @@ pub(super) fn submitted(kept: &mut [Kept]) {
         k.written = true;
     }
 }
+
+/// Selects the S1 camera-color keep mode (`Keep::Run`, `Keep::Write`, `Keep::Read`)
+/// and buffer for `pixels`/`positions` under `params`, updating `kept` in place.
+pub(super) fn prepare_kept(
+    device: &wgpu::Device,
+    kept: &mut Vec<Kept>,
+    pixels: &wgpu::Buffer,
+    positions: &wgpu::Buffer,
+    params: &PixelParams,
+    n: u64,
+) -> (u32, Option<wgpu::Buffer>) {
+    for k in kept.iter_mut() {
+        k.pending = false;
+    }
+    match &params.color {
+        Some(recipe) if params.weights.is_empty() => {
+            let bytes = n * 12;
+            let entry = kept
+                .iter()
+                .position(|k| k.pixels == *pixels && k.positions == *positions)
+                .map(|i| kept.remove(i))
+                .filter(|k| k.color.size() >= bytes);
+            let step = Keep::step(entry.as_ref().map(|k| (k.recipe == *recipe, k.written)));
+            let color = match entry {
+                Some(k) => k.color,
+                None => device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Kept camera color"),
+                    size: bytes,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                }),
+            };
+            kept.insert(
+                0,
+                Kept {
+                    pixels: pixels.clone(),
+                    positions: positions.clone(),
+                    recipe: recipe.clone(),
+                    color: color.clone(),
+                    written: step == Keep::Read,
+                    pending: step == Keep::Write,
+                },
+            );
+            kept.truncate(KEPT);
+            (step as u32, Some(color))
+        }
+        _ => (0, None),
+    }
+}
 /// Map grids kept: a Fit, its draft and a 100% region share one per map base.
 const GRIDS: usize = 2;
 /// Uploaded sample sets kept, and their device memory budget.

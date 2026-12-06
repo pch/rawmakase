@@ -1,10 +1,10 @@
 //! `wasm-bindgen` bindings for a browser Web Worker host.
 use crate::params::ParamsPatch;
-use crate::session::{RenderedFrame, Session, pack_frame};
+use crate::session::{HistogramBins, RenderedFrame, Session};
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use rawmakase_cancel::Cancel;
 #[cfg(feature = "webgpu")]
-use rawmakase_engine::develop::gpu::webgpu::WebGpuProcessor;
+use rawmakase_engine::develop::gpu::webgpu::{WebGpuFrame, WebGpuProcessor};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
@@ -187,13 +187,12 @@ impl WasmEditor {
         if let Some(gpu) = &mut self.webgpu {
             let (image, recipe) = self.session.current_image_and_recipe().map_err(js_err)?;
             match gpu
-                .render_preview(image, recipe, max_edge, Cancel::NEVER)
+                .render_preview_rgba(image, recipe, max_edge, Cancel::NEVER)
                 .await
             {
-                Ok(Some(rendered)) => {
+                Ok(Some(gpu_frame)) => {
                     let elapsed = (now_ms() - start).max(0.);
-                    let frame = pack_frame(&rendered, "webgpu", elapsed);
-                    return frame_to_js(frame);
+                    return frame_to_js(webgpu_frame_to_rendered(gpu_frame, elapsed));
                 }
                 Ok(None) => {}
                 Err(_) => {
@@ -210,9 +209,30 @@ impl WasmEditor {
         })
     }
 
-    /// Renders the original untouched photo for Before/After comparison.
-    pub fn render_original(&mut self, max_edge: u32) -> Result<JsValue, JsValue> {
+    /// Renders the original untouched photo for Before/After comparison, using
+    /// WebGPU when available and falling back to CPU.
+    pub async fn render_original(&mut self, max_edge: u32) -> Result<JsValue, JsValue> {
         let start = now_ms();
+        #[cfg(feature = "webgpu")]
+        if let Some(gpu) = &mut self.webgpu {
+            let (image, base_recipe) = self
+                .session
+                .current_image_and_base_recipe()
+                .map_err(js_err)?;
+            match gpu
+                .render_preview_rgba(image, base_recipe, max_edge, Cancel::NEVER)
+                .await
+            {
+                Ok(Some(gpu_frame)) => {
+                    let elapsed = (now_ms() - start).max(0.);
+                    return frame_to_js(webgpu_frame_to_rendered(gpu_frame, elapsed));
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    self.webgpu = None;
+                }
+            }
+        }
         let frame = self
             .session
             .render_original_cpu(max_edge, 0.)
@@ -231,6 +251,23 @@ impl WasmEditor {
             .export_jpeg(quality, max_edge)
             .map_err(js_err)?;
         Ok(Uint8Array::from(bytes.as_slice()))
+    }
+}
+
+#[cfg(feature = "webgpu")]
+fn webgpu_frame_to_rendered(frame: WebGpuFrame, render_ms: f64) -> RenderedFrame {
+    RenderedFrame {
+        width: frame.width,
+        height: frame.height,
+        rgba: frame.rgba,
+        histogram: HistogramBins {
+            r: frame.histogram_r,
+            g: frame.histogram_g,
+            b: frame.histogram_b,
+            luma: frame.histogram_luma,
+        },
+        engine: "webgpu",
+        render_ms,
     }
 }
 

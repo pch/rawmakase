@@ -595,6 +595,16 @@ impl Session {
         Ok((&photo.image, &photo.recipe))
     }
 
+    /// Access to the currently open image and untouched base recipe (for WebGPU Before/After).
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn current_image_and_base_recipe(&self) -> Result<(&CameraImage, &Recipe)> {
+        let photo = self
+            .photo
+            .as_ref()
+            .ok_or_else(|| anyhow!("No photo is open"))?;
+        Ok((&photo.image, &photo.base_recipe))
+    }
+
     /// Encodes the current edited photo as an sRGB JPEG in memory.
     pub fn export_jpeg(&mut self, quality: u8, max_edge: u32) -> Result<Vec<u8>> {
         let photo = self
@@ -638,9 +648,8 @@ pub fn pack_frame(rendered: &Rendered, engine: &'static str, render_ms: f64) -> 
         let r = unit_to_u8(p[0]);
         let g = unit_to_u8(p[1]);
         let b = unit_to_u8(p[2]);
-        let luma = ((0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)).round()
-            as usize)
-            .min(255);
+        let luma = ((54u32 * u32::from(r) + 183u32 * u32::from(g) + 19u32 * u32::from(b) + 128)
+            >> 8) as usize;
         rgba.push(r);
         rgba.push(g);
         rgba.push(b);
@@ -648,7 +657,7 @@ pub fn pack_frame(rendered: &Rendered, engine: &'static str, render_ms: f64) -> 
         r_bins[usize::from(r)] += 1;
         g_bins[usize::from(g)] += 1;
         b_bins[usize::from(b)] += 1;
-        l_bins[luma] += 1;
+        l_bins[luma.min(255)] += 1;
     }
 
     RenderedFrame {
