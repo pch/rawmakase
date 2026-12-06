@@ -6,6 +6,10 @@
 //! masks), nor does a fourth sample or any grey page; the file must also name
 //! SilverFast as its `Software`. A DNG's or a fourth sample's infrared isn't read.
 //!
+//! Only a colour page of 16-bit integer RGB without HDR light, as SilverFast's HDRi
+//! scans are, is given its plane ([`may_have`]): an HDR file's light renders without
+//! one, so its removal would change the SDR rendition alone.
+//!
 //! The plane is optional: a file whose infrared can't be found or read opens as the
 //! RGB photo it is, without one ([`Infrared::Unsupported`] says why).
 use rawmakase_model::camera_data::InfraredPlane;
@@ -31,6 +35,14 @@ pub(super) enum Infrared {
     /// A plane that should be there and can't be read, and why. Nothing shows the
     /// reason yet: the photo opens without a plane.
     Unsupported(#[allow(dead_code)] String),
+}
+
+/// Whether a photo whose colour decodes as `color`, with HDR light (or a gain map)
+/// when `hdr`, may have an infrared plane: a SilverFast HDRi scan's colour is 16-bit
+/// integer RGB of SDR light. An HDR file's master is rendered from its light, which
+/// the plane can't heal, so such a file is read without one.
+pub(super) fn may_have(color: image::ColorType, hdr: bool) -> bool {
+    color == image::ColorType::Rgb16 && !hdr
 }
 
 /// The infrared plane of the TIFF at `path`, whose first page is `width` × `height`
@@ -448,5 +460,60 @@ mod tests {
             let plane = plane.unwrap_or_else(|| panic!("{name}: no plane"));
             assert_eq!(plane.samples(), &samples[..], "{name}");
         }
+    }
+
+    /// A SilverFast-named file whose colour is floating-point HDR light has no plane,
+    /// though it has a marked page: its HDR master is rendered from the light, which
+    /// the plane can't heal, so the removal changes neither rendition.
+    #[test]
+    fn an_hdr_files_marked_page_is_not_its_plane() {
+        use crate::photo::{LensProfiles, Opened, open_source};
+        use rawmakase_model::model::recipe::Recipe;
+        let (w, h) = (64u32, 48u32);
+        let speck = |x: u32, y: u32| (x as i32 - 32).pow(2) + (y as i32 - 24).pow(2) <= 9;
+        let holder = |x: u32, y: u32| x < 4 || y < 4 || x >= w - 4 || y >= h - 4;
+        let mut rgb = Vec::new();
+        let mut infrared = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let (v, ir) = match (holder(x, y), speck(x, y)) {
+                    (true, _) => (0.01f32, 1000u16),
+                    (false, true) => (0.02, 3000),
+                    (false, false) => (2., 60000),
+                };
+                rgb.extend([v; 3]);
+                infrared.push(ir);
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("float.tif");
+        let mut tiff = TiffEncoder::new(std::fs::File::create(&path).unwrap()).unwrap();
+        let mut colour = tiff.new_image::<colortype::RGB32Float>(w, h).unwrap();
+        colour
+            .encoder()
+            .write_tag(Tag::Software, SILVERFAST)
+            .unwrap();
+        colour.write_data(&rgb).unwrap();
+        let mut ir = tiff.new_image::<colortype::Gray16>(w, h).unwrap();
+        ir.encoder().write_tag(Tag::NewSubfileType, MASK).unwrap();
+        ir.write_data(&infrared).unwrap();
+        drop(tiff);
+        let Opened::Rendered(im) =
+            open_source(&path, &LensProfiles::none(), Cancel::NEVER).unwrap()
+        else {
+            panic!("not a rendered file");
+        };
+        assert!(im.hdr().is_some(), "read without its HDR light");
+        assert!(im.infrared.plane().is_none(), "an HDR file with a plane");
+        assert!(!im.metadata.has_infrared);
+        let off = Recipe::for_rendered(&im.metadata);
+        let mut on = off.clone();
+        on.infrared_dust.enabled = true;
+        let render = |r: &Recipe| {
+            rawmakase_engine::develop::render(&im, &r.checked().unwrap(), 0, Cancel::NEVER)
+                .unwrap()
+                .pixels
+        };
+        assert_eq!(render(&off), render(&on), "the SDR rendition healed alone");
     }
 }

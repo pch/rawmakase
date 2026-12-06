@@ -232,7 +232,12 @@ takes them back.
 **Which files.** SilverFast's HDRi TIFFs: beside the RGB page and a reduced preview
 (`NewSubfileType` 1), a page of 16-bit single-sample BlackIsZero samples of exactly
 the RGB page's size, marked with `NewSubfileType`'s transparency-mask bit (4), in a
-file whose `Software` names SilverFast (`raster::infrared`). That bit alone isn't
+file whose `Software` names SilverFast and whose colour page is 16-bit integer RGB
+without HDR light, as SilverFast's HDRi scans are (`raster::infrared`). An HDR
+file's master is rendered from its light, which the plane can't heal, so a float or
+HDR file's marked page isn't read: its removal would change the SDR rendition alone.
+A plane compressed in one strip (LZW, Deflate) is read with room for compression that
+grows it, up to half again the plane's size. That bit alone isn't
 infrared (TIFF uses it for masks), nor a fourth sample, an alpha channel, any grey
 page, or a page of another size, which is never resampled onto the colour: those
 files open as the RGB photos they are, without the section. A DNG's or a RAW's
@@ -271,7 +276,11 @@ A region whose window (its bounds and 4 samples around them) would hold more tha
 bounds can be most of the frame, is healed in pieces: the cells of a 128-sample grid
 over it, each with 16 samples of film around it and a donor of its own, so a heal's
 memory and the time between its checks for cancellation are a piece's, however long
-the region. A rendered file is healed in its linear values, not its pseudo-scene, and
+the region. Where the region is solid (a dense cluster of scratches the dilation
+merges into one), a cell's margin grows by 16 samples at a time until clean film lies
+on every side of it, as around a whole region, up to 256; such larger pieces are
+healed one at a time. A cell with no clean film at all within 256 samples is left as
+scanned and not counted as healed, rather than filled from nothing. A rendered file is healed in its linear values, not its pseudo-scene, and
 only the masked pixels change.
 
 The healed image takes the place of the highlight-recovered image as the source of

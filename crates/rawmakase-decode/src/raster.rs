@@ -731,7 +731,8 @@ pub(crate) fn metadata(path: &Path) -> Result<Metadata> {
     let (width, height) = oriented_dimensions(w, h, prepared.orientation);
     Ok(Metadata {
         // As `open` finds it, from the infrared page's tags alone.
-        has_infrared: infrared::present(path, w, h),
+        has_infrared: infrared::may_have(prepared.decoder.color_type(), false)
+            && infrared::present(path, w, h),
         ..rendered_metadata(path, width, height, prepared.linear_scan)
     })
 }
@@ -907,9 +908,13 @@ pub(crate) fn open(path: &Path, cancel: Cancel<'_>) -> Result<CameraImage> {
     // A film scan's infrared plane, when its scanner software keeps one beside the
     // colour: optional, so a plane that doesn't read leaves the photo without one.
     let (file_width, file_height) = decoder.dimensions();
-    let infrared = match infrared::read(path, file_width, file_height) {
-        infrared::Infrared::Available(plane) => infrared::oriented(plane, orientation),
-        infrared::Infrared::Absent | infrared::Infrared::Unsupported(_) => None,
+    let has_light = hdr.is_some() || gain_map.is_some();
+    let infrared = match infrared::may_have(decoder.color_type(), has_light) {
+        true => match infrared::read(path, file_width, file_height) {
+            infrared::Infrared::Available(plane) => infrared::oriented(plane, orientation),
+            infrared::Infrared::Absent | infrared::Infrared::Unsupported(_) => None,
+        },
+        false => None,
     };
     cancel.check("Opening cancelled")?;
     let mut image = DynamicImage::from_decoder(decoder).map_err(read_error(path))?;
