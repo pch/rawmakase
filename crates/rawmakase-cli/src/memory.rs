@@ -20,6 +20,9 @@
 //! - **AI Denoise (when enabled):** `512 MiB` fixed worker/ONNX Runtime & tile
 //!   overhead plus `40 B/px * src_px` (`PackedBayer` + assembled denoised RGB +
 //!   highlight recovery).
+//! - **Infrared Dust Removal (when the edit turns it on for a rendered source):**
+//!   `24 B/px * src_px` (the scan's `u16` infrared plane, the healed `f32x3`
+//!   copy of the photo, and the dust mask's working planes).
 //!
 //! Unlike desktop `Lanes::Gate` (which lets a single oversized photo run alone),
 //! [`MemoryLimiter`] enforces a **hard limit**: a job whose required reservation
@@ -51,6 +54,10 @@ pub const GAIN_MAP_OUTPUT_BPP: u64 = 52;
 pub const AI_DENOISE_FIXED_BYTES: u64 = 512 << 20;
 /// Additional full-frame AI Denoise buffers per source pixel.
 pub const AI_DENOISE_BYTES_PER_PIXEL: u64 = 40;
+/// Additional full-frame Infrared Dust Removal buffers per source pixel: the
+/// scan's infrared plane (2), the healed photo beside the decoded one (12), and
+/// the dust mask's film, level and distance planes while it is found (10).
+pub const INFRARED_DUST_BYTES_PER_PIXEL: u64 = 24;
 
 /// Inputs used to estimate a job's peak memory reservation.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -69,6 +76,10 @@ pub struct MemoryEstimateInput {
     pub hdr: Option<HdrOutput>,
     /// Whether AI Denoise renders for this recipe.
     pub ai_denoise: bool,
+    /// Whether the recipe turns on Infrared Dust Removal for a rendered source,
+    /// which heals a film scan from its infrared plane. Counted whether or not
+    /// the file has a plane, which only decoding finds out for certain.
+    pub infrared_dust: bool,
 }
 
 /// Estimates peak memory in bytes for a single job from its photo dimensions
@@ -101,6 +112,9 @@ pub fn estimate_job_bytes(input: &MemoryEstimateInput) -> u64 {
             .saturating_add(AI_DENOISE_FIXED_BYTES)
             .saturating_add(src_px.saturating_mul(AI_DENOISE_BYTES_PER_PIXEL));
     }
+    if input.infrared_dust && !input.is_raw {
+        total = total.saturating_add(src_px.saturating_mul(INFRARED_DUST_BYTES_PER_PIXEL));
+    }
     total
 }
 
@@ -116,6 +130,7 @@ pub fn estimate_provisional_s3_bytes(
     format: Format,
     hdr: Option<HdrOutput>,
     ai_denoise: bool,
+    infrared_dust: bool,
 ) -> u64 {
     // Compressed RAWs average ~1–2 bytes/pixel; fall back to 24 MP when
     // Content-Length is absent.
@@ -131,6 +146,7 @@ pub fn estimate_provisional_s3_bytes(
         format,
         hdr,
         ai_denoise,
+        infrared_dust,
     })
 }
 
@@ -424,6 +440,7 @@ mod tests {
             format: Format::Jpeg,
             hdr: None,
             ai_denoise: false,
+            infrared_dust: false,
         };
         let jpeg = estimate_job_bytes(&base);
         assert_eq!(
@@ -459,6 +476,39 @@ mod tests {
         assert_eq!(
             ai - jpeg,
             AI_DENOISE_FIXED_BYTES + 24_000_000 * AI_DENOISE_BYTES_PER_PIXEL
+        );
+    }
+
+    /// Infrared Dust Removal on a rendered scan reserves its plane, its healed
+    /// copy and its mask; a RAW has no infrared plane to heal from.
+    #[test]
+    fn infrared_dust_removal_reserves_for_a_rendered_scan_only() {
+        let scan = MemoryEstimateInput {
+            width: 6000,
+            height: 4000,
+            is_raw: false,
+            long_edge: None,
+            format: Format::Tiff,
+            hdr: None,
+            ai_denoise: false,
+            infrared_dust: false,
+        };
+        let off = estimate_job_bytes(&scan);
+        let on = estimate_job_bytes(&MemoryEstimateInput {
+            infrared_dust: true,
+            ..scan
+        });
+        assert_eq!(on - off, 24_000_000 * INFRARED_DUST_BYTES_PER_PIXEL);
+        let raw = MemoryEstimateInput {
+            is_raw: true,
+            ..scan
+        };
+        assert_eq!(
+            estimate_job_bytes(&MemoryEstimateInput {
+                infrared_dust: true,
+                ..raw
+            }),
+            estimate_job_bytes(&raw)
         );
     }
 
