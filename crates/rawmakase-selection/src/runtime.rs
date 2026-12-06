@@ -683,6 +683,17 @@ impl Decoder {
         }
         let side = self.spec.mask_size;
         let (raw_index, chosen, total) = decoded.pick(side, candidate);
+        if total == 0 {
+            return Ok(SegmentResult {
+                coverage: Coverage {
+                    width,
+                    height,
+                    data: vec![0; width * height],
+                },
+                candidate: 0,
+                candidates: 0,
+            });
+        }
         let coverage = process::postprocess(
             &decoded.logits[raw_index * side * side..(raw_index + 1) * side * side],
             &self.spec,

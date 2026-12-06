@@ -338,7 +338,7 @@ pub(crate) fn preview_source(im: Source, max: u32) -> CameraImage {
 }
 /// A `width` × `height` image whose pixel `i` is `px(i)` reduced to `w` × `h` by box
 /// integration, which keeps fine detail from aliasing.
-fn box_reduce(
+pub(crate) fn box_reduce(
     width: u32,
     height: u32,
     w: u32,

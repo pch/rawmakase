@@ -295,38 +295,118 @@ pub fn selection_input_region(
         return Ok((selection_input(image, user, cancel)?, None));
     };
     let checked = recipe.checked()?;
-    let crop_w_full = f64::from(x1 - x0) * f64::from(full_g.width);
-    let crop_h_full = f64::from(y1 - y0) * f64::from(full_g.height);
-    let crop_long_full = crop_w_full.max(crop_h_full);
-    let reduced;
-    let src = if crop_long_full > f64::from(SELECTION_INPUT_EDGE) {
-        let full_long = f64::from(full_g.width.max(full_g.height));
-        let target_long = (full_long * f64::from(SELECTION_INPUT_EDGE) / crop_long_full)
-            .round()
-            .max(f64::from(SELECTION_INPUT_EDGE)) as u32;
-        reduced = crate::develop::preview(image, target_long);
-        &reduced
+    let rx0 = ((f64::from(x0) * f64::from(full_g.width)).floor() as u32)
+        .min(full_g.width.saturating_sub(1));
+    let ry0 = ((f64::from(y0) * f64::from(full_g.height)).floor() as u32)
+        .min(full_g.height.saturating_sub(1));
+    let rx1 =
+        ((f64::from(x1) * f64::from(full_g.width)).ceil() as u32).clamp(rx0 + 1, full_g.width);
+    let ry1 =
+        ((f64::from(y1) * f64::from(full_g.height)).ceil() as u32).clamp(ry0 + 1, full_g.height);
+    let crop_w = rx1 - rx0;
+    let crop_h = ry1 - ry0;
+    let long = crop_w.max(crop_h);
+    let rendered = if long > SELECTION_INPUT_EDGE {
+        let scale = f64::from(SELECTION_INPUT_EDGE) / f64::from(long);
+        let w = ((f64::from(crop_w) * scale).round() as u32).max(1);
+        let h = ((f64::from(crop_h) * scale).round() as u32).max(1);
+        // Cap each rendered strip to ~4 MP (~48 MiB of RGB f32) so large crops
+        // on high-megapixel photos never allocate hundreds of MiB at once.
+        const MAX_STRIP_PIXELS: u64 = 4 * 1024 * 1024;
+        if u64::from(crop_w) * u64::from(crop_h) <= MAX_STRIP_PIXELS {
+            let full = crate::develop::quality::render(
+                image,
+                &checked,
+                0,
+                Some([rx0, ry0, crop_w, crop_h]),
+                cancel,
+            )?;
+            let pixels =
+                super::pipeline::box_reduce(full.width, full.height, w, h, |i| full.pixels[i]);
+            crate::rendered::Rendered {
+                width: w,
+                height: h,
+                pixels,
+            }
+        } else {
+            let max_src_rows = (MAX_STRIP_PIXELS / u64::from(crop_w).max(1)).max(1) as u32;
+            let band_out_rows =
+                ((u64::from(max_src_rows) * u64::from(h)) / u64::from(crop_h).max(1)).max(1) as u32;
+            let x_bounds: Vec<(u32, u32)> = (0..w)
+                .map(|x| {
+                    let bx0 = (u64::from(x) * u64::from(crop_w) / u64::from(w)) as u32;
+                    let bx1 =
+                        ((u64::from(x + 1) * u64::from(crop_w) / u64::from(w)) as u32).max(bx0 + 1);
+                    (bx0, bx1)
+                })
+                .collect();
+            let mut renderer = crate::develop::PreviewRenderer::default();
+            let mut pixels = vec![[0.; 3]; w as usize * h as usize];
+            let mut out_y0 = 0u32;
+            while out_y0 < h {
+                cancel.check("Selection cancelled")?;
+                let out_y1 = (out_y0 + band_out_rows).min(h);
+                let strip_sy0 = (u64::from(out_y0) * u64::from(crop_h) / u64::from(h)) as u32;
+                let last_y0 = (u64::from(out_y1 - 1) * u64::from(crop_h) / u64::from(h)) as u32;
+                let strip_sy1 = ((u64::from(out_y1) * u64::from(crop_h) / u64::from(h)) as u32)
+                    .max(last_y0 + 1)
+                    .min(crop_h);
+                let strip = renderer.render(
+                    image,
+                    &recipe,
+                    0,
+                    Some([rx0, ry0 + strip_sy0, crop_w, strip_sy1 - strip_sy0]),
+                    cancel,
+                )?;
+                renderer.clear_region_samples();
+                for y in out_y0..out_y1 {
+                    let y0 = (u64::from(y) * u64::from(crop_h) / u64::from(h)) as u32 - strip_sy0;
+                    let y1 = ((u64::from(y + 1) * u64::from(crop_h) / u64::from(h)) as u32)
+                        .max(y0 + strip_sy0 + 1)
+                        .min(crop_h)
+                        - strip_sy0;
+                    let rows = y1 - y0;
+                    let row = &mut pixels[y as usize * w as usize..(y as usize + 1) * w as usize];
+                    for yy in y0..y1 {
+                        let base = yy as usize * strip.width as usize;
+                        for (out, &(bx0, bx1)) in row.iter_mut().zip(&x_bounds) {
+                            for xx in bx0..bx1 {
+                                let p = strip.pixels[base + xx as usize];
+                                out[0] += p[0];
+                                out[1] += p[1];
+                                out[2] += p[2];
+                            }
+                        }
+                    }
+                    for (out, &(bx0, bx1)) in row.iter_mut().zip(&x_bounds) {
+                        let n = ((bx1 - bx0) * rows) as f32;
+                        out[0] /= n;
+                        out[1] /= n;
+                        out[2] /= n;
+                    }
+                }
+                out_y0 = out_y1;
+            }
+            crate::rendered::Rendered {
+                width: w,
+                height: h,
+                pixels,
+            }
+        }
     } else {
-        image
+        crate::develop::quality::render(
+            image,
+            &checked,
+            0,
+            Some([rx0, ry0, crop_w, crop_h]),
+            cancel,
+        )?
     };
-    let g = crate::develop::Geometry::new(src, &recipe, 0);
-    let rx0 = ((f64::from(x0) * f64::from(g.width)).floor() as u32).min(g.width.saturating_sub(1));
-    let ry0 =
-        ((f64::from(y0) * f64::from(g.height)).floor() as u32).min(g.height.saturating_sub(1));
-    let rx1 = ((f64::from(x1) * f64::from(g.width)).ceil() as u32).clamp(rx0 + 1, g.width);
-    let ry1 = ((f64::from(y1) * f64::from(g.height)).ceil() as u32).clamp(ry0 + 1, g.height);
-    let rendered = crate::develop::quality::render(
-        src,
-        &checked,
-        0,
-        Some([rx0, ry0, rx1 - rx0, ry1 - ry0]),
-        cancel,
-    )?;
     let exact_rect = [
-        rx0 as f32 / g.width as f32,
-        ry0 as f32 / g.height as f32,
-        rx1 as f32 / g.width as f32,
-        ry1 as f32 / g.height as f32,
+        rx0 as f32 / full_g.width as f32,
+        ry0 as f32 / full_g.height as f32,
+        rx1 as f32 / full_g.width as f32,
+        ry1 as f32 / full_g.height as f32,
     ];
     Ok((
         rendered,
@@ -377,15 +457,11 @@ pub fn paste_cropped_coverage(
         .max(f64::from(crop_h) / span_y)
         .round() as u32;
     let photo_long = crop.full_width.max(crop.full_height).max(1);
-    let out_long = needed_long
-        .clamp(
-            SELECTION_INPUT_EDGE.min(photo_long),
-            max_side.min(photo_long),
-        )
-        .max(1);
+    let max_long = max_side.min(photo_long).max(1);
+    let out_long = needed_long.clamp(SELECTION_INPUT_EDGE.min(max_long), max_long);
     let scale = f64::from(out_long) / f64::from(photo_long);
-    let out_w = ((f64::from(crop.full_width) * scale).round() as u32).clamp(1, max_side);
-    let out_h = ((f64::from(crop.full_height) * scale).round() as u32).clamp(1, max_side);
+    let out_w = ((f64::from(crop.full_width) * scale).round() as u32).clamp(1, max_long);
+    let out_h = ((f64::from(crop.full_height) * scale).round() as u32).clamp(1, max_long);
     let mut out = vec![0u8; out_w as usize * out_h as usize];
     if crop_w == 0 || crop_h == 0 || crop_data.len() < crop_w as usize * crop_h as usize {
         return (out_w, out_h, out);

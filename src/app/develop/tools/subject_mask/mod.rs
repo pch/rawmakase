@@ -482,7 +482,12 @@ impl Prompting {
                 invert: c.invert,
             });
         }
-        prune(&mut prompting.parts, edit, held);
+        prune(
+            &mut prompting.parts,
+            &prompting.request.generator.provenance,
+            edit,
+            held,
+        );
         prompting
     }
 }
@@ -772,7 +777,7 @@ enum Pick {
 ///
 /// `held` are other rasters still in memory (those set aside while a
 /// selection runs), which a split leaves room for.
-fn prune(parts: &mut Parts, edit: &EditSession, held: &[String]) {
+fn prune(parts: &mut Parts, feature: &str, edit: &EditSession, held: &[String]) {
     let Some(mask) = parts.mask.filter(|&m| edit.mask_index(m).is_some()) else {
         parts.mask = None;
         parts.made = None;
@@ -782,7 +787,13 @@ fn prune(parts: &mut Parts, edit: &EditSession, held: &[String]) {
     let now = parts.made.and_then(|made| {
         let c = component_of(edit, mask, made.component)?;
         match &c.shape {
-            MaskShape::Bitmap(b) if c.op == made.op && c.invert == made.invert => Some(&b.id),
+            MaskShape::Bitmap(b)
+                if c.op == made.op
+                    && c.invert == made.invert
+                    && b.source.as_ref().is_some_and(|s| s.feature == feature) =>
+            {
+                Some(&b.id)
+            }
             _ => None,
         }
     });
@@ -868,6 +879,12 @@ impl Selection {
         {
             self.withdrawn.push((request.generator.extension, ticket));
         }
+        // Discard any queued unsubmitted Refine Edge change so cancelling an
+        // active refinement does not immediately submit another on the next draw.
+        if let Some(pick) = self.prompting.as_mut().and_then(|p| p.last_pick.as_mut()) {
+            pick.edge = pick.applied_edge;
+            pick.asked_edge = pick.applied_edge;
+        }
     }
     /// The extensions' requests to cancel at the program.
     pub(in crate::app) fn take_withdrawn(&mut self) -> Vec<(String, u64)> {
@@ -890,6 +907,10 @@ impl Selection {
     pub(in crate::app) fn end_prompting(&mut self) {
         if let Some(prompting) = self.prompting.take() {
             self.deferred.extend(prompting.parts.own_rasters());
+            if let Some(last) = prompting.last_pick {
+                self.deferred
+                    .extend(last.join.others.into_iter().map(|p| p.raster));
+            }
         }
     }
     /// Cancel or Escape while a tile or menu waits for the first part: the
@@ -1149,12 +1170,18 @@ impl Editor {
             // The parts drawn follow Undo and Redo at once, not at the next
             // click.
             Some(p) if p.at == at => {
+                let had_made = p.parts.made.is_some();
                 prune(
                     &mut p.parts,
+                    &p.request.generator.provenance,
                     &self.core.document.edit,
                     &self.selection.deferred,
                 );
-                return;
+                if had_made && p.parts.made.is_none() {
+                    self.selection.end_prompting();
+                } else {
+                    return;
+                }
             }
             Some(_) => self.selection.end_prompting(),
             None => {}
@@ -1301,7 +1328,12 @@ impl Editor {
         let Some(p) = &mut self.selection.prompting else {
             return;
         };
-        prune(&mut p.parts, edit, &self.selection.deferred);
+        prune(
+            &mut p.parts,
+            &p.request.generator.provenance,
+            edit,
+            &self.selection.deferred,
+        );
         let mut input = Collector::default();
         if input.click(at, true, || None) {
             self.run_part(pick, input);
@@ -1315,7 +1347,12 @@ impl Editor {
         let Some(p) = &mut self.selection.prompting else {
             return;
         };
-        prune(&mut p.parts, edit, &self.selection.deferred);
+        prune(
+            &mut p.parts,
+            &p.request.generator.provenance,
+            edit,
+            &self.selection.deferred,
+        );
         let mut input = Collector::default();
         if input.drag(a, b) {
             self.run_part(pick, input);
@@ -1332,7 +1369,12 @@ impl Editor {
         let Some(p) = &mut self.selection.prompting else {
             return;
         };
-        prune(&mut p.parts, edit, &self.selection.deferred);
+        prune(
+            &mut p.parts,
+            &p.request.generator.provenance,
+            edit,
+            &self.selection.deferred,
+        );
         let (Some(mask), Some(made), Some(last)) =
             (p.parts.mask, p.parts.made, p.last_pick.clone())
         else {
@@ -1388,7 +1430,12 @@ impl Editor {
         let Some(p) = &mut self.selection.prompting else {
             return;
         };
-        prune(&mut p.parts, edit, &self.selection.deferred);
+        prune(
+            &mut p.parts,
+            &p.request.generator.provenance,
+            edit,
+            &self.selection.deferred,
+        );
         let (Some(mask), Some(made), Some(last)) =
             (p.parts.mask, p.parts.made, p.last_pick.clone())
         else {
@@ -1465,6 +1512,16 @@ impl Editor {
             return None;
         }
         Some(last)
+    }
+    /// Closes the floating Refine Edge popover if it is open on the active pick.
+    pub(in crate::app) fn close_active_edge_popover(&mut self) -> bool {
+        if let Some(last) = self.active_pick_mut()
+            && last.edge_open
+        {
+            last.edge_open = false;
+            return true;
+        }
+        false
     }
     /// Runs the model on `input` for the part `pick` names. The first part
     /// makes what the request asks for, a new mask or a component of the
@@ -2043,24 +2100,33 @@ impl Editor {
                     // allowed to leave the mask empty so the user can explore.
                     if empty
                         && pending.anchor_bounds.is_none()
-                        && let Some(c) = candidate.filter(|&c| c > 0)
+                        && let Some(next) = candidate.and_then(|c| c.checked_sub(1))
+                        && pending.candidate.is_none_or(|asked| next < asked)
                         && let Some(ref join) = pending.join
                         && join.remove
                         && let Some(input) = pending.input
                     {
                         let join = join.clone();
-                        self.discard_generated(Some(union));
-                        self.discard_generated(Some(generated));
-                        self.start_selection(
+                        // Release rejected rasters before starting the next
+                        // retry so the pending-request guard does not retain
+                        // them for the whole Deselect chain.
+                        if !join.others.iter().any(|p| p.raster == union.id) {
+                            self.discard_generated(Some(union));
+                        }
+                        if !join.others.iter().any(|p| p.raster == generated.id) {
+                            self.discard_generated(Some(generated));
+                        }
+                        self.start_selection_with_cache(
                             request,
                             Some(input),
                             aimed,
                             Some(join),
                             pending.viewport,
-                            Some(c - 1),
+                            Some(next),
                             pending.edge,
                             None,
                             false,
+                            pending.cached_input,
                         );
                         return;
                     }
@@ -2279,8 +2345,19 @@ impl Editor {
             self.selection.deferred.push(id.to_string());
             return;
         }
+        let prompting_holds = self.selection.prompting.as_ref().is_some_and(|p| {
+            p.parts.parts.iter().any(|part| part.raster == id)
+                || p.parts
+                    .seen
+                    .iter()
+                    .any(|(u, parts)| u == id || parts.iter().any(|part| part.raster == id))
+                || p.last_pick.as_ref().is_some_and(|last| {
+                    last.raster == id || last.join.others.iter().any(|part| part.raster == id)
+                })
+        });
         let edit = &self.core.document.edit;
-        let named = edit.recipe().mask_asset_ids().any(|i| i == id)
+        let named = prompting_holds
+            || edit.recipe().mask_asset_ids().any(|i| i == id)
             || edit
                 .history()
                 .saved(edit.recipe())

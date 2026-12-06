@@ -7,7 +7,7 @@
 //! working.
 
 use rawmakase_cancel::Cancel;
-use rawmakase_selection::{Coverage, Prompt, RgbImage, SKY, SUBJECT};
+use rawmakase_selection::{Coverage, EdgeOptions, Prompt, RgbImage, SKY, SUBJECT};
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
@@ -211,10 +211,22 @@ impl RemoteSession {
         prompt: &Prompt,
         cancel: Cancel<'_>,
     ) -> Result<Coverage, ClientError> {
+        self.segment_with_edge(analysis, prompt, EdgeOptions::default(), cancel)
+    }
+
+    /// The mask for `prompt` on a photo analysed before, refined with `edge`.
+    pub fn segment_with_edge(
+        &self,
+        analysis: &RemoteAnalysis,
+        prompt: &Prompt,
+        edge: EdgeOptions,
+        cancel: Cancel<'_>,
+    ) -> Result<Coverage, ClientError> {
         match self.call(
             Op::Segment {
                 key: analysis.key.clone(),
                 prompt: protocol::WirePrompt::of(prompt),
+                edge: (!edge.is_default()).then(|| protocol::WireEdge::of(edge)),
             },
             cancel,
         )? {

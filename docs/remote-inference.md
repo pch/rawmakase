@@ -111,8 +111,8 @@ saved masks never needed the model in the first place and keep rendering.
 
 An Object picked on a worker offers one scope per click, the one the worker
 chooses, rather than the scopes local inference offers. Its Refine Edge
-controls still work: the worker answers with its default crisp edge, and the
-program refines that edge on this computer, against the same photo.
+controls still work: the app sends the requested edge settings to the worker,
+which refines the raw model logits against the same photo.
 
 ## What crosses the wire
 

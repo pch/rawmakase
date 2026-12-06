@@ -385,7 +385,9 @@ pub struct MaskEdge {
 impl MaskEdge {
     /// Whether all controls are at their defaults.
     pub fn is_default(self) -> bool {
-        self.mode == MaskEdgeMode::default() && self.shift.abs() <= 1e-4 && self.feather <= 1e-4
+        self.mode == MaskEdgeMode::default()
+            && self.shift.abs() <= 1e-4
+            && (0.0..=1e-4).contains(&self.feather)
     }
 }
 
@@ -487,6 +489,9 @@ impl MaskGenerate {
     }
 }
 
+/// Maximum number of candidate scopes a mask generator may report for one prompt.
+pub const MAX_CANDIDATES: u8 = 16;
+
 /// What a program answers `mask.generate` with, once it has written the
 /// coverage.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -523,13 +528,23 @@ impl MaskGenerated {
                 ));
             }
         }
-        if let (Some(c), Some(n)) = (self.candidate, self.candidates)
-            && c >= n
-        {
-            return Err(RemoteError::new(
-                ErrorCode::InvalidRequest,
-                format!("candidate {c} is out of range for {n} candidates"),
-            ));
+        match (self.candidate, self.candidates) {
+            (None, None) => {}
+            (Some(c), Some(n)) if (1..=MAX_CANDIDATES).contains(&n) && c < n => {}
+            (Some(c), Some(n)) => {
+                return Err(RemoteError::new(
+                    ErrorCode::InvalidRequest,
+                    format!(
+                        "candidate {c} / {n} is out of range (expected 1..={MAX_CANDIDATES} and candidate < candidates)"
+                    ),
+                ));
+            }
+            _ => {
+                return Err(RemoteError::new(
+                    ErrorCode::InvalidRequest,
+                    "candidate and candidates must either both be set or both be omitted",
+                ));
+            }
         }
         Ok(())
     }
@@ -1579,6 +1594,48 @@ mod tests {
             json!({"model": "m", "model_key": "k", "empty": "no_cat"}),
         );
         assert!(unknown.is_err());
+
+        // Candidate validation: both-or-neither, 1..=MAX_CANDIDATES, and candidate < candidates.
+        for valid in [
+            (None, None),
+            (Some(0), Some(1)),
+            (Some(MAX_CANDIDATES - 1), Some(MAX_CANDIDATES)),
+        ] {
+            let ok = MaskGenerated {
+                candidate: valid.0,
+                candidates: valid.1,
+                ..found.clone()
+            };
+            ok.validate().unwrap();
+        }
+        for invalid in [
+            (Some(0), None),
+            (None, Some(1)),
+            (None, Some(0)),
+            (Some(0), Some(0)),
+            (Some(2), Some(2)),
+            (Some(0), Some(MAX_CANDIDATES + 1)),
+            (Some(0), Some(255)),
+        ] {
+            let bad = MaskGenerated {
+                candidate: invalid.0,
+                candidates: invalid.1,
+                ..found.clone()
+            };
+            assert_eq!(
+                bad.validate().unwrap_err().code,
+                ErrorCode::InvalidRequest,
+                "expected invalid for {invalid:?}"
+            );
+        }
+
+        // Negative feather must not be treated as default (so validate() can reject it).
+        let neg_feather = MaskEdge {
+            mode: MaskEdgeMode::Soft,
+            shift: 0.0,
+            feather: -0.5,
+        };
+        assert!(!neg_feather.is_default());
     }
 
     fn retouch_request() -> Value {

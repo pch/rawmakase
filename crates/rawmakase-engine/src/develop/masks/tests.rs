@@ -1208,3 +1208,21 @@ fn resample_coverage_preserves_spatial_position_across_resolutions() {
     assert_eq!(dst[0], 0);
     assert_eq!(dst[159 * 200 + 199], 0);
 }
+
+#[test]
+fn paste_cropped_coverage_handles_small_or_zero_max_side_without_panicking() {
+    let crop = SelectionCrop {
+        rect: [0.25, 0.25, 0.75, 0.75],
+        full_width: 2400,
+        full_height: 1800,
+    };
+    let cov = vec![255u8; 64 * 48];
+    for max_side in [0, 1, 128] {
+        let (w, h, out) = paste_cropped_coverage(64, 48, &cov, crop, max_side);
+        assert!(w >= 1 && h >= 1);
+        assert_eq!(out.len(), (w * h) as usize);
+        if max_side > 0 {
+            assert!(w <= max_side && h <= max_side);
+        }
+    }
+}

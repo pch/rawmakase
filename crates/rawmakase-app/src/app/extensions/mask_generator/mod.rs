@@ -509,6 +509,9 @@ fn selection_focus(
 /// into that crop. Runs on the selection worker thread.
 pub fn prepare(job: Prepare) -> Event {
     let result = (|| {
+        if job.cancel.load(Ordering::Relaxed) {
+            return Err(Failure::Cancelled);
+        }
         let cached_input = match job.cached_input {
             Some(cached) => cached,
             None => {
@@ -709,8 +712,8 @@ pub fn input_identity(asked: &MaskGenerate, model_key: &str) -> Result<String, F
     use crate::develop::masks::{PromptClick, SelectionAsked, selection_input_identity};
     let identity =
         |input| selection_input_identity(&asked.image_key, model_key, &asked.generator, input);
-    match &asked.input {
-        None => Ok(identity(SelectionAsked::Auto)),
+    let base = match &asked.input {
+        None => identity(SelectionAsked::Auto),
         Some(ViewerInput::Prompt { clicks, bounds }) => {
             let clicks: Vec<PromptClick> = clicks
                 .iter()
@@ -720,17 +723,49 @@ pub fn input_identity(asked: &MaskGenerate, model_key: &str) -> Result<String, F
                     positive: c.positive,
                 })
                 .collect();
-            Ok(identity(SelectionAsked::Prompt {
+            identity(SelectionAsked::Prompt {
                 clicks: &clicks,
                 bounds: bounds.map(|b| [b.x0, b.y0, b.x1, b.y1]),
-            }))
+            })
         }
         Some(
             other @ (ViewerInput::Point { .. }
             | ViewerInput::Points { .. }
             | ViewerInput::Box { .. }),
-        ) => Err(unsupported(other).expect("not a prompt")),
+        ) => return Err(unsupported(other).expect("not a prompt")),
+    };
+    if asked.candidate.is_none() && asked.edge.is_none() {
+        return Ok(base);
     }
+    let mut text = base;
+    if let Some(c) = asked.candidate {
+        text.push_str(&format!("|c={c}"));
+    }
+    if let Some(edge) = asked.edge {
+        let mode = match edge.mode {
+            rawmakase_extensions::protocol::method::MaskEdgeMode::Crisp => "crisp",
+            rawmakase_extensions::protocol::method::MaskEdgeMode::Soft => "soft",
+        };
+        let shift = if edge.shift == 0.0 {
+            0.0f32
+        } else {
+            edge.shift
+        };
+        let feather = if edge.feather == 0.0 {
+            0.0f32
+        } else {
+            edge.feather
+        };
+        text.push_str(&format!(
+            "|e={mode},{:08x},{:08x}",
+            shift.to_bits(),
+            feather.to_bits()
+        ));
+    }
+    Ok(format!(
+        "{:016x}",
+        rawmakase_model::storage::fnv1a(rawmakase_model::storage::FNV_OFFSET, text.as_bytes())
+    ))
 }
 
 /// Why a mask generator can't be given `input`, if it can't: it takes a

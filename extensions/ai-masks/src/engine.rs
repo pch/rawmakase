@@ -124,6 +124,9 @@ impl Onnx {
         edge: EdgeOptions,
         cancel: Cancel<'_>,
     ) -> Result<SegmentResult, InferenceError> {
+        if cancel.is_cancelled() {
+            return Err(InferenceError::Cancelled);
+        }
         let hit = self
             .last_raw
             .as_ref()
@@ -158,6 +161,9 @@ impl Onnx {
         }
         let raw = self.last_raw.as_ref().expect("populated above");
         let mut result = raw.candidates.pick(candidate);
+        if cancel.is_cancelled() {
+            return Err(InferenceError::Cancelled);
+        }
         if result.candidates > 0 {
             self.refiner.refine(
                 key,

@@ -44,7 +44,7 @@ impl Editor {
     /// Estimated height of the active selection status card above the mask
     /// list, for deciding whether a short drawer should unpin.
     pub(in crate::app) fn selection_status_card_height(&self) -> f32 {
-        if self.selection.prompting.is_some() {
+        if self.selection.waits_for_a_part() {
             190.
         } else if self.selection.prompt.is_some() {
             210.
@@ -385,7 +385,7 @@ impl Editor {
         let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
         let deselect = self.selection.deselect || alt;
         let clip = area.intersect(ui.clip_rect());
-        let popup = if (!busy || refining) && !response.dragged() {
+        let popup = if (!busy || refining) && !response.dragged() && !response.drag_stopped() {
             self.active_pick_mut()
                 .map(|last| draw_scope_popup(ui, clip, last, to_screen))
                 .unwrap_or_default()
@@ -830,20 +830,26 @@ impl Editor {
             };
             let alt = ui.input(|i| i.modifiers.alt);
             let mut shown = self.selection.deselect || alt;
-            if crate::app::ui::widgets::segmented(
-                ui,
-                &mut shown,
-                &[(false, "Select"), (true, "Deselect")],
-                ui.available_width(),
-            ) {
-                self.selection.deselect = shown;
-            }
-            let how = if shown {
-                "Click or drag a box over an area to remove it."
+            ui.add_enabled_ui(reason.is_none(), |ui| {
+                if crate::app::ui::widgets::segmented(
+                    ui,
+                    &mut shown,
+                    &[(false, "Select"), (true, "Deselect")],
+                    ui.available_width(),
+                ) {
+                    self.selection.deselect = shown;
+                }
+            });
+            if let Some(why) = &reason {
+                hint(ui, why);
             } else {
-                "Click or drag a box to reselect. Shift adds a part; Alt deselects."
-            };
-            hint(ui, &format!("{how}{parts}"));
+                let how = if shown {
+                    "Click or drag a box over an area to remove it."
+                } else {
+                    "Click or drag a box to reselect. Shift adds a part; Alt deselects."
+                };
+                hint(ui, &format!("{how}{parts}"));
+            }
         }
         if auto {
             ui.horizontal_wrapped(|ui| {

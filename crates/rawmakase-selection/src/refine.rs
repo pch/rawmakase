@@ -38,7 +38,9 @@ pub struct EdgeOptions {
 impl EdgeOptions {
     /// Whether all options are at their default values.
     pub fn is_default(self) -> bool {
-        self.mode == EdgeMode::default() && self.shift.abs() <= 1e-4 && self.feather <= 1e-4
+        self.mode == EdgeMode::default()
+            && self.shift.abs() <= 1e-4
+            && (0.0..=1e-4).contains(&self.feather)
     }
 }
 

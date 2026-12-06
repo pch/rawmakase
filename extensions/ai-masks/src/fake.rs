@@ -205,10 +205,29 @@ pub fn remote_worker() -> (String, Arc<Mutex<Calls>>) {
             &mut self,
             key: &str,
             prompt: &Prompt,
+            cancel: Cancel<'_>,
+        ) -> Result<Coverage, EngineError> {
+            self.segment_with_edge(key, prompt, EdgeOptions::default(), cancel)
+        }
+        fn segment_with_edge(
+            &mut self,
+            key: &str,
+            prompt: &Prompt,
+            edge: EdgeOptions,
             _: Cancel<'_>,
         ) -> Result<Coverage, EngineError> {
             let photo = self.photos.get(key).ok_or(EngineError::UnknownKey)?;
-            let coverage = prompted(photo, prompt);
+            let mut coverage = prompted(photo, prompt);
+            if !edge.is_default() {
+                rawmakase_selection::Refiner::default().refine(
+                    "",
+                    photo,
+                    0,
+                    0,
+                    &mut coverage,
+                    edge,
+                );
+            }
             self.count(|c| c.segments += 1);
             Ok(coverage)
         }

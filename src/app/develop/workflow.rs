@@ -363,15 +363,25 @@ impl Editor {
             Tool::Remove | Tool::AiRetouch if self.view.retouch.visualize => {
                 Overlay::Spots(self.view.retouch.threshold)
             }
-            // It would cover what a held slider label shows, or the photo when
-            // toggling a mask's visibility eye.
-            Tool::Mask if self.preview.peek.is_peeking() || self.view.masking.hovered_eye() => {
+            // It would cover what a held slider label or active slider drag shows,
+            // or the photo when toggling a mask's visibility eye.
+            Tool::Mask
+                if self.preview.peek.is_peeking()
+                    || self.view.masking.hovered_eye()
+                    || self.view.masking.dragging_slider()
+                    || self.view.slider_keys.moving_mask() =>
+            {
                 Overlay::None
             }
-            Tool::Mask => match self.view.masking.hovered().or(self
-                .selected_mask()
-                .filter(|_| self.view.masking.overlay && !self.view.masking.focused_eye()))
-            {
+            Tool::Mask => match self
+                .view
+                .masking
+                .hovered()
+                .or(self.selected_mask().filter(|_| {
+                    self.view.masking.overlay
+                        && !self.view.masking.focused_eye()
+                        && !self.view.masking.eye_suppressed()
+                })) {
                 Some(index) if index < self.core.document.edit.recipe().masks.len() => {
                     Overlay::Mask {
                         index,

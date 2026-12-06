@@ -4376,3 +4376,238 @@ fn in_flight_edge_edits_are_preserved_when_previous_refinement_lands() {
     assert_eq!(pick.edge, newer_edge);
     assert!(pick.edge_open);
 }
+
+#[test]
+fn deleting_or_inverting_selected_object_does_not_leave_prompting_waiting() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    e.begin_aiming(tile(e, "Object", Target::NewMask));
+    e.prompt_click([0.4, 0.4], true);
+    let g = e.selection.pending.as_ref().unwrap().call.generation;
+    finish(
+        e,
+        g,
+        Ok(Generated {
+            id: generated(200).id,
+            width: 4,
+            height: 3,
+            source: BitmapSource {
+                feature: FEATURE_OBJECT.into(),
+                model: "test@0".into(),
+                input: "obj-0".into(),
+            },
+            candidate: None,
+            candidates: None,
+        }),
+    );
+    e.follow_selected_object();
+    assert!(e.selection.prompting.is_some());
+    assert!(!e.selection.waits_for_a_part());
+
+    // Inverting the selected Object component should re-attach prompting with
+    // the new invert flag instead of leaving it stuck waiting for a first part.
+    e.change_edit(None, |r| {
+        r.masks[0].components[0].invert ^= true;
+    });
+    e.follow_selected_object();
+    assert!(
+        !e.selection.waits_for_a_part(),
+        "inverting Object must not leave prompting waiting for a part"
+    );
+    let p = e
+        .selection
+        .prompting
+        .as_ref()
+        .expect("still attached to the inverted Object");
+    assert!(p.parts.made.unwrap().invert);
+
+    // Add a Brush component after the Object, then delete the Object so the
+    // Brush shifts into index 0 (same `(mask, 0)`). Prompting must end.
+    e.change_edit(None, |r| {
+        r.masks[0]
+            .components
+            .push(MaskComponent::new(MaskShape::Brush {
+                strokes: Vec::new(),
+            }));
+    });
+    e.change_edit(None, |r| {
+        r.masks[0].components.remove(0);
+    });
+    e.follow_selected_object();
+    assert!(
+        e.selection.prompting.is_none(),
+        "deleting Object when another shape shifts into index 0 must end prompting"
+    );
+}
+
+#[test]
+fn discard_raster_preserves_parts_held_by_active_prompting() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    e.begin_aiming(tile(e, "Object", Target::NewMask));
+    e.prompt_click([0.2, 0.2], true);
+    let g = e.selection.pending.as_ref().unwrap().call.generation;
+    let first = generated(180);
+    finish(
+        e,
+        g,
+        Ok(Generated {
+            id: first.id,
+            width: 4,
+            height: 3,
+            source: BitmapSource {
+                feature: FEATURE_OBJECT.into(),
+                model: "test@0".into(),
+                input: "p1".into(),
+            },
+            candidate: None,
+            candidates: None,
+        }),
+    );
+    // Shift-add a second part with complementary coverage so the union gets its
+    // own raster and `second_id` is only held by active `prompting.parts`.
+    e.aim_click([0.8, 0.8], Pick::Another);
+    let g = e.selection.pending.as_ref().unwrap().call.generation;
+    let second_id = mask_assets::register(Bitmap {
+        width: 4,
+        height: 3,
+        channels: 1,
+        depth: 1,
+        data: vec![0, 0, 0, 0, 0, 0, 220, 220, 220, 220, 220, 220],
+    })
+    .unwrap();
+    finish(
+        e,
+        g,
+        Ok(Generated {
+            id: second_id.clone(),
+            width: 4,
+            height: 3,
+            source: BitmapSource {
+                feature: FEATURE_OBJECT.into(),
+                model: "test@0".into(),
+                input: "p2".into(),
+            },
+            candidate: None,
+            candidates: None,
+        }),
+    );
+    assert!(e.selection.pending.is_none());
+    let edit = &e.core.document.edit;
+    assert!(
+        !edit.recipe().mask_asset_ids().any(|id| id == second_id),
+        "private part raster must not be in the current recipe"
+    );
+    assert!(
+        !edit
+            .history()
+            .saved(edit.recipe())
+            .mask_asset_ids()
+            .contains(second_id.as_str()),
+        "private part raster must not be in History"
+    );
+    // Attempting to discard a part raster held by active prompting must keep it.
+    e.discard_raster(&second_id);
+    assert!(
+        crate::storage::mask_assets::resolve_coverage(&second_id).is_ok(),
+        "part raster held by active prompting was evicted"
+    );
+}
+
+#[test]
+fn deselect_auto_step_down_stops_if_extension_ignores_candidate() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    e.begin_aiming(tile(e, "Object", Target::NewMask));
+    e.prompt_click([0.4, 0.4], true);
+    let g = e.selection.pending.as_ref().unwrap().call.generation;
+    finish(
+        e,
+        g,
+        Ok(Generated {
+            id: generated(200).id,
+            width: 4,
+            height: 3,
+            source: BitmapSource {
+                feature: FEATURE_OBJECT.into(),
+                model: "test@0".into(),
+                input: "p1".into(),
+            },
+            candidate: Some(1),
+            candidates: Some(2),
+        }),
+    );
+
+    // Deselect with full coverage (wiping the mask) and candidate: Some(2).
+    // First empty result steps down to candidate: Some(1).
+    let full_id = mask_assets::register(Bitmap {
+        width: 4,
+        height: 3,
+        channels: 1,
+        depth: 1,
+        data: vec![255u8; 12],
+    })
+    .unwrap();
+    e.selection.deselect = true;
+    e.prompt_click([0.4, 0.4], true);
+    let g = e.selection.pending.as_ref().unwrap().call.generation;
+    finish(
+        e,
+        g,
+        Ok(Generated {
+            id: full_id,
+            width: 4,
+            height: 3,
+            source: BitmapSource {
+                feature: FEATURE_OBJECT.into(),
+                model: "test@0".into(),
+                input: "rm-1".into(),
+            },
+            candidate: Some(2),
+            candidates: Some(3),
+        }),
+    );
+    let pending = e
+        .selection
+        .pending
+        .as_ref()
+        .expect("should step down once to candidate 1");
+    assert_eq!(pending.candidate, Some(1));
+    let g = pending.call.generation;
+
+    // Extension ignores candidate=1 and returns candidate=2 again with a fresh
+    // registered raster: the union runs cleanly and the step-down guard stops it.
+    let full_id_2 = mask_assets::register(Bitmap {
+        width: 4,
+        height: 3,
+        channels: 1,
+        depth: 1,
+        data: vec![255u8; 12],
+    })
+    .unwrap();
+    let steps_before = e.core.document.edit.history().steps().1;
+    finish(
+        e,
+        g,
+        Ok(Generated {
+            id: full_id_2,
+            width: 4,
+            height: 3,
+            source: BitmapSource {
+                feature: FEATURE_OBJECT.into(),
+                model: "test@0".into(),
+                input: "rm-2".into(),
+            },
+            candidate: Some(2),
+            candidates: Some(3),
+        }),
+    );
+    assert!(
+        e.selection.pending.is_none(),
+        "step-down must stop when candidate does not strictly decrease"
+    );
+    assert!(
+        e.core.document.edit.history().steps().1 > steps_before,
+        "retry result must apply cleanly rather than failing on a missing raster"
+    );
+}

@@ -143,9 +143,9 @@ pub(in crate::app) struct MaskTool {
     component: Option<usize>,
     /// Show the selected mask as a red overlay (O).
     pub(in crate::app) overlay: bool,
-    /// Whether moving a slider hid the overlay, rather than O or Show Overlay: it
-    /// shows again for the next mask selected or made.
-    hidden_by_adjusting: bool,
+    /// Whether a mask adjustment slider is currently being dragged, which hides
+    /// the overlay until the drag ends without changing [`Self::overlay`].
+    dragging_slider: bool,
     pub(in crate::app) brushes: [Brush; 3],
     /// The brush in use: A (0), B (1) or [`ERASE`]; set with
     /// [`MaskTool::set_brush`], which keeps `paint` with it.
@@ -175,6 +175,10 @@ pub(in crate::app) struct MaskTool {
     /// hides the selected mask's Show Overlay while still allowing row/pin
     /// hover previews.
     focused_eye: bool,
+    /// Whether an unfocused accessibility click on a mask row's visibility eye
+    /// suppressed the selected mask's overlay until the user toggles Show
+    /// Overlay or selects another mask.
+    eye_suppressed: bool,
     /// The brush stroke being painted, drawn over the photo until a render
     /// shows it.
     live: Option<LiveBrush>,
@@ -249,7 +253,7 @@ impl Default for MaskTool {
             selected: None,
             component: None,
             overlay: true,
-            hidden_by_adjusting: false,
+            dragging_slider: false,
             brushes: [Brush::default(); 3],
             brush: 0,
             paint: 0,
@@ -262,6 +266,7 @@ impl Default for MaskTool {
             hovered_row: None,
             hovered_eye: false,
             focused_eye: false,
+            eye_suppressed: false,
             live: None,
             painted: Vec::new(),
             live_textures: LiveBrushTextures::default(),
@@ -448,11 +453,26 @@ impl MaskTool {
     pub(in crate::app) fn set_focused_eye(&mut self, focused: bool) {
         self.focused_eye = focused;
     }
-    /// Clears mask-panel hover and eye-focus state before redrawing or when the panel is hidden.
+    /// Whether an unfocused accessibility click on a visibility eye is
+    /// suppressing the selected mask's overlay.
+    pub(in crate::app) fn eye_suppressed(&self) -> bool {
+        self.eye_suppressed
+    }
+    /// Whether a mask adjustment slider is currently being dragged.
+    pub(in crate::app) fn dragging_slider(&self) -> bool {
+        self.dragging_slider
+    }
+    /// Sets whether a mask adjustment slider is currently being dragged.
+    pub(in crate::app) fn set_dragging_slider(&mut self, dragging: bool) {
+        self.dragging_slider = dragging;
+    }
+    /// Clears mask-panel hover, eye-focus and slider-drag state before redrawing
+    /// or when the panel is hidden.
     pub(in crate::app) fn clear_panel_hover(&mut self) {
         self.hovered_row = None;
         self.hovered_eye = false;
         self.focused_eye = false;
+        self.dragging_slider = false;
     }
     /// Forgets what the pointer was over.
     pub(in crate::app) fn leave(&mut self) {
@@ -460,6 +480,7 @@ impl MaskTool {
         self.hovered_row = None;
         self.hovered_eye = false;
         self.focused_eye = false;
+        self.dragging_slider = false;
     }
     /// Drops the shape waiting to be drawn, if any. The press under way was
     /// made to draw it, so it is spent ([`SpentPress::spend`]).
@@ -480,27 +501,14 @@ impl MaskTool {
         self.select(Some(mask), Some(component), ctx);
         self.drop_waiting(ctx);
         self.overlay = true;
-        self.hidden_by_adjusting = false;
-    }
-    /// As in Lightroom, adjusting the mask hides its red overlay, which would
-    /// otherwise cover what the sliders do. O or Show Overlay brings it back, as
-    /// does selecting or making another mask; hovering the mask's row or pin
-    /// still shows it. An overlay already turned off stays the user's choice.
-    pub(in crate::app) fn adjusted(&mut self) {
-        if self.overlay {
-            self.overlay = false;
-            self.hidden_by_adjusting = true;
-        }
+        self.eye_suppressed = false;
     }
     /// Selects `mask`, or none. A shape waiting to be added to the mask that
     /// was selected is dropped with it, so it never lands on another mask or
     /// becomes a new one.
     fn select(&mut self, mask: Option<MaskId>, component: Option<usize>, ctx: &egui::Context) {
         if mask != self.selected {
-            if self.hidden_by_adjusting {
-                self.overlay = true;
-                self.hidden_by_adjusting = false;
-            }
+            self.eye_suppressed = false;
             if self.pending.is_some_and(|p| p.op.is_some()) {
                 self.drop_waiting(ctx);
             }
@@ -730,9 +738,13 @@ impl Editor {
             }
         }
         if keys.take(&b::MASK_BACK).is_some() {
-            // First Escape stops a tile or menu waiting for its first part,
-            // or a shape waiting to be drawn; the next closes Masking.
-            if self.selection.waits_for_a_part() {
+            // First Escape cancels a running selection, closes the Refine Edge
+            // popover, stops a tile or menu waiting for its first part, or
+            // drops a shape waiting to be drawn; the next closes Masking.
+            if self.selection.running().is_some() {
+                self.cancel_selection();
+            } else if self.close_active_edge_popover() {
+            } else if self.selection.waits_for_a_part() {
                 self.selection.cancel_waiting();
             } else if self.waiting_shape().is_some() {
                 self.view.masking.drop_waiting(&self.context);
@@ -743,7 +755,7 @@ impl Editor {
         }
         if keys.take(&b::MASK_OVERLAY).is_some() {
             t.overlay ^= true;
-            t.hidden_by_adjusting = false;
+            t.eye_suppressed = false;
         }
         if keys.take(&b::MASK_SWITCH_BRUSH).is_some() {
             t.set_brush(if t.brush == 0 { 1 } else { 0 });
@@ -2157,7 +2169,7 @@ impl Editor {
             .inner;
         if overlay != self.view.masking.overlay {
             self.view.masking.overlay = overlay;
-            self.view.masking.hidden_by_adjusting = false;
+            self.view.masking.eye_suppressed = false;
         }
         if enabled {
             egui::Popup::menu(&button).show(|ui| {
@@ -2294,9 +2306,6 @@ impl Editor {
                         mask.adjust = LocalAdjust::default();
                     }
                 });
-                if selected == Some(i) {
-                    self.view.masking.adjusted();
-                }
             }
             Some(RowAct::Duplicate(i)) => {
                 self.view.masking.last_row_click = None;
@@ -2580,9 +2589,9 @@ impl Editor {
         }
         // A discrete activation with neither pointer hover nor keyboard focus
         // (e.g. an AccessKit Click) has no subsequent frame holding the eye, so
-        // drop Show Overlay like a slider adjustment so the clean photo lands.
+        // suppress the overlay without changing the user's Show Overlay toggle.
         if eye_response.clicked() && !eye_response.hovered() && !eye_response.has_focus() {
-            self.view.masking.adjusted();
+            self.view.masking.eye_suppressed = true;
         }
         eye_response.widget_info(|| {
             egui::WidgetInfo::selected(
@@ -2806,7 +2815,7 @@ impl Editor {
                 egui::WidgetInfo::selected(
                     egui::WidgetType::Checkbox,
                     true,
-                    c.invert,
+                    inverted,
                     format!("Invert {name}"),
                 )
             });
@@ -2816,7 +2825,7 @@ impl Editor {
             }
             focus_ring(ui, invert_rect, &resp);
             invert_icon(ui.painter(), invert_rect.center(), inverted, resp.hovered());
-            resp.on_hover_text(if c.invert {
+            resp.on_hover_text(if inverted {
                 "Remove part inversion"
             } else {
                 "Invert this part"
@@ -3444,9 +3453,9 @@ impl Editor {
         let mut draft = self.begin_draft();
         let mut step = crate::app::develop::step_name::StepName::default();
         crate::app::ui::widgets::take_peeked(ui);
+        let drag_before = crate::app::ui::widgets::slider_drag_active(ui.ctx());
         let mask = &mut draft.masks[m];
         let mask_name = mask.display_name(m);
-        let before = (mask.amount, mask.adjust);
         set_edit_context(ui, &format!("{mask_name}:"));
         slider_with(
             ui,
@@ -3505,7 +3514,8 @@ impl Editor {
                 }
             }
         }
-        let changed_adjust = (mask.amount, mask.adjust) != before;
+        let dragging_slider = !drag_before && crate::app::ui::widgets::slider_drag_active(ui.ctx());
+        self.view.masking.set_dragging_slider(dragging_slider);
         let peeked = crate::app::ui::widgets::take_peeked(ui);
         if peeked {
             self.report_peek(
@@ -3521,9 +3531,6 @@ impl Editor {
                 step.take(),
                 draft,
             );
-            if changed_adjust {
-                self.view.masking.adjusted();
-            }
         }
     }
 }
@@ -4391,6 +4398,19 @@ mod tests {
             crate::app::worker::Overlay::None,
             "overlay stays hidden on the next frame for a delayed render"
         );
+        assert!(
+            e.view.masking.overlay,
+            "unfocused AccessKit eye click does not mutate the user's overlay toggle"
+        );
+        let ctx = e.context.clone();
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.create_mask(Kind::Brush, None));
+        assert!(
+            matches!(
+                e.overlay(),
+                crate::app::worker::Overlay::Mask { index: 1, .. }
+            ),
+            "selecting another mask restores the overlay"
+        );
     }
     #[test]
     fn mask_viewport_chrome_only_shows_while_pointer_is_on_canvas() {
@@ -4527,10 +4547,10 @@ mod tests {
             "radial gradient created on release over eye"
         );
     }
-    /// Moving a mask's slider hides its red overlay, as Lightroom does, so what the
-    /// slider does shows; O, Show Overlay or hovering the mask brings it back.
+    /// Dragging a mask's adjustment slider hides its red overlay only while
+    /// dragging, then restores whatever the user's overlay toggle says.
     #[test]
-    fn moving_a_masks_slider_hides_its_overlay() {
+    fn dragging_a_masks_slider_hides_its_overlay_until_released() {
         let mut e = editor(&["Radial"]);
         e.context.enable_accesskit();
         e.select_mask(Some(0), Some(0));
@@ -4574,6 +4594,11 @@ mod tests {
             &mut e,
             vec![egui::Event::PointerMoved(at), button(at, true)],
         );
+        assert_eq!(
+            e.overlay(),
+            crate::app::worker::Overlay::None,
+            "hidden immediately on pointer down before dragging"
+        );
         let to = at + Vec2::new(40., 0.);
         tree(&mut e, vec![egui::Event::PointerMoved(to)]);
         assert!(
@@ -4585,23 +4610,22 @@ mod tests {
             crate::app::worker::Overlay::None,
             "hidden while dragging"
         );
+        assert!(
+            e.view.masking.overlay,
+            "the user's overlay toggle stays on during the drag"
+        );
         tree(&mut e, vec![button(to, false)]);
-        assert_eq!(e.overlay(), crate::app::worker::Overlay::None, "and after");
-        // The next mask made shows its own overlay.
-        let ctx = e.context.clone();
-        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.create_mask(Kind::Brush, None));
-        assert_eq!(e.selected_mask(), Some(1));
-        assert!(matches!(
-            e.overlay(),
-            crate::app::worker::Overlay::Mask { index: 1, .. }
-        ));
-        // Hidden again by a slider, O shows it.
-        e.select_mask(Some(0), Some(0));
-        let t = tree(&mut e, vec![]);
-        let field = crate::app::testing::labelled(&t, "Exposure")
-            .and_then(|n| n.bounds())
-            .expect("the Exposure slider");
-        let at = Pos2::new(field.x0 as f32 - 60., field.y1 as f32 + 6.);
+        assert!(
+            matches!(
+                e.overlay(),
+                crate::app::worker::Overlay::Mask { index: 0, .. }
+            ),
+            "returns on release when overlay is toggled on"
+        );
+        // When the user turned the overlay off with O, it stays off after a drag.
+        frame(&mut e, vec![key(egui::Key::O)]);
+        assert!(!e.view.masking.overlay);
+        assert_eq!(e.overlay(), crate::app::worker::Overlay::None);
         tree(
             &mut e,
             vec![egui::Event::PointerMoved(at), button(at, true)],
@@ -4610,15 +4634,43 @@ mod tests {
             &mut e,
             vec![egui::Event::PointerMoved(at + Vec2::new(20., 0.))],
         );
+        assert_eq!(e.overlay(), crate::app::worker::Overlay::None);
         tree(&mut e, vec![button(at + Vec2::new(20., 0.), false)]);
         assert!(!e.view.masking.overlay);
-        frame(&mut e, vec![key(egui::Key::O)]);
-        assert!(e.view.masking.overlay);
-        // An overlay turned off with O stays off for the next mask.
-        frame(&mut e, vec![key(egui::Key::O)]);
+        assert_eq!(
+            e.overlay(),
+            crate::app::worker::Overlay::None,
+            "stays off after release when overlay is toggled off"
+        );
+        // An overlay turned off with O also stays off for the next mask.
         let ctx = e.context.clone();
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.create_mask(Kind::Brush, None));
         assert!(!e.view.masking.overlay);
+        assert_eq!(e.overlay(), crate::app::worker::Overlay::None);
+        // Dragging a shape/brush setting slider (like Brush Size) keeps the overlay visible.
+        frame(&mut e, vec![key(egui::Key::O)]);
+        assert!(e.view.masking.overlay);
+        let t = tree(&mut e, vec![]);
+        let size = crate::app::testing::labelled(&t, "Size")
+            .and_then(|n| n.bounds())
+            .expect("the Brush Size slider");
+        let size_at = Pos2::new(size.x0 as f32 - 80., size.y1 as f32 + 6.);
+        tree(
+            &mut e,
+            vec![egui::Event::PointerMoved(size_at), button(size_at, true)],
+        );
+        tree(
+            &mut e,
+            vec![egui::Event::PointerMoved(size_at + Vec2::new(20., 0.))],
+        );
+        assert!(
+            matches!(
+                e.overlay(),
+                crate::app::worker::Overlay::Mask { index: 1, .. }
+            ),
+            "dragging a brush slider keeps the mask overlay visible"
+        );
+        tree(&mut e, vec![button(size_at + Vec2::new(20., 0.), false)]);
     }
     fn names(e: &Editor) -> Vec<&str> {
         let masks = &e.core.document.edit.recipe().masks;

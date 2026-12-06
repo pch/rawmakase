@@ -370,10 +370,13 @@ Asks a [mask generator](manifest.md#mask-generator) for a mask's coverage:
   2: a mask generator's manifest declares `api = 2`.
 - `image_key` is the app's digest of the image's size, pixels and rendering, so
   the program can keep its analysis of a photo without hashing.
-- `edge` is optional edge refinement for the operation: `mode` (`"crisp"` or
-  `"soft"`), `shift` (`-1.0..=1.0`, contracting or expanding before edge
-  snapping) and `feather` (`0.0..=1.0`, softening the refined boundary). Omitted
-  when at defaults.
+- `candidate` is an optional 0-based scope index when the generator offers
+  several scopes for one prompt (ordered smallest to largest). Omitted to ask
+  for the generator's default choice.
+- `edge` is optional edge refinement for the operation: `mode` (`"soft"`,
+  the default, or `"crisp"`), `shift` (`-1.0..=1.0`, contracting or expanding
+  before edge snapping) and `feather` (`0.0..=1.0`, softening the refined
+  boundary). Omitted when at defaults.
 
 The SDK refuses a request whose input or buffers don't pass their checks,
 don't fit together, or don't map (a handle missing, smaller than its
@@ -391,8 +394,11 @@ stands for everything besides the pixels that the result depends on (the
 model's identity and weights, and the versions of its contract and
 processing), saved in the mask's input identity. Each is 1 to 128 bytes.
 `empty` is set when nothing was found: `no_subject`, `no_sky` or
-`nothing_there`. A generator whose model isn't installed answers `needs_setup`;
-one whose runtime or worker is missing answers `unavailable`.
+`nothing_there`. When the generator offers multiple scopes for the prompt,
+`candidate` and `candidates` are both set with `1 <= candidates <= 16` and
+`candidate < candidates`; otherwise both are omitted. A generator whose model
+isn't installed answers `needs_setup`; one whose runtime or worker is missing
+answers `unavailable`.
 
 ### `mask.setup` (request)
 

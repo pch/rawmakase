@@ -5,9 +5,9 @@ against Lightroom yet, and details may change.
 
 The Masking tool (Shift+W) works like Lightroom Classic's Masking panel for the
 masks that need no AI model: Brush, Linear Gradient, Radial Gradient, Color Range and
-Luminance Range, plus **Select Subject**, **Select Sky** and **Select Background**,
-which run models on this computer (below). Objects, People and Depth masks are not
-implemented yet.
+Luminance Range, plus **Select Subject**, **Select Sky**, **Select Background** and
+**Select Object**, which run models on this computer (below). People and Depth masks
+are not implemented yet.
 
 ## Select Subject, Sky, Background and Objects
 
@@ -203,12 +203,12 @@ model's; removing the sky model removes it.
   sizes, a curved one where a drag turns. Hold **Shift** while drawing for a
   linear gradient straight across or down the photo, or a radial one that is a
   circle.
-- **O** toggles the selected mask's red overlay, which is on by default. Painting
-  and erasing keep the choice made with **O** or the Show overlay switch. Moving one of the
-  mask's sliders (or its Reset) hides the overlay, as in Lightroom, so the change
-  shows; **O** brings it back, as does selecting or making another mask, and
-  hovering the mask's pin or row still shows it. An overlay turned off with **O**
-  stays off.
+- **O** toggles the selected mask's red overlay, which is on by default. Painting,
+  erasing, and resetting sliders keep the choice made with **O** or the Show
+  overlay switch. Holding or dragging one of the mask's adjustment sliders (or
+  holding Slider Keys to move one) hides the overlay for the duration of the
+  adjustment so the change shows, then restores your toggle choice when you let
+  go. Hovering a mask's row or pin still previews its overlay.
 - Adjustments sit under **Amount** in four collapsible subsections—**Tone**
   (Exposure, Contrast, Highlights, Shadows, Whites, Blacks), **Color** (Temp,
   Tint, Hue, Saturation, Color Hue, Color Sat), **Presence** (Texture, Clarity,

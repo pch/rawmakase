@@ -87,10 +87,9 @@ pub(crate) fn generate(
     })
 }
 
-/// How many remote analyses [`State`] keeps at once, so the full photo, a
-/// zoomed-in viewport, and a cropped box stay warm without asking the worker to
-/// re-encode.
-const REMOTE_CACHE_CAP: usize = 3;
+/// How many remote analyses [`State`] keeps at once, matching the remote
+/// worker's cache capacity (`rawmakase_remote::server::ENTRIES`).
+const REMOTE_CACHE_CAP: usize = 2;
 
 /// Over the remote endpoint, the worker's answers for the photos last asked
 /// about, so their clicks are answered from what it kept. The sky of the photo
@@ -210,34 +209,29 @@ fn select_remotely(
             Ok((analysis.subject, Failure::NoSubject))
         }
         Action::Click(prompt) => {
+            if Cancel::new(ask.cancel).is_cancelled() {
+                return Err(Failure::Cancelled);
+            }
             let analysis = analysed(state)?;
-            let coverage = match session.segment(&analysis, prompt, Cancel::new(ask.cancel)) {
+            let coverage = match session.segment_with_edge(
+                &analysis,
+                prompt,
+                ask.edge,
+                Cancel::new(ask.cancel),
+            ) {
                 Ok(coverage) => coverage,
                 Err(ClientError::Expired) => {
                     // The worker keeps only the last photos: ask once more.
                     state.remote_analyses.retain(|(k, _)| k != key);
                     let analysis = analysed(state)?;
                     session
-                        .segment(&analysis, prompt, Cancel::new(ask.cancel))
+                        .segment_with_edge(&analysis, prompt, ask.edge, Cancel::new(ask.cancel))
                         .map_err(remote_failure)?
                 }
                 Err(e) => return Err(remote_failure(e)),
             };
-            // The worker's protocol takes no edge controls: it answers with
-            // the default crisp edge, and the controls asked for refine that
-            // edge here, against the same photo. The worker offers one scope,
-            // so no candidates are reported and none is asked for.
-            let mut coverage = coverage;
-            if !ask.edge.is_default() {
-                rawmakase_selection::Refiner::default().refine(
-                    "",
-                    rgb,
-                    0,
-                    0,
-                    &mut coverage,
-                    ask.edge,
-                );
-            }
+            // The worker offers one scope, so no candidates are reported and
+            // none is asked for.
             Ok((coverage, Failure::NothingThere))
         }
     }

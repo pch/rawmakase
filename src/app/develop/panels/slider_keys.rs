@@ -142,6 +142,13 @@ impl SliderKeys {
     pub(in crate::app) fn moved(&self) -> Option<ParameterId> {
         self.moving.map(|t| t.id)
     }
+    /// Whether a held letter is currently moving a mask's slider.
+    pub(in crate::app) fn moving_mask(&self) -> bool {
+        self.held.is_some()
+            && self
+                .moving
+                .is_some_and(|t| t.mask.is_some() && t.hold == self.hold)
+    }
     /// The slider a step last moved on the mask `mask`, for its folded
     /// subsection to open; taken once. One left for another mask is dropped.
     pub(in crate::app) fn take_reveal(&mut self, mask: Option<MaskId>) -> Option<ParameterId> {
@@ -511,6 +518,7 @@ impl Editor {
         else {
             return;
         };
+        self.view.slider_keys.moving = Some(target);
         if outcome.changed {
             let step = outcome.step();
             self.edit_gesture(
@@ -519,14 +527,9 @@ impl Editor {
                 step,
                 |r| *r = draft,
             );
-            if target.mask.is_some() {
-                // As a mask slider's drag does, the change hides the red overlay.
-                self.view.masking.adjusted();
-            }
         }
         let mask = target.mask.and_then(|m| self.core.document.edit.mask_id(m));
         let keys = &mut self.view.slider_keys;
-        keys.moving = Some(target);
         if let Some(mask) = mask {
             keys.reveal = Some((target.id, mask));
         }
