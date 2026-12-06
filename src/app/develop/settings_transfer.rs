@@ -4,6 +4,7 @@ pub(in crate::app) use super::settings_transfer_state::{
     Clipboard, CopyChoice, CopyDialog, PresetForm, Settings, Transfer,
 };
 use crate::app::ui::design::{self, Tone, button, inset, space, text};
+use crate::app::ui::widgets::vertical_scroll;
 use crate::app::ui::widgets::{modal_frame, primary_button};
 use crate::app::{Editor, ui::theme};
 use crate::camera_data::Metadata;
@@ -81,7 +82,7 @@ impl Editor {
                 // They scroll in a short window, so the buttons stay in view.
                 let (left, right) = SettingGroup::SECTIONS.split_at(LEFT_SECTIONS);
                 let height = (ctx.content_rect().height() * 0.85 - 130.).max(160.);
-                egui::ScrollArea::vertical()
+                vertical_scroll()
                     .max_height(height)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {

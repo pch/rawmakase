@@ -6,6 +6,7 @@ use crate::app::shell::dialogs::{CatalogDialog, FileDialog};
 use crate::app::ui::design::{Tone, button, radius, size, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
+use crate::app::ui::widgets::vertical_scroll;
 use crate::app::ui::widgets::{form_row, modal_frame, plural, pretty_path, primary_button};
 use crate::catalog::CatalogLocation;
 use crate::catalog::preview_cache::PreviewKind;
@@ -314,7 +315,7 @@ impl Editor {
                 content.spacing_mut().button_padding = Vec2::new(space::L, space::S);
                 content.spacing_mut().interact_size.y = size::FIELD;
                 // A test can draw a long page scrolled down.
-                let scroll = egui::ScrollArea::vertical().auto_shrink(false);
+                let scroll = vertical_scroll().auto_shrink(false);
                 #[cfg(test)]
                 let scroll = match self.preferences.scroll_for_tests {
                     Some(y) => scroll.vertical_scroll_offset(y),
@@ -328,19 +329,19 @@ impl Editor {
                         scroll.show(&mut content, |ui| cards(ui, |ui| self.catalog_page(ui)));
                     }
                     Tab::Profiles => {
-                        egui::ScrollArea::vertical()
+                        vertical_scroll()
                             .auto_shrink(false)
                             .show(&mut content, |ui| cards(ui, |ui| self.profiles_page(ui)));
                     }
                     // Taller than the window while a chosen folder is missing.
                     Tab::Performance => {
-                        egui::ScrollArea::vertical()
+                        vertical_scroll()
                             .auto_shrink(false)
                             .show(&mut content, |ui| cards(ui, |ui| self.performance_page(ui)));
                     }
                     Tab::Display => cards(&mut content, |ui| self.display_page(ui)),
                     Tab::ExternalEditing => {
-                        egui::ScrollArea::vertical()
+                        vertical_scroll()
                             .auto_shrink(false)
                             .show(&mut content, |ui| {
                                 cards(ui, |ui| self.external_editing_page(ui))
@@ -348,7 +349,7 @@ impl Editor {
                     }
                     Tab::Shortcuts => self.shortcuts_page(&mut content),
                     Tab::Extensions => {
-                        egui::ScrollArea::vertical()
+                        vertical_scroll()
                             .auto_shrink(false)
                             .show(&mut content, |ui| cards(ui, |ui| self.extensions_page(ui)));
                     }
@@ -1635,6 +1636,51 @@ pub(in crate::app) fn gear_button(ui: &mut egui::Ui) -> egui::Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_vertical_wheel_notch_moves_the_preferences_page_eighty_points() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
+        editor.preferences.open = true;
+        let mut time = 0.;
+        let mut frame = |events| {
+            time += 1. / 60.;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(1100., 900.),
+                    )),
+                    events,
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| editor.preferences_window(ui.ctx()),
+            );
+            out.textures_delta.clear();
+            out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Quitting" => Some(text.pos),
+                _ => None,
+            })
+        };
+        for _ in 0..5 {
+            frame(vec![]);
+        }
+        let label = frame(vec![]).unwrap();
+        frame(vec![egui::Event::PointerMoved(label + Vec2::new(250., 0.))]);
+        frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0., -1.),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let end = (0..45).fold(None, |_, _| frame(vec![])).unwrap();
+        let travel = label.y - end.y;
+        assert!(
+            (travel - 80.).abs() < 1.,
+            "preferences scrolled {travel} points"
+        );
+    }
 
     #[test]
     fn decoded_cache_preference_is_loaded_and_saved_with_the_session() {

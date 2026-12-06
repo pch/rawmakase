@@ -7,6 +7,7 @@ use crate::app::shell::keymap::{Binding, Chord, Effective, Mods};
 use crate::app::ui::design::{self, Tone, inset, radius, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
+use crate::app::ui::widgets::vertical_scroll;
 use crate::app::ui::widgets::{modal_frame, search_field};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
@@ -814,7 +815,7 @@ impl Editor {
                 ui.add_space(space::L);
                 let tokens = tokens(&query);
                 let (left, right) = filtered(&tokens, &left, &right);
-                egui::ScrollArea::vertical()
+                vertical_scroll()
                     .max_height(height)
                     .min_scrolled_height(height)
                     .auto_shrink([false, false])

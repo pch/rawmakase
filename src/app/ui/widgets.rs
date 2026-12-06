@@ -7,6 +7,18 @@ use crate::model::panels::PanelState;
 use crate::model::params::{self, LocalParameterId, ParameterId, format_value};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 
+const WHEEL_SCROLL_MULTIPLIER: f32 = 2.;
+
+/// Shared vertical scrolling for lists, grids and panels. One standard mouse
+/// notch moves 80 points with egui's desktop defaults.
+pub(in crate::app) fn vertical_scroll() -> egui::ScrollArea {
+    egui::ScrollArea::vertical().wheel_scroll_multiplier(Vec2::new(1., WHEEL_SCROLL_MULTIPLIER))
+}
+
+pub(in crate::app) fn horizontal_scroll() -> egui::ScrollArea {
+    egui::ScrollArea::horizontal().wheel_scroll_multiplier(Vec2::new(WHEEL_SCROLL_MULTIPLIER, 1.))
+}
+
 pub(in crate::app) fn toolbar_divider(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(12., 32.), Sense::hover());
     ui.painter().line_segment(
@@ -2924,12 +2936,62 @@ pub(in crate::app) fn segmented<T: PartialEq + Copy>(
 }
 /// The height of a panel drop-down, a little taller than a button.
 pub(in crate::app) const DROPDOWN_HEIGHT: f32 = size::HEADER;
+
+/// An egui combo box with the app's vertical wheel speed in its popup.
+pub(in crate::app) struct Dropdown(egui::ComboBox);
+
+impl Dropdown {
+    pub(in crate::app) fn width(self, width: f32) -> Self {
+        Self(self.0.width(width))
+    }
+
+    pub(in crate::app) fn height(self, height: f32) -> Self {
+        Self(self.0.height(height))
+    }
+
+    pub(in crate::app) fn truncate(self) -> Self {
+        Self(self.0.truncate())
+    }
+
+    pub(in crate::app) fn selected_text(self, text: impl Into<egui::WidgetText>) -> Self {
+        Self(self.0.selected_text(text))
+    }
+
+    pub(in crate::app) fn show_ui<R>(
+        self,
+        ui: &mut egui::Ui,
+        contents: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> egui::InnerResponse<Option<R>> {
+        let mut original_y = 0.;
+        let response = self.0.show_ui(ui, |ui| {
+            let result = contents(ui);
+            // egui's ComboBox handles scrolling immediately after drawing its
+            // contents. It owns the scroll area and clears any input it takes.
+            ui.input_mut(|input| {
+                original_y = input.smooth_scroll_delta.y;
+                input.smooth_scroll_delta.y *= WHEEL_SCROLL_MULTIPLIER;
+            });
+            result
+        });
+        if original_y != 0. {
+            ui.input_mut(|input| {
+                // At the popup's limit or outside it, leave the original delta
+                // for any area that can scroll underneath.
+                if input.smooth_scroll_delta.y != 0. {
+                    input.smooth_scroll_delta.y = original_y;
+                }
+            });
+        }
+        response
+    }
+}
+
 /// A drop-down in the panels' style: rounded, outlined, a chevron at its end.
 /// It styles the rest of `ui`'s row too, so call it inside the row's closure,
 /// or in [`keep_style`] when other widgets follow it in that row.
 /// Every drop-down in the app is built here: `clippy.toml` disallows egui's
 /// own [`egui::ComboBox`] constructors.
-pub(in crate::app) fn dropdown(ui: &mut egui::Ui, id_salt: impl egui::AsIdSalt) -> egui::ComboBox {
+pub(in crate::app) fn dropdown(ui: &mut egui::Ui, id_salt: impl egui::AsIdSalt) -> Dropdown {
     let palette = theme::palette(ui.ctx());
     let spacing = ui.spacing_mut();
     spacing.interact_size.y = DROPDOWN_HEIGHT;
@@ -2954,7 +3016,7 @@ pub(in crate::app) fn dropdown(ui: &mut egui::Ui, id_salt: impl egui::AsIdSalt) 
         reason = "the one place that builds an egui combo box, in the panels' style"
     )]
     let combo = egui::ComboBox::from_id_salt(id_salt);
-    combo.icon(|ui, rect, visuals, _open| {
+    Dropdown(combo.icon(|ui, rect, visuals, _open| {
         icons::paint_at(
             ui.painter(),
             Icon::ChevronDown,
@@ -2962,7 +3024,7 @@ pub(in crate::app) fn dropdown(ui: &mut egui::Ui, id_salt: impl egui::AsIdSalt) 
             14.,
             visuals.fg_stroke.color,
         );
-    })
+    }))
 }
 /// A [`dropdown`] `height` points tall, for a panel whose rows keep to a
 /// smaller grid than drop-downs elsewhere (the Crop drawer, a tool drawer).
@@ -2970,7 +3032,7 @@ pub(in crate::app) fn dropdown_of_height(
     ui: &mut egui::Ui,
     id_salt: impl egui::AsIdSalt,
     height: f32,
-) -> egui::ComboBox {
+) -> Dropdown {
     let combo = dropdown(ui, id_salt);
     let spacing = ui.spacing_mut();
     spacing.interact_size.y = height;
@@ -3410,7 +3472,7 @@ pub(in crate::app) fn confirm_modal<T: Copy>(
                 // short viewport. In particular, Synchronize Folder can list
                 // hundreds of missing photos here.
                 ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-                egui::ScrollArea::vertical()
+                vertical_scroll()
                     .max_height((ctx.content_rect().height() - 180.).clamp(0., 360.))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {

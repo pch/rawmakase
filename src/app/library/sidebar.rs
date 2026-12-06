@@ -200,7 +200,7 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
         // The folder and collection trees built when the lists last changed.
         let trees = self.sidebar_trees();
         ui.spacing_mut().item_spacing.y = 0.;
-        egui::ScrollArea::vertical()
+        crate::app::ui::widgets::vertical_scroll()
             .id_salt("library-sources")
             .show(ui, |ui| {
                 egui::Frame::new()

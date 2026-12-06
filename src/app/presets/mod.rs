@@ -2,6 +2,7 @@ use crate::app::Editor;
 use crate::app::ui::design::{self, Tone, inset, radius, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::segmented;
+use crate::app::ui::widgets::vertical_scroll;
 use crate::app::worker::Event;
 use crate::model::recipe::Recipe;
 use anyhow::Context as _;
@@ -111,7 +112,7 @@ impl Editor {
         let mut manage = false;
         let mut view_chosen = None;
         ui.spacing_mut().item_spacing.y = 0.;
-        egui::ScrollArea::vertical()
+        vertical_scroll()
             .id_salt("preset-list")
             .auto_shrink([false; 2])
             .show(ui, |ui| {

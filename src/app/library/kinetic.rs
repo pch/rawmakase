@@ -425,17 +425,14 @@ mod tests {
                     // A shortcut taken before the area is drawn, as Tab is.
                     ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
                     let step = kinetic.begin(ui);
-                    let output = egui::ScrollArea::vertical().auto_shrink(false).show_rows(
-                        ui,
-                        100.,
-                        rows,
-                        |ui, rows| {
+                    let output = crate::app::ui::widgets::vertical_scroll()
+                        .auto_shrink(false)
+                        .show_rows(ui, 100., rows, |ui, rows| {
                             for row in rows {
                                 ui.allocate_space(Vec2::new(10., 100.));
                                 let _ = row;
                             }
-                        },
-                    );
+                        });
                     kinetic.end(ui, step);
                     *offset = output.state.offset.y;
                     *end = output.content_size.y - output.inner_rect.height();

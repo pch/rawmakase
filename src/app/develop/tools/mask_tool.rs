@@ -14,6 +14,7 @@ use crate::app::image_buffer::Rect2;
 use crate::app::ui::design::{Tone, inset, radius, size, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
+use crate::app::ui::widgets::vertical_scroll;
 use crate::app::ui::widgets::{
     self, local_setting_slider, segmented, set_edit_context, slider_with,
 };
@@ -1662,7 +1663,7 @@ impl Editor {
         }
         let has_masks = !self.core.document.edit.recipe().masks.is_empty();
         if !has_masks {
-            egui::ScrollArea::vertical()
+            vertical_scroll()
                 .id_salt("mask-empty")
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
@@ -1699,7 +1700,7 @@ impl Editor {
         if !pin {
             // Short drawer: scroll everything together so adjustments are not
             // squeezed into a narrow slit beneath the pinned controls.
-            egui::ScrollArea::vertical()
+            vertical_scroll()
                 .id_salt("mask-unpinned")
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
@@ -1765,7 +1766,7 @@ impl Editor {
             (list_avail - 120.).max(80.)
         };
         let mut shifted_rename = false;
-        let list_out = egui::ScrollArea::vertical()
+        let list_out = vertical_scroll()
             .id_salt("mask-list")
             .max_height(list_max)
             .auto_shrink([false, true])
@@ -1827,7 +1828,7 @@ impl Editor {
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.), Sense::hover());
             ui.painter()
                 .rect_filled(rule, 0., palette.tone(Tone::OUTLINE));
-            let inspector_out = egui::ScrollArea::vertical()
+            let inspector_out = vertical_scroll()
                 .id_salt("mask-inspector")
                 .auto_shrink([false, true])
                 .show(ui, |ui| {

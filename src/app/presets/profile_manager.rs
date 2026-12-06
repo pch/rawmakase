@@ -10,6 +10,7 @@
 //! import start while one runs). Each ends by listing the library again, and a
 //! change lists the open photo's profiles again as an import does.
 use crate::app::ui::design::{self, Tone, button, inset, space, text};
+use crate::app::ui::widgets::vertical_scroll;
 use crate::app::ui::widgets::{self, modal_frame, plural, primary_button, spinner};
 use crate::app::{Editor, ui::theme, worker::Event};
 use crate::camera_profiles::manage::{self, Entry, Kind, Library};
@@ -421,7 +422,7 @@ fn window(
     ui.add_space(space::S);
     let idle = !busy;
     let mut rows = Vec::new();
-    egui::ScrollArea::vertical()
+    vertical_scroll()
         .max_height((ui.ctx().content_rect().height() - 260.).clamp(120., 420.))
         .auto_shrink([false, false])
         .show(ui, |ui| match &manager.entries {

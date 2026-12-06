@@ -7,6 +7,7 @@ use crate::app::shell::dialogs::DialogPurpose;
 use crate::app::shell::host::HostRequest;
 use crate::app::ui::design::{Tone, button, radius, size, space, text};
 use crate::app::ui::theme;
+use crate::app::ui::widgets::vertical_scroll;
 use crate::app::ui::widgets::{confirm_modal, form_row, modal_frame, pretty_path, primary_button};
 use crate::color::OutputSpace;
 use crate::export_settings::{AfterExport, Destination, Existing, Format, Include, NameContext};
@@ -169,7 +170,7 @@ impl Editor {
                 self.presets_column(&mut ui.new_child(egui::UiBuilder::new().max_rect(inside)));
                 let body = settings.shrink2(Vec2::new(8., 2.));
                 let mut content = ui.new_child(egui::UiBuilder::new().max_rect(body));
-                egui::ScrollArea::vertical()
+                vertical_scroll()
                     .auto_shrink(false)
                     .show(&mut content, |ui| {
                         self.export_sections(ui, &source, &at, read.as_ref());

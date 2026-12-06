@@ -5,6 +5,45 @@ use crate::camera_data::Metadata;
 use eframe::egui::{Pos2, Rect, Vec2};
 
 #[test]
+fn a_wheel_notch_scrolls_the_develop_adjustments_by_eighty_points() {
+    let ctx = egui::Context::default();
+    let (mut editor, _) = editor_with_blue_photo(&ctx, Default::default(), true);
+    let mut time = 0.;
+    let mut frame = |events| {
+        time += 1. / 60.;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 850.))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| editor.develop_right_panel(ui),
+        );
+        out.textures_delta.clear();
+        out.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Exposure" => Some(t.pos.y),
+            _ => None,
+        })
+    };
+    frame(vec![]);
+    let at = Pos2::new(750., 500.);
+    let start = frame(vec![egui::Event::PointerMoved(at)]).unwrap();
+    frame(vec![egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: Vec2::new(0., -1.),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    let settled = (0..60).fold(None, |_, _| frame(vec![])).unwrap();
+    let traveled = start - settled;
+    assert!(
+        (traveled - 80.).abs() < 1.,
+        "one notch scrolled {traveled} points"
+    );
+}
+
+#[test]
 fn double_clicking_a_defringe_hue_resets_it_to_its_colors_default() {
     let ctx = egui::Context::default();
     let mut effects = crate::model::effects::Effects {

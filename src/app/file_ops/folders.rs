@@ -6,6 +6,7 @@
 //! panel are dragged or moved (Move Folders…) together, in one run.
 use super::{State, Verb};
 use crate::app::ui::design::{self, Tone, button, inset, space, text};
+use crate::app::ui::widgets::vertical_scroll;
 use crate::app::{Editor, ui::widgets};
 use crate::catalog::file_ops::FileOp;
 use crate::catalog::{CatalogLocation, RootId};
@@ -423,7 +424,7 @@ impl Editor {
                         .desired_width(f32::INFINITY),
                 );
                 ui.add_space(space::S);
-                egui::ScrollArea::vertical()
+                vertical_scroll()
                     .max_height(320.)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
