@@ -537,6 +537,66 @@ fn a_selection_can_join_a_mask_as_a_component() {
     assert_eq!(e.selected_component().map(|(_, c)| c), Some(1));
 }
 
+fn subtract_subject_from_an_inverted_gradient(e: &mut Editor) -> u64 {
+    e.change_edit(None, |r| {
+        r.masks.push(MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::Linear {
+                from: [0.25, 0.5],
+                to: [0.75, 0.5],
+            })],
+            invert: true,
+            ..Default::default()
+        });
+    });
+    let request = tile(
+        e,
+        "Subject",
+        Target::Component {
+            mask: id(e, 0),
+            op: MaskOp::Subtract,
+        },
+    );
+    begin(e, request)
+}
+
+#[test]
+fn subtracting_subject_from_an_inverted_linear_gradient_reduces_coverage() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    let g = subtract_subject_from_an_inverted_gradient(e);
+    finish(e, g, Ok(generated(96)));
+
+    let photo = image(0.2);
+    let out = crate::rendered::Rendered {
+        width: photo.width,
+        height: photo.height,
+        pixels: vec![[0.2; 3]; 48],
+    };
+    let recipe = e.core.document.edit.recipe();
+    let overlay = crate::develop::masks::overlay_weights(&photo, recipe, 0, &out, None).unwrap();
+    assert_eq!(recipe.masks[0].components.len(), 2);
+    assert_eq!(
+        overlay[0], 0.,
+        "subtract must leave unselected pixels clear"
+    );
+    assert!((overlay[7] - (1. - 99. / 255.)).abs() < 0.01);
+}
+
+#[test]
+fn an_in_flight_subject_subtraction_is_discarded_if_the_mask_is_inverted_again() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    let g = subtract_subject_from_an_inverted_gradient(e);
+    e.change_edit(None, |r| r.masks[0].invert = false);
+    finish(e, g, Ok(generated(234)));
+
+    assert_eq!(e.core.document.edit.recipe().masks[0].components.len(), 1);
+    assert_eq!(
+        e.core.messages.line(),
+        "The masks changed while selecting; nothing was added"
+    );
+}
+
 /// A mask with as many components as it holds takes no generated one, and
 /// the refusal names the component limit, not the mask limit.
 #[test]
