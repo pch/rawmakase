@@ -492,6 +492,9 @@ impl Document {
         // A result belongs to the image it was made for, as does the file it came from.
         self.ai = Default::default();
         self.image_file = None;
+        // As does a heal for a range sample: the new image is healed on its own.
+        self.infrared_heal.invalidate();
+        self.infrared_heal_for = None;
     }
     /// The AI Denoise source a render of `image` with `setting` uses: the latest result,
     /// partial or final, when the setting renders AI Denoise and `image` is this
@@ -567,3 +570,39 @@ type ColorSpreadCell = std::cell::RefCell<
         crate::develop::ColorSpread,
     )>,
 >;
+
+#[cfg(test)]
+mod infrared_heal_tests {
+    use super::*;
+
+    fn image() -> Arc<CameraImage> {
+        Arc::new(CameraImage {
+            recovered: Default::default(),
+            width: 1,
+            height: 1,
+            pixels: vec![[0.5; 3]].into(),
+            metadata: Default::default(),
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        })
+    }
+
+    /// Another image in place of the one a range sample's heal was started for
+    /// cancels that heal and forgets what it was for, so a sample of the new image
+    /// at the same sensitivity starts its own.
+    #[test]
+    fn a_new_image_cancels_the_last_ones_heal() {
+        let mut document = Document::default();
+        document.set_image(image());
+        let (generation, cancel) = document.infrared_heal.start();
+        document.infrared_heal_for = Some(7);
+        document.set_image(image());
+        assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!document.infrared_heal.is_running());
+        assert!(!document.infrared_heal.counts(generation));
+        assert_eq!(document.infrared_heal_for, None);
+    }
+}
