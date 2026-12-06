@@ -813,3 +813,60 @@ fn an_object_masks_crop_is_given_the_healed_scan() {
     assert!(dusty < 0.9, "the dust shows with the removal off ({dusty})");
     assert!((healed - 1.).abs() < 0.04, "healed to {healed}");
 }
+
+/// A hair or scratch running diagonally across the film, whose bounds are most of
+/// the frame, is healed in pieces: the most pixels one window holds stays that of
+/// a piece and its margin, not the region's bounds (here 1.1 million pixels), each
+/// piece checking for cancellation; and it is healed as a short one is.
+#[test]
+fn a_long_diagonal_scratch_is_healed_in_bounded_pieces() {
+    let film = Film {
+        width: 1400,
+        height: 1000,
+        ..Film::default()
+    };
+    let (from, to) = ([60, 60], [1340, 940]);
+    let photo = film.photo(&[Mark::Line(from, to, 3., 0.3)], Plane::Own);
+    let before = recovered(&photo);
+    let plane = photo.infrared.plane().unwrap();
+    let analysis = mask::analyse(plane, Cancel::NEVER).unwrap();
+    let inside = analysis.film.as_ref().unwrap();
+    let (w, h) = (film.width, film.height);
+    let defects = mask::mask(inside, plane, w, h, ON.threshold());
+    let regions = mask::components(&defects, w, h);
+    let largest = regions
+        .iter()
+        .map(|r| (r.bounds[2] - r.bounds[0]) * (r.bounds[3] - r.bounds[1]))
+        .max()
+        .unwrap();
+    assert!(largest > 1_000_000, "the scratch's bounds are {largest} px");
+    let mut pixels = before.pixels.to_vec();
+    let counts = repair::heal(
+        &mut pixels,
+        w,
+        &defects,
+        &inside.inside,
+        &regions,
+        repair::Space::Rendered,
+        Cancel::NEVER,
+    )
+    .unwrap();
+    assert!(
+        counts.largest_window <= 160 * 160,
+        "a window of {} px",
+        counts.largest_window
+    );
+    assert_eq!(counts.donor + counts.diffused, regions.len());
+    let mut worst = 0f32;
+    for t in (2..98).map(|t| t as f32 / 100.) {
+        let x = (from[0] as f32 + t * (to[0] - from[0]) as f32).round() as usize;
+        let y = (from[1] as f32 + t * (to[1] - from[1]) as f32).round() as usize;
+        let got = crate::develop::rendered::rendered_from_scene(pixels[y * w + x]);
+        let want = film.clean(x, y);
+        worst = worst.max((got[0] / want[0] - 1.).abs());
+    }
+    assert!(
+        worst < 0.05,
+        "a healed pixel {worst:.3} from its clean value"
+    );
+}
