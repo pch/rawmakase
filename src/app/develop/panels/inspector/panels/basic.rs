@@ -11,7 +11,7 @@ use crate::app::develop::profile_download::Offer;
 use crate::app::develop::state::{AltView, Tool, ViewState};
 use crate::app::develop::step_name::StepName;
 use crate::app::presets::profile_manager::MenuChoices;
-use crate::app::ui::design::{Tone, size, space};
+use crate::app::ui::design::{DevelopSpacing, Tone, size, space};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{
     SliderEvent, adjustment_section, control_left, slider_with, toolbar_action_sized,
@@ -96,7 +96,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
         let raw = Metadata::default();
         let hdr_photo = metadata.filter(|m| !m.is_rendered() || m.hdr_source.is_some());
         let offers_hdr = metadata.is_none() || hdr_photo.is_some();
-        ui.add_space(space::S);
+        ui.add_space(DevelopSpacing::pick(ui, space::S, space::XXS));
         let (row, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), size::FIELD), Sense::hover());
         let black_white = treatment == Treatment::BlackWhite;
@@ -295,7 +295,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
             }
         }
         // White balance is its own group below the profile, as in Lightroom.
-        ui.add_space(space::L);
+        ui.add_space(DevelopSpacing::pick(ui, space::L, space::S));
         let as_shot = metadata.map(|m| {
             let mut shot = r.clone();
             shot.reset_white_balance(m);

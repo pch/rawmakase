@@ -1,5 +1,7 @@
 use crate::app::develop::step_name::StepName;
-use crate::app::ui::design::{self, Tone, button, inset, radius, size, space, text};
+use crate::app::ui::design::{
+    self, DevelopSpacing, Tone, button, inset, radius, size, space, text,
+};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::develop::effects::EffectsRendering;
@@ -526,7 +528,11 @@ fn section_header(
         inset::SECTION_CONTENT
     };
     // Space parts the panels; the catalog's sidebar lists sources closer.
-    ui.add_space(if sidebar { space::M } else { inset::SECTION });
+    ui.add_space(if sidebar {
+        space::M
+    } else {
+        DevelopSpacing::pick(ui, inset::SECTION, space::S)
+    });
     let (rect, _) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), size::HEADER),
         Sense::hover(),
@@ -689,8 +695,8 @@ fn section_header(
                 .inner_margin(egui::Margin {
                     left: side,
                     right: side,
-                    top: space::M as i8,
-                    bottom: space::L as i8,
+                    top: DevelopSpacing::pick(ui, space::M, space::XS) as i8,
+                    bottom: DevelopSpacing::pick(ui, space::L, space::S) as i8,
                 })
                 .show(ui, |ui| contents(ui, step));
         });
@@ -2134,9 +2140,12 @@ pub(in crate::app) fn slider_styled(
             }
             drag_cancelled = true;
         }
-        ui.add_space(SLIDER_GAP);
+        ui.add_space(DevelopSpacing::pick(ui, SLIDER_GAP, space::XXS));
+        // Keep the full knob and the numeric field inside their hit regions.
+        let height =
+            DevelopSpacing::pick(ui, SLIDER_ROW, SLIDER_LABEL + 2. * SLIDER_KNOB_HOVERED + 1.);
         let (row, _) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), SLIDER_ROW), Sense::hover());
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
         let label_rect = Rect::from_min_max(
             row.min,
             Pos2::new(
@@ -4258,7 +4267,7 @@ impl Drop for LabelColumn {
 /// end holds.
 pub(in crate::app) fn panel_caption(ui: &mut egui::Ui, name: &str) -> Rect {
     let palette = theme::palette(ui.ctx());
-    ui.add_space(inset::SECTION);
+    ui.add_space(DevelopSpacing::pick(ui, inset::SECTION, space::S));
     let (rect, _) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), size::HEADER),
         Sense::hover(),

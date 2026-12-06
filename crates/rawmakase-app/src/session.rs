@@ -459,6 +459,13 @@ pub struct Session {
     /// white, which is on by default.
     #[serde(default, deserialize_with = "lenient")]
     pub no_auto_black_white_mix: bool,
+    /// Preferences > General > Develop: tighter spacing in the adjustment panels.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub compact_develop_controls: bool,
     /// Preferences > Profiles & Presets: the user turned off Lens Corrections'
     /// suggestions of Lensfun profiles, which are on by default.
     #[serde(

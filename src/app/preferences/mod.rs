@@ -538,6 +538,48 @@ impl Editor {
     }
 
     fn general_page(&mut self, ui: &mut egui::Ui) {
+        group(ui, "Develop");
+        let mut compact = self.core.session.compact_develop_controls;
+        form_row(ui, "Control spacing", |ui| {
+            use crate::app::ui::widgets::{dropdown, named_menu};
+            named_menu(
+                dropdown(ui, "develop-control-spacing")
+                    .width(120.)
+                    .selected_text(if compact { "Compact" } else { "Standard" })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut compact, false, "Standard");
+                        ui.selectable_value(&mut compact, true, "Compact");
+                    }),
+                "Control spacing",
+            );
+        });
+        if compact != self.core.session.compact_develop_controls {
+            self.core.session.compact_develop_controls = compact;
+            if let Err(e) = self.save_session() {
+                self.core.session.compact_develop_controls = !compact;
+                self.core
+                    .messages
+                    .fail(format!("Control spacing not saved: {e:#}"));
+            }
+        }
+        form_row(ui, "Crop", |ui| {
+            if ui
+                .checkbox(
+                    &mut self.view.remember_aspect,
+                    "Crop uncropped photos to the last aspect chosen",
+                )
+                .changed()
+            {
+                let _ = self.save_session();
+            }
+        });
+        form_row(ui, "", |ui| {
+            hint(
+                ui,
+                "Opening the Crop tool on an uncropped photo crops it to the aspect last picked from its menu. Moving to another photo with the tool open never crops it.",
+            );
+        });
+        gap(ui);
         group(ui, "About");
         form_row(ui, "RAWmakase", |ui| {
             value(ui, crate::updates::config().current_version);
@@ -563,25 +605,6 @@ impl Editor {
                 ui.add(egui::Label::new(egui::RichText::new(credit).size(text::SMALL)).wrap());
             });
         }
-        gap(ui);
-        group(ui, "Develop");
-        form_row(ui, "Crop", |ui| {
-            if ui
-                .checkbox(
-                    &mut self.view.remember_aspect,
-                    "Crop uncropped photos to the last aspect chosen",
-                )
-                .changed()
-            {
-                let _ = self.save_session();
-            }
-        });
-        form_row(ui, "", |ui| {
-            hint(
-                ui,
-                "Opening the Crop tool on an uncropped photo crops it to the aspect last picked from its menu. Moving to another photo with the tool open never crops it.",
-            );
-        });
         gap(ui);
         group(ui, "Locations");
         let data = crate::environment::data_dir();
@@ -1637,6 +1660,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn develop_control_spacing_applies_and_survives_restarting() {
+        use crate::app::preferences::session::Session;
+        use egui_kittest::kittest::Queryable;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let ctx = egui::Context::default();
+        let old_session = serde_json::from_str(r#"{"future_preference":42}"#).unwrap();
+        let mut editor = Editor::with_context(&ctx, None, old_session, None);
+        assert!(!editor.core.session.compact_develop_controls);
+        editor.core.session.set_file(Some(path.clone()));
+        editor.preferences.open = true;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1100., 900.))
+            .build_ui_state(|ui, e| e.preferences_window(ui.ctx()), editor);
+        harness.run_steps(6);
+        harness.get_by_label("Control spacing").click();
+        harness.run_steps(2);
+        harness.get_by_label("Compact").click();
+        harness.run_steps(2);
+        assert!(harness.state().core.session.compact_develop_controls);
+
+        let saved = std::fs::read(&path).unwrap();
+        let session: Session = serde_json::from_slice(&saved).unwrap();
+        let restarted = Editor::with_context(&ctx, None, session, None);
+        assert!(restarted.core.session.compact_develop_controls);
+        let json: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(json["future_preference"], 42);
+
+        harness.get_by_label("Control spacing").click();
+        harness.run_steps(2);
+        harness.get_by_label("Standard").click();
+        harness.run_steps(2);
+        assert!(!harness.state().core.session.compact_develop_controls);
+        let saved: Session = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert!(!saved.compact_develop_controls);
+    }
+
+    #[test]
+    fn shots_develop_control_spacing_preference() {
+        crate::app::ui::shots::shot_clicking(
+            "preferences-control-spacing",
+            Vec2::new(1100., 900.),
+            &["Control spacing"],
+            None,
+            |e, _| {
+                e.preferences.open = true;
+                e.core.session.compact_develop_controls = true;
+            },
+            |e, ctx| e.preferences_window(ctx),
+        );
+    }
+
+    #[test]
     fn decoded_cache_preference_is_loaded_and_saved_with_the_session() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.json");
@@ -2047,9 +2124,7 @@ mod tests {
                 Vec2::new(1100., 900.),
                 move |e, _| {
                     if tab == Tab::General {
-                        // Scrolled down to the Develop group.
                         e.view.remember_aspect = true;
-                        e.preferences.scroll_for_tests = Some(330.);
                     }
                     if name == "preferences-performance-neural-engine" {
                         e.core.ai_denoise().set_neural_engine(true);

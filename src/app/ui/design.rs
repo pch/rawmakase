@@ -7,6 +7,51 @@
 //! palette in use. Accent, danger and warning stay the palette's own.
 use eframe::egui;
 
+/// Spacing for Develop's adjustment panels and tool drawers. The scope lets
+/// shared widgets use the preference within those panels only.
+pub(in crate::app) struct DevelopSpacing {
+    ctx: egui::Context,
+    previous: Option<bool>,
+}
+
+impl DevelopSpacing {
+    fn id() -> egui::Id {
+        egui::Id::new("rawmakase-develop-spacing")
+    }
+
+    pub(in crate::app) fn enter(ui: &egui::Ui, compact: bool) -> Self {
+        let previous = ui.data_mut(|d| {
+            let previous = d.get_temp(Self::id());
+            d.insert_temp(Self::id(), compact);
+            previous
+        });
+        Self {
+            ctx: ui.ctx().clone(),
+            previous,
+        }
+    }
+
+    pub(in crate::app) fn pick(ui: &egui::Ui, standard: f32, compact: f32) -> f32 {
+        if ui.data(|d| d.get_temp(Self::id())).unwrap_or(false) {
+            compact
+        } else {
+            standard
+        }
+    }
+}
+
+impl Drop for DevelopSpacing {
+    fn drop(&mut self) {
+        self.ctx.data_mut(|d| {
+            if let Some(previous) = self.previous {
+                d.insert_temp(Self::id(), previous);
+            } else {
+                d.remove::<bool>(Self::id());
+            }
+        });
+    }
+}
+
 /// Gaps and padding, on a 4-point grid with 2 and 6 for tight spots.
 pub(in crate::app) mod space {
     /// A hairline: a list row's padding, an underline's offset.
