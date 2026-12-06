@@ -185,6 +185,7 @@ pub(super) fn submitted(kept: &mut [Kept]) {
 
 /// Selects the S1 camera-color keep mode (`Keep::Run`, `Keep::Write`, `Keep::Read`)
 /// and buffer for `pixels`/`positions` under `params`, updating `kept` in place.
+#[cfg(feature = "webgpu")]
 pub(super) fn prepare_kept(
     device: &wgpu::Device,
     kept: &mut Vec<Kept>,
