@@ -418,8 +418,9 @@ fn section_checkboxes(
     purpose: Transfer,
 ) {
     // A preset never carries one photo's Upright correction: it names the mode only.
-    // Nor AI Denoise, nor a negative conversion, which Lightroom has no setting for and
-    // an XMP preset can't hold: its section is left out.
+    // Nor AI Denoise, nor a negative conversion or infrared dust removal, which
+    // Lightroom has no setting for and an XMP preset can't hold: its section is left
+    // out.
     let shown: Vec<SettingGroup> = section
         .groups
         .iter()
@@ -431,6 +432,7 @@ fn section_checkboxes(
                     SettingGroup::UprightTransforms
                         | SettingGroup::AiDenoise
                         | SettingGroup::NegativeConversion
+                        | SettingGroup::InfraredDustRemoval
                 )
         })
         .collect();

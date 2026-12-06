@@ -204,6 +204,13 @@ pub enum Event {
         sampled: Box<Recipe>,
         result: Result<crate::develop::targeted::TargetSample, String>,
     },
+    /// The photo loaded as `id` healed of its dust for a range sample (or the healing
+    /// failed or was cancelled): a sample taken now finds it.
+    InfraredHealed {
+        id: u64,
+        /// The healing task's generation; a later threshold's supersedes it.
+        generation: u64,
+    },
     /// An Auto estimate for the photo loaded as `id`; for the Negative panel's, whether
     /// the crop seems to hold part of the film holder.
     Auto {

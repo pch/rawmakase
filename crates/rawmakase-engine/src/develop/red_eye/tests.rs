@@ -63,6 +63,7 @@ fn image(width: u32, height: u32, flip: i32, eyes: &[Eye]) -> CameraImage {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
         recovered: Default::default(),
     }
 }

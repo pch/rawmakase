@@ -379,6 +379,7 @@ fn a_failed_before_render_leaves_the_edit_untouched_and_does_not_retry_before() 
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     e.view.viewport = Vec2::new(40., 40.);
     e.set_compare(crate::app::develop::before_after::Compare::SideBySide(
@@ -438,6 +439,7 @@ fn a_failed_magnifier_render_leaves_edit_and_sides_untouched() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     e.core.document.set_image(image.clone());
     e.view.viewport = Vec2::new(40., 40.);
@@ -498,6 +500,7 @@ fn a_failed_edit_render_leaves_before_untouched() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     e.view.viewport = Vec2::new(40., 40.);
     e.set_compare(crate::app::develop::before_after::Compare::Split(

@@ -24,6 +24,7 @@ pub(crate) fn image(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [f32; 3
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }
 }
 

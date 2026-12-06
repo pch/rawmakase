@@ -133,6 +133,7 @@ fn everything_changed() -> Recipe {
         dmax: [1.2, 1.3, 1.4],
         ..crate::model::negative::NegativeConversion::new(crate::model::negative::FilmType::Colour)
     });
+    r.infrared_dust = crate::model::infrared_dust::InfraredDust::new(true, 70.);
     r.unknown
         .insert("from_a_newer_release".into(), Value::Bool(true));
     let e = &mut r.effects;
@@ -1358,6 +1359,41 @@ fn the_negative_conversion_group_moves_the_conversion_and_nothing_else() {
         out.notes,
         vec!["Negative Conversion applies to RAW and rendered files separately".to_string()]
     );
+}
+
+/// Infrared Dust Removal's group carries the switch and the sensitivity, and only
+/// them: a roll shares them, where spots belong to their frame, so Spot Removal
+/// leaves them and they leave the spots. Paste leaves the group out until it is
+/// chosen; a preset's Amount doesn't scale it.
+#[test]
+fn the_infrared_dust_group_moves_its_setting_and_nothing_else() {
+    let m = camera("Fujifilm", "X100F");
+    let target = Target {
+        metadata: &m,
+        profiles: &[],
+    };
+    let source = everything_changed();
+    let moved = |group| {
+        let mut selection = GroupSelection::none();
+        selection.set(group, GroupInclusion::Included);
+        let to = Recipe::default();
+        let out = transfer(
+            from(&source, &m),
+            &to,
+            &selection,
+            target,
+            &crate::lens::lensfun::installed::Handle::none(),
+        );
+        (changed(&to, &out.recipe), out.recipe)
+    };
+    let (names, recipe) = moved(SettingGroup::InfraredDustRemoval);
+    assert_eq!(names, BTreeSet::from(["infrared_dust".to_string()]));
+    assert_eq!(recipe.infrared_dust, source.infrared_dust);
+    let (names, recipe) = moved(SettingGroup::SpotRemoval);
+    assert!(!names.contains("infrared_dust"), "{names:?}");
+    assert_eq!(recipe.infrared_dust, Recipe::default().infrared_dust);
+    assert!(!GroupSelection::default().contains(SettingGroup::InfraredDustRemoval));
+    assert!(!SettingGroup::InfraredDustRemoval.scales_with_amount());
 }
 
 /// A conversion moves between rendered scans in the light it was measured in. One

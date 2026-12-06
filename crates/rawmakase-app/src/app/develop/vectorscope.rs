@@ -271,6 +271,9 @@ type Outcome = (u64, Result<Measured, String>);
 struct Kept {
     photo: Weak<CameraImage>,
     ai: Option<crate::develop::AiSource>,
+    /// The Infrared Dust Removal `reduced` was healed by
+    /// ([`crate::develop::retouch::infrared::applies`]).
+    dust: Option<u32>,
     reduced: CameraImage,
     renderer: crate::develop::PreviewRenderer,
 }
@@ -529,7 +532,7 @@ fn render(job: &Job, kept: &mut Option<Kept>) -> anyhow::Result<(Vectorscope, Sc
     let pixels: ScopeFrame = match job.key.frame.clone().filter(|_| !unfinished_weighs) {
         Some(frame) => frame,
         None => {
-            let kept = keep(job, kept);
+            let kept = keep(job, kept, cancel)?;
             Arc::new(
                 kept.renderer
                     .render(&kept.reduced, recipe, EDGE, None, cancel)?,
@@ -544,7 +547,7 @@ fn render(job: &Job, kept: &mut Option<Kept>) -> anyhow::Result<(Vectorscope, Sc
         .then(|| {
             let mut plain = recipe.clone();
             plain.hdr.sdr = Default::default();
-            let kept = keep(job, kept);
+            let kept = keep(job, kept, cancel)?;
             kept.renderer
                 .render(&kept.reduced, &plain, EDGE, None, cancel)
         })
@@ -565,12 +568,22 @@ fn render(job: &Job, kept: &mut Option<Kept>) -> anyhow::Result<(Vectorscope, Sc
     Ok((scope, pixels))
 }
 
-/// What the worker keeps to render `job`'s photo: made again for another photo
-/// or AI Denoise source, the old one let go of first.
-fn keep<'k>(job: &Job, kept: &'k mut Option<Kept>) -> &'k mut Kept {
+/// What the worker keeps to render `job`'s photo: made again for another photo,
+/// AI Denoise source or Infrared Dust Removal, the old one let go of first. A
+/// scan's copy is reduced from the image its Infrared Dust Removal healed, which
+/// the copy has no plane to heal from.
+fn keep<'k>(
+    job: &Job,
+    kept: &'k mut Option<Kept>,
+    cancel: rawmakase_cancel::Cancel<'_>,
+) -> anyhow::Result<&'k mut Kept> {
     let ai = job.key.ai.as_ref().filter(|a| a.fits(&job.image));
+    let dust =
+        crate::develop::retouch::infrared::applies(&job.image, &job.key.recipe.infrared_dust);
     let current = kept.as_ref().is_some_and(|k| {
-        std::ptr::eq(k.photo.as_ptr(), Arc::as_ptr(&job.image)) && k.ai.as_ref() == ai
+        std::ptr::eq(k.photo.as_ptr(), Arc::as_ptr(&job.image))
+            && k.ai.as_ref() == ai
+            && k.dust == dust
     });
     if !current {
         // The old photo goes before the next is reduced.
@@ -581,11 +594,17 @@ fn keep<'k>(job: &Job, kept: &'k mut Option<Kept>) -> &'k mut Kept {
         *kept = Some(Kept {
             photo: Arc::downgrade(&job.image),
             ai: ai.cloned(),
-            reduced: crate::develop::preview(&job.image, reduce),
+            dust,
+            reduced: crate::develop::quality::healed_preview(
+                &job.image,
+                &job.key.recipe,
+                reduce,
+                cancel,
+            )?,
             renderer,
         });
     }
-    kept.as_mut().expect("kept above")
+    Ok(kept.as_mut().expect("kept above"))
 }
 
 #[cfg(test)]
@@ -618,6 +637,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         })
     }
 
@@ -1059,6 +1079,83 @@ mod tests {
         let mut cancelled = job(&b, &Recipe::default());
         cancelled.cancel = Arc::new(AtomicBool::new(true));
         assert!(render(&cancelled, &mut kept).is_err());
+    }
+
+    /// A scan larger than the reduced copy: its copy is reduced from the image its
+    /// Infrared Dust Removal healed, and made again when the removal changes.
+    #[test]
+    fn a_scans_copy_is_healed_as_its_edit_asks() {
+        use crate::camera_data::{InfraredPlane, InfraredSlot};
+        let (w, h) = (1200u32, 900u32);
+        let speck = |x: u32, y: u32| (x as f32 - 600.).hypot(y as f32 - 450.) <= 5.;
+        let samples = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                if x < 12 || y < 12 || x >= w - 12 || y >= h - 12 {
+                    2000
+                } else if speck(x, y) {
+                    40000
+                } else {
+                    60000
+                }
+            })
+            .collect();
+        let metadata = crate::camera_data::Metadata {
+            width: w,
+            height: h,
+            source: crate::camera_data::Source::Rendered,
+            wb: [1.; 3],
+            daylight_wb: [1.; 3],
+            matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            has_infrared: true,
+            ..Default::default()
+        };
+        let image = Arc::new(CameraImage {
+            recovered: Default::default(),
+            width: w,
+            height: h,
+            pixels: (0..w * h)
+                .map(|i| [if speck(i % w, i / w) { 0.1 } else { 0.3 }; 3])
+                .collect(),
+            metadata: metadata.clone(),
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: InfraredSlot::new(Arc::new(InfraredPlane::new(w, h, samples).unwrap())),
+        });
+        let job = |r: &Recipe| Job {
+            key: Key::new(&image, r, None),
+            attempt: 1,
+            image: image.clone(),
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        let with = |enabled, sensitivity| Recipe {
+            infrared_dust: crate::model::infrared_dust::InfraredDust::new(enabled, sensitivity),
+            ..Recipe::for_rendered(&metadata)
+        };
+        let centre = |kept: &Option<Kept>| {
+            let k = kept.as_ref().unwrap();
+            let (rw, rh) = (k.reduced.width as usize, k.reduced.height as usize);
+            k.reduced.pixels[rh / 2 * rw + rw / 2][0]
+        };
+        let mut kept = None;
+        render(&job(&with(false, 50.)), &mut kept).unwrap();
+        let dusty = centre(&kept);
+        render(&job(&with(true, 50.)), &mut kept).unwrap();
+        let healed = centre(&kept);
+        assert!(
+            dusty < 0.25 && (healed - 0.3).abs() < 0.02,
+            "{dusty} {healed}"
+        );
+        let higher = with(true, 80.);
+        render(&job(&higher), &mut kept).unwrap();
+        assert_eq!(
+            kept.as_ref().unwrap().dust,
+            Some(higher.infrared_dust.threshold().to_bits()),
+            "made again for the new sensitivity"
+        );
     }
 
     /// A render that fails or panics shows nothing of it, drops what the worker

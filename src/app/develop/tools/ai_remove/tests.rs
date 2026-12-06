@@ -152,6 +152,7 @@ fn image(level: f32) -> Arc<CameraImage> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     })
 }
 
@@ -740,6 +741,22 @@ fn a_result_for_pixels_that_changed_is_dropped_and_other_edits_survive() {
     release(&folder);
     pump(e, "the removal", settled);
     assert_eq!(generated(e).len(), 1);
+
+    // And Infrared Dust Removal turned on, or its sensitivity moved, which heal a
+    // scan's pixels before they are sent.
+    for change in [
+        |r: &mut Recipe| r.infrared_dust.enabled = true,
+        |r: &mut Recipe| r.infrared_dust.sensitivity = 80.,
+    ] {
+        hold(&folder);
+        remove_with(e, "gate");
+        started(e, &folder);
+        e.change_edit(Some(crate::app::history::Step::new("Dust", "")), change);
+        release(&folder);
+        pump(e, "the removal", settled);
+        assert_eq!(generated(e).len(), 1);
+        assert_eq!(e.ai_remove.failure, Some(Failure::Failed(STALE.into())));
+    }
     pump(e, "the leases to end", |e| leased(e) == 0);
 }
 
