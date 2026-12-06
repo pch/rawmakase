@@ -2953,7 +2953,7 @@ pub(in crate::app) fn dropdown(ui: &mut egui::Ui, id_salt: impl egui::AsIdSalt) 
         clippy::disallowed_methods,
         reason = "the one place that builds an egui combo box, in the panels' style"
     )]
-    let combo = egui::ComboBox::from_id_salt(id_salt);
+    let combo = egui::ComboBox::from_id_salt(id_salt).truncate();
     combo.icon(|ui, rect, visuals, _open| {
         icons::paint_at(
             ui.painter(),
@@ -4207,7 +4207,7 @@ pub(in crate::app) fn paint_spinner(ui: &egui::Ui, rect: Rect, color: Option<Col
 
 /// The slider grid's label column: captions end 5 pt short of it, slider
 /// rails and controls start 5 pt past it.
-const LABEL_COLUMN: f32 = 83.;
+const LABEL_COLUMN: f32 = 68.;
 fn label_column_id() -> egui::Id {
     egui::Id::new("rawmakase-label-column")
 }

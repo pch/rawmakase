@@ -2,8 +2,8 @@
 //! place whenever the photo renders black & white, by its Treatment or by a
 //! black & white profile.
 use super::super::{
-    BANDS, PanelSwitch, band_color, control_row, highlight_targeted, hsl_gradient, subheading,
-    targeted_shortcut,
+    BANDS, PanelSwitch, band_color, control_row, highlight_targeted, hsl_gradient, stacked_control,
+    subheading, targeted_shortcut,
 };
 use super::Action;
 use crate::app::develop::state::{MixerTab, PhotoColorSource, Tool, ViewState};
@@ -136,13 +136,19 @@ pub(in crate::app::develop::panels::inspector) fn show(
         });
         if view.mixer_color {
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.;
+                let cell = (ui.available_width() / BANDS.len() as f32).min(27.);
+                let dot = if cell < 24. { 6.5 } else { 7. };
+                let ring = if cell < 24. { 9. } else { 10. };
                 for (i, band) in BANDS.iter().enumerate() {
-                    let (rect, response) = ui.allocate_exact_size(Vec2::splat(27.), Sense::click());
-                    ui.painter().circle_filled(rect.center(), 7., band_color(i));
+                    let (rect, response) =
+                        ui.allocate_exact_size(Vec2::new(cell, 27.), Sense::click());
+                    ui.painter()
+                        .circle_filled(rect.center(), dot, band_color(i));
                     if view.selected_band == i {
                         ui.painter().circle_stroke(
                             rect.center(),
-                            10.,
+                            ring,
                             Stroke::new(1.5, palette.tone(Tone::TEXT)),
                         );
                     }
@@ -175,7 +181,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
                     targeted_shortcut(["H", "S", "L"][c])
                 )
             };
-            control_row(ui, "Adjust", |ui| {
+            stacked_control(ui, "Adjust", |ui| {
                 ui.spacing_mut().item_spacing.x = space::S;
                 if !all {
                     let (button, _) = ui.allocate_exact_size(Vec2::new(22., 22.), Sense::hover());

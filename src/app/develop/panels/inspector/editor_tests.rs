@@ -1310,3 +1310,436 @@ fn the_histogram_hides_from_its_menu_and_returns_from_the_vectorscopes() {
     let (_, both) = frame(&mut e, vec![]);
     assert!(both.height() > scope_alone.height() + 96.);
 }
+
+/// Every adjustment section, mode, scope card and tool drawer in Develop's right
+/// panel fits within [`crate::app::shell::workspace::ADJUSTMENTS_MIN`], so
+/// dragging the panel to its minimum width never leaves a black gap beside it.
+#[test]
+fn every_right_panel_view_fits_the_narrowest_panel() {
+    use crate::app::develop::state::{MixerTab, Tool};
+    use crate::app::ui::widgets::{LabelColumn, SectionGroup, SectionSide};
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    use crate::model::point_color::PointColor;
+    use crate::model::recipe::Treatment;
+    use crate::model::transform::UprightMode;
+
+    // The panel at its minimum, less its frame's margins on both sides.
+    let width = crate::app::shell::workspace::ADJUSTMENTS_MIN - 2. * 8.;
+
+    let assert_fits = |name: &str,
+                       setup: fn(&mut Editor, &egui::Context),
+                       draw: fn(&mut Editor, &mut egui::Ui)| {
+        let ctx = egui::Context::default();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        setup(&mut e, &ctx);
+        let mut used = Rect::NOTHING;
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 4000.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                    let column = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 4000.));
+                    used = ui
+                        .scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                            draw(&mut e, ui);
+                        })
+                        .response
+                        .rect;
+                },
+            );
+            output.textures_delta.clear();
+        }
+        assert!(
+            used.right() <= width + 0.5,
+            "{name} reaches {:.1} pt in a {width:.1} pt column (panel min {})",
+            used.right(),
+            crate::app::shell::workspace::ADJUSTMENTS_MIN
+        );
+    };
+
+    fn close_others_and_open(ui: &egui::Ui, only: &str) {
+        use crate::app::ui::widgets::set_section_open;
+        for name in [
+            "Basic",
+            "Tone Curve",
+            "Color Mixer",
+            "B&W",
+            "Color Grading",
+            "Detail",
+            "Lens Corrections",
+            "Transform",
+            "Effects",
+            "Calibration",
+            "Negative",
+        ] {
+            set_section_open(ui, name, name == only);
+        }
+    }
+
+    assert_fits(
+        "scopes (hist+vec)",
+        |e, _| {
+            e.view.histogram_shown = true;
+            e.view.vectorscope.shown = true;
+        },
+        |e, ui| e.scope_cards(ui, true),
+    );
+    assert_fits(
+        "Basic",
+        |_, _| {},
+        |e, ui| {
+            close_others_and_open(ui, "Basic");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Tone Curve (Parametric)",
+        |e, _| e.view.parametric_curve = true,
+        |e, ui| {
+            close_others_and_open(ui, "Tone Curve");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Tone Curve (Point)",
+        |e, _| e.view.parametric_curve = false,
+        |e, ui| {
+            close_others_and_open(ui, "Tone Curve");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Color Mixer (HSL)",
+        |e, _| {
+            e.view.mixer_tab = MixerTab::Mixer;
+            e.view.mixer_color = false;
+        },
+        |e, ui| {
+            close_others_and_open(ui, "Color Mixer");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Color Mixer (Color)",
+        |e, _| {
+            e.view.mixer_tab = MixerTab::Mixer;
+            e.view.mixer_color = true;
+        },
+        |e, ui| {
+            close_others_and_open(ui, "Color Mixer");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Color Mixer (PointColor)",
+        |e, _| {
+            e.view.mixer_tab = MixerTab::PointColor;
+            e.core
+                .document
+                .edit
+                .setup_mut()
+                .point_colors
+                .push(PointColor::sampled([1., 0.5, 0.5]));
+            e.view.point_color.selected = Some(0);
+        },
+        |e, ui| {
+            close_others_and_open(ui, "Color Mixer");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Color Mixer (PointColor empty)",
+        |e, _| e.view.mixer_tab = MixerTab::PointColor,
+        |e, ui| {
+            close_others_and_open(ui, "Color Mixer");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "B&W Mix",
+        |e, _| {
+            use crate::develop::black_white::TreatmentChoice;
+            e.core
+                .document
+                .edit
+                .setup_mut()
+                .set_treatment(Treatment::BlackWhite, None);
+        },
+        |e, ui| {
+            close_others_and_open(ui, "B&W");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Color Grading (3-Way)",
+        |_, _| {},
+        |e, ui| {
+            close_others_and_open(ui, "Color Grading");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Detail",
+        |_, _| {},
+        |e, ui| {
+            close_others_and_open(ui, "Detail");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Lens Corrections",
+        |_, _| {},
+        |e, ui| {
+            close_others_and_open(ui, "Lens Corrections");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Transform",
+        |_, _| {},
+        |e, ui| {
+            close_others_and_open(ui, "Transform");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Transform (Guided)",
+        |e, _| {
+            e.core.document.edit.setup_mut().upright.mode = UprightMode::Guided;
+            e.view.set_tool(Tool::Guided);
+        },
+        |e, ui| {
+            close_others_and_open(ui, "Transform");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Effects",
+        |_, _| {},
+        |e, ui| {
+            close_others_and_open(ui, "Effects");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Calibration",
+        |_, _| {},
+        |e, ui| {
+            close_others_and_open(ui, "Calibration");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Negative",
+        |_, _| {},
+        |e, ui| {
+            close_others_and_open(ui, "Negative");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Drawer: Crop",
+        |e, _| e.view.set_tool(Tool::Crop),
+        |e, ui| {
+            let _l = LabelColumn::enter(
+                ui,
+                crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+            );
+            e.tool_drawer(ui);
+        },
+    );
+    assert_fits(
+        "Drawer: Remove",
+        |e, _| e.view.set_tool(Tool::Remove),
+        |e, ui| {
+            let _l = LabelColumn::enter(
+                ui,
+                crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+            );
+            e.tool_drawer(ui);
+        },
+    );
+    assert_fits(
+        "Drawer: Red Eye",
+        |e, _| e.view.set_tool(Tool::RedEye),
+        |e, ui| {
+            let _l = LabelColumn::enter(
+                ui,
+                crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+            );
+            e.tool_drawer(ui);
+        },
+    );
+    assert_fits(
+        "Drawer: Mask (empty)",
+        |e, _| e.view.set_tool(Tool::Mask),
+        |e, ui| {
+            let _l = LabelColumn::enter(
+                ui,
+                crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+            );
+            e.tool_drawer(ui);
+        },
+    );
+    assert_fits(
+        "Drawer: Mask (brush)",
+        |e, _| {
+            e.view.set_tool(Tool::Mask);
+            e.core.document.edit.setup_mut().masks.push(MaskGroup {
+                name: "Mask 1".into(),
+                components: vec![MaskComponent::new(MaskShape::Brush { strokes: vec![] })],
+                ..Default::default()
+            });
+            e.select_mask(Some(0), Some(0));
+        },
+        |e, ui| {
+            let _l = LabelColumn::enter(
+                ui,
+                crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+            );
+            e.tool_drawer(ui);
+        },
+    );
+}
+
+/// Develop's right panel at its narrowest width (`ADJUSTMENTS_MIN`), across the
+/// sections and tool drawers whose layouts adapt to it, for `RAWMAKASE_UI_SHOTS`.
+#[test]
+fn shots_of_the_narrow_adjustments_panel() {
+    use crate::app::develop::state::{MixerTab, Tool};
+    use crate::app::shell::workspace::ADJUSTMENTS_MIN;
+    use crate::app::ui::widgets::{LabelColumn, SectionGroup, SectionSide, set_section_open};
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    use crate::model::point_color::PointColor;
+
+    let inner = ADJUSTMENTS_MIN - 2. * 8.;
+
+    let draw_panel = |ctx: &egui::Context, height: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
+        let fill = crate::app::ui::theme::palette(ctx).tone(crate::app::ui::design::Tone::WINDOW);
+        egui::Area::new(egui::Id::new("narrow-shot-panel"))
+            .fixed_pos(Pos2::ZERO)
+            .show(ctx, |ui| {
+                egui::Frame::side_top_panel(&ctx.global_style())
+                    .fill(fill)
+                    .show(ui, |ui| {
+                        let size = Vec2::new(inner, height);
+                        ui.set_min_size(size);
+                        ui.set_max_size(size);
+                        let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                        add(ui);
+                    });
+            });
+    };
+
+    fn only_open(ui: &egui::Ui, keep: &[&str]) {
+        for name in [
+            "Basic",
+            "Tone Curve",
+            "Color Mixer",
+            "B&W",
+            "Color Grading",
+            "Detail",
+            "Lens Corrections",
+            "Transform",
+            "Effects",
+            "Calibration",
+            "Negative",
+        ] {
+            set_section_open(ui, name, keep.contains(&name));
+        }
+    }
+
+    crate::app::ui::shots::shot(
+        "narrow-adjustments-basic",
+        Vec2::new(ADJUSTMENTS_MIN, 760.),
+        |_, _| {},
+        |e, ctx| {
+            draw_panel(ctx, 744., &mut |ui| {
+                e.scope_cards(ui, true);
+                only_open(ui, &["Basic"]);
+                e.controls(ui);
+            });
+        },
+    );
+
+    crate::app::ui::shots::shot(
+        "narrow-adjustments-curve-and-mixer",
+        Vec2::new(ADJUSTMENTS_MIN, 820.),
+        |e, _| {
+            e.view.parametric_curve = false;
+            e.view.mixer_tab = MixerTab::Mixer;
+            e.view.mixer_color = true;
+        },
+        |e, ctx| {
+            draw_panel(ctx, 804., &mut |ui| {
+                only_open(ui, &["Tone Curve", "Color Mixer"]);
+                e.controls(ui);
+            });
+        },
+    );
+
+    crate::app::ui::shots::shot(
+        "narrow-adjustments-point-color-and-grading",
+        Vec2::new(ADJUSTMENTS_MIN, 820.),
+        |e, _| {
+            e.view.mixer_tab = MixerTab::PointColor;
+            e.core
+                .document
+                .edit
+                .setup_mut()
+                .point_colors
+                .push(PointColor::sampled([1., 0.5, 0.5]));
+            e.view.point_color.selected = Some(0);
+        },
+        |e, ctx| {
+            draw_panel(ctx, 804., &mut |ui| {
+                only_open(ui, &["Color Mixer", "Color Grading"]);
+                e.controls(ui);
+            });
+        },
+    );
+
+    crate::app::ui::shots::shot(
+        "narrow-drawer-crop",
+        Vec2::new(ADJUSTMENTS_MIN, 410.),
+        |e, _| e.view.set_tool(Tool::Crop),
+        |e, ctx| {
+            draw_panel(ctx, 394., &mut |ui| {
+                let _l = LabelColumn::enter(
+                    ui,
+                    crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+                );
+                e.ensure_aspect_read();
+                e.tool_drawer(ui);
+                e.reconcile_view();
+            });
+        },
+    );
+
+    crate::app::ui::shots::shot(
+        "narrow-drawer-mask",
+        Vec2::new(ADJUSTMENTS_MIN, 640.),
+        |e, _| {
+            e.view.set_tool(Tool::Mask);
+            e.core.document.edit.setup_mut().masks.push(MaskGroup {
+                name: "Mask 1".into(),
+                components: vec![MaskComponent::new(MaskShape::Brush { strokes: vec![] })],
+                ..Default::default()
+            });
+            e.select_mask(Some(0), Some(0));
+        },
+        |e, ctx| {
+            draw_panel(ctx, 624., &mut |ui| {
+                let _l = LabelColumn::enter(
+                    ui,
+                    crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+                );
+                e.tool_drawer(ui);
+                e.reconcile_view();
+            });
+        },
+    );
+}

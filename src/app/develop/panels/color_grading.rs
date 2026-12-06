@@ -464,8 +464,9 @@ fn hue_saturation_fields(
     grade: &mut [f32; 3],
     region: Region,
 ) {
-    let size = Vec2::new(48., 18.);
-    let gap = 6.;
+    let gap = if rect.width() < 102. { 4. } else { 6. };
+    let width = ((rect.width() - gap) / 2.).min(48.);
+    let size = Vec2::new(width, 18.);
     let left = Rect::from_min_size(
         Pos2::new(
             rect.center().x - gap / 2. - size.x,

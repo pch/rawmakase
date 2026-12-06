@@ -471,32 +471,34 @@ impl Editor {
                 egui::TextStyle::Button,
                 egui::FontId::proportional(text::LABEL),
             );
-            control_row(ui, "Aspect", |ui| {
-                let w = ui.available_width() - 2. * (CROP_CONTROL + 4.);
+            let aspect_controls = |ui: &mut egui::Ui| {
+                let w = (ui.available_width() - 2. * (CROP_CONTROL + 4.)).max(0.);
                 if aspect_lock(ui, locked).clicked() {
                     action = Some(CropAction::ToggleLock);
                 }
-                crate::app::ui::widgets::keep_style(ui, |ui| {
-                    crate::app::ui::widgets::named_menu(
-                        crate::app::ui::widgets::dropdown_of_height(
-                            ui,
-                            "crop-aspect",
-                            CROP_CONTROL,
-                        )
-                        .width(w)
-                        .selected_text(crate::edit_session::crop::aspect_name(shown))
-                        .show_ui(ui, |ui| {
-                            for (aspect, name, _) in crate::edit_session::crop::ASPECTS {
-                                if ui
-                                    .selectable_label(self.view.aspect == aspect, name)
-                                    .clicked()
-                                {
-                                    chosen = Some(aspect);
+                ui.allocate_ui(Vec2::new(w, CROP_CONTROL), |ui| {
+                    crate::app::ui::widgets::keep_style(ui, |ui| {
+                        crate::app::ui::widgets::named_menu(
+                            crate::app::ui::widgets::dropdown_of_height(
+                                ui,
+                                "crop-aspect",
+                                CROP_CONTROL,
+                            )
+                            .width(w)
+                            .selected_text(crate::edit_session::crop::aspect_name(shown))
+                            .show_ui(ui, |ui| {
+                                for (aspect, name, _) in crate::edit_session::crop::ASPECTS {
+                                    if ui
+                                        .selectable_label(self.view.aspect == aspect, name)
+                                        .clicked()
+                                    {
+                                        chosen = Some(aspect);
+                                    }
                                 }
-                            }
-                        }),
-                        "Aspect",
-                    );
+                            }),
+                            "Aspect",
+                        );
+                    });
                 });
                 if crop_icon_button(
                     ui,
@@ -508,7 +510,12 @@ impl Editor {
                 {
                     action = Some(CropAction::Swap);
                 }
-            });
+            };
+            if ui.available_width() - control_left(ui) - 2. * (CROP_CONTROL + 4.) >= 90. {
+                control_row(ui, "Aspect", aspect_controls);
+            } else {
+                stacked_control(ui, "Aspect", aspect_controls);
+            }
             crate::model::edit::change_setting(r, ParameterId::Straighten, None, |r| {
                 setting_slider(ui, step, ParameterId::Straighten, &mut r.straighten, 0.)
             });
@@ -562,11 +569,18 @@ impl Editor {
                     }
                 }
             });
+            let mut show_inline = false;
             control_row(ui, "Overlay", |ui| {
-                let show = 72.;
+                let show = 88.;
+                show_inline = ui.available_width() >= 180.;
+                let guide_width = if show_inline {
+                    ui.available_width() - show - 4.
+                } else {
+                    ui.available_width()
+                };
                 crate::app::ui::widgets::named_menu(
                     crate::app::ui::widgets::dropdown_of_height(ui, "crop-guide", CROP_CONTROL)
-                        .width(ui.available_width() - show - 4.)
+                        .width(guide_width)
                         .selected_text(guides.guide().name())
                         .show_ui(ui, |ui| {
                             for guide in Guide::ALL {
@@ -582,31 +596,61 @@ impl Editor {
                 )
                 .response
                 .on_hover_text("O cycles the overlays, Shift+O turns them");
-                crate::app::ui::widgets::named_menu(
-                    crate::app::ui::widgets::dropdown_of_height(
-                        ui,
-                        "crop-guide-show",
-                        CROP_CONTROL,
-                    )
-                    .width(show)
-                    .selected_text(guides.show().name())
-                    .show_ui(ui, |ui| {
-                        for when in GuideShow::ALL {
-                            if ui
-                                .selectable_label(guides.show() == when, when.name())
-                                .clicked()
-                            {
-                                guides.set_show(when);
+                if show_inline {
+                    crate::app::ui::widgets::named_menu(
+                        crate::app::ui::widgets::dropdown_of_height(
+                            ui,
+                            "crop-guide-show",
+                            CROP_CONTROL,
+                        )
+                        .width(show)
+                        .selected_text(guides.show().name())
+                        .show_ui(ui, |ui| {
+                            for when in GuideShow::ALL {
+                                if ui
+                                    .selectable_label(guides.show() == when, when.name())
+                                    .clicked()
+                                {
+                                    guides.set_show(when);
+                                }
                             }
-                        }
-                    }),
-                    "Show overlay",
-                )
-                .response
-                .on_hover_text(
-                    "When the overlay shows: always, with the pointer over the photo, or never",
-                );
+                        }),
+                        "Show overlay",
+                    )
+                    .response
+                    .on_hover_text(
+                        "When the overlay shows: always, with the pointer over the photo, or never",
+                    );
+                }
             });
+            if !show_inline {
+                control_row(ui, "Show", |ui| {
+                    crate::app::ui::widgets::named_menu(
+                        crate::app::ui::widgets::dropdown_of_height(
+                            ui,
+                            "crop-guide-show",
+                            CROP_CONTROL,
+                        )
+                        .width(ui.available_width())
+                        .selected_text(guides.show().name())
+                        .show_ui(ui, |ui| {
+                            for when in GuideShow::ALL {
+                                if ui
+                                    .selectable_label(guides.show() == when, when.name())
+                                    .clicked()
+                                {
+                                    guides.set_show(when);
+                                }
+                            }
+                        }),
+                        "Show overlay",
+                    )
+                    .response
+                    .on_hover_text(
+                        "When the overlay shows: always, with the pointer over the photo, or never",
+                    );
+                });
+            }
             ui.add_space(space::S);
             ui.horizontal(|ui| {
                 ui.add_space(control_left(ui));

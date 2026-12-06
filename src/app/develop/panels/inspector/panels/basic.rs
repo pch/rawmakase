@@ -151,15 +151,17 @@ pub(in crate::app::develop::panels::inspector) fn show(
             // Browse looks sits at the drop-down's right, as wide as it is tall.
             let side = crate::app::ui::widgets::DROPDOWN_HEIGHT;
             let browse = side + ui.spacing().item_spacing.x;
-            crate::app::ui::widgets::named_menu(crate::app::ui::widgets::dropdown(ui, "camera-profile")
-                .width(ui.available_width() - browse)
-                // Leave room for the import actions as well as the profiles.
-                .height(size::MENU * 12.)
-                .selected_text(r.profile.as_ref().map_or_else(
-                    || matrix.to_owned(),
-                    |p| profile_groups.entry(p).title,
-                ))
-                .show_ui(ui, |ui| {
+            let menu_width = (ui.available_width() - browse).max(0.);
+            ui.allocate_ui(Vec2::new(menu_width, side), |ui| {
+                crate::app::ui::widgets::named_menu(crate::app::ui::widgets::dropdown(ui, "camera-profile")
+                    .width(menu_width)
+                    // Leave room for the import actions as well as the profiles.
+                    .height(size::MENU * 12.)
+                    .selected_text(r.profile.as_ref().map_or_else(
+                        || matrix.to_owned(),
+                        |p| profile_groups.entry(p).title,
+                    ))
+                    .show_ui(ui, |ui| {
                     if !rendered && ui.selectable_value(&mut r.profile, None, matrix).hovered() {
                         actions.push(Action::ProfileHovered(None));
                     }
@@ -240,7 +242,8 @@ pub(in crate::app::develop::panels::inspector) fn show(
                         actions.push(Action::FitCameraLook);
                         ui.close();
                     }
-                }), "Profile");
+                    }), "Profile");
+            });
             if browse_looks_button(ui, side)
                 .on_hover_text("Browse looks: every profile and look as a thumbnail of this photo")
                 .clicked()

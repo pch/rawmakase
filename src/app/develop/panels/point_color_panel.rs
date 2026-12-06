@@ -179,7 +179,6 @@ pub(in crate::app) fn point_color_panel(
             ranges(ui, step, swatch);
         }
         ui.horizontal(|ui| {
-            ui.add_space(crate::app::ui::widgets::label_column(ui));
             ui.checkbox(&mut pc.visualize, "Visualize Range")
                 .on_hover_text("Show the colors this swatch selects; everything else turns gray");
         });
@@ -197,7 +196,7 @@ fn swatch_row(
     let palette = theme::palette(ui.ctx());
     let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.), Sense::hover());
     let dropper = Rect::from_center_size(
-        Pos2::new(row.left() + 70., row.center().y),
+        Pos2::new(row.left() + 13., row.center().y),
         Vec2::new(26., 20.),
     );
     let response = ui.interact(dropper, ui.id().with("point-color-dropper"), Sense::click());
@@ -223,25 +222,29 @@ fn swatch_row(
     let toggle = response
         .on_hover_text("Point Color dropper: click a color in the photo to add a swatch")
         .clicked();
-    let pitch = ((row.right() - row.left() - 88.) / MAX_SWATCHES as f32).min(24.);
+    let swatches_left = row.left() + 32.;
+    let pitch = ((row.right() - swatches_left) / MAX_SWATCHES as f32).min(24.);
+    let dot = if pitch < 20. { 6.5 } else { 8. };
+    let empty_dot = if pitch < 20. { 5.5 } else { 7. };
+    let ring = if pitch < 20. { 8.5 } else { 10.5 };
     let mut delete = None;
     for slot in 0..MAX_SWATCHES {
-        let center = Pos2::new(
-            row.left() + 88. + pitch * (slot as f32 + 0.5),
-            row.center().y,
-        );
+        let center = Pos2::new(swatches_left + pitch * (slot as f32 + 0.5), row.center().y);
         let Some(swatch) = list.get(slot) else {
-            ui.painter()
-                .circle_stroke(center, 7., Stroke::new(1., palette.tone(Tone::HOVER)));
+            ui.painter().circle_stroke(
+                center,
+                empty_dot,
+                Stroke::new(1., palette.tone(Tone::HOVER)),
+            );
             continue;
         };
         let rect = Rect::from_center_size(center, Vec2::splat(pitch));
         let response = ui.interact(rect, ui.id().with(("swatch", slot)), Sense::click());
         ui.painter()
-            .circle_filled(center, 8., display(swatch.source_prophoto()));
+            .circle_filled(center, dot, display(swatch.source_prophoto()));
         if pc.selected == Some(slot) {
             ui.painter()
-                .circle_stroke(center, 10.5, Stroke::new(1.5, palette.tone(Tone::TEXT)));
+                .circle_stroke(center, ring, Stroke::new(1.5, palette.tone(Tone::TEXT)));
         }
         if response.clicked() {
             pc.selected = Some(slot);
@@ -277,8 +280,8 @@ fn swatch_row(
 fn comparison(ui: &mut egui::Ui, swatch: &PointColor) {
     let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.), Sense::hover());
     let rect = Rect::from_min_max(
-        Pos2::new(row.left() + 88., row.top() + 2.),
-        Pos2::new(row.right() - 4., row.bottom() - 2.),
+        Pos2::new(row.left(), row.top() + 2.),
+        Pos2::new(row.right(), row.bottom() - 2.),
     );
     let source = swatch.source_prophoto();
     let adjusted = PointColors::new(std::slice::from_ref(swatch))
@@ -403,7 +406,6 @@ fn range_points(
 /// A "Ranges" disclosure row.
 fn disclosure(ui: &mut egui::Ui, open: &mut bool) {
     ui.horizontal(|ui| {
-        ui.add_space(crate::app::ui::widgets::label_column(ui));
         let text = if *open { "▾ Ranges" } else { "▸ Ranges" };
         if ui
             .add(
@@ -423,14 +425,14 @@ fn disclosure(ui: &mut egui::Ui, open: &mut bool) {
 }
 
 fn hint(ui: &mut egui::Ui, text: &str) {
-    ui.horizontal(|ui| {
-        ui.add_space(crate::app::ui::widgets::control_left(ui));
-        ui.label(
+    ui.add(
+        egui::Label::new(
             egui::RichText::new(text)
                 .size(text::SMALL)
                 .color(theme::palette(ui.ctx()).tone(Tone::SECONDARY)),
-        );
-    });
+        )
+        .wrap(),
+    );
 }
 
 /// HSV of linear ProPhoto RGB (hue in radians) as a display color.

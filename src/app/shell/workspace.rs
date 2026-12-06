@@ -3113,10 +3113,10 @@ fn status_frame(ui: &egui::Ui) -> egui::Frame {
 
 /// The side panels' narrowest widths, no less than their contents need: a
 /// panel dragged narrower is painted only that wide but laid out as wide as
-/// its contents, leaving a strip of the window's black between. The catalog's
-/// sidebar and Develop's Presets need 224 points.
+/// its contents, leaving a strip of the window's black between. Every side
+/// panel fits down to 224 points.
 pub(in crate::app) const PRESETS_MIN: f32 = 224.;
-pub(in crate::app) const ADJUSTMENTS_MIN: f32 = 300.;
+pub(in crate::app) const ADJUSTMENTS_MIN: f32 = 224.;
 /// The adjustments' width until the user drags it; Develop's tab panel folds
 /// by itself when the photo would have too little room beside it.
 pub(in crate::app) const ADJUSTMENTS_DEFAULT: f32 = 330.;

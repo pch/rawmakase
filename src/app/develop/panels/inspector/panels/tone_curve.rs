@@ -11,7 +11,8 @@ use crate::app::develop::tools::targeted_tool::target_button;
 use crate::app::ui::design::space;
 use crate::app::ui::widgets::{
     CURVE_CHANNEL_NAMES, CURVE_CHANNELS_WIDTH, CurveMenu, CurveMenuChoice, curve_channels,
-    parametric_curve_ui, segmented, setting_slider, slider, switched_section, tone_curve_ui,
+    parametric_curve_ui, segmented, segments_fit, setting_slider, slider, switched_section,
+    tone_curve_ui,
 };
 use crate::color::curve::ToneCurve;
 use crate::develop::targeted::{Target, TargetWeights};
@@ -37,7 +38,9 @@ pub(in crate::app::develop::panels::inspector) fn show(
     let mut switch = PanelSwitch::new(r, Panel::ToneCurve);
     if switched_section(ui, step, "Tone Curve", &mut switch.state, |ui, step| {
         // One toolbar: the targeted tool, the curve's kind and, for the point
-        // curve, its channel as colored dots at the end.
+        // curve, its channel as colored dots at the end (or on a second row
+        // when the panel is too narrow to fit both side by side).
+        let mut channels_below = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = space::S;
             let (button, _) = ui.allocate_exact_size(Vec2::new(22., 22.), Sense::hover());
@@ -49,12 +52,26 @@ pub(in crate::app::develop::panels::inspector) fn show(
             ) {
                 actions.push(Action::Targeted(Target::ToneCurve));
             }
-            // The channels' room is kept first: in a narrow panel the kind's
-            // segments shrink rather than push the dots past the edge.
-            let room = if view.parametric_curve {
-                ui.available_width()
-            } else {
+            // The channels' room is kept first when both fit on one row; in a
+            // narrow panel they move below so the segments and dots never
+            // overflow past the scroll bar.
+            let inline_channels = !view.parametric_curve && {
+                let room_with_dots = (ui.available_width() - CURVE_CHANNELS_WIDTH - space::S).max(0.);
+                let mut fits = false;
+                let probe = egui::Rect::from_min_size(
+                    ui.cursor().min,
+                    Vec2::new(room_with_dots, button.height()),
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(probe), |ui| {
+                    fits = segments_fit(ui, &["Parametric", "Point"]);
+                });
+                fits
+            };
+            channels_below = !view.parametric_curve && !inline_channels;
+            let room = if inline_channels {
                 ui.available_width() - CURVE_CHANNELS_WIDTH - space::S
+            } else {
+                ui.available_width()
             };
             ui.allocate_ui(Vec2::new(room.max(0.), button.height()), |ui| {
                 segmented(
@@ -64,13 +81,21 @@ pub(in crate::app::develop::panels::inspector) fn show(
                     room.min(132.),
                 );
             });
-            if !view.parametric_curve {
+            if inline_channels {
                 // At the row's end, in RGB, R, G, B order.
                 ui.add_space((ui.available_width() - CURVE_CHANNELS_WIDTH).max(0.));
                 ui.spacing_mut().item_spacing.x = 0.;
                 curve_channels(ui, &mut view.selected_curve);
             }
         });
+        if channels_below {
+            ui.add_space(space::XS);
+            ui.horizontal(|ui| {
+                ui.add_space((ui.available_width() - CURVE_CHANNELS_WIDTH).max(0.));
+                ui.spacing_mut().item_spacing.x = 0.;
+                curve_channels(ui, &mut view.selected_curve);
+            });
+        }
         ui.add_space(space::M);
         if view.parametric_curve {
             let moving = targeted.filter(|w| w.target == Target::ToneCurve);

@@ -263,15 +263,13 @@ impl Editor {
 
     /// Where AI Remove comes from when no extension offers it.
     pub(in crate::app) fn ai_remove_install_hint(&mut self, ui: &mut egui::Ui) {
-        hint(
+        crate::app::ui::widgets::drawer_note(
             ui,
             "AI Retouch (experimental) comes as an extension, with your own API key",
         );
-        indented(ui, |ui| {
-            if ui.small_button("Preferences > Extensions…").clicked() {
-                self.open_preferences(Tab::Extensions);
-            }
-        });
+        if ui.small_button("Preferences > Extensions…").clicked() {
+            self.open_preferences(Tab::Extensions);
+        }
     }
 
     /// Preferences > Extensions, on extension `id`'s page.
