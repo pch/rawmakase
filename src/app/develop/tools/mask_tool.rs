@@ -469,13 +469,11 @@ impl MaskTool {
     pub(in crate::app) fn set_dragging_slider(&mut self, dragging: bool) {
         self.dragging_slider = dragging;
     }
-    /// Clears mask-panel hover, eye-focus and slider-drag state before redrawing
-    /// or when the panel is hidden.
+    /// Clears row hover and eye focus before redrawing or hiding the mask list.
     pub(in crate::app) fn clear_panel_hover(&mut self) {
         self.hovered_row = None;
         self.hovered_eye = false;
         self.focused_eye = false;
-        self.dragging_slider = false;
     }
     /// Forgets what the pointer was over.
     pub(in crate::app) fn leave(&mut self) {
@@ -819,7 +817,7 @@ impl Editor {
             .into_iter()
             .collect();
         if self.selection.prompting.is_some() {
-            return self.prompt_overlay(ui, response, area, &pins, &to_screen, &to_image);
+            return spent || self.prompt_overlay(ui, response, area, &pins, &to_screen, &to_image);
         }
         let radius_on_screen = |p: [f32; 2], r: f32| {
             let [rx, ry] = map.view_radius(p, r);
@@ -3551,6 +3549,7 @@ impl Editor {
         if m >= self.core.document.edit.recipe().masks.len() {
             return;
         }
+        self.egui_views.mask_adjustments = true;
         let mut draft = self.begin_draft();
         let mut step = crate::app::develop::step_name::StepName::default();
         crate::app::ui::widgets::take_peeked(ui);
@@ -4698,6 +4697,12 @@ mod tests {
     /// dragging, then restores whatever the user's overlay toggle says.
     #[test]
     fn dragging_a_masks_slider_hides_its_overlay_until_released() {
+        for floating in [false, true] {
+            mask_slider_drag_overlay(floating);
+        }
+    }
+
+    fn mask_slider_drag_overlay(floating: bool) {
         let mut e = editor(&["Radial"]);
         e.context.enable_accesskit();
         e.select_mask(Some(0), Some(0));
@@ -4706,13 +4711,23 @@ mod tests {
             let ctx = e.context.clone();
             e.view.masking.leave();
             // Tall enough for the panel down to its Exposure slider with two masks.
+            let width = if floating { 1200. } else { 400. };
             let mut output = ctx.run_ui(
                 egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400., 1400.))),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 1400.))),
                     events,
                     ..Default::default()
                 },
-                |ui| e.mask_panel(ui),
+                |ui| {
+                    if floating {
+                        egui::Panel::right("test-mask-inspector")
+                            .exact_size(400.)
+                            .show(ui, |ui| e.mask_inspector(ui));
+                        e.mask_palette(ui, ui.available_rect_before_wrap());
+                    } else {
+                        e.mask_panel(ui);
+                    }
+                },
             );
             output.textures_delta.clear();
             e.reconcile_view();

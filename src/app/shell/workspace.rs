@@ -671,6 +671,9 @@ impl Editor {
         if !views.mask_panel {
             self.view.masking.clear_panel_hover();
         }
+        if !views.mask_adjustments {
+            self.view.masking.set_dragging_slider(false);
+        }
         if !views.mask_overlay {
             self.view.masking.set_hovered_pin(None);
         }
