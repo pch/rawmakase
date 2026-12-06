@@ -320,7 +320,10 @@ impl Editor {
             &fastframe_text::TextRendering::platform_default(),
         );
         // Cmd/Ctrl + and − zoom the photo, not the whole interface.
-        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        ctx.options_mut(|o| {
+            o.zoom_with_keyboard = false;
+            o.input_options.line_scroll_speed = 80.0;
+        });
         crate::app::ui::widgets::seed_sections(
             ctx,
             &session.collapsed,
