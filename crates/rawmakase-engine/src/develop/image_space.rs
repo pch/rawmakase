@@ -39,6 +39,11 @@ impl<'a> LensMap<'a> {
                 std::borrow::Cow::Borrowed(&crate::optics::NO_CORRECTION)
             }
         };
+        // Camera data standing in for an Adobe profile's distortion renders, and is
+        // framed, as that profile is.
+        let stand_in = crate::lens::lcp::stand_in_as_profile(&im.metadata, &lens);
+        let as_profile = stand_in.is_some();
+        let lens = stand_in.map_or(lens, std::borrow::Cow::Owned);
         let (w, h) = (im.width as f32, im.height as f32);
         let amount = r.lens_amounts(&im.metadata)[0];
         let [cx, cy] = Self::centre(im, r);
@@ -46,7 +51,7 @@ impl<'a> LensMap<'a> {
             chromatic,
             center: [cx * w, cy * h],
             half: (w * w + h * h).sqrt() * 0.5,
-            fill: Self::fill(im, &lens, amount),
+            fill: Self::fill(im, &lens, amount, as_profile),
             lens,
             amount,
         })
@@ -72,7 +77,7 @@ impl<'a> LensMap<'a> {
             chromatic: None,
             center: [lens.centre[0] * w, lens.centre[1] * h],
             half: (w * w + h * h).sqrt() * 0.5,
-            fill: Self::fill(im, lens, 1.),
+            fill: Self::fill(im, lens, 1., false),
             lens: std::borrow::Cow::Borrowed(lens),
             amount: 1.,
         })
@@ -80,17 +85,30 @@ impl<'a> LensMap<'a> {
     /// The scale that keeps green's samples for the photo's edge inside the decoded
     /// image: the camera's default crop. Sony's built-in correction is the camera's
     /// own, whose JPEG is its aspect-ratio crop of the sensor (the ZV-1's 16:9 of 3:2),
-    /// so only that crop's edge has to stay inside.
-    fn fill(im: &CameraImage, lens: &crate::optics::LensCorrection, amount: f32) -> f32 {
+    /// so only that crop's edge has to stay inside. Camera data standing in for an
+    /// Adobe profile (`as_profile`) is framed as that profile is instead: by the
+    /// default crop's edge, zooming out too.
+    fn fill(
+        im: &CameraImage,
+        lens: &crate::optics::LensCorrection,
+        amount: f32,
+        as_profile: bool,
+    ) -> f32 {
         let m = &im.metadata;
-        let sony = lens.source == crate::optics::LensCorrection::SONY_BUILTIN
+        let sony = !as_profile
+            && lens.source == crate::optics::LensCorrection::SONY_BUILTIN
             && m.make.eq_ignore_ascii_case("sony");
         let inset = ImageFrame::new(im).inset;
         let [l, t, rt, b] = m.camera_crop.filter(|_| sony).unwrap_or([0., 0., 1., 1.]);
         let (w, h) = (im.width as f32, im.height as f32);
         let x = |v: f32| (inset[0] + v * inset[2]) * w;
         let y = |v: f32| (inset[1] + v * inset[3]) * h;
-        lens.fill_scale(amount, [w, h], [x(l), y(t), x(rt), y(b)])
+        let frame = [x(l), y(t), x(rt), y(b)];
+        if as_profile {
+            lens.profile_fill_scale(amount, [w, h], frame)
+        } else {
+            lens.fill_scale(amount, [w, h], frame)
+        }
     }
     /// Offset from the optical centre, scaled by the fill, and the per-channel radial
     /// scale.
@@ -394,6 +412,96 @@ mod tests {
             ..correction
         });
         assert_eq!(LensMap::new(&im, &r).unwrap().fill, whole);
+    }
+    /// Sony's tables standing in for an Adobe profile on a body whose own correction is
+    /// lateral CA alone are framed as that profile is: zoomed out until the default
+    /// crop's edge touches, with the distortion continued past the corner. A profile
+    /// that keeps the camera's distortion (PreferMetadataDistort) renders this same
+    /// table, so the photo frames alike with and without it.
+    #[test]
+    fn sony_stand_in_is_framed_as_the_profile_it_stands_in_for() {
+        use crate::optics::{LensCorrection, Radial};
+        let knots: Vec<f32> = (0..=32).map(|i| i as f32 / 32.).collect();
+        let values: Vec<f32> = knots.iter().map(|r| 1. - 0.12 * r * r).collect();
+        let slope = (values[32] - values[31]) / (knots[32] - knots[31]);
+        let ca = Radial {
+            knots: vec![0., 1.],
+            values: vec![1., 1.0005],
+        };
+        let stand_in = LensCorrection {
+            source: LensCorrection::SONY_BUILTIN.into(),
+            default_on: true,
+            vignetting: Some(Radial {
+                knots: vec![0., 1.],
+                values: vec![1., 1.6],
+            }),
+            distortion: Some(Radial {
+                knots,
+                values: values.clone(),
+            }),
+            chromatic: Some([ca.clone(), ca]),
+            ..Default::default()
+        };
+        // What Lightroom always applies on an E-mount body: the lateral CA alone.
+        let always = LensCorrection {
+            vignetting: None,
+            distortion: None,
+            ..stand_in.clone()
+        };
+        let mut im = image(0);
+        im.metadata.make = "SONY".into();
+        im.metadata.lens = Some(always);
+        im.metadata.lens_stand_in = Some(stand_in.clone());
+        let on = Recipe {
+            lens_profile: true,
+            ..Default::default()
+        };
+        let (size, crop) = ([300., 200.], [10., 6., 290., 196.]);
+        let map = LensMap::new(&im, &on).unwrap();
+        // The rendered correction, read as an imported profile's is.
+        let as_profile = |map: &LensMap| LensCorrection {
+            source: format!("{}: a lens", LensCorrection::ADOBE_PROFILE),
+            ..map.lens.clone().into_owned()
+        };
+        let framed = as_profile(&map).fill_scale(1., size, crop);
+        assert!(framed > 1.03, "{framed}");
+        assert_eq!(map.fill, framed);
+        assert_eq!(map.lens.source, LensCorrection::SONY_BUILTIN);
+        // Past the corner the table follows its end slope out to the largest zoom out.
+        let d = map.lens.distortion.as_ref().unwrap();
+        let reach = stand_in.reach(size);
+        assert!(
+            (*d.knots.last().unwrap() - reach * LensCorrection::ADOBE_MAX_FILL).abs() < 1e-5,
+            "last knot {:?}",
+            d.knots.last()
+        );
+        let r = reach * map.fill;
+        assert!((d.eval(r) - (values[32] + slope * (r - 1.))).abs() < 1e-5);
+        // The profile's Distortion amount scales it, and the frame follows.
+        let more = Recipe {
+            lens_distortion: 1.5,
+            ..on.clone()
+        };
+        let stronger = LensMap::new(&im, &more).unwrap();
+        assert_eq!(
+            stronger.fill,
+            as_profile(&stronger).fill_scale(1.5, size, crop)
+        );
+        assert!(stronger.fill > framed + 0.01, "{framed} {}", stronger.fill);
+        // A profile is framed by the default crop, not the camera's aspect-ratio crop.
+        im.metadata.camera_crop = Some([0., 0.0625, 1., 0.9375]);
+        assert_eq!(LensMap::new(&im, &on).unwrap().fill, framed);
+        im.metadata.camera_crop = None;
+        // Profile corrections off: the lateral CA alone, which frames nothing.
+        assert_eq!(LensMap::new(&im, &Recipe::default()).unwrap().fill, 1.);
+        // A compact, whose own correction carries the distortion: the table's framing.
+        im.metadata.lens = Some(LensCorrection {
+            vignetting: None,
+            ..stand_in.clone()
+        });
+        let compact = LensMap::new(&im, &on).unwrap();
+        assert_eq!(compact.fill, 1.);
+        assert_eq!(compact.lens.distortion, stand_in.distortion);
     }
     /// A correction the camera always applies renders in full whatever profile Distortion
     /// amount an edit has, with profile corrections off or on (Camera Raw 18.7).
