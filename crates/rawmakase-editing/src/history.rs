@@ -522,6 +522,18 @@ fn describe(before: &Recipe, after: &Recipe) -> Step {
         };
         return Step::new("Negative", value);
     }
+    // The Remove drawer names its own steps; Infrared Dust Removal changed another way
+    // (a paste, Sync) reads as its section.
+    if a.infrared_dust.enabled != b.infrared_dust.enabled {
+        let value = if a.infrared_dust.enabled { "On" } else { "Off" };
+        return Step::new("Infrared Dust Removal", value);
+    }
+    if a.infrared_dust != b.infrared_dust {
+        return Step::new(
+            "Infrared Dust Sensitivity",
+            format!("{:.0}", a.infrared_dust.sensitivity),
+        );
+    }
     if a.effects.monochrome != b.effects.monochrome {
         let treatment = if a.effects.monochrome {
             "Black & White"
@@ -753,6 +765,33 @@ mod tests {
         assert_eq!(
             describe(&recipe, &off),
             Step::new("Enable Color Adjustments", "Yes")
+        );
+    }
+    /// Infrared Dust Removal changed without a name of its own (a paste, Sync) is
+    /// named for its section: its switch, else its sensitivity.
+    #[test]
+    fn infrared_dust_removal_unnamed_is_named_for_its_section() {
+        use model::infrared_dust::InfraredDust;
+        let off = Recipe::default();
+        let on = Recipe {
+            infrared_dust: InfraredDust::new(true, 50.),
+            ..Recipe::default()
+        };
+        let higher = Recipe {
+            infrared_dust: InfraredDust::new(true, 80.),
+            ..Recipe::default()
+        };
+        assert_eq!(
+            describe(&off, &on),
+            Step::new("Infrared Dust Removal", "On")
+        );
+        assert_eq!(
+            describe(&on, &off),
+            Step::new("Infrared Dust Removal", "Off")
+        );
+        assert_eq!(
+            describe(&on, &higher),
+            Step::new("Infrared Dust Sensitivity", "80")
         );
     }
     #[test]
