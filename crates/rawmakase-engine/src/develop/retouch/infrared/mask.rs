@@ -123,7 +123,9 @@ fn film(samples: &[u16], width: usize, height: usize) -> Result<Vec<bool>, Refus
     for s in samples {
         histogram[*s as usize] += 1;
     }
-    let target = samples.len() * 99 / 100;
+    // In 64 bits: on a 32-bit target (WebAssembly), a plane past 43 million samples
+    // would overflow `usize`.
+    let target = (samples.len() as u64 * 99 / 100) as usize;
     let mut seen = 0;
     let mut p99 = 65535usize;
     for (v, n) in histogram.iter().enumerate() {
