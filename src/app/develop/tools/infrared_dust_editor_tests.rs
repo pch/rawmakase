@@ -246,6 +246,50 @@ fn the_switch_sits_on_its_labels_middle_and_the_section_on_one_edge() {
     assert!((switch.x0 - status.x0).abs() <= 1., "{switch:?} {status:?}");
 }
 
+/// The section keeps its switch, captions and checkbox inside the drawer and
+/// apart from each other at every width of Develop's right panel, its long
+/// captions wrapping in a narrow one.
+#[test]
+fn the_section_fits_every_panel_width() {
+    use crate::app::shell::workspace::{ADJUSTMENTS_DEFAULT, ADJUSTMENTS_MIN};
+    let ctx = egui::Context::default();
+    let mut editor = editor_with(&ctx, scan(Some(plane(&[], true))));
+    let mut crowded = Vec::new();
+    for panel in ADJUSTMENTS_MIN as u32..=ADJUSTMENTS_DEFAULT as u32 {
+        // The panel less its frame's margins on both sides.
+        let width = panel as f32 - 2. * 8.;
+        let mut tree = None;
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 900.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let column =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 900.));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                        in_drawer(&mut editor, ui)
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            tree = output.platform_output.accesskit_update;
+        }
+        let tree = tree.expect("accessibility is on");
+        crowded.extend(
+            crate::app::testing::crowded_controls(&tree, width)
+                .into_iter()
+                .map(|c| format!("{panel} pt: {c}")),
+        );
+    }
+    crowded.truncate(8);
+    assert!(crowded.is_empty(), "{}", crowded.join("\n"));
+}
+
 /// The files of the section and of Show Detected Dust's overlay that asked for a
 /// frame while `editor`'s drawer and the overlay over a `W` × `H` photo were drawn.
 fn dust_repaints(ctx: &egui::Context, editor: &mut Editor) -> Vec<String> {
@@ -410,10 +454,28 @@ fn shots_of_infrared_dust_removal() {
             draw_drawer,
         );
     }
+    // At the narrowest panel, where the switch's caption wraps.
+    crate::app::ui::shots::shot(
+        "infrared-dust-narrow",
+        egui::Vec2::new(crate::app::shell::workspace::ADJUSTMENTS_MIN, 560.),
+        |e, _| {
+            let image = scan(Some(plane(&[], true)));
+            e.core.module = Module::Develop;
+            e.core.document.metadata = Some(image.metadata.clone());
+            e.core.document.set_image(image);
+            e.view.set_tool(crate::app::develop::state::Tool::Remove);
+        },
+        |e, ctx| draw_drawer_in(e, ctx, crate::app::shell::workspace::ADJUSTMENTS_MIN),
+    );
 }
 
 /// Draws the Remove drawer as the adjustments panel holds it.
 fn draw_drawer(e: &mut Editor, ctx: &egui::Context) {
+    draw_drawer_in(e, ctx, 340.);
+}
+
+/// Draws the Remove drawer as an adjustments panel `panel` wide holds it.
+fn draw_drawer_in(e: &mut Editor, ctx: &egui::Context, panel: f32) {
     let fill = crate::app::ui::theme::palette(ctx).tone(crate::app::ui::design::Tone::WINDOW);
     egui::Area::new(egui::Id::new("shot-panel"))
         .fixed_pos(egui::Pos2::ZERO)
@@ -421,7 +483,7 @@ fn draw_drawer(e: &mut Editor, ctx: &egui::Context) {
             egui::Frame::side_top_panel(&ctx.global_style())
                 .fill(fill)
                 .show(ui, |ui| {
-                    let size = egui::Vec2::new(320., 540.);
+                    let size = egui::Vec2::new(panel - 20., 540.);
                     ui.set_min_size(size);
                     ui.set_max_size(size);
                     in_drawer(e, ui);

@@ -275,19 +275,8 @@ pub(in crate::app::develop::panels::inspector) fn show(
         if !profile_errors.is_empty() {
             // Under the controls where the import button fits there, and from
             // the panel's edge in a narrow panel; the note keeps to its button.
-            // Measured as egui lays a button out: its text in the Button style
-            // between its side padding.
             const IMPORT: &str = "Import Adobe base profile";
-            let import_width = ui
-                .painter()
-                .layout_no_wrap(
-                    IMPORT.to_owned(),
-                    egui::TextStyle::Button.resolve(ui.style()),
-                    egui::Color32::PLACEHOLDER,
-                )
-                .size()
-                .x
-                + 2. * ui.spacing().button_padding.x;
+            let import_width = crate::app::ui::widgets::button_width(ui, IMPORT);
             let indent =
                 if adobe.is_empty() || control_left(ui) + import_width <= ui.available_width() {
                     control_left(ui)

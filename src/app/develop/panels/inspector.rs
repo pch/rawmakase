@@ -418,13 +418,13 @@ impl Editor {
         };
         match self.view.tool() {
             Tool::Remove => {
-                experimental_tag(ui, header, UNMEASURED);
+                experimental_tag(ui, header, &name, UNMEASURED);
                 return drawer(ui, &mut |ui| self.retouch_panel(ui));
             }
             // An extension's tool: what it says of itself is its panel's.
             Tool::AiRetouch => return drawer(ui, &mut |ui| self.retouch_panel(ui)),
             Tool::RedEye => {
-                experimental_tag(ui, header, RED_EYE_NOTE);
+                experimental_tag(ui, header, &name, RED_EYE_NOTE);
                 return drawer(ui, &mut |ui| self.red_eye_panel(ui));
             }
             Tool::Mask => {
@@ -578,24 +578,35 @@ impl Editor {
                 } else {
                     ui.available_width()
                 };
-                crate::app::ui::widgets::named_menu(
-                    crate::app::ui::widgets::dropdown_of_height(ui, "crop-guide", CROP_CONTROL)
-                        .width(guide_width)
-                        .selected_text(guides.guide().name())
-                        .show_ui(ui, |ui| {
-                            for guide in Guide::ALL {
-                                if ui
-                                    .selectable_label(guides.guide() == guide, guide.name())
-                                    .clicked()
-                                {
-                                    guides.pick(guide);
+                // A drop-down widens to its text up to the room it's given, so
+                // a long overlay name would push Show past the panel's edge:
+                // give it only its share of the row, as the aspect's has.
+                ui.allocate_ui(Vec2::new(guide_width.max(0.), CROP_CONTROL), |ui| {
+                    crate::app::ui::widgets::keep_style(ui, |ui| {
+                        crate::app::ui::widgets::named_menu(
+                            crate::app::ui::widgets::dropdown_of_height(
+                                ui,
+                                "crop-guide",
+                                CROP_CONTROL,
+                            )
+                            .width(guide_width)
+                            .selected_text(guides.guide().name())
+                            .show_ui(ui, |ui| {
+                                for guide in Guide::ALL {
+                                    if ui
+                                        .selectable_label(guides.guide() == guide, guide.name())
+                                        .clicked()
+                                    {
+                                        guides.pick(guide);
+                                    }
                                 }
-                            }
-                        }),
-                    "Overlay",
-                )
-                .response
-                .on_hover_text("O cycles the overlays, Shift+O turns them");
+                            }),
+                            "Overlay",
+                        )
+                        .response
+                        .on_hover_text("O cycles the overlays, Shift+O turns them");
+                    });
+                });
                 if show_inline {
                     crate::app::ui::widgets::named_menu(
                         crate::app::ui::widgets::dropdown_of_height(
@@ -1281,21 +1292,38 @@ const SWITCH: Vec2 = Vec2::new(26., 20.);
 /// The space between the slot's ends and the 20 pt track drawn in it.
 const SWITCH_TRACK_INSET: f32 = 3.;
 
-/// An on/off option as a caption with a switch at the row's end.
+/// An on/off option as a caption with a switch at the row's end. In a narrow
+/// panel a long caption ends in an ellipsis short of the switch, the whole of
+/// it in the row's hover text.
 fn switch_row(ui: &mut egui::Ui, on: &mut bool, label: &str, tip: &str) {
     let (row, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.), Sense::click());
-    ui.painter().text(
-        row.left_center(),
-        egui::Align2::LEFT_CENTER,
-        label,
-        egui::FontId::proportional(crate::app::ui::design::text::SMALL),
-        theme::palette(ui.ctx()).tone(Tone::SOFT),
-    );
     let slot = Rect::from_center_size(
         row.right_center() - Vec2::new(SWITCH.x / 2. - SWITCH_TRACK_INSET, 0.),
         SWITCH,
     );
+    let color = theme::palette(ui.ctx()).tone(Tone::SOFT);
+    let mut job = egui::text::LayoutJob::single_section(
+        label.to_owned(),
+        egui::TextFormat::simple(
+            egui::FontId::proportional(crate::app::ui::design::text::SMALL),
+            color,
+        ),
+    );
+    job.wrap =
+        egui::text::TextWrapping::truncate_at_width((slot.left() - space::S - row.left()).max(0.));
+    let caption = ui.painter().layout_job(job);
+    let elided = caption.elided;
+    ui.painter().galley(
+        Pos2::new(row.left(), row.center().y - caption.size().y / 2.),
+        caption,
+        color,
+    );
+    let tip = if elided {
+        format!("{label}\n\n{tip}")
+    } else {
+        tip.to_owned()
+    };
     let switch =
         crate::app::ui::widgets::switch_in(ui, slot, response.id.with("switch"), *on, label);
     if response.on_hover_text(tip).clicked() || switch.clicked() {
@@ -1416,14 +1444,32 @@ const RED_EYE_NOTE: &str = "Fitted to Camera Raw on synthetic eyes. Corrections 
      from the rest of the edit, so older RAWmakase releases open the photo without them.";
 /// Draws a quiet `Experimental · early version` tag on the right side of a
 /// drawer's caption band, keeping the tooltip without spending a separate row
-/// above the content.
-fn experimental_tag(ui: &mut egui::Ui, header: Rect, note: &str) {
+/// above the content. Where that would run into the drawer's caption `name`,
+/// in a narrow panel, it says only `Experimental`.
+fn experimental_tag(ui: &mut egui::Ui, header: Rect, name: &str, note: &str) {
     let palette = theme::palette(ui.ctx());
-    let galley = ui.painter().layout_no_wrap(
-        "Experimental · early version".into(),
-        egui::FontId::proportional(text::MICRO),
-        palette.warning(),
-    );
+    // Where [`crate::app::ui::widgets::panel_caption`] ends its caption.
+    let caption_end = header.left()
+        + 8.
+        + ui.painter()
+            .layout_no_wrap(
+                name.to_uppercase(),
+                egui::FontId::proportional(text::SMALL),
+                palette.tone(Tone::MUTED),
+            )
+            .size()
+            .x;
+    let tag = |words: &str| {
+        ui.painter().layout_no_wrap(
+            words.into(),
+            egui::FontId::proportional(text::MICRO),
+            palette.warning(),
+        )
+    };
+    let mut galley = tag("Experimental · early version");
+    if header.right() - space::M - galley.size().x < caption_end + space::S {
+        galley = tag("Experimental");
+    }
     let pos = Pos2::new(
         header.right() - space::M - galley.size().x,
         header.center().y - galley.size().y / 2.,
@@ -1520,11 +1566,20 @@ pub(in crate::app) fn tool_icon(tool: Tool) -> Icon {
     }
 }
 
-/// A row starting at the slider rails, returning what `add` does.
-fn rail_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+/// A small button on a line of its own, starting at the slider rails where
+/// it fits there and at the panel's edge where it doesn't, its label wrapping
+/// if even that is too narrow, so it never widens the panel.
+fn rail_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let rails = control_left(ui);
+    let indent = if rails + crate::app::ui::widgets::button_width(ui, label) <= ui.available_width()
+    {
+        rails
+    } else {
+        0.
+    };
     ui.horizontal(|ui| {
-        ui.add_space(control_left(ui) - ui.spacing().item_spacing.x);
-        add(ui)
+        ui.add_space(indent - ui.spacing().item_spacing.x);
+        ui.add(egui::Button::new(label).small().wrap())
     })
     .inner
 }

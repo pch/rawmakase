@@ -1781,6 +1781,122 @@ fn shots_of_the_narrow_adjustments_panel() {
         );
     }
 
+    // The rows the review found crowded at the narrowest width: an
+    // exposure baseline to apply, a negative's levels, a guided Upright's
+    // guides, the file's own lens correction and Point Color's ranges.
+    crate::app::ui::shots::shot(
+        "narrow-adjustments-crowded-rows",
+        Vec2::new(ADJUSTMENTS_MIN, 2400.),
+        |e, _| {
+            use crate::optics::{LensCorrection, Radial};
+            let m = Metadata {
+                lens_model: "Samsung Galaxy S23 Rear Main Camera".into(),
+                baseline_exposure: Some(0.5),
+                wb: [2., 1., 1.5],
+                daylight_wb: [2., 1., 1.5],
+                ..lens_photo(LensCorrection {
+                    source: LensCorrection::DNG_OPCODES.into(),
+                    default_on: true,
+                    distortion: Radial::new(vec![0., 1.], vec![1., 1.02]),
+                    ..Default::default()
+                })
+            };
+            let identity = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+            let profile = crate::camera_profiles::fitted::matrix_base(&m, identity).unwrap();
+            let mut r = crate::model::recipe::Recipe {
+                lens_file_correction: true,
+                ..crate::model::recipe::Recipe::for_metadata(&m)
+            };
+            r.profile = Some(std::sync::Arc::new(profile));
+            r.camera_exposure = 0.;
+            r.negative = Some(crate::model::negative::NegativeConversion::new(
+                crate::model::negative::FilmType::Colour,
+            ));
+            r.upright.mode = crate::model::transform::UprightMode::Guided;
+            r.point_colors.push(PointColor::sampled([1., 0.5, 0.5]));
+            *e.core.document.edit.setup_mut() = r;
+            e.core.document.metadata = Some(m);
+            e.view.set_tool(Tool::Guided);
+            e.view.mixer_tab = MixerTab::PointColor;
+            e.view.point_color.selected = Some(0);
+            e.view.point_color.ranges = true;
+        },
+        |e, ctx| {
+            draw_panel(ctx, 2384., &mut |ui| {
+                only_open(ui, &["Color Mixer", "Lens Corrections"]);
+                e.controls(ui);
+            });
+        },
+    );
+
+    crate::app::ui::shots::shot(
+        "narrow-adjustments-crowded-rows-2",
+        Vec2::new(ADJUSTMENTS_MIN, 2700.),
+        |e, _| {
+            use crate::optics::{LensCorrection, Radial};
+            let m = Metadata {
+                lens_model: "Samsung Galaxy S23 Rear Main Camera".into(),
+                baseline_exposure: Some(0.5),
+                wb: [2., 1., 1.5],
+                daylight_wb: [2., 1., 1.5],
+                ..lens_photo(LensCorrection {
+                    source: LensCorrection::DNG_OPCODES.into(),
+                    default_on: true,
+                    distortion: Radial::new(vec![0., 1.], vec![1., 1.02]),
+                    ..Default::default()
+                })
+            };
+            let identity = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+            let profile = crate::camera_profiles::fitted::matrix_base(&m, identity).unwrap();
+            let mut r = crate::model::recipe::Recipe {
+                lens_file_correction: true,
+                ..crate::model::recipe::Recipe::for_metadata(&m)
+            };
+            r.profile = Some(std::sync::Arc::new(profile));
+            r.camera_exposure = 0.;
+            r.negative = Some(crate::model::negative::NegativeConversion::new(
+                crate::model::negative::FilmType::Colour,
+            ));
+            r.upright.mode = crate::model::transform::UprightMode::Guided;
+            r.point_colors.push(PointColor::sampled([1., 0.5, 0.5]));
+            *e.core.document.edit.setup_mut() = r;
+            e.core.document.metadata = Some(m);
+            e.view.set_tool(Tool::Guided);
+            e.view.mixer_tab = MixerTab::PointColor;
+            e.view.point_color.selected = Some(0);
+            e.view.point_color.ranges = true;
+        },
+        |e, ctx| {
+            draw_panel(ctx, 2684., &mut |ui| {
+                only_open(ui, &["Transform", "Calibration", "Negative"]);
+                e.controls(ui);
+            });
+        },
+    );
+
+    // Golden Spiral, the longest overlay name, just wide enough for Show to
+    // sit beside it.
+    crate::app::ui::shots::shot(
+        "narrow-drawer-crop-golden-spiral",
+        Vec2::new(290., 410.),
+        |e, _| {
+            use crate::app::develop::tools::crop_tool::{CropGuides, Guide, GuideShow};
+            e.view.set_tool(Tool::Crop);
+            e.view.crop_guides = CropGuides::new(Guide::GoldenSpiral, 3, GuideShow::Auto);
+        },
+        |e, ctx| {
+            draw_panel_at(ctx, 290., 394., &mut |ui| {
+                let _l = LabelColumn::enter(
+                    ui,
+                    crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+                );
+                e.ensure_aspect_read();
+                e.tool_drawer(ui);
+                e.reconcile_view();
+            });
+        },
+    );
+
     crate::app::ui::shots::shot(
         "narrow-drawer-crop",
         Vec2::new(ADJUSTMENTS_MIN, 410.),
@@ -1874,6 +1990,342 @@ fn color_grading_fields_stay_apart_at_every_panel_width() {
                  in a {panel} pt panel",
                 hue.x1,
                 saturation.x0
+            );
+        }
+    }
+}
+
+/// The controls and captions of Develop's right panel in states the default
+/// editor doesn't reach (a photo's exposure baseline to apply, a negative, a
+/// guided Upright, a lens correction the file stores, Point Color's ranges, a
+/// long overlay name) keep apart from each other and inside the panel at every
+/// width from [`crate::app::shell::workspace::ADJUSTMENTS_MIN`] to
+/// [`crate::app::shell::workspace::ADJUSTMENTS_DEFAULT`], so none is drawn over
+/// another or hidden past the panel's edge.
+#[test]
+fn right_panel_controls_keep_apart_at_every_panel_width() {
+    use crate::app::develop::state::{MixerTab, Tool};
+    use crate::app::develop::tools::crop_tool::{CropGuides, Guide, GuideShow};
+    use crate::app::shell::workspace::{ADJUSTMENTS_DEFAULT, ADJUSTMENTS_MIN};
+    use crate::app::ui::widgets::{LabelColumn, SectionGroup, SectionSide, set_section_open};
+    use crate::model::point_color::PointColor;
+    use crate::model::transform::UprightMode;
+
+    const SECTIONS: [&str; 11] = [
+        "Basic",
+        "Tone Curve",
+        "Color Mixer",
+        "B&W",
+        "Color Grading",
+        "Detail",
+        "Lens Corrections",
+        "Transform",
+        "Effects",
+        "Calibration",
+        "Negative",
+    ];
+    let run = |name: &str, setup: &dyn Fn(&mut Editor), section: Option<&str>| {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        setup(&mut e);
+        let mut failures = Vec::new();
+        for panel in ADJUSTMENTS_MIN as u32..=ADJUSTMENTS_DEFAULT as u32 {
+            let width = panel as f32 - 2. * 8.;
+            let mut tree = None;
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 4000.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                        let column = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 4000.));
+                        ui.scope_builder(
+                            egui::UiBuilder::new().max_rect(column),
+                            |ui| match section {
+                                Some(only) => {
+                                    for s in SECTIONS {
+                                        set_section_open(ui, s, s == only);
+                                    }
+                                    e.controls(ui);
+                                }
+                                None => {
+                                    let _l = LabelColumn::enter(
+                                        ui,
+                                        crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+                                    );
+                                    e.tool_drawer(ui);
+                                }
+                            },
+                        );
+                    },
+                );
+                output.textures_delta.clear();
+                tree = output.platform_output.accesskit_update;
+            }
+            let tree = tree.expect("accessibility is on");
+            failures.extend(
+                crowded_controls(&tree, width)
+                    .into_iter()
+                    .map(|f| format!("{panel} pt: {f}")),
+            );
+        }
+        // The first few at the narrowest width each fails at.
+        failures.dedup();
+        failures.truncate(6);
+        failures
+            .into_iter()
+            .map(|f| format!("{name}: {f}"))
+            .collect::<Vec<_>>()
+    };
+    let mut failures = Vec::new();
+
+    failures.extend(run(
+        "Calibration with an exposure baseline to apply",
+        &|e| {
+            let m = Metadata {
+                make: "Canon".into(),
+                model: "EOS R5".into(),
+                baseline_exposure: Some(0.5),
+                wb: [2., 1., 1.5],
+                daylight_wb: [2., 1., 1.5],
+                ..Default::default()
+            };
+            let identity = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+            let profile = crate::camera_profiles::fitted::matrix_base(&m, identity).unwrap();
+            e.core.document.metadata = Some(m);
+            let r = e.core.document.edit.setup_mut();
+            r.profile = Some(std::sync::Arc::new(profile));
+            r.camera_exposure = 0.;
+        },
+        Some("Calibration"),
+    ));
+    failures.extend(run(
+        "Negative",
+        &|e| {
+            use crate::model::negative::{FilmType, NegativeConversion};
+            e.core.document.edit.setup_mut().negative =
+                Some(NegativeConversion::new(FilmType::Colour));
+        },
+        Some("Negative"),
+    ));
+    failures.extend(run(
+        "Transform (Guided)",
+        &|e| {
+            e.core.document.edit.setup_mut().upright.mode = UprightMode::Guided;
+            e.view.set_tool(Tool::Guided);
+        },
+        Some("Transform"),
+    ));
+    failures.extend(run(
+        "Lens Corrections stored in the file",
+        &|e| {
+            use crate::optics::{LensCorrection, Radial};
+            let m = lens_photo(LensCorrection {
+                source: LensCorrection::DNG_OPCODES.into(),
+                default_on: true,
+                distortion: Radial::new(vec![0., 1.], vec![1., 1.02]),
+                ..Default::default()
+            });
+            *e.core.document.edit.setup_mut() = crate::model::recipe::Recipe {
+                lens_file_correction: true,
+                ..crate::model::recipe::Recipe::for_metadata(&m)
+            };
+            e.core.document.metadata = Some(m);
+        },
+        Some("Lens Corrections"),
+    ));
+    failures.extend(run(
+        "Point Color ranges",
+        &|e| {
+            e.view.mixer_tab = MixerTab::PointColor;
+            e.core
+                .document
+                .edit
+                .setup_mut()
+                .point_colors
+                .push(PointColor::sampled([1., 0.5, 0.5]));
+            e.view.point_color.selected = Some(0);
+            e.view.point_color.ranges = true;
+        },
+        Some("Color Mixer"),
+    ));
+    for guide in [Guide::GoldenSpiral, Guide::GoldenRatio] {
+        failures.extend(run(
+            &format!("Crop with {}", guide.name()),
+            &|e| {
+                e.view.set_tool(Tool::Crop);
+                e.view.crop_guides = CropGuides::new(guide, 3, GuideShow::Auto);
+            },
+            None,
+        ));
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// Captions the panels paint rather than lay out keep to their places at
+/// every panel width: Lens Corrections' long switch caption ends short of
+/// its switch, and Point Color's range captions end on the label column, as
+/// a control row's caption does.
+#[test]
+fn painted_captions_keep_clear_of_their_controls_at_every_panel_width() {
+    use crate::app::develop::state::MixerTab;
+    use crate::app::shell::workspace::{ADJUSTMENTS_DEFAULT, ADJUSTMENTS_MIN};
+    use crate::app::ui::widgets::{LABEL_GAP, SectionGroup, SectionSide, set_section_open};
+    use crate::model::point_color::PointColor;
+    use crate::optics::{LensCorrection, Radial};
+
+    const SWITCH_CAPTION: &str = "Lens correction stored in the file";
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+    let m = lens_photo(LensCorrection {
+        source: LensCorrection::DNG_OPCODES.into(),
+        default_on: true,
+        distortion: Radial::new(vec![0., 1.], vec![1., 1.02]),
+        ..Default::default()
+    });
+    *e.core.document.edit.setup_mut() = crate::model::recipe::Recipe {
+        lens_file_correction: true,
+        ..crate::model::recipe::Recipe::for_metadata(&m)
+    };
+    e.core.document.metadata = Some(m);
+    e.view.mixer_tab = MixerTab::PointColor;
+    e.core
+        .document
+        .edit
+        .setup_mut()
+        .point_colors
+        .push(PointColor::sampled([1., 0.5, 0.5]));
+    e.view.point_color.selected = Some(0);
+    e.view.point_color.ranges = true;
+
+    for panel in ADJUSTMENTS_MIN as u32..=ADJUSTMENTS_DEFAULT as u32 {
+        let width = panel as f32 - 2. * 8.;
+        let mut output = None;
+        let mut caption_end = 0.;
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 4000.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                    let column = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 4000.));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                        caption_end = crate::app::ui::widgets::label_column(ui) - LABEL_GAP;
+                        for name in ["Basic", "Tone Curve", "Color Grading", "B&W"] {
+                            set_section_open(ui, name, false);
+                        }
+                        set_section_open(ui, "Color Mixer", true);
+                        set_section_open(ui, "Lens Corrections", true);
+                        e.controls(ui);
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            output = Some(out);
+        }
+        let output = output.unwrap();
+        let painted = |text: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with(text) => {
+                        Some(t.galley.rect.translate(t.pos.to_vec2()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no {text:?} painted at {panel} pt"))
+        };
+        let tree = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("accessibility is on");
+        let switch = labelled(tree, SWITCH_CAPTION)
+            .and_then(|n| n.bounds())
+            .expect("the file's correction has a switch");
+        let caption = painted(SWITCH_CAPTION);
+        assert!(
+            f64::from(caption.right()) <= switch.x0,
+            "the switch caption ends at {:.1}, past its switch at {:.1}, in a {panel} pt panel",
+            caption.right(),
+            switch.x0
+        );
+        // From the section's contents' left, where Visualize Range starts.
+        let left = labelled(tree, "Visualize Range")
+            .and_then(|n| n.bounds())
+            .expect("Point Color shows Visualize Range")
+            .x0 as f32;
+        let caption_end = left + caption_end;
+        for range in ["Hue Range", "Sat Range", "Lum Range"] {
+            let caption = painted(range);
+            assert!(
+                (caption.right() - caption_end).abs() <= 1.,
+                "{range} ends at {:.1}, not on the label column's {caption_end:.1}, \
+                 in a {panel} pt panel",
+                caption.right()
+            );
+        }
+    }
+}
+
+/// Spot Removal's and Red Eye's experimental tags keep clear of their
+/// drawers' captions at every panel width.
+#[test]
+fn the_experimental_tag_keeps_clear_of_the_drawer_caption_at_every_panel_width() {
+    use crate::app::develop::state::Tool;
+    use crate::app::shell::workspace::{ADJUSTMENTS_DEFAULT, ADJUSTMENTS_MIN};
+    use crate::app::ui::widgets::{LabelColumn, SectionGroup, SectionSide};
+
+    for (tool, caption) in [(Tool::Remove, "SPOT REMOVAL"), (Tool::RedEye, "RED EYE")] {
+        let ctx = egui::Context::default();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        e.view.set_tool(tool);
+        for panel in ADJUSTMENTS_MIN as u32..=ADJUSTMENTS_DEFAULT as u32 {
+            let width = panel as f32 - 2. * 8.;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 2000.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                    let column = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 2000.));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                        let _l = LabelColumn::enter(
+                            ui,
+                            crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+                        );
+                        e.tool_drawer(ui);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            let painted = |text: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(t) if t.galley.text().starts_with(text) => {
+                            Some(t.galley.rect.translate(t.pos.to_vec2()))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("no {text:?} painted at {panel} pt"))
+            };
+            let title = painted(caption);
+            let tag = painted("Experimental");
+            assert!(
+                title.right() < tag.left(),
+                "{caption} ends at {:.1}, past its tag's start {:.1}, in a {panel} pt panel",
+                title.right(),
+                tag.left()
             );
         }
     }

@@ -969,20 +969,10 @@ pub(in crate::app) fn indented_buttons(
     buttons: &[(&str, bool)],
 ) -> Option<usize> {
     let indent = crate::app::ui::widgets::label_column(ui);
-    // Measured as egui lays a button out: its text in the Button style
-    // between its side padding.
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let padding = 2. * ui.spacing().button_padding.x;
     let gaps = ui.spacing().item_spacing.x * buttons.len().saturating_sub(1) as f32;
     let width = buttons
         .iter()
-        .map(|(label, _)| {
-            ui.painter()
-                .layout_no_wrap((*label).to_owned(), font.clone(), Color32::PLACEHOLDER)
-                .size()
-                .x
-                + padding
-        })
+        .map(|(label, _)| crate::app::ui::widgets::button_width(ui, label))
         .sum::<f32>()
         + gaps;
     let side_by_side = indent + width <= ui.available_width();

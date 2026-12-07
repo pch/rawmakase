@@ -4226,6 +4226,20 @@ pub(in crate::app) fn label_column(ui: &egui::Ui) -> f32 {
 /// Between the label column and what is beside it: captions end this far
 /// short of it, slider rails and controls start this far past it.
 pub(in crate::app) const LABEL_GAP: f32 = 5.;
+/// How wide egui lays out a button reading `label` in `ui`: its text in the
+/// Button style between its side padding. A [small](egui::Button::small)
+/// button trims only its top and bottom padding, so it is as wide.
+pub(in crate::app) fn button_width(ui: &egui::Ui, label: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            label.to_owned(),
+            egui::TextStyle::Button.resolve(ui.style()),
+            Color32::PLACEHOLDER,
+        )
+        .size()
+        .x
+        + 2. * ui.spacing().button_padding.x
+}
 /// Where a row's slider rail or control starts, from the row's left.
 pub(in crate::app) fn control_left(ui: &egui::Ui) -> f32 {
     label_column(ui) + LABEL_GAP

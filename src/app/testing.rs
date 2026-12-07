@@ -356,3 +356,62 @@ pub(in crate::app) fn linear_scan_tif(
     image.write_data(&samples)?;
     Ok(())
 }
+
+/// What in `tree`, drawn in a column `width` wide from x = 0, reaches past the
+/// column's right edge or overlaps another control or caption: one line each,
+/// naming them. Only what someone reads or presses counts, not the containers
+/// around it.
+pub(in crate::app) fn crowded_controls(
+    tree: &egui::accesskit::TreeUpdate,
+    width: f32,
+) -> Vec<String> {
+    use egui::accesskit::Role;
+    let nodes: Vec<_> = tree
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .filter(|n| {
+            matches!(
+                n.role(),
+                Role::Button
+                    | Role::DefaultButton
+                    | Role::CheckBox
+                    | Role::Switch
+                    | Role::ComboBox
+                    | Role::Label
+                    | Role::SpinButton
+                    | Role::Slider
+                    | Role::TextInput
+                    | Role::RadioButton
+            )
+        })
+        .filter_map(|n| {
+            let b = n.bounds()?;
+            let text = n.label().or(n.value()).unwrap_or_default().to_owned();
+            (b.width() > 0. && b.height() > 0.).then_some((text, n.role(), b))
+        })
+        .collect();
+    let mut crowded = Vec::new();
+    for (i, (text, role, b)) in nodes.iter().enumerate() {
+        if b.x1 > f64::from(width) + 0.5 {
+            crowded.push(format!(
+                "{role:?} {text:?} reaches {:.1} pt in a {width} pt column",
+                b.x1
+            ));
+        }
+        for (other, other_role, o) in &nodes[i + 1..] {
+            // A label that wraps in a run of text spans the run's lines, so
+            // it overlaps its neighbours' bounds though not their words.
+            if *role == Role::Label && *other_role == Role::Label {
+                continue;
+            }
+            let overlap = b.intersect(*o);
+            if overlap.width() > 0.5 && overlap.height() > 0.5 {
+                crowded.push(format!(
+                    "{role:?} {text:?} overlaps {other_role:?} {other:?}"
+                ));
+            }
+        }
+    }
+    crowded
+}

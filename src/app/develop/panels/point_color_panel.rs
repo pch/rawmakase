@@ -322,15 +322,27 @@ fn range_points(
     let before = swatch.range_points(range);
     let label = range.label();
     ui.push_id(label, |ui| {
+        // On the label column: the caption ends short of it and the rail
+        // starts past it, as a control row's control does.
+        let column = crate::app::ui::widgets::label_column(ui);
         let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.), Sense::hover());
         ui.painter().text(
-            Pos2::new(row.left() + 78., row.center().y),
+            Pos2::new(
+                row.left() + column - crate::app::ui::widgets::LABEL_GAP,
+                row.center().y,
+            ),
             egui::Align2::RIGHT_CENTER,
             label,
             egui::FontId::proportional(text::SMALL),
             palette.tone(Tone::SOFT),
         );
-        let area = Rect::from_min_max(Pos2::new(row.left() + 88., row.top()), row.max);
+        let area = Rect::from_min_max(
+            Pos2::new(
+                row.left() + crate::app::ui::widgets::control_left(ui),
+                row.top(),
+            ),
+            row.max,
+        );
         let rail = Rect::from_min_max(
             Pos2::new(area.left() + 5., area.center().y - 3.),
             Pos2::new(area.right() - 9., area.center().y + 3.),
