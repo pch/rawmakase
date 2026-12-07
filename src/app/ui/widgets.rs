@@ -589,17 +589,22 @@ fn section_header(
         ui.painter()
             .rect_filled(rect, radius::CONTROL, palette.tone(fill));
     }
-    ui.painter().text(
-        // Over the sidebar rows' text at their 10 px inset; elsewhere over the
-        // contents' labels.
-        Pos2::new(
-            rect.left() + if sidebar { 10. } else { content_inset },
-            rect.center().y,
-        ),
-        egui::Align2::LEFT_CENTER,
+    // Over the sidebar rows' text at their 10 px inset; elsewhere over the
+    // contents' labels. In a narrow panel a long title ends in an ellipsis
+    // short of the header's buttons rather than running under them.
+    let title_left = rect.left() + if sidebar { 10. } else { content_inset };
+    let title_color = palette.tone(if enabled { Tone::TEXT } else { Tone::DISABLED });
+    let mut job = egui::text::LayoutJob::single_section(
         title.to_uppercase(),
-        egui::FontId::proportional(text::SMALL),
-        palette.tone(if enabled { Tone::TEXT } else { Tone::DISABLED }),
+        egui::TextFormat::simple(egui::FontId::proportional(text::SMALL), title_color),
+    );
+    job.wrap =
+        egui::text::TextWrapping::truncate_at_width((toggle_right - space::S - title_left).max(0.));
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(
+        Pos2::new(title_left, rect.center().y - galley.size().y / 2.),
+        galley,
+        title_color,
     );
     if !sidebar || hovered || !open {
         let chevron = if open {

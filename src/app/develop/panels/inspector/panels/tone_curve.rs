@@ -57,15 +57,13 @@ pub(in crate::app::develop::panels::inspector) fn show(
             // overflow past the scroll bar.
             let inline_channels = !view.parametric_curve && {
                 let room_with_dots = (ui.available_width() - CURVE_CHANNELS_WIDTH - space::S).max(0.);
-                let mut fits = false;
-                let probe = egui::Rect::from_min_size(
+                // A child that allocates nothing in the row, so measuring
+                // doesn't move the cursor and shrink the segments' room.
+                let probe = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
                     ui.cursor().min,
                     Vec2::new(room_with_dots, button.height()),
-                );
-                ui.scope_builder(egui::UiBuilder::new().max_rect(probe), |ui| {
-                    fits = segments_fit(ui, &["Parametric", "Point"]);
-                });
-                fits
+                )));
+                segments_fit(&probe, &["Parametric", "Point"])
             };
             channels_below = !view.parametric_curve && !inline_channels;
             let room = if inline_channels {
