@@ -233,9 +233,6 @@ impl Editor {
             builder.cancel_running(Some(ids), *kind);
         }
         builder.maintain(Op::Discard(catalog, ids.to_vec(), paths, kinds.to_vec()));
-        if let Some(host) = self.library_host() {
-            host.ui.forget_compare_one_to_one();
-        }
         let which = if kinds == [PreviewKind::OneToOne] {
             "1:1 previews"
         } else {
@@ -287,9 +284,6 @@ impl Editor {
         builder.drop_waiting(None, &[kind]);
         builder.cancel_running(None, kind);
         builder.maintain(Op::Clear(kind));
-        if let Some(host) = self.library_host() {
-            host.ui.forget_compare_one_to_one();
-        }
     }
 
     /// Automatically Discard 1:1 Previews, as Preferences sets it: run when the
@@ -390,10 +384,23 @@ impl Editor {
 
     /// Compare zoomed in on a RAW or an edited photo: its 1:1 preview for
     /// its edit as it stands is looked up, and built once when it isn't
-    /// there, as Lightroom renders one to zoom into. Outside the Library,
-    /// Compare lets go of its 1:1 pixels.
+    /// there, as Lightroom renders one to zoom into. Outside the Library, or
+    /// with Compare closed, Compare lets go of its 1:1 pixels.
     pub(in crate::app) fn compare_one_to_one(&mut self) {
-        if self.core.module != crate::app::Module::Library {
+        // Once the worker has discarded, cleared or expired 1:1 previews,
+        // those Compare found stored are looked up again.
+        let dropped = self
+            .core
+            .preview_builds
+            .builder
+            .as_ref()
+            .is_some_and(|builder| builder.take_one_to_one_dropped());
+        if dropped && let Some(host) = self.library_host() {
+            host.ui.forget_compare_one_to_one();
+        }
+        let in_compare = self.core.module == crate::app::Module::Library
+            && self.core.library.as_ref().is_some_and(|l| l.compare_open());
+        if !in_compare {
             if let Some(mut host) = self.library_host() {
                 host.release_compare_zoom();
             }
@@ -450,7 +457,7 @@ impl Editor {
                 .unwrap_or(false);
             let asked = self
                 .library_host()
-                .is_some_and(|h| h.compare_asked(id, &identity));
+                .is_some_and(|h| h.compare_asked(id, &path, &identity));
             // A build that fails is said in the top bar, as Build 1:1 Previews says it.
             let ask = !stored && !asked;
             if ask && let Err(e) = self.build_previews(&[id], PreviewKind::OneToOne) {

@@ -31,7 +31,8 @@ impl<
 {
     /// Draws `photo` fitted to `rect`, or enlarged to `zoomed` and cut to
     /// its place, outlined when `active`, with its caption below (led by
-    /// `role`, e.g. "Select"). Returns where the photo is drawn.
+    /// `role`, e.g. "Select"), and with `show_note` a note on what is shown
+    /// (offline, loading). Returns where the photo is drawn.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn stage_photo(
         &mut self,
@@ -43,6 +44,7 @@ impl<
         preview_slot: super::PreviewSlot,
         screen_slot: super::ScreenSlot,
         zoomed: Option<Rect>,
+        show_note: bool,
     ) -> Option<Rect> {
         let palette = theme::palette(ui.ctx());
         let captioned = captioned(rect);
@@ -68,7 +70,7 @@ impl<
             }
             at
         });
-        if let Some(note) = note {
+        if let Some(note) = note.filter(|_| show_note) {
             ui.painter().text(
                 image_area.center_bottom() - Vec2::new(0., 8.),
                 egui::Align2::CENTER_BOTTOM,

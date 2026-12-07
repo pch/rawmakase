@@ -136,12 +136,15 @@ impl Regions {
             self.pending = false;
         }
     }
-    /// Drops the region and lets the worker free the full decode.
+    /// Drops the region and lets the worker free the full decode; the size
+    /// and any error are read again with the next region.
     pub fn release(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
         // A region already sent belongs to the old ticket and is dropped.
         self.ticket += 1;
         self.requested = None;
+        self.full = None;
+        self.error = None;
         self.region = None;
         self.pending = false;
         self.worker.submit(None);
@@ -350,5 +353,31 @@ mod tests {
         regions.request(photo, &path, Some("edit"), [0.5, 0.5], [16, 16], 1.);
         assert!(regions.pending);
         assert_eq!((regions.full, regions.region.is_some()), (None, false));
+    }
+
+    /// Released, a photo forgets the size and error read for it, which a
+    /// file saved again in place may no longer have.
+    #[test]
+    fn released_regions_forget_the_size_and_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        image::RgbImage::new(64, 32).save(&path).unwrap();
+        let mut regions = Regions::new(crate::app::shell::host::noop_wake());
+        regions.request(PhotoId(1), &path, None, [0.5, 0.5], [16, 16], 1.);
+        regions.wait();
+        regions.release();
+        assert_eq!(regions.full, None);
+        regions.request(
+            PhotoId(2),
+            &dir.path().join("gone.png"),
+            None,
+            [0.5, 0.5],
+            [16, 16],
+            1.,
+        );
+        regions.wait();
+        assert!(regions.error.is_some());
+        regions.release();
+        assert_eq!(regions.error, None);
     }
 }

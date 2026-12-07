@@ -1488,6 +1488,7 @@ fn previews_of_an_edit_removing_infrared_dust_follow_its_rendering() {
 /// What a frame of Compare zoomed in on `ids` asks the editor for, and what
 /// the editor then found of their 1:1 previews: stored or not.
 fn compare_frame(e: &mut Editor, ids: &[PhotoId]) -> Vec<Option<bool>> {
+    e.core.library.as_mut().unwrap().view = crate::app::library::core::View::Compare;
     let wants = ids
         .iter()
         .map(|id| {
@@ -1570,8 +1571,79 @@ fn compare_waits_for_a_queued_one_to_one_preview_and_hears_of_stop() {
     assert!(!e.library_host().unwrap().ui.compare.building);
     assert_eq!(renders_of(&path_of(&e, waiting)), 0);
     e.clear_previews(PreviewKind::OneToOne);
+    wait_one_to_one_dropped(&e);
     assert_eq!(compare_frame(&mut e, &[waiting]), [Some(false)]);
     settle(&mut e);
     assert_eq!(compare_frame(&mut e, &[waiting]), [Some(true)]);
     assert_eq!(renders_of(&path_of(&e, waiting)), 1);
+}
+
+/// Waits until the worker has discarded, cleared or expired 1:1 previews.
+fn wait_one_to_one_dropped(e: &Editor) {
+    let builder = e.core.preview_builds.builder.as_ref().unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while !builder.one_to_one_dropped() {
+        assert!(
+            Instant::now() < until,
+            "the 1:1 previews were never dropped"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Discarding a 1:1 preview while the worker is busy leaves it stored until
+/// the worker gets to it; only then does Compare look it up again, and build
+/// it again rather than keep reading a preview that is gone. Standard
+/// previews cleared don't touch Compare's, and with Compare closed nothing is
+/// built for it.
+#[test]
+fn compare_looks_up_a_discarded_one_to_one_preview_once_it_is_gone() {
+    let (_dir, mut e, ids, _cache) = editor(&["kept-discard.ARW", "slow-discard.ARW"]);
+    let [kept, slow] = ids[..] else {
+        panic!("two photos")
+    };
+    compare_frame(&mut e, &[kept]);
+    settle(&mut e);
+    assert_eq!(compare_frame(&mut e, &[kept]), [Some(true)]);
+    let slow_path = path_of(&e, slow);
+    hold(&slow_path);
+    e.build_previews(&[slow], PreviewKind::OneToOne).unwrap();
+    wait_started(&slow_path);
+    e.discard_previews(&[kept], &[PreviewKind::OneToOne]);
+    // Not discarded yet: still read where it is.
+    assert_eq!(compare_frame(&mut e, &[kept]), [Some(true)]);
+    release(&slow_path);
+    wait_one_to_one_dropped(&e);
+    assert_eq!(compare_frame(&mut e, &[kept]), [Some(false)]);
+    settle(&mut e);
+    assert_eq!(compare_frame(&mut e, &[kept]), [Some(true)]);
+    assert_eq!(renders_of(&path_of(&e, kept)), 2);
+    // Standard previews cleared leave the 1:1 ones found.
+    e.clear_previews(PreviewKind::Standard);
+    settle(&mut e);
+    assert!(
+        !e.core
+            .preview_builds
+            .builder
+            .as_ref()
+            .unwrap()
+            .one_to_one_dropped()
+    );
+    // Compare closed: what it wanted last is not built.
+    e.discard_previews(&[kept], &[PreviewKind::OneToOne]);
+    wait_one_to_one_dropped(&e);
+    e.core.library.as_mut().unwrap().view = crate::app::library::core::View::Grid;
+    let stamp = e
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .session
+        .catalog()
+        .edit_stamp(kept)
+        .unwrap();
+    e.library_host().unwrap().ui.compare.wants = vec![(kept, stamp)];
+    e.compare_one_to_one();
+    settle(&mut e);
+    assert_eq!(renders_of(&path_of(&e, kept)), 2);
 }

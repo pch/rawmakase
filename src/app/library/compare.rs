@@ -95,9 +95,9 @@ pub(super) struct Compare {
     pub unlinked: bool,
     /// The 1:1 previews of the photos compared, as last looked up.
     pub one_to_one: HashMap<PhotoId, OneToOne>,
-    /// The 1:1 previews asked to be built, by photo and identity: not asked
-    /// again until the photo is zoomed in again.
-    pub asked: HashSet<(PhotoId, String)>,
+    /// The 1:1 previews asked to be built, by photo, file and identity: not
+    /// asked again until the photo is zoomed in again.
+    pub asked: HashSet<(PhotoId, std::path::PathBuf, String)>,
     /// Whether previews are being built, for the note on a photo waiting.
     pub building: bool,
     /// The zoomed photos that need a 1:1 preview, with their edit stamps,
@@ -185,6 +185,7 @@ impl Compare {
         self.unlinked = !linked;
         if linked {
             self.copy_zoom(self.active);
+            self.retry_zoomed();
         }
     }
     /// The photos zoomed in have their 1:1 previews looked up again, and
@@ -195,7 +196,7 @@ impl Compare {
             .filter(|side| self.panes[side.index()].zoom.on)
             .filter_map(|side| self.id(side))
             .collect();
-        self.asked.retain(|(id, _)| !zoomed.contains(id));
+        self.asked.retain(|(id, ..)| !zoomed.contains(id));
         self.one_to_one.retain(|id, _| !zoomed.contains(id));
     }
 }
@@ -212,9 +213,15 @@ impl super::LibraryUi {
     /// out of date (cleared, or made with other defaults): they are asked
     /// for again.
     pub(super) fn forget_compare_one_to_one(&mut self) {
-        self.compare.one_to_one.clear();
-        self.compare.asked.clear();
-        self.release_compare();
+        let compare = &mut self.compare;
+        compare.one_to_one.clear();
+        compare.asked.clear();
+        // The photos Compare wants stay, to be looked up again this frame.
+        compare.release_side(Side::Select);
+        compare.release_side(Side::Candidate);
+        for (i, pane) in self.compare.panes.iter().enumerate() {
+            self.gpu.prune_compare_zoom(i, &pane.regions);
+        }
     }
 }
 
@@ -234,6 +241,10 @@ impl<
             return;
         };
         self.ui.loupe.reset();
+        // Each Compare starts at Fit, as the Loupe starts again.
+        for pane in &mut self.ui.compare.panes {
+            pane.zoom.fit();
+        }
         self.core.view = super::core::View::Compare;
         // A place restored while Compare was closed is no news to it.
         self.ui.compare.restored = false;
@@ -543,6 +554,7 @@ impl<
                 .show(ui, |ui| self.compare_toolbar(ui));
             // Done, or a view button, left Compare.
             if !self.compare_open() {
+                self.ui.release_compare();
                 return Action::None;
             }
         }
@@ -634,6 +646,7 @@ impl<
                 two && self.ui.compare.unlinked,
             ) {
                 self.ui.compare.copy_zoom(Side::Select);
+                self.ui.compare.retry_zoomed();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if button(ui, "Done", "Back to the grid (Esc)", true) {
@@ -682,17 +695,39 @@ impl<
     ) {
         let compare = &mut self.ui.compare;
         if asked {
-            compare.asked.insert((id, found.identity.clone()));
+            compare
+                .asked
+                .insert((id, found.path.clone(), found.identity.clone()));
         }
         compare.one_to_one.insert(id, found);
     }
-    /// Whether `id`'s 1:1 preview under `identity` was asked to be built.
-    pub(in crate::app) fn compare_asked(&self, id: PhotoId, identity: &str) -> bool {
-        self.ui.compare.asked.contains(&(id, identity.to_owned()))
+    /// Whether `id`'s 1:1 preview of `path` under `identity` was asked to be
+    /// built.
+    pub(in crate::app) fn compare_asked(
+        &self,
+        id: PhotoId,
+        path: &std::path::Path,
+        identity: &str,
+    ) -> bool {
+        self.ui
+            .compare
+            .asked
+            .contains(&(id, path.to_owned(), identity.to_owned()))
     }
-    /// A 1:1 preview of `id` was built, or not: it is looked up again.
+    /// A 1:1 preview of `id` was built, or not: it is looked up again, and a
+    /// side that found none reads it again.
     pub(in crate::app) fn compare_one_to_one_built(&mut self, id: PhotoId) {
-        self.ui.compare.one_to_one.remove(&id);
+        let compare = &mut self.ui.compare;
+        compare.one_to_one.remove(&id);
+        for pane in &mut compare.panes {
+            // An error come in since the last frame counts too, and one
+            // still on its way would come in after the rebuild.
+            pane.regions.poll();
+            let failing = pane.regions.error.is_some() || pane.regions.pending;
+            if pane.regions.photo == Some(id) && failing {
+                pane.regions.release();
+            }
+        }
     }
     /// Z: the active side zooms in at the middle of what it shows, or back
     /// to Fit; with focus linked, both sides.
@@ -798,48 +833,45 @@ impl<
             let stamp = self.edit_stamp(ui.ctx(), photo.id);
             let compare = &mut self.ui.compare;
             compare.wants.push((photo.id, stamp));
-            match compare.one_to_one.get(&photo.id) {
-                Some(found) if found.stamp == stamp && found.path == photo.path && found.stored => {
-                    Ok(Some(found.identity.clone()))
-                }
+            let found = compare
+                .one_to_one
+                .get(&photo.id)
+                .filter(|found| found.stamp == stamp && found.path == photo.path);
+            match found {
+                Some(found) if found.stored => Ok(Some(found.identity.clone())),
                 Some(found)
-                    if found.stamp == stamp
-                        && !(compare.building
-                            && compare.asked.contains(&(photo.id, found.identity.clone()))) =>
+                    if !(compare.building
+                        && compare.asked.contains(&(
+                            photo.id,
+                            photo.path.clone(),
+                            found.identity.clone(),
+                        ))) =>
                 {
                     // Failed or stopped: the top bar said why.
                     Err(Some("No 1:1 preview: zoom in again to build it".to_owned()))
                 }
-                _ => Err(Some("Building the 1:1 preview…".to_owned())),
+                Some(_) => Err(Some("Building the 1:1 preview…".to_owned())),
+                None => {
+                    // Not looked up at this edit yet: the editor does that on
+                    // the next frame, which may have no input to come.
+                    ui.ctx().request_repaint();
+                    Err(Some("Building the 1:1 preview…".to_owned()))
+                }
             }
         };
         let pane = &mut self.ui.compare.panes[i];
         if source.is_err() && pane.regions.holds() {
             pane.regions.release();
         }
+        // A region come in since the last frame, which a wake drew this one
+        // for, is shown now.
+        pane.regions.poll();
         let full = match &source {
             Ok(stored) if pane.regions.reads(photo.id, stored.as_deref()) => pane.regions.full,
             _ => None,
         };
         let drag = std::mem::take(&mut pane.drag);
         let at = full.map(|full| zoomed_rect(area, full, ppp, &mut pane.zoom, drag));
-        let active = self.ui.compare.active == side;
-        let shown = self.stage_photo(
-            ui,
-            rect,
-            &photo,
-            Some(side.name()),
-            active,
-            super::PreviewSlot::Compare,
-            super::ScreenSlot::Compare,
-            at,
-        );
-        let lib_ui = &mut *self.ui;
-        let pane = &mut lib_ui.compare.panes[i];
-        // A click places itself on the photo at Fit.
-        if at.is_none() {
-            pane.shown = shown;
-        }
         let note = match &source {
             Ok(stored) => {
                 let level = pane.zoom.level;
@@ -854,27 +886,43 @@ impl<
                     size,
                     level,
                 );
-                pane.regions.poll();
-                lib_ui.gpu.prune_compare_zoom(i, &pane.regions);
-                if let Some(at) = at
-                    && let Some((region, part)) = &mut pane.regions.region
-                    && let Some(texture) = lib_ui.gpu.compare_zoom_texture(i, ui.ctx(), region)
-                {
-                    paint_region(&ui.painter().with_clip_rect(area), texture, at, *part);
-                }
                 match &pane.regions.error {
                     Some(e) => Some(format!("Zoom unavailable: {e}")),
-                    None if pane.regions.pending || full.is_none() => Some("Loading…".to_owned()),
+                    None if pane.regions.pending || at.is_none() => Some("Loading…".to_owned()),
                     None => None,
                 }
             }
-            Err(note) => {
-                lib_ui.gpu.prune_compare_zoom(i, &pane.regions);
-                note.clone()
-            }
+            Err(note) => note.clone(),
         };
+        let active = self.ui.compare.active == side;
+        // Compare's own note stands in for the stage's, not beside it.
+        let shown = self.stage_photo(
+            ui,
+            rect,
+            &photo,
+            Some(side.name()),
+            active,
+            super::PreviewSlot::Compare,
+            super::ScreenSlot::Compare,
+            at,
+            note.is_none(),
+        );
+        let lib_ui = &mut *self.ui;
+        let pane = &mut lib_ui.compare.panes[i];
+        // A click places itself on the photo at Fit.
+        if at.is_none() {
+            pane.shown = shown;
+        }
+        lib_ui.gpu.prune_compare_zoom(i, &pane.regions);
+        if source.is_ok()
+            && let Some(at) = at
+            && let Some((region, part)) = &mut pane.regions.region
+            && let Some(texture) = lib_ui.gpu.compare_zoom_texture(i, ui.ctx(), region)
+        {
+            paint_region(&ui.painter().with_clip_rect(area), texture, at, *part);
+        }
         if let Some(note) = note {
-            ui.painter().text(
+            ui.painter().with_clip_rect(area).text(
                 area.left_bottom() + Vec2::new(12., -10.),
                 egui::Align2::LEFT_BOTTOM,
                 note,
@@ -882,12 +930,18 @@ impl<
                 theme::palette(ui.ctx()).tone(Tone::LABEL),
             );
         }
+        // Panning starts on the photo, not on its caption below.
         let pannable = at
             .is_some_and(|at| at.width() > area.width() + 0.5 || at.height() > area.height() + 0.5);
-        if pannable && ui.rect_contains_pointer(rect) {
-            let dragged = ui
+        let dragged = ui
+            .ctx()
+            .is_being_dragged(egui::Id::new(("library-compare", side.name())))
+            && ui
                 .ctx()
-                .is_being_dragged(egui::Id::new(("library-compare", side.name())));
+                .input(|i| i.pointer.press_origin())
+                .is_some_and(|pos| area.contains(pos));
+        let over_photo = at.is_some_and(|at| ui.rect_contains_pointer(at.intersect(area)));
+        if pannable && (dragged || over_photo) {
             ui.ctx().set_cursor_icon(if dragged {
                 egui::CursorIcon::Grabbing
             } else {
@@ -913,13 +967,28 @@ fn focus_lock(ui: &mut egui::Ui, linked: bool) -> egui::Response {
             "Link focus: zoom both photos together",
         )
     };
-    let response = ui.add_sized([22., 22.], egui::Button::new("").small().selected(linked));
+    // As tall as the `.small()` text buttons beside it: one line of their text.
+    let height = ui
+        .painter()
+        .layout_no_wrap(
+            String::new(),
+            egui::FontId::proportional(text::SMALL),
+            egui::Color32::PLACEHOLDER,
+        )
+        .size()
+        .y;
+    let response = ui.add_sized(
+        [22., height],
+        egui::Button::new(egui::RichText::new("").size(text::SMALL))
+            .small()
+            .selected(linked),
+    );
     let ink = if linked {
         ui.visuals().selection.stroke.color
     } else {
         ui.style().interact(&response).fg_stroke.color
     };
-    icons::paint_at(ui.painter(), icon, response.rect.center(), 14., ink);
+    icons::paint_at(ui.painter(), icon, response.rect.center(), height, ink);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     response.on_hover_text(hint)
 }

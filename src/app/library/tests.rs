@@ -7173,3 +7173,59 @@ fn shots_of_compare_zoomed_in() -> Result<()> {
     );
     Ok(())
 }
+
+/// A region read at 1:1 shows on the frame its worker wakes, with no input
+/// to draw another; reopened later, Compare starts at Fit.
+#[test]
+fn compare_shows_a_zoomed_region_on_the_frame_it_comes_in() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    for name in ["a.jpg", "b.jpg"] {
+        image::RgbImage::from_pixel(1500, 1000, image::Rgb([120, 90, 60]))
+            .save(folder.join(name))?;
+    }
+    let path = directory.path().join("library.rawmakase");
+    Catalog::create(&path)?.add_folder(&folder)?;
+    let ctx = egui::Context::default();
+    let mut library = Library::load(&path, ctx.clone())?;
+    library.wait_for_availability();
+    let ids = ids_of(&library);
+    library.select(Some(ids[0]));
+    library.open_compare();
+    let mut zoom = crate::app::view::navigator::Zoom::default();
+    let mut frame = |library: &mut Library| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                library.grid(ui, &mut zoom, true, None, Default::default());
+            },
+        )
+        .textures_delta
+        .clear();
+    };
+    let region_drawn = || {
+        ctx.tex_manager()
+            .read()
+            .allocated()
+            .any(|(_, meta)| meta.name == "library-compare-region")
+    };
+    frame(&mut library);
+    library.toggle_compare_zoom();
+    frame(&mut library);
+    assert!(!region_drawn());
+    // The worker reads both regions and wakes the app: one frame, no input.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    frame(&mut library);
+    assert!(region_drawn());
+    library.close_compare();
+    library.open_compare();
+    assert!(library.ui.compare.panes.iter().all(|p| !p.zoom.on));
+    Ok(())
+}

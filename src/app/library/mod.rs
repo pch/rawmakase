@@ -181,8 +181,9 @@ impl LibraryUi {
             self.loupe.set_display(display);
         }
         for path in signals.renewed_files {
-            // A file saved again is read again, from its new version.
-            self.release_compare();
+            // A file saved again is read again, from its new version, and its
+            // 1:1 preview looked up again once rebuilt.
+            self.forget_compare_one_to_one();
             self.loupe.renew(&path);
         }
         if signals.gpu_prune_previews {
