@@ -1696,7 +1696,7 @@ fn shots_of_the_narrow_adjustments_panel() {
     // Profiles that would not read, with Adobe's to import instead.
     crate::app::ui::shots::shot(
         "narrow-adjustments-basic-profile-errors",
-        Vec2::new(ADJUSTMENTS_MIN, 360.),
+        Vec2::new(ADJUSTMENTS_MIN, 1300.),
         |e, _| {
             e.core.document.metadata = Some(crate::camera_data::Metadata {
                 make: "Fujifilm".into(),
@@ -1710,7 +1710,7 @@ fn shots_of_the_narrow_adjustments_panel() {
             e.core.document.profile_errors = vec!["a profile that would not read".into()];
         },
         |e, ctx| {
-            draw_panel(ctx, 344., &mut |ui| {
+            draw_panel(ctx, 1284., &mut |ui| {
                 only_open(ui, &["Basic"]);
                 e.controls(ui);
             });
@@ -1800,7 +1800,7 @@ fn shots_of_the_narrow_adjustments_panel() {
 
     crate::app::ui::shots::shot(
         "narrow-drawer-mask",
-        Vec2::new(ADJUSTMENTS_MIN, 900.),
+        Vec2::new(ADJUSTMENTS_MIN, 1850.),
         |e, _| {
             e.view.set_tool(Tool::Mask);
             e.core.document.edit.setup_mut().masks.push(MaskGroup {
@@ -1811,7 +1811,7 @@ fn shots_of_the_narrow_adjustments_panel() {
             e.select_mask(Some(0), Some(0));
         },
         |e, ctx| {
-            draw_panel(ctx, 884., &mut |ui| {
+            draw_panel(ctx, 1834., &mut |ui| {
                 let _l = LabelColumn::enter(
                     ui,
                     crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
