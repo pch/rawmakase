@@ -1647,3 +1647,22 @@ fn compare_looks_up_a_discarded_one_to_one_preview_once_it_is_gone() {
     settle(&mut e);
     assert_eq!(renders_of(&path_of(&e, kept)), 2);
 }
+
+/// On the frame Compare queues a 1:1 preview from idle, `compare.building`
+/// already reflects the running build so `compare_pane` shows "Building…"
+/// rather than the failed-build prompt.
+#[test]
+fn compare_reports_building_on_the_frame_it_queues_a_one_to_one_preview() {
+    let (_dir, mut e, ids, _cache) = editor(&["slow-building-flag.ARW"]);
+    let photo = ids[0];
+    let path = path_of(&e, photo);
+    hold(&path);
+    assert_eq!(compare_frame(&mut e, &[photo]), [Some(false)]);
+    let building = e.library_host().unwrap().ui.compare.building;
+    release(&path);
+    settle(&mut e);
+    assert!(
+        building,
+        "compare.building must be true right after compare_one_to_one queues a build"
+    );
+}

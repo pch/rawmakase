@@ -469,6 +469,14 @@ impl Editor {
                 host.set_compare_one_to_one(id, found(identity, stored), ask);
             }
         }
+        let building = self
+            .core
+            .preview_builds
+            .progress()
+            .is_some_and(|p| p.running());
+        if let Some(host) = self.library_host() {
+            host.ui.compare.building = building;
+        }
     }
 
     /// "Building previews 12 / 150" over a bar, with a button that cancels; after

@@ -19,7 +19,7 @@ use std::sync::{
     mpsc::{Receiver, channel},
 };
 
-pub struct RegionJob {
+struct RegionJob {
     ticket: u64,
     path: PathBuf,
     /// For an offline RAW: the identity of its stored 1:1 preview, read in
@@ -37,7 +37,7 @@ pub struct RegionJob {
     cancel: Arc<AtomicBool>,
 }
 /// A rendered part of the photo at 1:1.
-pub struct Region {
+struct Region {
     image: image::RgbImage,
     /// Where it lies, as fractions of the whole photo: x, y, width, height.
     rect: [f32; 4],

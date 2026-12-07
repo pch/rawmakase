@@ -102,7 +102,7 @@ pub fn converts_a_negative(text: &str) -> bool {
 
 /// Whether the stored recipe `text` has Infrared Dust Removal on, read from its one
 /// field.
-pub fn removes_infrared_dust(text: &str) -> bool {
+fn removes_infrared_dust(text: &str) -> bool {
     #[derive(serde::Deserialize)]
     struct Fields {
         #[serde(default)]
