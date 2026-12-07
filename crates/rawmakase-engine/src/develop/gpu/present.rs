@@ -372,7 +372,9 @@ pub(super) struct Presenter {
     histogram: wgpu::Buffer,
     histogram_staging: wgpu::Buffer,
     scratch: Option<wgpu::Buffer>,
-    /// The photo's ProPhoto render, which its histogram and clipping overlay judge.
+    /// The photo's ProPhoto render, which its histogram and clipping overlay judge;
+    /// retained across unjudged frames so alternating with regions or overlays does
+    /// not reallocate it.
     judged: Option<wgpu::Buffer>,
     lut: Option<(Arc<MonitorLut>, wgpu::Buffer)>,
     no_lut: wgpu::Buffer,

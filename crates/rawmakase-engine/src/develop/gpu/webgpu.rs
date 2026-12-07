@@ -11,9 +11,10 @@
 //! - `develop.wgsl` runs the per-pixel color & tone pipeline with S1 camera-color
 //!   caching (`Keep::Write` → `Keep::Read`).
 //! - `present.wgsl` runs sharpening, grain, post-crop vignette, sRGB RGBA8 packing,
-//!   and 256-bin R/G/B histogram accumulation on the GPU, cutting GPU→CPU readback
-//!   by 3× (4 bytes/px RGBA8 instead of 12 bytes/px float32) and eliminating CPU
-//!   sharpening, grain/vignette, and float→u8 conversion.
+//!   and 256-bin Melissa RGB R/G/B histogram accumulation (from a paired ProPhoto
+//!   develop pass, with corners outside the photo left out) on the GPU, cutting
+//!   GPU→CPU readback by 3× (4 bytes/px RGBA8 instead of 12 bytes/px float32) and
+//!   eliminating CPU sharpening, grain/vignette, and float→u8 conversion.
 //! - Staging buffer maps and error scopes are awaited concurrently in a single
 //!   browser GPU-process round-trip.
 use super::develop::{Developer, Kept, Variant, prepare_kept, prepare_kept_paired, submitted};
@@ -49,7 +50,9 @@ const GROUP: u32 = 256;
 const HISTOGRAM_WORDS: u64 = 774;
 const TARGET_SLOTS: usize = 2;
 
-/// Finished sRGB RGBA8 frame and 256-bin histograms produced on WebGPU.
+/// Finished sRGB RGBA8 frame and 256-bin histograms produced on WebGPU: Melissa RGB
+/// for R/G/B (matching desktop Develop and `rawmakase-wasm`'s CPU fallback) and
+/// Rec. 709 luma of the displayed sRGB RGBA8 pixels for `histogram_luma`.
 pub struct WebGpuFrame {
     pub width: u32,
     pub height: u32,

@@ -22,7 +22,7 @@ use rawmakase_model::{
     camera_profiles::{CameraProfile, ProfileLibrary, film_looks, open as builtin_profiles},
     lens::lensfun::installed::Handle as LensfunHandle,
     model::recipe::{Recipe, is_monochrome},
-    rendered::{Rendered, unit_to_u8},
+    rendered::{Judged, Rendered, unit_to_u8},
 };
 use serde::Serialize;
 use std::path::Path;
@@ -122,7 +122,9 @@ pub struct PresetApplied {
     pub state: EditState,
 }
 
-/// 256-bin RGB + Luma histogram for the live sidebar display.
+/// 256-bin histogram for the live sidebar display: Melissa RGB for `r`/`g`/`b`
+/// (matching desktop Develop and the WebGPU backend) and Rec. 709 luma of the
+/// displayed sRGB RGBA8 frame for `luma`.
 #[derive(Clone, Debug, Serialize)]
 pub struct HistogramBins {
     pub r: Vec<u32>,
@@ -568,10 +570,18 @@ impl Session {
             .photo
             .as_ref()
             .ok_or_else(|| anyhow!("No photo is open"))?;
-        let rendered =
-            self.cpu_renderer
-                .render(&photo.image, &photo.recipe, max_edge, None, Cancel::NEVER)?;
-        Ok(pack_frame(&rendered, "cpu", render_ms))
+        let quality::Output::Pixels(rendered, judged) = self.cpu_renderer.render_to(
+            &photo.image,
+            &photo.recipe,
+            max_edge,
+            None,
+            Cancel::NEVER,
+            None,
+        )?
+        else {
+            anyhow::bail!("A render without a display gave a frame");
+        };
+        Ok(pack_judged_frame(&rendered, &judged, "cpu", render_ms))
     }
 
     /// Renders the unmodified original photo (for instant Before/After split wipe).
@@ -580,9 +590,18 @@ impl Session {
             .photo
             .as_ref()
             .ok_or_else(|| anyhow!("No photo is open"))?;
-        let rendered =
-            develop::render_fitted(&photo.image, &photo.base_recipe, max_edge, Cancel::NEVER)?;
-        Ok(pack_frame(&rendered, "cpu", render_ms))
+        let quality::Output::Pixels(rendered, judged) = PreviewRenderer::default().render_to(
+            &photo.image,
+            &photo.base_recipe,
+            max_edge,
+            None,
+            Cancel::NEVER,
+            None,
+        )?
+        else {
+            anyhow::bail!("A render without a display gave a frame");
+        };
+        Ok(pack_judged_frame(&rendered, &judged, "cpu", render_ms))
     }
 
     /// Access to the currently open image and recipe (for the WebGPU render path).
@@ -636,7 +655,47 @@ impl Session {
     }
 }
 
-/// Converts a [`Rendered`] sRGB float buffer into RGBA8 bytes and a 256-bin RGB/Luma histogram.
+/// Converts a [`Rendered`] sRGB float buffer into RGBA8 bytes, using `judged` for
+/// the Melissa RGB R/G/B histogram bins (matching the WebGPU backend) and the
+/// displayed sRGB bytes for Rec. 709 luma.
+fn pack_judged_frame(
+    rendered: &Rendered,
+    judged: &Judged,
+    engine: &'static str,
+    render_ms: f64,
+) -> RenderedFrame {
+    let mut rgba = Vec::with_capacity(rendered.pixels.len() * 4);
+    let mut l_bins = vec![0u32; 256];
+
+    for p in &rendered.pixels {
+        let r = unit_to_u8(p[0]);
+        let g = unit_to_u8(p[1]);
+        let b = unit_to_u8(p[2]);
+        let luma = ((54u32 * u32::from(r) + 183u32 * u32::from(g) + 19u32 * u32::from(b) + 128)
+            >> 8) as usize;
+        rgba.push(r);
+        rgba.push(g);
+        rgba.push(b);
+        rgba.push(255);
+        l_bins[luma.min(255)] += 1;
+    }
+
+    RenderedFrame {
+        width: rendered.width,
+        height: rendered.height,
+        rgba,
+        histogram: HistogramBins {
+            r: judged.histogram.bins[0].to_vec(),
+            g: judged.histogram.bins[1].to_vec(),
+            b: judged.histogram.bins[2].to_vec(),
+            luma: l_bins,
+        },
+        engine,
+        render_ms,
+    }
+}
+
+/// Converts a [`Rendered`] sRGB float buffer into RGBA8 bytes and a 256-bin sRGB/Luma histogram.
 pub fn pack_frame(rendered: &Rendered, engine: &'static str, render_ms: f64) -> RenderedFrame {
     let mut rgba = Vec::with_capacity(rendered.pixels.len() * 4);
     let mut r_bins = vec![0u32; 256];
@@ -1120,5 +1179,45 @@ mod tests {
             .open_photo(vec![0u8; MAX_INPUT_BYTES + 1], "huge.dng", 1600)
             .unwrap_err();
         assert!(format!("{err:#}").contains("too large"));
+    }
+
+    #[test]
+    fn cpu_render_counts_melissa_rgb_histogram_matching_judged() {
+        let mut session = Session::new();
+        // Saturated green pushed beyond sRGB clips red to 0 in sRGB, not in Melissa RGB.
+        let mut img = image::RgbImage::new(32, 24);
+        for px in img.pixels_mut() {
+            *px = image::Rgb([15, 220, 35]);
+        }
+        let mut bytes = Vec::new();
+        JpegEncoder::new_with_quality(&mut bytes, 95)
+            .encode_image(&img)
+            .unwrap();
+        session.open_photo(bytes, "green.jpg", 800).unwrap();
+        session
+            .set_params(ParamsPatch {
+                saturation: Some(1.0),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let frame = session.render_cpu(800, 1.0).unwrap();
+        let photo = session.photo.as_ref().unwrap();
+        let quality::Output::Pixels(rendered, judged) = PreviewRenderer::default()
+            .render_to(&photo.image, &photo.recipe, 800, None, Cancel::NEVER, None)
+            .unwrap()
+        else {
+            panic!("CPU render without display should yield pixels");
+        };
+        assert_eq!(frame.histogram.r, judged.histogram.bins[0]);
+        assert_eq!(frame.histogram.g, judged.histogram.bins[1]);
+        assert_eq!(frame.histogram.b, judged.histogram.bins[2]);
+        assert_eq!(
+            frame.histogram.luma.iter().sum::<u32>(),
+            frame.width * frame.height
+        );
+        // Confirm sRGB bytes would have counted differently (crushed red in bin 0).
+        let srgb = pack_frame(&rendered, "cpu", 1.0);
+        assert_ne!(frame.histogram.r, srgb.histogram.r);
     }
 }
