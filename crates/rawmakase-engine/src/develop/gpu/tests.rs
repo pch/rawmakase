@@ -5889,7 +5889,7 @@ fn an_unjudged_renderer_counts_no_histogram_but_keeps_its_warnings() -> Result<(
     assert!(gpu.gpu().is_some(), "{:?}", gpu.fallback_reason());
     gpu.set_judged(false);
     let cancel = AtomicBool::new(false);
-    let mut frame = |clipping: ClipOverlay| {
+    let frame = |gpu: &mut PreviewRenderer, clipping: ClipOverlay| {
         let display = super::Display {
             slot: super::Slot::Whole,
             clipping,
@@ -5912,12 +5912,15 @@ fn an_unjudged_renderer_counts_no_histogram_but_keeps_its_warnings() -> Result<(
             _ => panic!("not presented"),
         }
     };
-    let plain = frame(ClipOverlay::NONE);
+    let plain = frame(&mut gpu, ClipOverlay::NONE);
     assert_eq!(*plain.histogram, Histogram::EMPTY);
-    let warned = frame(ClipOverlay {
-        highlights: true,
-        ..ClipOverlay::NONE
-    });
+    let warned = frame(
+        &mut gpu,
+        ClipOverlay {
+            highlights: true,
+            ..ClipOverlay::NONE
+        },
+    );
     assert_eq!(*warned.histogram, Histogram::EMPTY);
     let (_, _, rgba) = warned.pixels.as_ref().expect("the frame's pixels");
     assert!(
@@ -5926,6 +5929,30 @@ fn an_unjudged_renderer_counts_no_histogram_but_keeps_its_warnings() -> Result<(
             .iter()
             .any(|p| [p[0], p[1], p[2]] == ClipOverlay::HIGHLIGHT_COLOR),
         "the warnings show"
+    );
+    let kept_judged = gpu
+        .gpu()
+        .unwrap()
+        .judged_buffer()
+        .expect("judged buffer allocated")
+        .clone();
+    let _ = frame(&mut gpu, ClipOverlay::NONE);
+    assert_eq!(
+        gpu.gpu().unwrap().judged_buffer(),
+        Some(&kept_judged),
+        "an unjudged frame keeps the judged buffer"
+    );
+    let _ = frame(
+        &mut gpu,
+        ClipOverlay {
+            highlights: true,
+            ..ClipOverlay::NONE
+        },
+    );
+    assert_eq!(
+        gpu.gpu().unwrap().judged_buffer(),
+        Some(&kept_judged),
+        "the next judged frame reuses the kept buffer"
     );
     Ok(())
 }

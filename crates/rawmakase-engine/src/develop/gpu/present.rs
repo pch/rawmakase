@@ -624,6 +624,11 @@ impl Processor {
             && width.div_ceil(16).max(height.div_ceil(16))
                 <= limits.max_compute_workgroups_per_dimension
     }
+    /// The cached `Judged render` storage buffer, if one has been allocated.
+    #[cfg(test)]
+    pub(super) fn judged_buffer(&self) -> Option<&wgpu::Buffer> {
+        self.presenter.as_ref().and_then(|p| p.judged.as_ref())
+    }
     /// Develops `samples` and finishes them into a texture for `display`, reading back
     /// what `display` asks for and, for the whole photo when `histogram` is wanted,
     /// its histogram in Melissa RGB. With a `threshold` view, `params` develop in
@@ -894,7 +899,9 @@ impl Processor {
         let presenter = self
             .presenter
             .get_or_insert_with(|| Presenter::new(&device));
-        presenter.judged = judged.clone();
+        if let Some(buffer) = &judged {
+            presenter.judged = Some(buffer.clone());
+        }
         if presenter.scratch.as_ref().is_none_or(|b| b.size() < n * 4) {
             presenter.scratch = None;
             presenter.scratch = Some(device.create_buffer(&wgpu::BufferDescriptor {
