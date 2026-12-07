@@ -1578,7 +1578,9 @@ fn rail_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
         0.
     };
     ui.horizontal(|ui| {
-        ui.add_space(indent - ui.spacing().item_spacing.x);
+        if indent > 0. {
+            ui.add_space(indent);
+        }
         ui.add(egui::Button::new(label).small().wrap())
     })
     .inner

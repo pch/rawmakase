@@ -1420,6 +1420,16 @@ fn every_right_panel_view_fits_every_panel_width() {
         },
     );
     assert_fits(
+        "Basic (profiles unavailable, no Adobe)",
+        |e, _| {
+            e.core.document.profile_errors = vec!["a profile that would not read".into(); 12];
+        },
+        |e, ui| {
+            close_others_and_open(ui, "Basic");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
         "Tone Curve (Parametric)",
         |e, _| e.view.parametric_curve = true,
         |e, ui| {
@@ -2163,6 +2173,168 @@ fn right_panel_controls_keep_apart_at_every_panel_width() {
         ));
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// Calibration's baseline button and Basic's unavailable-profiles note stay
+/// inside the section's left and right content edges at every panel width
+/// (including without Adobe profiles installed, and with a wider interface
+/// font).
+#[test]
+fn rail_button_and_profile_errors_stay_inside_section_margins() {
+    use crate::app::shell::workspace::{ADJUSTMENTS_DEFAULT, ADJUSTMENTS_MIN};
+    use crate::app::ui::design::inset;
+    use crate::app::ui::widgets::{SectionGroup, SectionSide, set_section_open};
+
+    // Calibration: "Use camera exposure baseline" must never step left of the
+    // section's content inset (e.g. via negative add_space when unindented).
+    {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        let m = Metadata {
+            make: "Canon".into(),
+            model: "EOS R5".into(),
+            baseline_exposure: Some(0.5),
+            wb: [2., 1., 1.5],
+            daylight_wb: [2., 1., 1.5],
+            ..Default::default()
+        };
+        let identity = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let profile = crate::camera_profiles::fitted::matrix_base(&m, identity).unwrap();
+        e.core.document.metadata = Some(m);
+        let r = e.core.document.edit.setup_mut();
+        r.profile = Some(std::sync::Arc::new(profile));
+        r.camera_exposure = 0.;
+
+        for panel in ADJUSTMENTS_MIN as u32..=ADJUSTMENTS_DEFAULT as u32 {
+            let width = panel as f32 - 2. * 8.;
+            let mut tree = None;
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 4000.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                        let column = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 4000.));
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                            for name in [
+                                "Basic",
+                                "Tone Curve",
+                                "Color Mixer",
+                                "B&W",
+                                "Color Grading",
+                                "Detail",
+                                "Lens Corrections",
+                                "Transform",
+                                "Effects",
+                                "Calibration",
+                                "Negative",
+                            ] {
+                                set_section_open(ui, name, name == "Calibration");
+                            }
+                            e.controls(ui);
+                        });
+                    },
+                );
+                output.textures_delta.clear();
+                tree = output.platform_output.accesskit_update;
+            }
+            let tree = tree.expect("accessibility is on");
+            let bounds = labelled(&tree, "Use camera exposure baseline")
+                .and_then(|n| n.bounds())
+                .expect("baseline button");
+            let content_left = f64::from(inset::ADJUSTMENT_CONTENT);
+            let content_right = f64::from(width - inset::ADJUSTMENT_CONTENT);
+            assert!(
+                bounds.x0 >= content_left - 0.5,
+                "baseline button starts at {:.1}, left of content edge {content_left:.1} \
+                 in a {panel} pt panel",
+                bounds.x0
+            );
+            assert!(
+                bounds.x1 <= content_right + 0.5,
+                "baseline button ends at {:.1}, past content edge {content_right:.1} \
+                 in a {panel} pt panel",
+                bounds.x1
+            );
+        }
+    }
+
+    // Basic: "12 profiles unavailable" without Adobe profiles must stay inside
+    // the section's content edges even at the narrowest panel and with a wider
+    // interface font.
+    for font_scale in [1., 1.2] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        if font_scale != 1. {
+            let mut warmup = ctx.run_ui(Default::default(), |_| {});
+            warmup.textures_delta.clear();
+            let mut fonts = ctx.fonts(|f| f.definitions().clone());
+            for font in fonts.font_data.values_mut() {
+                std::sync::Arc::make_mut(font).tweak.scale *= font_scale;
+            }
+            ctx.set_fonts(fonts);
+        }
+        e.core.document.profile_errors = vec!["a profile that would not read".into(); 12];
+
+        for panel in ADJUSTMENTS_MIN as u32..=ADJUSTMENTS_DEFAULT as u32 {
+            let width = panel as f32 - 2. * 8.;
+            let mut tree = None;
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 4000.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                        let column = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 4000.));
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                            for name in [
+                                "Basic",
+                                "Tone Curve",
+                                "Color Mixer",
+                                "B&W",
+                                "Color Grading",
+                                "Detail",
+                                "Lens Corrections",
+                                "Transform",
+                                "Effects",
+                                "Calibration",
+                                "Negative",
+                            ] {
+                                set_section_open(ui, name, name == "Basic");
+                            }
+                            e.controls(ui);
+                        });
+                    },
+                );
+                output.textures_delta.clear();
+                tree = output.platform_output.accesskit_update;
+            }
+            let tree = tree.expect("accessibility is on");
+            let bounds = labelled(&tree, "12 profiles unavailable")
+                .and_then(|n| n.bounds())
+                .expect("unavailable profiles note");
+            let content_left = f64::from(inset::ADJUSTMENT_CONTENT);
+            let content_right = f64::from(width - inset::ADJUSTMENT_CONTENT);
+            assert!(
+                bounds.x0 >= content_left - 0.5,
+                "profiles note starts at {:.1}, left of content edge {content_left:.1} \
+                 in a {panel} pt panel (font {font_scale})",
+                bounds.x0
+            );
+            assert!(
+                bounds.x1 <= content_right + 0.5,
+                "profiles note ends at {:.1}, past content edge {content_right:.1} \
+                 in a {panel} pt panel (font {font_scale})",
+                bounds.x1
+            );
+        }
+    }
 }
 
 /// Captions the panels paint rather than lay out keep to their places at

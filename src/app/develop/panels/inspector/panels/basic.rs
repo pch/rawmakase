@@ -273,26 +273,45 @@ pub(in crate::app::develop::panels::inspector) fn show(
             });
         }
         if !profile_errors.is_empty() {
-            // Under the controls where the import button fits there, and from
-            // the panel's edge in a narrow panel; the note keeps to its button.
+            // Under the controls where both the note and (when shown) the
+            // import button fit there, and from the panel's edge in a narrow
+            // panel; the note keeps to its button and wraps if even that is
+            // too narrow.
             const IMPORT: &str = "Import Adobe base profile";
-            let import_width = crate::app::ui::widgets::button_width(ui, IMPORT);
-            let indent =
-                if adobe.is_empty() || control_left(ui) + import_width <= ui.available_width() {
-                    control_left(ui)
-                } else {
-                    0.
-                };
+            let note = format!("{} profiles unavailable", profile_errors.len());
+            let note_width = ui
+                .painter()
+                .layout_no_wrap(
+                    note.clone(),
+                    egui::TextStyle::Small.resolve(ui.style()),
+                    egui::Color32::PLACEHOLDER,
+                )
+                .size()
+                .x;
+            let needed = if adobe.is_empty() {
+                note_width
+            } else {
+                note_width.max(crate::app::ui::widgets::button_width(ui, IMPORT))
+            };
+            let indent = if control_left(ui) + needed <= ui.available_width() {
+                control_left(ui)
+            } else {
+                0.
+            };
             ui.horizontal(|ui| {
-                ui.add_space(indent);
-                ui.small(format!("{} profiles unavailable", profile_errors.len()))
+                if indent > 0. {
+                    ui.add_space(indent);
+                }
+                ui.add(egui::Label::new(egui::RichText::new(note).small()).wrap())
                     .on_hover_text(profile_errors.join("\n"));
             });
             // On a line of its own, so it never widens the panel.
             if !adobe.is_empty() {
                 ui.horizontal(|ui| {
-                    ui.add_space(indent);
-                    if ui.small_button(IMPORT).clicked() {
+                    if indent > 0. {
+                        ui.add_space(indent);
+                    }
+                    if ui.add(egui::Button::new(IMPORT).small().wrap()).clicked() {
                         actions.push(Action::ImportAdobe);
                     }
                 });
