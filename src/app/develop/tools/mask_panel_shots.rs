@@ -440,10 +440,11 @@ fn shots_mask_panel() {
 #[test]
 fn shots_dockable_mask_palette() {
     let stage = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(740., 790.));
-    for (name, floating, waiting) in [
-        ("mask-palette-docked", false, false),
-        ("mask-palette-floating", true, false),
-        ("mask-palette-waiting", true, true),
+    for (name, floating, waiting, part) in [
+        ("mask-palette-docked", false, false, 0),
+        ("mask-palette-floating", true, false, 0),
+        ("mask-palette-waiting", true, true, 0),
+        ("mask-palette-linear", true, false, 1),
     ] {
         shots::shot(
             name,
@@ -455,7 +456,7 @@ fn shots_dockable_mask_palette() {
                 let mut groups = masks();
                 groups[1].name = "Bright sky above the snow-covered mountain".into();
                 e.core.document.edit.setup_mut().masks = groups;
-                e.select_mask(Some(0), Some(0));
+                e.select_mask(Some(0), Some(part));
                 e.view.masking.palette_fits = true;
                 e.egui_views.floating_masks = floating;
                 if waiting {

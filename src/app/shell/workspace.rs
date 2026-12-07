@@ -2473,7 +2473,8 @@ impl Editor {
         self.develop_tab_panel(ui, tabs);
     }
     pub(in crate::app) fn mask_list_can_float(&self) -> bool {
-        self.view.is(Tool::Mask)
+        self.core.lights == Lights::On
+            && self.view.is(Tool::Mask)
             && self.view.compare == crate::app::develop::before_after::Compare::Off
             && self.panel_shown(WorkspacePanel::Right)
             && self.develop_adjustments_shown()
@@ -2494,8 +2495,16 @@ impl Editor {
                     self.view.masking.palette_fits = palette_fits;
                     ui.ctx().request_repaint();
                 }
-                if self.egui_views.floating_masks && palette_fits {
-                    self.mask_palette(ui, area);
+                if self.egui_views.floating_masks {
+                    if self.mask_list_can_float() {
+                        self.mask_palette(ui, area);
+                    } else {
+                        if !palette_fits && self.view.is(Tool::Mask) {
+                            self.view.masking.keep_rename_through_docking(ui.ctx());
+                        }
+                        self.egui_views.floating_masks = false;
+                        ui.ctx().request_repaint();
+                    }
                 }
                 let response = ui
                     .scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {

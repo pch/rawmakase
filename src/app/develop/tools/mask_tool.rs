@@ -205,6 +205,8 @@ pub(in crate::app) struct MaskTool {
     /// etc.) below `New mask` is collapsed to its header bar.
     part_collapsed: bool,
     pub(in crate::app) palette_fits: bool,
+    /// The palette's position after the user first moves it.
+    palette_right_top: Option<Pos2>,
 }
 /// What a box is sampled from: the photo it was made for, reduced to
 /// [`BOX_SOURCE_EDGE`], the identity of its active AI Denoise source, and a
@@ -287,6 +289,7 @@ impl Default for MaskTool {
             auto_select: true,
             part_collapsed: false,
             palette_fits: false,
+            palette_right_top: None,
         }
     }
 }
@@ -334,6 +337,15 @@ impl MaskTool {
             self.renaming = None;
         }
     }
+    /// The drawer is drawn before the canvas can measure a smaller viewport.
+    /// Keep the draft across that pass and let the docked field take focus.
+    pub(in crate::app) fn keep_rename_through_docking(&mut self, ctx: &egui::Context) {
+        if let Some(rename) = &mut self.renaming {
+            rename.shown = ctx.cumulative_pass_nr();
+            rename.focused = false;
+        }
+    }
+
     /// Masking was left, by Done or any other way (the rail, another tool's
     /// key, Before/After); [`ViewState::set_tool`] calls it for each. The
     /// shape waiting to be drawn goes, and any drag (a gradient or range box
@@ -826,7 +838,7 @@ impl Editor {
             .into_iter()
             .collect();
         if self.selection.prompting.is_some() {
-            return spent || self.prompt_overlay(ui, response, area, &pins, &to_screen, &to_image);
+            return self.prompt_overlay(ui, response, area, &pins, &to_screen, &to_image, spent);
         }
         let radius_on_screen = |p: [f32; 2], r: f32| {
             let [rx, ry] = map.view_radius(p, r);
@@ -1793,14 +1805,10 @@ impl Editor {
                         shifted
                     };
                     if let Some(m) = self.selected_mask() {
-                        self.part_settings_card(ui, drawer_id, m, shifted_rename, said);
-                        let palette = theme::palette(ui.ctx());
-                        let (rule, _) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), 1.),
-                            Sense::hover(),
-                        );
-                        ui.painter()
-                            .rect_filled(rule, 0., palette.tone(Tone::OUTLINE));
+                        let part = self.part_settings_card(ui, drawer_id, m, shifted_rename, said);
+                        if !floating || said_any(said) || part {
+                            mask_adjustment_rule(ui);
+                        }
                         panel_inset(space::M, space::L).show(ui, |ui| {
                             if shifted_rename {
                                 ui.style_mut().visuals.disabled_alpha = 1.0;
@@ -1848,15 +1856,19 @@ impl Editor {
             });
             return;
         };
-        self.part_settings_card(ui, drawer_id, selected, shifted_rename, said);
+        let part = self.part_settings_card(ui, drawer_id, selected, shifted_rename, said);
         // Zero vertical spacing between the divider and the scroll area so
         // scrolled adjustments clip cleanly right against the rule.
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.;
-            let (rule, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.), Sense::hover());
-            ui.painter()
-                .rect_filled(rule, 0., palette.tone(Tone::OUTLINE));
+            let rule = if !floating || said_any(said) || part {
+                mask_adjustment_rule(ui)
+            } else {
+                Rect::from_min_size(
+                    ui.next_widget_position(),
+                    Vec2::new(ui.available_width(), 1.),
+                )
+            };
             let inspector_out = egui::ScrollArea::vertical()
                 .id_salt("mask-inspector")
                 .auto_shrink([false, true])
@@ -1970,60 +1982,79 @@ impl Editor {
     pub(in crate::app) fn mask_palette(&mut self, ui: &egui::Ui, area: Rect) {
         let room = area.shrink(space::S);
         let palette = theme::palette(ui.ctx());
-        let floating = egui::Area::new(egui::Id::new("develop-mask-palette"))
+        let id = egui::Id::new("develop-mask-palette");
+        let mut window = egui::Area::new(id)
             .order(egui::Order::Middle)
             .pivot(egui::Align2::RIGHT_TOP)
             .default_pos(room.right_top())
             .default_width(MASK_PALETTE_WIDTH)
-            .movable(true)
+            .movable(false)
             .enabled(ui.is_enabled())
-            .constrain_to(room)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::new()
-                    .fill(palette.tone(Tone::PANEL).to_opaque())
-                    .stroke(Stroke::new(1., palette.tone(Tone::OUTLINE)))
-                    .corner_radius(radius::CARD)
-                    .inner_margin(space::S)
-                    .shadow(egui::epaint::Shadow {
-                        offset: [0, 3],
-                        blur: 10,
-                        spread: 0,
-                        color: Color32::from_black_alpha(110),
-                    })
-                    .show(ui, |ui| {
-                        ui.set_width(MASK_PALETTE_WIDTH);
-                        ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::S);
-                        let id = ui.id();
-                        let mut caption = widgets::panel_caption_with_grip(ui, "Masks");
-                        let button = self.mask_list_location_button(ui, caption, false);
-                        caption.max.x = button.left();
-                        let shifted = egui::ScrollArea::vertical()
-                            .id_salt("mask-list")
-                            .max_height((room.height() * 0.5).min(280.))
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                panel_inset(space::XS, space::XS)
-                                    .show(ui, |ui| self.mask_list(ui, id))
-                                    .inner
-                            })
-                            .inner;
-                        if shifted {
-                            self.view.masking.spent.spend(ui.ctx());
-                        }
-                        self.mask_list_bar(ui, shifted, false);
-                        caption
-                    })
-                    .inner
-            });
-        if floating.response.dragged() {
+            .constrain_to(room);
+        if let Some(position) = self.view.masking.palette_right_top {
+            window = window.current_pos(position);
+        }
+        let floating = window.show(ui.ctx(), |ui| {
+            egui::Frame::new()
+                .fill(palette.tone(Tone::PANEL).to_opaque())
+                .stroke(Stroke::new(1., palette.tone(Tone::OUTLINE)))
+                .corner_radius(radius::CARD)
+                .inner_margin(space::S)
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 3],
+                    blur: 10,
+                    spread: 0,
+                    color: Color32::from_black_alpha(110),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(MASK_PALETTE_WIDTH);
+                    ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::S);
+                    let list_id = ui.id();
+                    let mut caption = widgets::panel_caption_with_grip(ui, "Masks");
+                    let button = self.mask_list_location_button(ui, caption, false);
+                    caption.max.x = button.left();
+                    let drag = ui.interact(caption, id.with("header-drag"), Sense::drag());
+                    let shifted = egui::ScrollArea::vertical()
+                        .id_salt("mask-list")
+                        .max_height((room.height() * 0.5).min(280.))
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            panel_inset(space::XS, space::XS)
+                                .show(ui, |ui| self.mask_list(ui, list_id))
+                                .inner
+                        })
+                        .inner;
+                    if shifted {
+                        self.view.masking.spent.spend(ui.ctx());
+                    }
+                    self.mask_list_bar(ui, shifted, false);
+                    drag
+                })
+                .inner
+        });
+        let drag = floating.inner;
+        let drag_origin_id = id.with("drag-origin");
+        if let Some(delta) = drag.total_drag_delta() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        } else if ui.is_enabled()
-            && ui.ctx().dragged_id().is_none()
-            && ui
-                .ctx()
-                .rect_contains_pointer(floating.response.layer_id, floating.inner)
-        {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            let rect = floating.response.rect;
+            // Use the press as the origin so the header stays under the pointer
+            // even when movement and the press arrive in the same frame.
+            let origin = ui.ctx().data_mut(|data| {
+                if drag.drag_started() {
+                    data.insert_temp(drag_origin_id, rect.min);
+                }
+                *data.get_temp_mut_or(drag_origin_id, rect.min)
+            });
+            let min = (origin + delta).clamp(room.min, (room.max - rect.size()).max(room.min));
+            let position = min + Vec2::new(rect.width(), 0.);
+            if self.view.masking.palette_right_top != Some(position) {
+                self.view.masking.palette_right_top = Some(position);
+                ui.ctx().request_repaint();
+            }
+        } else {
+            ui.ctx()
+                .data_mut(|data| data.remove::<Pos2>(drag_origin_id));
+            drag.on_hover_cursor(egui::CursorIcon::Grab);
         }
     }
 
@@ -2702,12 +2733,11 @@ impl Editor {
             .as_mut()
             .filter(|r| mask.id == Some(r.mask))
         {
-            // Known by its mask, so it keeps the keyboard wherever an Undo
-            // moves its row.
+            // Known by its mask across Undo and between the palette and drawer.
             let edit = ui.put(
                 name_rect,
                 egui::TextEdit::singleline(&mut renaming.name)
-                    .id(drawer_id.with(("mask-name", renaming.mask)))
+                    .id(egui::Id::new(("mask-name", renaming.mask)))
                     .font(egui::FontId::proportional(text::LABEL)),
             );
             renaming.shown = pass;
@@ -3123,19 +3153,19 @@ impl Editor {
         m: usize,
         suppress_clicks: bool,
         said: crate::app::develop::tools::subject_mask::Said,
-    ) {
+    ) -> bool {
         let Some((sel_m, k)) = self.selected_component() else {
-            return;
+            return false;
         };
         if sel_m != m {
-            return;
+            return false;
         }
         let (mask_id, kind, kind_text, inverted, name, op, has_settings) = {
             let Some(mask) = self.core.document.edit.recipe().masks.get(m) else {
-                return;
+                return false;
             };
             let Some(c) = mask.components.get(k) else {
-                return;
+                return false;
             };
             let (kind_text, inverted) = component_kind(c);
             (
@@ -3149,7 +3179,7 @@ impl Editor {
             )
         };
         if !has_settings {
-            return;
+            return false;
         }
         let palette = theme::palette(ui.ctx());
         let expanded = !self.view.masking.part_collapsed;
@@ -3158,7 +3188,12 @@ impl Editor {
         } else {
             Sense::click()
         };
-        panel_inset(0., space::S).show(ui, |ui| {
+        let top = if self.egui_views.floating_masks && !said_any(said) {
+            space::M
+        } else {
+            0.
+        };
+        panel_inset(top, space::S).show(ui, |ui| {
             egui::Frame::new()
                 .fill(palette.tone(Tone::CARD))
                 .corner_radius(radius::CARD)
@@ -3274,6 +3309,7 @@ impl Editor {
                     });
                 });
         });
+        true
     }
     /// Add, Subtract and Intersect for mask `i`, left-aligned with its parts.
     /// Returns the row's bottom Y coordinate so the tree rail can end on it.
@@ -3774,6 +3810,13 @@ const CHEVRON_X: f32 = 12.;
 /// How far a selected mask's parts sit inside its row, lined up with the mask
 /// name.
 const PART_INDENT: f32 = 24.;
+fn mask_adjustment_rule(ui: &mut egui::Ui) -> Rect {
+    let (rule, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.), Sense::hover());
+    let ink = theme::palette(ui.ctx()).tone(Tone::OUTLINE);
+    ui.painter().rect_filled(rule, 0., ink);
+    rule
+}
+
 /// Whether `part` has settings of its own to show in the pinned tool card
 /// above the mask's adjustment sliders.
 fn part_has_settings(part: &MaskComponent) -> bool {

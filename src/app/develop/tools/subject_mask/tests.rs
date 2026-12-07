@@ -2170,6 +2170,7 @@ fn a_spent_click_does_not_pick_an_object() {
     };
     photo_frame(e, vec![egui::Event::PointerMoved(at)], Modifiers::NONE);
     photo_frame(e, vec![button(true)], Modifiers::NONE);
+    e.selection.prompting.as_mut().unwrap().viewport = None;
     let ctx = e.context.clone();
     let mut output = ctx.run_ui(
         egui::RawInput {
@@ -2186,6 +2187,7 @@ fn a_spent_click_does_not_pick_an_object() {
 
     assert!(e.selection.waits_for_a_part());
     assert!(e.selection.running().is_none());
+    assert!(e.selection.prompting.as_ref().unwrap().viewport.is_some());
 }
 
 /// On the photo, what the gestures say: a click or a box selects a part,

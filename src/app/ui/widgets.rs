@@ -4266,6 +4266,7 @@ pub(in crate::app) fn paint_drag_grip(painter: &egui::Painter, center: Pos2, ink
 /// as the panels' section headers do. Returns the band, for what its right
 /// end holds.
 pub(in crate::app) fn panel_caption(ui: &mut egui::Ui, name: &str) -> Rect {
+    ui.add_space(inset::SECTION);
     caption_band(ui, name, false)
 }
 
@@ -4276,7 +4277,6 @@ pub(in crate::app) fn panel_caption_with_grip(ui: &mut egui::Ui, name: &str) -> 
 
 fn caption_band(ui: &mut egui::Ui, name: &str, grip: bool) -> Rect {
     let palette = theme::palette(ui.ctx());
-    ui.add_space(inset::SECTION);
     let (rect, _) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), size::HEADER),
         Sense::hover(),

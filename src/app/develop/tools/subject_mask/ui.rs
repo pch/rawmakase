@@ -378,6 +378,7 @@ impl Editor {
         pins: &[(usize, egui::Pos2)],
         to_screen: &dyn Fn([f32; 2]) -> egui::Pos2,
         to_image: &dyn Fn(egui::Pos2) -> [f32; 2],
+        spent: bool,
     ) -> bool {
         let busy = self.selection.running().is_some();
         let refining = self.selection.is_refining_pick();
@@ -408,13 +409,16 @@ impl Editor {
         } else {
             response.hover_pos().and_then(pin_at)
         };
-        let pin = hovered_pin.filter(|_| response.clicked());
+        let pin = hovered_pin.filter(|_| !spent && response.clicked());
         let idle_cursor = if hovered_pin.is_some() {
             egui::CursorIcon::PointingHand
         } else {
             egui::CursorIcon::Default
         };
-        let gesture = if over_popup {
+        let gesture = if spent {
+            parts.pointer.cancel_drag();
+            None
+        } else if over_popup {
             None
         } else {
             parts

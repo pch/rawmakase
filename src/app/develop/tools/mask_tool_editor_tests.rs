@@ -5238,6 +5238,23 @@ fn dragging_the_mask_palette_does_not_paint_the_photo() {
             .expect("mask palette rect")
     };
     let before = position(&h);
+    for label in ["Dock Masks", "Create New Mask", "Show Overlay"] {
+        let button = h.get_by_label(label).rect().center();
+        let off_button = button + egui::vec2(-400., 200.);
+        h.hover_at(button);
+        h.step();
+        h.drag_at(button);
+        h.step();
+        assert_ne!(
+            h.output().platform_output.cursor_icon,
+            egui::CursorIcon::Grabbing
+        );
+        h.hover_at(off_button);
+        h.run_steps(2);
+        h.drop_at(off_button);
+        h.run_steps(2);
+        assert_eq!(position(&h), before, "moving off {label} cancels the click");
+    }
     let dock = h.get_by_label("Dock Masks").rect();
     h.hover_at(dock.center());
     h.run_steps(2);
@@ -5248,17 +5265,24 @@ fn dragging_the_mask_palette_does_not_paint_the_photo() {
     // The grip sits just left of the title, on the same line as the dock icon.
     let from = Pos2::new(before.left() + 19., dock.center().y);
     let to = from + egui::vec2(-140., 65.);
-    h.hover_at(from);
+    h.hover_at(from + egui::vec2(48., 0.));
     h.run_steps(2);
     assert_eq!(
         h.output().platform_output.cursor_icon,
         egui::CursorIcon::Grab
     );
-    h.drag_at(from);
+    h.input_mut()
+        .events
+        .extend([egui::Event::PointerMoved(from), primary(from, true)]);
     h.run_steps(2);
     assert_eq!(
         h.output().platform_output.cursor_icon,
         egui::CursorIcon::Grabbing
+    );
+    assert_eq!(
+        position(&h),
+        before,
+        "motion before the press is not part of the drag"
     );
     for step in 1..=4 {
         h.hover_at(from.lerp(to, step as f32 / 4.));
@@ -5330,4 +5354,70 @@ fn double_clicking_a_shifted_floating_mask_row_does_not_paint_the_photo() {
         panic!("expected a brush component");
     };
     assert!(strokes.is_empty(), "the rename click landed on the photo");
+
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.step();
+    h.input_mut()
+        .events
+        .push(egui::Event::Text("Backdrop light".into()));
+    h.step();
+    h.set_size(egui::vec2(940., 950.));
+    h.run_steps(4);
+    assert!(h.query_by_label("Dock Masks").is_none());
+    assert!(h.state().as_ref().unwrap().view.masking.is_renaming());
+    h.key_press(egui::Key::End);
+    h.step();
+    h.input_mut()
+        .events
+        .push(egui::Event::Text(" softened".into()));
+    h.step();
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let masks = &h
+        .state()
+        .as_ref()
+        .unwrap()
+        .core
+        .document
+        .edit
+        .recipe()
+        .masks;
+    assert_eq!(masks[1].name, "Backdrop light softened");
+}
+
+#[test]
+fn turning_the_lights_down_or_clicking_done_hides_the_mask_palette() {
+    use crate::app::shell::lights::Lights;
+    use egui_kittest::kittest::Queryable;
+
+    let mut h = mask_palette_harness(vec![brush_mask("Face")]);
+    for group in 0..4 {
+        super::MaskTool::set_group_collapsed(&h.ctx, group, true);
+    }
+    h.get_by_label("Float Masks").click();
+    h.run_steps(5);
+    for lights in [Lights::Dim, Lights::Off, Lights::On] {
+        h.state_mut().as_mut().unwrap().core.lights = lights;
+        h.step();
+        assert_eq!(
+            h.query_by_label("Dock Masks").is_some(),
+            lights == Lights::On
+        );
+        assert!(h.state().as_ref().unwrap().core.session.masks_floating);
+    }
+
+    h.get_by_label("Show Overlay").click();
+    h.run_steps(2);
+    assert!(!h.state().as_ref().unwrap().view.masking.overlay);
+    h.get_by_label("Done").click();
+    // Done is processed by the drawer during the same frame the canvas draws.
+    h.step();
+    assert!(
+        !h.state()
+            .as_ref()
+            .unwrap()
+            .view
+            .is(crate::app::develop::state::Tool::Mask)
+    );
+    assert!(h.query_by_label("Dock Masks").is_none());
 }

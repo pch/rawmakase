@@ -117,6 +117,12 @@ impl Collector {
         true
     }
 
+    /// Clears the in-progress box, keeping the completed prompts.
+    pub(in crate::app) fn cancel_drag(&mut self) {
+        self.drag_from = None;
+        self.drag_to = None;
+    }
+
     /// The input as a request carries it: `prompt`, with the box when there
     /// is one.
     pub(in crate::app) fn input(&self) -> ViewerInput {
@@ -174,8 +180,7 @@ impl Collector {
     ) -> Option<Gesture> {
         let mut gesture = None;
         if busy {
-            self.drag_from = None;
-            self.drag_to = None;
+            self.cancel_drag();
         } else {
             if drags
                 && response.drag_started()
