@@ -1401,6 +1401,25 @@ fn every_right_panel_view_fits_every_panel_width() {
         },
     );
     assert_fits(
+        "Basic (profiles unavailable)",
+        |e, _| {
+            e.core.document.metadata = Some(crate::camera_data::Metadata {
+                make: "Fujifilm".into(),
+                model: "X-T5".into(),
+                ..Default::default()
+            });
+            e.core.adobe_profiles_mut().insert(
+                ("Fujifilm".into(), "X-T5".into()),
+                vec!["Fujifilm X-T5 Camera Standard.dcp".into()],
+            );
+            e.core.document.profile_errors = vec!["a profile that would not read".into()];
+        },
+        |e, ui| {
+            close_others_and_open(ui, "Basic");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
         "Tone Curve (Parametric)",
         |e, _| e.view.parametric_curve = true,
         |e, ui| {
@@ -1663,11 +1682,35 @@ fn shots_of_the_narrow_adjustments_panel() {
 
     crate::app::ui::shots::shot(
         "narrow-adjustments-basic",
-        Vec2::new(ADJUSTMENTS_MIN, 760.),
+        Vec2::new(ADJUSTMENTS_MIN, 1300.),
         |_, _| {},
         |e, ctx| {
-            draw_panel(ctx, 744., &mut |ui| {
+            draw_panel(ctx, 1284., &mut |ui| {
                 e.scope_cards(ui, true);
+                only_open(ui, &["Basic"]);
+                e.controls(ui);
+            });
+        },
+    );
+
+    // Profiles that would not read, with Adobe's to import instead.
+    crate::app::ui::shots::shot(
+        "narrow-adjustments-basic-profile-errors",
+        Vec2::new(ADJUSTMENTS_MIN, 360.),
+        |e, _| {
+            e.core.document.metadata = Some(crate::camera_data::Metadata {
+                make: "Fujifilm".into(),
+                model: "X-T5".into(),
+                ..Default::default()
+            });
+            e.core.adobe_profiles_mut().insert(
+                ("Fujifilm".into(), "X-T5".into()),
+                vec!["Fujifilm X-T5 Camera Standard.dcp".into()],
+            );
+            e.core.document.profile_errors = vec!["a profile that would not read".into()];
+        },
+        |e, ctx| {
+            draw_panel(ctx, 344., &mut |ui| {
                 only_open(ui, &["Basic"]);
                 e.controls(ui);
             });
@@ -1702,6 +1745,8 @@ fn shots_of_the_narrow_adjustments_panel() {
                 .point_colors
                 .push(PointColor::sampled([1., 0.5, 0.5]));
             e.view.point_color.selected = Some(0);
+            // H 180 and S 100: the fields' widest numbers.
+            e.core.document.edit.setup_mut().grading = [[0.5, 1., 0.]; 3];
         },
         |e, ctx| {
             draw_panel(ctx, 1284., &mut |ui| {
@@ -1722,13 +1767,13 @@ fn shots_of_the_narrow_adjustments_panel() {
     ] {
         crate::app::ui::shots::shot(
             name,
-            Vec2::new(panel, 420.),
+            Vec2::new(panel, 1000.),
             |e, _| {
                 e.view.mixer_tab = MixerTab::Mixer;
                 e.view.mixer_color = false;
             },
             move |e, ctx| {
-                draw_panel_at(ctx, panel, 404., &mut |ui| {
+                draw_panel_at(ctx, panel, 984., &mut |ui| {
                     only_open(ui, &["Color Mixer"]);
                     e.controls(ui);
                 });
@@ -1755,7 +1800,7 @@ fn shots_of_the_narrow_adjustments_panel() {
 
     crate::app::ui::shots::shot(
         "narrow-drawer-mask",
-        Vec2::new(ADJUSTMENTS_MIN, 640.),
+        Vec2::new(ADJUSTMENTS_MIN, 900.),
         |e, _| {
             e.view.set_tool(Tool::Mask);
             e.core.document.edit.setup_mut().masks.push(MaskGroup {
@@ -1766,7 +1811,7 @@ fn shots_of_the_narrow_adjustments_panel() {
             e.select_mask(Some(0), Some(0));
         },
         |e, ctx| {
-            draw_panel(ctx, 624., &mut |ui| {
+            draw_panel(ctx, 884., &mut |ui| {
                 let _l = LabelColumn::enter(
                     ui,
                     crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
@@ -1776,4 +1821,60 @@ fn shots_of_the_narrow_adjustments_panel() {
             });
         },
     );
+}
+
+/// Each Color Grading wheel's hue and saturation fields stay side by side
+/// without overlapping at every panel width, even holding their widest
+/// numbers, so a drag or click on one never lands on the other.
+#[test]
+fn color_grading_fields_stay_apart_at_every_panel_width() {
+    use crate::app::shell::workspace::{ADJUSTMENTS_DEFAULT, ADJUSTMENTS_MIN};
+    use crate::app::ui::widgets::{SectionGroup, SectionSide, set_section_open};
+
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+    // H 180 and S 100: three digits each.
+    e.core.document.edit.setup_mut().grading = [[0.5, 1., 0.]; 3];
+    for panel in ADJUSTMENTS_MIN as u32..=ADJUSTMENTS_DEFAULT as u32 {
+        let width = panel as f32 - 2. * 8.;
+        let mut tree = None;
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 4000.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                    let column = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 4000.));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                        for name in ["Basic", "Tone Curve", "Color Mixer", "B&W", "Color Grading"] {
+                            set_section_open(ui, name, name == "Color Grading");
+                        }
+                        e.controls(ui);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            tree = output.platform_output.accesskit_update;
+        }
+        let tree = tree.expect("accessibility is on");
+        let field = |label: &str| {
+            let node = crate::app::testing::labelled(&tree, label)
+                .unwrap_or_else(|| panic!("no {label} field at {panel} pt"));
+            node.bounds().expect("placed")
+        };
+        for region in ["Shadow", "Midtone", "Highlight"] {
+            let hue = field(&format!("{region} Hue"));
+            let saturation = field(&format!("{region} Saturation"));
+            assert!(
+                hue.x1 <= saturation.x0,
+                "{region}'s hue field ends at {:.1} past its saturation field's start {:.1} \
+                 in a {panel} pt panel",
+                hue.x1,
+                saturation.x0
+            );
+        }
+    }
 }

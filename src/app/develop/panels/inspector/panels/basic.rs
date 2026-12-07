@@ -273,16 +273,37 @@ pub(in crate::app::develop::panels::inspector) fn show(
             });
         }
         if !profile_errors.is_empty() {
+            // Under the controls where the import button fits there, and from
+            // the panel's edge in a narrow panel; the note keeps to its button.
+            // Measured as egui lays a button out: its text in the Button style
+            // between its side padding.
+            const IMPORT: &str = "Import Adobe base profile";
+            let import_width = ui
+                .painter()
+                .layout_no_wrap(
+                    IMPORT.to_owned(),
+                    egui::TextStyle::Button.resolve(ui.style()),
+                    egui::Color32::PLACEHOLDER,
+                )
+                .size()
+                .x
+                + 2. * ui.spacing().button_padding.x;
+            let indent =
+                if adobe.is_empty() || control_left(ui) + import_width <= ui.available_width() {
+                    control_left(ui)
+                } else {
+                    0.
+                };
             ui.horizontal(|ui| {
-                ui.add_space(control_left(ui));
+                ui.add_space(indent);
                 ui.small(format!("{} profiles unavailable", profile_errors.len()))
                     .on_hover_text(profile_errors.join("\n"));
             });
             // On a line of its own, so it never widens the panel.
             if !adobe.is_empty() {
                 ui.horizontal(|ui| {
-                    ui.add_space(control_left(ui));
-                    if ui.small_button("Import Adobe base profile").clicked() {
+                    ui.add_space(indent);
+                    if ui.small_button(IMPORT).clicked() {
                         actions.push(Action::ImportAdobe);
                     }
                 });

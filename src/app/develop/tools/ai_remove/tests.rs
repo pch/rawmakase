@@ -1729,3 +1729,107 @@ fn an_exited_retouch_extension_points_to_its_log() {
     );
     assert!(message.contains("Details → Log"), "{message}");
 }
+
+/// What AI Retouch says and offers after a failed request fits Develop's
+/// narrowest right panel: its actions wrap rather than widen the drawer.
+#[test]
+fn a_failure_and_its_actions_fit_the_narrowest_panel() {
+    use crate::app::develop::state::Tool;
+    use crate::app::ui::widgets::{LabelColumn, SectionGroup, SectionSide};
+    use egui::{Pos2, Rect, Vec2};
+    let mut f = fixture(0.28);
+    let e = &mut f.editor;
+    e.view.set_tool(Tool::AiRetouch);
+    let fill = offer(e, "fill");
+    e.choose_ai_generator(&fill);
+    // The panel at its minimum, less its frame's margins on both sides.
+    let width = crate::app::shell::workspace::ADJUSTMENTS_MIN - 2. * 8.;
+    let ctx = e.context.clone();
+    for failure in [
+        Failure::Failed("the service took too long".into()),
+        Failure::NeedsSetup("no API key".into()),
+        Failure::Refused("not allowed".into()),
+    ] {
+        let mut failed = fill.clone();
+        failed.extension_name = "A Generator With A Long Extension Name".into();
+        e.ai_remove.failure = Some(failure.clone());
+        e.ai_remove.failed = Some((failed, painted()));
+        let mut used = Rect::NOTHING;
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 4000.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                    let column = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 4000.));
+                    used = ui
+                        .scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                            let _l = LabelColumn::enter(
+                                ui,
+                                crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+                            );
+                            e.tool_drawer(ui);
+                        })
+                        .response
+                        .rect;
+                },
+            );
+            output.textures_delta.clear();
+        }
+        assert!(
+            used.right() <= width + 0.5,
+            "{failure:?} reaches {:.1} pt in a {width:.1} pt column",
+            used.right()
+        );
+    }
+}
+
+/// AI Retouch's drawer after a failed request, at Develop's narrowest right
+/// panel, for `RAWMAKASE_UI_SHOTS`.
+#[test]
+fn shots_of_an_ai_failure_in_the_narrowest_panel() {
+    use crate::app::develop::state::Tool;
+    use crate::app::shell::workspace::ADJUSTMENTS_MIN;
+    use crate::app::ui::widgets::{LabelColumn, SectionGroup, SectionSide};
+    if std::env::var_os("RAWMAKASE_UI_SHOTS").is_none() {
+        return;
+    }
+    for (name, failure) in [
+        (
+            "narrow-ai-failed",
+            Failure::Failed("the service took too long".into()),
+        ),
+        (
+            "narrow-ai-needs-setup",
+            Failure::NeedsSetup("no API key".into()),
+        ),
+    ] {
+        let mut f = fixture(0.28);
+        crate::app::ui::shots::shot(
+            name,
+            egui::Vec2::new(ADJUSTMENTS_MIN, 1000.),
+            |e, _| {
+                std::mem::swap(e, &mut f.editor);
+                e.view.set_tool(Tool::AiRetouch);
+                let fill = offer(e, "fill");
+                e.choose_ai_generator(&fill);
+                let mut failed = fill.clone();
+                failed.extension_name = "A Generator With A Long Extension Name".into();
+                e.ai_remove.failure = Some(failure.clone());
+                e.ai_remove.failed = Some((failed, painted()));
+            },
+            |e, ctx| {
+                crate::app::ui::shots::panel(ctx, ADJUSTMENTS_MIN - 2. * 8., |ui| {
+                    let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                    let _l = LabelColumn::enter(
+                        ui,
+                        crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+                    );
+                    e.tool_drawer(ui);
+                });
+            },
+        );
+    }
+}
