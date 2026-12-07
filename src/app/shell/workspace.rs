@@ -638,6 +638,8 @@ impl Editor {
             }
             // The panels on the right run up to the bar; the toolbar sits
             // under the photos.
+            self.egui_views.floating_masks =
+                self.core.session.masks_floating && self.mask_list_can_float();
             self.develop_side_panels(ui);
             if self.core.chrome.shown(self.core.module) {
                 self.toolbar(ui);
@@ -670,6 +672,9 @@ impl Editor {
         }
         if !views.mask_panel {
             self.view.masking.clear_panel_hover();
+        }
+        if !views.mask_adjustments {
+            self.view.masking.set_dragging_slider(false);
         }
         if !views.mask_overlay {
             self.view.masking.set_hovered_pin(None);
@@ -2467,6 +2472,17 @@ impl Editor {
         }
         self.develop_tab_panel(ui, tabs);
     }
+    pub(in crate::app) fn mask_list_can_float(&self) -> bool {
+        self.core.lights == Lights::On
+            && self.view.is(Tool::Mask)
+            && self.view.compare == crate::app::develop::before_after::Compare::Off
+            && self.panel_shown(WorkspacePanel::Right)
+            && self.develop_adjustments_shown()
+            && self.core.document.full().is_some()
+            && !self.core.document.edit.recipe().masks.is_empty()
+            && self.view.masking.palette_fits
+    }
+
     fn develop_photo(&mut self, ui: &mut egui::Ui) {
         // The photo's backdrop reaches the panels around it, leaving the
         // photo a margin of its own color.
@@ -2474,6 +2490,22 @@ impl Editor {
             .frame(egui::Frame::new())
             .show(ui, |ui| {
                 let area = self.backdrop_stage(ui, ui.max_rect());
+                let palette_fits = Self::mask_palette_fits(area);
+                if self.view.masking.palette_fits != palette_fits {
+                    self.view.masking.palette_fits = palette_fits;
+                    ui.ctx().request_repaint();
+                }
+                if self.egui_views.floating_masks {
+                    if self.mask_list_can_float() {
+                        self.mask_palette(ui, area);
+                    } else {
+                        if !palette_fits && self.view.is(Tool::Mask) {
+                            self.view.masking.keep_rename_through_docking(ui.ctx());
+                        }
+                        self.egui_views.floating_masks = false;
+                        ui.ctx().request_repaint();
+                    }
+                }
                 let response = ui
                     .scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
                         self.viewport_ui(ui)

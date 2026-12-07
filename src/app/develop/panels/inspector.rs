@@ -428,7 +428,11 @@ impl Editor {
                 return drawer(ui, &mut |ui| self.red_eye_panel(ui));
             }
             Tool::Mask => {
-                self.selection_header_progress(ui, header);
+                if self.selection.running().is_some() {
+                    self.selection_header_progress(ui, header);
+                } else if !self.egui_views.floating_masks && self.mask_list_can_float() {
+                    self.mask_list_location_button(ui, header, true);
+                }
                 ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::S);
                 return self.mask_panel(ui);
             }

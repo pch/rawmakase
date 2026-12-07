@@ -2144,6 +2144,52 @@ fn zooming_while_an_object_waits_picks_nothing() {
     assert!(e.view.is(Tool::Mask));
 }
 
+#[test]
+fn a_spent_click_does_not_pick_an_object() {
+    use crate::app::develop::state::Tool;
+    use egui::{Modifiers, Pos2, Vec2};
+    let mut f = fixture(0.31);
+    let e = &mut f.editor;
+    e.preview.texture = Some(
+        e.context
+            .load_texture(
+                "photo",
+                egui::ColorImage::filled([8, 6], egui::Color32::GRAY),
+                egui::TextureOptions::LINEAR,
+            )
+            .into(),
+    );
+    e.view.set_tool(Tool::Mask);
+    aim(e, tile(e, "Object", Target::NewMask));
+    let at = Pos2::new(100., 100.);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    photo_frame(e, vec![egui::Event::PointerMoved(at)], Modifiers::NONE);
+    photo_frame(e, vec![button(true)], Modifiers::NONE);
+    e.selection.prompting.as_mut().unwrap().viewport = None;
+    let ctx = e.context.clone();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.))),
+            events: vec![button(false)],
+            ..Default::default()
+        },
+        |ui| {
+            e.view.masking.spent.spend(ui.ctx());
+            e.viewport_ui(ui);
+        },
+    );
+    output.textures_delta.clear();
+
+    assert!(e.selection.waits_for_a_part());
+    assert!(e.selection.running().is_none());
+    assert!(e.selection.prompting.as_ref().unwrap().viewport.is_some());
+}
+
 /// On the photo, what the gestures say: a click or a box selects a part,
 /// with Shift another one, and a plain box replaces them all. Alt is
 /// [`alt_click_and_alt_drag_take_out_what_is_selected_there`].
