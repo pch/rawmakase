@@ -4253,10 +4253,28 @@ impl Drop for LabelColumn {
     }
 }
 
+/// Two columns of dots marking a surface that can be dragged.
+pub(in crate::app) fn paint_drag_grip(painter: &egui::Painter, center: Pos2, ink: Color32) {
+    for x in [-2., 2.] {
+        for y in [-4., 0., 4.] {
+            painter.circle_filled(center + Vec2::new(x, y), 1.2, ink);
+        }
+    }
+}
+
 /// The caption band at the top of Develop's tab panel, naming what it shows
 /// as the panels' section headers do. Returns the band, for what its right
 /// end holds.
 pub(in crate::app) fn panel_caption(ui: &mut egui::Ui, name: &str) -> Rect {
+    caption_band(ui, name, false)
+}
+
+/// As [`panel_caption`], with a visible grip for a movable panel.
+pub(in crate::app) fn panel_caption_with_grip(ui: &mut egui::Ui, name: &str) -> Rect {
+    caption_band(ui, name, true)
+}
+
+fn caption_band(ui: &mut egui::Ui, name: &str, grip: bool) -> Rect {
     let palette = theme::palette(ui.ctx());
     ui.add_space(inset::SECTION);
     let (rect, _) = ui.allocate_exact_size(
@@ -4265,8 +4283,17 @@ pub(in crate::app) fn panel_caption(ui: &mut egui::Ui, name: &str) -> Rect {
     );
     ui.painter()
         .rect_filled(rect, radius::CONTROL, palette.tone(Tone::CARD));
+    let mut text_x = rect.left() + space::M;
+    if grip {
+        paint_drag_grip(
+            ui.painter(),
+            Pos2::new(rect.left() + space::L, rect.center().y),
+            palette.tone(Tone::SECONDARY),
+        );
+        text_x += space::XL;
+    }
     ui.painter().text(
-        Pos2::new(rect.left() + 8., rect.center().y),
+        Pos2::new(text_x, rect.center().y),
         egui::Align2::LEFT_CENTER,
         name.to_uppercase(),
         egui::FontId::proportional(text::SMALL),

@@ -5222,12 +5222,27 @@ fn dragging_the_mask_palette_does_not_paint_the_photo() {
     };
     let before = position(&h);
     let dock = h.get_by_label("Dock Masks").rect();
-    let from = Pos2::new(before.left() + 90., dock.center().y);
+    h.hover_at(dock.center());
+    h.run_steps(2);
+    assert_eq!(
+        h.output().platform_output.cursor_icon,
+        egui::CursorIcon::PointingHand
+    );
+    // The grip sits just left of the title, on the same line as the dock icon.
+    let from = Pos2::new(before.left() + 19., dock.center().y);
     let to = from + egui::vec2(-140., 65.);
     h.hover_at(from);
     h.run_steps(2);
+    assert_eq!(
+        h.output().platform_output.cursor_icon,
+        egui::CursorIcon::Grab
+    );
     h.drag_at(from);
     h.run_steps(2);
+    assert_eq!(
+        h.output().platform_output.cursor_icon,
+        egui::CursorIcon::Grabbing
+    );
     for step in 1..=4 {
         h.hover_at(from.lerp(to, step as f32 / 4.));
         h.run_steps(2);

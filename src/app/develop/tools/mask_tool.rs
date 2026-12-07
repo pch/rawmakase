@@ -1973,7 +1973,7 @@ impl Editor {
     pub(in crate::app) fn mask_palette(&mut self, ui: &egui::Ui, area: Rect) {
         let room = area.shrink(space::S);
         let palette = theme::palette(ui.ctx());
-        egui::Area::new(egui::Id::new("develop-mask-palette"))
+        let floating = egui::Area::new(egui::Id::new("develop-mask-palette"))
             .order(egui::Order::Middle)
             .pivot(egui::Align2::RIGHT_TOP)
             .default_pos(room.right_top())
@@ -1997,8 +1997,9 @@ impl Editor {
                         ui.set_width(MASK_PALETTE_WIDTH);
                         ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::S);
                         let id = ui.id();
-                        let caption = widgets::panel_caption(ui, "Masks");
-                        self.mask_list_location_button(ui, caption, false);
+                        let mut caption = widgets::panel_caption_with_grip(ui, "Masks");
+                        let button = self.mask_list_location_button(ui, caption, false);
+                        caption.max.x = button.left();
                         let shifted = egui::ScrollArea::vertical()
                             .id_salt("mask-list")
                             .max_height((room.height() * 0.5).min(280.))
@@ -2013,8 +2014,20 @@ impl Editor {
                             self.view.masking.spent.spend(ui.ctx());
                         }
                         self.mask_list_bar(ui, shifted, false);
-                    });
+                        caption
+                    })
+                    .inner
             });
+        if floating.response.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if ui.is_enabled()
+            && ui.ctx().dragged_id().is_none()
+            && ui
+                .ctx()
+                .rect_contains_pointer(floating.response.layer_id, floating.inner)
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
     }
 
     pub(in crate::app) fn mask_list_location_button(
@@ -2022,19 +2035,45 @@ impl Editor {
         ui: &mut egui::Ui,
         caption: Rect,
         float: bool,
-    ) {
-        let label = if float { "Float Masks" } else { "Dock Masks" };
+    ) -> Rect {
+        let (icon, label) = if float {
+            (Icon::ExternalEditing, "Float Masks")
+        } else {
+            (Icon::PanelRight, "Dock Masks")
+        };
         ui.scope_builder(
             egui::UiBuilder::new()
                 .max_rect(caption.shrink2(Vec2::new(space::XS, 0.)))
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
             |ui| {
-                if ui.small_button(label).clicked() {
+                let enabled = ui.is_enabled();
+                let response = widgets::toolbar_action_sized(
+                    ui,
+                    "",
+                    Vec2::splat(size::CONTROL),
+                    false,
+                    enabled,
+                    0,
+                );
+                let ink = theme::palette(ui.ctx()).tone(if response.hovered() {
+                    Tone::STRONG
+                } else {
+                    Tone::SECONDARY
+                });
+                icons::paint_at(ui.painter(), icon, response.rect.center(), 15., ink);
+                focus_ring(ui, response.rect, &response);
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label)
+                });
+                let response = response.on_hover_text(label);
+                if response.clicked() {
                     self.view.masking.float_list = float;
                     ui.ctx().request_repaint();
                 }
+                response.rect
             },
-        );
+        )
+        .inner
     }
     /// Active selection progress, prompting, setup or failure card above the
     /// mask list when one is showing; takes no space when idle.
