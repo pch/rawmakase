@@ -12,6 +12,7 @@ pub(in crate::app) use super::preview_build_worker::{
 };
 use super::preview_build_worker::{Files, Op};
 use crate::app::Editor;
+use crate::app::library::compare::OneToOne;
 use crate::app::ui::design::{Tone, radius, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::plural;
@@ -232,6 +233,9 @@ impl Editor {
             builder.cancel_running(Some(ids), *kind);
         }
         builder.maintain(Op::Discard(catalog, ids.to_vec(), paths, kinds.to_vec()));
+        if let Some(host) = self.library_host() {
+            host.ui.forget_compare_one_to_one();
+        }
         let which = if kinds == [PreviewKind::OneToOne] {
             "1:1 previews"
         } else {
@@ -283,6 +287,9 @@ impl Editor {
         builder.drop_waiting(None, &[kind]);
         builder.cancel_running(None, kind);
         builder.maintain(Op::Clear(kind));
+        if let Some(host) = self.library_host() {
+            host.ui.forget_compare_one_to_one();
+        }
     }
 
     /// Automatically Discard 1:1 Previews, as Preferences sets it: run when the
@@ -338,6 +345,12 @@ impl Editor {
             }
         }
         for done in finished {
+            // Compare looks its 1:1 preview up again.
+            if done.item.kind == PreviewKind::OneToOne
+                && let Some(mut host) = self.library_host()
+            {
+                host.compare_one_to_one_built(done.item.photo);
+            }
             if let Outcome::Built(Some(thumbnail)) = done.outcome {
                 self.show_built(&done.item, &thumbnail);
             }
@@ -371,6 +384,82 @@ impl Editor {
             let ctx = self.context.clone();
             if let Some(mut host) = self.library_host() {
                 host.sync_textures(&ctx);
+            }
+        }
+    }
+
+    /// Compare zoomed in on a RAW or an edited photo: its 1:1 preview for
+    /// its edit as it stands is looked up, and built once when it isn't
+    /// there, as Lightroom renders one to zoom into. Outside the Library,
+    /// Compare lets go of its 1:1 pixels.
+    pub(in crate::app) fn compare_one_to_one(&mut self) {
+        if self.core.module != crate::app::Module::Library {
+            if let Some(mut host) = self.library_host() {
+                host.release_compare_zoom();
+            }
+            return;
+        }
+        let building = self
+            .core
+            .preview_builds
+            .progress()
+            .is_some_and(|p| p.running());
+        let Some(wants) = self
+            .library_host()
+            .map(|mut h| h.compare_wants_one_to_one(building))
+        else {
+            return;
+        };
+        for (id, stamp) in wants {
+            let Some(library) = &self.core.library else {
+                return;
+            };
+            let Some(path) = library.photo(id).map(|p| p.path.clone()) else {
+                continue;
+            };
+            let identity = library.session.catalog().edit_record(id).map(|record| {
+                identity(
+                    &record,
+                    self.core.raw_defaults(),
+                    self.core.profile_library(),
+                    self.core.session.demosaic,
+                )
+            });
+            let found = |identity: String, stored| OneToOne {
+                stamp,
+                path: path.clone(),
+                identity,
+                stored,
+            };
+            let Ok(identity) = identity else {
+                // Unreadable, it can't be built: said once, not asked again.
+                self.core
+                    .messages
+                    .warn("Compare: the photo's edit could not be read");
+                if let Some(mut host) = self.library_host() {
+                    host.set_compare_one_to_one(id, found(String::new(), false), true);
+                }
+                continue;
+            };
+            let stored = self
+                .core
+                .preview_builds
+                .previews
+                .open()
+                .and_then(|cache| cache.sized_fresh(&path, &identity, PreviewKind::OneToOne, 0))
+                .unwrap_or(false);
+            let asked = self
+                .library_host()
+                .is_some_and(|h| h.compare_asked(id, &identity));
+            // A build that fails is said in the top bar, as Build 1:1 Previews says it.
+            let ask = !stored && !asked;
+            if ask && let Err(e) = self.build_previews(&[id], PreviewKind::OneToOne) {
+                self.core
+                    .messages
+                    .fail(format!("1:1 preview not built: {e}"));
+            }
+            if let Some(mut host) = self.library_host() {
+                host.set_compare_one_to_one(id, found(identity, stored), ask);
             }
         }
     }

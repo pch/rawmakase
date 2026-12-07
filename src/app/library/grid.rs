@@ -90,6 +90,8 @@ impl<
         if self.compare_open() {
             return self.compare(ui, chrome);
         }
+        // Compare's 1:1 pixels go once it is left, however it was.
+        self.ui.release_compare();
         if self.survey_open() {
             return self.survey(ui, chrome);
         }

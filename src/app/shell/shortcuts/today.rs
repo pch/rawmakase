@@ -55,6 +55,11 @@ pub(super) const COMPARE: &[Shortcut] = &[
     ("Up", "Make the candidate the select"),
     ("Down", "Swap select and candidate"),
     ("click", "Make a photo active for rating keys"),
+    (
+        "Z / click",
+        "Toggle zoom / fit (both while focus is linked)",
+    ),
+    ("drag", "Pan"),
     ("G / Esc", "Back to the grid"),
 ];
 pub(super) const SURVEY: &[Shortcut] = &[

@@ -29,9 +29,9 @@ impl<
     U: std::ops::DerefMut<Target = super::LibraryUi>,
 > super::LibraryHost<C, U>
 {
-    /// Draws `photo` fitted to `rect`, outlined when `active`, with its
-    /// caption below (led by `role`, e.g. "Select"). Returns where the
-    /// photo is drawn.
+    /// Draws `photo` fitted to `rect`, or enlarged to `zoomed` and cut to
+    /// its place, outlined when `active`, with its caption below (led by
+    /// `role`, e.g. "Select"). Returns where the photo is drawn.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn stage_photo(
         &mut self,
@@ -42,26 +42,25 @@ impl<
         active: bool,
         preview_slot: super::PreviewSlot,
         screen_slot: super::ScreenSlot,
+        zoomed: Option<Rect>,
     ) -> Option<Rect> {
         let palette = theme::palette(ui.ctx());
-        // A tile too small for a caption shows the photo alone.
-        let captioned = rect.height() > CAPTION * 3.;
-        let image_area = if captioned {
-            Rect::from_min_max(rect.min, rect.max - Vec2::new(0., CAPTION))
-        } else {
-            rect
-        };
+        let captioned = captioned(rect);
+        let image_area = image_area(rect);
         let (texture, note) =
             self.stage_preview(ui.ctx(), photo, image_area, preview_slot, screen_slot);
         let shown = texture.map(|texture| {
             let size = texture.size_vec2();
             let scale = (image_area.width() / size.x).min(image_area.height() / size.y);
-            let at = Rect::from_center_size(image_area.center(), size * scale);
+            let at =
+                zoomed.unwrap_or_else(|| Rect::from_center_size(image_area.center(), size * scale));
             let uv = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.));
-            ui.painter().image(texture.id(), at, uv, Color32::WHITE);
+            ui.painter()
+                .with_clip_rect(image_area)
+                .image(texture.id(), at, uv, Color32::WHITE);
             if active {
                 ui.painter().rect_stroke(
-                    at.expand(3.),
+                    at.intersect(image_area).expand(3.),
                     1.,
                     egui::Stroke::new(1.5, palette.tone(Tone::TEXT)),
                     egui::StrokeKind::Outside,
@@ -137,7 +136,7 @@ impl<
     /// The photo's edit stamp (see `Catalog::edit_stamp`), read again at
     /// most every `STAMP_AGE` seconds, so an edit saved elsewhere shows soon
     /// without reading the edit every frame.
-    fn edit_stamp(&mut self, ctx: &egui::Context, id: PhotoId) -> u64 {
+    pub(super) fn edit_stamp(&mut self, ctx: &egui::Context, id: PhotoId) -> u64 {
         let now = ctx.input(|i| i.time);
         let stamps = &mut self.ui.stamps.0;
         match stamps.get(&id) {
@@ -157,6 +156,19 @@ impl<
     }
 }
 
+/// Whether a tile `rect` big has room for a caption; one too small shows the
+/// photo alone.
+fn captioned(rect: Rect) -> bool {
+    rect.height() > CAPTION * 3.
+}
+/// Where the photo of a tile `rect` big goes: above its caption.
+pub(super) fn image_area(rect: Rect) -> Rect {
+    if captioned(rect) {
+        Rect::from_min_max(rect.min, rect.max - Vec2::new(0., CAPTION))
+    } else {
+        rect
+    }
+}
 /// "SELECT  DSCF0001.RAF  ★★★  ⚑  ■" under a photo.
 fn caption_strip(
     painter: &egui::Painter,

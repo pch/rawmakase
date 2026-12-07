@@ -6995,3 +6995,181 @@ fn shots_of_a_folder_dragged_onto_a_drive() {
         },
     );
 }
+/// Zoomed in Compare, both photos show their 1:1 pixels at the same level and
+/// place while focus is linked, and a drag on one pans both; unlinked, Z zooms
+/// the active photo alone, and Sync matches the candidate to the select.
+/// Leaving Compare lets go of both photos' pixels.
+#[test]
+fn compare_zooms_and_pans_both_photos_while_focus_is_linked() -> Result<()> {
+    use compare::Side;
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    // Photos of different sizes: a linked drag keeps the same point of both
+    // in the middle.
+    for (name, width, height) in [("a.jpg", 3000, 2000), ("b.jpg", 1500, 1000)] {
+        image::RgbImage::from_fn(width, height, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, 90])
+        })
+        .save(folder.join(name))?;
+    }
+    let path = directory.path().join("library.rawmakase");
+    Catalog::create(&path)?.add_folder(&folder)?;
+    let ctx = egui::Context::default();
+    let mut library = Library::load(&path, ctx.clone())?;
+    library.wait_for_availability();
+    let ids = ids_of(&library);
+    library.select(Some(ids[0]));
+    library.open_compare();
+    let mut zoom = crate::app::view::navigator::Zoom::default();
+    let mut frame = |library: &mut Library, events: Vec<egui::Event>| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                library.grid(ui, &mut zoom, true, None, Default::default());
+            },
+        )
+        .textures_delta
+        .clear();
+    };
+    let settled = |library: &mut Library, frame: &mut dyn FnMut(&mut Library, Vec<egui::Event>)| {
+        frame(library, vec![]);
+        for pane in &mut library.ui.compare.panes {
+            pane.regions.wait();
+        }
+        frame(library, vec![]);
+    };
+    frame(&mut library, vec![]);
+    let pans = |library: &Library| library.ui.compare.panes.each_ref().map(|p| p.zoom.pan);
+    // Z zooms both in, each read from its own file at 1:1.
+    library.toggle_compare_zoom();
+    settled(&mut library, &mut frame);
+    for ((pane, id), full) in library
+        .ui
+        .compare
+        .panes
+        .iter()
+        .zip(&ids)
+        .zip([[3000, 2000], [1500, 1000]])
+    {
+        assert!(pane.zoom.on);
+        assert_eq!(pane.regions.photo, Some(*id));
+        assert_eq!(pane.regions.full, Some(full));
+        assert!(pane.regions.region.is_some());
+    }
+    // A drag on the candidate pans both alike.
+    let on = egui::pos2(900., 300.);
+    let press = |pressed| egui::Event::PointerButton {
+        pos: on,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(
+        &mut library,
+        vec![egui::Event::PointerMoved(on), press(true)],
+    );
+    let dragged = on - egui::vec2(200., 100.);
+    frame(&mut library, vec![egui::Event::PointerMoved(dragged)]);
+    frame(
+        &mut library,
+        vec![egui::Event::PointerMoved(dragged), press(false)],
+    );
+    frame(&mut library, vec![]);
+    let [select, candidate] = pans(&library);
+    assert_eq!(select, candidate);
+    assert!(select[0] > 0.5 && select[1] > 0.5, "{select:?}");
+    // A click on the select's caption makes it active, and leaves the zoom.
+    let caption = egui::pos2(200., 742.);
+    let click = |pressed| egui::Event::PointerButton {
+        pos: caption,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(
+        &mut library,
+        vec![egui::Event::PointerMoved(caption), click(true)],
+    );
+    frame(&mut library, vec![click(false)]);
+    assert_eq!(library.ui.compare.active, Side::Select);
+    assert!(library.ui.compare.panes.iter().all(|p| p.zoom.on));
+    // Unlinked, Z zooms the active photo alone back to Fit, and Sync zooms
+    // the candidate as the select is.
+    library.ui.compare.unlinked = true;
+    library.ui.compare.active = Side::Candidate;
+    library.toggle_compare_zoom();
+    settled(&mut library, &mut frame);
+    let on = library.ui.compare.panes.each_ref().map(|p| p.zoom.on);
+    assert_eq!(on, [true, false]);
+    assert!(!library.ui.compare.panes[1].regions.holds());
+    library.ui.compare.copy_zoom(Side::Select);
+    settled(&mut library, &mut frame);
+    assert!(library.ui.compare.panes[1].zoom.on);
+    assert_eq!(pans(&library)[0], pans(&library)[1]);
+    // Back to the grid, neither photo's pixels are held.
+    library.close_compare();
+    frame(&mut library, vec![]);
+    for pane in &library.ui.compare.panes {
+        assert!(!pane.regions.holds());
+    }
+    Ok(())
+}
+
+/// Compare zoomed in with focus linked: a sharp photo and a blurred one at
+/// 100%, the padlock closed on the toolbar.
+#[test]
+fn shots_of_compare_zoomed_in() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    let rings = image::RgbImage::from_fn(3000, 2000, |x, y| {
+        let (dx, dy) = (x as f32 - 1500., y as f32 - 1000.);
+        let v = if (((dx * dx + dy * dy).sqrt() / 6.) as u32).is_multiple_of(2) {
+            230
+        } else {
+            30
+        };
+        image::Rgb([v, v, v])
+    });
+    rings.save(folder.join("a.jpg"))?;
+    image::imageops::blur(&rings, 2.).save(folder.join("b.jpg"))?;
+    let catalog = directory.path().join("shots.rawmakase");
+    Catalog::create(&catalog)?.add_folder(&folder)?;
+    let mut zoom = crate::app::view::navigator::Zoom::default();
+    crate::app::ui::shots::shot(
+        "compare-zoomed",
+        egui::vec2(1200., 760.),
+        move |e, ctx| {
+            let mut library = Library::load(&catalog, ctx.clone()).unwrap();
+            library.wait_for_availability();
+            let ids = ids_of(&library);
+            library.select(Some(ids[0]));
+            library.open_compare();
+            e.set_library(library);
+            e.library_host().unwrap().toggle_compare_zoom();
+        },
+        move |e, ctx| {
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200., 760.));
+            egui::Area::new(egui::Id::new("shot-compare"))
+                .fixed_pos(egui::Pos2::ZERO)
+                .show(ctx, |ui| {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(window), |ui| {
+                        let mut host = e.library_host().unwrap();
+                        host.grid(ui, &mut zoom, true, None, Default::default());
+                        for pane in &mut host.ui.compare.panes {
+                            pane.regions.wait();
+                        }
+                    });
+                });
+        },
+    );
+    Ok(())
+}

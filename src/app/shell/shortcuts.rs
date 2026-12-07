@@ -222,6 +222,11 @@ static COMPARE: &[Row] = &[
     row(&[Keys(&b::COMPARE_SWAP)], "Swap select and candidate"),
     row(&[Text("click")], "Make a photo active for rating keys"),
     row(
+        &[Keys(&b::COMPARE_ZOOM), Text("click")],
+        "Toggle zoom / fit (both while focus is linked)",
+    ),
+    row(&[Text("drag")], "Pan"),
+    row(
         &[Keys(&b::LIBRARY), Keys(&b::COMPARE_CLOSE)],
         "Back to the grid",
     ),
