@@ -367,6 +367,48 @@ pub(super) fn zoomed_size(
 ) -> Option<[u32; 2]> {
     regions.or_else(|| preview.filter(|_| available).map(|(w, h)| [w, h]))
 }
+/// Where a photo `full` pixels in size is drawn in `view` at `zoom`, once a
+/// drag of `drag` points has panned it: `zoom.level` screen pixels per image
+/// pixel, covering the view where it is larger and centred where it is
+/// smaller. `zoom.pan` is kept within those bounds.
+pub(super) fn zoomed_rect(
+    view: egui::Rect,
+    full: [u32; 2],
+    ppp: f32,
+    zoom: &mut Zoom,
+    drag: Vec2,
+) -> egui::Rect {
+    let size = egui::vec2(full[0] as f32, full[1] as f32) * zoom.level / ppp;
+    zoom.pan[0] -= drag.x / size.x;
+    zoom.pan[1] -= drag.y / size.y;
+    for i in 0..2 {
+        let half = view.size()[i] / 2. / size[i];
+        zoom.pan[i] = if half >= 0.5 {
+            0.5
+        } else {
+            zoom.pan[i].clamp(half, 1. - half)
+        };
+    }
+    egui::Rect::from_min_size(
+        view.center() - egui::vec2(zoom.pan[0] * size.x, zoom.pan[1] * size.y),
+        size,
+    )
+}
+/// Paints a zoomed region's `texture` where it lies on the photo drawn at
+/// `at`; `part` is its x, y, width and height as fractions of the photo.
+pub(super) fn paint_region(
+    painter: &egui::Painter,
+    texture: &egui::TextureHandle,
+    at: egui::Rect,
+    [x, y, w, h]: [f32; 4],
+) {
+    let place = egui::Rect::from_min_size(
+        at.min + egui::vec2(x * at.width(), y * at.height()),
+        egui::vec2(w * at.width(), h * at.height()),
+    );
+    let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.));
+    painter.image(texture.id(), place, uv, Color32::WHITE);
+}
 /// Whether a zoomed photo whose size [`zoomed_size`] doesn't know yet waits for
 /// it, drawing nothing, rather than showing at Fit: while its preview is
 /// `loading`, and for an offline RAW (not `available`) until its 1:1 preview
@@ -588,27 +630,12 @@ impl<
         .filter(|_| zoom.on && zoomable);
         let shown = match full {
             Some(full) => {
-                // `level` screen pixels per image pixel.
-                let size = egui::vec2(full[0] as f32, full[1] as f32) * zoom.level / ppp;
-                if response.dragged() {
-                    let delta = response.drag_delta();
-                    zoom.pan[0] -= delta.x / size.x;
-                    zoom.pan[1] -= delta.y / size.y;
-                }
-                // The photo covers the view where it is larger, and is
-                // centred where it is smaller.
-                for i in 0..2 {
-                    let half = rect.size()[i] / 2. / size[i];
-                    zoom.pan[i] = if half >= 0.5 {
-                        0.5
-                    } else {
-                        zoom.pan[i].clamp(half, 1. - half)
-                    };
-                }
-                Some(egui::Rect::from_min_size(
-                    rect.center() - egui::vec2(zoom.pan[0] * size.x, zoom.pan[1] * size.y),
-                    size,
-                ))
+                let drag = if response.dragged() {
+                    response.drag_delta()
+                } else {
+                    Vec2::ZERO
+                };
+                Some(zoomed_rect(rect, full, ppp, zoom, drag))
             }
             // Zoomed in, nothing rather than the photo at Fit until its size is
             // known.
@@ -643,14 +670,10 @@ impl<
         }
         // The zoomed region over the enlarged Fit preview.
         if let (Some(at), true) = (shown, full.is_some() && own_region)
-            && let Some((region, [x, y, w, h])) = &mut regions.region
+            && let Some((region, part)) = &mut regions.region
             && let Some(region) = gpu.zoom_texture(ui.ctx(), region)
         {
-            let place = egui::Rect::from_min_size(
-                at.min + egui::vec2(*x * at.width(), *y * at.height()),
-                egui::vec2(*w * at.width(), *h * at.height()),
-            );
-            painter.image(region.id(), place, uv, Color32::WHITE);
+            paint_region(&painter, region, at, *part);
         }
         // The magnifier at Fit, over the photo.
         if let Some(magnifier) = magnifier.filter(|_| !zoom.on && zoomable)
