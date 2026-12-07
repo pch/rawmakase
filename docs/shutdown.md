@@ -16,7 +16,8 @@ changes what one waits on, updates its row here.
    waits for a reply from the UI thread. Everything else stays detached, keeps a
    stop signal it checks, and has a comment saying why it is not joined.
 3. **No blanket join in `Drop`.** Dropping a handle signals; joining is a decision
-   made in one exit hook, in the order above.
+   made in one exit hook, in the order above. The Wayland tablet reader borrows
+   the display and must also stop and join if unwinding bypasses that hook.
 4. **Never hold a bounded receiver while joining its sender.** A worker blocked in
    `send` on a full channel never sees its stop signal.
 5. **The exit hook runs on every exit path, but cannot refuse one.** On macOS,
@@ -29,14 +30,13 @@ changes what one waits on, updates its row here.
    jobs read photo files, and the catalog may be on a network share, so a stalled
    read or write can outlast any job. Saving the edit and joining the workers share
    one deadline: a save still running when it passes is abandoned, and a worker
-   still running is left detached to end with the process. Nothing is awaited
-   without a deadline.
+   still running is left detached to end with the process.
 
 ## Workers
 
 "Stop" is the signal the worker checks; "Join" is what the exit hook may do.
 
-Each worker the exit hook waits for keeps its `JoinHandle`, and hands it over as a
+Each worker the exit hook waits for under its shared deadline keeps its `JoinHandle`, and hands it over as a
 `task::Stopping` when asked to stop. AI Denoise's service, shared with the command
 line, hands back its `JoinHandle` itself, and the app wraps it.
 
@@ -117,6 +117,7 @@ pools as it ends, and nothing joins their threads.
 | Merge to Panorama import | `app/merge_pano/mod.rs` (the work is `merge_hdr::import`) | As Merge to HDR's import | None: it is short | No, as Merge to HDR's import: it holds the folder-change activity until it reports back, on every path, a panic included |
 | Extension source report | `app/extensions/sources.rs` (`Editor::add_reported`; the work is `Catalog::import_files`) | Adding up to 200 files a photo source reported, possibly on a network share: opening the catalog, each file's metadata and sidecar, then one SQLite write transaction, as Add Folder's | Its write gate, closed when the report's scope ends, its program cancels it or its session ends (disabled, uninstalled, crashed, quitting's step 2.1). Looked at before the catalog is opened, and taken once the files are read, right before the transaction: a closed gate writes nothing; once the write has begun it completes or fails as a whole and stands | No: a one-shot job, detached, as Add Folder is. It holds the catalog's folder-change activity until it reports back, on every path, a panic included; the Library then reads the catalog again in place and the program is answered |
 | Extension program | `app/extensions/mod.rs` (the process is `crates/rawmakase-extensions/src/process.rs`) | A program of the user's: anything, for as long as it likes. The app never waits for it except through the stopper below; its requests have deadlines (30 s, 5 s for `hello`), checked on the UI thread each frame, after which they are cancelled and failed 2 s later | `quitting`, then its channel's sending side closed | Through its stopper |
+| Wayland tablet | `window_platform/tablet/reader.rs` | Polls the compositor socket and a control socket. Reads ready Wayland messages into libwayland's queues. Once the tablet queue has events, it waits on the control socket while the editor dispatches them | Shutting down the control socket interrupts either wait. The reader cancels a prepared socket read if stopping from poll | Yes, before winit tears down the borrowed `wl_display`. The reader needs no UI acknowledgement after stop. `Drop` also joins if unwinding bypasses `on_exit` |
 | Extension reader | `rawmakase-extensions` `session.rs` | A blocking read of the program's channel; **a send on the owner's queue, bounded at 64**, which it never blocks on: an operation that doesn't fit is refused `channel_full`, anything else dropped and counted | The program's end of the channel closing, when it exits or is ended | No: it ends on EOF once its process unit is gone. Nothing joins it in `Drop` |
 | Extension writer | `rawmakase-extensions` `session.rs` | Its queue (64 of the app's lines and 1024 of the reader's answers, sends refused rather than blocking when full); a write to the channel | Its queue's sender dropped (`Session::stop`, or the session dropped) | No: it ends with its queue or on the broken pipe |
 | Extension waiter | `rawmakase-extensions` `process.rs` | `waitid` (Unix, without reaping first, so the group id can't be reused) or `WaitForSingleObject` on the primary process; then ending the whole process group or job | None: it ends with the process | No |
@@ -173,7 +174,8 @@ macOS run their panel on the main thread, so they are never joined from it.
    autosave in flight, on the autosave thread. A save the catalog does not answer
    within the deadline keeps the window open, saying so, with Close without saving.
    A close refused only to let work finish is asked for again once it has.
-2. `on_exit`, on every path, with one deadline for all of it:
+2. `on_exit` stops and joins the Wayland tablet reader before winit closes
+   the borrowed display. The remaining exit work shares one deadline:
    1. Cancel: the load, render, reference and prefetch tasks, the running export
       batch, the merge to HDR, the panorama's window solve, picture and stitch, the command output jobs, the library's renders and every request
       in flight to an extension's program (each is sent `cancel` and settled

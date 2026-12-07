@@ -855,7 +855,7 @@ impl eframe::App for Editor {
     }
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         #[cfg(target_os = "linux")]
-        if let Some(tablet) = &self.tablet {
+        if let Some(tablet) = &mut self.tablet {
             tablet.add_input(ctx, raw_input);
         }
         crate::app::shell::workspace::clipboard_shortcut_keys(ctx, raw_input);

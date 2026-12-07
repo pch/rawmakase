@@ -1,20 +1,21 @@
-//! Until winit's Wayland backend handles tablet-v2, pass pen tip input from
+//! Until winit's Wayland backend handles tablet-v2, pass pen input from
 //! the editor's Wayland surface to egui's pointer input.
 
+mod reader;
+
 use eframe::egui::{self, Event, PointerButton, Pos2};
-use std::{
-    io,
-    net::Shutdown,
-    os::{fd::AsRawFd, unix::net::UnixStream},
-    sync::mpsc,
-    thread::{self, JoinHandle},
-};
+use reader::Reader;
+use std::{io, thread};
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
     backend::{ObjectId, WaylandError},
     delegate_noop, event_created_child,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{wl_registry::WlRegistry, wl_seat::WlSeat, wl_surface::WlSurface},
+};
+use wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
+    wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
 };
 use wayland_protocols::wp::tablet::zv2::client::{
     zwp_tablet_manager_v2::ZwpTabletManagerV2,
@@ -28,9 +29,12 @@ use wayland_protocols::wp::tablet::zv2::client::{
 };
 
 pub(crate) struct Tablet {
-    events: mpsc::Receiver<PenEvent>,
-    stop: UnixStream,
-    worker: Option<JoinHandle<()>>,
+    // Drop the socket reader before the UI queue and the rest of its objects.
+    reader: Reader,
+    queue: EventQueue<TabletInput>,
+    state: TabletInput,
+    // Events can carry winit-owned proxies. Dispatch them on its thread.
+    ui_thread: thread::ThreadId,
 }
 
 impl Tablet {
@@ -41,6 +45,8 @@ impl Tablet {
         let handle = queue.handle();
         // v1 has pen tips on both legacy and current compositors. V2 adds pad dials.
         let manager: ZwpTabletManagerV2 = globals.bind(&handle, 1..=1, ()).ok()?;
+        let cursor = globals.bind(&handle, 1..=1, ()).ok();
+        let reader = Reader::start(connection, cc.egui_ctx.clone()).ok()?;
         for global in globals.contents().clone_list() {
             if global.interface == WlSeat::interface().name {
                 let seat: WlSeat = globals.registry().bind(global.name, 1, &handle, ());
@@ -48,34 +54,35 @@ impl Tablet {
             }
         }
         manager.destroy();
+        flush(&queue).ok()?;
 
-        let (stop, stopped) = UnixStream::pair().ok()?;
-        let (send, events) = mpsc::channel();
-        let ctx = cc.egui_ctx.clone();
-        let worker = thread::Builder::new()
-            .name("Wayland tablet".into())
-            .spawn(move || {
-                let mut tablet = TabletInput::new(surface);
-                let _ = dispatch(queue, &mut tablet, &stopped, &send, &ctx);
-                // End a held button if the tablet queue fails while the app remains open.
-                tablet.pen.clear(&mut tablet.events);
-                tablet.wake(&send, &ctx);
-            })
-            .ok()?;
         Some(Self {
-            events,
-            stop,
-            worker: Some(worker),
+            reader,
+            queue,
+            state: TabletInput::new(surface, cursor),
+            ui_thread: thread::current().id(),
         })
     }
 
-    pub(crate) fn add_input(&self, ctx: &egui::Context, input: &mut egui::RawInput) {
+    pub(crate) fn add_input(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         if input.viewport_id != egui::ViewportId::ROOT {
             return;
         }
-        let Ok(first) = self.events.try_recv() else {
+
+        let mut failed = self.reader.failed();
+        if !failed && self.reader.pending() {
+            assert_eq!(self.ui_thread, thread::current().id());
+            failed = self.queue.dispatch_pending(&mut self.state).is_err()
+                || flush(&self.queue).is_err()
+                || self.reader.dispatched().is_err();
+        }
+        if failed {
+            self.reader.stop();
+            self.state.pen.clear(&mut self.state.events);
+        }
+        if self.state.events.is_empty() {
             return;
-        };
+        }
         let zoom = ctx.zoom_factor();
         let modifiers = input
             .events
@@ -87,109 +94,78 @@ impl Tablet {
                 _ => None,
             })
             .unwrap_or_else(|| ctx.input(|state| state.modifiers));
-        for event in std::iter::once(first).chain(self.events.try_iter()) {
+        for event in self.state.events.drain(..) {
             event.add_to(&mut input.events, zoom, modifiers);
         }
     }
 }
 
-impl Drop for Tablet {
-    fn drop(&mut self) {
-        // Wake the queue before joining it. It borrows winit's display, so it
-        // must stop before we let the event loop drop that display.
-        let _ = self.stop.shutdown(Shutdown::Both);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
-}
-
-fn dispatch(
-    mut queue: EventQueue<TabletInput>,
-    state: &mut TabletInput,
-    stopped: &UnixStream,
-    send: &mpsc::Sender<PenEvent>,
-    ctx: &egui::Context,
-) -> Result<(), Box<dyn std::error::Error>> {
-    loop {
-        queue.dispatch_pending(state)?;
-        state.wake(send, ctx);
-        let wants_write = match queue.flush() {
-            Ok(()) => false,
-            Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => true,
-            Err(error) => return Err(error.into()),
-        };
-        // Prepare before polling so libwayland coordinates the socket read with
-        // winit. If winit already filled our queue, check shutdown without
-        // waiting on the display and then dispatch the queued events.
-        let read = queue.prepare_read();
-        let mut descriptors = [
-            libc::pollfd {
-                fd: stopped.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: read
-                    .as_ref()
-                    .map_or(-1, |read| read.connection_fd().as_raw_fd()),
-                events: libc::POLLIN | if wants_write { libc::POLLOUT } else { 0 },
-                revents: 0,
-            },
-        ];
-        // SAFETY: Both descriptors stay open through the call and the array
-        // holds exactly the number of entries provided to poll.
-        let timeout = if read.is_some() { -1 } else { 0 };
-        if unsafe { libc::poll(descriptors.as_mut_ptr(), descriptors.len() as _, timeout) } < 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(error.into());
-        }
-        if descriptors[0].revents != 0 {
-            return Ok(());
-        }
-        if let Some(read) = read
-            && descriptors[1].revents & !libc::POLLOUT != 0
-        {
-            match read.read() {
-                Ok(_) => (),
-                Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => (),
-                Err(error) => return Err(error.into()),
-            }
-        }
+fn flush(queue: &EventQueue<TabletInput>) -> Result<(), WaylandError> {
+    match queue.flush() {
+        Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
+        result => result,
     }
 }
 
 #[derive(Debug, PartialEq)]
 enum PenEvent {
     Move(Pos2),
-    Tip { pos: Pos2, pressed: bool },
-    Cancel(Pos2),
+    Button {
+        pos: Pos2,
+        button: PointerButton,
+        pressed: bool,
+    },
+    Cancel {
+        pos: Pos2,
+        button: PointerButton,
+    },
     Gone,
 }
 
 impl PenEvent {
     fn add_to(self, events: &mut Vec<Event>, zoom: f32, modifiers: egui::Modifiers) {
         let to_points = |pos: Pos2| egui::pos2(pos.x / zoom, pos.y / zoom);
-        let tip = |pos, pressed| Event::PointerButton {
+        let pointer_button = |pos, button, pressed| Event::PointerButton {
             pos: to_points(pos),
-            button: PointerButton::Primary,
+            button,
             pressed,
             modifiers,
         };
         match self {
             Self::Move(pos) => events.push(Event::PointerMoved(to_points(pos))),
-            Self::Tip { pos, pressed } => events.push(tip(pos, pressed)),
-            Self::Cancel(pos) => {
+            Self::Button {
+                pos,
+                button,
+                pressed,
+            } => {
+                events.push(pointer_button(pos, button, pressed));
+            }
+            Self::Cancel { pos, button } => {
                 // Mark the press as a drag before releasing at its last point.
                 // A removed tool must not activate the button it was held over.
                 events.push(Event::PointerMoved(egui::pos2(-1.0e6, -1.0e6)));
-                events.push(tip(pos, false));
+                events.push(pointer_button(pos, button, false));
             }
             Self::Gone => events.push(Event::PointerGone),
         }
+    }
+}
+
+const PEN_BUTTONS: [PointerButton; 3] = [
+    PointerButton::Primary,
+    PointerButton::Secondary,
+    PointerButton::Middle,
+];
+
+fn barrel_button(code: u32) -> Option<PointerButton> {
+    const BTN_RIGHT: u32 = 0x111;
+    const BTN_MIDDLE: u32 = 0x112;
+    const BTN_STYLUS: u32 = 0x14b;
+    const BTN_STYLUS2: u32 = 0x14c;
+    match code {
+        BTN_STYLUS | BTN_RIGHT => Some(PointerButton::Secondary),
+        BTN_STYLUS2 | BTN_MIDDLE => Some(PointerButton::Middle),
+        _ => None,
     }
 }
 
@@ -197,21 +173,49 @@ impl PenEvent {
 struct Pen {
     position: Option<Pos2>,
     moved: bool,
-    down: bool,
-    contacts: Vec<bool>,
+    down: [bool; PEN_BUTTONS.len()],
+    before_motion: [bool; PEN_BUTTONS.len()],
+    changes: Vec<(PointerButton, bool)>,
     leaving: bool,
 }
 
 impl Pen {
+    fn motion(&mut self, pos: Pos2) {
+        if self.position.is_none() {
+            // Before the first known position, retain only buttons still held.
+            // A completed tap has no position and cannot click at a later one.
+            for button in PEN_BUTTONS {
+                if std::mem::take(&mut self.before_motion[button as usize]) {
+                    self.changes.push((button, true));
+                }
+            }
+        }
+        self.position = Some(pos);
+        self.moved = true;
+    }
+
+    fn button(&mut self, button: PointerButton, pressed: bool) {
+        if self.position.is_some() {
+            self.changes.push((button, pressed));
+        } else {
+            self.before_motion[button as usize] = pressed;
+        }
+    }
+
     fn frame(&mut self, events: &mut Vec<PenEvent>) {
         if let Some(pos) = self.position {
             if std::mem::take(&mut self.moved) {
                 events.push(PenEvent::Move(pos));
             }
-            for pressed in self.contacts.drain(..) {
-                if pressed != self.down {
-                    self.down = pressed;
-                    events.push(PenEvent::Tip { pos, pressed });
+            for (button, pressed) in self.changes.drain(..) {
+                let down = &mut self.down[button as usize];
+                if pressed != *down {
+                    *down = pressed;
+                    events.push(PenEvent::Button {
+                        pos,
+                        button,
+                        pressed,
+                    });
                 }
             }
         }
@@ -222,8 +226,10 @@ impl Pen {
 
     fn clear(&mut self, events: &mut Vec<PenEvent>) {
         if let Some(pos) = self.position {
-            if self.down {
-                events.push(PenEvent::Cancel(pos));
+            for button in PEN_BUTTONS {
+                if self.down[button as usize] {
+                    events.push(PenEvent::Cancel { pos, button });
+                }
             }
             events.push(PenEvent::Gone);
         }
@@ -233,27 +239,20 @@ impl Pen {
 
 struct TabletInput {
     surface: WlSurface,
+    cursor: Option<WpCursorShapeManagerV1>,
     active: Option<ObjectId>,
     pen: Pen,
     events: Vec<PenEvent>,
 }
 
 impl TabletInput {
-    fn new(surface: WlSurface) -> Self {
+    fn new(surface: WlSurface, cursor: Option<WpCursorShapeManagerV1>) -> Self {
         Self {
             surface,
+            cursor,
             active: None,
             pen: Pen::default(),
             events: Vec::new(),
-        }
-    }
-
-    fn wake(&mut self, send: &mpsc::Sender<PenEvent>, ctx: &egui::Context) {
-        if !self.events.is_empty() {
-            for event in self.events.drain(..) {
-                let _ = send.send(event);
-            }
-            ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
     }
 }
@@ -265,7 +264,7 @@ impl Dispatch<ZwpTabletToolV2, ()> for TabletInput {
         event: tool::Event,
         _: &(),
         _: &Connection,
-        _: &QueueHandle<Self>,
+        queue: &QueueHandle<Self>,
     ) {
         let id = proxy.id();
         if matches!(event, tool::Event::Removed) {
@@ -276,13 +275,23 @@ impl Dispatch<ZwpTabletToolV2, ()> for TabletInput {
             proxy.destroy();
             return;
         }
-        if let tool::Event::ProximityIn { ref surface, .. } = event {
+        if let tool::Event::ProximityIn {
+            ref surface,
+            serial,
+            ..
+        } = event
+        {
             if state.pen.leaving {
                 state.pen.frame(&mut state.events);
                 state.active = None;
             }
             if state.active.is_none() && *surface == state.surface {
                 state.active = Some(id);
+                if let Some(cursor) = &state.cursor {
+                    let device = cursor.get_tablet_tool_v2(proxy, queue, ());
+                    device.set_shape(serial, Shape::Default);
+                    device.destroy();
+                }
             }
             return;
         }
@@ -292,11 +301,25 @@ impl Dispatch<ZwpTabletToolV2, ()> for TabletInput {
         match event {
             tool::Event::ProximityOut => state.pen.leaving = true,
             tool::Event::Motion { x, y } if !state.pen.leaving => {
-                state.pen.position = Some(egui::pos2(x as f32, y as f32));
-                state.pen.moved = true;
+                state.pen.motion(egui::pos2(x as f32, y as f32));
             }
-            tool::Event::Down { .. } if !state.pen.leaving => state.pen.contacts.push(true),
-            tool::Event::Up if !state.pen.leaving => state.pen.contacts.push(false),
+            tool::Event::Down { .. } if !state.pen.leaving => {
+                state.pen.button(PointerButton::Primary, true);
+            }
+            tool::Event::Up if !state.pen.leaving => {
+                state.pen.button(PointerButton::Primary, false);
+            }
+            tool::Event::Button {
+                button,
+                state: WEnum::Value(contact),
+                ..
+            } if !state.pen.leaving => {
+                if let Some(button) = barrel_button(button) {
+                    state
+                        .pen
+                        .button(button, contact == tool::ButtonState::Pressed);
+                }
+            }
             tool::Event::Frame { .. } => {
                 if state.pen.leaving {
                     state.active = None;
@@ -341,7 +364,7 @@ impl Dispatch<ZwpTabletV2, ()> for TabletInput {
     }
 }
 
-// Only the pen tip is used. Accept the pad's object announcements before
+// Pad actions are ignored. Accept their object announcements before
 // destroying them, so tablets with buttons, rings or strips still bind safely.
 impl Dispatch<ZwpTabletPadV2, ()> for TabletInput {
     event_created_child!(TabletInput, ZwpTabletPadV2, [
@@ -397,6 +420,8 @@ impl Dispatch<WlRegistry, GlobalListContents> for TabletInput {
     }
 }
 
+delegate_noop!(TabletInput: ignore WpCursorShapeManagerV1);
+delegate_noop!(TabletInput: ignore WpCursorShapeDeviceV1);
 delegate_noop!(TabletInput: ignore WlSeat);
 delegate_noop!(TabletInput: ignore ZwpTabletManagerV2);
 delegate_noop!(TabletInput: ignore ZwpTabletPadRingV2);
@@ -405,19 +430,17 @@ delegate_noop!(TabletInput: ignore ZwpTabletPadStripV2);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use PointerButton::{Middle, Primary, Secondary};
 
     #[test]
     fn tip_click_reaches_egui_at_the_zoomed_position() {
         let mut input = egui::RawInput::default();
-        let mut pen = Pen {
-            position: Some(egui::pos2(180.0, 90.0)),
-            moved: true,
-            contacts: vec![true],
-            ..Pen::default()
-        };
+        let mut pen = Pen::default();
+        pen.motion(egui::pos2(180.0, 90.0));
+        pen.button(Primary, true);
         let mut events = Vec::new();
         pen.frame(&mut events);
-        pen.contacts.push(false);
+        pen.button(Primary, false);
         pen.frame(&mut events);
         for event in events {
             event.add_to(&mut input.events, 1.5, egui::Modifiers::NONE);
@@ -437,31 +460,29 @@ mod tests {
     fn pen_drag_moves_while_down_and_releases_at_its_last_position() {
         let from = egui::pos2(40.0, 40.0);
         let to = egui::pos2(130.0, 40.0);
-        let mut pen = Pen {
-            position: Some(from),
-            moved: true,
-            contacts: vec![true],
-            ..Pen::default()
-        };
+        let mut pen = Pen::default();
+        pen.motion(from);
+        pen.button(Primary, true);
         let mut events = Vec::new();
         pen.frame(&mut events);
-        pen.position = Some(to);
-        pen.moved = true;
+        pen.motion(to);
         pen.frame(&mut events);
-        pen.contacts.push(false);
+        pen.button(Primary, false);
         pen.leaving = true;
         pen.frame(&mut events);
         assert_eq!(
             events,
             [
                 PenEvent::Move(from),
-                PenEvent::Tip {
+                PenEvent::Button {
                     pos: from,
+                    button: Primary,
                     pressed: true
                 },
                 PenEvent::Move(to),
-                PenEvent::Tip {
+                PenEvent::Button {
                     pos: to,
+                    button: Primary,
                     pressed: false
                 },
                 PenEvent::Gone,
@@ -472,19 +493,24 @@ mod tests {
     #[test]
     fn a_tap_in_one_tablet_frame_emits_both_tip_changes() {
         let pos = egui::pos2(120.0, 60.0);
-        let mut pen = Pen {
-            position: Some(pos),
-            ..Pen::default()
-        };
+        let mut pen = Pen::default();
+        pen.motion(pos);
+        pen.button(Primary, true);
+        pen.button(Primary, false);
         let mut events = Vec::new();
-        pen.contacts.extend([true, false]);
         pen.frame(&mut events);
         assert_eq!(
             events,
             [
-                PenEvent::Tip { pos, pressed: true },
-                PenEvent::Tip {
+                PenEvent::Move(pos),
+                PenEvent::Button {
                     pos,
+                    button: Primary,
+                    pressed: true
+                },
+                PenEvent::Button {
+                    pos,
+                    button: Primary,
                     pressed: false
                 },
             ]
@@ -492,14 +518,84 @@ mod tests {
     }
 
     #[test]
-    fn removing_a_held_pen_does_not_click_or_leave_the_button_down() {
+    fn a_tap_before_the_first_motion_does_not_click_at_the_next_position() {
+        let mut pen = Pen::default();
+        let mut events = Vec::new();
+        pen.button(Primary, true);
+        pen.button(Primary, false);
+        pen.frame(&mut events);
+        let pos = egui::pos2(120.0, 60.0);
+        pen.motion(pos);
+        pen.frame(&mut events);
+        assert_eq!(events, [PenEvent::Move(pos)]);
+    }
+
+    #[test]
+    fn buttons_held_before_first_motion_press_at_the_first_position() {
+        let mut pen = Pen::default();
+        pen.button(Primary, true);
+        pen.button(Secondary, true);
+        let mut events = Vec::new();
+        pen.frame(&mut events);
+        assert!(events.is_empty());
+        let pos = egui::pos2(120.0, 60.0);
+        pen.motion(pos);
+        pen.frame(&mut events);
+        assert_eq!(
+            events,
+            [
+                PenEvent::Move(pos),
+                PenEvent::Button {
+                    pos,
+                    button: Primary,
+                    pressed: true
+                },
+                PenEvent::Button {
+                    pos,
+                    button: Secondary,
+                    pressed: true
+                },
+            ],
+        );
+    }
+
+    #[test]
+    fn standard_barrel_button_codes_reach_egui_as_secondary_and_middle() {
+        let pos = egui::pos2(120.0, 60.0);
+        for (code, expected) in [
+            (0x14b, Secondary),
+            (0x111, Secondary),
+            (0x14c, Middle),
+            (0x112, Middle),
+        ] {
+            let mut input = egui::RawInput::default();
+            let mut pen = Pen::default();
+            pen.motion(pos);
+            let button = barrel_button(code).expect("barrel button");
+            pen.button(button, true);
+            pen.button(button, false);
+            let mut events = Vec::new();
+            pen.frame(&mut events);
+            for event in events {
+                event.add_to(&mut input.events, 1.0, egui::Modifiers::NONE);
+            }
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(input, |ui| {
+                ui.input(|input| assert!(input.pointer.button_clicked(expected)));
+            });
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn removing_a_held_pen_does_not_click_or_leave_buttons_down() {
         let pos = egui::pos2(120.0, 60.0);
         let mut input = egui::RawInput::default();
-        let mut pen = Pen {
-            position: Some(pos),
-            contacts: vec![true],
-            ..Pen::default()
-        };
+        let mut pen = Pen::default();
+        pen.motion(pos);
+        for button in PEN_BUTTONS {
+            pen.button(button, true);
+        }
         let mut events = Vec::new();
         pen.frame(&mut events);
         pen.clear(&mut events);
@@ -510,8 +606,10 @@ mod tests {
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(input, |ui| {
             ui.input(|input| {
-                assert!(!input.pointer.primary_clicked());
-                assert!(!input.pointer.primary_down());
+                for button in PEN_BUTTONS {
+                    assert!(!input.pointer.button_clicked(button));
+                    assert!(!input.pointer.button_down(button));
+                }
                 assert!(input.pointer.hover_pos().is_none());
                 assert_eq!(input.pointer.interact_pos(), Some(pos));
             });
