@@ -247,6 +247,8 @@ impl<
             active,
             super::PreviewSlot::Survey,
             super::ScreenSlot::Survey,
+            None,
+            true,
         );
         // The × shows on the hovered photo while more than one is surveyed.
         let mut dropped = false;

@@ -19,7 +19,7 @@ use std::sync::{
     mpsc::{Receiver, channel},
 };
 
-pub struct RegionJob {
+struct RegionJob {
     ticket: u64,
     path: PathBuf,
     /// For an offline RAW: the identity of its stored 1:1 preview, read in
@@ -37,7 +37,7 @@ pub struct RegionJob {
     cancel: Arc<AtomicBool>,
 }
 /// A rendered part of the photo at 1:1.
-pub struct Region {
+struct Region {
     image: image::RgbImage,
     /// Where it lies, as fractions of the whole photo: x, y, width, height.
     rect: [f32; 4],
@@ -59,6 +59,8 @@ struct Held {
 pub struct Regions {
     /// The photo the region and size below belong to.
     pub photo: Option<PhotoId>,
+    /// The identity of the 1:1 preview they are read from; None for the file.
+    source: Option<String>,
     pub full: Option<[u32; 2]>,
     pub region: Option<(RgbBuffer, [f32; 4])>,
     /// Asked for and not in yet.
@@ -100,6 +102,7 @@ impl Regions {
         });
         Self {
             photo: None,
+            source: None,
             full: None,
             region: None,
             pending: false,
@@ -111,6 +114,11 @@ impl Regions {
             error: None,
             display: DisplayProfile::default(),
         }
+    }
+    /// Whether what is held is `photo`'s, read from its 1:1 preview `stored`
+    /// (its file when None).
+    pub fn reads(&self, photo: PhotoId, stored: Option<&str>) -> bool {
+        self.photo == Some(photo) && self.source.as_deref() == stored
     }
     /// Whether a region is held or asked for, with the full decode behind it.
     pub fn holds(&self) -> bool {
@@ -128,12 +136,15 @@ impl Regions {
             self.pending = false;
         }
     }
-    /// Drops the region and lets the worker free the full decode.
+    /// Drops the region and lets the worker free the full decode; the size
+    /// and any error are read again with the next region.
     pub fn release(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
         // A region already sent belongs to the old ticket and is dropped.
         self.ticket += 1;
         self.requested = None;
+        self.full = None;
+        self.error = None;
         self.region = None;
         self.pending = false;
         self.worker.submit(None);
@@ -150,11 +161,15 @@ impl Regions {
         size: [u32; 2],
         scale: f32,
     ) {
-        if self.photo != Some(photo) {
+        // Another photo, or the same one read from elsewhere (its file, or a
+        // 1:1 preview of another edit), starts again.
+        if self.photo != Some(photo) || self.source.as_deref() != stored {
             self.photo = Some(photo);
+            self.source = stored.map(Into::into);
             self.full = None;
             self.region = None;
             self.error = None;
+            self.requested = None;
         }
         // Positions in steps of 8 pixels, so a slow drag asks less often.
         let full = self.full.unwrap_or([4096, 4096]);
@@ -321,5 +336,48 @@ mod tests {
         .err()
         .unwrap();
         assert!(error.to_string().contains("1:1"));
+    }
+
+    /// The same photo read from elsewhere at the same place (its file, then its
+    /// 1:1 preview) is asked for again, not taken for the region already held.
+    #[test]
+    fn the_same_photo_from_another_source_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        image::RgbImage::new(64, 32).save(&path).unwrap();
+        let mut regions = Regions::new(crate::app::shell::host::noop_wake());
+        let photo = PhotoId(1);
+        regions.request(photo, &path, None, [0.5, 0.5], [16, 16], 1.);
+        regions.wait();
+        assert_eq!(regions.full, Some([64, 32]));
+        regions.request(photo, &path, Some("edit"), [0.5, 0.5], [16, 16], 1.);
+        assert!(regions.pending);
+        assert_eq!((regions.full, regions.region.is_some()), (None, false));
+    }
+
+    /// Released, a photo forgets the size and error read for it, which a
+    /// file saved again in place may no longer have.
+    #[test]
+    fn released_regions_forget_the_size_and_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        image::RgbImage::new(64, 32).save(&path).unwrap();
+        let mut regions = Regions::new(crate::app::shell::host::noop_wake());
+        regions.request(PhotoId(1), &path, None, [0.5, 0.5], [16, 16], 1.);
+        regions.wait();
+        regions.release();
+        assert_eq!(regions.full, None);
+        regions.request(
+            PhotoId(2),
+            &dir.path().join("gone.png"),
+            None,
+            [0.5, 0.5],
+            [16, 16],
+            1.,
+        );
+        regions.wait();
+        assert!(regions.error.is_some());
+        regions.release();
+        assert_eq!(regions.error, None);
     }
 }

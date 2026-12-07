@@ -1484,3 +1484,185 @@ fn previews_of_an_edit_removing_infrared_dust_follow_its_rendering() {
         at(&on, Some(crate::develop::retouch::infrared::rendered()))
     );
 }
+
+/// What a frame of Compare zoomed in on `ids` asks the editor for, and what
+/// the editor then found of their 1:1 previews: stored or not.
+fn compare_frame(e: &mut Editor, ids: &[PhotoId]) -> Vec<Option<bool>> {
+    e.core.library.as_mut().unwrap().view = crate::app::library::core::View::Compare;
+    let wants = ids
+        .iter()
+        .map(|id| {
+            let catalog = e.core.library.as_ref().unwrap().session.catalog();
+            (*id, catalog.edit_stamp(*id).unwrap())
+        })
+        .collect();
+    e.library_host().unwrap().ui.compare.wants = wants;
+    e.compare_one_to_one();
+    let host = e.library_host().unwrap();
+    ids.iter()
+        .map(|id| host.ui.compare.one_to_one.get(id).map(|found| found.stored))
+        .collect()
+}
+
+/// Compare zoomed in on two RAWs builds each one's 1:1 preview once for its
+/// edit and reads it once stored, under the identity it was built with; a new
+/// edit builds again; one that fails isn't asked for again by itself.
+#[test]
+fn compare_builds_the_one_to_one_previews_it_zooms_into() {
+    let (_dir, mut e, ids, cache) = editor(&["a.ARW", "fail.ARW"]);
+    let [a, failing] = ids[..] else {
+        panic!("two photos")
+    };
+    assert_eq!(compare_frame(&mut e, &ids), [Some(false), Some(false)]);
+    settle(&mut e);
+    // Built: looked up again.
+    assert_eq!(compare_frame(&mut e, &ids), [Some(true), Some(false)]);
+    for _ in 0..3 {
+        compare_frame(&mut e, &ids);
+    }
+    settle(&mut e);
+    assert_eq!(renders_of(&path_of(&e, a)), 1);
+    assert_eq!(renders_of(&path_of(&e, failing)), 1);
+    let found = e.library_host().unwrap().ui.compare.one_to_one[&a].clone();
+    assert_eq!(found.identity, identity_of(&e, a));
+    let stored = PreviewCache::open(&cache)
+        .unwrap()
+        .load_sized(&path_of(&e, a), &found.identity, PreviewKind::OneToOne)
+        .unwrap();
+    assert_eq!(stored.map(|image| image.dimensions()), Some((64, 32)));
+    // Zoomed in again, the one that failed is tried again.
+    {
+        let host = e.library_host().unwrap();
+        let compare = &mut host.ui.compare;
+        compare.select = Some(failing);
+        compare.panes[0].zoom.on = true;
+        compare.retry_zoomed();
+    }
+    compare_frame(&mut e, &[failing]);
+    settle(&mut e);
+    assert_eq!(renders_of(&path_of(&e, failing)), 2);
+    // A new edit is built again.
+    save_edit(&mut e, a, 1.);
+    assert_eq!(compare_frame(&mut e, &[a]), [Some(false)]);
+    settle(&mut e);
+    assert_eq!(compare_frame(&mut e, &[a]), [Some(true)]);
+    assert_eq!(renders_of(&path_of(&e, a)), 2);
+}
+
+/// A 1:1 preview already waiting in the queue is waited for, not asked for
+/// again; once builds are stopped the photo shows none rather than waiting;
+/// clearing the 1:1 previews has them built again.
+#[test]
+fn compare_waits_for_a_queued_one_to_one_preview_and_hears_of_stop() {
+    let (_dir, mut e, ids, _cache) = editor(&["slow-cmp.ARW", "waiting.ARW"]);
+    let [slow, waiting] = ids[..] else {
+        panic!("two photos")
+    };
+    let slow_path = path_of(&e, slow);
+    hold(&slow_path);
+    e.build_previews(&ids, PreviewKind::OneToOne).unwrap();
+    wait_started(&slow_path);
+    assert_eq!(compare_frame(&mut e, &[waiting]), [Some(false)]);
+    assert!(e.library_host().unwrap().ui.compare.building);
+    e.core.preview_builds.builder.as_ref().unwrap().cancel();
+    release(&slow_path);
+    settle(&mut e);
+    compare_frame(&mut e, &[waiting]);
+    assert!(!e.library_host().unwrap().ui.compare.building);
+    assert_eq!(renders_of(&path_of(&e, waiting)), 0);
+    e.clear_previews(PreviewKind::OneToOne);
+    wait_one_to_one_dropped(&e);
+    assert_eq!(compare_frame(&mut e, &[waiting]), [Some(false)]);
+    settle(&mut e);
+    assert_eq!(compare_frame(&mut e, &[waiting]), [Some(true)]);
+    assert_eq!(renders_of(&path_of(&e, waiting)), 1);
+}
+
+/// Waits until the worker has discarded, cleared or expired 1:1 previews.
+fn wait_one_to_one_dropped(e: &Editor) {
+    let builder = e.core.preview_builds.builder.as_ref().unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while !builder.one_to_one_dropped() {
+        assert!(
+            Instant::now() < until,
+            "the 1:1 previews were never dropped"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Discarding a 1:1 preview while the worker is busy leaves it stored until
+/// the worker gets to it; only then does Compare look it up again, and build
+/// it again rather than keep reading a preview that is gone. Standard
+/// previews cleared don't touch Compare's, and with Compare closed nothing is
+/// built for it.
+#[test]
+fn compare_looks_up_a_discarded_one_to_one_preview_once_it_is_gone() {
+    let (_dir, mut e, ids, _cache) = editor(&["kept-discard.ARW", "slow-discard.ARW"]);
+    let [kept, slow] = ids[..] else {
+        panic!("two photos")
+    };
+    compare_frame(&mut e, &[kept]);
+    settle(&mut e);
+    assert_eq!(compare_frame(&mut e, &[kept]), [Some(true)]);
+    let slow_path = path_of(&e, slow);
+    hold(&slow_path);
+    e.build_previews(&[slow], PreviewKind::OneToOne).unwrap();
+    wait_started(&slow_path);
+    e.discard_previews(&[kept], &[PreviewKind::OneToOne]);
+    // Not discarded yet: still read where it is.
+    assert_eq!(compare_frame(&mut e, &[kept]), [Some(true)]);
+    release(&slow_path);
+    wait_one_to_one_dropped(&e);
+    assert_eq!(compare_frame(&mut e, &[kept]), [Some(false)]);
+    settle(&mut e);
+    assert_eq!(compare_frame(&mut e, &[kept]), [Some(true)]);
+    assert_eq!(renders_of(&path_of(&e, kept)), 2);
+    // Standard previews cleared leave the 1:1 ones found.
+    e.clear_previews(PreviewKind::Standard);
+    settle(&mut e);
+    assert!(
+        !e.core
+            .preview_builds
+            .builder
+            .as_ref()
+            .unwrap()
+            .one_to_one_dropped()
+    );
+    // Compare closed: what it wanted last is not built.
+    e.discard_previews(&[kept], &[PreviewKind::OneToOne]);
+    wait_one_to_one_dropped(&e);
+    e.core.library.as_mut().unwrap().view = crate::app::library::core::View::Grid;
+    let stamp = e
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .session
+        .catalog()
+        .edit_stamp(kept)
+        .unwrap();
+    e.library_host().unwrap().ui.compare.wants = vec![(kept, stamp)];
+    e.compare_one_to_one();
+    settle(&mut e);
+    assert_eq!(renders_of(&path_of(&e, kept)), 2);
+}
+
+/// On the frame Compare queues a 1:1 preview from idle, `compare.building`
+/// already reflects the running build so `compare_pane` shows "Building…"
+/// rather than the failed-build prompt.
+#[test]
+fn compare_reports_building_on_the_frame_it_queues_a_one_to_one_preview() {
+    let (_dir, mut e, ids, _cache) = editor(&["slow-building-flag.ARW"]);
+    let photo = ids[0];
+    let path = path_of(&e, photo);
+    hold(&path);
+    assert_eq!(compare_frame(&mut e, &[photo]), [Some(false)]);
+    let building = e.library_host().unwrap().ui.compare.building;
+    release(&path);
+    settle(&mut e);
+    assert!(
+        building,
+        "compare.building must be true right after compare_one_to_one queues a build"
+    );
+}

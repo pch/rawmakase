@@ -449,6 +449,7 @@ impl Editor {
             library.make_import_stacks();
         }
         self.poll_preview_builds();
+        self.compare_one_to_one();
         self.poll_editable_builds();
     }
     /// `host.visible`-gated polls that run after the Develop frame, preserving

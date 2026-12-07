@@ -120,6 +120,7 @@ impl LibraryUi {
         libraries: &crate::libraries::Libraries,
         keyword_sets: &crate::keyword_sets::KeywordSets,
     ) -> Self {
+        let compare = compare::Compare::new(wake.clone());
         let loupe = loupe::Loupe::new(wake);
         let mut map = map::Map::new();
         map.keep_tiles_in(libraries.cache_dir.as_deref());
@@ -146,7 +147,7 @@ impl LibraryUi {
             auto_stack: None,
             capture_time: None,
             loupe,
-            compare: Default::default(),
+            compare,
             stamps: Default::default(),
             loupe_info: Default::default(),
             grid_offset: 0.,
@@ -176,13 +177,20 @@ impl LibraryUi {
             self.compare.restored = true;
         }
         if let Some(display) = signals.display_changed {
+            self.compare.set_display(&display);
             self.loupe.set_display(display);
         }
         for path in signals.renewed_files {
+            // A file saved again is read again, from its new version, and its
+            // 1:1 preview looked up again once rebuilt.
+            self.forget_compare_one_to_one();
             self.loupe.renew(&path);
         }
         if signals.gpu_prune_previews {
             self.gpu.prune_previews(&core.cache);
+        }
+        if signals.one_to_one_stale {
+            self.forget_compare_one_to_one();
         }
         if signals.gpu_prune_screen {
             self.gpu.prune_screen(&core.screen);

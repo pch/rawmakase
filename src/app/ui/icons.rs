@@ -55,6 +55,8 @@ fastframe_icons::icons! {
         SwapOrientation => "arrow-left-right",
         AspectLocked => lucide "lock",
         AspectUnlocked => "lock-open",
+        FocusLinked => lucide "lock",
+        FocusUnlinked => "lock-open",
         Settings => lucide "settings",
         Catalog => "library-big",
         Performance => "gauge",
