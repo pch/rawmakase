@@ -34,20 +34,25 @@ pub use rawmakase_export::{export, watermark};
 // (crates/rawmakase-decode), and its development tools. Its `ai::denoise` is
 // reached by its crate path: this crate's own `ai_denoise` is the service.
 pub use rawmakase_decode::ai::cache as ai_cache;
+#[cfg(all(test, feature = "egui"))]
+pub(crate) use rawmakase_decode::decode;
 pub use rawmakase_decode::dev::{decode_dump, fingerprint, half_check};
+#[cfg(feature = "egui")]
+pub(crate) use rawmakase_decode::raster;
 pub use rawmakase_decode::{camera_look, color_management, decode_cache, libraries, photo, raw};
-pub(crate) use rawmakase_decode::{decode, editable_preview, file_info, raster};
 // AI Denoise's service, shared by the app and the command line, and the model pack
 // it runs (crates/rawmakase-denoise).
 pub use rawmakase_denoise as ai_denoise;
 // What is downloaded on request (crates/rawmakase-install): model packs, and
 // Lensfun's lens database, which the command line's `lensfun` installs too.
 pub use rawmakase_install::lensfun as lensfun_install;
+#[cfg(feature = "egui")]
 pub(crate) use rawmakase_install::models as model_install;
 // The library other apps link (crates/rawmakase-core), which the command line's
 // `render` and `render-batch` are written over; the desktop never uses it.
 pub use rawmakase_core as library;
 // The edit session, apart from the window (crates/rawmakase-editing).
+#[cfg(feature = "egui")]
 pub(crate) use rawmakase_editing as edit_session;
 // File formats and presets over the model, and which edit a photo develops with
 // (crates/rawmakase-interop).
@@ -56,6 +61,7 @@ pub use rawmakase_interop::{
     xmp,
 };
 // The values a photo's edit is made of, built on their own (crates/rawmakase-model).
+#[cfg(feature = "egui")]
 pub(crate) use rawmakase_model::time;
 pub use rawmakase_model::{
     camera_data, camera_profiles, cameras, collection_rules, color, dng, ids, lens, metadata,
@@ -64,20 +70,55 @@ pub use rawmakase_model::{
 // Headless CLI library (crates/rawmakase-cli): environment policy, render/render-batch,
 // file-only commands and thumbnails shared with the standalone `rawmakase-cli` binary.
 pub use rawmakase_cli::{commands, environment, render_command, thumbnail};
+// Headless desktop application core, catalog session, workers and window-free
+// OS services (crates/rawmakase-app).
+pub use rawmakase_app::{
+    build_info, catalog_environment, catalog_session, diagnostics, merge_hdr, merge_pano, platform,
+    session, updates,
+};
+#[cfg(feature = "egui")]
 pub mod app;
 pub mod catalog_command;
-pub mod catalog_environment;
-pub(crate) mod catalog_session;
 pub mod comparison;
 pub mod denoise_command;
-pub mod diagnostics;
 pub mod merge_command;
-pub mod merge_hdr;
-pub mod merge_pano;
 pub mod pano_command;
-pub(crate) mod platform;
-pub mod session;
+#[cfg(feature = "egui")]
 pub(crate) mod window_platform;
+/// Whether a Linux desktop session offers Wayland rather than X11, reading the
+/// environment through `var`. Kept on the binary/frontend side so
+/// `rawmakase-app` carries no Wayland/windowing references.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn wayland_in(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    let set = |name| var(name).is_some_and(|value| !value.is_empty());
+    set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET")
+}
+
+/// The Linux display server detected from the environment, read through `var`.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn display_server_in(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> diagnostics::Field {
+    let set = |name| var(name).is_some_and(|value| !value.is_empty());
+    if wayland_in(&var) {
+        diagnostics::Field::Value("Wayland".into())
+    } else if set("DISPLAY") {
+        diagnostics::Field::Value("X11".into())
+    } else {
+        diagnostics::Field::Unavailable("no display found")
+    }
+}
+
+/// For `rawmakase system-info` and Report an Issue: reports the Linux display
+/// server (Wayland / X11) from the environment, or `None` on non-Linux hosts.
+pub fn linux_display_server() -> Option<diagnostics::Field> {
+    #[cfg(target_os = "linux")]
+    {
+        Some(display_server_in(|name| std::env::var_os(name)))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
 /// For headless commands: whether a path's volume is mounted.
 pub use platform::volume::mounted as volume_mounted;
 /// For `rawmakase extensions remove`: deletes the keys extension `id` left
@@ -90,7 +131,6 @@ pub fn delete_forgotten_keys(data_dir: &std::path::Path, id: &str) -> anyhow::Re
         id,
     )
 }
-pub mod updates;
 
 #[cfg(test)]
 mod tests {
@@ -100,6 +140,83 @@ mod tests {
         assert_eq!(
             rawmakase_export::build_info::SOFTWARE,
             concat!("RAWmakase ", env!("CARGO_PKG_VERSION"))
+        );
+    }
+
+    /// `rawmakase-app` carries crate version `0.1.0`, yet every user-facing
+    /// version surface (sidecar CreatorTool, extension manifest check,
+    /// diagnostics, updates, crash log, map User-Agent, HDR/pano merges) must
+    /// report the desktop release version from the root `Cargo.toml`.
+    #[test]
+    fn app_core_reports_this_release() {
+        let release = env!("CARGO_PKG_VERSION");
+        assert_eq!(rawmakase_app::build_info::VERSION, release);
+        assert_eq!(
+            rawmakase_app::build_info::SOFTWARE,
+            concat!("RAWmakase ", env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(
+            rawmakase_app::diagnostics::Build::current().version,
+            release
+        );
+        assert_eq!(
+            rawmakase_app::app::extensions::host::app_version().to_string(),
+            release
+        );
+        // Ignore RAWMAKASE_PRETEND_VERSION if set in environment; check the
+        // build's own constant and default update version when unset.
+        if std::env::var_os("RAWMAKASE_PRETEND_VERSION").is_none() {
+            assert_eq!(rawmakase_app::updates::config().current_version, release);
+        }
+    }
+
+    fn env_vars(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> {
+        let vars: Vec<(String, std::ffi::OsString)> = vars
+            .iter()
+            .map(|(name, value)| (name.to_string(), std::ffi::OsString::from(value)))
+            .collect();
+        move |name| {
+            vars.iter()
+                .find(|(set, _)| set == name)
+                .map(|(_, value)| value.clone())
+        }
+    }
+
+    #[test]
+    fn either_variable_means_wayland() {
+        assert!(super::wayland_in(env_vars(&[(
+            "WAYLAND_DISPLAY",
+            "wayland-1"
+        )])));
+        assert!(super::wayland_in(env_vars(&[("WAYLAND_SOCKET", "3")])));
+    }
+
+    #[test]
+    fn without_them_it_is_x11() {
+        assert!(!super::wayland_in(env_vars(&[("DISPLAY", ":0")])));
+        assert!(!super::wayland_in(env_vars(&[
+            ("WAYLAND_DISPLAY", ""),
+            ("DISPLAY", ":0"),
+        ])));
+    }
+
+    #[test]
+    fn reports_wayland_x11_or_none() {
+        use crate::diagnostics::Field;
+        assert_eq!(
+            super::display_server_in(env_vars(&[
+                ("WAYLAND_DISPLAY", "wayland-1"),
+                ("DISPLAY", ":0"),
+            ])),
+            Field::Value("Wayland".into())
+        );
+        assert_eq!(
+            super::display_server_in(env_vars(&[("DISPLAY", ":0")])),
+            Field::Value("X11".into())
+        );
+        assert_eq!(
+            super::display_server_in(env_vars(&[])),
+            Field::Unavailable("no display found")
         );
     }
 }

@@ -308,6 +308,7 @@ impl DecodeCache {
             scale_factor: header.scale_factor,
             scale_clipped: header.scale_clipped,
             hdr: Default::default(),
+            infrared: Default::default(),
         };
         let recovered = CameraImage {
             recovered: Default::default(),
@@ -319,6 +320,7 @@ impl DecodeCache {
             scale_factor: image.scale_factor,
             scale_clipped: image.scale_clipped,
             hdr: Default::default(),
+            infrared: Default::default(),
         };
         let _ = image.recovered.set(Arc::new(recovered));
         Ok(image)
@@ -467,6 +469,14 @@ pub(crate) fn read_at(file: &fs::File, offset: u64, buf: &mut [u8]) -> Result<()
                     done += n;
                 }
                 Ok(())
+            }
+            #[cfg(not(any(unix, windows)))]
+            {
+                let _ = (file, chunk, at);
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "Positional file reads are unsupported on this target",
+                ))
             }
         })?;
     Ok(())
@@ -678,6 +688,7 @@ mod tests {
             scale_factor: 1.5,
             scale_clipped: 7,
             hdr: Default::default(),
+            infrared: Default::default(),
         };
         let mut recovered = im.clone();
         recovered.pixels[3] = [2., 3., 4.];

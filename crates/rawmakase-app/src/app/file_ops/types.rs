@@ -1,0 +1,99 @@
+//! Window-free worker payload types for file operations, rename and Import Photos.
+use crate::app::image_buffer::RgbBuffer;
+use crate::catalog::file_ops::{Duplicate, ImportPlan, ImportSource, Plan};
+use std::path::PathBuf;
+
+/// What a worker planned for a file operation's question: the plan asked
+/// about, Delete's Move to Trash beside it, and Delete Permanently… for
+/// photos on a drive with no Trash.
+pub struct Planned {
+    pub plan: Plan,
+    pub trash: Option<Plan>,
+    pub permanent: Option<Plan>,
+}
+
+/// A photo's name now and as renamed, and why it can't be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenameRow {
+    pub old: String,
+    pub new: String,
+    pub problem: Option<String>,
+}
+
+/// A plan of the rename dialog's names, back from its worker.
+pub struct RenamePlanned {
+    pub request: u64,
+    pub reader: Option<crate::catalog::Catalog>,
+    /// The rows and plan; `Err` when the catalog could not be opened or the
+    /// worker stopped.
+    pub planned: Result<(Vec<RenameRow>, Option<Plan>), String>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl RenamePlanned {
+    /// The answer of plan `request` when its worker failed with `message`.
+    pub fn failed(request: u64, message: &str) -> Self {
+        Self {
+            request,
+            reader: None,
+            planned: Err(message.into()),
+        }
+    }
+}
+
+/// An attached drive offered as a source; `card` is its `DCIM` folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Drive {
+    pub name: String,
+    pub mount: PathBuf,
+    pub card: Option<PathBuf>,
+}
+
+/// A folder chooser open for the source or the destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Source,
+    Destination,
+}
+
+/// A plan of Import Photos' choices, back from its worker.
+pub struct ImportPlanned {
+    pub dialog: u64,
+    pub request: u64,
+    pub reader: Option<crate::catalog::Catalog>,
+    pub plan: Result<ImportPlan, String>,
+}
+
+/// What an Import Photos scan found at one path.
+#[derive(Clone, Debug)]
+pub enum Found {
+    Photo(Box<ImportSource>),
+    /// A photo file or folder that can't be read, with why.
+    Unreadable {
+        path: PathBuf,
+        why: String,
+    },
+}
+
+/// What a scan found next, in path order after what it sent before: the
+/// folders it couldn't read first, then its photos as they are read.
+pub struct FoundSome {
+    pub generation: u64,
+    pub found: Vec<Found>,
+}
+
+/// A scan's answer, once every [`FoundSome`] of it was sent.
+pub struct Scanned {
+    pub generation: u64,
+    /// The suspected duplicate of each photo it sent, in their order; why
+    /// it couldn't scan when the source can't be read.
+    pub result: Result<Vec<Option<Duplicate>>, String>,
+}
+
+/// The thumbnail of the photo file at `path`; `None` when it has none that
+/// can be read.
+pub struct Thumbnail {
+    pub generation: u64,
+    pub path: PathBuf,
+    pub image: Option<RgbBuffer>,
+}

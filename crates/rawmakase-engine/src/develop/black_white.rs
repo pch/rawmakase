@@ -24,8 +24,7 @@ impl ColorSpread {
         im: &CameraImage,
         negative: Option<&crate::model::negative::NegativeConversion>,
     ) -> Self {
-        let inversion =
-            negative.map(|n| super::negative::Inversion::new(n, im.metadata.is_rendered()));
+        let inversion = negative.map(|n| super::negative::Inversion::for_photo(n, &im.metadata));
         let step = (im.width.max(im.height) / 1024).max(1) as usize;
         let (mut n, mut sum, mut products) = (0f64, [0f64; 3], [[0f64; 3]; 3]);
         let width = im.width as usize;
@@ -73,7 +72,7 @@ impl ColorSpread {
         let Some(negative) = r.negative.as_ref() else {
             return Self::measure(im, None);
         };
-        let inversion = super::negative::Inversion::new(negative, im.metadata.is_rendered());
+        let inversion = super::negative::Inversion::for_photo(negative, &im.metadata);
         let grid = super::auto::crop_grid_at(im, r, 1024, 0.);
         let (mut n, mut sum, mut products) = (0f64, [0f64; 3], [[0f64; 3]; 3]);
         for (_, p) in grid.samples {

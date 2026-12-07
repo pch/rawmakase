@@ -8,7 +8,7 @@ use rawmakase_extension::mock::{MockHost, Recorded};
 use rawmakase_extension::protocol::PROTOCOL;
 use rawmakase_extension::protocol::buffer::{Access, Buffer, Meaning, Region, Sample, Space};
 use rawmakase_extension::protocol::message::NeedsSetup;
-use rawmakase_extension::protocol::method::{Hello, MaskGenerate};
+use rawmakase_extension::protocol::method::{Hello, MaskEdge, MaskGenerate};
 use rawmakase_extension::protocol::viewer::{Bounds, Click};
 use rawmakase_inference::InferenceError;
 use rawmakase_pack::{RECEIPT, receipt};
@@ -97,9 +97,23 @@ impl Running {
         level: u8,
         key: &str,
     ) -> Result<(MaskGenerated, Vec<u8>), RemoteError> {
+        self.ask_with_edge(generator, input, level, key, None)
+    }
+    /// [`Running::ask`], with the edge controls `edge`.
+    fn ask_with_edge(
+        &self,
+        generator: &str,
+        input: Option<ViewerInput>,
+        level: u8,
+        key: &str,
+        edge: Option<MaskEdge>,
+    ) -> Result<(MaskGenerated, Vec<u8>), RemoteError> {
         let image = vec![level; (W * H * 3) as usize];
-        self.host
-            .generate_mask(request(generator, input, key), &image)
+        let request = MaskGenerate {
+            edge,
+            ..request(generator, input, key)
+        };
+        self.host.generate_mask(request, &image)
     }
 }
 
@@ -137,6 +151,8 @@ fn request(generator: &str, input: Option<ViewerInput>, key: &str) -> MaskGenera
         image,
         coverage,
         image_key: key.into(),
+        candidate: None,
+        edge: None,
     }
 }
 
@@ -235,6 +251,25 @@ fn the_generators_answer_with_the_models_coverage_and_identity() {
         r.local.join("models").join(Pack::Subject.folder())
     );
     assert!(r.fake.calls().folders.contains(&subject_dir));
+}
+
+/// Object is Subject's aiming under its own name: it answers a prompt with
+/// the selection models, as an aimed Subject does, asks for their download
+/// when they are missing, and finds nothing by itself.
+#[test]
+fn object_answers_clicks_with_the_selection_models() {
+    let r = start(no_download(), Remote::Fixed(None));
+    let clicked = prompt(&[(0.75, 0.75, false)], Some([0.5, 0.5, 1., 1.]));
+    let setup = setup_of(&r.ask(OBJECT, clicked.clone(), 100, "a").unwrap_err());
+    assert_eq!(setup, Pack::Subject.needs_setup());
+    r.installed(Pack::Subject);
+    let (object, coverage) = r.ask(OBJECT, clicked.clone(), 100, "a").unwrap();
+    let (subject, same) = r.ask(SUBJECT, clicked, 100, "a").unwrap();
+    assert_eq!(object, subject);
+    assert_eq!(coverage, same);
+    assert_eq!(model_folder(OBJECT), Pack::Subject.folder());
+    let e = r.ask(OBJECT, None, 100, "a").unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidRequest);
 }
 
 /// What nothing found means, for each: no subject, no sky, nothing there.
@@ -435,6 +470,17 @@ fn a_remote_worker_selects_without_the_models_here() {
         r,
         Recorded::Progress { text: Some(t), .. } if *t == format!("on {endpoint}")
     )));
+    // The worker takes no edge controls; they refine its answer here.
+    let click = || prompt(&[(0.75, 0.75, true)], None);
+    let (_, crisp) = r.ask(SUBJECT, click(), 100, "a").unwrap();
+    let soft = MaskEdge {
+        feather: 1.,
+        ..MaskEdge::default()
+    };
+    let (_, feathered) = r
+        .ask_with_edge(SUBJECT, click(), 100, "a", Some(soft))
+        .unwrap();
+    assert_ne!(feathered, crisp, "the edge controls changed the answer");
     // A worker that is gone is unavailable, as a missing runtime is.
     let gone = start(no_download(), Remote::Fixed(Some("127.0.0.1:9".into())));
     assert_eq!(

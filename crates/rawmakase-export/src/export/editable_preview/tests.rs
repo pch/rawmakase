@@ -157,6 +157,7 @@ fn bright() -> CameraImage {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let _ = image.recovered.set(Arc::new(image.clone()));
     image

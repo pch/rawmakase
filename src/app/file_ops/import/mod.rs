@@ -21,6 +21,7 @@
 //! The choices are kept for the next import (`import-copy.json`) once
 //! Import is asked for.
 use super::State;
+use super::types::{Drive, Found, FoundSome, ImportPlanned, Pick, Scanned, Thumbnail};
 use crate::app::Editor;
 use crate::app::export::naming::editor::{NameEditor, Outcome as EditorOutcome};
 use crate::app::export::naming::menu::{self, Choice as NamingChoice};
@@ -43,24 +44,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-mod scan;
-mod settings;
+use rawmakase_app::app::file_ops::import::scan;
+use rawmakase_app::app::file_ops::import::settings;
 pub(in crate::app) use scan::FileReader;
-pub(crate) use scan::{FoundSome, Scanned, Thumbnail};
 pub(in crate::app) use settings::ImportCopySettings;
 
 /// Tells each dialog, scan, plan and run of Import Photos from every other.
 static TASKS: AtomicU64 = AtomicU64::new(1);
 fn next_task() -> u64 {
     TASKS.fetch_add(1, Ordering::Relaxed)
-}
-
-/// An attached drive offered as a source; `card` is its `DCIM` folder.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Drive {
-    pub(crate) name: String,
-    pub(crate) mount: PathBuf,
-    pub(crate) card: Option<PathBuf>,
 }
 
 /// One photo the scan found.
@@ -80,13 +72,6 @@ enum Scan {
     },
     Done,
     Failed(String),
-}
-
-/// A folder chooser open for the source or the destination.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum Pick {
-    Source,
-    Destination,
 }
 
 /// Import Photos…, open. Holds nothing.
@@ -153,14 +138,6 @@ struct Inputs {
 
 struct Planned {
     inputs: Inputs,
-    plan: Result<ImportPlan, String>,
-}
-
-/// A plan of the dialog's choices, back from its worker.
-pub(crate) struct ImportPlanned {
-    dialog: u64,
-    request: u64,
-    reader: Option<crate::catalog::Catalog>,
     plan: Result<ImportPlan, String>,
 }
 
@@ -275,7 +252,7 @@ impl Importing {
     fn rescan(
         &mut self,
         events: &std::sync::mpsc::Sender<crate::app::worker::Event>,
-        ctx: &egui::Context,
+        wake: &crate::app::shell::host::Wake,
     ) {
         self.stop_reads();
         self.rows.clear();
@@ -308,7 +285,7 @@ impl Importing {
                 progress,
             },
             events.clone(),
-            ctx.clone(),
+            wake.clone(),
         );
     }
 
@@ -316,7 +293,7 @@ impl Importing {
     fn read_thumbnails(
         &mut self,
         events: &std::sync::mpsc::Sender<crate::app::worker::Event>,
-        ctx: &egui::Context,
+        wake: &crate::app::shell::host::Wake,
     ) {
         self.thumbnails.store(true, Ordering::Relaxed);
         self.thumbnails = Arc::new(AtomicBool::new(false));
@@ -331,7 +308,7 @@ impl Importing {
                 missing,
                 self.thumbnails.clone(),
                 events.clone(),
-                ctx.clone(),
+                wake.clone(),
             );
         }
     }
@@ -420,16 +397,18 @@ impl Editor {
     /// shown. Its drives are listed on a worker, and a camera's card among
     /// them, else the folder last imported from, is scanned.
     pub(in crate::app) fn request_import(&mut self) {
-        if self.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
-            self.messages.warn("Finish what is running first");
+        if self.core.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
+            self.core.messages.warn("Finish what is running first");
             return;
         }
         let Some(catalog) = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
         else {
-            self.messages
+            self.core
+                .messages
                 .warn("Open or create a catalog to import photos");
             return;
         };
@@ -461,14 +440,19 @@ impl Editor {
         // The folder last imported from is scanned at once: listing the
         // drives can wait on a stalled network mount.
         if dialog.settings.source.is_some() {
-            dialog.rescan(&self.tx, &self.context);
+            dialog.rescan(&self.core.tx, &self.core.wake);
         }
         // Tests choose their sources: this computer's drives are no part of them.
         #[cfg(test)]
         let attached = Vec::new;
         #[cfg(not(test))]
         let attached = crate::platform::volume::attached;
-        scan::list_volumes(dialog.id, attached, self.tx.clone(), self.context.clone());
+        scan::list_volumes(
+            dialog.id,
+            attached,
+            self.core.tx.clone(),
+            self.core.wake.clone(),
+        );
         self.file_ops.state = State::Importing(Box::new(dialog));
     }
 
@@ -476,7 +460,7 @@ impl Editor {
     /// source, unless one was chosen meanwhile, in place of the folder last
     /// imported from.
     pub(in crate::app) fn import_drives(&mut self, dialog: u64, drives: Vec<Drive>) {
-        let (events, ctx) = (self.tx.clone(), self.context.clone());
+        let (events, wake) = (self.core.tx.clone(), self.core.wake.clone());
         let State::Importing(d) = &mut self.file_ops.state else {
             return;
         };
@@ -490,7 +474,7 @@ impl Editor {
             && d.settings.source.as_ref() != Some(&card)
         {
             d.settings.source = Some(card);
-            d.rescan(&events, &ctx);
+            d.rescan(&events, &wake);
         }
     }
 
@@ -505,7 +489,7 @@ impl Editor {
         }
         for f in found.found {
             match f {
-                scan::Found::Photo(mut source) => {
+                Found::Photo(mut source) => {
                     // The region's number format, as Rename Photos names
                     // with it.
                     source.fields.decimal = d.decimal;
@@ -515,7 +499,7 @@ impl Editor {
                         checked: true,
                     });
                 }
-                scan::Found::Unreadable { path, why } => d.unreadable.push((path, why)),
+                Found::Unreadable { path, why } => d.unreadable.push((path, why)),
             }
         }
     }
@@ -559,13 +543,16 @@ impl Editor {
         if thumbnail.generation != d.generation || matches!(d.scan, Scan::Failed(_)) {
             return;
         }
-        if let Some(image) = thumbnail.image {
+        if let Some(mut image) = thumbnail.image
+            && let Some(pixels) = image.take_pixels()
+        {
             let name = format!(
                 "import-thumbnail-{}-{}",
                 d.generation,
                 thumbnail.path.display()
             );
-            let texture = ctx.load_texture(name, image, egui::TextureOptions::LINEAR);
+            let color_image = egui::ColorImage::from_rgb(image.usize_size(), &pixels);
+            let texture = ctx.load_texture(name, color_image, egui::TextureOptions::LINEAR);
             d.textures.insert(thumbnail.path, texture);
         }
     }
@@ -593,8 +580,8 @@ impl Editor {
         let import = d.request(&inputs);
         let reader = d.catalog_reader.take();
         crate::app::task::spawn(
-            self.tx.clone(),
-            self.context.clone(),
+            self.core.tx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let catalog = match reader {
                     Some(catalog) => Ok(catalog),
@@ -672,29 +659,30 @@ impl Editor {
         if !self.showing_catalog(&d.catalog) {
             return;
         }
-        if self.activity.is_busy() {
-            self.messages.warn("Finish what is running first");
+        if self.core.activity.is_busy() {
+            self.core.messages.warn("Finish what is running first");
             self.file_ops.state = State::Importing(d);
             return;
         }
         // Saved first, with nothing processed in between: a failed save
         // stops here, and the dialog stays.
         if !self.flush() {
-            self.messages
+            self.core
+                .messages
                 .fail("The open photo's edit could not be saved; nothing was imported");
             self.file_ops.state = State::Importing(d);
             return;
         }
-        if !self.activity.begin_file_change() {
+        if !self.core.activity.begin_file_change() {
             self.file_ops.state = State::Importing(d);
             return;
         }
-        let pause_gate = self.library.as_ref().map(|l| l.sidecar_pause_gate());
-        if let Some(library) = &mut self.library {
+        let pause_gate = self.core.library.as_ref().map(|l| l.sidecar_pause_gate());
+        if let Some(library) = &mut self.core.library {
             library.suspend_background_reads();
         }
         if let Err(e) = self.remember_import(&d.settings) {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "Import Photos' choices not kept for next time: {e}"
             ));
         }
@@ -723,8 +711,8 @@ impl Editor {
         #[cfg(test)]
         let panics = self.file_ops.import_panics;
         crate::app::task::spawn(
-            self.tx.clone(),
-            self.context.clone(),
+            self.core.tx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 #[cfg(test)]
                 assert!(!panics, "the import's worker panicked");
@@ -776,7 +764,7 @@ impl Editor {
         let (imported, skipped, stopped) = match done {
             Ok(ImportOutcome::Changed(plan)) => {
                 self.release_files();
-                self.messages.warn(
+                self.core.messages.warn(
                     "The names changed since they were shown (another import, or a file \
                      added there); check them and Import again",
                 );
@@ -786,7 +774,7 @@ impl Editor {
                     plan: Ok(*plan),
                 });
                 dialog.changed = true;
-                dialog.read_thumbnails(&self.tx, &self.context);
+                dialog.read_thumbnails(&self.core.tx, &self.core.wake);
                 self.file_ops.state = State::Importing(dialog);
                 return;
             }
@@ -800,13 +788,13 @@ impl Editor {
             // it added.
             Ok(ImportOutcome::Unread { error, .. }) => {
                 drop(dialog);
-                self.messages.fail(format!(
+                self.core.messages.fail(format!(
                     "The import stopped, and what it added couldn't be read: {error}. \
                      Check Previous Import; the catalog finishes the rest when it next \
                      changes files."
                 ));
                 self.reread_after_files(&[], &[]);
-                if let Some(library) = &mut self.library {
+                if let Some(library) = &mut self.core.library {
                     library.show_previous_import();
                 }
                 self.release_files();
@@ -839,16 +827,16 @@ impl Editor {
             .collect::<Vec<_>>()
             .join("\n");
         if stopped.is_some() || (imported == 0 && !skipped.is_empty()) {
-            self.messages.fail_with_detail(text, detail);
+            self.core.messages.fail_with_detail(text, detail);
         } else if !skipped.is_empty() {
-            self.messages.warn_with_detail(text, detail);
+            self.core.messages.warn_with_detail(text, detail);
         } else {
-            self.messages.done(text);
+            self.core.messages.done(text);
         }
         // Whatever the run said, the catalog says what it added.
         self.reread_after_files(&[], &[]);
         if imported > 0
-            && let Some(library) = &mut self.library
+            && let Some(library) = &mut self.core.library
         {
             library.show_previous_import();
         }
@@ -889,8 +877,9 @@ impl Editor {
     /// Import Photos: the source and its photos, where and how they go,
     /// what that comes to, and Import.
     pub(super) fn import_window(&mut self, ctx: &egui::Context) {
-        let (events, context) = (self.tx.clone(), self.context.clone());
-        let (State::Importing(d), Some(library)) = (&mut self.file_ops.state, &self.library) else {
+        let (events, wake) = (self.core.tx.clone(), self.core.wake.clone());
+        let (State::Importing(d), Some(library)) = (&mut self.file_ops.state, &self.core.library)
+        else {
             return;
         };
         if library.session.catalog().location() != &d.catalog {
@@ -912,7 +901,7 @@ impl Editor {
             rescan = true;
         }
         if rescan {
-            d.rescan(&events, &context);
+            d.rescan(&events, &wake);
         }
         if shown.edit {
             let template = d.settings.naming.name_template();
@@ -982,7 +971,7 @@ impl Editor {
         pick: Pick,
         folder: Option<PathBuf>,
     ) {
-        let (events, context) = (self.tx.clone(), self.context.clone());
+        let (events, wake) = (self.core.tx.clone(), self.core.wake.clone());
         let State::Importing(d) = &mut self.file_ops.state else {
             return;
         };
@@ -997,7 +986,7 @@ impl Editor {
             Pick::Source => {
                 d.settings.source = Some(folder);
                 d.remembered_source = false;
-                d.rescan(&events, &context);
+                d.rescan(&events, &wake);
             }
             Pick::Destination => {
                 d.settings.destination = Some(folder);
@@ -2172,7 +2161,7 @@ mod shots_tests {
             .add_folder(&photos)
             .unwrap();
         let library = crate::app::library::Library::load(&catalog, ctx.clone()).unwrap();
-        e.library = Some(Box::new(library));
+        e.set_library(library);
         e.onboarding.visible = false;
         e.file_ops.import_settings.source = Some(dir.join("DCIM"));
         e.request_import();

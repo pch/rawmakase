@@ -380,6 +380,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         };
         let stop = std::sync::atomic::AtomicBool::new(true);
         let built = file(&reduced, &reduced.metadata, b"", Cancel::new(&stop));
@@ -447,6 +448,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         };
         assert!(
             samples(&reduced, [1.; 3]) == codes,

@@ -1,32 +1,11 @@
 //! Lightroom's Snapshots panel: named states of the open photo's edit, listed
 //! alphabetically. + saves the current state and starts naming it; clicking one
 //! applies it as a History step; its menu updates, renames or deletes it.
+use crate::app::develop::document::{SnapshotRenameFocus as Focus, SnapshotRenaming as Renaming};
 use crate::app::ui::design::{Tone, radius, text};
 use crate::app::{Editor, history::Step, ui::theme};
 use crate::catalog::{Snapshot, SnapshotSettings};
 use eframe::egui::{self, Sense, Vec2};
-
-/// The open photo's snapshots, and the one being named.
-#[derive(Default)]
-pub(in crate::app) struct Snapshots {
-    pub(in crate::app) list: Vec<Snapshot>,
-    renaming: Option<Renaming>,
-}
-
-/// A snapshot's name as it is being typed.
-struct Renaming {
-    id: i64,
-    name: String,
-    /// The field takes the keyboard once, when renaming starts.
-    focus: Focus,
-}
-
-/// Whether the rename field still has to take the keyboard.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Focus {
-    Pending,
-    Taken,
-}
 
 /// What the panel asked for this frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,21 +23,21 @@ enum SnapshotAction {
 impl Editor {
     /// Reads the open catalog photo's snapshots.
     pub(in crate::app) fn load_snapshots(&mut self) {
-        let list = match (&self.library, self.document.catalog_photo) {
+        let list = match (&self.core.library, self.core.document.catalog_photo) {
             (Some(l), Some(photo)) => l.session.catalog().snapshots(photo).unwrap_or_default(),
             _ => Vec::new(),
         };
-        self.document.snapshots.list = list;
+        self.core.document.snapshots.list = list;
     }
     /// The Snapshots panel, above History as in Lightroom. Only catalog photos keep
     /// snapshots.
     pub(in crate::app) fn snapshots_section(&mut self, ui: &mut egui::Ui) {
-        if self.document.metadata.is_none() || self.document.catalog_photo.is_none() {
+        if self.core.document.metadata.is_none() || self.core.document.catalog_photo.is_none() {
             return;
         }
         // A rename committed by clicking another snapshot comes first, then the click.
         let mut actions = Vec::new();
-        let panel = &mut self.document.snapshots;
+        let panel = &mut self.core.document.snapshots;
         // A snapshot started from the keyboard opens the panel to be named.
         if panel
             .renaming
@@ -139,12 +118,12 @@ impl Editor {
     /// keys do.
     pub(in crate::app) fn new_snapshot(&mut self) {
         use crate::app::shell::panels::{DevelopTab, PanelChange, WorkspacePanel};
-        if self.document.metadata.is_none() || self.document.catalog_photo.is_none() {
+        if self.core.document.metadata.is_none() || self.core.document.catalog_photo.is_none() {
             return;
         }
-        self.lights = crate::app::shell::lights::Lights::On;
-        if self.chrome.hidden(self.module) {
-            let view = self.chrome.show();
+        self.core.lights = crate::app::shell::lights::Lights::On;
+        if self.core.chrome.hidden(self.core.module) {
+            let view = self.core.chrome.show();
             self.chrome_view(view);
         }
         if !self.panel_shown(WorkspacePanel::Right) {
@@ -155,16 +134,18 @@ impl Editor {
         self.snapshot_action(SnapshotAction::New);
     }
     fn snapshot_action(&mut self, action: SnapshotAction) {
-        let (Some(library), Some(photo)) = (&mut self.library, self.document.catalog_photo) else {
+        let (Some(library), Some(photo)) =
+            (&mut self.core.library, self.core.document.catalog_photo)
+        else {
             return;
         };
         let session = &mut library.session;
-        let recipe = self.document.edit.recipe();
+        let recipe = self.core.document.edit.recipe();
         let result = match &action {
             SnapshotAction::New => {
-                let name = format!("Snapshot {}", self.document.snapshots.list.len() + 1);
+                let name = format!("Snapshot {}", self.core.document.snapshots.list.len() + 1);
                 session.add_snapshot(photo, &name, recipe).map(|id| {
-                    self.document.snapshots.renaming = Some(Renaming {
+                    self.core.document.snapshots.renaming = Some(Renaming {
                         id,
                         name,
                         focus: Focus::Pending,
@@ -177,7 +158,7 @@ impl Editor {
                     .snapshot(*id)
                     .map(|s| s.name.clone())
                     .unwrap_or_default();
-                self.document.snapshots.renaming = Some(Renaming {
+                self.core.document.snapshots.renaming = Some(Renaming {
                     id: *id,
                     name,
                     focus: Focus::Pending,
@@ -185,7 +166,7 @@ impl Editor {
                 Ok(())
             }
             SnapshotAction::Rename(id, name) => {
-                self.document.snapshots.renaming = None;
+                self.core.document.snapshots.renaming = None;
                 // An emptied name keeps the old one.
                 match name.trim() {
                     "" => Ok(()),
@@ -205,21 +186,28 @@ impl Editor {
             }
         };
         if let Err(e) = result {
-            self.messages.fail(format!("Snapshot not saved: {e:#}"));
+            self.core
+                .messages
+                .fail(format!("Snapshot not saved: {e:#}"));
         }
         self.load_snapshots();
     }
     /// Saves a name still being typed, before the photo is left.
     pub(in crate::app) fn commit_snapshot_rename(&mut self) {
-        if let Some(renaming) = self.document.snapshots.renaming.take() {
+        if let Some(renaming) = self.core.document.snapshots.renaming.take() {
             self.snapshot_action(SnapshotAction::Rename(renaming.id, renaming.name));
         }
     }
     fn snapshot(&self, id: i64) -> Option<&Snapshot> {
-        self.document.snapshots.list.iter().find(|s| s.id == id)
+        self.core
+            .document
+            .snapshots
+            .list
+            .iter()
+            .find(|s| s.id == id)
     }
     /// Applies a snapshot as one History step, as Lightroom does.
-    fn apply_snapshot(&mut self, id: i64) {
+    pub(in crate::app) fn apply_snapshot(&mut self, id: i64) {
         let Some(name) = self.snapshot(id).map(|s| s.name.clone()) else {
             return;
         };
@@ -227,13 +215,7 @@ impl Editor {
             return;
         };
         // Already the edit: nothing to record.
-        if self
-            .document
-            .edit
-            .replace_as_step(recipe, Some(Step::new(format!("Snapshot: {name}"), "")))
-        {
-            self.ensure_analysis();
-        }
+        self.replace_edit(recipe, Some(Step::new(format!("Snapshot: {name}"), "")));
     }
     /// A snapshot's settings for this photo; one from Lightroom is converted, and
     /// what it could not render is said in the top bar.
@@ -242,25 +224,29 @@ impl Editor {
         let recipe = match snapshot.settings {
             SnapshotSettings::Recipe(recipe) => *recipe,
             SnapshotSettings::Lightroom(text) => {
-                let m = self.document.metadata.as_ref()?;
+                let m = self.core.document.metadata.as_ref()?;
                 match crate::lr_develop::convert_develop(
                     &text,
                     m,
-                    &self.document.profiles,
-                    self.document
+                    &self.core.document.profiles,
+                    self.core
+                        .document
                         .measures()
                         .as_ref()
                         .map(|m| m as &dyn crate::xmp::PhotoMeasures),
                 ) {
                     Ok((recipe, skipped)) => {
                         if !skipped.is_empty() {
-                            self.messages
+                            self.core
+                                .messages
                                 .warn(format!("Snapshot · not rendered: {}", skipped.join(", ")));
                         }
                         recipe
                     }
                     Err(e) => {
-                        self.messages.fail(format!("Snapshot not applied: {e:#}"));
+                        self.core
+                            .messages
+                            .fail(format!("Snapshot not applied: {e:#}"));
                         return None;
                     }
                 }
@@ -315,35 +301,35 @@ mod tests {
             None,
         );
         let library = crate::app::library::Library::load(&path, ctx.clone())?;
-        e.document.catalog_photo = Some(library.session.photos()[0].id);
-        e.library = Some(Box::new(library));
-        e.document.metadata = Some(Default::default());
-        e.document.edit.setup_mut().exposure = 0.8;
+        e.core.document.catalog_photo = Some(library.session.photos()[0].id);
+        e.set_library(library);
+        e.core.document.metadata = Some(Default::default());
+        e.core.document.edit.setup_mut().exposure = 0.8;
         // + saves the edit as it is and starts naming it.
         e.snapshot_action(SnapshotAction::New);
-        let id = e.document.snapshots.list[0].id;
-        assert_eq!(e.document.snapshots.list[0].name, "Snapshot 1");
+        let id = e.core.document.snapshots.list[0].id;
+        assert_eq!(e.core.document.snapshots.list[0].name, "Snapshot 1");
         e.snapshot_action(SnapshotAction::Rename(id, "Bright".into()));
-        assert_eq!(e.document.snapshots.list[0].name, "Bright");
+        assert_eq!(e.core.document.snapshots.list[0].name, "Bright");
         // An emptied name keeps the old one.
         e.snapshot_action(SnapshotAction::Rename(id, "  ".into()));
-        assert_eq!(e.document.snapshots.list[0].name, "Bright");
+        assert_eq!(e.core.document.snapshots.list[0].name, "Bright");
         // Applying it is one History step, which Undo takes back.
-        e.document.edit.replace(Recipe::default());
+        e.core.document.edit.replace(Recipe::default());
         e.snapshot_action(SnapshotAction::Apply(id));
-        assert_eq!(e.document.edit.recipe().exposure, 0.8);
-        let (steps, _) = e.document.edit.history().steps();
+        assert_eq!(e.core.document.edit.recipe().exposure, 0.8);
+        let (steps, _) = e.core.document.edit.history().steps();
         assert_eq!(steps.last().unwrap().name, "Snapshot: Bright");
         // Update with Current Settings, then Delete.
-        e.document.edit.setup_mut().exposure = -0.5;
+        e.core.document.edit.setup_mut().exposure = -0.5;
         e.snapshot_action(SnapshotAction::Update(id));
-        e.document.edit.replace(Recipe::default());
+        e.core.document.edit.replace(Recipe::default());
         e.snapshot_action(SnapshotAction::Apply(id));
-        assert_eq!(e.document.edit.recipe().exposure, -0.5);
+        assert_eq!(e.core.document.edit.recipe().exposure, -0.5);
         e.snapshot_action(SnapshotAction::Delete(id));
-        assert!(e.document.snapshots.list.is_empty());
+        assert!(e.core.document.snapshots.list.is_empty());
         // Typing a name and pressing Return in the panel names the new snapshot.
-        e.module = Module::Develop;
+        e.core.module = Module::Develop;
         e.set_develop_tab(crate::app::shell::panels::DevelopTab::History);
         e.snapshot_action(SnapshotAction::New);
         let mut frame = |events: Vec<egui::Event>| {
@@ -374,16 +360,20 @@ mod tests {
             key(egui::Key::Enter, false),
         ]);
         frame(vec![]);
-        assert!(e.document.snapshots.renaming.is_none());
-        assert_eq!(e.document.snapshots.list[0].name, "Snapshot 1 warm");
+        assert!(e.core.document.snapshots.renaming.is_none());
+        assert_eq!(e.core.document.snapshots.list[0].name, "Snapshot 1 warm");
         // A name still being typed is kept when the photo is left.
-        e.snapshot_action(SnapshotAction::StartRename(e.document.snapshots.list[0].id));
-        e.document.snapshots.renaming.as_mut().unwrap().name = "Kept".into();
+        e.snapshot_action(SnapshotAction::StartRename(
+            e.core.document.snapshots.list[0].id,
+        ));
+        e.core.document.snapshots.renaming.as_mut().unwrap().name = "Kept".into();
         e.commit_snapshot_rename();
-        assert_eq!(e.document.snapshots.list[0].name, "Kept");
+        assert_eq!(e.core.document.snapshots.list[0].name, "Kept");
         // One being typed goes on while a tool's drawer opens: History stays.
-        e.snapshot_action(SnapshotAction::StartRename(e.document.snapshots.list[0].id));
-        e.document.snapshots.renaming.as_mut().unwrap().name = "Before crop".into();
+        e.snapshot_action(SnapshotAction::StartRename(
+            e.core.document.snapshots.list[0].id,
+        ));
+        e.core.document.snapshots.renaming.as_mut().unwrap().name = "Before crop".into();
         e.view.set_tool(crate::app::develop::state::Tool::Crop);
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -397,7 +387,8 @@ mod tests {
         );
         output.textures_delta.clear();
         assert_eq!(
-            e.document
+            e.core
+                .document
                 .snapshots
                 .renaming
                 .as_ref()

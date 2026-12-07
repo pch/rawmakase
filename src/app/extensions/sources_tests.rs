@@ -92,8 +92,8 @@ fn fixture() -> Fixture {
     let library = crate::app::library::Library::load(&catalog, ctx).unwrap();
     let a = &library.session.photos()[0];
     let photo = (a.id, a.path.clone());
-    editor.library = Some(Box::new(library));
-    editor.module = Module::Library;
+    editor.set_library(library);
+    editor.core.module = Module::Library;
     editor.onboarding.visible = false;
     let folder = dir.path().join("sources");
     std::fs::create_dir(&folder).unwrap();
@@ -104,9 +104,9 @@ fn fixture() -> Fixture {
     .unwrap();
     let data = dir.path().join("data");
     Store::new(&data).add_developer(&folder).unwrap();
-    editor.extensions = Host::start_for_tests(&data, program(), Duration::from_secs(30));
+    editor.core.extensions = Host::start_for_tests(&data, program(), Duration::from_secs(30));
     assert!(
-        editor.extensions.get(ID).is_some(),
+        editor.core.extensions.get(ID).is_some(),
         "the extension is loaded"
     );
     Fixture {
@@ -157,9 +157,9 @@ fn hear(e: &mut Editor, text: &str) {
 /// Turns the source on for the open catalog once the program runs.
 fn turn_on(e: &mut Editor) {
     pump(e, "the program", |e, _| {
-        e.extensions.get(ID).unwrap().running()
+        e.core.extensions.get(ID).unwrap().running()
     });
-    e.extensions.set_source_on(ID, "drop", true).unwrap();
+    e.core.extensions.set_source_on(ID, "drop", true).unwrap();
 }
 
 /// Asks the program to report `files` from the captures folder (in `scope`
@@ -201,14 +201,14 @@ fn a_source_turned_on_for_the_catalog_adds_what_it_reports_in_its_scope() {
     // Off until turned on for this catalog: the program runs, and no scope
     // starts.
     let outcomes = pump(&mut f.editor, "the program", |e, _| {
-        e.extensions.get(ID).unwrap().running()
+        e.core.extensions.get(ID).unwrap().running()
     });
     assert!(
         !outcomes
             .iter()
             .any(|o| matches!(o, Outcome::Message { .. }))
     );
-    assert_eq!(f.editor.extensions.source_on(ID, "drop"), Some(false));
+    assert_eq!(f.editor.core.extensions.source_on(ID, "drop"), Some(false));
     turn_on(&mut f.editor);
     hear(&mut f.editor, "started 1 test");
     let state = State::read(&f.data).unwrap();
@@ -242,15 +242,28 @@ fn a_source_turned_on_for_the_catalog_adds_what_it_reports_in_its_scope() {
         json!([{"path": missing, "reason": "not_found"},
                {"path": outside, "reason": "outside_folder"}])
     );
-    let library = f.editor.library.as_ref().unwrap();
+    let library = f.editor.core.library.as_ref().unwrap();
     assert!(library.session.previous_import().contains(&c_id));
     assert!(library.session.previous_import().contains(&d_id));
-    assert!(!f.editor.activity.is_busy(), "the catalog is free again");
+    assert!(
+        !f.editor.core.activity.is_busy(),
+        "the catalog is free again"
+    );
     // Reported again, as after a reconnection: nothing is added twice.
     let again = report(&mut f, std::slice::from_ref(&c), false, None);
     assert_eq!(again["added"], json!(0));
     assert_eq!(again["photos"], json!([{"path": c, "photo": c_id.0}]));
-    assert_eq!(f.editor.library.as_ref().unwrap().session.photos().len(), 3);
+    assert_eq!(
+        f.editor
+            .core
+            .library
+            .as_ref()
+            .unwrap()
+            .session
+            .photos()
+            .len(),
+        3
+    );
 }
 
 #[test]
@@ -260,17 +273,17 @@ fn a_report_leaves_the_photo_open_in_develop_as_it_was_until_one_asks_to_be_show
     hear(&mut f.editor, "started 1 test");
     let e = &mut f.editor;
     let ctx = e.context.clone();
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     e.open_raw(f.photo.1.clone(), Some(f.photo.0));
     let until = Instant::now() + Duration::from_secs(30);
-    while e.document.loading() || e.document.full().is_none() {
+    while e.core.document.loading() || e.core.document.full().is_none() {
         assert!(Instant::now() < until, "the photo never opened");
         e.events(&ctx);
         std::thread::sleep(Duration::from_millis(5));
     }
-    let old = e.document.edit.replace(crate::model::recipe::Recipe {
+    let old = e.core.document.edit.replace(crate::model::recipe::Recipe {
         exposure: 0.4,
-        ..e.document.edit.recipe().clone()
+        ..e.core.document.edit.recipe().clone()
     });
     e.commit_edit(old, None);
     let c = f.captures.join("c.png");
@@ -278,8 +291,8 @@ fn a_report_leaves_the_photo_open_in_develop_as_it_was_until_one_asks_to_be_show
     let reply = report(&mut f, std::slice::from_ref(&c), false, None);
     assert_eq!(reply["added"], json!(1), "{reply}");
     let e = &f.editor;
-    assert_eq!(e.document.catalog_photo, Some(f.photo.0), "still open");
-    assert!((e.document.edit.recipe().exposure - 0.4).abs() < 1e-6);
+    assert_eq!(e.core.document.catalog_photo, Some(f.photo.0), "still open");
+    assert!((e.core.document.edit.recipe().exposure - 0.4).abs() < 1e-6);
     assert!(photo_at(e, &c).is_some());
     // Shown, as a tethered capture is: Develop saves its edit and opens it.
     let d = f.captures.join("d.png");
@@ -288,9 +301,9 @@ fn a_report_leaves_the_photo_open_in_develop_as_it_was_until_one_asks_to_be_show
     assert_eq!(reply["added"], json!(1), "{reply}");
     let d_id = photo_at(&f.editor, &d).unwrap();
     pump(&mut f.editor, "d to open", |e, _| {
-        e.document.catalog_photo == Some(d_id)
+        e.core.document.catalog_photo == Some(d_id)
     });
-    let library = f.editor.library.as_ref().unwrap();
+    let library = f.editor.core.library.as_ref().unwrap();
     let saved = library
         .session
         .catalog()
@@ -309,9 +322,9 @@ fn a_shown_report_selects_its_photo_in_the_library() {
     picture(&c, 120);
     report(&mut f, std::slice::from_ref(&c), true, None);
     let c_id = photo_at(&f.editor, &c).unwrap();
-    let library = f.editor.library.as_ref().unwrap();
+    let library = f.editor.core.library.as_ref().unwrap();
     assert_eq!(library.selected_photos(), [c_id]);
-    assert_eq!(f.editor.module, Module::Library);
+    assert_eq!(f.editor.core.module, Module::Library);
     // A file the catalog had is listed, but only the one added is shown,
     // wherever it is in the report.
     let d = f.captures.join("d.png");
@@ -320,12 +333,18 @@ fn a_shown_report_selects_its_photo_in_the_library() {
     assert_eq!(reply["added"], json!(1), "{reply}");
     assert_eq!(reply["photos"].as_array().unwrap().len(), 2, "{reply}");
     let d_id = photo_at(&f.editor, &d).unwrap();
-    assert_eq!(f.editor.library.as_ref().unwrap().selected_photos(), [d_id]);
+    assert_eq!(
+        f.editor.core.library.as_ref().unwrap().selected_photos(),
+        [d_id]
+    );
     // A report adding nothing, a source reporting again after it
     // reconnected, leaves the selection alone.
     let reply = report(&mut f, std::slice::from_ref(&c), true, None);
     assert_eq!(reply["added"], json!(0), "{reply}");
-    assert_eq!(f.editor.library.as_ref().unwrap().selected_photos(), [d_id]);
+    assert_eq!(
+        f.editor.core.library.as_ref().unwrap().selected_photos(),
+        [d_id]
+    );
 }
 
 #[test]
@@ -333,14 +352,14 @@ fn a_copy_name_being_typed_is_saved_before_a_report_reads_the_catalog_again() {
     let mut f = fixture();
     turn_on(&mut f.editor);
     hear(&mut f.editor, "started 1 test");
-    let library = f.editor.library.as_mut().unwrap();
+    let mut library = f.editor.library_host().unwrap();
     let copy = library.create_virtual_copy(f.photo.0).unwrap().value;
     library.set_copy_name_draft(copy, "Typed name");
     let c = f.captures.join("c.png");
     picture(&c, 120);
     let reply = report(&mut f, std::slice::from_ref(&c), false, None);
     assert_eq!(reply["added"], json!(1), "{reply}");
-    let library = f.editor.library.as_ref().unwrap();
+    let library = f.editor.library_host_ref().unwrap();
     assert!(photo_at(&f.editor, &c).is_some(), "the new photo is shown");
     assert_eq!(library.photo(copy).unwrap().copy_name, "Typed name");
     assert!(!library.has_drafts());
@@ -351,7 +370,7 @@ fn a_keyword_being_typed_stays_through_a_report() {
     let mut f = fixture();
     turn_on(&mut f.editor);
     hear(&mut f.editor, "started 1 test");
-    let library = f.editor.library.as_mut().unwrap();
+    let mut library = f.editor.library_host().unwrap();
     library.show(f.photo.0);
     library.type_keyword_for_tests("Studio");
     let c = f.captures.join("c.png");
@@ -359,7 +378,7 @@ fn a_keyword_being_typed_stays_through_a_report() {
     let reply = report(&mut f, std::slice::from_ref(&c), false, None);
     assert_eq!(reply["added"], json!(1), "{reply}");
     assert!(photo_at(&f.editor, &c).is_some(), "the new photo is shown");
-    let library = f.editor.library.as_mut().unwrap();
+    let mut library = f.editor.library_host().unwrap();
     assert_eq!(library.selected_photos(), [f.photo.0]);
     assert_eq!(library.keyword_entry_for_tests(), "Studio");
     // Shown, the new photo takes the selection: what was typed for the
@@ -367,7 +386,7 @@ fn a_keyword_being_typed_stays_through_a_report() {
     let d = f.captures.join("d.png");
     picture(&d, 180);
     report(&mut f, std::slice::from_ref(&d), true, None);
-    let library = f.editor.library.as_mut().unwrap();
+    let mut library = f.editor.library_host().unwrap();
     assert_eq!(library.keyword_entry_for_tests(), "");
 }
 
@@ -377,6 +396,7 @@ fn a_scope_stops_when_its_source_is_turned_off_or_its_catalog_closes() {
     turn_on(&mut f.editor);
     hear(&mut f.editor, "started 1 test");
     f.editor
+        .core
         .extensions
         .set_source_on(ID, "drop", false)
         .unwrap();
@@ -387,10 +407,14 @@ fn a_scope_stops_when_its_source_is_turned_off_or_its_catalog_closes() {
     assert_eq!(reply, json!({"error": "not_admitted"}));
     assert!(photo_at(&f.editor, &c).is_none());
     // On again: a scope of its own, never one used before.
-    f.editor.extensions.set_source_on(ID, "drop", true).unwrap();
+    f.editor
+        .core
+        .extensions
+        .set_source_on(ID, "drop", true)
+        .unwrap();
     hear(&mut f.editor, "started 2 test");
     // The catalog closes: its scope stops, and its reports are refused.
-    f.editor.library = None;
+    f.editor.core.library = None;
     hear(&mut f.editor, "stopped 2");
     let reply = report(&mut f, std::slice::from_ref(&c), false, Some(2));
     assert_eq!(reply, json!({"error": "not_admitted"}));
@@ -401,7 +425,7 @@ fn a_report_while_other_work_holds_the_catalog_is_added_once_it_is_free() {
     let mut f = fixture();
     turn_on(&mut f.editor);
     hear(&mut f.editor, "started 1 test");
-    assert!(f.editor.activity.begin_dialog());
+    assert!(f.editor.core.activity.begin_dialog());
     let c = f.captures.join("c.png");
     picture(&c, 120);
     ask(&f, std::slice::from_ref(&c), false, None);
@@ -409,7 +433,7 @@ fn a_report_while_other_work_holds_the_catalog_is_added_once_it_is_free() {
     pump(&mut f.editor, "a while", |_, _| Instant::now() >= until);
     assert!(!f.folder.join("reported.json").exists(), "it waits");
     assert!(photo_at(&f.editor, &c).is_none());
-    f.editor.activity.finish_dialog();
+    f.editor.core.activity.finish_dialog();
     let reply = answered(&mut f);
     assert_eq!(reply["added"], json!(1), "{reply}");
 }
@@ -429,20 +453,23 @@ fn a_report_withdrawn_before_its_write_adds_nothing() {
     picture(&c, 120);
     ask(&f, std::slice::from_ref(&c), false, None);
     pump(&mut f.editor, "the report's worker", |e, _| {
-        e.extensions.proposing()
+        e.core.extensions.proposing()
     });
     barrier.wait();
     // Its scope stops while the worker is held, its files read and nothing
     // written yet: the program is answered at once, and the worker, let go,
     // writes nothing.
     f.editor
+        .core
         .extensions
         .set_source_on(ID, "drop", false)
         .unwrap();
     let reply = answered(&mut f);
     assert_eq!(reply, json!({"error": "not_admitted"}));
     barrier.wait();
-    pump(&mut f.editor, "the worker", |e, _| !e.activity.is_busy());
+    pump(&mut f.editor, "the worker", |e, _| {
+        !e.core.activity.is_busy()
+    });
     assert!(photo_at(&f.editor, &c).is_none());
     let catalog =
         crate::catalog::Catalog::open(crate::catalog::CatalogLocation::File(f.catalog.clone()))

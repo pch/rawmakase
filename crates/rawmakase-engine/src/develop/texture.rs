@@ -188,6 +188,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         };
         let out = TextureDetail::of(&im, 1., Cancel::NEVER)
             .unwrap()
@@ -246,6 +247,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         };
         let cancel = AtomicBool::new(false);
         let draft = TextureDetail::of(&image(2 * w), 1., Cancel::new(&cancel)).unwrap();
@@ -276,6 +278,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         };
         let detail = TextureDetail::of(&im, 1., Cancel::NEVER).unwrap();
         for amount in [-1., 1.] {

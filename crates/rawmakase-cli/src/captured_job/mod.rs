@@ -607,6 +607,12 @@ fn predicts_ai_denoise(base_recipe: Option<&Recipe>, xmp: Option<&CapturedXmp>) 
     }
 }
 
+/// Whether `base_recipe` heals a film scan's dust from its infrared plane. An XMP
+/// never carries Infrared Dust Removal, and applying one keeps the base recipe's.
+fn heals_infrared_dust(base_recipe: Option<&Recipe>) -> bool {
+    base_recipe.is_some_and(|r| r.infrared_dust.enabled)
+}
+
 /// Checks that `recipe` references no raster mask bitmaps and no generated
 /// retouch patches (neither of which a headless job carries).
 pub fn validate_no_uncarried_mask_assets(recipe: &Recipe) -> Result<(), CaptureError> {
@@ -707,6 +713,7 @@ pub fn capture_job(
             format: output.format,
             hdr: output.settings.hdr,
             ai_denoise: ai_denoise.is_some(),
+            infrared_dust: heals_infrared_dust(edit.base_recipe.as_deref()),
         }),
         CapturedSource::S3 {
             content_length,
@@ -719,6 +726,7 @@ pub fn capture_job(
             output.format,
             output.settings.hdr,
             ai_denoise.is_some(),
+            heals_infrared_dust(edit.base_recipe.as_deref()),
         ),
     };
     ctx.memory
@@ -1839,6 +1847,7 @@ fn render_to_staged_file(
             format: job.output.format,
             hdr: job.output.settings.hdr,
             ai_denoise: job.ai_denoise.is_some(),
+            infrared_dust: heals_infrared_dust(job.edit.base_recipe.as_deref()),
         });
         reservation.adjust(exact, cancel).map_err(|e| match e {
             ReserveError::Cancelled => RenderPhaseError::Cancelled,
@@ -1919,6 +1928,7 @@ fn render_to_staged_file(
             format: job.output.format,
             hdr: job.output.settings.hdr,
             ai_denoise: true,
+            infrared_dust: false,
         });
         reservation.adjust(exact, cancel).map_err(|e| match e {
             ReserveError::Cancelled => RenderPhaseError::Cancelled,

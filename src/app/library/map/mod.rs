@@ -3,8 +3,8 @@
 //! until the user turns it on there, as each tile asked for tells the server
 //! roughly where the photos are. Fetching is in [`fetch`], the map's
 //! geometry in [`tiles`].
-mod fetch;
-pub(in crate::app) mod tiles;
+use rawmakase_app::app::library::map::fetch;
+pub(in crate::app) use rawmakase_app::app::library::map::tiles;
 
 use crate::app::ui::design::{Tone, radius, size, space, text};
 use crate::app::ui::theme;
@@ -182,7 +182,9 @@ impl Map {
             match done.image {
                 Ok(image) => {
                     let name = format!("map-{}-{}-{}", done.tile.z, done.tile.x, done.tile.y);
-                    let texture = ctx.load_texture(name, image, egui::TextureOptions::LINEAR);
+                    let color =
+                        egui::ColorImage::from_rgba_unmultiplied(image.size(), image.pixels());
+                    let texture = ctx.load_texture(name, color, egui::TextureOptions::LINEAR);
                     self.failed.remove(&done.tile);
                     if self.textures.insert(done.tile, texture).is_none() {
                         self.order.push_back(done.tile);

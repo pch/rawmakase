@@ -3,6 +3,7 @@
 //! Photo menu). It shows what Camera Look
 //! (fitted) and the Library's first preview start from: unedited, uncropped, fitted
 //! to the window. Read once per photo, off the UI thread, when first asked for.
+use crate::app::develop::document::{CAMERA_THUMBNAIL_LABEL as LABEL, CameraThumbnail};
 use crate::app::ui::design::{Tone, text};
 use crate::app::ui::theme;
 use crate::app::{Editor, develop::before_after::Compare, worker::Event};
@@ -12,44 +13,35 @@ use std::path::{Path, PathBuf};
 /// The longest edge kept: some cameras embed a 60 MP JPEG.
 const MAX_EDGE: u32 = 4096;
 
-/// The view's label over the photo, without a named look.
-const LABEL: &str = "Camera thumbnail: embedded JPEG, no edits";
-
-/// A read thumbnail. It keeps the sRGB image: the texture follows the monitor's
-/// profile, which can change while the view is open.
-pub(in crate::app) struct Thumbnail {
-    srgb: image::RgbImage,
-    look: Option<String>,
+/// Uploaded `egui` texture cache for [`CameraThumbnail`], tracking the monitor
+/// profile it was converted for and the load/task generation it belongs to.
+pub(in crate::app) struct ThumbnailTexture {
+    load_id: u64,
+    generation: u64,
     monitor: Option<PathBuf>,
     texture: egui::TextureHandle,
 }
-impl Thumbnail {
+impl ThumbnailTexture {
     fn new(
         ctx: &egui::Context,
-        srgb: image::RgbImage,
-        look: Option<String>,
+        load_id: u64,
+        generation: u64,
+        srgb: &image::RgbImage,
         monitor: Option<PathBuf>,
     ) -> Self {
-        let texture = upload(ctx, &srgb, monitor.as_deref());
+        let texture = upload(ctx, srgb, monitor.as_deref());
         Self {
-            srgb,
-            look,
+            load_id,
+            generation,
             monitor,
             texture,
         }
     }
     /// Converts again when the monitor's profile is not the one it was shown for.
-    fn follow(&mut self, ctx: &egui::Context, monitor: Option<PathBuf>) {
+    fn follow(&mut self, ctx: &egui::Context, srgb: &image::RgbImage, monitor: Option<PathBuf>) {
         if self.monitor != monitor {
-            self.texture = upload(ctx, &self.srgb, monitor.as_deref());
+            self.texture = upload(ctx, srgb, monitor.as_deref());
             self.monitor = monitor;
-        }
-    }
-    /// The view's label over the photo.
-    fn label(&self) -> String {
-        match &self.look {
-            Some(look) => format!("Camera thumbnail: {look}, embedded JPEG, no edits"),
-            None => LABEL.to_owned(),
         }
     }
 }
@@ -104,21 +96,21 @@ fn bounded(im: image::RgbImage) -> image::RgbImage {
 impl Editor {
     /// Reads the open photo's camera thumbnail unless it was, or is being, read.
     pub(in crate::app) fn start_camera_thumbnail(&mut self) {
-        if self.document.camera_thumbnail.is_some()
-            || self.document.camera_thumbnail_task.is_running()
+        if self.core.document.camera_thumbnail.is_some()
+            || self.core.document.camera_thumbnail_task.is_running()
         {
             return;
         }
-        let Some(path) = self.document.path.clone() else {
-            self.document.camera_thumbnail = Some(Err("no photo is open".into()));
+        let Some(path) = self.core.document.path.clone() else {
+            self.core.document.camera_thumbnail = Some(Err("no photo is open".into()));
             return;
         };
-        let (generation, _) = self.document.camera_thumbnail_task.start();
-        let id = self.document.load_id();
+        let (generation, _) = self.core.document.camera_thumbnail_task.start();
+        let id = self.core.document.load_id();
         let lenses = self.core.libraries.lenses.clone();
         crate::app::task::spawn(
-            self.tx.clone(),
-            self.context.clone(),
+            self.core.tx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = crate::camera_look::preview_srgb(&path, &lenses)
                     .map(|mut preview| {
@@ -144,34 +136,52 @@ impl Editor {
 
     pub(in crate::app) fn camera_thumbnail_ready(
         &mut self,
-        ctx: &egui::Context,
         generation: u64,
         result: Result<crate::camera_look::CameraPreview, String>,
     ) {
-        if generation != self.document.camera_thumbnail_task.id() {
+        if generation != self.core.document.camera_thumbnail_task.id() {
             return;
         }
-        self.document.camera_thumbnail_task.finish(generation);
-        let monitor = self.view.display_profile();
-        self.document.camera_thumbnail =
-            Some(result.map(|preview| Thumbnail::new(ctx, preview.image, preview.look, monitor)));
+        self.core.document.camera_thumbnail_task.finish(generation);
+        self.preview.camera_thumbnail_texture = None;
+        self.core.document.camera_thumbnail = Some(result.map(|preview| CameraThumbnail {
+            srgb: preview.image,
+            look: preview.look,
+        }));
     }
 
     /// The view: the thumbnail, or that it is being read, or why there is none.
     pub(in crate::app) fn camera_thumbnail_ui(&mut self, ui: &egui::Ui, area: Rect) {
         let monitor = self.view.display_profile();
         let photo = self
+            .core
             .document
             .full()
             .map(|im| crate::model::image_frame::ImageFrame::new(im).size());
+        let load_id = self.core.document.load_id();
+        let generation = self.core.document.camera_thumbnail_task.id();
         let mut label = LABEL.to_owned();
         // Where the thumbnail is drawn, for its caption: the whole view until it is.
         let mut drawn = area;
-        match &mut self.document.camera_thumbnail {
+        match &self.core.document.camera_thumbnail {
             Some(Ok(thumbnail)) => {
-                thumbnail.follow(ui.ctx(), monitor);
+                let cached = match &mut self.preview.camera_thumbnail_texture {
+                    Some(existing)
+                        if existing.load_id == load_id && existing.generation == generation =>
+                    {
+                        existing.follow(ui.ctx(), &thumbnail.srgb, monitor);
+                        existing
+                    }
+                    slot => slot.insert(ThumbnailTexture::new(
+                        ui.ctx(),
+                        load_id,
+                        generation,
+                        &thumbnail.srgb,
+                        monitor,
+                    )),
+                };
                 label = thumbnail.label();
-                let texture = &thumbnail.texture;
+                let texture = &cached.texture;
                 let size = drawn_size(texture.size_vec2(), photo);
                 let k = (area.width() / size.x).min(area.height() / size.y);
                 let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
@@ -181,6 +191,7 @@ impl Editor {
                 drawn = rect;
             }
             state => {
+                self.preview.camera_thumbnail_texture = None;
                 crate::app::shell::lights::light(ui.ctx(), area);
                 let message = match state {
                     Some(Err(why)) => format!("No camera thumbnail: {why}"),
@@ -239,7 +250,7 @@ mod tests {
         assert!(e.view.compare.before_only(), "the panels are disabled");
         assert_eq!(
             e.effective_recipe(),
-            *e.document.edit.recipe(),
+            *e.core.document.edit.recipe(),
             "the photo is still the edit, not Before"
         );
         assert!(!e.two_up());
@@ -255,52 +266,56 @@ mod tests {
         let ctx = egui::Context::default();
         let mut e = editor(&ctx);
         e.toggle_camera_thumbnail();
-        assert!(matches!(&e.document.camera_thumbnail, Some(Err(_))));
+        assert!(matches!(&e.core.document.camera_thumbnail, Some(Err(_))));
     }
 
     #[test]
     fn a_failure_clears_the_task_and_a_stale_result_is_ignored() {
         let ctx = egui::Context::default();
         let mut e = editor(&ctx);
-        let (first, _) = e.document.camera_thumbnail_task.start();
-        let (second, _) = e.document.camera_thumbnail_task.start();
+        let (first, _) = e.core.document.camera_thumbnail_task.start();
+        let (second, _) = e.core.document.camera_thumbnail_task.start();
         let preview = || crate::camera_look::CameraPreview {
             image: image::RgbImage::new(4, 2),
             look: None,
         };
-        e.camera_thumbnail_ready(&ctx, first, Ok(preview()));
-        assert!(e.document.camera_thumbnail.is_none(), "stale");
-        assert!(e.document.camera_thumbnail_task.is_running());
-        e.camera_thumbnail_ready(&ctx, second, Err("no preview".into()));
-        assert!(!e.document.camera_thumbnail_task.is_running());
-        assert!(matches!(&e.document.camera_thumbnail, Some(Err(w)) if w == "no preview"));
+        e.camera_thumbnail_ready(first, Ok(preview()));
+        assert!(e.core.document.camera_thumbnail.is_none(), "stale");
+        assert!(e.core.document.camera_thumbnail_task.is_running());
+        e.camera_thumbnail_ready(second, Err("no preview".into()));
+        assert!(!e.core.document.camera_thumbnail_task.is_running());
+        assert!(matches!(&e.core.document.camera_thumbnail, Some(Err(w)) if w == "no preview"));
         // Read once: asking again keeps what is known.
         e.start_camera_thumbnail();
-        assert!(!e.document.camera_thumbnail_task.is_running());
+        assert!(!e.core.document.camera_thumbnail_task.is_running());
     }
 
     #[test]
     fn a_read_thumbnail_is_shown_in_the_viewport() {
         let ctx = egui::Context::default();
         let mut e = editor(&ctx);
-        let (generation, _) = e.document.camera_thumbnail_task.start();
+        let (generation, _) = e.core.document.camera_thumbnail_task.start();
         let preview = crate::camera_look::CameraPreview {
             image: image::RgbImage::new(4, 2),
             look: Some("Classic Chrome".into()),
         };
-        e.camera_thumbnail_ready(&ctx, generation, Ok(preview));
+        e.camera_thumbnail_ready(generation, Ok(preview));
         assert_eq!(
-            e.document
+            e.core
+                .document
                 .camera_thumbnail
                 .as_ref()
                 .and_then(|t| t.as_ref().ok())
-                .map(|t| (t.texture.size(), t.label())),
+                .map(|t| (
+                    [t.srgb.width() as usize, t.srgb.height() as usize],
+                    t.label()
+                )),
             Some((
                 [4, 2],
                 "Camera thumbnail: Classic Chrome, embedded JPEG, no edits".to_owned()
             ))
         );
-        e.module = crate::app::Module::Develop;
+        e.core.module = crate::app::Module::Develop;
         e.view.compare = Compare::CameraThumbnail;
         let mut output = ctx.run_ui(Default::default(), |ui| {
             e.viewport_ui(ui);
@@ -313,12 +328,13 @@ mod tests {
     #[test]
     fn the_thumbnail_follows_the_monitor() {
         let ctx = egui::Context::default();
-        let mut t = Thumbnail::new(&ctx, image::RgbImage::new(4, 2), None, None);
+        let srgb = image::RgbImage::new(4, 2);
+        let mut t = ThumbnailTexture::new(&ctx, 1, 1, &srgb, None);
         let before = t.texture.id();
-        t.follow(&ctx, None);
+        t.follow(&ctx, &srgb, None);
         assert_eq!(t.texture.id(), before, "the same monitor keeps the texture");
         let other = PathBuf::from("other.icc");
-        t.follow(&ctx, Some(other.clone()));
+        t.follow(&ctx, &srgb, Some(other.clone()));
         assert_ne!(t.texture.id(), before);
         assert_eq!(t.monitor, Some(other));
     }

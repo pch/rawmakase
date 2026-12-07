@@ -6,7 +6,6 @@
 //! does. Only fields RAWmakase evaluates are offered (`collection_rules::fields`);
 //! a rule it can't evaluate, imported from Lightroom, is shown read-only and
 //! can be removed. Values are kept as Lightroom stores them.
-use super::Library;
 use crate::app::ui::design::{Tone, button, inset, space, text};
 use crate::app::ui::{design, theme, widgets};
 use crate::catalog::{CollectionId, CollectionKind, SmartRules};
@@ -44,11 +43,15 @@ impl SmartEditor {
     }
 }
 
-impl Library {
+impl<
+    C: std::ops::DerefMut<Target = super::LibraryCore>,
+    U: std::ops::DerefMut<Target = super::LibraryUi>,
+> super::LibraryHost<C, U>
+{
     /// Create Smart Collection…: an empty dialog, in the set shown when one is.
     pub(in crate::app) fn new_smart_collection(&mut self) {
         let today = today();
-        self.smart_editor = Some(SmartEditor {
+        self.ui.smart_editor = Some(SmartEditor {
             editing: None,
             name: "Smart Collection".into(),
             inside: false,
@@ -86,7 +89,7 @@ impl Library {
             ),
             None => (Group::new(Combine::Intersect, Vec::new()), None),
         };
-        self.smart_editor = Some(SmartEditor {
+        self.ui.smart_editor = Some(SmartEditor {
             editing: Some(id),
             name: collection.name.clone(),
             inside: collection.parent.is_some(),
@@ -96,12 +99,9 @@ impl Library {
             error: None,
         });
     }
-    pub(in crate::app) fn smart_editor_open(&self) -> bool {
-        self.smart_editor.is_some()
-    }
     /// The dialog, while it is open.
     pub(in crate::app) fn smart_editor_window(&mut self, ctx: &egui::Context) {
-        let Some(mut dialog) = self.smart_editor.take() else {
+        let Some(mut dialog) = self.ui.smart_editor.take() else {
             return;
         };
         let palette = theme::palette(ctx);
@@ -276,7 +276,7 @@ impl Library {
                 Err(e) => dialog.error = Some(format!("{e:#}")),
             }
         }
-        self.smart_editor = Some(dialog);
+        self.ui.smart_editor = Some(dialog);
     }
     /// Creates the smart collection, or saves its new rules (one step for
     /// Undo), and shows it. Creating one is undone with the Collections
@@ -317,13 +317,17 @@ impl Library {
                 id
             }
         };
-        self.sidebar_trees = None;
+        self.ui.sidebar_trees = None;
         self.select_collection(id);
         Ok(())
     }
 }
 
-impl Library {
+impl<
+    C: std::ops::DerefMut<Target = super::LibraryCore>,
+    U: std::ops::DerefMut<Target = super::LibraryUi>,
+> super::LibraryHost<C, U>
+{
     /// Records new rules of smart collection `id` for Undo.
     fn record_smart_rules(
         &mut self,
@@ -334,44 +338,19 @@ impl Library {
     ) {
         let summary = format!("Edit Smart Collection “{}”", name.trim());
         self.messages.note(summary.clone());
-        self.smart_done.push(SmartRulesCommand {
+        let place = self.place();
+        self.changes.smart.push(SmartRulesCommand {
             sequence: crate::app::shell::undo::sequence(),
             collection: id,
             before,
             after,
-            place: self.place(),
+            place,
             summary,
         });
     }
-    /// The rule changes made since the last call, for the undo log.
-    pub(in crate::app) fn take_smart_done(&mut self) -> Vec<SmartRulesCommand> {
-        std::mem::take(&mut self.smart_done)
-    }
-    /// Undo and Redo of a rule change: `rules` back on smart collection `id`.
-    pub(in crate::app) fn put_back_smart_rules(
-        &mut self,
-        id: CollectionId,
-        rules: Option<&SmartRules>,
-    ) -> anyhow::Result<()> {
-        match rules {
-            Some(rules) => self.session.set_smart_rules(id, rules),
-            // An older release's import kept none.
-            None => self.session.clear_smart_rules(id),
-        }
-    }
 }
 
-/// A smart collection's rules changed in Edit Smart Collection, for Undo.
-#[derive(Clone, Debug, PartialEq)]
-pub(in crate::app) struct SmartRulesCommand {
-    /// Orders it among other changes made in the same frame.
-    pub sequence: u64,
-    pub collection: CollectionId,
-    pub before: Option<SmartRules>,
-    pub after: SmartRules,
-    pub place: super::Place,
-    pub summary: String,
-}
+pub(in crate::app) use super::undo_commands::SmartRulesCommand;
 
 /// Today's local date as rules write dates.
 fn today() -> String {
@@ -729,6 +708,14 @@ fn converted(
     }
     if !unit.is_empty() {
         ui.label(unit);
+    }
+}
+
+impl<C: std::ops::Deref<Target = super::LibraryCore>, U: std::ops::Deref<Target = super::LibraryUi>>
+    super::LibraryHost<C, U>
+{
+    pub(in crate::app) fn smart_editor_open(&self) -> bool {
+        self.ui.smart_editor.is_some()
     }
 }
 

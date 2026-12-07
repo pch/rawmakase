@@ -3,9 +3,9 @@
 //! shown, Up makes it the select, Down swaps the two. A click makes a photo
 //! active: rating, flag and label keys go to it, and the panels show it.
 //! Both are shown at the size of their half, with their edits (see `stage`).
+use super::Action;
 use super::grid::filter_caption;
 use super::stage::MARGIN;
-use super::{Action, Library};
 use crate::app::ui::design::{Tone, inset, space, text};
 use crate::app::ui::theme;
 use crate::catalog::PhotoId;
@@ -29,7 +29,6 @@ impl Side {
 
 #[derive(Debug, Default)]
 pub(super) struct Compare {
-    pub open: bool,
     pub select: Option<PhotoId>,
     /// None when no other photo is shown.
     pub candidate: Option<PhotoId>,
@@ -49,21 +48,11 @@ impl Compare {
     }
 }
 
-impl Library {
-    pub(crate) fn compare_open(&self) -> bool {
-        self.compare.open
-    }
-    /// Compare's select and candidate, and which is active, for the keyboard
-    /// shortcut pins.
-    // The pins don't run on Windows (`shell::workspace`).
-    #[cfg(all(test, not(target_os = "windows")))]
-    pub(in crate::app) fn compared(&self) -> (Option<PhotoId>, Option<PhotoId>, &'static str) {
-        (
-            self.compare.select,
-            self.compare.candidate,
-            self.compare.active.name(),
-        )
-    }
+impl<
+    C: std::ops::DerefMut<Target = super::LibraryCore>,
+    U: std::ops::DerefMut<Target = super::LibraryUi>,
+> super::LibraryHost<C, U>
+{
     /// C: the active photo as the select, beside the next photo selected
     /// with it, or else the next one shown.
     pub(crate) fn open_compare(&mut self) {
@@ -74,12 +63,10 @@ impl Library {
         else {
             return;
         };
-        self.loupe.open = false;
-        self.loupe.reset();
-        self.survey.open = false;
-        self.compare.open = true;
+        self.ui.loupe.reset();
+        self.core.view = super::core::View::Compare;
         // A place restored while Compare was closed is no news to it.
-        self.compare.restored = false;
+        self.ui.compare.restored = false;
         self.seed_compare(select);
     }
     /// `select` as the select, beside the next photo selected with it, or
@@ -108,15 +95,15 @@ impl Library {
             .copied()
             .or_else(|| self.next_candidate(select, None, 1))
             .or_else(|| self.next_candidate(select, None, -1));
-        self.compare.select = Some(select);
-        self.compare.candidate = candidate;
-        self.compare.active = Side::Select;
+        self.ui.compare.select = Some(select);
+        self.ui.compare.candidate = candidate;
+        self.ui.compare.active = Side::Select;
         self.sync_compare_selection();
     }
     /// Esc or G: back to the grid, with both photos selected.
     pub(crate) fn close_compare(&mut self) {
-        if self.compare.open {
-            self.compare.open = false;
+        if self.compare_open() {
+            self.core.view = super::core::View::Grid;
             self.scroll_to_active = true;
         }
     }
@@ -140,33 +127,33 @@ impl Library {
     }
     /// Left or Right: the candidate before or after, which becomes active.
     pub(super) fn step_candidate(&mut self, by: isize) {
-        let Some(select) = self.compare.select else {
+        let Some(select) = self.ui.compare.select else {
             return;
         };
-        if let Some(next) = self.next_candidate(select, self.compare.candidate, by) {
-            self.compare.candidate = Some(next);
-            self.compare.active = Side::Candidate;
+        if let Some(next) = self.next_candidate(select, self.ui.compare.candidate, by) {
+            self.ui.compare.candidate = Some(next);
+            self.ui.compare.active = Side::Candidate;
             self.sync_compare_selection();
         }
     }
     /// Up: the candidate becomes the select, beside the next candidate.
     pub(super) fn make_select(&mut self) {
-        let Some(chosen) = self.compare.candidate else {
+        let Some(chosen) = self.ui.compare.candidate else {
             return;
         };
-        self.compare.select = Some(chosen);
-        self.compare.candidate = self
+        self.ui.compare.select = Some(chosen);
+        self.ui.compare.candidate = self
             .next_candidate(chosen, None, 1)
             .or_else(|| self.next_candidate(chosen, None, -1));
-        self.compare.active = Side::Candidate;
+        self.ui.compare.active = Side::Candidate;
         self.sync_compare_selection();
     }
     /// Down: the select and candidate change places; the active photo stays.
     pub(super) fn swap_compare(&mut self) {
-        if self.compare.candidate.is_none() {
+        if self.ui.compare.candidate.is_none() {
             return;
         }
-        let compare = &mut self.compare;
+        let compare = &mut self.ui.compare;
         std::mem::swap(&mut compare.select, &mut compare.candidate);
         compare.active = match compare.active {
             Side::Select => Side::Candidate,
@@ -177,30 +164,34 @@ impl Library {
     /// A filmstrip click: the select activates its side; any other photo
     /// becomes the candidate, as in Lightroom.
     pub(super) fn compare_pick(&mut self, id: PhotoId) {
-        if Some(id) == self.compare.select {
+        if Some(id) == self.ui.compare.select {
             self.activate(Side::Select);
         } else {
-            self.compare.candidate = Some(id);
+            self.ui.compare.candidate = Some(id);
             self.activate(Side::Candidate);
         }
     }
     fn activate(&mut self, side: Side) {
-        if self.compare.id(side).is_some() {
-            self.compare.active = side;
+        if self.ui.compare.id(side).is_some() {
+            self.ui.compare.active = side;
             self.sync_compare_selection();
         }
     }
     /// Selects the two photos, with the active one active, so the panels,
     /// the filmstrip and the keys follow Compare.
     pub(super) fn sync_compare_selection(&mut self) {
-        let active = self.compare.id(self.compare.active).or(self.compare.select);
-        self.selection.selected = [self.compare.select, self.compare.candidate]
+        let active = self
+            .ui
+            .compare
+            .id(self.ui.compare.active)
+            .or(self.ui.compare.select);
+        self.selection.selected = [self.ui.compare.select, self.ui.compare.candidate]
             .into_iter()
             .flatten()
             .collect();
         self.selection.active = active;
         self.selection.anchor = active;
-        self.compare.synced = Some(self.selection.clone());
+        self.ui.compare.synced = Some(self.selection.clone());
     }
     /// A rating, flag or label key in Compare: the active photo only. With
     /// Shift, the candidate moves on.
@@ -209,14 +200,14 @@ impl Library {
         edit: crate::app::library::photo_metadata::Edit,
         advance: bool,
     ) -> anyhow::Result<()> {
-        let Some(id) = self.compare.id(self.compare.active) else {
+        let Some(id) = self.ui.compare.id(self.ui.compare.active) else {
             return Ok(());
         };
-        let recorded = self.done.len();
+        let recorded = self.changes.metadata.len();
         self.edit_metadata(id, edit, false)?;
         // The selection the edit left is Compare's own to reconcile, not
         // another command's to follow.
-        self.compare.synced = Some(self.selection.clone());
+        self.ui.compare.synced = Some(self.selection.clone());
         // A photo the filter now hides has already given way to the next.
         let hidden = !self.is_shown(id);
         self.keep_compared_shown();
@@ -226,8 +217,8 @@ impl Library {
         self.sync_compare_selection();
         // Redo returns to the pair the edit left.
         let place = self.place();
-        if self.done.len() > recorded
-            && let Some(command) = self.done.last_mut()
+        if self.changes.metadata.len() > recorded
+            && let Some(command) = self.changes.metadata.last_mut()
         {
             command.place_after = place;
         }
@@ -246,45 +237,56 @@ impl Library {
     /// shown. The active photo stays active wherever it is. Returns the
     /// select; None when nothing is shown.
     pub(super) fn keep_compared_shown(&mut self) -> Option<PhotoId> {
-        let active = self.compare.id(self.compare.active);
+        self.sync_ui();
+        let active = self.ui.compare.id(self.ui.compare.active);
         // A filter or source that hid the active photo pruned the selection
         // and moved it off that photo; that is reconciled below, keeping its
         // role. Any other change, such as undo restoring a place or a removed
         // copy's master being selected, is followed.
         let hidden = active.is_some_and(|id| self.photo(id).is_some() && !self.is_shown(id));
         let pruned = self
+            .ui
             .compare
             .synced
             .as_ref()
             .is_some_and(|synced| self.selection.selected.is_subset(&synced.selected));
-        let restored = std::mem::take(&mut self.compare.restored);
-        if self.compare.synced.as_ref() != Some(&self.selection)
+        let restored = std::mem::take(&mut self.ui.compare.restored);
+        if self.ui.compare.synced.as_ref() != Some(&self.selection)
             && (restored || !(hidden && pruned))
         {
             self.follow_selection();
         }
-        let (active, side) = (self.compare.id(self.compare.active), self.compare.active);
-        if self.compare.candidate.is_some_and(|id| !self.is_shown(id)) {
-            self.compare.candidate = None;
+        let (active, side) = (
+            self.ui.compare.id(self.ui.compare.active),
+            self.ui.compare.active,
+        );
+        if self
+            .ui
+            .compare
+            .candidate
+            .is_some_and(|id| !self.is_shown(id))
+        {
+            self.ui.compare.candidate = None;
         }
-        if self.compare.select.is_some_and(|id| !self.is_shown(id)) {
-            self.compare.select = self.compare.candidate.take();
+        if self.ui.compare.select.is_some_and(|id| !self.is_shown(id)) {
+            self.ui.compare.select = self.ui.compare.candidate.take();
         }
-        if self.compare.select.is_none() {
-            self.compare.select = self.visible.first().map(|i| self.session.photos()[*i].id);
+        if self.ui.compare.select.is_none() {
+            self.ui.compare.select = self.visible.first().map(|i| self.session.photos()[*i].id);
         }
-        let select = self.compare.select?;
-        if self.compare.candidate.is_none() {
-            self.compare.candidate = self
+        let select = self.ui.compare.select?;
+        if self.ui.compare.candidate.is_none() {
+            self.ui.compare.candidate = self
                 .next_candidate(select, None, 1)
                 .or_else(|| self.next_candidate(select, None, -1));
         }
         // The active photo where it is now; one hidden passes its role on.
-        self.compare.active = if active == Some(select) {
+        self.ui.compare.active = if active == Some(select) {
             Side::Select
-        } else if active.is_some() && active == self.compare.candidate {
+        } else if active.is_some() && active == self.ui.compare.candidate {
             Side::Candidate
-        } else if active.is_some_and(|id| !self.is_shown(id)) && self.compare.id(side).is_some() {
+        } else if active.is_some_and(|id| !self.is_shown(id)) && self.ui.compare.id(side).is_some()
+        {
             side
         } else {
             Side::Select
@@ -298,7 +300,7 @@ impl Library {
         let Some(active) = self.selection.active.filter(|id| self.is_shown(*id)) else {
             return;
         };
-        let Some(select) = self.compare.select.filter(|id| self.is_shown(*id)) else {
+        let Some(select) = self.ui.compare.select.filter(|id| self.is_shown(*id)) else {
             self.seed_compare(active);
             return;
         };
@@ -307,11 +309,11 @@ impl Library {
                 .selected_ids()
                 .into_iter()
                 .find(|id| *id != select && self.is_shown(*id));
-            self.compare.candidate = other.or(self.compare.candidate);
-            self.compare.active = Side::Select;
+            self.ui.compare.candidate = other.or(self.ui.compare.candidate);
+            self.ui.compare.active = Side::Select;
         } else {
-            self.compare.candidate = Some(active);
-            self.compare.active = Side::Candidate;
+            self.ui.compare.candidate = Some(active);
+            self.ui.compare.active = Side::Candidate;
         }
         self.sync_compare_selection();
     }
@@ -379,9 +381,13 @@ impl Library {
                 Rect::from_min_size(inner.min + Vec2::new(half.x + MARGIN, 0.), half),
             ),
         ];
+        self.begin_preview_slot(super::PreviewSlot::Compare);
+        self.begin_screen_slot(super::ScreenSlot::Compare);
         for (side, rect) in panes {
             self.compare_pane(ui, side, rect);
         }
+        self.commit_preview_slot(super::PreviewSlot::Compare, 0);
+        self.commit_screen_slot(super::ScreenSlot::Compare);
         Action::None
     }
     fn compare_toolbar(&mut self, ui: &mut egui::Ui) {
@@ -397,7 +403,7 @@ impl Library {
         ui.horizontal(|ui| {
             self.view_buttons(ui);
             ui.add_space(space::L);
-            let two = self.compare.candidate.is_some();
+            let two = self.ui.compare.candidate.is_some();
             if button(ui, "Swap", "Swap the select and the candidate (Down)", two) {
                 self.swap_compare();
             }
@@ -419,7 +425,12 @@ impl Library {
     fn compare_pane(&mut self, ui: &mut egui::Ui, side: Side, rect: Rect) {
         let id = egui::Id::new(("library-compare", side.name()));
         let response = ui.interact(rect, id, egui::Sense::click());
-        let photo = self.compare.id(side).and_then(|id| self.photo(id)).cloned();
+        let photo = self
+            .ui
+            .compare
+            .id(side)
+            .and_then(|id| self.photo(id))
+            .cloned();
         let Some(photo) = photo else {
             ui.painter().text(
                 rect.center(),
@@ -438,7 +449,31 @@ impl Library {
         if response.clicked() {
             self.activate(side);
         }
-        let active = self.compare.active == side;
-        self.stage_photo(ui, rect, &photo, Some(side.name()), active);
+        let active = self.ui.compare.active == side;
+        self.stage_photo(
+            ui,
+            rect,
+            &photo,
+            Some(side.name()),
+            active,
+            super::PreviewSlot::Compare,
+            super::ScreenSlot::Compare,
+        );
+    }
+}
+
+impl<C: std::ops::Deref<Target = super::LibraryCore>, U: std::ops::Deref<Target = super::LibraryUi>>
+    super::LibraryHost<C, U>
+{
+    /// Compare's select and candidate, and which is active, for the keyboard
+    /// shortcut pins.
+    // The pins don't run on Windows (`shell::workspace`).
+    #[cfg(all(test, not(target_os = "windows")))]
+    pub(in crate::app) fn compared(&self) -> (Option<PhotoId>, Option<PhotoId>, &'static str) {
+        (
+            self.ui.compare.select,
+            self.ui.compare.candidate,
+            self.ui.compare.active.name(),
+        )
     }
 }

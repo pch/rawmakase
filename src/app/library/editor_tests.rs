@@ -9,38 +9,41 @@ fn unflagging_the_photo_open_in_develop_with_picked_shown_opens_one_still_shown(
 -> anyhow::Result<()> {
     use crate::app::library::photo_metadata::Edit;
     let (_dir, _ctx, mut editor, [a, b]) = two_photo_editor()?;
-    let library = editor.library.as_mut().unwrap();
+    let mut library = editor.library_host().unwrap();
     library.edit_photos(&[a, b], Edit::Flag(1), false)?;
     let mut layout = library.layout();
     layout.flags = vec![1];
     layout.filters_off = false;
     library.apply_layout(&layout);
-    editor.module = Module::Develop;
+    editor.core.module = Module::Develop;
     editor.develop_catalog_photo(b);
-    assert_eq!(editor.document.catalog_photo, Some(b));
+    assert_eq!(editor.core.document.catalog_photo, Some(b));
     // U, as the Develop shortcut sends it.
     assert!(editor.command_metadata(Edit::Flag(0), None, false).is_ok());
-    assert_eq!(editor.library.as_ref().unwrap().photo(b).unwrap().flag, 0);
-    assert_eq!(editor.document.catalog_photo, Some(a));
-    assert_eq!(editor.library.as_ref().unwrap().selected(), Some(a));
-    assert_eq!(editor.module, Module::Develop);
+    assert_eq!(
+        editor.core.library.as_ref().unwrap().photo(b).unwrap().flag,
+        0
+    );
+    assert_eq!(editor.core.document.catalog_photo, Some(a));
+    assert_eq!(editor.core.library.as_ref().unwrap().selected(), Some(a));
+    assert_eq!(editor.core.module, Module::Develop);
     // The Library moves its selection to B, picked again, but does not
     // open Develop.
-    editor.module = Module::Library;
+    editor.core.module = Module::Library;
     assert!(
         editor
             .command_metadata(Edit::Flag(1), Some(b), false)
             .is_ok()
     );
-    editor.library.as_mut().unwrap().make_active(a);
+    editor.core.library.as_mut().unwrap().make_active(a);
     assert!(
         editor
             .command_metadata(Edit::Flag(0), Some(a), false)
             .is_ok()
     );
-    assert_eq!(editor.library.as_ref().unwrap().selected(), Some(b));
-    assert_eq!(editor.module, Module::Library);
-    assert_eq!(editor.document.catalog_photo, Some(a));
+    assert_eq!(editor.core.library.as_ref().unwrap().selected(), Some(b));
+    assert_eq!(editor.core.module, Module::Library);
+    assert_eq!(editor.core.document.catalog_photo, Some(a));
     Ok(())
 }
 
@@ -58,13 +61,13 @@ fn the_place_is_remembered_at_once_and_a_layout_alone_once_it_settles() -> anyho
     use crate::app::shell::workspace::LayoutEdit;
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
     let session = d.path().join("session.json");
-    e.session.set_file(Some(session.clone()));
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.session.set_file(Some(session.clone()));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     e.remember_place(LayoutEdit::Settled);
     assert_eq!(saved_session(&session).selected_photo, Some(ids[0]));
 
     // A new place while the layout changes: both are kept, the layout as shown.
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library.set_view(View::Loupe);
     library.select(Some(ids[1]));
     e.remember_place(LayoutEdit::Changing);
@@ -73,7 +76,7 @@ fn the_place_is_remembered_at_once_and_a_layout_alone_once_it_settles() -> anyho
     assert_eq!(saved.library_layout.view, "loupe");
 
     // The layout alone: not while it changes, then once it settles.
-    e.library.as_mut().unwrap().set_view(View::Grid);
+    e.library_host().unwrap().set_view(View::Grid);
     e.remember_place(LayoutEdit::Changing);
     assert_eq!(saved_session(&session).library_layout.view, "loupe");
     e.remember_place(LayoutEdit::Settled);
@@ -81,7 +84,7 @@ fn the_place_is_remembered_at_once_and_a_layout_alone_once_it_settles() -> anyho
 
     // Without a Library, what was remembered stays.
     std::fs::remove_file(&session)?;
-    e.library = None;
+    e.core.library = None;
     e.remember_place(LayoutEdit::Settled);
     assert!(!session.exists());
     Ok(())
@@ -106,8 +109,8 @@ fn folders_editor() -> anyhow::Result<(tempfile::TempDir, Editor)> {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.library = Some(Box::new(crate::app::library::Library::load(&path, ctx)?));
-    e.module = Module::Library;
+    e.set_library(crate::app::library::Library::load(&path, ctx)?);
+    e.core.module = Module::Library;
     folder_frame(&mut e, vec![]);
     Ok((d, e))
 }
@@ -150,8 +153,8 @@ fn filter_folders(e: &mut Editor, text: &str) {
     assert!(e.context.memory(|m| m.has_focus(id)));
 }
 
-fn library(e: &Editor) -> &super::Library {
-    e.library.as_deref().unwrap()
+fn library(e: &Editor) -> super::LibraryHost<&super::LibraryCore, &super::LibraryUi> {
+    e.library_host_ref().unwrap()
 }
 
 /// Issue #1004: a folder among many is found by typing part of its name in
@@ -169,7 +172,7 @@ fn enter_in_filter_folders_chooses_the_first_folder_found() -> anyhow::Result<()
     assert_eq!(l.filters.folder_scope, None);
     assert_eq!(l.expanded, before);
     assert!(l.session.photos().iter().all(|p| p.flag == 0));
-    let trees = l.sidebar_trees.clone().unwrap();
+    let trees = l.ui.sidebar_trees.clone().unwrap();
     let filter = l.folder_filter(&trees).unwrap();
     let names: Vec<&str> = filter
         .matches
@@ -208,15 +211,18 @@ fn enter_chooses_nothing_without_a_folder_found_or_the_keyboard() -> anyhow::Res
     folder_frame(&mut e, key_press(egui::Key::Enter));
     assert!(library(&e).selected_folders.is_empty());
     // Only spaces: no filter.
-    e.library.as_mut().unwrap().folder_filter.clear();
+    e.core.library.as_mut().unwrap().folder_filter.clear();
     filter_folders(&mut e, "   ");
     let l = library(&e);
-    assert!(l.folder_filter(&l.sidebar_trees.clone().unwrap()).is_none());
+    assert!(
+        l.folder_filter(&l.ui.sidebar_trees.clone().unwrap())
+            .is_none()
+    );
     folder_frame(&mut e, key_press(egui::Key::Enter));
     assert!(library(&e).selected_folders.is_empty());
     // Text left in the field while the keyboard is elsewhere: Enter is the
     // grid's, which opens the Loupe on the active photo.
-    e.library.as_mut().unwrap().folder_filter = "pha".into();
+    e.core.library.as_mut().unwrap().folder_filter = "pha".into();
     e.context.memory_mut(|m| m.stop_text_input());
     folder_frame(&mut e, vec![]);
     folder_frame(&mut e, vec![]);
@@ -240,7 +246,7 @@ fn enter_chooses_nothing_without_a_folder_found_or_the_keyboard() -> anyhow::Res
 #[test]
 fn escape_in_filter_folders_leaves_the_field_not_the_loupe() -> anyhow::Result<()> {
     let (_d, mut e) = folders_editor()?;
-    e.library.as_mut().unwrap().open_loupe();
+    e.library_host().unwrap().open_loupe();
     folder_frame(&mut e, vec![]);
     assert!(library(&e).loupe_open());
     filter_folders(&mut e, "pha");
@@ -260,7 +266,7 @@ fn escape_in_filter_folders_leaves_the_field_not_the_loupe() -> anyhow::Result<(
 fn escape_in_filter_folders_leaves_a_develop_tool_open() -> anyhow::Result<()> {
     use crate::app::develop::state::Tool;
     let (_d, mut e) = folders_editor()?;
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     e.view.set_tool(Tool::Crop);
     folder_frame(&mut e, vec![]);
     filter_folders(&mut e, "pha");
@@ -294,20 +300,23 @@ fn a_library_opened_by_a_job_has_the_editors_libraries_from_the_start() -> anyho
         None,
     );
     e.core.libraries = crate::libraries::Libraries::new(std::slice::from_ref(&data), None);
-    e.core.keyword_sets = sets;
+    e.core.set_keyword_sets_for_test(sets);
     e.load_catalog(path, &ctx);
     // The job's own event, as it arrives, before the editor handles it.
-    let mut library = loop {
-        match e.rx.recv_timeout(std::time::Duration::from_secs(10))? {
+    let ready = loop {
+        match e.core.rx.recv_timeout(std::time::Duration::from_secs(10))? {
             worker::Event::CatalogReady(opened) => break opened.map_err(anyhow::Error::msg)?,
             _ => continue,
         }
     };
+    let library_core = e.install_ready_catalog(*ready);
     assert_eq!(
-        library.session.lens_profiles().dirs(),
+        library_core.session.lens_profiles().dirs(),
         [data.join("lens-profiles")]
     );
-    let names: Vec<_> = (library.keyword_sets.sets().sets.iter())
+    e.core.library = Some(library_core);
+    let library = e.library_host().unwrap();
+    let names: Vec<_> = (library.ui.keyword_sets.sets().sets.iter())
         .map(|set| set.name.clone())
         .collect();
     assert!(names.iter().any(|n| n == "Studio"), "{names:?}");

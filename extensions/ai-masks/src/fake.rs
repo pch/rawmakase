@@ -14,7 +14,7 @@
 use crate::engine::Engine;
 use rawmakase_cancel::Cancel;
 use rawmakase_inference::InferenceError;
-use rawmakase_selection::{Coverage, Prompt, RgbImage};
+use rawmakase_selection::{Coverage, EdgeOptions, Prompt, RgbImage, SegmentResult};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -83,8 +83,10 @@ impl Engine for Fake {
         photo: &RgbImage,
         key: &str,
         prompt: &Prompt,
+        _candidate: Option<usize>,
+        _edge: EdgeOptions,
         cancel: Cancel<'_>,
-    ) -> Result<Coverage, InferenceError> {
+    ) -> Result<SegmentResult, InferenceError> {
         if cancel.is_cancelled() {
             return Err(InferenceError::Cancelled);
         }
@@ -94,7 +96,11 @@ impl Engine for Fake {
             c.segments += 1;
         })?;
         self.analysed = Some(key.to_string());
-        Ok(prompted(photo, prompt))
+        Ok(SegmentResult {
+            coverage: prompted(photo, prompt),
+            candidate: 0,
+            candidates: 1,
+        })
     }
 
     fn sky(
@@ -199,10 +205,29 @@ pub fn remote_worker() -> (String, Arc<Mutex<Calls>>) {
             &mut self,
             key: &str,
             prompt: &Prompt,
+            cancel: Cancel<'_>,
+        ) -> Result<Coverage, EngineError> {
+            self.segment_with_edge(key, prompt, EdgeOptions::default(), cancel)
+        }
+        fn segment_with_edge(
+            &mut self,
+            key: &str,
+            prompt: &Prompt,
+            edge: EdgeOptions,
             _: Cancel<'_>,
         ) -> Result<Coverage, EngineError> {
             let photo = self.photos.get(key).ok_or(EngineError::UnknownKey)?;
-            let coverage = prompted(photo, prompt);
+            let mut coverage = prompted(photo, prompt);
+            if !edge.is_default() {
+                rawmakase_selection::Refiner::default().refine(
+                    "",
+                    photo,
+                    0,
+                    0,
+                    &mut coverage,
+                    edge,
+                );
+            }
             self.count(|c| c.segments += 1);
             Ok(coverage)
         }

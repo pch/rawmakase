@@ -48,7 +48,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ruby/setup-ruby@78c62f2208e480ce3d5ae4dfd9b9e181acf48b63 # v1
+      - uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1
         with:
           ruby-version: '3.3'
       - name: Validate workflows and package configuration
@@ -82,7 +82,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ruby/setup-ruby@78c62f2208e480ce3d5ae4dfd9b9e181acf48b63 # v1
+      - uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1
         with:
           ruby-version: '3.3'
       - name: Check the macOS packaging tools
@@ -135,7 +135,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           cargo build --release --locked -p rawmakase -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks
           packaging/windows/stage.ps1 target\release\rawmakase.exe dist\windows -Programs target\release\rawmakase-mcp.exe, target\release\rawmakase-midi.exe, target\release\rawmakase-ai-masks.exe
-      - uses: ruby/setup-ruby@78c62f2208e480ce3d5ae4dfd9b9e181acf48b63 # v1
+      - uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1
         with:
           ruby-version: ${{ matrix.ruby }}
       - name: Installer
@@ -156,6 +156,48 @@ jobs:
         with:
           name: windows-installer-${{ matrix.arch }}
           path: ${{ runner.temp }}/windows-packages/packages/${{ matrix.target }}/inno/*.exe
+          if-no-files-found: error
+
+  # The release's older-glibc headless CLI job, from this checkout: build in
+  # Amazon Linux 2023 (glibc 2.34), check ldd and objdump -T, and run a CPU +
+  # AI Denoise render inside a clean Amazon Linux 2023 container.
+  linux-cli:
+    name: linux-cli (${{ matrix.arch }})
+    if: inputs.version == ''
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build, bundle and verify rawmakase-cli (glibc 2.34)
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          bash packaging/linux/build-cli-in-container.sh "$PWD" "$GITHUB_WORKSPACE/target" stable
+          dir="rawmakase-cli-$version-$ARCH-linux"
+          python3 packaging/linux/bundle_cli.py target/release/rawmakase-cli "dist/cli-stage/$dir" --arch "$ARCH"
+          mkdir -p dist/upload
+          tar -C dist/cli-stage -czf "dist/upload/$dir.tar.gz" "$dir"
+          docker run --rm \
+            -v "$PWD/dist/upload:/archives:ro" \
+            -v "$PWD/packaging:/checks:ro" \
+            -v "$PWD/tests/corpus/charts/synthetic-d65.dng:/fixtures/synthetic-d65.dng:ro" \
+            amazonlinux:2023 \
+            bash /checks/linux/verify-cli.sh "/archives/$dir.tar.gz" "$version"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rawmakase-cli-linux-${{ matrix.arch }}
+          path: dist/upload/*
           if-no-files-found: error
 
   # native-packages' shared workflow installs nfpm and builds the DEB, RPM and

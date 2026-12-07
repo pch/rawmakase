@@ -340,11 +340,11 @@ fn catalog_editor(count: usize) -> (tempfile::TempDir, Editor, Vec<crate::catalo
         .collect();
     listed.sort();
     let ids: Vec<_> = listed.into_iter().map(|(_, id)| id).collect();
-    e.library = Some(Box::new(library));
-    e.module = Module::Library;
+    e.set_library(library);
+    e.core.module = Module::Library;
     e.onboarding.visible = false;
     e.context.enable_accesskit();
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.select(Some(ids[0]));
     library.select_range_to(ids[count - 1]);
     (dir, e, ids)
@@ -353,11 +353,11 @@ fn catalog_editor(count: usize) -> (tempfile::TempDir, Editor, Vec<crate::catalo
 /// Opens photo `id` in Develop, decoded, without a worker.
 fn open_in_develop(e: &mut Editor, id: crate::catalog::PhotoId) {
     let image = blue_image();
-    e.module = Module::Develop;
-    e.document.metadata = Some(image.metadata.clone());
-    e.document.catalog_photo = Some(id);
-    e.document.set_image(image);
-    e.core.loupe_tried = Some(id);
+    e.core.module = Module::Develop;
+    e.core.document.metadata = Some(image.metadata.clone());
+    e.core.document.catalog_photo = Some(id);
+    e.core.document.set_image(image);
+    e.core.set_loupe_tried(Some(id));
 }
 
 #[test]
@@ -365,10 +365,10 @@ fn library_views_name_every_control() {
     let mut found = Vec::new();
     let (_dir, mut e, _) = catalog_editor(3);
     found.extend(audit("Library grid", &settled(&mut e), None));
-    e.library.as_mut().unwrap().open_loupe();
+    e.library_host().unwrap().open_loupe();
     // The Loupe draws its photo once a worker has read it.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while e.library.as_ref().unwrap().loupe_fit().is_none() {
+    while e.library_host_ref().unwrap().loupe_fit().is_none() {
         assert!(
             std::time::Instant::now() < deadline,
             "the Loupe's photo never came"
@@ -377,9 +377,9 @@ fn library_views_name_every_control() {
         window_frame(&mut e, egui::vec2(1600., 1100.));
     }
     found.extend(audit("Loupe", &settled(&mut e), None));
-    e.library.as_mut().unwrap().open_compare();
+    e.library_host().unwrap().open_compare();
     found.extend(audit("Compare", &settled(&mut e), None));
-    e.library.as_mut().unwrap().open_survey();
+    e.library_host().unwrap().open_survey();
     found.extend(audit("Survey", &settled(&mut e), None));
     assert_clean(found);
 }
@@ -395,7 +395,7 @@ fn develop_panels_name_every_control() {
     found.extend(audit("Develop, Looks tab", &settled(&mut e), None));
     e.set_develop_tab(crate::app::shell::panels::DevelopTab::History);
     found.extend(audit("Develop, History tab", &settled(&mut e), None));
-    e.document.edit.setup_mut().effects.monochrome = true;
+    e.core.document.edit.setup_mut().effects.monochrome = true;
     found.extend(audit("Develop, black and white", &settled(&mut e), None));
     // Over the Develop panels audited above.
     e.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::Copy);
@@ -419,13 +419,14 @@ fn develop_tools_name_every_control() {
     };
     {
         let (_dir, mut e) = fresh();
-        e.document.edit.setup_mut().crop = [0.1, 0.2, 0.5, 0.6];
+        e.core.document.edit.setup_mut().crop = [0.1, 0.2, 0.5, 0.6];
         e.view.toggle(Tool::Crop);
         found.extend(audit("Crop", &settled(&mut e), None));
     }
     {
         let (_dir, mut e) = fresh();
-        e.document
+        e.core
+            .document
             .edit
             .setup_mut()
             .retouch
@@ -446,7 +447,8 @@ fn develop_tools_name_every_control() {
     }
     {
         let (_dir, mut e) = fresh();
-        e.document
+        e.core
+            .document
             .edit
             .setup_mut()
             .red_eye
@@ -488,7 +490,7 @@ fn develop_tools_name_every_control() {
     ] {
         let (_dir, mut e) = fresh();
         e.view.toggle(Tool::Mask);
-        e.document.edit.setup_mut().masks = vec![MaskGroup {
+        e.core.document.edit.setup_mut().masks = vec![MaskGroup {
             components: vec![MaskComponent::new(shape)],
             ..Default::default()
         }];
@@ -560,16 +562,13 @@ fn dialogs_name_every_control_and_their_window() {
         e.events(&ctx);
     });
     check("Smart Collection editor", "Smart Collection", &|e, _| {
-        e.library.as_mut().unwrap().new_smart_collection();
+        e.library_host().unwrap().new_smart_collection();
     });
     check("New Collection", "Collection", &|e, _| {
-        e.library
-            .as_mut()
-            .unwrap()
-            .ask_create_collection(false, None);
+        e.library_host().unwrap().ask_create_collection(false, None);
     });
     check("Rename Collection", "Rename", &|e, _| {
-        let library = e.library.as_mut().unwrap();
+        let mut library = e.library_host().unwrap();
         let id = library
             .create_collection(false, "Audit", None, &[], false)
             .expect("a collection");

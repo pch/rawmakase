@@ -82,17 +82,18 @@ impl Editor {
     /// The groups Synchronize Settings applied last time; until it has been used,
     /// the ones its dialog opens with.
     pub(in crate::app) fn sync_groups(&self) -> GroupSelection {
-        self.session
+        self.core
+            .session
             .sync_groups
             .clone()
-            .unwrap_or_else(|| self.session.copy_groups.clone())
+            .unwrap_or_else(|| self.core.session.copy_groups.clone())
     }
     /// Turns Auto Sync on or off, as Lightroom's switch on the Sync button; the
     /// session keeps it. Steps made while it was on still go.
     pub(in crate::app) fn toggle_auto_sync(&mut self) {
-        self.session.auto_sync = !self.session.auto_sync;
+        self.core.session.auto_sync = !self.core.session.auto_sync;
         let _ = self.save_session();
-        self.messages.note(if self.session.auto_sync {
+        self.core.messages.note(if self.core.session.auto_sync {
             "Auto Sync on: edits go to the selected photos too"
         } else {
             "Auto Sync off"
@@ -101,12 +102,13 @@ impl Editor {
     /// The photos Auto Sync writes a step of the open photo to: those selected with
     /// it, when it is selected and its settings are its own (not a protected edit).
     fn auto_sync_targets(&self) -> Vec<SyncTarget> {
-        let (Some(library), Some(open)) = (&self.library, self.document.catalog_photo) else {
+        let (Some(library), Some(open)) = (&self.core.library, self.core.document.catalog_photo)
+        else {
             return Vec::new();
         };
         if !library.is_selected(open)
-            || self.document.metadata.is_none()
-            || self.document.edit.save_state().is_protected()
+            || self.core.document.metadata.is_none()
+            || self.core.document.edit.save_state().is_protected()
         {
             return Vec::new();
         }
@@ -136,10 +138,10 @@ impl Editor {
     }
     /// [`Self::note_for_auto_sync`]'s step queued, or false when it goes nowhere.
     fn queue_auto_sync(&mut self, step: &Recorded, measure: Option<AutoKind>) -> bool {
-        let Some(photo) = self.document.catalog_photo else {
+        let Some(photo) = self.core.document.catalog_photo else {
             return false;
         };
-        if !self.session.auto_sync || self.module != Module::Develop || step.click {
+        if !self.core.session.auto_sync || self.core.module != Module::Develop || step.click {
             return false;
         }
         let chosen = self.sync_groups();
@@ -157,7 +159,7 @@ impl Editor {
             return false;
         }
         let targets = self.auto_sync_targets();
-        let (Some(library), Some(metadata)) = (&self.library, self.document_metadata()) else {
+        let (Some(library), Some(metadata)) = (&self.core.library, self.document_metadata()) else {
             return false;
         };
         if targets.is_empty() {
@@ -219,9 +221,9 @@ impl Editor {
     /// mean, so no batch starts: a Sync or file operation, profiles being
     /// imported, Read Metadata from Files.
     fn auto_sync_held(&self) -> bool {
-        self.activity.holds_catalog_writes()
-            || self.importing.is_some()
-            || self.library.as_ref().is_none_or(|l| l.rereading())
+        self.core.activity.holds_catalog_writes()
+            || self.core.importing.is_some()
+            || self.core.library.as_ref().is_none_or(|l| l.rereading())
     }
     /// Whether a batch has been writing for longer than [`SLOW`].
     pub(in crate::app) fn auto_sync_slow(&self) -> bool {
@@ -256,7 +258,8 @@ impl Editor {
                 self.start_auto_sync();
             }
         }
-        self.messages
+        self.core
+            .messages
             .note("Auto Sync is still writing the other selected photos: try again in a moment");
         false
     }
@@ -279,7 +282,7 @@ impl Editor {
         if self.auto_sync.running.is_some() {
             return;
         }
-        let Some(library) = &self.library else {
+        let Some(library) = &self.core.library else {
             self.auto_sync.waiting.clear();
             return;
         };
@@ -297,7 +300,7 @@ impl Editor {
         };
         let defaults = self.core.raw_defaults().clone();
         let decoding = Decoding {
-            demosaic: self.session.demosaic,
+            demosaic: self.core.session.demosaic,
             cache: Some(self.core.libraries.decoded.clone()),
             libraries: self.core.libraries.clone(),
         };
@@ -355,6 +358,7 @@ impl Editor {
         };
         // A result for a catalog no longer open must not reach this one.
         if self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location())
@@ -363,7 +367,7 @@ impl Editor {
             return;
         }
         let ids: Vec<PhotoId> = result.synced.iter().map(|e| e.id).collect();
-        if let Some(library) = &mut self.library {
+        if let Some(library) = &mut self.core.library {
             library.edits_changed(ids.iter().copied());
         }
         self.refresh_previews(&ids);
@@ -375,13 +379,14 @@ impl Editor {
                 change: result.change.clone(),
                 edits: result.synced,
             };
-            if let Err(command) = self.undo_log.attach_synced(&running.steps, command) {
-                self.undo_log
+            if let Err(command) = self.core.undo_log.attach_synced(&running.steps, command) {
+                self.core
+                    .undo_log
                     .push(crate::app::shell::undo::Command::Sync(Box::new(command)));
             }
         }
         for failure in &result.failed {
-            self.messages.note(format!(
+            self.core.messages.note(format!(
                 "Auto Sync: {} not changed: {}",
                 failure.name, failure.reason
             ));

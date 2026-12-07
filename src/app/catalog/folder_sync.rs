@@ -90,36 +90,26 @@ pub(in crate::app) struct Review {
     confirming: bool,
 }
 
-/// What a scan thread sends back.
-pub(crate) struct Scanned {
-    id: u64,
-    result: Result<SyncPlan, String>,
-}
-/// What applying sends back: the catalog opened again, and what changed.
-pub(crate) struct Synced {
-    /// The catalog opened again, or why it could not be.
-    library: Result<Box<crate::app::library::Library>, String>,
-    applied: Applied,
-    /// The photo open in Develop, still in the catalog, and its new file
-    /// when it was found moved and verified: the open document stays,
-    /// following it.
-    relink: Option<(PhotoId, Option<PathBuf>)>,
-}
+use super::types::ReadyCatalog;
+pub(crate) use super::types::{Scanned, Synced};
 
 impl Editor {
     /// Starts synchronizing `scope`, named `name`, in the background.
     pub(in crate::app) fn start_folder_sync(&mut self, scope: SyncScope, name: String) {
         if self.folder_sync.scan.is_some() {
-            self.messages.warn("A synchronization is already running.");
+            self.core
+                .messages
+                .warn("A synchronization is already running.");
             return;
         }
-        let Some(library) = &self.library else {
+        let Some(library) = &self.core.library else {
             return;
         };
         let inputs = match library.session.catalog().sync_inputs(scope) {
             Ok(inputs) => inputs,
             Err(e) => {
-                self.messages
+                self.core
+                    .messages
                     .fail(format!("Synchronize Folder failed: {e:#}"));
                 return;
             }
@@ -149,6 +139,7 @@ impl Editor {
     /// it was last.
     pub(in crate::app) fn choose_file_on_disk(&mut self, photo: PhotoId, ctx: &egui::Context) {
         let Some(path) = self
+            .core
             .library
             .as_ref()
             .and_then(|l| l.photo(photo))
@@ -157,11 +148,14 @@ impl Editor {
             return;
         };
         if self.folder_sync.scan.is_some() {
-            self.messages.warn("A synchronization is already running.");
+            self.core
+                .messages
+                .warn("A synchronization is already running.");
             return;
         }
-        if !self.activity.begin_dialog() {
-            self.messages
+        if !self.core.activity.begin_dialog() {
+            self.core
+                .messages
                 .warn("Find on Disk waits for the work in progress; try again once it is done.");
             return;
         }
@@ -183,16 +177,18 @@ impl Editor {
     /// synchronization's scan: one runs at a time.
     pub(in crate::app) fn start_find_on_disk(&mut self, photo: PhotoId, file: PathBuf) {
         if self.folder_sync.scan.is_some() {
-            self.messages.warn("A synchronization is already running.");
+            self.core
+                .messages
+                .warn("A synchronization is already running.");
             return;
         }
-        let Some(library) = &self.library else {
+        let Some(library) = &self.core.library else {
             return;
         };
         let inputs = match library.session.catalog().find_inputs(photo, &file) {
             Ok(inputs) => inputs,
             Err(e) => {
-                self.messages.fail(format!("Find on Disk: {e:#}"));
+                self.core.messages.fail(format!("Find on Disk: {e:#}"));
                 return;
             }
         };
@@ -214,7 +210,7 @@ impl Editor {
         finding: bool,
         work: impl FnOnce(Cancel<'_>, &dyn Fn(usize)) -> anyhow::Result<SyncPlan> + Send + 'static,
     ) {
-        let Some(library) = &self.library else {
+        let Some(library) = &self.core.library else {
             return;
         };
         self.folder_sync.review = None;
@@ -224,7 +220,7 @@ impl Editor {
         let files = Arc::new(AtomicUsize::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
         let sent = Arc::new(AtomicBool::new(false));
-        let (tx, ctx) = (self.tx.clone(), self.context.clone());
+        let (tx, ctx) = (self.core.tx.clone(), self.context.clone());
         let (counted, stopped, sending) = (files.clone(), cancel.clone(), sent.clone());
         let thread = std::thread::Builder::new()
             .name("folder-sync-scan".into())
@@ -256,7 +252,7 @@ impl Editor {
             } else {
                 "Synchronize Folder could not start".into()
             };
-            self.messages.fail(text);
+            self.core.messages.fail(text);
             return;
         }
         self.folder_sync.scan = Some(Scan {
@@ -277,18 +273,19 @@ impl Editor {
         let Some(scan) = self.folder_sync.scan.take_if(|s| s.id == scanned.id) else {
             return;
         };
-        let current = self.library.as_ref().is_some_and(|l| {
+        let current = self.core.library.as_ref().is_some_and(|l| {
             *l.session.catalog().location() == scan.catalog
                 && l.session.generation() == scan.generation
         });
         if scan.finding {
             match scanned.result {
                 Err(_) if scan.cancel.load(Ordering::Relaxed) => {
-                    self.messages.note("Find on Disk stopped");
+                    self.core.messages.note("Find on Disk stopped");
                 }
-                Err(e) => self.messages.fail(format!("Find on Disk: {e}")),
+                Err(e) => self.core.messages.fail(format!("Find on Disk: {e}")),
                 Ok(_) if !current => {
-                    self.messages
+                    self.core
+                        .messages
                         .warn("The catalog changed during the search; Find on Disk again");
                 }
                 Ok(plan) => self.found_on_disk(scan, plan),
@@ -298,23 +295,25 @@ impl Editor {
         match scanned.result {
             Err(e) if scan.cancel.load(Ordering::Relaxed) => {
                 let _ = e;
-                self.messages.note("Synchronization stopped");
+                self.core.messages.note("Synchronization stopped");
             }
             Err(e) => self
+                .core
                 .messages
                 .fail(format!("Synchronize Folder failed: {e}")),
             Ok(_) if !current => {
-                self.messages
+                self.core
+                    .messages
                     .warn("The catalog changed during the scan; synchronize again");
             }
             Ok(plan) => {
                 if nothing_to_do(&plan) {
                     let mut said = format!("\"{}\" is in sync", scan.name);
                     if plan.not_checked.is_empty() {
-                        self.messages.done(said);
+                        self.core.messages.done(said);
                     } else {
                         said.push_str(&format!(" · {} not checked", plan.not_checked.len()));
-                        self.messages.warn(said);
+                        self.core.messages.warn(said);
                     }
                     return;
                 }
@@ -333,7 +332,8 @@ impl Editor {
     /// relinked at once; anything else is reviewed.
     fn found_on_disk(&mut self, scan: Scan, plan: SyncPlan) {
         let Some(picked) = plan.picked().cloned() else {
-            self.messages
+            self.core
+                .messages
                 .warn("Find on Disk: the file picked was not found");
             return;
         };
@@ -346,7 +346,7 @@ impl Editor {
                 ))));
                 return;
             }
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "{} is open in Develop. Open another photo in Develop, then Find on Disk again",
                 file_name(&picked.from)
             ));
@@ -403,17 +403,19 @@ impl Editor {
             return;
         };
         if !discard {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "{name} keeps its unsaved change. Save it as a preset or put the file back, then Find on Disk again"
             ));
             return;
         }
         let current = self
+            .core
             .library
             .as_ref()
             .is_some_and(|l| *l.session.catalog().location() == review.catalog);
         if !current {
-            self.messages
+            self.core
+                .messages
                 .warn("The catalog changed during the search; Find on Disk again");
             return;
         }
@@ -421,7 +423,7 @@ impl Editor {
         // saved again (its file back) is never discarded.
         if self.open_master() == Some(picked) {
             if !self.unsaved_on_missing_file() {
-                self.messages.warn(format!(
+                self.core.messages.warn(format!(
                     "{name} is open in Develop. Open another photo in Develop, then Find on Disk again"
                 ));
                 return;
@@ -434,13 +436,19 @@ impl Editor {
     }
     /// The open edit needs saving but can't be saved: its file is not found.
     fn unsaved_on_missing_file(&self) -> bool {
-        self.document.edit.save_state().needs_save()
-            && self.document.path.as_ref().is_some_and(|p| !p.exists())
+        self.core.document.edit.save_state().needs_save()
+            && self
+                .core
+                .document
+                .path
+                .as_ref()
+                .is_some_and(|p| !p.exists())
     }
     /// The master of the photo loaded in Develop, shown or not.
     fn open_master(&self) -> Option<PhotoId> {
-        let id = self.document.catalog_photo?;
+        let id = self.core.document.catalog_photo?;
         let master = self
+            .core
             .library
             .as_ref()?
             .photo(id)
@@ -459,7 +467,7 @@ impl Editor {
             } else {
                 "Synchronize Folder stopped unexpectedly".into()
             };
-            self.messages.fail(text);
+            self.core.messages.fail(text);
         }
     }
     /// Opens a completed folder-sync review modal once nothing else is asked;
@@ -575,7 +583,7 @@ impl Editor {
     }
     /// What each photo of `plan` holds, for the review to show.
     fn badges(&self, plan: &SyncPlan) -> HashMap<PhotoId, Vec<String>> {
-        let Some(library) = &self.library else {
+        let Some(library) = &self.core.library else {
             return HashMap::new();
         };
         let session = &library.session;
@@ -646,13 +654,13 @@ impl Editor {
         if !self.folder_sync.showing {
             return;
         }
-        let open = self.document.catalog_photo;
+        let open = self.core.document.catalog_photo;
         let open_master = open.and_then(|id| {
-            let photo = self.library.as_ref()?.photo(id)?;
+            let photo = self.core.library.as_ref()?.photo(id)?;
             Some(photo.master.unwrap_or(id))
         });
         let thumbnails: HashMap<PhotoId, egui::TextureHandle> =
-            match (&self.library, &self.folder_sync.review) {
+            match (self.library_host_ref(), &self.folder_sync.review) {
                 (Some(library), Some(review)) => review
                     .photos()
                     .filter_map(|id| Some((id, library.thumbnail(id)?.clone())))
@@ -816,25 +824,26 @@ impl Editor {
     }
     /// Applies the review's choices as a folder change, then opens the
     /// catalog again.
-    fn apply_folder_sync(&mut self, ctx: &egui::Context) {
+    fn apply_folder_sync(&mut self, _ctx: &egui::Context) {
         let Some(review) = self.folder_sync.review.take() else {
             return;
         };
         self.folder_sync.showing = false;
-        let current = self.library.as_ref().is_some_and(|l| {
+        let current = self.core.library.as_ref().is_some_and(|l| {
             *l.session.catalog().location() == review.catalog
                 && l.session.generation() == review.generation
         });
         if !current {
-            self.messages
+            self.core
+                .messages
                 .warn("The catalog changed since the scan; synchronize again");
             return;
         }
         let accepted = review.accepted();
         // The open photo, and its file found moved, as accepted.
-        let open = self.document.catalog_photo;
+        let open = self.core.document.catalog_photo;
         let open_master = open.and_then(|id| {
-            let photo = self.library.as_ref()?.photo(id)?;
+            let photo = self.core.library.as_ref()?.photo(id)?;
             Some(photo.master.unwrap_or(id))
         });
         let open_move = open_master.and_then(|master| {
@@ -855,8 +864,9 @@ impl Editor {
         // The open edit is saved first. Saving fails when its own file was
         // moved: then only a verified move of it lets synchronizing go on,
         // keeping the edit pending, saved on the new path afterwards.
-        if self.activity.is_busy() {
-            self.messages
+        if self.core.activity.is_busy() {
+            self.core
+                .messages
                 .warn("Finish what is running first, then synchronize.");
             self.folder_sync.review = Some(review);
             return;
@@ -866,19 +876,24 @@ impl Editor {
             self.folder_sync.review = Some(review);
             return;
         }
-        let file_gone = self.document.path.as_ref().is_some_and(|p| !p.exists());
+        let file_gone = self
+            .core
+            .document
+            .path
+            .as_ref()
+            .is_some_and(|p| !p.exists());
         if !self.flush() && !(file_gone && open_move.is_some()) {
             self.folder_sync.review = Some(review);
             return;
         }
-        if !self.activity.begin_folder_change() {
+        if !self.core.activity.begin_folder_change() {
             self.folder_sync.review = Some(review);
             return;
         }
         // Pause background reads and XMP sidecar writes so neither reads back
         // into reassigned ids nor writes sidecars for photos being moved or
         // removed.
-        let pause_gate = self.library.as_mut().map(|library| {
+        let pause_gate = self.core.library.as_mut().map(|library| {
             library.suspend_background_reads();
             library.sidecar_pause_gate()
         });
@@ -888,12 +903,9 @@ impl Editor {
         // The open photo's master, as the review saw it: what moves is the
         // master's family.
         let relink = open.map(|id| (id, open_master.unwrap_or(id), open_move));
-        let ctx = ctx.clone();
-        let (libraries, keyword_sets) =
-            (self.core.libraries.clone(), self.core.keyword_sets.clone());
         crate::app::task::spawn(
-            self.tx.clone(),
-            ctx.clone(),
+            self.core.tx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = (|| -> anyhow::Result<Synced> {
                     crate::app::file_ops::wait_for_sidecar_idle(pause_gate.as_deref())
@@ -909,19 +921,11 @@ impl Editor {
                     drop(catalog);
                     // Applied: what follows must not lose it, nor where the
                     // open photo's file went.
-                    let opened =
-                        crate::catalog_session::CatalogSession::open(&location).map(|opened| {
-                            crate::app::library::Library::new(
-                                opened,
-                                ctx.clone(),
-                                &libraries,
-                                &keyword_sets,
-                            )
-                        });
-                    let library = match opened {
-                        Ok(mut library) => {
-                            synced_message(&mut library, &plan, &applied);
-                            Ok(Box::new(library))
+                    let catalog = match crate::catalog_session::CatalogSession::open(&location) {
+                        Ok(opened) => {
+                            let mut ready = ReadyCatalog::new(opened);
+                            synced_message(&mut ready, &plan, &applied);
+                            Ok(Box::new(ready))
                         }
                         Err(e) => Err(format!("{e:#}")),
                     };
@@ -929,13 +933,13 @@ impl Editor {
                     // it follows only a move that went through.
                     let relink = relink.and_then(|(id, master, to)| {
                         // Gone from the catalog: nothing to keep open.
-                        if let Ok(l) = &library {
-                            l.photo(id)?;
+                        if let Ok(ready) = &catalog {
+                            ready.opened.session.photos().iter().find(|p| p.id == id)?;
                         }
                         Some((id, to.filter(|_| applied.moved.contains(&master))))
                     });
                     Ok(Synced {
-                        library,
+                        catalog,
                         applied,
                         relink,
                     })
@@ -954,7 +958,7 @@ impl Editor {
     fn forget_removed(&mut self, removed: &[PhotoId]) {
         for &id in removed {
             self.forget_preview_intent(id);
-            self.undo_log.forget_photo(id);
+            self.core.undo_log.forget_photo(id);
         }
         if self.reference.photo.is_some_and(|id| removed.contains(&id)) {
             self.clear_reference();
@@ -967,9 +971,9 @@ impl Editor {
         let synced = match result {
             Ok(synced) => synced,
             Err(e) => {
-                self.activity.finish_dialog();
+                self.core.activity.finish_dialog();
                 // Nothing applied: resume background reads and XMP sidecar writes.
-                if let Some(library) = &mut self.library {
+                if let Some(library) = &mut self.core.library {
                     library.resume_background_reads();
                 }
                 let text: String = if self.folder_sync.applying_find {
@@ -977,47 +981,48 @@ impl Editor {
                 } else {
                     format!("Synchronize Folder failed: {e}")
                 };
-                self.messages.fail(text);
+                self.core.messages.fail(text);
                 return;
             }
         };
         let Synced {
-            library,
+            catalog,
             applied,
             relink,
         } = *synced;
-        let library = match library {
+        let library = match catalog.map(|ready| self.install_ready_catalog(*ready)) {
             Ok(library) => library,
             Err(e) => {
                 // Applied, but not shown again: the open photo still
                 // follows its file, so its edit saves there.
-                self.activity.finish_dialog();
+                self.core.activity.finish_dialog();
                 if let Some((id, Some(path))) = relink
-                    && self.document.catalog_photo == Some(id)
+                    && self.core.document.catalog_photo == Some(id)
                 {
-                    self.document.relink(path);
+                    self.core.document.relink(path);
                 }
                 self.forget_removed(&applied.removed);
                 // The lists shown must not keep photos removed, whose ids
                 // new photos may have: read again here, or emptied. The
                 // Library stays, so an edit still unsaved saves to it.
                 let reread = self
+                    .core
                     .library
                     .as_mut()
                     .map(|l| l.reread_after(&applied.removed, &[]));
-                if let Some(library) = &mut self.library {
+                if let Some(library) = &mut self.core.library {
                     library.resume_background_reads();
                 }
                 if let Some(Err(again)) = reread {
-                    self.messages.fail(format!(
+                    self.core.messages.fail(format!(
                         "Synchronized, but the catalog could not be read again: {again:#}. Open it again."
                     ));
                 } else {
-                    let library = self.library.as_ref().expect("read again");
+                    let library = self.core.library.as_ref().expect("read again");
                     let moved = moved_files(library.session.photos(), &applied);
                     let catalog = library.session.catalog().location().clone();
                     self.move_preview_intents(&catalog, &moved);
-                    self.messages.fail(format!(
+                    self.core.messages.fail(format!(
                         "Synchronized, but the catalog could not be opened again: {e}. It was read again."
                     ));
                 }
@@ -1063,7 +1068,7 @@ fn nothing_to_do(plan: &SyncPlan) -> bool {
 /// The top bar after applying: "Synchronized · 14 updated · 32 added ·
 /// 5 still missing", or Find on Disk's "Relinked 9 photos", with every
 /// detail on hover.
-fn synced_message(library: &mut crate::app::library::Library, plan: &SyncPlan, applied: &Applied) {
+fn synced_message(ready: &mut ReadyCatalog, plan: &SyncPlan, applied: &Applied) {
     if matches!(plan.kind(), PlanKind::FindOnDisk { .. }) {
         let mut summary = format!(
             "Relinked {}",
@@ -1084,13 +1089,11 @@ fn synced_message(library: &mut crate::app::library::Library, plan: &SyncPlan, a
             ));
         }
         if detail.is_empty() {
-            library.messages.done(summary);
+            ready.messages.done(summary);
         } else {
-            library
-                .messages
-                .warn_with_detail(summary, detail.join("\n"));
+            ready.messages.warn_with_detail(summary, detail.join("\n"));
         }
-        library.offer_previous_import = false;
+        ready.offer_previous_import = false;
         return;
     }
     let still_missing = plan
@@ -1139,18 +1142,18 @@ fn synced_message(library: &mut crate::app::library::Library, plan: &SyncPlan, a
     let said = format!("Synchronized · {}", summary.join(" · "));
     let nothing_done = applied.moved.is_empty() && applied.added == 0 && applied.removed.is_empty();
     if applied.add_error.is_some() && nothing_done {
-        library.messages.fail_with_detail(said, detail.join("\n"));
+        ready.messages.fail_with_detail(said, detail.join("\n"));
     } else if applied.add_error.is_some()
         || !applied.skipped.is_empty()
         || !applied.protected.is_empty()
         || !applied.report.details().is_empty()
         || !plan.not_checked.is_empty()
     {
-        library.messages.warn_with_detail(said, detail.join("\n"));
+        ready.messages.warn_with_detail(said, detail.join("\n"));
     } else {
-        library.messages.done_with_detail(said, detail.join("\n"));
+        ready.messages.done_with_detail(said, detail.join("\n"));
     }
-    library.offer_previous_import = applied.added > 0;
+    ready.offer_previous_import = applied.added > 0;
 }
 
 impl Review {
@@ -2245,12 +2248,12 @@ mod tests {
             crate::app::preferences::session::Session::default(),
             None,
         );
-        e.library = Some(Box::new(crate::app::library::Library::load(&path, ctx)?));
-        e.module = Module::Library;
+        e.set_library(crate::app::library::Library::load(&path, ctx)?);
+        e.core.module = Module::Library;
         Ok((dir, e, trip))
     }
     fn id(e: &Editor, name: &str) -> PhotoId {
-        let library = e.library.as_ref().unwrap();
+        let library = e.core.library.as_ref().unwrap();
         library
             .session
             .photos()
@@ -2274,18 +2277,19 @@ mod tests {
     fn applied(e: &mut Editor) {
         let ctx = e.context.clone();
         let until = Instant::now() + Duration::from_secs(10);
-        while e.activity.is_busy() && Instant::now() < until {
+        while e.core.activity.is_busy() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(10));
             e.events(&ctx);
         }
-        assert!(!e.activity.is_busy(), "applying never finished");
+        assert!(!e.core.activity.is_busy(), "applying never finished");
     }
 
     #[test]
     fn a_renamed_photo_is_reviewed_and_relinked_with_its_rating() -> anyhow::Result<()> {
         let (_dir, mut e, trip) = editor()?;
         let a = id(&e, "a.dng");
-        e.library
+        e.core
+            .library
             .as_mut()
             .unwrap()
             .session
@@ -2300,18 +2304,19 @@ mod tests {
         let ctx = e.context.clone();
         e.apply_folder_sync(&ctx);
         applied(&mut e);
-        let library = e.library.as_ref().unwrap();
+        let library = e.core.library.as_ref().unwrap();
         let photo = library.photo(a).unwrap();
         assert_eq!(
             (photo.path.clone(), photo.rating),
             (trip.join("renamed.dng"), 4)
         );
         assert!(
-            e.messages
+            e.core
+                .messages
                 .line()
                 .starts_with("Synchronized · 1 updated · 1 added"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
         // The photo added is Previous Import.
         assert_eq!(library.session.previous_import().len(), 1);
@@ -2338,7 +2343,12 @@ mod tests {
         e.apply_folder_sync(&ctx);
         applied(&mut e);
         e.take_library_messages();
-        assert_eq!(e.messages.level(), Level::Warning, "{}", e.messages.line());
+        assert_eq!(
+            e.core.messages.level(),
+            Level::Warning,
+            "{}",
+            e.core.messages.line()
+        );
         Ok(())
     }
 
@@ -2348,13 +2358,13 @@ mod tests {
         std::fs::rename(trip.join("a.dng"), trip.join("renamed.dng"))?;
         e.start_folder_sync(SyncScope::All, "trip".into());
         // A folder change while it scans.
-        e.library.as_mut().unwrap().session.reload()?;
+        e.core.library.as_mut().unwrap().session.reload()?;
         scanned(&mut e);
         assert!(e.folder_sync.review.is_none());
         assert!(
-            e.messages.line().contains("changed during the scan"),
+            e.core.messages.line().contains("changed during the scan"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
         Ok(())
     }
@@ -2362,18 +2372,23 @@ mod tests {
     #[test]
     fn a_failed_synchronization_starts_the_reads_it_stopped_again() -> anyhow::Result<()> {
         let (_dir, mut e, _) = editor()?;
-        let library = e.library.as_mut().unwrap();
+        let library = e.core.library.as_mut().unwrap();
         // A batch whose bursts are still to be stacked.
         library.session.catalog().db_for_tests().execute_batch(
             "INSERT INTO import_burst_stacks(batch, seconds) SELECT id, 2.0 FROM import_batches",
         )?;
         // Applying stops them; it fails.
         library.stop_background_reads();
-        assert!(e.activity.begin_folder_change());
+        assert!(e.core.activity.begin_folder_change());
         e.folder_synced(Err("boom".into()));
-        assert!(!e.activity.is_busy());
+        assert!(!e.core.activity.is_busy());
         assert!(
-            e.library.as_ref().unwrap().session.reading_import_stacks(),
+            e.core
+                .library
+                .as_ref()
+                .unwrap()
+                .session
+                .reading_import_stacks(),
             "read again"
         );
         Ok(())
@@ -2392,6 +2407,7 @@ mod tests {
             root: None,
             finding: false,
             catalog: e
+                .core
                 .library
                 .as_ref()
                 .unwrap()
@@ -2407,7 +2423,7 @@ mod tests {
         });
         e.poll_folder_sync();
         assert!(!e.folder_sync.is_scanning());
-        assert!(e.messages.line().contains("stopped unexpectedly"));
+        assert!(e.core.messages.line().contains("stopped unexpectedly"));
         Ok(())
     }
 
@@ -2417,11 +2433,11 @@ mod tests {
         let (_dir, mut e, trip) = editor()?;
         let a = id(&e, "a.dng");
         // Open in Develop with an edit not yet saved.
-        e.module = Module::Develop;
-        e.document.catalog_photo = Some(a);
-        e.document.opened_at(trip.join("a.dng"));
-        e.document.edit.change(None, |r| r.exposure = 0.8);
-        let steps = e.document.edit.history().steps().0.len();
+        e.core.module = Module::Develop;
+        e.core.document.catalog_photo = Some(a);
+        e.core.document.opened_at(trip.join("a.dng"));
+        e.core.document.edit.change(None, |r| r.exposure = 0.8);
+        let steps = e.core.document.edit.history().steps().0.len();
         std::fs::rename(trip.join("a.dng"), trip.join("moved.dng"))?;
         // Saving to the old path fails now.
         assert!(!e.flush());
@@ -2431,15 +2447,15 @@ mod tests {
         e.apply_folder_sync(&ctx);
         applied(&mut e);
         assert_eq!(
-            e.document.path.as_deref(),
+            e.core.document.path.as_deref(),
             Some(trip.join("moved.dng").as_path())
         );
-        assert_eq!(e.document.catalog_photo, Some(a));
-        assert_eq!(e.document.edit.history().steps().0.len(), steps);
-        assert!(e.module == Module::Develop);
+        assert_eq!(e.core.document.catalog_photo, Some(a));
+        assert_eq!(e.core.document.edit.history().steps().0.len(), steps);
+        assert!(e.core.module == Module::Develop);
         // The save goes through on the new path.
         assert!(e.flush());
-        let library = e.library.as_ref().unwrap();
+        let library = e.core.library.as_ref().unwrap();
         let saved = library
             .session
             .catalog()
@@ -2453,10 +2469,10 @@ mod tests {
     fn the_open_photo_whose_move_is_skipped_stays_open_with_its_edit() -> anyhow::Result<()> {
         let (_dir, mut e, trip) = editor()?;
         let a = id(&e, "a.dng");
-        e.module = Module::Develop;
-        e.document.catalog_photo = Some(a);
-        e.document.opened_at(trip.join("a.dng"));
-        e.document.edit.change(None, |r| r.exposure = 0.6);
+        e.core.module = Module::Develop;
+        e.core.document.catalog_photo = Some(a);
+        e.core.document.opened_at(trip.join("a.dng"));
+        e.core.document.edit.change(None, |r| r.exposure = 0.6);
         std::fs::rename(trip.join("a.dng"), trip.join("moved.dng"))?;
         e.start_folder_sync(SyncScope::All, "trip".into());
         scanned(&mut e);
@@ -2469,14 +2485,14 @@ mod tests {
         let ctx = e.context.clone();
         e.apply_folder_sync(&ctx);
         applied(&mut e);
-        assert_eq!(e.document.catalog_photo, Some(a));
+        assert_eq!(e.core.document.catalog_photo, Some(a));
         assert_eq!(
-            e.document.path.as_deref(),
+            e.core.document.path.as_deref(),
             Some(trip.join("a.dng").as_path())
         );
-        assert_eq!(e.document.edit.recipe().exposure, 0.6);
-        assert!(e.document.edit.save_state().needs_save());
-        assert!(e.module == Module::Develop);
+        assert_eq!(e.core.document.edit.recipe().exposure, 0.6);
+        assert!(e.core.document.edit.save_state().needs_save());
+        assert!(e.core.module == Module::Develop);
         Ok(())
     }
 
@@ -2484,7 +2500,7 @@ mod tests {
     fn removing_a_photo_with_keywords_asks_first() -> anyhow::Result<()> {
         let (_dir, mut e, trip) = editor()?;
         let a = id(&e, "a.dng");
-        let library = e.library.as_mut().unwrap();
+        let library = e.core.library.as_mut().unwrap();
         library
             .session
             .catalog_mut_for_tests()
@@ -2505,7 +2521,7 @@ mod tests {
     fn removing_a_photo_with_only_a_note_asks_first() -> anyhow::Result<()> {
         let (_dir, mut e, trip) = editor()?;
         let a = id(&e, "a.dng");
-        let library = e.library.as_mut().unwrap();
+        let library = e.core.library.as_mut().unwrap();
         library
             .session
             .catalog_mut_for_tests()
@@ -2526,7 +2542,7 @@ mod tests {
     fn review_opens_in_both_modes_after_other_dialogs_close() -> anyhow::Result<()> {
         for module in [Module::Library, Module::Develop] {
             let (_dir, mut e, trip) = editor()?;
-            e.module = module;
+            e.core.module = module;
             e.preferences.open = true;
             std::fs::remove_file(trip.join("a.dng"))?;
             e.start_folder_sync(SyncScope::All, "trip".into());
@@ -2538,7 +2554,7 @@ mod tests {
             e.poll_folder_sync();
             assert!(e.folder_sync.showing);
             assert!(e.command_modal());
-            assert!(e.module == module);
+            assert!(e.core.module == module);
 
             // A dismissed review must not reopen on the next frame.
             e.folder_sync.showing = false;
@@ -2584,22 +2600,24 @@ mod tests {
         // A folder whose one photo moved away, then the folder itself.
         std::fs::create_dir_all(trip.join("day 2"))?;
         std::fs::write(trip.join("day 2/c.dng"), bytes(5))?;
-        e.library
+        e.core
+            .library
             .as_mut()
             .unwrap()
             .session
             .catalog_mut_for_tests()
             .add_folder(&trip)?;
-        e.library.as_mut().unwrap().session.reload()?;
+        e.core.library.as_mut().unwrap().session.reload()?;
         let c = id(&e, "c.dng");
-        e.library
+        e.core
+            .library
             .as_mut()
             .unwrap()
             .session
             .catalog()
             .db_for_tests()
             .execute("DELETE FROM photos WHERE id=?", [c.0])?;
-        e.library.as_mut().unwrap().session.reload()?;
+        e.core.library.as_mut().unwrap().session.reload()?;
         std::fs::remove_dir_all(trip.join("day 2"))?;
         e.start_folder_sync(SyncScope::All, "trip".into());
         scanned(&mut e);
@@ -2609,7 +2627,7 @@ mod tests {
         let ctx = e.context.clone();
         e.apply_folder_sync(&ctx);
         applied(&mut e);
-        let folders = e.library.as_ref().unwrap().session.folders();
+        let folders = e.core.library.as_ref().unwrap().session.folders();
         assert!(!folders.iter().any(|f| f.relative == "day 2"));
         Ok(())
     }
@@ -2631,12 +2649,12 @@ mod tests {
     }
     /// Opens `id` at `path` in Develop as `catalog_ready` leaves it.
     fn open_in_develop(e: &mut Editor, id: PhotoId, path: PathBuf) {
-        e.module = Module::Develop;
-        e.document.catalog_photo = Some(id);
-        e.document.opened_at(path);
+        e.core.module = Module::Develop;
+        e.core.document.catalog_photo = Some(id);
+        e.core.document.opened_at(path);
     }
     fn forget_checksum(e: &Editor, id: PhotoId) -> anyhow::Result<()> {
-        let library = e.library.as_ref().unwrap();
+        let library = e.core.library.as_ref().unwrap();
         library
             .session
             .catalog()
@@ -2664,6 +2682,7 @@ mod tests {
         let a = id(&e, "a.dng");
         let to = move_out(&trip, "a.dng")?;
         let previous = e
+            .core
             .library
             .as_ref()
             .unwrap()
@@ -2674,12 +2693,12 @@ mod tests {
         scanned(&mut e);
         applied(&mut e);
         assert!(e.folder_sync.review.is_none());
-        let library = e.library.as_ref().unwrap();
+        let library = e.core.library.as_ref().unwrap();
         assert_eq!(library.photo(a).unwrap().path, to);
         assert!(
-            e.messages.line().starts_with("Relinked 1 photo"),
+            e.core.messages.line().starts_with("Relinked 1 photo"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
         assert_eq!(library.session.previous_import(), &previous);
         assert!(!library.offer_previous_import);
@@ -2702,13 +2721,13 @@ mod tests {
         let ctx = e.context.clone();
         e.apply_folder_sync(&ctx);
         applied(&mut e);
-        let library = e.library.as_ref().unwrap();
+        let library = e.core.library.as_ref().unwrap();
         assert_eq!(library.photo(a).unwrap().path, to);
         assert_eq!(library.photo(b).unwrap().path, other);
         assert!(
-            e.messages.line().starts_with("Relinked 2 photos"),
+            e.core.messages.line().starts_with("Relinked 2 photos"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
         Ok(())
     }
@@ -2724,8 +2743,8 @@ mod tests {
         e.start_find_on_disk(a, elsewhere.join("a.dng"));
         scanned(&mut e);
         e.poll_folder_sync();
-        assert!(!e.activity.is_busy());
-        assert!(e.folder_sync.showing, "{}", e.messages.line());
+        assert!(!e.core.activity.is_busy());
+        assert!(e.folder_sync.showing, "{}", e.core.messages.line());
         let review = e.folder_sync.review.as_ref().unwrap();
         assert!(review.plan.moves.iter().all(|m| m.offline && m.verified));
         Ok(())
@@ -2742,11 +2761,14 @@ mod tests {
         e.start_find_on_disk(a, out.join("a.dng"));
         scanned(&mut e);
         assert!(e.folder_sync.review.is_none() && !e.folder_sync.is_scanning());
-        assert!(!e.activity.is_busy());
+        assert!(!e.core.activity.is_busy());
         assert!(
-            e.messages.line().contains("a different photo than a.dng"),
+            e.core
+                .messages
+                .line()
+                .contains("a different photo than a.dng"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
         Ok(())
     }
@@ -2758,9 +2780,9 @@ mod tests {
         e.spawn_scan("a.dng".into(), None, true, |_, _| panic!("synthetic"));
         scanned(&mut e);
         assert!(
-            e.messages.line().contains("Stopped unexpectedly"),
+            e.core.messages.line().contains("Stopped unexpectedly"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
         // Stopped.
         e.spawn_scan("a.dng".into(), None, true, |stopped, _| {
@@ -2776,7 +2798,7 @@ mod tests {
             .cancel
             .store(true, Ordering::Relaxed);
         scanned(&mut e);
-        assert_eq!(e.messages.line(), "Find on Disk stopped");
+        assert_eq!(e.core.messages.line(), "Find on Disk stopped");
         // Lost without a result.
         let thread = std::thread::spawn(|| {});
         while !thread.is_finished() {
@@ -2788,6 +2810,7 @@ mod tests {
             root: None,
             finding: true,
             catalog: e
+                .core
                 .library
                 .as_ref()
                 .unwrap()
@@ -2804,11 +2827,12 @@ mod tests {
         e.poll_folder_sync();
         assert!(!e.folder_sync.is_scanning());
         assert!(
-            e.messages
+            e.core
+                .messages
                 .line()
                 .contains("Find on Disk stopped unexpectedly")
         );
-        assert!(!e.activity.is_busy());
+        assert!(!e.core.activity.is_busy());
         Ok(())
     }
 
@@ -2817,25 +2841,25 @@ mod tests {
         let (_dir, mut e, trip) = editor()?;
         let a = id(&e, "a.dng");
         open_in_develop(&mut e, a, trip.join("a.dng"));
-        e.document.edit.change(None, |r| r.exposure = 0.7);
+        e.core.document.edit.change(None, |r| r.exposure = 0.7);
         let to = move_out(&trip, "a.dng")?;
         assert!(!e.flush());
         e.start_find_on_disk(a, to.clone());
         scanned(&mut e);
         applied(&mut e);
-        assert_eq!(e.document.path.as_deref(), Some(to.as_path()));
-        assert_eq!(e.document.catalog_photo, Some(a));
-        assert!(e.module == Module::Develop);
+        assert_eq!(e.core.document.path.as_deref(), Some(to.as_path()));
+        assert_eq!(e.core.document.catalog_photo, Some(a));
+        assert!(e.core.module == Module::Develop);
         assert!(e.flush());
-        let library = e.library.as_ref().unwrap();
+        let library = e.core.library.as_ref().unwrap();
         let saved = library.session.catalog().load_edit(a, &to)?.expect("saved");
         assert_eq!(saved.recipe.exposure, 0.7);
         // A save that fails at the new path keeps the edit pending.
-        e.document.edit.change(None, |r| r.exposure = 0.9);
+        e.core.document.edit.change(None, |r| r.exposure = 0.9);
         std::fs::remove_file(&to)?;
         assert!(!e.flush());
-        assert!(e.document.edit.save_state().needs_save());
-        assert_eq!(e.document.edit.recipe().exposure, 0.9);
+        assert!(e.core.document.edit.save_state().needs_save());
+        assert_eq!(e.core.document.edit.recipe().exposure, 0.9);
         Ok(())
     }
 
@@ -2847,32 +2871,33 @@ mod tests {
             let (a, b) = (id(&e, "a.dng"), id(&e, "b.dng"));
             let open = if open_copy {
                 let copy = e
+                    .core
                     .library
                     .as_mut()
                     .unwrap()
                     .session
                     .catalog_mut_for_tests()
                     .create_virtual_copy(a)?;
-                e.library.as_mut().unwrap().session.reload()?;
+                e.core.library.as_mut().unwrap().session.reload()?;
                 copy
             } else {
                 a
             };
             forget_checksum(&e, a)?;
             open_in_develop(&mut e, open, trip.join("a.dng"));
-            e.document.edit.change(None, |r| r.exposure = 0.4);
+            e.core.document.edit.change(None, |r| r.exposure = 0.4);
             let to = move_out(&trip, "a.dng")?;
             let refused = |e: &mut Editor| {
                 e.start_find_on_disk(a, to.clone());
                 scanned(e);
                 assert!(e.folder_sync.review.is_none());
-                assert!(!e.activity.is_busy());
+                assert!(!e.core.activity.is_busy());
                 assert!(
-                    e.messages.line().contains("is open in Develop"),
+                    e.core.messages.line().contains("is open in Develop"),
                     "{}",
-                    e.messages.line()
+                    e.core.messages.line()
                 );
-                let library = e.library.as_ref().unwrap();
+                let library = e.core.library.as_ref().unwrap();
                 assert_eq!(library.photo(a).unwrap().path, trip.join("a.dng"));
             };
             // Its edit can't be saved, its file gone: discarding it is
@@ -2884,36 +2909,36 @@ mod tests {
             assert!(e.modal.is_none());
             assert!(e.folder_sync.review.is_none());
             assert!(
-                e.messages.line().contains("keeps its unsaved change"),
+                e.core.messages.line().contains("keeps its unsaved change"),
                 "{}",
-                e.messages.line()
+                e.core.messages.line()
             );
-            assert_eq!(e.document.edit.recipe().exposure, 0.4);
-            assert!(e.document.edit.save_state().needs_save());
+            assert_eq!(e.core.document.edit.recipe().exposure, 0.4);
+            assert!(e.core.document.edit.save_state().needs_save());
             assert_eq!(
-                e.document.path.as_deref(),
+                e.core.document.path.as_deref(),
                 Some(trip.join("a.dng").as_path())
             );
             assert_eq!(
-                e.library.as_ref().unwrap().photo(a).unwrap().path,
+                e.core.library.as_ref().unwrap().photo(a).unwrap().path,
                 trip.join("a.dng")
             );
             // The Library shown, the document still loaded, its edit clean.
-            e.document.edit.save_state_mut().saved();
-            e.module = Module::Library;
+            e.core.document.edit.save_state_mut().saved();
+            e.core.module = Module::Library;
             refused(&mut e);
             // Another family open in Develop: the same file relinks.
             open_in_develop(&mut e, b, trip.join("b.dng"));
             e.start_find_on_disk(a, to.clone());
             scanned(&mut e);
             // Not verified: reviewed, never applied at once.
-            assert!(!e.activity.is_busy());
+            assert!(!e.core.activity.is_busy());
             e.poll_folder_sync();
-            assert!(e.folder_sync.showing, "{}", e.messages.line());
+            assert!(e.folder_sync.showing, "{}", e.core.messages.line());
             let ctx = e.context.clone();
             e.apply_folder_sync(&ctx);
             applied(&mut e);
-            let library = e.library.as_ref().unwrap();
+            let library = e.core.library.as_ref().unwrap();
             assert_eq!(
                 library.photo(a).unwrap().path,
                 to,
@@ -2931,7 +2956,7 @@ mod tests {
         let a = id(&e, "a.dng");
         forget_checksum(&e, a)?;
         open_in_develop(&mut e, a, trip.join("a.dng"));
-        e.document.edit.change(None, |r| r.exposure = 0.4);
+        e.core.document.edit.change(None, |r| r.exposure = 0.4);
         let to = move_out(&trip, "a.dng")?;
         // Leaving the photo saves first, which fails: it can't be left.
         assert!(!e.flush());
@@ -2943,14 +2968,14 @@ mod tests {
         std::fs::copy(&to, trip.join("a.dng"))?;
         e.answer_discard_for_find(true);
         assert!(e.modal.is_none());
-        assert_eq!(e.document.catalog_photo, Some(a));
-        assert_eq!(e.document.edit.recipe().exposure, 0.4);
-        assert!(e.document.edit.save_state().needs_save());
+        assert_eq!(e.core.document.catalog_photo, Some(a));
+        assert_eq!(e.core.document.edit.recipe().exposure, 0.4);
+        assert!(e.core.document.edit.save_state().needs_save());
         assert!(e.folder_sync.review.is_none());
         assert!(
-            e.messages.line().contains("is open in Develop"),
+            e.core.messages.line().contains("is open in Develop"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
         std::fs::remove_file(trip.join("a.dng"))?;
         // Asked over no other dialog: the status says why instead.
@@ -2959,9 +2984,9 @@ mod tests {
         scanned(&mut e);
         assert!(matches!(e.modal, Some(Modal::RemoveCopy(_))));
         assert!(
-            e.messages.line().contains("is open in Develop"),
+            e.core.messages.line().contains("is open in Develop"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
         e.modal = None;
         e.start_find_on_disk(a, to.clone());
@@ -2973,15 +2998,15 @@ mod tests {
         e.answer_discard_for_find(true);
         // The photo is closed, its change gone, and the file reviewed.
         assert!(e.modal.is_none());
-        assert_eq!(e.document.catalog_photo, None);
-        assert!(!e.document.edit.save_state().needs_save());
-        assert!(e.module == Module::Library);
+        assert_eq!(e.core.document.catalog_photo, None);
+        assert!(!e.core.document.edit.save_state().needs_save());
+        assert!(e.core.module == Module::Library);
         e.poll_folder_sync();
-        assert!(e.folder_sync.showing, "{}", e.messages.line());
+        assert!(e.folder_sync.showing, "{}", e.core.messages.line());
         let ctx = e.context.clone();
         e.apply_folder_sync(&ctx);
         applied(&mut e);
-        let library = e.library.as_ref().unwrap();
+        let library = e.core.library.as_ref().unwrap();
         assert_eq!(library.photo(a).unwrap().path, to);
         // The discarded change was never saved.
         assert!(library.session.catalog().load_edit(a, &to)?.is_none());
@@ -3001,41 +3026,64 @@ mod tests {
         let ctx = e.context.clone();
         e.apply_folder_sync(&ctx);
         assert!(
-            e.library.as_ref().unwrap().sidecar_pause_gate().is_paused(),
+            e.core
+                .library
+                .as_ref()
+                .unwrap()
+                .sidecar_pause_gate()
+                .is_paused(),
             "SidecarWriter should be paused while apply_folder_sync runs"
         );
         // Drain the real worker result and instead deliver an Err(String) path.
         e.folder_synced(Err("boom".into()));
         assert!(
-            !e.library.as_ref().unwrap().sidecar_pause_gate().is_paused(),
+            !e.core
+                .library
+                .as_ref()
+                .unwrap()
+                .sidecar_pause_gate()
+                .is_paused(),
             "SidecarWriter should resume when apply_folder_sync fails"
         );
         // Wait for the spawned background thread from above to finish so it
         // doesn't race the catalog below.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
-            if matches!(e.rx.try_recv(), Ok(Event::FolderSyncApplied(_))) {
+            if matches!(e.core.rx.try_recv(), Ok(Event::FolderSyncApplied(_))) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
 
         // Path 2: apply succeeded, reopen failed -> library kept and resumed.
-        e.library.as_mut().unwrap().suspend_background_reads();
-        assert!(e.activity.begin_folder_change());
-        assert!(e.library.as_ref().unwrap().sidecar_pause_gate().is_paused());
+        e.core.library.as_mut().unwrap().suspend_background_reads();
+        assert!(e.core.activity.begin_folder_change());
+        assert!(
+            e.core
+                .library
+                .as_ref()
+                .unwrap()
+                .sidecar_pause_gate()
+                .is_paused()
+        );
         e.folder_synced(Ok(Box::new(Synced {
-            library: Err("reopen failed".into()),
+            catalog: Err("reopen failed".into()),
             applied: Applied::default(),
             relink: None,
         })));
         assert!(
-            !e.library.as_ref().unwrap().sidecar_pause_gate().is_paused(),
+            !e.core
+                .library
+                .as_ref()
+                .unwrap()
+                .sidecar_pause_gate()
+                .is_paused(),
             "SidecarWriter should resume when catalog reopen fails and falls back to reread"
         );
 
         // Path 3: full success replaces Library with an unpaused SidecarWriter.
         let location = e
+            .core
             .library
             .as_ref()
             .unwrap()
@@ -3044,21 +3092,21 @@ mod tests {
             .location()
             .clone();
         let reopened = crate::catalog_session::CatalogSession::open(&location)?;
-        let fresh = crate::app::library::Library::new(
-            reopened,
-            e.context.clone(),
-            &e.core.libraries,
-            &e.core.keyword_sets,
-        );
-        e.library.as_mut().unwrap().suspend_background_reads();
-        assert!(e.activity.begin_folder_change());
+        let fresh = ReadyCatalog::new(reopened);
+        e.core.library.as_mut().unwrap().suspend_background_reads();
+        assert!(e.core.activity.begin_folder_change());
         e.folder_synced(Ok(Box::new(Synced {
-            library: Ok(Box::new(fresh)),
+            catalog: Ok(Box::new(fresh)),
             applied: Applied::default(),
             relink: None,
         })));
         assert!(
-            !e.library.as_ref().unwrap().sidecar_pause_gate().is_paused(),
+            !e.core
+                .library
+                .as_ref()
+                .unwrap()
+                .sidecar_pause_gate()
+                .is_paused(),
             "SidecarWriter should be unpaused after successful folder sync"
         );
         Ok(())

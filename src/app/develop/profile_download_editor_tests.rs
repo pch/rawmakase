@@ -113,7 +113,7 @@ fn the_community_offer_sits_under_the_profile_menu_dismisses_and_returns_from_th
         )
         .is_some()
     );
-    assert!(editor.document.edit.history().steps().0.is_empty());
+    assert!(editor.core.document.edit.history().steps().0.is_empty());
 }
 
 #[test]
@@ -132,7 +132,7 @@ fn a_running_community_download_shows_its_progress_and_cancels_from_the_offer() 
             .any(|(_, n)| n.label().is_some_and(|l| l.starts_with("Download & Apply")))
     );
     click(&ctx, &mut editor, &cancel);
-    assert!(!editor.profile_download.task.is_running());
+    assert!(!editor.core.profile_download.task.is_running());
     let tree = controls_frame(&ctx, &mut editor, vec![]);
     assert!(labelled(&tree, "Cancel").is_none());
     assert!(

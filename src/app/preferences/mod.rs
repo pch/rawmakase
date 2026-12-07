@@ -181,7 +181,7 @@ impl Editor {
         self.preferences.open = true;
         self.preferences.shortcuts.stop_capturing();
         self.preferences.tab = tab;
-        self.preferences.status_at_open = self.messages.line().to_string();
+        self.preferences.status_at_open = self.core.messages.line().to_string();
         // Edits not saved yet are kept, not replaced by the file's.
         if !self.preferences.defaults_dirty {
             self.preferences.defaults =
@@ -196,7 +196,7 @@ impl Editor {
         }
     }
     fn measure_usage(&mut self) {
-        let catalog = self.library.as_ref().map(|l| l.session.catalog());
+        let catalog = self.core.library.as_ref().map(|l| l.session.catalog());
         let [profiles, lenses, _] = import_folders(&self.core.libraries);
         let count = |dir: Option<PathBuf>, kinds| dir.map_or(0, |dir| files(&dir, kinds).0);
         self.preferences.usage = Usage {
@@ -215,7 +215,7 @@ impl Editor {
             }),
             folders: catalog.and_then(|c| c.folders().ok().map(|f| f.len())),
         };
-        self.preferences.stale = self.activity.is_dialog();
+        self.preferences.stale = self.core.activity.is_dialog();
         self.save_computer_name();
         self.preferences.locations = None;
     }
@@ -224,7 +224,7 @@ impl Editor {
         use crate::app::shell::commands::registry::bindings;
         let keys = self.keys(ctx);
         if !self.preferences.open
-            && !self.activity.is_busy()
+            && !self.core.activity.is_busy()
             && keys.take(&bindings::PREFERENCES).is_some()
         {
             self.open_preferences(Tab::General);
@@ -247,7 +247,8 @@ impl Editor {
             Ok(()) => self.preferences.defaults_dirty = false,
             Err(e) => {
                 self.preferences.defaults_failed = true;
-                self.messages
+                self.core
+                    .messages
                     .fail(format!("Metadata defaults not saved: {e:#}"));
             }
         }
@@ -265,7 +266,7 @@ impl Editor {
         if !self.preferences.open {
             return;
         }
-        if self.preferences.stale && !self.activity.is_dialog() {
+        if self.preferences.stale && !self.core.activity.is_dialog() {
             self.measure_usage();
         }
         let response = egui::Modal::new(egui::Id::new("preferences"))
@@ -370,11 +371,11 @@ impl Editor {
                 let done = primary_button(&mut bar, "Done").clicked();
                 // Only what happened while the window was open, e.g. an import.
                 // The bar is behind this window, so a problem is said here too.
-                if self.messages.line() != self.preferences.status_at_open {
+                if self.core.messages.line() != self.preferences.status_at_open {
                     bar.add_space(space::XL);
                     bar.add(
                         egui::Label::new(
-                            egui::RichText::new(self.messages.line())
+                            egui::RichText::new(self.core.messages.line())
                                 .size(text::LABEL)
                                 .color(palette.tone(Tone::SECONDARY)),
                         )
@@ -616,8 +617,8 @@ impl Editor {
     fn catalog_page(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let usage = &self.preferences.usage;
-        let (mut paused, mut pause_changed) = (self.session.checksums_paused, false);
-        if let Some(library) = &self.library {
+        let (mut paused, mut pause_changed) = (self.core.session.checksums_paused, false);
+        if let Some(library) = &self.core.library {
             let location = library.session.catalog().location().clone();
             group(ui, "Current catalog");
             form_row(ui, "Name", |ui| value(ui, &location.name()));
@@ -655,10 +656,10 @@ impl Editor {
             });
         }
         if pause_changed {
-            self.session.checksums_paused = paused;
+            self.core.session.checksums_paused = paused;
             let _ = self.save_session();
         }
-        if let Some(library) = &self.library {
+        if let Some(library) = &self.core.library {
             let current = library.session.sidecar_settings();
             let mut next = current;
             let deferred = library.sidecar_deferred_count();
@@ -725,13 +726,14 @@ impl Editor {
                 );
             });
             if next != current
-                && let Some(library) = &mut self.library
+                && let Some(library) = &mut self.core.library
                 && let Err(e) = library.set_sidecar_settings(next)
             {
-                self.messages
+                self.core
+                    .messages
                     .fail(format!("Sidecar settings not saved: {e:#}"));
             }
-            if retry_now && let Some(library) = &mut self.library {
+            if retry_now && let Some(library) = &mut self.core.library {
                 library.retry_pending_sidecars();
             }
         }
@@ -754,7 +756,7 @@ impl Editor {
                 );
             });
         }
-        let mut size = self.preview_builds.standard_size;
+        let mut size = self.core.preview_builds.standard_size;
         form_row(ui, "Standard Preview Size", |ui| {
             crate::app::ui::widgets::named_menu(
                 crate::app::ui::widgets::dropdown(ui, "standard-preview-size")
@@ -768,11 +770,11 @@ impl Editor {
                 "Standard Preview Size",
             );
         });
-        if size != self.preview_builds.standard_size {
-            self.preview_builds.standard_size = size;
+        if size != self.core.preview_builds.standard_size {
+            self.core.preview_builds.standard_size = size;
             let _ = self.save_session();
         }
-        let mut discard = self.preview_builds.discard_one_to_one_after;
+        let mut discard = self.core.preview_builds.discard_one_to_one_after;
         form_row(ui, "Discard 1:1 Previews", |ui| {
             let name = |days| {
                 crate::app::library::preview_build::DISCARD_CHOICES
@@ -792,8 +794,8 @@ impl Editor {
                 "Discard 1:1 Previews",
             );
         });
-        if discard != self.preview_builds.discard_one_to_one_after {
-            self.preview_builds.discard_one_to_one_after = discard;
+        if discard != self.core.preview_builds.discard_one_to_one_after {
+            self.core.preview_builds.discard_one_to_one_after = discard;
             let _ = self.save_session();
             self.expire_previews();
         }
@@ -831,7 +833,7 @@ impl Editor {
                 PreviewKind::OneToOne => "1:1 previews cleared",
             }
             .into();
-            self.messages.done(text);
+            self.core.messages.done(text);
             self.preferences.usage.preview_kinds = preview_kinds.map(|kinds| match kind {
                 PreviewKind::Standard => crate::catalog::preview_cache::PreviewUsage {
                     standard: 0,
@@ -921,7 +923,9 @@ impl Editor {
                 .changed()
                 && let Err(e) = import.save_in(&crate::environment::data_dir())
             {
-                self.messages.fail(format!("Preferences not saved: {e:#}"));
+                self.core
+                    .messages
+                    .fail(format!("Preferences not saved: {e:#}"));
             }
         });
         form_row(ui, "", |ui| {
@@ -954,7 +958,7 @@ impl Editor {
         gap(ui);
         group(ui, "Black & white");
         form_row(ui, "", |ui| {
-            let mut auto = self.session.first_conversion
+            let mut auto = self.core.session.first_conversion
                 == crate::app::develop::treatment::FirstConversion::AutoMix;
             if ui
                 .checkbox(
@@ -963,7 +967,7 @@ impl Editor {
                 )
                 .changed()
             {
-                self.session.first_conversion = if auto {
+                self.core.session.first_conversion = if auto {
                     crate::app::develop::treatment::FirstConversion::AutoMix
                 } else {
                     crate::app::develop::treatment::FirstConversion::KeepMix
@@ -974,7 +978,7 @@ impl Editor {
         gap(ui);
         let usage = &self.preferences.usage;
         let (cameras, lenses) = (usage.camera_profiles, usage.lens_profiles);
-        let presets = self.presets.library.presets.len();
+        let presets = self.core.presets.library.presets.len();
         let [profiles_dir, lenses_dir, presets_dir] = import_folders(&self.core.libraries);
         let mut chosen = None;
         let mut luts = false;
@@ -1058,8 +1062,8 @@ impl Editor {
     fn lensfun_block(&mut self, ui: &mut egui::Ui) {
         use crate::app::develop::lensfun::Job;
         group(ui, "Lensfun profiles");
-        let installed = self.lensfun.installed();
-        let running = self.lensfun.running();
+        let installed = self.core.lensfun.installed();
+        let running = self.core.lensfun.running();
         let mut start = None;
         form_row(ui, "Installed", |ui| match &installed {
             Some(m) => value(
@@ -1074,7 +1078,7 @@ impl Editor {
         });
         if let Some(job) = running {
             form_row(ui, "", |ui| {
-                match (job, self.lensfun.progress()) {
+                match (job, self.core.lensfun.progress()) {
                     (Job::Install, Some((done, total))) if total > 0 => {
                         ui.add(
                             egui::ProgressBar::new(done as f32 / total as f32)
@@ -1087,7 +1091,7 @@ impl Editor {
                     }
                 }
                 if ui.button("Cancel").clicked() {
-                    self.lensfun.cancel();
+                    self.core.lensfun.cancel();
                 }
             });
         } else if installed.is_none() {
@@ -1120,7 +1124,7 @@ impl Editor {
             });
         } else {
             form_row(ui, "", |ui| {
-                match self.lensfun.newer() {
+                match self.core.lensfun.newer() {
                     Some(newer) => {
                         let [y, m, d, ..] = crate::time::utc(newer);
                         if ui
@@ -1139,26 +1143,26 @@ impl Editor {
                 if ui.button("Remove…").clicked() {
                     self.preferences.lensfun_remove = true;
                 }
-                if let Some(dir) = self.lensfun.dir() {
+                if let Some(dir) = self.core.lensfun.dir() {
                     reveal_button(ui, &dir);
                 }
             });
-            if self.lensfun.up_to_date() {
+            if self.core.lensfun.up_to_date() {
                 form_row(ui, "", |ui| hint(ui, "Up to date"));
             }
         }
         for job in [Job::Install, Job::Check, Job::Remove] {
-            if let Some(why) = self.lensfun.failure(job) {
+            if let Some(why) = self.core.lensfun.failure(job) {
                 form_row(ui, "", |ui| hint(ui, why));
             }
         }
         form_row(ui, "", |ui| {
-            let mut suggest = self.lensfun.suggest;
+            let mut suggest = self.core.lensfun.suggest;
             if ui
                 .checkbox(&mut suggest, "Suggest Lensfun profiles in Lens Corrections")
                 .changed()
             {
-                self.lensfun.suggest = suggest;
+                self.core.lensfun.suggest = suggest;
                 let _ = self.save_session();
             }
         });
@@ -1174,7 +1178,9 @@ impl Editor {
             crate::app::develop::panels::inspector::lensfun_terms,
         );
         if let Some(job) = start {
-            self.lensfun.start(job, self.tx.clone(), ui.ctx().clone());
+            self.core
+                .lensfun
+                .start(job, self.core.tx.clone(), self.core.wake.clone());
         }
     }
 
@@ -1240,7 +1246,7 @@ impl Editor {
         if purge {
             let removed = self.core.libraries.decoded.purge();
             let denoised = self.ai_denoise_cache().purge();
-            self.messages.done(format!(
+            self.core.messages.done(format!(
                 "Purged {} and {} from the cache",
                 plural(removed, "photo", "photos"),
                 plural(denoised, "AI Denoise result", "AI Denoise results")
@@ -1257,9 +1263,9 @@ impl Editor {
             gap(ui);
             group(ui, "AI Denoise");
             form_row(ui, "", |ui| {
-                let mut on = self.core.ai_denoise.neural_engine();
+                let mut on = self.core.ai_denoise().neural_engine();
                 if ui.checkbox(&mut on, "Use the Neural Engine").changed() {
-                    self.core.ai_denoise.set_neural_engine(on);
+                    self.core.ai_denoise().set_neural_engine(on);
                     let _ = self.save_session();
                 }
             });
@@ -1329,14 +1335,15 @@ impl Editor {
         let removed = match self.core.libraries.decoded.relocate(folder.as_deref()) {
             Ok(removed) => removed,
             Err(e) => {
-                self.messages
+                self.core
+                    .messages
                     .fail(format!("The cache can't be moved there: {e}"));
                 return;
             }
         };
         // AI Denoise's results follow, in a subfolder of their own.
         if let Err(e) = self.ai_denoise_cache().relocate(folder.as_deref()) {
-            self.messages.fail(format!(
+            self.core.messages.fail(format!(
                 "AI Denoise results stay in {}: {e}",
                 self.ai_denoise_cache().dir().display()
             ));
@@ -1355,9 +1362,9 @@ impl Editor {
             Err(e) => format!("Cache folder not saved: {e:#}"),
         };
         if saved.is_ok() {
-            self.messages.done(moved);
+            self.core.messages.done(moved);
         } else {
-            self.messages.fail(moved);
+            self.core.messages.fail(moved);
         }
         self.measure_usage();
     }
@@ -1638,7 +1645,7 @@ mod tests {
             ..Default::default()
         };
         let mut e = Editor::with_context(&egui::Context::default(), None, session, None);
-        e.session.set_file(Some(path.clone()));
+        e.core.session.set_file(Some(path.clone()));
         assert_eq!(e.core.libraries.decoded.limit(), 32 << 30);
         e.core.libraries.decoded.set_limit(1 << 50);
         e.save_session().unwrap();
@@ -1661,7 +1668,7 @@ mod tests {
             crate::app::preferences::session::Session::default(),
             None,
         );
-        e.session.set_file(Some(path.clone()));
+        e.core.session.set_file(Some(path.clone()));
         // Set, not relocated: relocating would purge the user's real cache.
         let old = dir.path().join("old");
         e.core.libraries.decoded.set_folder(Some(&old));
@@ -1678,7 +1685,7 @@ mod tests {
         let chosen = dir.path().join("other drive");
         std::fs::create_dir(&chosen).unwrap();
         e.move_decode_cache(Some(chosen.clone()));
-        assert!(!entry.exists(), "{}", e.messages.line());
+        assert!(!entry.exists(), "{}", e.core.messages.line());
         assert_eq!(
             worker.dir(),
             chosen.join(crate::decode_cache::CHOSEN_SUBFOLDER)
@@ -1717,9 +1724,9 @@ mod tests {
         e.move_decode_cache(Some(dir.path().join("missing")));
         assert_eq!(e.core.libraries.decoded.folder(), Some(current));
         assert!(
-            e.messages.line().contains("can't be moved"),
+            e.core.messages.line().contains("can't be moved"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
     }
 
@@ -1734,7 +1741,7 @@ mod tests {
             crate::app::preferences::session::Session::default(),
             None,
         );
-        e.session.set_file(Some(path.clone()));
+        e.core.session.set_file(Some(path.clone()));
         e.onboarding.visible = false;
         e.preferences.open = true;
         e.preferences.tab = Tab::Catalog;
@@ -1869,14 +1876,15 @@ mod tests {
         // (whose program can't start here, which the page says).
         let dir = tempfile::tempdir().unwrap();
         let shown = cut_off_in(Tab::Extensions, |e| {
-            e.extensions = crate::app::extensions::Host::with_example_for_tests(dir.path());
+            e.core.extensions = crate::app::extensions::Host::with_example_for_tests(dir.path());
         });
         assert_eq!(shown, Vec::<String>::new(), "Extensions with one loaded");
         // The example's own page, each of its tabs.
         use crate::app::extensions::Section;
         for section in [Section::Settings, Section::Commands, Section::About] {
             let shown = cut_off_in(Tab::Extensions, |e| {
-                e.extensions = crate::app::extensions::Host::with_example_for_tests(dir.path());
+                e.core.extensions =
+                    crate::app::extensions::Host::with_example_for_tests(dir.path());
                 e.extension_page.select("dev.rawmakase.example");
                 e.extension_page.show(section);
             });
@@ -1896,7 +1904,7 @@ mod tests {
             .unwrap();
             lib.sidecar_writer_mut_for_tests()
                 .set_deferred_count_for_tests(3);
-            e.library = Some(Box::new(lib));
+            e.set_library(lib);
         });
         assert_eq!(shown, Vec::<String>::new(), "Catalog with sidecars");
     }
@@ -1924,7 +1932,7 @@ mod tests {
         .unwrap();
         lib.sidecar_writer_mut_for_tests()
             .set_deferred_count_for_tests(3);
-        e.library = Some(Box::new(lib));
+        e.set_library(lib);
         e.onboarding.visible = false;
         e.preferences.open = true;
         e.preferences.tab = Tab::Catalog;
@@ -2044,7 +2052,7 @@ mod tests {
                         e.preferences.scroll_for_tests = Some(330.);
                     }
                     if name == "preferences-performance-neural-engine" {
-                        e.core.ai_denoise.set_neural_engine(true);
+                        e.core.ai_denoise().set_neural_engine(true);
                     }
                     if tab == Tab::Profiles {
                         e.core.set_raw_defaults(std::sync::Arc::new(
@@ -2103,7 +2111,7 @@ mod tests {
                     .unwrap();
                     lib.sidecar_writer_mut_for_tests()
                         .set_deferred_count_for_tests(deferred);
-                    e.library = Some(Box::new(lib));
+                    e.set_library(lib);
                     e.onboarding.visible = false;
                     e.preferences.open = true;
                     e.preferences.tab = Tab::Catalog;
@@ -2176,7 +2184,7 @@ mod tests {
                     env: Vec::new(),
                     log: std::path::PathBuf::new(),
                 };
-                e.extensions = crate::app::extensions::Host::start_for_tests(
+                e.core.extensions = crate::app::extensions::Host::start_for_tests(
                     &data,
                     missing,
                     rawmakase_extensions::session::REQUEST_DEADLINE,
@@ -2211,10 +2219,13 @@ mod third_party_tests {
     }
 }
 
-pub(in crate::app) mod display_profile;
+pub(in crate::app) use rawmakase_app::app::preferences::display_profile;
 mod external_editing;
 mod map;
 pub(in crate::app) mod monitor;
 pub(in crate::app) mod raw_defaults;
-pub(crate) mod session;
+pub(in crate::app) use rawmakase_app::app::preferences::raw_defaults_data;
+pub(crate) use rawmakase_app::app::preferences::session;
+#[cfg(test)]
+mod session_editor_tests;
 mod shortcuts;

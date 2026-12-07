@@ -132,6 +132,9 @@ impl<K: PartialEq, V> Lru<K, V> {
             }
         }
     }
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
     /// Removes the entries whose image is gone; how many went.
     fn forget_gone(&mut self) -> usize
     where
@@ -301,6 +304,8 @@ fn stage_recipes(r: &Recipe) -> StageRecipes {
         highlights: _,
         retouch: _,
         red_eye: _,
+        // Infrared Dust Removal changes the source image too (`retouch::infrared`).
+        infrared_dust: _,
         contrast: _,
         whites: _,
         blacks: _,
@@ -779,6 +784,7 @@ mod tests {
             metadata: Default::default(),
             recovered: Default::default(),
             hdr: Default::default(),
+            infrared: Default::default(),
             fast: false,
             scale_factor: 1.,
             scale_clipped: 0,

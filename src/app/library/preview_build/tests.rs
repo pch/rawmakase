@@ -99,21 +99,33 @@ fn wait_started(path: &Path) {
 fn editor(names: &[&str]) -> (tempfile::TempDir, Editor, Vec<PhotoId>, PathBuf) {
     let (dir, mut e, ids) = editor_with_catalog(names).unwrap();
     let cache = dir.path().join("previews.sqlite3");
-    e.preview_builds = PreviewBuilds::for_tests(
+    e.core.preview_builds = PreviewBuilds::for_tests(
         crate::catalog::preview_cache::Previews::new(cache.clone()),
         test_render,
     );
     (dir, e, ids, cache)
 }
 fn path_of(e: &Editor, id: PhotoId) -> PathBuf {
-    e.library.as_ref().unwrap().photo(id).unwrap().path.clone()
+    e.core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(id)
+        .unwrap()
+        .path
+        .clone()
 }
 /// Polls until every build asked for has ended.
 fn settle(e: &mut Editor) {
     let until = Instant::now() + Duration::from_secs(20);
     loop {
         e.poll_preview_builds();
-        if !e.preview_builds.progress().is_some_and(|p| p.running()) {
+        if !e
+            .core
+            .preview_builds
+            .progress()
+            .is_some_and(|p| p.running())
+        {
             // The last result may still be on its way.
             std::thread::sleep(Duration::from_millis(5));
             e.poll_preview_builds();
@@ -125,6 +137,7 @@ fn settle(e: &mut Editor) {
 }
 fn identity_of(e: &Editor, id: PhotoId) -> String {
     let record = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -136,7 +149,7 @@ fn identity_of(e: &Editor, id: PhotoId) -> String {
         &record,
         e.core.raw_defaults(),
         e.core.profile_library(),
-        e.session.demosaic,
+        e.core.session.demosaic,
     )
 }
 fn fresh(cache: &Path, e: &Editor, id: PhotoId) -> bool {
@@ -156,7 +169,8 @@ fn save_edit(e: &mut Editor, id: PhotoId, exposure: f32) {
         exposure,
         ..Default::default()
     };
-    e.library
+    e.core
+        .library
         .as_mut()
         .unwrap()
         .session
@@ -201,7 +215,7 @@ fn only_stale_raws_and_edited_files_of_the_selection_are_built() {
     assert_eq!(renders_of(&path_of(&e, edited)), 1);
     assert!(fresh(&cache, &e, b));
     assert!(fresh(&cache, &e, edited));
-    let progress = e.preview_builds.progress().unwrap();
+    let progress = e.core.preview_builds.progress().unwrap();
     assert_eq!((progress.done, progress.total), (3, 3));
     assert!(progress.failed.is_empty());
 }
@@ -213,7 +227,7 @@ fn a_replaced_raw_with_a_saved_edit_fails_as_protected_and_stores_nothing() {
     std::fs::write(path_of(&e, ids[0]), b"another photo, same name").unwrap();
     e.build_previews(&ids, PreviewKind::Standard).unwrap();
     settle(&mut e);
-    let progress = e.preview_builds.progress().unwrap();
+    let progress = e.core.preview_builds.progress().unwrap();
     assert_eq!(progress.failed.len(), 1);
     assert!(progress.failed[0].1.contains("protected"), "{progress:?}");
     assert!(!fresh(&cache, &e, ids[0]));
@@ -224,7 +238,7 @@ fn a_failure_or_a_panic_fails_one_photo_and_the_next_still_builds() {
     let (_dir, mut e, ids, cache) = editor(&["fail.ARW", "good.ARW", "panic.ARW"]);
     e.build_previews(&ids, PreviewKind::Standard).unwrap();
     settle(&mut e);
-    let progress = e.preview_builds.progress().unwrap();
+    let progress = e.core.preview_builds.progress().unwrap();
     let mut failed: Vec<&str> = progress.failed.iter().map(|(n, _)| n.as_str()).collect();
     failed.sort();
     assert_eq!(failed, ["fail.ARW", "panic.ARW"]);
@@ -242,7 +256,7 @@ fn a_failure_or_a_panic_fails_one_photo_and_the_next_still_builds() {
         .unwrap();
     e.build_previews(&[again], PreviewKind::Standard).unwrap();
     settle(&mut e);
-    assert_eq!(e.preview_builds.progress().unwrap().failed.len(), 1);
+    assert_eq!(e.core.preview_builds.progress().unwrap().failed.len(), 1);
 }
 
 #[test]
@@ -250,11 +264,11 @@ fn cancel_during_a_render_stores_nothing_and_drops_the_rest() {
     let (_dir, mut e, ids, cache) = editor(&["slow-cancel.ARW", "z-after.ARW"]);
     e.build_previews(&ids, PreviewKind::Standard).unwrap();
     wait_started(&path_of(&e, ids[0]));
-    e.preview_builds.builder.as_ref().unwrap().cancel();
+    e.core.preview_builds.builder.as_ref().unwrap().cancel();
     settle(&mut e);
     assert!(!fresh(&cache, &e, ids[0]));
     assert_eq!(renders_of(&path_of(&e, ids[1])), 0);
-    assert!(e.preview_builds.progress().unwrap().failed.is_empty());
+    assert!(e.core.preview_builds.progress().unwrap().failed.is_empty());
 }
 
 #[test]
@@ -311,7 +325,7 @@ fn another_catalog_cancels_the_build_and_drops_its_result() {
     e.build_previews(&ids, PreviewKind::Standard).unwrap();
     wait_started(&path);
     let (_other_dir, other, _) = editor_with_catalog(&["x.ARW"]).unwrap();
-    e.library = other.library;
+    e.core.library = other.core.library;
     settle(&mut e);
     assert!(
         !PreviewCache::open(&cache)
@@ -323,13 +337,13 @@ fn another_catalog_cancels_the_build_and_drops_its_result() {
 
 /// The grid's texture for the photo, by id, to tell which image it shows.
 fn shown(e: &Editor, id: PhotoId) -> Option<egui::TextureId> {
-    e.library.as_ref().unwrap().thumbnail(id).map(|t| t.id())
+    e.library_host_ref().unwrap().thumbnail(id).map(|t| t.id())
 }
 /// A photo with a saved edit that the grid shows rendered by Develop.
 fn edited_in_grid(e: &mut Editor, id: PhotoId) {
     save_edit(e, id, 0.5);
     let ctx = e.context.clone();
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     let rendered = crate::storage::Identity::read(&library.photo(id).unwrap().path).ok();
     library.update_edited(
         id,
@@ -340,7 +354,7 @@ fn edited_in_grid(e: &mut Editor, id: PhotoId) {
         image::RgbImage::new(4, 4),
         &Default::default(),
     );
-    library.sync_textures(&ctx);
+    e.library_host().unwrap().sync_textures(&ctx);
 }
 
 #[test]
@@ -388,6 +402,7 @@ fn a_removed_copy_takes_its_requests_and_waiting_builds_along() {
     let (_dir, mut e, ids, cache) = editor(&["slow-copy.ARW"]);
     let master = ids[0];
     let copy = e
+        .core
         .library
         .as_mut()
         .unwrap()
@@ -395,6 +410,7 @@ fn a_removed_copy_takes_its_requests_and_waiting_builds_along() {
         .unwrap()
         .value;
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -424,6 +440,7 @@ fn a_removed_copy_takes_its_requests_and_waiting_builds_along() {
     );
     // A new copy given the removed one's id starts without its request.
     let again = e
+        .core
         .library
         .as_mut()
         .unwrap()
@@ -441,6 +458,7 @@ fn a_removed_copy_takes_its_requests_and_waiting_builds_along() {
 fn discarding_drops_rows_and_requests_of_every_kind() {
     let (_dir, mut e, ids, cache) = editor(&["photo.ARW"]);
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -627,6 +645,7 @@ fn synthetic(width: u32, height: u32) -> crate::camera_data::CameraImage {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }
 }
 
@@ -693,6 +712,7 @@ fn profiled(width: u32, height: u32) -> (crate::camera_data::CameraImage, Recipe
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let recipe = Recipe {
         profile: Some(Arc::new(profile)),
@@ -710,8 +730,8 @@ fn profiled(width: u32, height: u32) -> (crate::camera_data::CameraImage, Recipe
 fn builds_and_exports_render_through_one_backend() {
     let (_dir, e, _) = editor_with_catalog(&["a.ARW"]).unwrap();
     assert!(Arc::ptr_eq(
-        &e.core.export_backend,
-        &e.preview_builds.backend
+        e.core.export_backend(),
+        e.core.preview_builds.backend()
     ));
 }
 
@@ -792,7 +812,7 @@ fn a_build_on_the_gpu_matches_the_cpu_standard_and_one_to_one() {
 fn the_command_builds_what_the_menu_would() {
     use crate::app::shell::commands::{Command, Operation, Outcome as Reply};
     let (_dir, mut e, ids, _) = editor(&["a.ARW", "b.ARW", "c.JPG"]);
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.select(Some(ids[0]));
     library.select_range_to(ids[2]);
     assert_eq!(e.preview_command_scope(), ids);
@@ -839,6 +859,7 @@ fn upkeep_asked_for_before_exit_still_happens() {
     let waited = e.exit_within(Duration::from_secs(3));
     assert_eq!(waited.detached, 0);
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -931,6 +952,7 @@ fn another_copy_or_catalog_of_the_same_file_does_not_inherit_requests() {
     let master = ids[0];
     let path = path_of(&e, master);
     let copy = e
+        .core
         .library
         .as_mut()
         .unwrap()
@@ -950,11 +972,11 @@ fn another_copy_or_catalog_of_the_same_file_does_not_inherit_requests() {
         .unwrap();
     let library = crate::app::library::Library::load(&other, e.context.clone()).unwrap();
     let there = library.session.photos()[0].id;
-    e.document.reset(None);
-    e.library = Some(Box::new(library));
+    e.core.document.reset(None);
+    e.set_library(library);
     open(&mut e, there);
     save_edit(&mut e, there, 2.);
-    e.document.catalog_photo = Some(there);
+    e.core.document.catalog_photo = Some(there);
     e.refresh_previews(&[there]);
     wait_renders(&path, 1);
 }
@@ -989,7 +1011,7 @@ fn cancel_drops_refreshes_not_yet_looked_at() {
     // While a builds, b's edit changes; then everything is cancelled.
     save_edit(&mut e, b, 1.);
     e.refresh_previews(&[b]);
-    e.preview_builds.builder.as_ref().unwrap().cancel();
+    e.core.preview_builds.builder.as_ref().unwrap().cancel();
     settle(&mut e);
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(renders_of(&path_of(&e, b)), 1);
@@ -1018,6 +1040,7 @@ fn one_to_one_previews_build_at_full_size_and_discard_on_their_own() {
     }
     assert!(has(PreviewKind::Standard));
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -1091,7 +1114,7 @@ fn a_one_to_one_preview_asked_for_is_built_again_after_an_edit() {
 fn the_command_builds_one_to_one_previews_too() {
     use crate::app::shell::commands::{Command, Operation, Outcome as Reply};
     let (_dir, mut e, ids, _) = editor(&["a.ARW"]);
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     let ctx = e.context.clone();
     let reply = e
         .execute_command(
@@ -1116,27 +1139,19 @@ fn a_new_discard_setting_replaces_the_expiry_not_run_yet() {
     e.build_previews(&ids, PreviewKind::Standard).unwrap();
     wait_started(&path);
     let expiries = |e: &Editor| {
-        let state = e
+        e.core
             .preview_builds
             .builder
             .as_ref()
             .unwrap()
-            .shared
-            .state
-            .lock()
-            .unwrap();
-        state
-            .ops
-            .iter()
-            .filter(|op| matches!(op, Op::Expire(..)))
-            .count()
+            .expiry_count()
     };
-    e.preview_builds.discard_one_to_one_after = Some(1);
+    e.core.preview_builds.discard_one_to_one_after = Some(1);
     e.expire_previews();
-    e.preview_builds.discard_one_to_one_after = Some(30);
+    e.core.preview_builds.discard_one_to_one_after = Some(30);
     e.expire_previews();
     assert_eq!(expiries(&e), 1);
-    e.preview_builds.discard_one_to_one_after = None;
+    e.core.preview_builds.discard_one_to_one_after = None;
     e.expire_previews();
     assert_eq!(expiries(&e), 0);
     release(&path);
@@ -1222,7 +1237,7 @@ fn quitting_while_space_is_given_back_ends_in_time() {
     // Timed on its own: the rest of quitting (the catalog's save, the other
     // workers) is no faster for it, and slow on a busy Windows runner.
     let started = Instant::now();
-    let worker = crate::app::task::Stopping::new(e.preview_builds.close());
+    let worker = crate::app::task::Stopping::new(e.core.preview_builds.close());
     let stopped = crate::app::task::wait_for(vec![worker], Duration::from_secs(3));
     let worker = started.elapsed();
     let waited = e.exit_within(Duration::from_secs(3));
@@ -1240,6 +1255,7 @@ fn a_build_keeps_its_request_through_an_expiry_while_it_waited() {
     let (_dir, mut e, ids, cache) = editor(&["a.ARW"]);
     let path = path_of(&e, ids[0]);
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -1249,7 +1265,7 @@ fn a_build_keeps_its_request_through_an_expiry_while_it_waited() {
         .clone();
     e.build_previews(&ids, PreviewKind::OneToOne).unwrap();
     // As if the setting changed before the build ran: the request is forgotten.
-    e.preview_builds.discard_one_to_one_after = Some(1);
+    e.core.preview_builds.discard_one_to_one_after = Some(1);
     e.expire_previews();
     settle(&mut e);
     let until = Instant::now() + Duration::from_secs(10);
@@ -1341,24 +1357,6 @@ fn the_status_says_what_skipped_photos_were() {
     );
 }
 
-/// A refresh that finds nothing stale (an edit saved on leaving a photo)
-/// starts no build, so a finished build's failures stay listed until
-/// dismissed; a refresh that queues photos starts a new count.
-#[test]
-fn a_refresh_with_nothing_to_build_keeps_the_last_failures() {
-    let mut state = State {
-        progress: Progress {
-            done: 2,
-            total: 2,
-            failed: vec![("a.ARW".into(), "unreadable".into())],
-        },
-        ..Default::default()
-    };
-    assert_eq!(state.enqueue(Vec::new()), 0);
-    assert_eq!(state.progress.failed.len(), 1, "{:?}", state.progress);
-    assert_eq!((state.progress.done, state.progress.total), (2, 2));
-}
-
 /// A refresh that queues photos wakes the interface, which paces other work
 /// by whether builds run and shows their progress, before the first of them
 /// finishes.
@@ -1368,7 +1366,7 @@ fn a_refresh_that_queues_photos_wakes_the_interface() {
     let path = path_of(&e, ids[0]);
     let woken = Arc::new(AtomicUsize::new(0));
     let count = woken.clone();
-    e.preview_builds.builder = Some(Builder::start(
+    e.core.preview_builds.builder = Some(Builder::start(
         crate::catalog::preview_cache::Previews::new(cache),
         test_render,
         Arc::new(ExportBackend::cpu_only()),
@@ -1393,7 +1391,7 @@ fn a_refresh_that_queues_photos_wakes_the_interface() {
     save_edit(&mut e, ids[0], 1.);
     e.refresh_previews(&ids);
     wait_starts(&path, 2);
-    assert!(e.preview_builds.running());
+    assert!(e.core.preview_builds.running());
     // Woken by the refresh while its build is held, not after it.
     wait_woken(2);
     assert_eq!(woken.load(Ordering::SeqCst), 2);
@@ -1450,5 +1448,39 @@ fn a_converted_negatives_previews_follow_its_rendering() {
     assert_eq!(
         now(&negative),
         at(&negative, Some(crate::develop::negatives_rendered()))
+    );
+}
+
+/// An edit with Infrared Dust Removal on carries how it renders
+/// ([`crate::develop::retouch::infrared::rendered`]) in its previews' identity, so
+/// they are built again when it changes; one with it off, or with only a
+/// sensitivity kept while off, keeps the identity it had.
+#[test]
+fn previews_of_an_edit_removing_infrared_dust_follow_its_rendering() {
+    let defaults = DevelopDefaults::default();
+    let at = |record: &EditRecord, rendered: Option<&str>| {
+        let mut h = DefaultHasher::new();
+        "preview-identity-1".hash(&mut h);
+        record.recipe.hash(&mut h);
+        record.local.hash(&mut h);
+        record.lightroom().hash(&mut h);
+        format!("{:?}", Demosaic::Rawmakase).hash(&mut h);
+        crate::raw::developed().hash(&mut h);
+        if let Some(rendered) = rendered {
+            rendered.hash(&mut h);
+        }
+        format!("{:016x}", h.finish())
+    };
+    let record = |text: &str| EditRecord {
+        recipe: Some(text.into()),
+        ..Default::default()
+    };
+    let on = record("{\"exposure\":1,\"infrared_dust\":{\"enabled\":true,\"sensitivity\":60}}");
+    let off = record("{\"exposure\":1,\"infrared_dust\":{\"enabled\":false,\"sensitivity\":60}}");
+    let now = |r: &EditRecord| identity(r, &defaults, "", Demosaic::Rawmakase);
+    assert_eq!(now(&off), at(&off, None));
+    assert_eq!(
+        now(&on),
+        at(&on, Some(crate::develop::retouch::infrared::rendered()))
     );
 }

@@ -2,55 +2,8 @@
 # checked by `scripts/deps.py check` (production code AND all `#[cfg(test)]` items,
 # including out-of-line test files resolved through `#[path]`).
 #
-# Rules:
-# - Listed files (and all of their `#[cfg(test)]` code) may only import from, and
-#   only `impl` types defined in, listed files and layers below `app`, and must never
-#   reach `egui`, `eframe`, `winit`, `rfd`, GUI `fastframe-*` crates (`fastframe-update`
-#   stays allowed) or `window_platform`.
-# - Unlisted files must not `impl` types defined in listed files (preventing future
-#   orphan-rule E0116 when listed files move into a separate crate).
-# - Only add files here as they become clean; never remove a listed file to bypass
-#   the check.
-src/app/core.rs
-src/app/develop/autosave.rs
-src/app/develop/clipping.rs
-src/app/develop/hdr_preview.rs
-src/app/develop/stand_in.rs
-src/app/develop/tools/live_brush.rs
-src/app/develop/tools/stroke_outline.rs
-src/app/develop/vectorscope.rs
-src/app/extensions/devices.rs
-src/app/file_ops/import/settings.rs
-src/app/image_buffer.rs
-src/app/library/availability.rs
-src/app/library/keyword_entry.rs
-src/app/library/map/tiles.rs
-src/app/library/previews/edits.rs
-src/app/library/previews/progress.rs
-src/app/library/previews/render.rs
-src/app/library/previews/source.rs
-src/app/library/previews/thumbnails.rs
-src/app/library/screen.rs
-src/app/library/sort.rs
-src/app/library/textures.rs
-src/app/library/thumbnails.rs
-src/app/library/zoom.rs
-src/app/looks/choice.rs
-src/app/preferences/display_profile.rs
-src/app/presets/thumbnails.rs
-src/app/shell/close.rs
-src/app/shell/commands/registry.rs
-src/app/shell/host.rs
-src/app/shell/key_match.rs
-src/app/shell/keymap/chord.rs
-src/app/shell/keymap/conflicts.rs
-src/app/shell/keymap/effective.rs
-src/app/shell/keymap/file.rs
-src/app/shell/keymap/key.rs
-src/app/shell/keymap/mod.rs
-src/app/shell/keymap/rules.rs
-src/app/task/lifecycle.rs
-src/app/view/zoom.rs
-src/app/worker/editable_preview.rs
-src/app/worker/latest.rs
-src/app/worker/renderer.rs
+# All 142 desktop-core files ratified here in Phases 4–6 have graduated into the
+# standalone workspace crate `crates/rawmakase-app` (enforced by Cargo,
+# `scripts/deps-crates.txt`, `scripts/crate-closures.sh`, and `scripts/deps.py`'s
+# `check_app_crate`). Any future `src/app/` file being prepared to graduate into
+# `crates/rawmakase-app` can be added here first to ratify its closure.

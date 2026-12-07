@@ -2,9 +2,9 @@
 //! view allows, to narrow a set down. The photos are the selection itself:
 //! a click makes one active (rating, flag and label keys go to it), the
 //! arrows move between them, and a photo's × or Cmd+click takes it out.
+use super::Action;
 use super::grid::filter_caption;
 use super::stage::MARGIN;
-use super::{Action, Library};
 use crate::app::ui::design::{Tone, inset, space, text};
 use crate::app::ui::theme;
 use crate::catalog::PhotoId;
@@ -16,32 +16,29 @@ const MOST: usize = 48;
 /// The shape photos are assumed to have until their previews are in: 3:2.
 const ASPECT: f32 = 1.5;
 
-#[derive(Debug, Default)]
-pub(super) struct Survey {
-    pub open: bool,
-}
-
-impl Library {
-    pub(crate) fn survey_open(&self) -> bool {
-        self.survey.open
-    }
+impl<
+    C: std::ops::DerefMut<Target = super::LibraryCore>,
+    U: std::ops::DerefMut<Target = super::LibraryUi>,
+> super::LibraryHost<C, U>
+{
     /// N: the selected photos side by side; the active one alone if it is
     /// the only one.
     pub(crate) fn open_survey(&mut self) {
         if self.selection.active.is_none() {
-            self.select(self.visible.first().map(|i| self.session.photos()[*i].id));
+            let first = self.visible.first().map(|i| self.session.photos()[*i].id);
+            self.select(first);
         }
         if self.selection.active.is_none() {
             return;
         }
         self.close_loupe();
         self.close_compare();
-        self.survey.open = true;
+        self.core.view = super::core::View::Survey;
     }
     /// Esc or G: back to the grid, the selection as Survey left it.
     pub(crate) fn close_survey(&mut self) {
-        if self.survey.open {
-            self.survey.open = false;
+        if self.survey_open() {
+            self.core.view = super::core::View::Grid;
             self.scroll_to_active = true;
         }
     }
@@ -92,7 +89,7 @@ impl Library {
             return Ok(());
         };
         let surveyed = self.surveyed();
-        let recorded = self.done.len();
+        let recorded = self.changes.metadata.len();
         self.edit_metadata(id, edit, false)?;
         let shown = |library: &Self, id: &PhotoId| {
             library
@@ -114,8 +111,8 @@ impl Library {
         }
         // Undo and redo return to the survey as the edit left it.
         let place = self.place();
-        if self.done.len() > recorded
-            && let Some(command) = self.done.last_mut()
+        if self.changes.metadata.len() > recorded
+            && let Some(command) = self.changes.metadata.last_mut()
         {
             command.place_after = place;
         }
@@ -172,14 +169,17 @@ impl Library {
         ui.allocate_rect(area, egui::Sense::hover());
         ui.painter().rect_filled(area, 0., palette.photo_backdrop());
         let ids = self.shown_surveyed();
-        // The previews of every photo shown stay while they are shown.
-        self.cache.shown_at_once = ids.len();
+        self.begin_preview_slot(super::PreviewSlot::Survey);
+        self.begin_screen_slot(super::ScreenSlot::Survey);
         for (id, rect) in ids
             .iter()
             .zip(tiles(area.shrink(MARGIN), ids.len(), self.aspect(&ids)))
         {
             self.survey_tile(ui, *id, rect);
         }
+        // The previews of every photo shown stay while they are shown.
+        self.commit_preview_slot(super::PreviewSlot::Survey, ids.len());
+        self.commit_screen_slot(super::ScreenSlot::Survey);
         Action::None
     }
     /// The photos' usual shape, width over height, from their previews; 3:2
@@ -239,7 +239,15 @@ impl Library {
             egui::Sense::click(),
         );
         let active = self.selection.active == Some(id);
-        let shown = self.stage_photo(ui, rect, &photo, None, active);
+        let shown = self.stage_photo(
+            ui,
+            rect,
+            &photo,
+            None,
+            active,
+            super::PreviewSlot::Survey,
+            super::ScreenSlot::Survey,
+        );
         // The × shows on the hovered photo while more than one is surveyed.
         let mut dropped = false;
         if let Some(at) = shown

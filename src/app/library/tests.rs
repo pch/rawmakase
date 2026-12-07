@@ -29,14 +29,14 @@ fn develop_workspace_drains_library_preview_results() -> Result<()> {
         })?;
     }
     let mut editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
-    editor.library = Some(Box::new(library));
-    editor.module = Module::Develop;
+    editor.set_library(library);
+    editor.core.module = Module::Develop;
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| editor.draw(ui));
     output.textures_delta.clear();
-    let library = editor.library.as_ref().unwrap();
+    let library = editor.core.library.as_ref().unwrap();
     assert!(library.cache.pending.is_empty());
     assert_eq!(library.cache.thumbs().len(), 24);
-    assert!(editor.module == Module::Develop);
+    assert!(editor.core.module == Module::Develop);
     Ok(())
 }
 
@@ -84,27 +84,27 @@ fn profile_import_keeps_only_the_unchanged_current_thumbnail(import: ProfileImpo
         (true, false, false, true),
     ] {
         let (_directory, mut library) = library_of(&["a.RAF", "b.RAF", "saved.RAF"])?;
-        let ctx = library.ctx.clone();
+        let ctx = egui::Context::default();
         let photos = library.session.photos().to_vec();
         let mut editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
-        editor.presets.next_scan();
-        editor.document.start_load();
+        editor.core.presets.next_scan();
+        editor.core.document.start_load();
         let metadata = crate::camera_data::Metadata {
             make: "Test".into(),
             model: "Import refresh".into(),
             cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
             ..Default::default()
         };
-        editor.document.profiles = crate::camera_profiles::ProfileLibrary::none()
+        editor.core.document.profiles = crate::camera_profiles::ProfileLibrary::none()
             .listed(&metadata)
             .profiles;
-        editor.document.metadata = Some(metadata.clone());
+        editor.core.document.metadata = Some(metadata.clone());
         editor.refresh_photo_defaults();
         if dirty {
-            editor.document.edit.setup_mut().exposure = 1.25;
-            editor.document.edit.save_state_mut().mark_changed();
+            editor.core.document.edit.setup_mut().exposure = 1.25;
+            editor.core.document.edit.save_state_mut().mark_changed();
         }
-        let recipe = editor.document.edit.recipe().clone();
+        let recipe = editor.core.document.edit.recipe().clone();
         library.session.save_edit(
             photos[2].id,
             &photos[2].path,
@@ -130,20 +130,20 @@ fn profile_import_keeps_only_the_unchanged_current_thumbnail(import: ProfileImpo
         let original = library.thumbnail(current).unwrap().id();
         let saved = library.thumbnail(photos[2].id).unwrap().id();
         assert!(!library.cache.thumbs().contains_key(&photos[0].path));
-        editor.document.catalog_photo = Some(current);
-        editor.document.opened_at(if wrong_path {
+        editor.core.document.catalog_photo = Some(current);
+        editor.core.document.opened_at(if wrong_path {
             PathBuf::from("a-replaced-photo.RAF")
         } else {
             photos[0].path.clone()
         });
-        editor.library = Some(Box::new(library));
+        editor.set_library(library);
         if matches!(
             import,
             ProfileImport::Shortcut | ProfileImport::StaleShortcut
         ) {
             // The shortcut lists the profiles in its frame; they apply later.
             editor.list_imported_profiles(&metadata);
-            let library = editor.library.as_ref().unwrap();
+            let library = editor.library_host_ref().unwrap();
             assert_eq!(
                 library.thumbnail(current).map(egui::TextureHandle::id),
                 Some(original),
@@ -156,8 +156,8 @@ fn profile_import_keeps_only_the_unchanged_current_thumbnail(import: ProfileImpo
                 .set_raw_defaults(std::sync::Arc::new(crate::raw_defaults::brighter_defaults()));
         }
         if missing_metadata {
-            editor.document.metadata = None;
-            editor.document.defaults = None;
+            editor.core.document.metadata = None;
+            editor.core.document.defaults = None;
         }
         match import {
             ProfileImport::Manual => editor.imported(
@@ -181,12 +181,12 @@ fn profile_import_keeps_only_the_unchanged_current_thumbnail(import: ProfileImpo
             ),
             ProfileImport::Shortcut => editor.events(&ctx),
             ProfileImport::StaleShortcut => {
-                editor.document.start_load();
+                editor.core.document.start_load();
                 editor.events(&ctx);
             }
         }
         let stale = import == ProfileImport::StaleShortcut;
-        let library = editor.library.as_ref().unwrap();
+        let library = editor.library_host_ref().unwrap();
         assert_eq!(
             library.thumbnail(current).map(egui::TextureHandle::id),
             ((!new_defaults || dirty) && !missing_metadata && !wrong_path && !stale)
@@ -199,15 +199,15 @@ fn profile_import_keeps_only_the_unchanged_current_thumbnail(import: ProfileImpo
             Some(saved)
         );
         assert_eq!(
-            editor.document.edit.recipe().exposure,
+            editor.core.document.edit.recipe().exposure,
             if new_defaults && !dirty && !stale {
                 0.7
             } else {
                 recipe.exposure
             }
         );
-        assert!(editor.document.edit.history().steps().0.is_empty());
-        assert_eq!(editor.document.edit.save_state().needs_save(), dirty);
+        assert!(editor.core.document.edit.history().steps().0.is_empty());
+        assert_eq!(editor.core.document.edit.save_state().needs_save(), dirty);
     }
     Ok(())
 }
@@ -262,7 +262,7 @@ fn a_folder_added_with_something_skipped_is_a_warning() -> Result<()> {
         unreadable: vec![("a.xmp".into(), "not XML".into())],
         ignored: Vec::new(),
     };
-    crate::app::catalog::folder_locations::folder_added(&mut library, &report, &[]);
+    crate::app::catalog::folder_locations::folder_added(&mut library.messages, &report, &[]);
     assert_eq!(
         library.messages.level(),
         crate::app::shell::messages::Level::Warning
@@ -292,19 +292,20 @@ fn develop_says_why_it_cannot_open_a_photo() -> Result<()> {
     assert_eq!(develop_refusal(&photo, false), Some(Refusal::Offline));
     assert_eq!(Refusal::Offline.label(), "Offline");
     let mut editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
-    editor.library = Some(Box::new(library));
-    editor.module = Module::Library;
+    editor.set_library(library);
+    editor.core.module = Module::Library;
     editor.develop_catalog_photo(photo.id);
-    assert!(editor.module == Module::Develop);
-    assert!(!editor.messages.has_entry_with("can't be opened"));
-    assert_eq!(editor.document.catalog_photo, Some(photo.id));
+    assert!(editor.core.module == Module::Develop);
+    assert!(!editor.core.messages.has_entry_with("can't be opened"));
+    assert_eq!(editor.core.document.catalog_photo, Some(photo.id));
     // Back in the Library, the file goes offline.
-    editor.module = Module::Library;
+    editor.core.module = Module::Library;
     std::fs::remove_file(folder.join("a.jpg"))?;
     editor.develop_catalog_photo(photo.id);
-    assert!(editor.module == Module::Library);
+    assert!(editor.core.module == Module::Library);
     assert!(
         editor
+            .core
             .messages
             .has_entry_with("a.jpg can't be opened: The photo is offline")
     );
@@ -339,13 +340,14 @@ fn an_unsupported_jpeg_says_why_in_develop() -> Result<()> {
     assert_eq!(Refusal::opening(&file, &error), Some(refusal));
     // Develop says so in its dialog, and stays in the Library.
     let mut editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
-    editor.library = Some(Box::new(library));
-    editor.module = Module::Library;
+    editor.set_library(library);
+    editor.core.module = Module::Library;
     editor.develop_catalog_photo(photo.id);
-    assert!(editor.module == Module::Library);
-    assert!(!editor.document.loading());
+    assert!(editor.core.module == Module::Library);
+    assert!(!editor.core.document.loading());
     assert!(
         editor
+            .core
             .messages
             .has_entry("print.jpg can't be opened: RAWmakase can't edit CMYK images")
     );
@@ -413,12 +415,12 @@ fn a_heic_opens_in_develop_and_so_does_an_hdr_one() -> Result<()> {
         assert_eq!(develop_refusal(&hdr, true), None);
     }
     let mut editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
-    editor.library = Some(Box::new(library));
-    editor.module = Module::Library;
+    editor.set_library(library);
+    editor.core.module = Module::Library;
     editor.develop_catalog_photo(heic.id);
-    assert!(editor.module == Module::Develop);
-    assert!(!editor.messages.has_entry_with("can't be opened"));
-    assert_eq!(editor.document.catalog_photo, Some(heic.id));
+    assert!(editor.core.module == Module::Develop);
+    assert!(!editor.core.messages.has_entry_with("can't be opened"));
+    assert_eq!(editor.core.document.catalog_photo, Some(heic.id));
     Ok(())
 }
 
@@ -453,8 +455,8 @@ fn editor_with_a_cmyk_jpeg_between(
     assert_eq!(library.navigate(ids[0], 1), Some(ids[1]));
     assert_eq!(library.navigate(ids[1], 1), Some(ids[2]));
     let mut editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
-    editor.library = Some(Box::new(library));
-    editor.module = Module::Library;
+    editor.set_library(library);
+    editor.core.module = Module::Library;
     Ok((editor, ids))
 }
 
@@ -465,14 +467,14 @@ fn develop_steps_past_a_photo_it_cannot_edit() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let (mut editor, [a, _, c]) = editor_with_a_cmyk_jpeg_between(directory.path())?;
     editor.develop_catalog_photo(a);
-    assert_eq!(editor.document.catalog_photo, Some(a));
+    assert_eq!(editor.core.document.catalog_photo, Some(a));
     editor.navigate(1);
-    assert!(editor.module == Module::Develop);
-    assert_eq!(editor.document.catalog_photo, Some(c));
-    assert!(!editor.messages.has_entry_with("can't be opened"));
+    assert!(editor.core.module == Module::Develop);
+    assert_eq!(editor.core.document.catalog_photo, Some(c));
+    assert!(!editor.core.messages.has_entry_with("can't be opened"));
     editor.navigate(-1);
-    assert_eq!(editor.document.catalog_photo, Some(a));
-    assert!(!editor.messages.has_entry_with("can't be opened"));
+    assert_eq!(editor.core.document.catalog_photo, Some(a));
+    assert!(!editor.core.messages.has_entry_with("can't be opened"));
     Ok(())
 }
 
@@ -485,9 +487,10 @@ fn develop_says_why_when_only_photos_it_cannot_edit_follow() -> Result<()> {
     std::fs::remove_file(directory.path().join("photos/c.jpg"))?;
     editor.develop_catalog_photo(a);
     editor.navigate(1);
-    assert_eq!(editor.document.catalog_photo, Some(a));
+    assert_eq!(editor.core.document.catalog_photo, Some(a));
     assert!(
         editor
+            .core
             .messages
             .has_entry("b.jpg can't be opened: RAWmakase can't edit CMYK images")
     );
@@ -1220,7 +1223,13 @@ fn copy_previews_ignore_stale_results_and_reuse_of_a_removed_id() -> Result<()> 
     library.cache.edit_rx = rx;
     let copy = library.create_virtual_copy(master)?.value;
     library.cache.edited_requested.insert(copy, 7);
-    library.cache.edit_seen.insert(copy);
+    library.cache.set_slot_demand(
+        PreviewSlot::Grid,
+        SlotDemand {
+            photos: HashSet::from([copy]),
+            ..Default::default()
+        },
+    );
     // A result for an older request is dropped.
     tx.send(previews::EditResult::Ready(
         copy,
@@ -1241,7 +1250,7 @@ fn copy_previews_ignore_stale_results_and_reuse_of_a_removed_id() -> Result<()> 
     assert_eq!(library.remove_virtual_copy(copy)?.value, Some(master));
     assert!(!library.cache.edited_requested.contains_key(&copy));
     assert!(!library.cache.edited_order.contains(&copy));
-    assert!(!library.cache.edit_seen.contains(&copy));
+    assert!(!library.cache.slot_contains_photo(copy));
     tx.send(previews::EditResult::Ready(
         copy,
         7,
@@ -1260,10 +1269,9 @@ fn a_copy_name_being_typed_is_saved_when_committed() -> Result<()> {
     let path = directory.path().join("names.rawmakase");
     Catalog::create(&path)?.add_folder(&folder)?;
     let mut library = Library::load(&path, egui::Context::default())?;
-    let copy = library
-        .create_virtual_copy(library.session.photos()[0].id)?
-        .value;
-    library.copy_names.draft = Some((copy, " B&W ".into()));
+    let first = library.session.photos()[0].id;
+    let copy = library.create_virtual_copy(first)?.value;
+    library.ui.copy_names.draft = Some((copy, " B&W ".into()));
     library.commit_drafts()?;
     let saved = library.session.catalog().photos()?;
     assert_eq!(
@@ -1273,9 +1281,8 @@ fn a_copy_name_being_typed_is_saved_when_committed() -> Result<()> {
     assert_eq!(library.photo(copy).unwrap().copy_name, "B&W");
     // A removed copy's draft never renames a new copy that reuses its id.
     library.remove_virtual_copy(copy)?;
-    let next = library
-        .create_virtual_copy(library.session.photos()[0].id)?
-        .value;
+    let first = library.session.photos()[0].id;
+    let next = library.create_virtual_copy(first)?.value;
     library.commit_drafts()?;
     assert_eq!(library.photo(next).unwrap().copy_name, "Copy 1");
     Ok(())
@@ -1293,16 +1300,19 @@ fn selecting_another_copy_keeps_the_name_being_typed() -> Result<()> {
     let master = library.session.photos()[0].id;
     let first = library.create_virtual_copy(master)?.value;
     let second = library.create_virtual_copy(master)?.value;
-    library.copy_names.draft = Some((first, "B&W".into()));
+    library.ui.copy_names.draft = Some((first, "B&W".into()));
     // The panel is drawn for the newly selected copy before the field
     // reports losing focus.
     let photo = library.photo(second).unwrap().clone();
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-        let _ = library.copy_names.row(ui, &photo, &mut library.session);
+        let _ = library
+            .ui
+            .copy_names
+            .row(ui, &photo, &mut library.core.session);
     });
     output.textures_delta.clear();
     assert_eq!(library.photo(first).unwrap().copy_name, "B&W");
-    assert_eq!(library.copy_names.draft, Some((second, "Copy 2".into())));
+    assert_eq!(library.ui.copy_names.draft, Some((second, "Copy 2".into())));
     Ok(())
 }
 #[test]
@@ -1323,15 +1333,18 @@ fn a_copy_name_that_fails_to_save_survives_selecting_another_copy() -> Result<()
         .session
         .catalog_mut_for_tests()
         .remove_virtual_copy(first)?;
-    library.copy_names.draft = Some((first, "B&W".into()));
+    library.ui.copy_names.draft = Some((first, "B&W".into()));
     let photo = library.photo(second).unwrap().clone();
     for _ in 0..2 {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let _ = library.copy_names.row(ui, &photo, &mut library.session);
+            let _ = library
+                .ui
+                .copy_names
+                .row(ui, &photo, &mut library.core.session);
         });
         output.textures_delta.clear();
     }
-    assert_eq!(library.copy_names.draft, Some((first, "B&W".into())));
+    assert_eq!(library.ui.copy_names.draft, Some((first, "B&W".into())));
     assert!(library.commit_drafts().is_err());
     library.discard_drafts();
     assert!(library.commit_drafts().is_ok());
@@ -1692,17 +1705,17 @@ fn the_metadata_filter_and_strip_come_back_with_the_layout() -> Result<()> {
         .filters
         .metadata
         .insert(Attribute::Keyword, [value("Washington, D.C.")].into());
-    library.metadata_bar.open = true;
-    library.metadata_bar.set_column(1, Attribute::Iso);
+    library.ui.metadata_bar.open = true;
+    library.ui.metadata_bar.set_column(1, Attribute::Iso);
     // A Library read again, as after a folder sync, or at the next launch.
     let saved: crate::app::preferences::session::LibraryLayout =
         serde_json::from_str(&serde_json::to_string(&library.layout())?)?;
     let (_other, mut restored) = library_of(&["a.RAF", "b.RAF"])?;
     restored.apply_layout(&saved);
     assert_eq!(restored.filters.metadata, library.filters.metadata);
-    assert!(restored.metadata_bar.open);
+    assert!(restored.ui.metadata_bar.open);
     assert_eq!(
-        restored.metadata_bar.columns(),
+        restored.ui.metadata_bar.columns(),
         [
             Attribute::Camera,
             Attribute::Iso,
@@ -1717,9 +1730,9 @@ fn the_metadata_filter_and_strip_come_back_with_the_layout() -> Result<()> {
     )?;
     restored.apply_layout(&old);
     assert!(restored.filters.metadata.is_empty());
-    assert!(!restored.metadata_bar.open);
+    assert!(!restored.ui.metadata_bar.open);
     assert_eq!(
-        restored.metadata_bar.columns(),
+        restored.ui.metadata_bar.columns(),
         super::metadata_bar::MetadataBar::default().columns()
     );
     Ok(())
@@ -1865,23 +1878,23 @@ fn restore_source_scopes_to_the_folder_and_its_subfolders() -> Result<()> {
 #[test]
 fn thumbnail_requests_are_not_repeated_while_pending_or_failed() -> Result<()> {
     let (_directory, mut library) = library_of(&["a.RAF"])?;
-    let ctx = library.ctx.clone();
+    let ctx = egui::Context::default();
     let (tx, rx) = std::sync::mpsc::sync_channel(8);
     library.cache.thumb_tx = tx;
     let path = library.session.photos()[0].path.clone();
-    library.cache.request_thumbnail(&path);
-    library.cache.request_thumbnail(&path);
+    library.cache.request_thumbnail_in(PreviewSlot::Grid, &path);
+    library.cache.request_thumbnail_in(PreviewSlot::Grid, &path);
     assert_eq!(rx.try_iter().count(), 1);
     assert!(library.cache.pending.contains(&path));
     library.cache.pending.remove(&path);
     library.cache.failed.insert(path.clone());
-    library.cache.request_thumbnail(&path);
+    library.cache.request_thumbnail_in(PreviewSlot::Grid, &path);
     assert_eq!(rx.try_iter().count(), 0);
     library.cache.failed.clear();
     library
         .cache
         .insert_thumb(path.clone(), &image::RgbImage::new(2, 2));
-    library.cache.request_thumbnail(&path);
+    library.cache.request_thumbnail_in(PreviewSlot::Grid, &path);
     library.sync_textures(&ctx);
     assert_eq!(rx.try_iter().count(), 0);
     assert!(library.texture(&library.session.photos()[0]).is_some());
@@ -1893,7 +1906,7 @@ fn thumbnail_requests_are_not_repeated_while_pending_or_failed() -> Result<()> {
 #[test]
 fn a_rewritten_files_thumbnail_stays_until_the_new_one_comes() -> Result<()> {
     let (_directory, mut library) = library_of(&["a.RAF"])?;
-    let ctx = library.ctx.clone();
+    let ctx = egui::Context::default();
     let (tx, rx) = std::sync::mpsc::sync_channel(8);
     library.cache.thumb_tx = tx;
     let photo = library.session.photos()[0].clone();
@@ -1903,8 +1916,12 @@ fn a_rewritten_files_thumbnail_stays_until_the_new_one_comes() -> Result<()> {
     library.sync_textures(&ctx);
     library.file_rewritten(&photo.path);
     assert!(library.texture(&photo).is_some(), "the old one stays shown");
-    library.cache.request_thumbnail(&photo.path);
-    library.cache.request_thumbnail(&photo.path);
+    library
+        .cache
+        .request_thumbnail_in(PreviewSlot::Grid, &photo.path);
+    library
+        .cache
+        .request_thumbnail_in(PreviewSlot::Grid, &photo.path);
     assert_eq!(rx.try_iter().count(), 1, "asked for again, once");
     // The new one comes from the worker: shown, and not asked for again.
     let (results, rx_results) = std::sync::mpsc::sync_channel(1);
@@ -1918,7 +1935,9 @@ fn a_rewritten_files_thumbnail_stays_until_the_new_one_comes() -> Result<()> {
     })?;
     library.cache.poll();
     library.sync_textures(&ctx);
-    library.cache.request_thumbnail(&photo.path);
+    library
+        .cache
+        .request_thumbnail_in(PreviewSlot::Grid, &photo.path);
     assert_eq!(rx.try_iter().count(), 0);
     assert!(library.texture(&photo).is_some());
     Ok(())
@@ -1929,7 +1948,7 @@ fn a_rewritten_files_thumbnail_stays_until_the_new_one_comes() -> Result<()> {
 #[test]
 fn a_thumbnail_asked_for_before_a_save_is_dropped() -> Result<()> {
     let (_directory, mut library) = library_of(&["a.RAF"])?;
-    let ctx = library.ctx.clone();
+    let ctx = egui::Context::default();
     let (tx, rx) = std::sync::mpsc::sync_channel(8);
     library.cache.thumb_tx = tx;
     let photo = library.session.photos()[0].clone();
@@ -1958,7 +1977,9 @@ fn a_thumbnail_asked_for_before_a_save_is_dropped() -> Result<()> {
         old,
         "the old one kept"
     );
-    library.cache.request_thumbnail(&photo.path);
+    library
+        .cache
+        .request_thumbnail_in(PreviewSlot::Grid, &photo.path);
     assert_eq!(rx.try_iter().count(), 1, "asked for again");
     results.send(result(4))?;
     library.cache.poll();
@@ -1977,8 +1998,9 @@ fn a_thumbnail_asked_for_before_a_save_is_dropped() -> Result<()> {
 fn a_thumbnail_asked_for_in_its_first_frame_is_not_skipped() -> Result<()> {
     let (_directory, mut library) = library_of(&["a.RAF"])?;
     let path = library.session.photos()[0].path.clone();
-    library.cache.publish_shown();
-    library.cache.request_thumbnail(&path);
+    library.cache.clear_slot(PreviewSlot::Grid);
+    library.cache.begin_slot(PreviewSlot::Grid);
+    library.cache.request_thumbnail_in(PreviewSlot::Grid, &path);
     let result = library
         .cache
         .thumb_rx
@@ -1995,13 +2017,14 @@ fn a_queued_thumbnail_shown_again_is_not_skipped() -> Result<()> {
     let path = library.session.photos()[0].path.clone();
     let (tx, rx) = std::sync::mpsc::sync_channel(8);
     library.cache.thumb_tx = tx;
-    library.cache.publish_shown();
-    library.cache.request_thumbnail(&path);
+    library.cache.begin_slot(PreviewSlot::Grid);
+    library.cache.request_thumbnail_in(PreviewSlot::Grid, &path);
+    library.cache.commit_slot(PreviewSlot::Grid, 0);
     assert_eq!(rx.try_iter().count(), 1);
     // A frame without it, then one with it again.
-    library.cache.publish_shown();
-    library.cache.publish_shown();
-    library.cache.request_thumbnail(&path);
+    library.cache.clear_slot(PreviewSlot::Grid);
+    library.cache.begin_slot(PreviewSlot::Grid);
+    library.cache.request_thumbnail_in(PreviewSlot::Grid, &path);
     let shown = library.cache.thumb_shown.lock().unwrap();
     assert!(shown.as_ref().is_some_and(|shown| shown.contains(&path)));
     Ok(())
@@ -2016,7 +2039,7 @@ fn a_skipped_thumbnail_is_asked_for_again() -> Result<()> {
     let (result_tx, result_rx) = std::sync::mpsc::sync_channel(8);
     library.cache.thumb_rx = result_rx;
     let path = library.session.photos()[0].path.clone();
-    library.cache.request_thumbnail(&path);
+    library.cache.request_thumbnail_in(PreviewSlot::Grid, &path);
     assert_eq!(rx.try_iter().count(), 1);
     result_tx.try_send(previews::PreviewResult {
         path: path.clone(),
@@ -2028,7 +2051,7 @@ fn a_skipped_thumbnail_is_asked_for_again() -> Result<()> {
     library.cache.poll();
     assert!(!library.cache.pending.contains(&path));
     assert!(!library.cache.failed.contains(&path));
-    library.cache.request_thumbnail(&path);
+    library.cache.request_thumbnail_in(PreviewSlot::Grid, &path);
     assert_eq!(rx.try_iter().count(), 1);
     Ok(())
 }
@@ -2068,10 +2091,13 @@ fn preview_textures_keep_the_newest_192() -> Result<()> {
 fn preview_textures_keep_every_one_shown_in_a_frame() -> Result<()> {
     let (_directory, mut library) = library_of(&["a.RAF"])?;
     let image = image::RgbImage::new(2, 2);
-    for n in 0..300 {
-        library.cache.edit_seen.insert(PhotoId(n));
-    }
-    library.cache.publish_shown();
+    library.cache.set_slot_demand(
+        PreviewSlot::Grid,
+        SlotDemand {
+            photos: (0..300).map(PhotoId).collect(),
+            ..Default::default()
+        },
+    );
     for n in 0..300 {
         library
             .cache
@@ -2082,8 +2108,13 @@ fn preview_textures_keep_every_one_shown_in_a_frame() -> Result<()> {
     assert_eq!(library.cache.thumbs().len(), 300);
     assert_eq!(library.cache.edited().len(), 300);
     // A frame showing a few: the oldest go again, down to 192.
-    library.cache.edit_seen.insert(PhotoId(0));
-    library.cache.publish_shown();
+    library.cache.set_slot_demand(
+        PreviewSlot::Grid,
+        SlotDemand {
+            photos: HashSet::from([PhotoId(0)]),
+            ..Default::default()
+        },
+    );
     library.cache.insert_thumb(PathBuf::from("300.RAF"), &image);
     assert_eq!(library.cache.thumbs().len(), 192);
     assert!(
@@ -2104,11 +2135,12 @@ fn preview_textures_keep_the_ones_shown_when_scrolling_back() -> Result<()> {
     let path = |n: usize| PathBuf::from(format!("{n}.RAF"));
     // 27 columns and 8 rows shown: rows `first` to `first + 7`.
     let show = |library: &mut Library, first: usize| {
+        let mut demand = SlotDemand::default();
         for n in first * 27..(first + 8) * 27 {
-            library.cache.edit_seen.insert(PhotoId(n as _));
-            library.cache.thumb_seen.insert(path(n));
+            demand.photos.insert(PhotoId(n as _));
+            demand.files.insert(path(n));
         }
-        library.cache.publish_shown();
+        library.cache.set_slot_demand(PreviewSlot::Grid, demand);
         // Only those not already kept were asked for, and come back.
         let missing: Vec<usize> = (first * 27..(first + 8) * 27)
             .filter(|&n| !library.cache.thumbs().contains_key(&path(n)))
@@ -2144,11 +2176,12 @@ fn a_thumbnail_back_after_its_cell_left_drops_none_shown() -> Result<()> {
     let image = image::RgbImage::new(2, 2);
     let path = |n: usize| PathBuf::from(format!("{n}.RAF"));
     let show = |library: &mut Library| {
+        let mut demand = SlotDemand::default();
         for n in 0..216 {
-            library.cache.edit_seen.insert(PhotoId(n as _));
-            library.cache.thumb_seen.insert(path(n));
+            demand.photos.insert(PhotoId(n as _));
+            demand.files.insert(path(n));
         }
-        library.cache.publish_shown();
+        library.cache.set_slot_demand(PreviewSlot::Grid, demand);
     };
     show(&mut library);
     for n in 0..216 {
@@ -2213,7 +2246,7 @@ fn an_edited_preview_from_develop_is_kept_for_the_file_it_was_rendered_from() ->
 #[test]
 fn renders_from_an_editable_preview_are_kept_and_looked_up_under_the_copy() -> Result<()> {
     let (directory, mut library) = library_of(&["a.RAF", "b.RAF"])?;
-    let ctx = library.ctx.clone();
+    let ctx = egui::Context::default();
     let [a, b] = [0, 1].map(|i| library.session.photos()[i].clone());
     let folder = library.session.catalog().editable_previews_folder();
     std::fs::create_dir_all(&folder)?;
@@ -2253,7 +2286,9 @@ fn renders_from_an_editable_preview_are_kept_and_looked_up_under_the_copy() -> R
     let edit = || Some(EditSource::saved(Default::default()));
     library.cache.edited_requested.clear();
     for photo in [&a, &b] {
-        library.cache.request_edited(photo, edit);
+        library
+            .cache
+            .request_edited_in(PreviewSlot::Grid, photo, edit);
     }
     let looked: Vec<_> = std::iter::from_fn(|| jobs.try_recv())
         .filter_map(|job| match job {
@@ -2264,8 +2299,8 @@ fn renders_from_an_editable_preview_are_kept_and_looked_up_under_the_copy() -> R
     assert_eq!(
         looked,
         vec![
-            (a.id, a.path.clone(), Some(copies[0].clone())),
-            (b.id, b.path.clone(), None),
+            (a.id, a.path, Some(copies[0].clone())),
+            (b.id, b.path, None),
         ]
     );
     Ok(())
@@ -2285,7 +2320,7 @@ fn a_photo_back_online_is_asked_for_again_from_its_original() -> Result<()> {
     library
         .cache
         .set_copies(std::collections::HashMap::from([(a.id, copy.clone())]));
-    library.cache.request_edited(&a, edit);
+    library.cache.request_edited_in(PreviewSlot::Grid, &a, edit);
     let offline = library.cache.edited_ticket(a.id).expect("asked for");
     match jobs.try_recv() {
         Some(previews::EditJob::Render { copy: found, .. }) => assert_eq!(found, Some(copy)),
@@ -2293,7 +2328,7 @@ fn a_photo_back_online_is_asked_for_again_from_its_original() -> Result<()> {
     }
     // The original is back: the Library finds no copy to look under.
     library.cache.set_copies(std::collections::HashMap::new());
-    library.cache.request_edited(&a, edit);
+    library.cache.request_edited_in(PreviewSlot::Grid, &a, edit);
     match jobs.try_recv() {
         Some(previews::EditJob::Render { ticket, copy, .. }) => {
             assert_eq!(copy, None);
@@ -2314,7 +2349,9 @@ fn a_stored_ai_denoise_result_asks_for_the_photos_preview_again() -> Result<()> 
         for photo in [&a, &b] {
             library
                 .cache
-                .request_edited(photo, || Some(EditSource::saved(Default::default())));
+                .request_edited_in(PreviewSlot::Grid, photo, || {
+                    Some(EditSource::saved(Default::default()))
+                });
         }
         std::iter::from_fn(|| sent.try_recv()).count()
     };
@@ -2336,8 +2373,8 @@ fn an_edited_preview_from_develop_outranks_renders_in_flight() -> Result<()> {
     library.cache.thumb_tx = thumb_tx;
     // A photo without an edit asks the catalog once and sends nothing.
     let photo = library.session.photos()[0].clone();
-    library.request_previews(&photo);
-    library.request_previews(&photo);
+    library.request_previews_in(PreviewSlot::Grid, &photo);
+    library.request_previews_in(PreviewSlot::Grid, &photo);
     assert!(jobs.try_recv().is_none());
     assert_eq!(library.cache.edits_pending, 0);
     let first = library.cache.edited_requested[&id];
@@ -2723,7 +2760,7 @@ fn the_filmstrip_keeps_its_place_across_views() -> Result<()> {
             .map(String::as_str)
             .collect::<Vec<_>>(),
     )?;
-    let ctx = library.ctx.clone();
+    let ctx = egui::Context::default();
     let ids = ids_of(&library);
     let last = ids[39];
     // The strip's horizontal offset after a few frames showing `current`
@@ -2790,12 +2827,13 @@ fn a_mouse_wheel_over_the_filmstrip_scrolls_it_sideways() -> Result<()> {
             .map(String::as_str)
             .collect::<Vec<_>>(),
     )?;
-    let ctx = library.ctx.clone();
+    let ctx = egui::Context::default();
+    let _editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200., 800.));
     let over_strip = egui::Event::PointerMoved(egui::Pos2::new(600., 780.));
-    let wheel = |y: f32| egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Line,
-        delta: Vec2::new(0., y),
+    let wheel = |unit, delta| egui::Event::MouseWheel {
+        unit,
+        delta,
         phase: egui::TouchPhase::Move,
         modifiers: egui::Modifiers::NONE,
     };
@@ -2827,17 +2865,74 @@ fn a_mouse_wheel_over_the_filmstrip_scrolls_it_sideways() -> Result<()> {
         }
         egui::scroll_area::State::load(&ctx, strip.get().unwrap()).map_or(0., |s| s.offset.x)
     };
-    assert_eq!(frames(&mut library, vec![over_strip.clone()]), 0.);
-    // Rolling the wheel down moves on through the strip, and up moves back.
-    let on = frames(&mut library, vec![over_strip.clone(), wheel(-3.)]);
-    assert!(on > 0.);
-    assert!(frames(&mut library, vec![over_strip, wheel(1.)]) < on);
+    assert_eq!(frames(&mut library, vec![over_strip]), 0.);
+    // A vertical wheel notch moves sideways in the filmstrip.
+    let on = frames(
+        &mut library,
+        vec![wheel(egui::MouseWheelUnit::Line, Vec2::new(0., -1.))],
+    );
+    assert!((on - 80.).abs() < 1., "one notch scrolled {on} points");
+    let back = frames(
+        &mut library,
+        vec![wheel(egui::MouseWheelUnit::Point, Vec2::new(18., 0.))],
+    );
+    assert!(
+        (on - back - 18.).abs() < 1.,
+        "pan moved {} points",
+        on - back
+    );
+    Ok(())
+}
+
+#[test]
+fn the_library_grid_scrolls_eighty_points_per_line_and_preserves_point_input() -> Result<()> {
+    let names: Vec<_> = (0..60).map(|n| format!("{n:02}.RAF")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let (_directory, mut editor, _) = crate::app::testing::editor_with_catalog(&names)?;
+    let ctx = editor.context.clone();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000., 700.));
+    let mut time = 0.;
+    let mut frames = |events: Vec<egui::Event>| {
+        let mut events = Some(events);
+        for _ in 0..30 {
+            time += 1. / 30.;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    events: events.take().unwrap_or_default(),
+                    ..Default::default()
+                },
+                |ui| editor.draw(ui),
+            );
+            out.textures_delta.clear();
+        }
+        editor.library_ui.as_ref().unwrap().grid_offset
+    };
+    let mut offset = frames(vec![egui::Event::PointerMoved(egui::Pos2::new(500., 300.))]);
+    for (unit, delta, expected) in [
+        (egui::MouseWheelUnit::Line, -1., 80.),
+        (egui::MouseWheelUnit::Point, -18., 18.),
+    ] {
+        let next = frames(vec![egui::Event::MouseWheel {
+            unit,
+            delta: Vec2::new(0., delta),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let travel = next - offset;
+        assert!(
+            (travel - expected).abs() < 1.,
+            "{unit:?} scrolled {travel} points"
+        );
+        offset = next;
+    }
     Ok(())
 }
 #[test]
 fn the_filmstrip_follows_a_change_made_after_it_was_drawn() -> Result<()> {
     let (_directory, mut library) = library_of(&["a.RAF", "b.RAF"])?;
-    let ctx = library.ctx.clone();
+    let ctx = egui::Context::default();
     let ids = ids_of(&library);
     library.select(Some(ids[0]));
     let draw = |library: &mut Library| {
@@ -2924,12 +3019,12 @@ fn a_filmstrip_click_does_what_the_view_shown_does() -> Result<()> {
     library.open_compare();
     library.filmstrip_pick(Pick::Show(ids[3]), show);
     assert_eq!(
-        (library.compare.select, library.compare.candidate),
+        (library.ui.compare.select, library.ui.compare.candidate),
         (Some(ids[1]), Some(ids[3]))
     );
     assert_eq!(library.selected(), Some(ids[3]));
     library.filmstrip_pick(Pick::Show(ids[1]), show);
-    assert_eq!(library.compare.candidate, Some(ids[3]));
+    assert_eq!(library.ui.compare.candidate, Some(ids[3]));
     assert_eq!(library.selected(), Some(ids[1]));
     // Open in Develop is the same everywhere.
     assert!(matches!(
@@ -2954,7 +3049,8 @@ fn the_loupe_reports_the_backdrop_chosen_from_its_menu() -> Result<()> {
     ctx.all_styles_mut(|s| s.animation_time = 0.);
     let mut library = Library::load(&path, ctx.clone())?;
     library.wait_for_availability();
-    library.select(Some(library.session.photos()[0].id));
+    let first = library.session.photos()[0].id;
+    library.select(Some(first));
     library.open_loupe();
     let mut zoom = crate::app::view::navigator::Zoom::default();
     let mut frame = |events: Vec<egui::Event>| {
@@ -3016,7 +3112,8 @@ fn loupe_reset_drops_a_failure_on_its_way() -> Result<()> {
     let ctx = egui::Context::default();
     let mut library = Library::load(&path, ctx.clone())?;
     library.wait_for_availability();
-    library.select(Some(library.session.photos()[0].id));
+    let first = library.session.photos()[0].id;
+    library.select(Some(first));
     library.open_loupe();
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -3031,10 +3128,10 @@ fn loupe_reset_drops_a_failure_on_its_way() -> Result<()> {
     output.textures_delta.clear();
     // Its failure comes in, not yet taken, as the Loupe is reset.
     std::thread::sleep(std::time::Duration::from_millis(500));
-    library.loupe.reset();
-    library.loupe.poll_now(&ctx);
-    assert_eq!(library.loupe.state, loupe::State::Loading);
-    assert_eq!(library.loupe.take_failure(), None);
+    library.ui.loupe.reset();
+    library.ui.loupe.poll_now(&ctx);
+    assert_eq!(library.ui.loupe.state, loupe::State::Loading);
+    assert_eq!(library.ui.loupe.take_failure(), None);
     Ok(())
 }
 
@@ -3086,17 +3183,17 @@ fn loupe_says_no_failure_over_a_photo_prepared_ahead() -> Result<()> {
     };
     // a is shown, and b, the next one along, prepared.
     frame(&mut library);
-    library.loupe.wait(&ctx);
+    library.ui.loupe.wait(&ctx);
     frame(&mut library);
-    library.loupe.wait_ahead(&ctx);
+    library.ui.loupe.wait_ahead(&ctx);
     // c fails, and before the Library's next frame says so, b is chosen.
     library.select(Some(c));
     frame(&mut library);
-    library.loupe.wait(&ctx);
-    assert!(matches!(library.loupe.state, loupe::State::Failed(_)));
+    library.ui.loupe.wait(&ctx);
+    assert!(matches!(library.ui.loupe.state, loupe::State::Failed(_)));
     library.select(Some(b));
     frame(&mut library);
-    assert_eq!(library.loupe.state, loupe::State::Ready);
+    assert_eq!(library.ui.loupe.state, loupe::State::Ready);
     assert!(!library.messages.has_entry_with("Preview unavailable"));
     Ok(())
 }
@@ -3114,7 +3211,8 @@ fn loupe_shows_a_jpeg_at_the_size_of_the_view() -> Result<()> {
     let ctx = egui::Context::default();
     let mut library = Library::load(&path, ctx.clone())?;
     library.wait_for_availability();
-    library.select(Some(library.session.photos()[0].id));
+    let first = library.session.photos()[0].id;
+    library.select(Some(first));
     library.open_loupe();
     assert!(library.loupe_open());
     let input = || egui::RawInput {
@@ -3128,18 +3226,18 @@ fn loupe_shows_a_jpeg_at_the_size_of_the_view() -> Result<()> {
         library.grid(ui, &mut Default::default(), true, None, Default::default());
     });
     output.textures_delta.clear();
-    library.loupe.wait(&ctx);
+    library.ui.loupe.wait(&ctx);
     // A 1200 px wide view asks for the next step up, 1536 px; never more.
-    assert_eq!(library.loupe.state, loupe::State::Ready);
-    assert_eq!(library.loupe.texture_size(), Some([1536, 1024]));
+    assert_eq!(library.ui.loupe.state, loupe::State::Ready);
+    assert_eq!(library.ui.loupe.texture_size(), Some([1536, 1024]));
     // The next photo replaces it; a damaged file says why.
     library.step(selection::Step::By(1), false);
     let mut output = ctx.run_ui(input(), |ui| {
         library.grid(ui, &mut Default::default(), true, None, Default::default());
     });
     output.textures_delta.clear();
-    library.loupe.wait(&ctx);
-    assert!(matches!(library.loupe.state, loupe::State::Failed(_)));
+    library.ui.loupe.wait(&ctx);
+    assert!(matches!(library.ui.loupe.state, loupe::State::Failed(_)));
     // Stepped away from before the Library's next frame: its failure is not
     // said over the photo stepped to.
     library.step(selection::Step::By(-1), false);
@@ -3147,8 +3245,8 @@ fn loupe_shows_a_jpeg_at_the_size_of_the_view() -> Result<()> {
         library.grid(ui, &mut Default::default(), true, None, Default::default());
     });
     output.textures_delta.clear();
-    library.loupe.wait(&ctx);
-    assert_eq!(library.loupe.state, loupe::State::Ready);
+    library.ui.loupe.wait(&ctx);
+    assert_eq!(library.ui.loupe.state, loupe::State::Ready);
     let mut output = ctx.run_ui(input(), |ui| {
         library.grid(ui, &mut Default::default(), true, None, Default::default());
     });
@@ -3161,7 +3259,7 @@ fn loupe_shows_a_jpeg_at_the_size_of_the_view() -> Result<()> {
         library.grid(ui, &mut Default::default(), true, None, Default::default());
     });
     output.textures_delta.clear();
-    library.loupe.wait(&ctx);
+    library.ui.loupe.wait(&ctx);
     for _ in 0..3 {
         let mut output = ctx.run_ui(input(), |ui| {
             library.grid(ui, &mut Default::default(), true, None, Default::default());
@@ -3216,7 +3314,8 @@ fn the_loupes_own_view_magnifies_from_the_full_resolution_file() -> Result<()> {
     let ctx = egui::Context::default();
     let mut library = Library::load(&path, ctx.clone())?;
     library.wait_for_availability();
-    library.select(Some(library.session.photos()[0].id));
+    let first = library.session.photos()[0].id;
+    library.select(Some(first));
     library.open_loupe();
     assert!(library.loupe_develops().is_none());
     assert!(library.loupe_zoomable());
@@ -3246,12 +3345,13 @@ fn the_loupes_own_view_magnifies_from_the_full_resolution_file() -> Result<()> {
         .clear();
     };
     frame(&mut library, true);
-    library.loupe.wait(&ctx);
+    library.ui.loupe.wait(&ctx);
     frame(&mut library, true);
     frame(&mut library, true);
-    library.loupe.regions.wait();
-    assert_eq!(library.loupe.regions.full, Some([3000, 2000]));
+    library.ui.loupe.regions.wait();
+    assert_eq!(library.ui.loupe.regions.full, Some([3000, 2000]));
     let (region, rect) = library
+        .ui
         .loupe
         .regions
         .region
@@ -3262,7 +3362,7 @@ fn the_loupes_own_view_magnifies_from_the_full_resolution_file() -> Result<()> {
     assert!((rect[0] + rect[2] / 2. - 0.5).abs() < 0.05);
     // The lens off, at Fit, the decode goes.
     frame(&mut library, false);
-    assert!(library.loupe.regions.region.is_none());
+    assert!(library.ui.loupe.regions.region.is_none());
     Ok(())
 }
 /// Moving on to another photo with the magnifier on lets the last one's full
@@ -3283,7 +3383,8 @@ fn moving_on_with_the_magnifier_lets_the_last_photos_decode_go() -> Result<()> {
     let ctx = egui::Context::default();
     let mut library = Library::load(&path, ctx.clone())?;
     library.wait_for_availability();
-    library.select(Some(library.session.photos()[0].id));
+    let first = library.session.photos()[0].id;
+    library.select(Some(first));
     library.open_loupe();
     let mut zoom = crate::app::view::navigator::Zoom::default();
     let mut magnifier = crate::app::view::magnifier::Magnifier::default();
@@ -3312,17 +3413,17 @@ fn moving_on_with_the_magnifier_lets_the_last_photos_decode_go() -> Result<()> {
     };
     let over = || egui::Event::PointerMoved(egui::pos2(600., 380.));
     frame(&mut library, over());
-    library.loupe.wait(&ctx);
+    library.ui.loupe.wait(&ctx);
     frame(&mut library, over());
     frame(&mut library, over());
-    library.loupe.regions.wait();
-    assert!(library.loupe.regions.holds());
+    library.ui.loupe.regions.wait();
+    assert!(library.ui.loupe.regions.holds());
     // The pointer leaves the photo (onto the filmstrip, say), and the next
     // photo is selected.
     frame(&mut library, egui::Event::PointerGone);
     library.step(selection::Step::By(1), false);
     frame(&mut library, egui::Event::PointerGone);
-    assert!(!library.loupe.regions.holds());
+    assert!(!library.ui.loupe.regions.holds());
     Ok(())
 }
 #[test]
@@ -3341,7 +3442,8 @@ fn loupe_zooms_at_the_navigator_levels_and_prepares_the_next_photo() -> Result<(
     let ctx = egui::Context::default();
     let mut library = Library::load(&path, ctx.clone())?;
     library.wait_for_availability();
-    library.select(Some(library.session.photos()[0].id));
+    let first = library.session.photos()[0].id;
+    library.select(Some(first));
     library.open_loupe();
     let mut zoom = crate::app::view::navigator::Zoom::default();
     let frame = |library: &mut Library, zoom: &mut crate::app::view::navigator::Zoom| {
@@ -3363,34 +3465,34 @@ fn loupe_zooms_at_the_navigator_levels_and_prepares_the_next_photo() -> Result<(
         output.textures_delta.clear();
     };
     frame(&mut library, &mut zoom);
-    library.loupe.wait(&ctx);
+    library.ui.loupe.wait(&ctx);
     // The next photo is prepared once this one is shown, and shown at once.
     frame(&mut library, &mut zoom);
-    library.loupe.wait_ahead(&ctx);
+    library.ui.loupe.wait_ahead(&ctx);
     library.step(selection::Step::By(1), false);
     frame(&mut library, &mut zoom);
-    assert_eq!(library.loupe.state, loupe::State::Ready);
+    assert_eq!(library.ui.loupe.state, loupe::State::Ready);
     // 100% reads only the view: 1200 by 672 pixels of the 3000 by 2000 (the
     // toolbar is the editor's, below the Loupe's area).
     zoom.set(1.);
     frame(&mut library, &mut zoom);
-    library.loupe.regions.wait();
-    assert_eq!(library.loupe.regions.full, Some([3000, 2000]));
-    let (region, rect) = library.loupe.regions.region.clone().unwrap();
+    library.ui.loupe.regions.wait();
+    assert_eq!(library.ui.loupe.regions.full, Some([3000, 2000]));
+    let (region, rect) = library.ui.loupe.regions.region.clone().unwrap();
     assert_eq!(region.usize_size(), [1200, 672]);
     assert!((rect[0] - 0.3).abs() < 1e-3 && (rect[2] - 0.4).abs() < 1e-3);
     // At 200% half as many image pixels fill the view.
     zoom.set(2.);
     frame(&mut library, &mut zoom);
-    library.loupe.regions.wait();
-    let (region, _) = library.loupe.regions.region.clone().unwrap();
+    library.ui.loupe.regions.wait();
+    let (region, _) = library.ui.loupe.regions.region.clone().unwrap();
     assert_eq!(region.usize_size(), [600, 336]);
     // Panning past the corner stops at the edge of the photo.
     zoom.pan = [0., 0.];
     frame(&mut library, &mut zoom);
-    library.loupe.regions.wait();
+    library.ui.loupe.regions.wait();
     frame(&mut library, &mut zoom);
-    let (_, rect) = library.loupe.regions.region.clone().unwrap();
+    let (_, rect) = library.ui.loupe.regions.region.clone().unwrap();
     assert_eq!([rect[0], rect[1]], [0., 0.]);
     assert!(
         library
@@ -3401,14 +3503,14 @@ fn loupe_zooms_at_the_navigator_levels_and_prepares_the_next_photo() -> Result<(
     // Zoomed out below Fit the whole photo shows: the minimap outlines no part.
     zoom.set(0.125);
     frame(&mut library, &mut zoom);
-    library.loupe.regions.wait();
+    library.ui.loupe.regions.wait();
     frame(&mut library, &mut zoom);
-    let (_, rect) = library.loupe.regions.region.clone().unwrap();
+    let (_, rect) = library.ui.loupe.regions.region.clone().unwrap();
     assert_eq!(rect, [0., 0., 1., 1.]);
     assert_eq!(library.loupe_minimap().and_then(|(_, shown)| shown), None);
     zoom.set(0.);
     frame(&mut library, &mut zoom);
-    assert!(library.loupe.regions.region.is_none());
+    assert!(library.ui.loupe.regions.region.is_none());
     Ok(())
 }
 /// Zoomed in, the next photo, prepared ahead, shows at the zoom level at once,
@@ -3429,7 +3531,8 @@ fn loupe_shows_the_next_photo_zoomed_at_once() -> Result<()> {
     let ctx = egui::Context::default();
     let mut library = Library::load(&path, ctx.clone())?;
     library.wait_for_availability();
-    library.select(Some(library.session.photos()[0].id));
+    let first = library.session.photos()[0].id;
+    library.select(Some(first));
     library.open_loupe();
     let mut zoom = crate::app::view::navigator::Zoom::default();
     // Where the frame drew the Loupe's own preview.
@@ -3447,7 +3550,7 @@ fn loupe_shows_the_next_photo_zoomed_at_once() -> Result<()> {
             },
         );
         output.textures_delta.clear();
-        let texture = library.loupe.texture().map(|t| t.id());
+        let texture = library.ui.loupe.texture().map(|t| t.id());
         output
             .shapes
             .iter()
@@ -3459,15 +3562,15 @@ fn loupe_shows_the_next_photo_zoomed_at_once() -> Result<()> {
             })
     };
     frame(&mut library, &mut zoom);
-    library.loupe.wait(&ctx);
+    library.ui.loupe.wait(&ctx);
     frame(&mut library, &mut zoom);
-    library.loupe.wait_ahead(&ctx);
+    library.ui.loupe.wait_ahead(&ctx);
     zoom.set(1.);
     frame(&mut library, &mut zoom);
-    library.loupe.regions.wait();
+    library.ui.loupe.regions.wait();
     library.step(selection::Step::By(1), false);
     let drawn = frame(&mut library, &mut zoom);
-    assert_eq!(library.loupe.state, loupe::State::Ready);
+    assert_eq!(library.ui.loupe.state, loupe::State::Ready);
     assert_eq!(drawn.map(|r| r.size()), Some(egui::vec2(3000., 2000.)));
     Ok(())
 }
@@ -3532,33 +3635,33 @@ fn compare_shows_the_select_beside_a_candidate() -> Result<()> {
     library.open_compare();
     assert!(library.compare_open() && library.edits_active_only());
     assert_eq!(
-        (library.compare.select, library.compare.candidate),
+        (library.ui.compare.select, library.ui.compare.candidate),
         (Some(ids[1]), Some(ids[3]))
     );
     // Arrows move the candidate past the select, and stop at the ends.
     library.step_candidate(-1);
-    assert_eq!(library.compare.candidate, Some(ids[2]));
+    assert_eq!(library.ui.compare.candidate, Some(ids[2]));
     library.step_candidate(-1);
-    assert_eq!(library.compare.candidate, Some(ids[0]));
+    assert_eq!(library.ui.compare.candidate, Some(ids[0]));
     library.step_candidate(-1);
-    assert_eq!(library.compare.candidate, Some(ids[0]));
+    assert_eq!(library.ui.compare.candidate, Some(ids[0]));
     assert_eq!(library.selected(), Some(ids[0]));
     assert_eq!(library.selected_ids(), [ids[0], ids[1]]);
     // Rating keys go to the active photo; Shift moves the candidate on.
     library.edit_compared(Edit::Rating(4), true)?;
     assert_eq!(library.photo(ids[0]).unwrap().rating, 4);
     assert_eq!(library.photo(ids[1]).unwrap().rating, 0);
-    assert_eq!(library.compare.candidate, Some(ids[2]));
+    assert_eq!(library.ui.compare.candidate, Some(ids[2]));
     // Down swaps, keeping the active photo; Up makes the candidate the select.
     library.swap_compare();
     assert_eq!(
-        (library.compare.select, library.compare.candidate),
+        (library.ui.compare.select, library.ui.compare.candidate),
         (Some(ids[2]), Some(ids[1]))
     );
     assert_eq!(library.selected(), Some(ids[2]));
     library.make_select();
     assert_eq!(
-        (library.compare.select, library.compare.candidate),
+        (library.ui.compare.select, library.ui.compare.candidate),
         (Some(ids[1]), Some(ids[2]))
     );
     // E opens the active photo in the Loupe; C from there compares again.
@@ -3572,15 +3675,15 @@ fn compare_shows_the_select_beside_a_candidate() -> Result<()> {
     // Photos another source or filter hides give way to ones shown: the
     // candidate to the next photo, the select to the candidate.
     library.open_compare();
-    library.compare.candidate = Some(ids[3]);
+    library.ui.compare.candidate = Some(ids[3]);
     library.filters.query = "c.RAF".into();
     library.filter();
     assert_eq!(library.keep_compared_shown(), Some(ids[2]));
-    assert_eq!(library.compare.candidate, None);
+    assert_eq!(library.ui.compare.candidate, None);
     library.filters.query.clear();
     library.filter();
-    library.compare.select = Some(ids[0]);
-    library.compare.candidate = Some(ids[2]);
+    library.ui.compare.select = Some(ids[0]);
+    library.ui.compare.candidate = Some(ids[2]);
     library.filters.query = "c.RAF".into();
     library.filter();
     assert_eq!(library.keep_compared_shown(), Some(ids[2]));
@@ -3591,7 +3694,7 @@ fn compare_shows_the_select_beside_a_candidate() -> Result<()> {
     library.filters.query = "a.RAF".into();
     library.filter();
     library.open_compare();
-    assert_eq!(library.compare.candidate, None);
+    assert_eq!(library.ui.compare.candidate, None);
     Ok(())
 }
 #[test]
@@ -3607,7 +3710,7 @@ fn compare_follows_edits_sources_and_other_commands() -> Result<()> {
     library.filter();
     library.edit_compared(Edit::Flag(-1), true)?;
     assert_eq!(
-        (library.compare.select, library.compare.candidate),
+        (library.ui.compare.select, library.ui.compare.candidate),
         (Some(ids[1]), Some(ids[2]))
     );
     // An active candidate promoted to the select stays active.
@@ -3618,8 +3721,8 @@ fn compare_follows_edits_sources_and_other_commands() -> Result<()> {
     library.filters.members = [ids[2], ids[3]].into();
     library.filter();
     assert_eq!(library.keep_compared_shown(), Some(ids[2]));
-    assert_eq!(library.compare.candidate, Some(ids[3]));
-    assert_eq!(library.compare.active, super::compare::Side::Select);
+    assert_eq!(library.ui.compare.candidate, Some(ids[3]));
+    assert_eq!(library.ui.compare.active, super::compare::Side::Select);
     assert_eq!(library.selected(), Some(ids[2]));
     // A source with neither photo seeds Compare from what it shows.
     library.filters.members = [ids[0], ids[1]].into();
@@ -3633,7 +3736,7 @@ fn compare_follows_edits_sources_and_other_commands() -> Result<()> {
     let select = library.keep_compared_shown();
     let copy = library.create_virtual_copy(ids[1])?.value;
     assert_eq!(library.keep_compared_shown(), select);
-    assert_eq!(library.compare.candidate, Some(copy));
+    assert_eq!(library.ui.compare.candidate, Some(copy));
     assert_eq!(library.selected(), Some(copy));
     Ok(())
 }
@@ -3651,33 +3754,33 @@ fn a_compare_edit_keeps_the_select_and_records_where_it_left() -> Result<()> {
     library.step_candidate(-1);
     library.edit_compared(Edit::Flag(-1), false)?;
     assert_eq!(
-        (library.compare.select, library.compare.candidate),
+        (library.ui.compare.select, library.ui.compare.candidate),
         (Some(ids[0]), Some(ids[2]))
     );
     // Shift on a shown candidate: the undo log has the pair it moved to.
     library.edit_compared(Edit::Rating(3), true)?;
-    assert_eq!(library.compare.candidate, Some(ids[3]));
+    assert_eq!(library.ui.compare.candidate, Some(ids[3]));
     let command = library.take_done().pop().unwrap();
     assert_eq!(command.place_after, library.place());
     // Undo and redo return to the pairs, select and candidate as they were.
     library.go_to_place(&command.place_before);
     library.keep_compared_shown();
     assert_eq!(
-        (library.compare.select, library.compare.candidate),
+        (library.ui.compare.select, library.ui.compare.candidate),
         (Some(ids[0]), Some(ids[2]))
     );
     assert_eq!(library.selected(), Some(ids[2]));
     library.go_to_place(&command.place_after);
     library.keep_compared_shown();
     assert_eq!(
-        (library.compare.select, library.compare.candidate),
+        (library.ui.compare.select, library.ui.compare.candidate),
         (Some(ids[0]), Some(ids[3]))
     );
     // An edit made elsewhere, as from a filmstrip menu, keeps the select.
     library.edit_photos(&[ids[3]], Edit::Flag(-1), false)?;
     library.keep_compared_shown();
-    assert_eq!(library.compare.select, Some(ids[0]));
-    assert_eq!(library.compare.candidate, Some(ids[2]));
+    assert_eq!(library.ui.compare.select, Some(ids[0]));
+    assert_eq!(library.ui.compare.candidate, Some(ids[2]));
     Ok(())
 }
 #[test]
@@ -3745,10 +3848,10 @@ fn a_filter_hiding_the_active_candidate_passes_its_role_on() -> Result<()> {
     library.filter();
     library.keep_compared_shown();
     assert_eq!(
-        (library.compare.select, library.compare.candidate),
+        (library.ui.compare.select, library.ui.compare.candidate),
         (Some(ids[0]), Some(ids[2]))
     );
-    assert_eq!(library.compare.active, super::compare::Side::Candidate);
+    assert_eq!(library.ui.compare.active, super::compare::Side::Candidate);
     Ok(())
 }
 #[test]
@@ -3777,10 +3880,10 @@ fn compare_follows_a_restored_place_that_hides_its_active_photo() -> Result<()> 
     library.go_to_place(&place);
     library.keep_compared_shown();
     assert_eq!(
-        (library.compare.select, library.compare.candidate),
+        (library.ui.compare.select, library.ui.compare.candidate),
         (Some(ids[0]), Some(ids[3]))
     );
-    assert_eq!(library.compare.active, super::compare::Side::Candidate);
+    assert_eq!(library.ui.compare.active, super::compare::Side::Candidate);
     Ok(())
 }
 #[test]
@@ -3808,8 +3911,8 @@ fn compare_follows_a_restored_place_within_its_pair() -> Result<()> {
     place.selection.active = Some(ids[0]);
     library.go_to_place(&place);
     library.keep_compared_shown();
-    assert_eq!(library.compare.select, Some(ids[0]));
-    assert_eq!(library.compare.active, super::compare::Side::Select);
+    assert_eq!(library.ui.compare.select, Some(ids[0]));
+    assert_eq!(library.ui.compare.active, super::compare::Side::Select);
     Ok(())
 }
 #[test]
@@ -3819,15 +3922,15 @@ fn compare_follows_the_master_after_removing_its_copy() -> Result<()> {
     let copy = library.create_virtual_copy(ids[0])?.value;
     library.select(Some(ids[0]));
     library.open_compare();
-    library.compare.candidate = Some(copy);
+    library.ui.compare.candidate = Some(copy);
     library.step_candidate(1);
     library.step_candidate(-1);
     library.keep_compared_shown();
     assert_eq!(library.selected(), Some(copy));
     library.remove_virtual_copy(copy)?;
     library.keep_compared_shown();
-    assert_eq!(library.compare.select, Some(ids[0]));
-    assert_eq!(library.compare.active, super::compare::Side::Select);
+    assert_eq!(library.ui.compare.select, Some(ids[0]));
+    assert_eq!(library.ui.compare.active, super::compare::Side::Select);
     Ok(())
 }
 #[test]
@@ -3959,8 +4062,8 @@ fn the_library_layout_is_kept_and_returned_to() -> Result<()> {
     library.filters.labels = [Label::Color("Red".into()), Label::None].into();
     library.filters.kind = Kind::Masters;
     library.filters.enabled = false;
-    library.cell_style = cell::Style::Expanded;
-    library.thumb_size = 240.;
+    library.ui.cell_style = cell::Style::Expanded;
+    library.ui.thumb_size = 240.;
     library.filter();
     library.select(Some(ids[1]));
     library.open_survey();
@@ -3969,7 +4072,8 @@ fn the_library_layout_is_kept_and_returned_to() -> Result<()> {
     let saved: crate::app::preferences::session::LibraryLayout =
         serde_json::from_str(&serde_json::to_string(&layout)?)?;
     let (_other, mut restored) = library_of(&["a.RAF", "b.RAF", "c.RAF"])?;
-    restored.select(Some(ids_of(&restored)[1]));
+    let second = ids_of(&restored)[1];
+    restored.select(Some(second));
     restored.apply_layout(&saved);
     assert_eq!(restored.layout(), layout);
     assert!(restored.survey_open());
@@ -3978,7 +4082,7 @@ fn the_library_layout_is_kept_and_returned_to() -> Result<()> {
         serde_json::from_str(r#"{"sort": "rating", "view": "lightbox", "cell_style": "?"}"#)?;
     restored.apply_layout(&partial);
     assert_eq!(restored.filters.sort, super::sort::Sort::Rating);
-    assert_eq!(restored.cell_style, cell::Style::Compact);
+    assert_eq!(restored.ui.cell_style, cell::Style::Compact);
     Ok(())
 }
 #[test]
@@ -4015,13 +4119,13 @@ fn a_mixed_field_left_alone_changes_nothing_and_typing_replaces_it_on_all() -> R
     library.selection.selected = ids.iter().copied().collect();
     library.selection.active = Some(ids[0]);
     library.sync_fields();
-    assert_eq!(library.fields.drafts.title, "");
+    assert_eq!(library.ui.fields.drafts.title, "");
     // Leaving the field without typing.
     library.commit_fields()?;
     assert!(library.take_descriptive_done().is_empty());
     assert_eq!(library.session.catalog().descriptive(ids[1])?.title, None);
     // Typing then moving the selection saves it for the photos it was typed for.
-    library.fields.drafts.title = "Both".into();
+    library.ui.fields.drafts.title = "Both".into();
     library.selection.selected = [ids[1]].into();
     library.selection.active = Some(ids[1]);
     library.sync_fields();
@@ -4032,7 +4136,7 @@ fn a_mixed_field_left_alone_changes_nothing_and_typing_replaces_it_on_all() -> R
         );
     }
     assert_eq!(library.take_descriptive_done().len(), 1);
-    assert_eq!(library.fields.targets, vec![ids[1]]);
+    assert_eq!(library.ui.fields.targets, vec![ids[1]]);
     Ok(())
 }
 #[test]
@@ -4047,11 +4151,11 @@ fn a_note_typed_in_the_panel_is_saved_for_the_selection_as_one_step() -> Result<
     library.selection.active = Some(ids[0]);
     library.sync_fields();
     // Mixed: nothing to show, and leaving it alone changes nothing.
-    assert_eq!(library.fields.drafts.note, "");
+    assert_eq!(library.ui.fields.drafts.note, "");
     library.commit_fields()?;
     assert!(library.take_descriptive_done().is_empty());
     assert_eq!(library.session.catalog().note(ids[1])?, "");
-    library.fields.drafts.note = "Both, for the album  ".into();
+    library.ui.fields.drafts.note = "Both, for the album  ".into();
     library.commit_fields()?;
     for id in &ids {
         assert_eq!(library.session.catalog().note(*id)?, "Both, for the album");
@@ -4116,11 +4220,11 @@ fn shots_of_the_note_field() -> anyhow::Result<()> {
             cat.set_note(&ids, "Ask Anna which crop goes in the album")
                 .unwrap();
             library.select(Some(ids[0]));
-            e.library = Some(Box::new(library));
+            e.set_library(library);
         },
         |e, ctx| {
             crate::app::ui::shots::panel(ctx, 300., |ui| {
-                e.library.as_mut().unwrap().metadata_fields(ui);
+                e.library_host().unwrap().metadata_fields(ui);
             });
         },
     );
@@ -4193,14 +4297,14 @@ fn a_draft_that_fails_to_save_stays_with_its_photos() -> Result<()> {
     library.selection.selected = [ids[0]].into();
     library.selection.active = Some(ids[0]);
     library.sync_fields();
-    library.fields.drafts.title = "For a".into();
+    library.ui.fields.drafts.title = "For a".into();
     // A write that fails, as on a full disk.
     library.session.catalog().fail_metadata_writes()?;
     library.selection.selected = [ids[1]].into();
     library.selection.active = Some(ids[1]);
     library.sync_fields();
-    assert_eq!(library.fields.targets, vec![ids[0]]);
-    assert_eq!(library.fields.drafts.title, "For a");
+    assert_eq!(library.ui.fields.targets, vec![ids[0]]);
+    assert_eq!(library.ui.fields.drafts.title, "For a");
     Ok(())
 }
 #[test]
@@ -4210,11 +4314,11 @@ fn a_keyword_being_typed_is_dropped_when_the_selection_moves() -> Result<()> {
     library.selection.selected = [ids[0]].into();
     library.selection.active = Some(ids[0]);
     library.sync_fields();
-    library.fields.keyword_entry = "Typed for a".into();
+    library.ui.fields.keyword_entry = "Typed for a".into();
     library.selection.selected = [ids[1]].into();
     library.selection.active = Some(ids[1]);
     library.sync_fields();
-    assert!(library.fields.keyword_entry.is_empty());
+    assert!(library.ui.fields.keyword_entry.is_empty());
     Ok(())
 }
 #[test]
@@ -4285,8 +4389,8 @@ fn emptying_a_mixed_field_after_typing_clears_it_on_every_photo() -> Result<()> 
     library.selection.active = Some(ids[0]);
     library.sync_fields();
     // Typed, then deleted again.
-    library.fields.drafts.title = String::new();
-    library.fields.mark_title_edited_for_tests();
+    library.ui.fields.drafts.title = String::new();
+    library.ui.fields.mark_title_edited_for_tests();
     library.commit_fields()?;
     for id in &ids {
         assert_eq!(
@@ -4303,10 +4407,10 @@ fn the_same_photos_in_another_order_keep_what_is_typed() -> Result<()> {
     library.selection.selected = ids.iter().copied().collect();
     library.selection.active = Some(ids[0]);
     library.sync_fields();
-    library.fields.keyword_entry = "Typed".into();
+    library.ui.fields.keyword_entry = "Typed".into();
     library.visible.reverse();
     library.sync_fields();
-    assert_eq!(library.fields.keyword_entry, "Typed");
+    assert_eq!(library.ui.fields.keyword_entry, "Typed");
     Ok(())
 }
 #[test]
@@ -4317,7 +4421,7 @@ fn a_draft_in_a_hidden_section_is_saved_when_the_values_are_read_again() -> Resu
     library.selection.selected = [id].into();
     library.selection.active = Some(id);
     library.sync_fields();
-    library.fields.drafts.title = "Typed".into();
+    library.ui.fields.drafts.title = "Typed".into();
     // A keyword added meanwhile reads the values again.
     library.edit_descriptive(
         &[id],
@@ -4328,10 +4432,10 @@ fn a_draft_in_a_hidden_section_is_saved_when_the_values_are_read_again() -> Resu
         library.session.catalog().descriptive(id)?.title,
         Some(Value::Set(LangAlt::new("Typed")))
     );
-    assert_eq!(library.fields.drafts.title, "Typed");
+    assert_eq!(library.ui.fields.drafts.title, "Typed");
     // Read again without typing, nothing more is saved.
     let done = library.take_descriptive_done().len();
-    library.fields.reload();
+    library.ui.fields.reload();
     library.sync_fields();
     assert!(library.take_descriptive_done().is_empty());
     assert_eq!(done, 2);
@@ -4344,7 +4448,7 @@ fn a_saved_draft_is_not_saved_again_after_undo() -> Result<()> {
     library.selection.selected = [id].into();
     library.selection.active = Some(id);
     library.sync_fields();
-    library.fields.drafts.title = "Typed".into();
+    library.ui.fields.drafts.title = "Typed".into();
     library.commit_fields()?;
     let done = library.take_descriptive_done();
     assert_eq!(done.len(), 1);
@@ -4378,7 +4482,7 @@ fn develop_filmstrip_cmd_and_shift_select_while_the_open_photo_stays_active() ->
 #[test]
 fn a_copy_made_while_previous_import_is_shown_is_shown() -> Result<()> {
     let (_d, mut e, ids) = crate::app::testing::editor_with_catalog(&["a.RAF", "b.RAF"])?;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     // Adding the folder was the last import.
     library.show_previous_import();
     assert_eq!(library.shown().len(), 2);
@@ -4405,13 +4509,17 @@ fn the_sidebar_builds_its_trees_once_until_the_lists_change() -> Result<()> {
     // The sidebar draws in Develop too, every frame while a slider moves: its
     // folder and collection trees are not rebuilt from the lists each time.
     let (_dir, mut library) = library_of(&["a.RAF", "b.RAF"])?;
-    let ctx = library.ctx.clone();
+    let ctx = egui::Context::default();
     let frame = |library: &mut Library| {
         let mut output = ctx.run_ui(Default::default(), |ui| {
             egui::Panel::left("sidebar").show(ui, |ui| library.sidebar(ui));
         });
         output.textures_delta.clear();
-        library.sidebar_trees.clone().expect("the sidebar's trees")
+        library
+            .ui
+            .sidebar_trees
+            .clone()
+            .expect("the sidebar's trees")
     };
     // Once the drives the roots are on are found, which may move them.
     frame(&mut library);
@@ -4447,13 +4555,17 @@ fn two_disks_given_one_drive_letter_show_as_two_drives() -> Result<()> {
     }
     drop(catalog);
     let mut library = Library::load(&path, egui::Context::default())?;
-    let ctx = library.ctx.clone();
+    let ctx = egui::Context::default();
     let frame = |library: &mut Library| {
         let mut output = ctx.run_ui(Default::default(), |ui| {
             egui::Panel::left("sidebar").show(ui, |ui| library.sidebar(ui));
         });
         output.textures_delta.clear();
-        library.sidebar_trees.clone().expect("the sidebar's trees")
+        library
+            .ui
+            .sidebar_trees
+            .clone()
+            .expect("the sidebar's trees")
     };
     frame(&mut library);
     library.volumes.wait();
@@ -4489,13 +4601,17 @@ fn a_shift_click_range_skips_a_folded_drive_known_by_its_id() -> Result<()> {
     }
     drop(catalog);
     let mut library = Library::load(&path, egui::Context::default())?;
-    let ctx = library.ctx.clone();
+    let ctx = egui::Context::default();
     let frame = |library: &mut Library| {
         let mut output = ctx.run_ui(Default::default(), |ui| {
             egui::Panel::left("sidebar").show(ui, |ui| library.sidebar(ui));
         });
         output.textures_delta.clear();
-        library.sidebar_trees.clone().expect("the sidebar's trees")
+        library
+            .ui
+            .sidebar_trees
+            .clone()
+            .expect("the sidebar's trees")
     };
     frame(&mut library);
     library.volumes.wait();
@@ -4552,13 +4668,17 @@ fn a_folder_located_on_another_drive_shows_under_that_drive() -> Result<()> {
     catalog.relink_folder_at(id, "Party", &party, crate::catalog::Overrides::Keep)?;
     drop(catalog);
     let mut library = Library::load(&path, egui::Context::default())?;
-    let ctx = library.ctx.clone();
+    let ctx = egui::Context::default();
     let frame = |library: &mut Library| {
         let mut output = ctx.run_ui(Default::default(), |ui| {
             egui::Panel::left("sidebar").show(ui, |ui| library.sidebar(ui));
         });
         output.textures_delta.clear();
-        library.sidebar_trees.clone().expect("the sidebar's trees")
+        library
+            .ui
+            .sidebar_trees
+            .clone()
+            .expect("the sidebar's trees")
     };
     frame(&mut library);
     library.volumes.wait();
@@ -4666,12 +4786,12 @@ fn filter_folders_keeps_the_folders_chosen_but_finds_only_matches() -> Result<()
     let path = directory.path().join("library.rawmakase");
     Catalog::create(&path)?.add_folder(&root)?;
     let mut library = Library::load(&path, egui::Context::default())?;
-    let ctx = library.ctx.clone();
+    let ctx = egui::Context::default();
     let mut output = ctx.run_ui(Default::default(), |ui| {
         egui::Panel::left("sidebar").show(ui, |ui| library.sidebar(ui));
     });
     output.textures_delta.clear();
-    let trees = library.sidebar_trees.clone().unwrap();
+    let trees = library.ui.sidebar_trees.clone().unwrap();
     let id = library.session.roots()[0].0;
     let key = |logical: &str| format!("root:{id}/{logical}");
     let beta = key("Beta");
@@ -5748,7 +5868,8 @@ fn auto_stack_stacks_runs_of_the_source_in_one_undoable_command() -> Result<()> 
     }
     assert_eq!(library.auto_stacks(60.), [vec![a, b], vec![c, d]]);
     assert_eq!(library.auto_stacks(25.), [vec![a, b]]);
-    library.auto_stack_now(library.auto_stacks(60.))?;
+    let stacks = library.auto_stacks(60.);
+    library.auto_stack_now(stacks)?;
     assert_eq!(library.shown(), [a, c]);
     let done = library.take_stack_done();
     assert_eq!(done.len(), 1);
@@ -5785,7 +5906,8 @@ fn auto_stack_groups_camera_bursts_as_the_camera_numbered_them() -> Result<()> {
     dialog.bursts = true;
     finish_sequences(&mut library, &mut dialog, crate::exif::sequence);
     assert_eq!(library.auto_stacks_of(&dialog), [vec![a, b], vec![c, e]]);
-    library.auto_stack_now(library.auto_stacks_of(&dialog))?;
+    let stacks = library.auto_stacks_of(&dialog);
+    library.auto_stack_now(stacks)?;
     assert_eq!(library.shown(), [a, c, f, x]);
     let done = library.take_stack_done();
     assert_eq!(done.len(), 1, "one undo step");
@@ -5939,7 +6061,7 @@ fn a_filmstrip_badge_collapses_an_open_stack_shown_whole() -> Result<()> {
     library.stack_action(StackAction::Group, vec![a, b]);
     library.stack_action(StackAction::Toggle, vec![a]);
     assert_eq!(library.shown(), [a, b]);
-    let ctx = library.ctx.clone();
+    let ctx = egui::Context::default();
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200., 800.));
     let frame = |library: &mut Library, events: Vec<egui::Event>| {
         let mut output = ctx.run_ui(
@@ -6052,7 +6174,7 @@ fn edited_previews_are_asked_ahead_only_at_full_pace_in_order_from_the_view() ->
     assert!(asked(&jobs).is_empty());
     library
         .cache
-        .request_edited(&photos[3], || edit(photos[3].id));
+        .request_edited_in(PreviewSlot::Grid, &photos[3], || edit(photos[3].id));
     assert!(matches!(
         jobs.try_recv(),
         Some(previews::EditJob::Render { ahead: false, .. })
@@ -6073,6 +6195,67 @@ fn edited_previews_are_asked_ahead_only_at_full_pace_in_order_from_the_view() ->
     ))?;
     library.poll_previews();
     assert!(library.has_edited_thumbnail(photos[0].id));
+    Ok(())
+}
+/// An immediate-mode demand pass unions drawn consumers, clears only un-drawn
+/// consumers at pass end, and triggers `request_ahead` from `grid_shown.end`.
+#[test]
+fn egui_demand_pass_clears_undrawn_consumers_and_drives_request_ahead() -> Result<()> {
+    let (_directory, mut library) = library_of(&["a.RAF", "b.RAF", "c.RAF", "d.RAF"])?;
+    let photos = library.session.photos().to_vec();
+    for p in &photos {
+        let r = crate::model::recipe::Recipe {
+            exposure: 0.5,
+            ..Default::default()
+        };
+        let identity = crate::storage::Identity::read(&p.path)?;
+        library.session.save_edit(
+            p.id,
+            &p.path,
+            &identity,
+            &r,
+            &Default::default(),
+            crate::catalog::HistoryUpdate::Keep,
+        )?;
+    }
+    let (thumb_tx, _thumb_rx) = std::sync::mpsc::sync_channel(16);
+    library.cache.thumb_tx = thumb_tx;
+    let jobs = library.detach_edited_previews();
+    library.set_preview_pace(Pace::Full);
+    library.grid_shown = 0..2;
+
+    // Pass 1: Grid draws photo 0 and Filmstrip draws photo 1.
+    library.begin_egui_demand_pass();
+    library.begin_preview_slot(PreviewSlot::Grid);
+    library.request_previews_in(PreviewSlot::Grid, &photos[0]);
+    library.commit_preview_slot(PreviewSlot::Grid, 0);
+    library.begin_preview_slot(PreviewSlot::Filmstrip);
+    library.request_previews_in(PreviewSlot::Filmstrip, &photos[1]);
+    library.commit_preview_slot(PreviewSlot::Filmstrip, 0);
+    library.cache.pending.clear();
+    library.end_egui_demand_pass();
+
+    assert!(library.cache.slot_contains_photo(photos[0].id));
+    assert!(library.cache.slot_contains_photo(photos[1].id));
+    let queued_ahead: Vec<PhotoId> = std::iter::from_fn(|| jobs.try_recv())
+        .filter_map(|job| match job {
+            previews::EditJob::Render {
+                id, ahead: true, ..
+            } => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(queued_ahead, vec![photos[2].id, photos[3].id]);
+
+    // Pass 2: Filmstrip still draws photo 1, Grid is hidden (e.g. Develop).
+    library.begin_egui_demand_pass();
+    library.begin_preview_slot(PreviewSlot::Filmstrip);
+    library.request_previews_in(PreviewSlot::Filmstrip, &photos[1]);
+    library.commit_preview_slot(PreviewSlot::Filmstrip, 0);
+    library.end_egui_demand_pass();
+
+    assert!(!library.cache.slot_contains_photo(photos[0].id));
+    assert!(library.cache.slot_contains_photo(photos[1].id));
     Ok(())
 }
 /// Page Up and Page Down move the active photo a screen of rows, in its
@@ -6159,17 +6342,17 @@ fn a_page_is_the_rows_wholly_in_view() -> Result<()> {
     assert_eq!(library.grid_columns, 5);
     assert_eq!(library.grid_page_rows, 3);
     // Scrolled half a row: rows 1 and 2 are whole, 0 and 3 cut off.
-    library.grid_offset = 96.;
+    library.ui.grid_offset = 96.;
     library.keep_in_place = Some((ids[0], 0));
     run(&mut library, vec![]);
-    assert_eq!(library.grid_offset, 96.);
+    assert_eq!(library.ui.grid_offset, 96.);
     assert_eq!(library.grid_page_rows, 2);
     library.select(Some(ids[5]));
     run(&mut library, key(egui::Key::PageDown));
     assert_eq!(library.selected(), Some(ids[15]));
     // The grid scrolls to show all of row 3, and the page is whole again.
     run(&mut library, vec![]);
-    assert!(library.grid_offset <= 3. * 193. && 4. * 193. <= library.grid_offset + 668.);
+    assert!(library.ui.grid_offset <= 3. * 193. && 4. * 193. <= library.ui.grid_offset + 668.);
     assert_eq!(library.grid_page_rows, 3);
     run(&mut library, key(egui::Key::PageUp));
     assert_eq!(library.selected(), Some(ids[0]));
@@ -6352,7 +6535,7 @@ fn a_neighbour_prepared_before_a_save_is_not_shown() -> Result<()> {
         output.textures_delta.clear();
     };
     frame(&mut library);
-    library.loupe.wait(&ctx);
+    library.ui.loupe.wait(&ctx);
     // b is prepared ahead; its result comes in, not taken by a frame yet.
     frame(&mut library);
     std::thread::sleep(std::time::Duration::from_millis(1500));
@@ -6362,9 +6545,9 @@ fn a_neighbour_prepared_before_a_save_is_not_shown() -> Result<()> {
     library.file_rewritten(&b_path);
     library.select(Some(b));
     frame(&mut library);
-    library.loupe.wait(&ctx);
+    library.ui.loupe.wait(&ctx);
     frame(&mut library);
-    let [w, h] = library.loupe.texture_size().expect("shown");
+    let [w, h] = library.ui.loupe.texture_size().expect("shown");
     assert!(h > w, "the version saved, upright: {w} × {h}");
     Ok(())
 }

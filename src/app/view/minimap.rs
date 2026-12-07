@@ -242,7 +242,7 @@ mod tests {
             None,
         );
         // Given after launch, so the editor starts no update check or catalog.
-        editor.session.set_file(Some(path.clone()));
+        editor.core.session.set_file(Some(path.clone()));
         let image = Arc::new(CameraImage {
             recovered: Default::default(),
             width: 2000,
@@ -258,9 +258,10 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         });
-        editor.document.set_image(image);
-        editor.module = crate::app::Module::Develop;
+        editor.core.document.set_image(image);
+        editor.core.module = crate::app::Module::Develop;
         let gray = |name| {
             Some(
                 ctx.load_texture(

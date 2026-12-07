@@ -1,34 +1,47 @@
 //! Import from Another Catalog in the app: what the status line says once it ran,
 //! and the Catalog menu's row.
 use crate::app::Event;
+use crate::app::catalog::types::ReadyCatalog;
 use crate::app::library::Library;
 use crate::catalog::{Catalog, CatalogImport};
 use eframe::egui;
 
 /// A Library on a catalog with one photo, in `dir`.
-fn library(dir: &std::path::Path) -> anyhow::Result<Box<Library>> {
+fn library(dir: &std::path::Path) -> anyhow::Result<Box<crate::app::library::LibraryCore>> {
     let photos = dir.join("photos");
     std::fs::create_dir_all(&photos)?;
     std::fs::write(photos.join("home.ARW"), b"identity fixture")?;
     let path = dir.join("photos.rawmakase");
     Catalog::create(&path)?.add_folder(&photos)?;
-    Ok(Box::new(Library::load(&path, egui::Context::default())?))
+    Ok(Library::load(&path, egui::Context::default())?.core)
+}
+
+/// A ReadyCatalog on a catalog with one photo, in `dir`.
+fn ready_catalog(dir: &std::path::Path) -> anyhow::Result<Box<ReadyCatalog>> {
+    let photos = dir.join("photos");
+    std::fs::create_dir_all(&photos)?;
+    std::fs::write(photos.join("home.ARW"), b"identity fixture")?;
+    let path = dir.join("photos.rawmakase");
+    Catalog::create(&path)?.add_folder(&photos)?;
+    Ok(Box::new(ReadyCatalog::new(
+        crate::catalog_session::CatalogSession::open(&path.into())?,
+    )))
 }
 
 /// The Library's status line after `imported` was reported.
 fn said(imported: &CatalogImport) -> anyhow::Result<(String, Option<String>)> {
     let dir = tempfile::tempdir()?;
     let event = super::catalog_imported(
-        Event::CatalogReady(Ok(library(dir.path())?)),
+        Event::CatalogReady(Ok(ready_catalog(dir.path())?)),
         "Trip",
         imported,
     );
-    let Event::CatalogReady(Ok(library)) = event else {
+    let Event::CatalogReady(Ok(ready)) = event else {
         panic!("not a ready catalog");
     };
     Ok((
-        library.messages.line().to_string(),
-        library.messages.detail().map(str::to_string),
+        ready.messages.line().to_string(),
+        ready.messages.detail().map(str::to_string),
     ))
 }
 
@@ -84,27 +97,29 @@ fn importing_a_catalog_holds_the_close_guard_until_done() -> anyhow::Result<()> 
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(library(&root)?);
+    editor.core.library = Some(library(&root)?);
 
     editor.start_catalog_import(trip, &ctx);
 
-    assert!(editor.activity.is_changing_folder());
+    assert!(editor.core.activity.is_changing_folder());
     assert!(editor.closing_waits_for().is_some());
     assert!(
         editor
             .core
-            .catalog_work
-            .as_deref()
+            .catalog_work()
             .is_some_and(|w| w.contains("Trip"))
     );
 
     crate::app::testing::settle_catalog(&mut editor, &ctx);
 
-    assert!(!editor.activity.is_busy());
+    assert!(!editor.core.activity.is_busy());
     assert_eq!(editor.closing_waits_for(), None);
-    assert_eq!(editor.core.catalog_work, None);
-    assert_eq!(editor.library.as_ref().unwrap().session.photos().len(), 2);
-    assert_eq!(editor.messages.line(), "Imported 1 photo from Trip.");
+    assert_eq!(editor.core.catalog_work(), None);
+    assert_eq!(
+        editor.core.library.as_ref().unwrap().session.photos().len(),
+        2
+    );
+    assert_eq!(editor.core.messages.line(), "Imported 1 photo from Trip.");
     Ok(())
 }
 
@@ -122,7 +137,7 @@ fn shots_of_import_from_catalog_in_the_catalog_menu() {
         "import-from-catalog-menu",
         egui::Vec2::new(300., 340.),
         move |e, _ctx| {
-            e.library = Some(library(&path).unwrap());
+            e.core.library = Some(library(&path).unwrap());
             e.onboarding.visible = false;
         },
         |e, ctx| {

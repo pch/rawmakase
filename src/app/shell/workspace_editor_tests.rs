@@ -17,7 +17,7 @@ fn a_tools_drawer_takes_the_adjustments_place_beside_the_tabs() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     e.onboarding.visible = false;
     // Room for the tab panel beside the photo.
     assert!(e.change_panels(PanelChange::Toggle(WorkspacePanel::Left)));
@@ -52,7 +52,7 @@ fn a_tools_drawer_takes_the_adjustments_place_beside_the_tabs() {
     assert!(tabs_drawn(&ctx));
     // Switching the tab keeps the tool.
     click(&mut e, rail_id(DevelopTab::History));
-    assert_eq!(e.panels.develop_tab, DevelopTab::History);
+    assert_eq!(e.core.panels.develop_tab, DevelopTab::History);
     assert_eq!(e.view.tool(), crate::app::develop::state::Tool::Crop);
     assert!(tabs_drawn(&ctx));
     // Edit closes the drawer, the tab panel stays.
@@ -81,7 +81,7 @@ fn the_rails_edit_button_drops_a_waiting_gradient() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     e.onboarding.visible = false;
     assert!(e.change_panels(PanelChange::Toggle(WorkspacePanel::Left)));
     e.view.set_tool(Tool::Mask);
@@ -123,7 +123,7 @@ fn a_narrow_window_folds_develops_tabs_until_one_is_asked_for() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     e.onboarding.visible = false;
     let drawn = |ctx: &egui::Context| {
         ctx.read_response(egui::Id::new("presets").with("__resize"))
@@ -157,7 +157,7 @@ fn a_narrow_window_folds_develops_tabs_until_one_is_asked_for() {
     panel_frame(&mut e, vec![button(false)], FocusedButton::No);
     panel_frame(&mut e, vec![], FocusedButton::No);
     // Asked for, it opens on that tab; the layout saved is unchanged.
-    assert_eq!(e.panels.develop_tab, DevelopTab::History);
+    assert_eq!(e.core.panels.develop_tab, DevelopTab::History);
     assert!(drawn(&ctx));
     assert!(e.panel_shown(WorkspacePanel::Presets));
 }
@@ -188,8 +188,8 @@ fn long_lens_names_keep_the_develop_panel_on_screen() {
             crate::lens::lcp::Library::from_texts([("Testcam - RAW.lcp", lcp.as_str())])
                 .for_photo(&m);
         assert_eq!(m.lens_profiles.all().len(), 1);
-        editor.document.metadata = Some(m);
-        editor.document.edit.setup_mut().lens_profile = true;
+        editor.core.document.metadata = Some(m);
+        editor.core.document.edit.setup_mut().lens_profile = true;
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1400., 800.));
         for _ in 0..5 {
             let mut output = ctx.run_ui(
@@ -237,7 +237,7 @@ fn a_side_panels_edge_shows_the_resize_cursor() -> anyhow::Result<()> {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.library = Some(Box::new(library::Library::load(&path, ctx.clone())?));
+    e.set_library(library::Library::load(&path, ctx.clone())?);
     e.onboarding.visible = false;
     let frame = |e: &mut Editor, events: Vec<egui::Event>| {
         let mut output = ctx.run_ui(
@@ -257,7 +257,7 @@ fn a_side_panels_edge_shows_the_resize_cursor() -> anyhow::Result<()> {
         (Module::Develop, &["library-sidebar", "adjustments"][..]),
         (Module::Develop, &["presets"][..]),
     ] {
-        e.module = module;
+        e.core.module = module;
         if panels == ["presets"] {
             e.change_panels(crate::app::shell::panels::PanelChange::Toggle(
                 crate::app::shell::panels::WorkspacePanel::Left,
@@ -317,7 +317,7 @@ fn side_panels_stop_where_their_contents_stop() -> anyhow::Result<()> {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.library = Some(Box::new(library::Library::load(&path, ctx.clone())?));
+    e.set_library(library::Library::load(&path, ctx.clone())?);
     e.onboarding.visible = false;
     let frame = |e: &mut Editor, events: Vec<egui::Event>| {
         let mut output = ctx.run_ui(
@@ -344,7 +344,7 @@ fn side_panels_stop_where_their_contents_stop() -> anyhow::Result<()> {
         (Module::Develop, "presets", 1200., PRESETS_MIN),
         (Module::Develop, "adjustments", 1200., ADJUSTMENTS_MIN),
     ] {
-        e.module = module;
+        e.core.module = module;
         // The window has room for Develop's tab panel without the sidebar.
         if panel == "presets" {
             e.change_panels(crate::app::shell::panels::PanelChange::Toggle(
@@ -405,7 +405,7 @@ fn a_tools_drawer_keeps_the_adjustments_width() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     e.onboarding.visible = false;
     let width = |e: &mut Editor| {
         for _ in 0..3 {

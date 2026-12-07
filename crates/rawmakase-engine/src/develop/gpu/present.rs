@@ -150,6 +150,7 @@ impl std::fmt::Debug for WeakTextureId {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const _: fn() = || {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<TextureLease>();

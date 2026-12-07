@@ -120,6 +120,7 @@ impl AiBlend {
             scale_factor: plain.scale_factor,
             scale_clipped: plain.scale_clipped,
             hdr: Default::default(),
+            infrared: Default::default(),
         })
     }
 }
@@ -153,6 +154,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         }
     }
 

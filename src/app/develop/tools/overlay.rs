@@ -2,6 +2,9 @@
 //! gradient handles), and which tool gets the pointer.
 use crate::app::Editor;
 use crate::app::develop::state::Tool;
+use crate::app::develop::tools::overlay_scene::{
+    OverlayItem, OverlayScene, Rect2, Rgba, StrokeAlign, StrokeStyle,
+};
 use crate::app::ui::design::radius;
 use eframe::egui::{self, Color32, Painter, Pos2, Rect, Stroke, Vec2};
 
@@ -21,7 +24,7 @@ impl Editor {
         // A shape that no longer waits goes first, spending the press made
         // to draw it; then the spent press is followed once a frame, whatever
         // tool is open, so its release zooms nothing once Masking is closed.
-        if self.view.is(Tool::Mask) && self.selection.prompting.is_none() {
+        if self.view.is(Tool::Mask) {
             self.drop_stale_shape();
         }
         let spent = self.view.masking.spent.frame(ui.ctx());
@@ -71,19 +74,96 @@ impl Editor {
     }
 }
 
+fn to_color32(c: Rgba) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.0[0], c.0[1], c.0[2], c.0[3])
+}
+
+fn to_stroke(s: StrokeStyle) -> Stroke {
+    Stroke::new(s.width, to_color32(s.color))
+}
+
+fn to_pos2(p: [f32; 2]) -> Pos2 {
+    Pos2::new(p[0], p[1])
+}
+
+fn to_rect(r: Rect2) -> Rect {
+    Rect::from_min_max(to_pos2(r.min), to_pos2(r.max))
+}
+
+/// Paints every vector primitive in `scene` onto `painter` in order.
+pub(in crate::app) fn paint_scene(painter: &Painter, scene: &OverlayScene) {
+    for item in &scene.items {
+        match item {
+            OverlayItem::Line { a, b, stroke } => {
+                painter.line_segment([to_pos2(*a), to_pos2(*b)], to_stroke(*stroke));
+            }
+            OverlayItem::Polyline {
+                points,
+                closed,
+                stroke,
+            } => {
+                let pts: Vec<Pos2> = points.iter().copied().map(to_pos2).collect();
+                let shape = if *closed {
+                    egui::Shape::closed_line(pts, to_stroke(*stroke))
+                } else {
+                    egui::Shape::line(pts, to_stroke(*stroke))
+                };
+                painter.add(shape);
+            }
+            OverlayItem::Polygon {
+                points,
+                fill,
+                stroke,
+            } => {
+                let pts: Vec<Pos2> = points.iter().copied().map(to_pos2).collect();
+                painter.add(egui::Shape::convex_polygon(
+                    pts,
+                    to_color32(*fill),
+                    stroke.map_or(Stroke::NONE, to_stroke),
+                ));
+            }
+            OverlayItem::Circle {
+                center,
+                radius,
+                fill,
+                stroke,
+            } => {
+                let c = to_pos2(*center);
+                if let Some(fill) = *fill {
+                    painter.circle_filled(c, *radius, to_color32(fill));
+                }
+                if let Some(stroke) = *stroke {
+                    painter.circle_stroke(c, *radius, to_stroke(stroke));
+                }
+            }
+            OverlayItem::Rect {
+                rect,
+                corner_radius,
+                fill,
+                stroke,
+            } => {
+                let r = to_rect(*rect);
+                if let Some(fill) = *fill {
+                    painter.rect_filled(r, *corner_radius, to_color32(fill));
+                }
+                if let Some((stroke, align)) = *stroke {
+                    let kind = match align {
+                        StrokeAlign::Inside => egui::StrokeKind::Inside,
+                        StrokeAlign::Middle => egui::StrokeKind::Middle,
+                        StrokeAlign::Outside => egui::StrokeKind::Outside,
+                    };
+                    painter.rect_stroke(r, *corner_radius, to_stroke(stroke), kind);
+                }
+            }
+        }
+    }
+}
+
 /// A Lightroom pin: a small grey disc, filled darker when selected.
 pub(in crate::app) fn pin(painter: &Painter, at: Pos2, selected: bool) {
-    painter.circle_filled(at, 6., Color32::from_black_alpha(140));
-    painter.circle_filled(
-        at,
-        4.5,
-        if selected {
-            Color32::from_gray(30)
-        } else {
-            Color32::from_gray(225)
-        },
-    );
-    painter.circle_stroke(at, 4.5, Stroke::new(1.2, Color32::WHITE));
+    let mut scene = OverlayScene::new();
+    scene.push_pin([at.x, at.y], selected);
+    paint_scene(painter, &scene);
 }
 /// An ellipse with screen radii `radii`, rotated by `angle` radians, as a white line
 /// with a dark outline so it shows on any photo.
@@ -94,135 +174,61 @@ pub(in crate::app) fn ellipse(
     angle: f32,
     width: f32,
 ) {
-    let (s, c) = angle.sin_cos();
-    let points: Vec<Pos2> = (0..72)
-        .map(|i| {
-            let t = i as f32 / 72. * std::f32::consts::TAU;
-            let (x, y) = (t.cos() * radii.x, t.sin() * radii.y);
-            center + Vec2::new(c * x - s * y, s * x + c * y)
-        })
-        .collect();
-    painter.add(egui::Shape::closed_line(
-        points.clone(),
-        Stroke::new(width + 1.5, Color32::from_black_alpha(110)),
-    ));
-    painter.add(egui::Shape::closed_line(
-        points,
-        Stroke::new(width, Color32::from_white_alpha(230)),
-    ));
+    let mut scene = OverlayScene::new();
+    scene.push_ellipse([center.x, center.y], [radii.x, radii.y], angle, width);
+    paint_scene(painter, &scene);
 }
 /// The box a Color or Luminance Range is sampled from, as a white line with a
 /// dark outline so it shows on any photo.
 pub(in crate::app) fn sample_box(painter: &Painter, at: Rect) {
-    let kind = egui::StrokeKind::Middle;
-    painter.rect_stroke(
-        at,
-        0.,
-        Stroke::new(2.5, Color32::from_black_alpha(110)),
-        kind,
-    );
-    painter.rect_stroke(
-        at,
-        0.,
-        Stroke::new(1., Color32::from_white_alpha(230)),
-        kind,
-    );
+    let mut scene = OverlayScene::new();
+    scene.push_sample_box(Rect2::from_min_max(
+        [at.min.x, at.min.y],
+        [at.max.x, at.max.y],
+    ));
+    paint_scene(painter, &scene);
 }
 /// The brush cursor: the outer circle is the brush size, the inner one where the
 /// feather starts.
 pub(in crate::app) fn brush_cursor(painter: &Painter, at: Pos2, radius: f32, feather: f32) {
-    ellipse(painter, at, Vec2::splat(radius), 0., 1.);
-    if feather > 0.01 {
-        ellipse(painter, at, Vec2::splat(radius * (1. - feather)), 0., 0.7);
-    }
-    painter.circle_filled(at, 1.5, Color32::WHITE);
+    let mut scene = OverlayScene::new();
+    scene.push_brush_cursor([at.x, at.y], radius, feather);
+    paint_scene(painter, &scene);
 }
 /// A brush stroke along `points` (screen space) as Lightroom draws one: the outline of
 /// everything within `radius` of the path, round at its ends and corners.
 pub(in crate::app) fn stroke_outline(painter: &Painter, points: &[Pos2], radius: f32, width: f32) {
     let plain: Vec<[f32; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
-    let edges = crate::app::develop::tools::stroke_outline::outline(&plain, radius, 2.);
-    // A brush too thin to outline shows as its path.
-    if edges.is_empty() {
-        match points {
-            [] => {}
-            [dot] => ellipse(painter, *dot, Vec2::splat(radius.max(1.5)), 0., width),
-            _ => path(painter, points.to_vec(), Color32::from_white_alpha(230)),
-        }
-        return;
-    }
-    for [a, b] in &edges {
-        painter.line_segment(
-            [Pos2::new(a[0], a[1]), Pos2::new(b[0], b[1])],
-            Stroke::new(width + 1.5, Color32::from_black_alpha(110)),
-        );
-    }
-    for [a, b] in edges {
-        painter.line_segment(
-            [Pos2::new(a[0], a[1]), Pos2::new(b[0], b[1])],
-            Stroke::new(width, Color32::from_white_alpha(230)),
-        );
-    }
+    let mut scene = OverlayScene::new();
+    scene.push_stroke_outline(&plain, radius, width);
+    paint_scene(painter, &scene);
 }
 /// A path drawn as a thin outlined line.
 pub(in crate::app) fn path(painter: &Painter, points: Vec<Pos2>, color: Color32) {
-    painter.add(egui::Shape::line(
-        points.clone(),
-        Stroke::new(2.5, Color32::from_black_alpha(110)),
-    ));
-    painter.add(egui::Shape::line(points, Stroke::new(1., color)));
+    let plain: Vec<[f32; 2]> = points.into_iter().map(|p| [p.x, p.y]).collect();
+    let mut scene = OverlayScene::new();
+    scene.push_path(plain, Rgba(color.to_srgba_unmultiplied()));
+    paint_scene(painter, &scene);
 }
 /// A square handle, as on Lightroom's gradients.
 pub(in crate::app) fn handle(painter: &Painter, at: Pos2, active: bool) {
-    let r = Rect::from_center_size(at, Vec2::splat(if active { 9. } else { 7. }));
-    painter.rect_filled(r.expand(1.), radius::SMALL, Color32::from_black_alpha(140));
-    painter.rect_filled(r, radius::SMALL, Color32::WHITE);
+    let mut scene = OverlayScene::new();
+    scene.push_handle([at.x, at.y], active);
+    paint_scene(painter, &scene);
 }
 /// A round handle, smaller than [`handle`], for a radial gradient's feather.
 pub(in crate::app) fn feather_handle(painter: &Painter, at: Pos2, active: bool) {
-    let r = if active { 4.5 } else { 3.5 };
-    painter.circle_filled(at, r + 1., Color32::from_black_alpha(140));
-    painter.circle_filled(at, r, Color32::WHITE);
+    let mut scene = OverlayScene::new();
+    scene.push_feather_handle([at.x, at.y], active);
+    paint_scene(painter, &scene);
 }
 /// The pointer where a drag turns the photo or a shape about `pivot`: a curved two-headed
 /// arrow at `at`, bending around the pivot, as Lightroom shows. The system has
 /// no such cursor, so it is drawn.
 pub(in crate::app) fn turn_cursor(painter: &Painter, at: Pos2, pivot: Pos2) {
-    const RADIUS: f32 = 13.;
-    const SPAN: f32 = 0.75;
-    let out = (at - pivot).normalized();
-    let out = if out.is_finite() && out != Vec2::ZERO {
-        out
-    } else {
-        Vec2::X
-    };
-    let centre = at - out * RADIUS;
-    let base = out.y.atan2(out.x);
-    let point = |a: f32| centre + Vec2::angled(a) * RADIUS;
-    let arc: Vec<Pos2> = (0..=16)
-        .map(|i| point(base - SPAN + 2. * SPAN * i as f32 / 16.))
-        .collect();
-    // Each head points along the arc, away from its middle.
-    let head = |a: f32, way: f32| {
-        let tip = point(a);
-        let along = Vec2::angled(a + way * std::f32::consts::FRAC_PI_2);
-        let side = Vec2::angled(a);
-        vec![tip + along * 6., tip + side * 4.5, tip - side * 4.5]
-    };
-    let heads = [head(base + SPAN, 1.), head(base - SPAN, -1.)];
-    let dark = Color32::from_black_alpha(160);
-    painter.add(egui::Shape::line(arc.clone(), Stroke::new(4., dark)));
-    for h in &heads {
-        painter.add(egui::Shape::convex_polygon(
-            h.clone(),
-            dark,
-            Stroke::new(1.5, dark),
-        ));
-    }
-    painter.add(egui::Shape::line(arc, Stroke::new(2., Color32::WHITE)));
-    for h in heads {
-        painter.add(egui::Shape::convex_polygon(h, Color32::WHITE, Stroke::NONE));
-    }
+    let mut scene = OverlayScene::new();
+    scene.push_turn_cursor([at.x, at.y], [pivot.x, pivot.y]);
+    paint_scene(painter, &scene);
 }
 /// A short value shown beside the pointer while a drag changes it, such as the angle
 /// a turn sets: white on a dark rounded box, below and to the right of `at`, kept

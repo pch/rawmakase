@@ -1,12 +1,18 @@
-use super::*;
+use super::sidecar_writer::*;
 use crate::app::testing::*;
-use crate::catalog::{SidecarNaming, SidecarSettings};
+use crate::catalog::{
+    PhotoId, SidecarNaming, SidecarSettings, SidecarWriteOutcome, write_sidecar_file,
+};
 use crate::catalog_session::{DescriptiveEdit, KeywordListEdit};
 use crate::metadata::{LangAlt, TextField, Value};
 use crate::xmp::descriptive;
+use crate::xmp::sidecar::{SidecarFields, SidecarMetadata};
 use anyhow::Result;
 use eframe::egui;
-use std::sync::atomic::AtomicUsize;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 fn wait_until(mut cond: impl FnMut() -> bool, msg: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -17,7 +23,7 @@ fn wait_until(mut cond: impl FnMut() -> bool, msg: &str) {
 }
 
 fn enable_auto(e: &mut crate::app::Editor) -> Result<()> {
-    let lib = e.library.as_mut().unwrap();
+    let lib = e.core.library.as_mut().unwrap();
     lib.sidecar_writer_mut_for_tests()
         .set_debounce_for_tests(Duration::from_millis(40));
     lib.set_sidecar_settings(SidecarSettings {
@@ -27,7 +33,14 @@ fn enable_auto(e: &mut crate::app::Editor) -> Result<()> {
 }
 
 fn photo_path(e: &crate::app::Editor, id: PhotoId) -> PathBuf {
-    e.library.as_ref().unwrap().photo(id).unwrap().path.clone()
+    e.core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(id)
+        .unwrap()
+        .path
+        .clone()
 }
 
 #[test]
@@ -53,7 +66,7 @@ fn coalesces_rapid_edits_and_writes_combined_fields_without_overwriting_foreign_
     )?;
 
     enable_auto(&mut e)?;
-    let lib = e.library.as_mut().unwrap();
+    let lib = e.core.library.as_mut().unwrap();
     lib.set_metadata(&[(a, 4, 0, String::new())])?;
     lib.poll_sidecar_writer();
     lib.set_metadata(&[(a, 4, 1, String::new())])?;
@@ -63,7 +76,7 @@ fn coalesces_rapid_edits_and_writes_combined_fields_without_overwriting_foreign_
 
     wait_until(
         || {
-            let lib = e.library.as_mut().unwrap();
+            let lib = e.core.library.as_mut().unwrap();
             lib.poll_sidecar_writer();
             lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
         },
@@ -88,7 +101,7 @@ fn bulk_keyword_rename_delete_and_undo_redo_round_trip() -> Result<()> {
     let xa = PathBuf::from(format!("{}.xmp", pa.display()));
     let xb = PathBuf::from(format!("{}.xmp", pb.display()));
 
-    let lib = e.library.as_mut().unwrap();
+    let lib = e.core.library.as_mut().unwrap();
     lib.edit_descriptive(
         &[a, b],
         DescriptiveEdit::AddKeywords(vec![vec!["Trips".into(), "Japan".into()]]),
@@ -96,7 +109,7 @@ fn bulk_keyword_rename_delete_and_undo_redo_round_trip() -> Result<()> {
     lib.poll_sidecar_writer();
     wait_until(
         || {
-            let lib = e.library.as_mut().unwrap();
+            let lib = e.core.library.as_mut().unwrap();
             lib.poll_sidecar_writer();
             lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
         },
@@ -105,6 +118,7 @@ fn bulk_keyword_rename_delete_and_undo_redo_round_trip() -> Result<()> {
 
     // Rename ancestor "Trips" -> "Journeys".
     let trips_id = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -115,6 +129,7 @@ fn bulk_keyword_rename_delete_and_undo_redo_round_trip() -> Result<()> {
         .unwrap()
         .id;
     let change = e
+        .core
         .library
         .as_mut()
         .unwrap()
@@ -124,10 +139,10 @@ fn bulk_keyword_rename_delete_and_undo_redo_round_trip() -> Result<()> {
             name: "Journeys".into(),
         })?
         .value;
-    e.library.as_mut().unwrap().poll_sidecar_writer();
+    e.core.library.as_mut().unwrap().poll_sidecar_writer();
     wait_until(
         || {
-            let lib = e.library.as_mut().unwrap();
+            let lib = e.core.library.as_mut().unwrap();
             lib.poll_sidecar_writer();
             lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
         },
@@ -142,15 +157,16 @@ fn bulk_keyword_rename_delete_and_undo_redo_round_trip() -> Result<()> {
     }
 
     // Undo rename via restore_keywords.
-    e.library
+    e.core
+        .library
         .as_mut()
         .unwrap()
         .session
         .restore_keywords(&change.before, &change.after)?;
-    e.library.as_mut().unwrap().poll_sidecar_writer();
+    e.core.library.as_mut().unwrap().poll_sidecar_writer();
     wait_until(
         || {
-            let lib = e.library.as_mut().unwrap();
+            let lib = e.core.library.as_mut().unwrap();
             lib.poll_sidecar_writer();
             lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
         },
@@ -161,16 +177,17 @@ fn bulk_keyword_rename_delete_and_undo_redo_round_trip() -> Result<()> {
 
     // Delete keyword.
     let del = e
+        .core
         .library
         .as_mut()
         .unwrap()
         .session
         .edit_keyword_list(KeywordListEdit::Delete(vec![trips_id]))?
         .value;
-    e.library.as_mut().unwrap().poll_sidecar_writer();
+    e.core.library.as_mut().unwrap().poll_sidecar_writer();
     wait_until(
         || {
-            let lib = e.library.as_mut().unwrap();
+            let lib = e.core.library.as_mut().unwrap();
             lib.poll_sidecar_writer();
             lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
         },
@@ -180,15 +197,16 @@ fn bulk_keyword_rename_delete_and_undo_redo_round_trip() -> Result<()> {
     assert_eq!(r.keywords, Some(vec![]));
 
     // Redo / undo delete restores keywords.
-    e.library
+    e.core
+        .library
         .as_mut()
         .unwrap()
         .session
         .restore_keywords(&del.before, &del.after)?;
-    e.library.as_mut().unwrap().poll_sidecar_writer();
+    e.core.library.as_mut().unwrap().poll_sidecar_writer();
     wait_until(
         || {
-            let lib = e.library.as_mut().unwrap();
+            let lib = e.core.library.as_mut().unwrap();
             lib.poll_sidecar_writer();
             lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
         },
@@ -208,7 +226,7 @@ fn cmd_s_flushes_active_typed_field_before_writing_sidecar() -> Result<()> {
 
     // Keep auto_write OFF and type an uncommitted Title draft into the Metadata panel.
     {
-        let lib = e.library.as_mut().unwrap();
+        let mut lib = e.library_host().unwrap();
         lib.select(Some(a));
         lib.type_title_draft_for_tests("Uncommitted Title");
         assert!(lib.has_drafts());
@@ -225,13 +243,13 @@ fn cmd_s_flushes_active_typed_field_before_writing_sidecar() -> Result<()> {
 
     wait_until(
         || {
-            let lib = e.library.as_mut().unwrap();
+            let lib = e.core.library.as_mut().unwrap();
             lib.poll_sidecar_writer();
             !lib.sidecar_writer_busy() && xmp.is_file()
         },
         "Cmd+S manual save metadata did not finish",
     );
-    let lib = e.library.as_ref().unwrap();
+    let lib = e.library_host_ref().unwrap();
     assert!(!lib.has_drafts());
     assert_eq!(
         lib.session.catalog().descriptive(a)?.title,
@@ -253,7 +271,7 @@ fn file_ops_suspend_and_resume_pauses_sidecar_writer_without_blocking_ui() -> Re
     let xmp = PathBuf::from(format!("{}.xmp", path.display()));
 
     enable_auto(&mut e)?;
-    let lib = e.library.as_mut().unwrap();
+    let lib = e.core.library.as_mut().unwrap();
     let gate = lib.sidecar_pause_gate();
     assert!(!gate.is_paused());
 
@@ -274,7 +292,7 @@ fn file_ops_suspend_and_resume_pauses_sidecar_writer_without_blocking_ui() -> Re
     assert!(!gate.is_paused());
     wait_until(
         || {
-            let lib = e.library.as_mut().unwrap();
+            let lib = e.core.library.as_mut().unwrap();
             lib.poll_sidecar_writer();
             lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
         },
@@ -306,18 +324,18 @@ fn read_metadata_from_files_waits_for_in_flight_write_and_produces_no_echo_write
     )?;
 
     enable_auto(&mut e)?;
-    let lib = e.library.as_mut().unwrap();
+    let lib = e.core.library.as_mut().unwrap();
     lib.read_metadata_from_files(&[a])?;
     wait_until(
         || {
-            let lib = e.library.as_mut().unwrap();
+            let lib = e.core.library.as_mut().unwrap();
             lib.poll_reread_for_tests();
             lib.poll_sidecar_writer();
             lib.take_reread_finished()
         },
         "read metadata did not finish",
     );
-    let lib = e.library.as_mut().unwrap();
+    let lib = e.core.library.as_mut().unwrap();
     assert_eq!(lib.photo(a).unwrap().rating, 5);
     // Zero echo-writes: sidecar_pending stays empty!
     assert_eq!(lib.session.pending_sidecar_count()?, 0);
@@ -371,13 +389,13 @@ fn worker_panic_and_lost_worker_clear_busy_and_recover_on_next_save() -> Result<
     let path = photo_path(&e, a);
     let xmp = PathBuf::from(format!("{}.xmp", path.display()));
 
-    let lib = e.library.as_mut().unwrap();
+    let lib = e.core.library.as_mut().unwrap();
     lib.sidecar_writer_mut_for_tests()
         .set_write_fn_for_tests(panic_then_write);
     lib.save_metadata_to_files(&[a]);
     wait_until(
         || {
-            let lib = e.library.as_mut().unwrap();
+            let lib = e.core.library.as_mut().unwrap();
             lib.poll_sidecar_writer();
             !lib.sidecar_writer_busy()
         },
@@ -386,10 +404,14 @@ fn worker_panic_and_lost_worker_clear_busy_and_recover_on_next_save() -> Result<
     assert!(!xmp.exists());
 
     // Next save recovers and succeeds!
-    e.library.as_mut().unwrap().save_metadata_to_files(&[a]);
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .save_metadata_to_files(&[a]);
     wait_until(
         || {
-            let lib = e.library.as_mut().unwrap();
+            let lib = e.core.library.as_mut().unwrap();
             lib.poll_sidecar_writer();
             !lib.sidecar_writer_busy()
         },
@@ -398,7 +420,7 @@ fn worker_panic_and_lost_worker_clear_busy_and_recover_on_next_save() -> Result<
     assert!(xmp.is_file());
 
     // Lost-worker recovery: disconnected worker clears busy and respawns on next save.
-    let lib = e.library.as_mut().unwrap();
+    let lib = e.core.library.as_mut().unwrap();
     lib.sidecar_writer_mut_for_tests()
         .simulate_lost_worker_for_tests();
     assert!(lib.sidecar_writer_busy());
@@ -407,7 +429,7 @@ fn worker_panic_and_lost_worker_clear_busy_and_recover_on_next_save() -> Result<
     lib.save_metadata_to_files(&[a]);
     wait_until(
         || {
-            let lib = e.library.as_mut().unwrap();
+            let lib = e.core.library.as_mut().unwrap();
             lib.poll_sidecar_writer();
             !lib.sidecar_writer_busy()
         },
@@ -427,19 +449,20 @@ fn offline_deferral_retries_and_turning_auto_write_off_clears_pending() -> Resul
     enable_auto(&mut e)?;
     // Simulate unplugged volume by moving the root folder away.
     std::fs::rename(&photos_dir, &hidden_dir)?;
-    let lib = e.library.as_mut().unwrap();
+    let lib = e.core.library.as_mut().unwrap();
     lib.set_metadata(&[(a, 3, 0, String::new())])?;
     lib.poll_sidecar_writer();
     wait_until(
         || {
-            let lib = e.library.as_mut().unwrap();
+            let lib = e.core.library.as_mut().unwrap();
             lib.poll_sidecar_writer();
             !lib.sidecar_writer_busy() && lib.sidecar_deferred_count() == 1
         },
         "offline edit was not deferred",
     );
     assert_eq!(
-        e.library
+        e.core
+            .library
             .as_ref()
             .unwrap()
             .session
@@ -450,14 +473,15 @@ fn offline_deferral_retries_and_turning_auto_write_off_clears_pending() -> Resul
 
     // Reconnect volume and trigger retry_offline: flushes automatically!
     std::fs::rename(&hidden_dir, &photos_dir)?;
-    e.library
+    e.core
+        .library
         .as_mut()
         .unwrap()
         .sidecar_writer_mut_for_tests()
         .retry_offline();
     wait_until(
         || {
-            let lib = e.library.as_mut().unwrap();
+            let lib = e.core.library.as_mut().unwrap();
             lib.poll_sidecar_writer();
             lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
         },
@@ -470,7 +494,7 @@ fn offline_deferral_retries_and_turning_auto_write_off_clears_pending() -> Resul
     );
 
     // Turning auto_write off clears pending rows.
-    let lib = e.library.as_mut().unwrap();
+    let lib = e.core.library.as_mut().unwrap();
     lib.sidecar_writer_mut_for_tests().set_paused(true);
     lib.set_metadata(&[(a, 5, 0, String::new())])?;
     assert_eq!(lib.session.pending_sidecar_count()?, 1);
@@ -490,7 +514,7 @@ fn bounded_shutdown_leaves_unwritten_auto_rows_persisted_in_sidecar_pending() ->
     let catalog_path = d.path().join("test.rawmakase");
 
     enable_auto(&mut e)?;
-    let lib = e.library.as_mut().unwrap();
+    let lib = e.core.library.as_mut().unwrap();
     // Pause so the queued edit stays in sidecar_pending when exit_within runs.
     lib.sidecar_writer_mut_for_tests().set_paused(true);
     lib.set_metadata(&[(a, 4, 0, String::new())])?;
@@ -513,7 +537,7 @@ fn manual_save_waits_across_pause_and_resumes_without_cancelling() -> Result<()>
     let path = photo_path(&e, a);
     let xmp = PathBuf::from(format!("{}.xmp", path.display()));
 
-    let lib = e.library.as_mut().unwrap();
+    let lib = e.core.library.as_mut().unwrap();
     lib.set_metadata(&[(a, 5, 0, String::new())])?;
     lib.sidecar_writer_mut_for_tests().set_paused(true);
     lib.save_metadata_to_files(&[a]);
@@ -528,7 +552,7 @@ fn manual_save_waits_across_pause_and_resumes_without_cancelling() -> Result<()>
     lib.sidecar_writer_mut_for_tests().set_paused(false);
     wait_until(
         || {
-            let lib = e.library.as_mut().unwrap();
+            let lib = e.core.library.as_mut().unwrap();
             lib.poll_sidecar_writer();
             !lib.sidecar_manual_running()
         },
@@ -549,14 +573,14 @@ fn paused_manual_save_cancels_immediately_on_stop() -> Result<()> {
     let path = photo_path(&e, a);
     let xmp = PathBuf::from(format!("{}.xmp", path.display()));
 
-    let lib = e.library.as_mut().unwrap();
+    let lib = e.core.library.as_mut().unwrap();
     lib.sidecar_writer_mut_for_tests().set_paused(true);
     lib.save_metadata_to_files(&[a]);
     std::thread::sleep(Duration::from_millis(40));
     lib.cancel_sidecar_save();
     wait_until(
         || {
-            let lib = e.library.as_mut().unwrap();
+            let lib = e.core.library.as_mut().unwrap();
             lib.poll_sidecar_writer();
             !lib.sidecar_manual_running()
         },

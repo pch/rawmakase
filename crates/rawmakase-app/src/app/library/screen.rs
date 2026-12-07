@@ -1,0 +1,865 @@
+//! Screen previews: a photo rendered with its edit at the size a view shows
+//! it, for the views that show more than one photo large (Compare and
+//! Survey). The grid's 640 px previews stand in until they are ready.
+//!
+//! Renders run on two threads, newest request first, so both photos of a
+//! comparison come in together; a request no longer shown is skipped. The
+//! results are kept as textures, a few at a time, oldest dropped first.
+use super::previews::render::develop_for_preview;
+use super::previews::source::EditSource;
+use super::thumbnails;
+use crate::app::image_buffer::RgbBuffer;
+use crate::app::preferences::display_profile::DisplayProfile;
+use crate::catalog::{Photo, PhotoId};
+use rawmakase_cancel::Cancel;
+use rawmakase_decode::ai::cache::AiCache;
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, Sender, channel},
+    },
+    thread::JoinHandle,
+};
+
+/// Previews are rendered in steps of this many pixels, so resizing the
+/// window a little does not render them again.
+const EDGE_STEP: u32 = 512;
+/// Textures kept besides the ones shown: two comparisons' worth.
+const KEPT: usize = 4;
+const THREADS: usize = 2;
+
+/// A preview as asked for: photo, file (photo ids can be reused), edge and
+/// the edit's stamp, so an edit saved anywhere renders it again.
+pub type Key = (PhotoId, PathBuf, u32, u64);
+/// Renders a preview, giving up once the flag is set.
+type Render = fn(
+    &Path,
+    &crate::libraries::Libraries,
+    u32,
+    Option<&EditSource>,
+    Cancel<'_>,
+) -> anyhow::Result<image::RgbImage>;
+
+struct Job {
+    key: Key,
+    /// Matches the result to this request, not to an earlier one for the
+    /// same key, such as one made before a retry.
+    ticket: u64,
+    edit: Option<EditSource>,
+    /// The monitor profile the preview is converted to.
+    display: DisplayProfile,
+}
+struct Done {
+    key: Key,
+    ticket: u64,
+    outcome: Outcome,
+}
+enum Outcome {
+    Ready(image::RgbImage),
+    Failed(String),
+    /// No longer shown when its turn came; asked for again if shown.
+    Skipped,
+}
+#[derive(Default)]
+struct Queue {
+    jobs: Vec<Job>,
+    closed: bool,
+}
+/// The workers' queue, and the flag that cancels the renders under way once it closes.
+#[derive(Default)]
+struct Shared {
+    queue: Mutex<Queue>,
+    ready: Condvar,
+    cancel: AtomicBool,
+    /// Where AI Denoise's finished results are; none until the app sets it.
+    ai: Mutex<Option<AiCache>>,
+    /// What photos are opened with: the editor's libraries, given as the
+    /// Library is made.
+    libraries: Mutex<crate::libraries::Libraries>,
+}
+
+/// Independent screen-preview consumer whose active demand is unioned with
+/// every other active consumer by [`ScreenPreviews`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScreenSlot {
+    Compare,
+    Survey,
+}
+
+impl ScreenSlot {
+    pub const COUNT: usize = 2;
+    pub const ALL: [Self; Self::COUNT] = [Self::Compare, Self::Survey];
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Compare => 0,
+            Self::Survey => 1,
+        }
+    }
+}
+
+/// What a view can draw for a photo.
+pub enum Shown<'a> {
+    Ready(Key, &'a mut RgbBuffer),
+    Loading,
+    /// Failed; why is said in the top bar (`take_failures`).
+    Failed,
+}
+
+pub struct ScreenPreviews {
+    shared: Arc<Shared>,
+    threads: Vec<JoinHandle<()>>,
+    results: Receiver<Done>,
+    /// Union of previews demanded across all active consumer slots; workers
+    /// skip anything outside it.
+    wanted: Arc<Mutex<HashSet<Key>>>,
+    /// Committed demand per consumer slot.
+    slots: [HashSet<Key>; ScreenSlot::COUNT],
+    /// In-flight pass accumulators between [`Self::begin_slot`] and
+    /// [`Self::commit_slot`].
+    staging: [Option<HashSet<Key>>; ScreenSlot::COUNT],
+    /// Requests on their way, by the ticket of the latest.
+    pending: HashMap<Key, u64>,
+    next_ticket: u64,
+    /// Failed previews, each with why until it is shown and that is said.
+    failed: HashMap<Key, Option<String>>,
+    /// Why previews shown since the Library last asked failed, for the top
+    /// bar.
+    to_say: Vec<String>,
+    images: HashMap<Key, RgbBuffer>,
+    order: VecDeque<Key>,
+    revision: u64,
+    display: DisplayProfile,
+}
+impl ScreenPreviews {
+    pub fn new(wake: crate::app::shell::host::Wake) -> Self {
+        Self::with(wake, render)
+    }
+    /// Previews of edits with AI Denoise render from the finished results in `cache`.
+    pub fn set_ai_cache(&self, cache: &AiCache) {
+        *self.shared.ai.lock().unwrap() = Some(cache.clone());
+    }
+    /// Photos are opened with `libraries` from now on.
+    pub fn set_libraries(&self, libraries: &crate::libraries::Libraries) {
+        *self.shared.libraries.lock().unwrap() = libraries.clone();
+    }
+    fn with(wake: crate::app::shell::host::Wake, render: Render) -> Self {
+        let shared: Arc<Shared> = Default::default();
+        let wanted: Arc<Mutex<HashSet<Key>>> = Default::default();
+        let (tx, results) = channel();
+        let threads = (0..THREADS)
+            .map(|_| {
+                let (shared, wanted, tx, wake) =
+                    (shared.clone(), wanted.clone(), tx.clone(), wake.clone());
+                std::thread::spawn(move || work(&shared, &wanted, &tx, &wake, render))
+            })
+            .collect();
+        Self {
+            shared,
+            threads,
+            results,
+            wanted,
+            slots: std::array::from_fn(|_| HashSet::new()),
+            staging: std::array::from_fn(|_| None),
+            pending: HashMap::new(),
+            next_ticket: 0,
+            failed: HashMap::new(),
+            to_say: Vec::new(),
+            images: HashMap::new(),
+            order: VecDeque::new(),
+            revision: 0,
+            display: DisplayProfile::default(),
+        }
+    }
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn has_image_gen(&self, key: &Key, generation: u64) -> bool {
+        self.images
+            .get(key)
+            .is_some_and(|b| b.generation() == generation)
+    }
+    /// `photo` at `edge` pixels with the edit `stamp` identifies (see
+    /// `Catalog::edit_stamp`), asked for under consumer `slot` unless it is
+    /// ready, failed or on its way; `edit` is looked up only when it is asked
+    /// for.
+    pub fn get_in(
+        &mut self,
+        slot: ScreenSlot,
+        photo: &Photo,
+        edge: u32,
+        stamp: u64,
+        edit: impl FnOnce() -> Option<EditSource>,
+    ) -> Shown<'_> {
+        let key = (
+            photo.id,
+            photo.path.clone(),
+            edge.div_ceil(EDGE_STEP).max(1) * EDGE_STEP,
+            stamp,
+        );
+        let idx = slot.index();
+        if let Some(staging) = &mut self.staging[idx] {
+            staging.insert(key.clone());
+        } else {
+            self.slots[idx].insert(key.clone());
+        }
+        // Preserve one-frame-lag compensation: keep the key live in `wanted`
+        // immediately so a worker picking it up before `commit_slot` never
+        // skips it.
+        self.wanted.lock().unwrap().insert(key.clone());
+        if !self.images.contains_key(&key)
+            && !self.failed.contains_key(&key)
+            && !self.pending.contains_key(&key)
+        {
+            self.next_ticket += 1;
+            self.pending.insert(key.clone(), self.next_ticket);
+            self.shared.queue.lock().unwrap().jobs.push(Job {
+                key: key.clone(),
+                ticket: self.next_ticket,
+                edit: edit(),
+                display: self.display.clone(),
+            });
+            self.shared.ready.notify_one();
+        }
+        if let Some(image) = self.images.get_mut(&key) {
+            // Kept longest: the previews in use.
+            self.order.retain(|k| *k != key);
+            self.order.push_back(key.clone());
+            Shown::Ready(key, image)
+        } else if let Some(why) = self.failed.get_mut(&key) {
+            // Said when shown, so a photo no longer in view says nothing.
+            self.to_say.extend(why.take());
+            Shown::Failed
+        } else {
+            Shown::Loading
+        }
+    }
+    /// Why the previews shown since last asked failed, each once, for the
+    /// top bar.
+    pub fn take_failures(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.to_say)
+    }
+    pub fn poll(&mut self) {
+        while let Ok(Done {
+            key,
+            ticket,
+            outcome,
+        }) = self.results.try_recv()
+        {
+            // Asked for before its edit changed: a newer request is coming.
+            if self.pending.get(&key) != Some(&ticket) {
+                continue;
+            }
+            self.pending.remove(&key);
+            match outcome {
+                Outcome::Ready(image) => {
+                    // The oldest go first, but never one still shown, so a
+                    // survey of many photos is not rendered over and over.
+                    let shown = self.wanted.lock().unwrap().clone();
+                    while self.images.len() >= KEPT + shown.len() {
+                        let Some(at) = self
+                            .order
+                            .iter()
+                            .position(|k| !shown.contains(k) && !self.is_demanded(k))
+                        else {
+                            break;
+                        };
+                        let old = self.order.remove(at).unwrap();
+                        self.images.remove(&old);
+                    }
+                    let buf = RgbBuffer::from_owned_rgb_image(image);
+                    self.order.push_back(key.clone());
+                    self.images.insert(key, buf);
+                    self.revision += 1;
+                }
+                Outcome::Failed(error) => {
+                    self.failed.insert(key, Some(error));
+                }
+                Outcome::Skipped => {}
+            }
+        }
+    }
+    fn is_demanded(&self, key: &Key) -> bool {
+        self.slots.iter().any(|s| s.contains(key))
+            || self.staging.iter().flatten().any(|s| s.contains(key))
+    }
+    /// Begins collecting a fresh pass of screen-preview demand for `slot`.
+    pub fn begin_slot(&mut self, slot: ScreenSlot) {
+        self.staging[slot.index()] = Some(HashSet::new());
+    }
+    /// Commits `slot`'s staged demand and republishes the union across slots.
+    pub fn commit_slot(&mut self, slot: ScreenSlot) {
+        self.slots[slot.index()] = self.staging[slot.index()].take().unwrap_or_default();
+        self.recompute_wanted();
+    }
+    /// Clears `slot`'s active and staged demand without disturbing other slots.
+    pub fn clear_slot(&mut self, slot: ScreenSlot) {
+        let idx = slot.index();
+        if self.slots[idx].is_empty() && self.staging[idx].is_none() {
+            return;
+        }
+        self.slots[idx].clear();
+        self.staging[idx] = None;
+        self.recompute_wanted();
+    }
+    fn recompute_wanted(&self) {
+        let mut union = HashSet::new();
+        for slot in &self.slots {
+            union.extend(slot.iter().cloned());
+        }
+        for staging in self.staging.iter().flatten() {
+            union.extend(staging.iter().cloned());
+        }
+        *self.wanted.lock().unwrap() = union;
+    }
+    /// Lets previews that failed be asked for again, e.g. once their
+    /// originals are back online.
+    pub fn retry_failed(&mut self) {
+        self.failed.clear();
+        // Renders on their way may fail as these did: asked for afresh.
+        self.pending.clear();
+    }
+    /// Forgets every preview, e.g. as the raw defaults changed; renders on
+    /// their way are dropped when they arrive.
+    pub fn clear(&mut self) {
+        if !self.images.is_empty() {
+            self.images.clear();
+            self.revision += 1;
+        }
+        self.order.clear();
+        self.failed.clear();
+        self.pending.clear();
+    }
+    /// Converts to `display` from now on: every preview is made again, and
+    /// the ones on their way, converted for the old one, are dropped.
+    pub fn set_display(&mut self, display: DisplayProfile) {
+        if self.display != display {
+            self.display = display;
+            self.clear();
+        }
+    }
+    /// Forgets `id`'s previews, as it was removed.
+    pub fn forget(&mut self, id: PhotoId) {
+        let before = self.images.len();
+        self.images.retain(|key, _| key.0 != id);
+        if self.images.len() != before {
+            self.revision += 1;
+        }
+        self.order.retain(|key| key.0 != id);
+        self.failed.retain(|key, _| key.0 != id);
+        self.pending.retain(|key, _| key.0 != id);
+        let mut removed = false;
+        for slot in &mut self.slots {
+            let n = slot.len();
+            slot.retain(|key| key.0 != id);
+            removed |= slot.len() != n;
+        }
+        for staging in self.staging.iter_mut().flatten() {
+            let n = staging.len();
+            staging.retain(|key| key.0 != id);
+            removed |= staging.len() != n;
+        }
+        if removed {
+            self.recompute_wanted();
+        }
+    }
+    #[cfg(test)]
+    fn get(
+        &mut self,
+        photo: &Photo,
+        edge: u32,
+        stamp: u64,
+        edit: impl FnOnce() -> Option<EditSource>,
+    ) -> Shown<'_> {
+        self.get_in(ScreenSlot::Compare, photo, edge, stamp, edit)
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn wait(&mut self) {
+        let started = std::time::Instant::now();
+        while !self.pending.is_empty() && started.elapsed() < std::time::Duration::from_secs(20) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            self.poll();
+        }
+    }
+}
+impl ScreenPreviews {
+    /// Ends the workers, cancelling the renders under way, and drops their results;
+    /// the workers are then waited for at exit.
+    pub fn close(&mut self) -> Vec<crate::app::task::lifecycle::Stopping> {
+        self.shut();
+        self.results = channel().1;
+        self.threads
+            .drain(..)
+            .map(|thread| crate::app::task::lifecycle::Stopping::new(Some(thread)))
+            .collect()
+    }
+    fn shut(&self) {
+        self.shared.queue.lock().unwrap().closed = true;
+        self.shared.cancel.store(true, Ordering::Relaxed);
+        self.shared.ready.notify_all();
+    }
+}
+impl Drop for ScreenPreviews {
+    fn drop(&mut self) {
+        self.shut();
+    }
+}
+
+/// A worker thread: renders the newest job still wanted, until closed.
+fn work(
+    shared: &Shared,
+    wanted: &Mutex<HashSet<Key>>,
+    results: &Sender<Done>,
+    wake: &crate::app::shell::host::Wake,
+    render: Render,
+) {
+    loop {
+        let job = {
+            let mut queue = shared.queue.lock().unwrap();
+            while queue.jobs.is_empty() && !queue.closed {
+                queue = shared.ready.wait(queue).unwrap();
+            }
+            if queue.closed {
+                return;
+            }
+            queue.jobs.pop().unwrap()
+        };
+        let Job {
+            key,
+            ticket,
+            edit,
+            display,
+        } = job;
+        let outcome = if !wanted.lock().unwrap().contains(&key) {
+            Outcome::Skipped
+        } else {
+            let ai = shared.ai.lock().unwrap().clone();
+            let libraries = shared.libraries.lock().unwrap().clone();
+            let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                match (&edit, &ai) {
+                    // As the Library's edited previews: from a finished result, else plain.
+                    (Some(source), Some(_)) if source.renders_ai() => develop_for_preview(
+                        &key.1,
+                        &libraries,
+                        source,
+                        key.2,
+                        ai.as_ref(),
+                        Cancel::new(&shared.cancel),
+                    )
+                    .map(|(image, _)| image),
+                    _ => render(
+                        &key.1,
+                        &libraries,
+                        key.2,
+                        edit.as_ref(),
+                        Cancel::new(&shared.cancel),
+                    ),
+                }
+            }));
+            match rendered {
+                Ok(Ok(mut image)) => {
+                    display.convert(&mut image);
+                    Outcome::Ready(image)
+                }
+                Ok(Err(e)) => Outcome::Failed(format!("{e:#}")),
+                Err(_) => Outcome::Failed("The preview could not be rendered".into()),
+            }
+        };
+        let done = Done {
+            key,
+            ticket,
+            outcome,
+        };
+        if results.send(done).is_err() {
+            return;
+        }
+        wake();
+    }
+}
+
+/// `path` within `edge` pixels: developed with its edit (or, for a RAW, the
+/// defaults Develop opens it with), as `previews::develop_quickly` does; a JPEG,
+/// TIFF or PNG without an edit as it is, which its defaults reproduce, decoded
+/// small where its format allows, as its thumbnail is
+/// ([`crate::raster::decode_reaching`]). An edit with AI Denoise renders from a
+/// finished result instead (see `work`).
+fn render(
+    path: &Path,
+    libraries: &crate::libraries::Libraries,
+    edge: u32,
+    edit: Option<&EditSource>,
+    cancel: Cancel<'_>,
+) -> anyhow::Result<image::RgbImage> {
+    let edited = matches!(
+        edit,
+        Some(EditSource::Recipe(_) | EditSource::Unreadable(_) | EditSource::Lightroom(_))
+    );
+    if !edited && !crate::storage::is_raw(path) {
+        return Ok(thumbnails::downscale(
+            &crate::raster::decode_reaching(path, edge)?,
+            edge,
+        ));
+    }
+    super::previews::render::develop_quickly(path, libraries, edit, edge, cancel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn edited_jpeg(path: &Path) -> anyhow::Result<EditSource> {
+        image::RgbImage::from_pixel(64, 48, image::Rgb([60, 60, 60])).save(path)?;
+        let m = crate::camera_data::Metadata {
+            source: crate::camera_data::Source::Rendered,
+            ..Default::default()
+        };
+        let recipe = crate::model::recipe::Recipe {
+            exposure: 1.,
+            ..crate::model::recipe::Recipe::for_rendered(&m)
+        };
+        Ok(EditSource::saved(recipe))
+    }
+
+    #[test]
+    fn a_jpeg_shows_with_its_edit_and_as_it_is_without() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("photo.jpg");
+        let edit = edited_jpeg(&path)?;
+        let cancel = AtomicBool::new(false);
+        let edited = render(
+            &path,
+            &crate::libraries::Libraries::default(),
+            64,
+            Some(&edit),
+            Cancel::new(&cancel),
+        )?;
+        assert!(
+            edited.pixels().all(|p| p.0[1] > 75),
+            "{:?}",
+            edited.get_pixel(0, 0)
+        );
+        let unedited = render(
+            &path,
+            &crate::libraries::Libraries::default(),
+            64,
+            None,
+            Cancel::new(&cancel),
+        )?;
+        assert!(unedited.pixels().all(|p| p.0[1].abs_diff(60) <= 2));
+        Ok(())
+    }
+
+    /// An unedited JPEG shows as its thumbnail does, decoded small: the same
+    /// pixels as `thumbnail::within` at the size shown.
+    #[test]
+    fn an_unedited_jpeg_shows_as_its_thumbnail() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("photo.jpg");
+        image::RgbImage::from_fn(1200, 800, |x, y| {
+            image::Rgb([(x / 5) as u8, (y / 4) as u8, ((x + y) / 8) as u8])
+        })
+        .save(&path)?;
+        let cancel = AtomicBool::new(false);
+        let shown = render(
+            &path,
+            &crate::libraries::Libraries::default(),
+            240,
+            None,
+            Cancel::new(&cancel),
+        )?;
+        assert_eq!(shown, crate::thumbnail::within(&path, 240)?);
+        Ok(())
+    }
+
+    fn photo(id: PhotoId, path: &Path) -> Photo {
+        Photo {
+            id,
+            path: path.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn previews_render_at_the_size_shown_and_are_kept() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("a.png");
+        image::RgbImage::new(3000, 2000).save(&path)?;
+        let mut screen = ScreenPreviews::new(crate::app::shell::host::noop_wake());
+        let a = photo(PhotoId(1), &path);
+        assert!(matches!(screen.get(&a, 900, 0, || None), Shown::Loading));
+        screen.wait();
+        // Rendered at the next step up from the size asked for.
+        match screen.get(&a, 900, 0, || None) {
+            Shown::Ready(_, buffer) => assert_eq!(buffer.usize_size(), [1024, 683]),
+            _ => panic!("not rendered"),
+        }
+        // Forgetting the photo renders it again.
+        screen.forget(PhotoId(1));
+        assert!(matches!(screen.get(&a, 900, 0, || None), Shown::Loading));
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_or_panicking_render_is_reported_and_the_rest_go_on() {
+        fn render(
+            path: &Path,
+            _: &crate::libraries::Libraries,
+            _: u32,
+            _: Option<&EditSource>,
+            _: Cancel<'_>,
+        ) -> anyhow::Result<image::RgbImage> {
+            match path.to_str() {
+                Some("panics") => panic!("render panics"),
+                Some("fails") => anyhow::bail!("no such photo"),
+                _ => Ok(image::RgbImage::new(4, 4)),
+            }
+        }
+        let mut screen = ScreenPreviews::with(crate::app::shell::host::noop_wake(), render);
+        let photos = [
+            (PhotoId(1), "panics"),
+            (PhotoId(2), "fails"),
+            (PhotoId(3), "works"),
+        ]
+        .map(|(id, path)| photo(id, Path::new(path)));
+        for p in &photos {
+            let _ = screen.get(p, 100, 0, || None);
+        }
+        screen.wait();
+        assert!(matches!(
+            screen.get(&photos[0], 100, 0, || None),
+            Shown::Failed
+        ));
+        assert!(matches!(
+            screen.get(&photos[1], 100, 0, || None),
+            Shown::Failed
+        ));
+        let mut failures = screen.take_failures();
+        failures.sort();
+        assert_eq!(
+            failures,
+            ["The preview could not be rendered", "no such photo"]
+        );
+        assert!(matches!(
+            screen.get(&photos[2], 100, 0, || None),
+            Shown::Ready(_, _)
+        ));
+    }
+
+    #[test]
+    fn a_preview_no_longer_shown_is_skipped_and_asked_for_again() {
+        let mut screen =
+            ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, _, _, _| {
+                Ok(image::RgbImage::new(4, 4))
+            });
+        let a = photo(PhotoId(1), Path::new("a"));
+        // Queued, then not shown for a frame before a worker takes it.
+        let key = (PhotoId(1), PathBuf::from("a"), EDGE_STEP, 0);
+        screen.pending.insert(key.clone(), 0);
+        screen.shared.queue.lock().unwrap().jobs.push(Job {
+            key,
+            ticket: 0,
+            edit: None,
+            display: DisplayProfile::default(),
+        });
+        screen.shared.ready.notify_one();
+        screen.wait();
+        assert!(screen.images.is_empty());
+        assert!(matches!(screen.get(&a, 100, 0, || None), Shown::Loading));
+        screen.wait();
+        assert!(matches!(
+            screen.get(&a, 100, 0, || None),
+            Shown::Ready(_, _)
+        ));
+    }
+
+    #[test]
+    fn a_render_asked_for_before_an_edit_changed_is_dropped() {
+        let mut screen =
+            ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, _, _, _| {
+                Ok(image::RgbImage::new(4, 4))
+            });
+        let key = (PhotoId(1), PathBuf::from("a"), EDGE_STEP, 0);
+        // The photo was asked for again (ticket 2) after the edit changed,
+        // and the render asked for before it (ticket 1) comes in first.
+        screen.pending.insert(key.clone(), 2);
+        screen.wanted.lock().unwrap().insert(key.clone());
+        screen.shared.queue.lock().unwrap().jobs.push(Job {
+            key: key.clone(),
+            ticket: 1,
+            edit: None,
+            display: DisplayProfile::default(),
+        });
+        screen.shared.ready.notify_one();
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_millis(300) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            screen.poll();
+        }
+        assert!(screen.images.is_empty());
+        assert_eq!(screen.pending.get(&key), Some(&2));
+    }
+
+    #[test]
+    fn a_failed_preview_is_asked_for_again_once_retried() {
+        let mut screen =
+            ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, _, _, _| {
+                anyhow::bail!("offline")
+            });
+        let a = photo(PhotoId(1), Path::new("a"));
+        let _ = screen.get(&a, 100, 0, || None);
+        screen.wait();
+        assert!(matches!(screen.get(&a, 100, 0, || None), Shown::Failed));
+        // Its failure is for the top bar once, however often it is shown.
+        assert_eq!(screen.take_failures(), ["offline"]);
+        let _ = screen.get(&a, 100, 0, || None);
+        screen.poll();
+        assert!(screen.take_failures().is_empty());
+        screen.retry_failed();
+        assert!(matches!(screen.get(&a, 100, 0, || None), Shown::Loading));
+    }
+
+    /// A preview that fails once its photo is out of view says nothing:
+    /// its failure is said when it is shown again.
+    #[test]
+    fn a_preview_failing_out_of_view_is_said_only_when_shown() {
+        let mut screen =
+            ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, _, _, _| {
+                anyhow::bail!("offline")
+            });
+        let a = photo(PhotoId(1), Path::new("a"));
+        let _ = screen.get(&a, 100, 0, || None);
+        screen.wait();
+        assert!(screen.take_failures().is_empty());
+        assert!(matches!(screen.get(&a, 100, 0, || None), Shown::Failed));
+        assert_eq!(screen.take_failures(), ["offline"]);
+    }
+
+    #[test]
+    fn previews_shown_together_are_all_kept() {
+        let mut screen =
+            ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, _, _, _| {
+                Ok(image::RgbImage::new(4, 4))
+            });
+        let photos: Vec<Photo> = (1..=KEPT as i64 + 3)
+            .map(|id| photo(PhotoId(id), Path::new("a")))
+            .collect();
+        // One frame shows them all, as a survey of seven does.
+        for p in &photos {
+            let _ = screen.get(p, 100, 0, || None);
+        }
+        screen.wait();
+        assert!(
+            photos
+                .iter()
+                .all(|p| matches!(screen.get(p, 100, 0, || None), Shown::Ready(_, _)))
+        );
+    }
+
+    #[test]
+    fn closing_cancels_the_render_under_way_and_ends_the_workers() {
+        static STARTED: AtomicBool = AtomicBool::new(false);
+        fn render(
+            _: &Path,
+            _: &crate::libraries::Libraries,
+            _: u32,
+            _: Option<&EditSource>,
+            cancel: Cancel<'_>,
+        ) -> anyhow::Result<image::RgbImage> {
+            STARTED.store(true, Ordering::Relaxed);
+            // A render that only a cancel ends.
+            while !cancel.is_cancelled() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            anyhow::bail!("Cancelled")
+        }
+        let mut screen = ScreenPreviews::with(crate::app::shell::host::noop_wake(), render);
+        let _ = screen.get(&photo(PhotoId(1), Path::new("a")), 100, 0, || None);
+        let started = std::time::Instant::now();
+        while !STARTED.load(Ordering::Relaxed) {
+            assert!(started.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let stopping = screen.close();
+        let waited =
+            crate::app::task::lifecycle::wait_for(stopping, std::time::Duration::from_secs(20));
+        assert_eq!(waited.detached, 0);
+    }
+
+    /// Compare's and Survey's previews are converted to the monitor profile
+    /// each request captured; a switch makes them again, and a render asked
+    /// for before it is dropped.
+    #[test]
+    fn screen_previews_are_converted_and_follow_a_profile_switch() {
+        const RED: [u8; 3] = [200, 40, 30];
+        let mut screen =
+            ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, _, _, _| {
+                Ok(image::RgbImage::from_pixel(8, 8, image::Rgb(RED)))
+            });
+        let p3 = DisplayProfile::new(Some(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join("crates/rawmakase-decode/tests/data/monitor/display-p3-v4.icc"),
+        ));
+        let mut expected = image::RgbImage::from_pixel(1, 1, image::Rgb(RED));
+        p3.convert(&mut expected);
+        let a = photo(PhotoId(1), Path::new("a"));
+        let key = (PhotoId(1), PathBuf::from("a"), EDGE_STEP, 0);
+        screen.wanted.lock().unwrap().insert(key);
+        let first_pixel = |screen: &mut ScreenPreviews| {
+            assert!(!matches!(screen.get(&a, 100, 0, || None), Shown::Failed));
+            screen.wait();
+            let Shown::Ready(_, buffer) = screen.get(&a, 100, 0, || None) else {
+                panic!("ready");
+            };
+            let px = buffer.pixels();
+            [px[0], px[1], px[2]]
+        };
+        screen.set_display(p3.clone());
+        assert_eq!(first_pixel(&mut screen), expected.get_pixel(0, 0).0);
+        // Asked for with the profile, then switched before it is taken.
+        screen.set_display(DisplayProfile::default());
+        assert!(screen.images.is_empty());
+        screen.set_display(p3);
+        let _ = screen.get(&a, 100, 0, || None);
+        screen.set_display(DisplayProfile::default());
+        assert_eq!(first_pixel(&mut screen), RED);
+    }
+
+    #[test]
+    fn screen_slots_union_and_clear_independently() {
+        let mut screen =
+            ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, _, _, _| {
+                Ok(image::RgbImage::new(4, 4))
+            });
+        let a = photo(PhotoId(1), Path::new("a.png"));
+        let b = photo(PhotoId(2), Path::new("b.png"));
+        let key_a = (PhotoId(1), PathBuf::from("a.png"), EDGE_STEP, 0);
+        let key_b = (PhotoId(2), PathBuf::from("b.png"), EDGE_STEP, 0);
+
+        screen.begin_slot(ScreenSlot::Compare);
+        let _ = screen.get_in(ScreenSlot::Compare, &a, 100, 0, || None);
+        screen.commit_slot(ScreenSlot::Compare);
+
+        screen.begin_slot(ScreenSlot::Survey);
+        let _ = screen.get_in(ScreenSlot::Survey, &b, 100, 0, || None);
+        // Even before Survey commits, one-frame-lag compensation keeps both live.
+        {
+            let wanted = screen.wanted.lock().unwrap();
+            assert!(wanted.contains(&key_a));
+            assert!(wanted.contains(&key_b));
+        }
+        screen.commit_slot(ScreenSlot::Survey);
+
+        // Clearing Compare leaves Survey's demand intact.
+        screen.clear_slot(ScreenSlot::Compare);
+        {
+            let wanted = screen.wanted.lock().unwrap();
+            assert!(!wanted.contains(&key_a));
+            assert!(wanted.contains(&key_b));
+        }
+        screen.clear_slot(ScreenSlot::Survey);
+        assert!(screen.wanted.lock().unwrap().is_empty());
+    }
+}

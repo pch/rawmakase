@@ -390,7 +390,8 @@ impl Editor {
     }
     /// Before's settings as copied to it, else the photo's starting settings.
     fn before_unframed(&self) -> Recipe {
-        self.document
+        self.core
+            .document
             .before
             .clone()
             .unwrap_or_else(|| self.photo_defaults().map(|d| d.recipe).unwrap_or_default())
@@ -419,7 +420,8 @@ impl Editor {
     /// The edit's size as framed, and as decoded: a landscape photo's, and
     /// zero pixels, until it is.
     pub(in crate::app) fn edit_size(&self) -> (Vec2, [u32; 2]) {
-        self.document
+        self.core
+            .document
             .full()
             .map(|image| {
                 let g = Geometry::new(image, &self.effective_recipe(), 0);
@@ -444,32 +446,31 @@ impl Editor {
         let out = crate::edit_session::before_after::transfer(
             transfer,
             self.before_unframed(),
-            self.document.edit.recipe(),
+            self.core.document.edit.recipe(),
         );
         if let Some(before) = out.before {
-            self.document.before = Some(before);
+            self.core.document.before = Some(before);
         }
-        if let Some((edit, step)) = out.after
-            && self.document.edit.replace_as_step(edit, Some(step))
-        {
-            self.ensure_analysis();
+        if let Some((edit, step)) = out.after {
+            self.replace_edit(edit, Some(step));
         }
         self.schedule();
     }
     /// History's Copy History Step Settings to Before: History state `at`.
     pub(in crate::app) fn before_from_history(&mut self, at: crate::edit_session::history::Mark) {
         if let Some(state) = self
+            .core
             .document
             .edit
             .history()
-            .state(at, self.document.edit.recipe())
+            .state(at, self.core.document.edit.recipe())
         {
             self.set_before(state);
         }
     }
     /// Before shows `settings` from now on, for this photo.
     pub(in crate::app) fn set_before(&mut self, settings: Recipe) {
-        self.document.before = Some(settings);
+        self.core.document.before = Some(settings);
         self.schedule();
     }
     /// Before as rendered: switched-off panels left out, as the edit's.
@@ -508,7 +509,7 @@ impl Editor {
                 (shown.image, shown.recipe, self.reference.zoom)
             }
             Side::Before => {
-                let image = self.document.full()?.clone();
+                let image = self.core.document.full()?.clone();
                 (image, self.before_settings(), self.render_zoom())
             }
         };
@@ -563,7 +564,7 @@ impl Editor {
         let job = SideJob {
             region,
             max_edge,
-            ai: self.document.ai_source(&image, &recipe.ai_denoise),
+            ai: self.core.document.ai_source(&image, &recipe.ai_denoise),
             image,
             recipe,
             monitor: self.view.display_profile(),
@@ -578,7 +579,7 @@ impl Editor {
         shown.pending_mode = job.region.map_or(TextureMode::Whole, TextureMode::Region);
         shown.pending_frame = [geometry.width, geometry.height];
         shown.submitted = Some(job.clone());
-        self.renderer.submit(crate::app::worker::RenderJob {
+        self.core.renderer.submit(crate::app::worker::RenderJob {
             id,
             pane: side.pane(),
             image: job.image,
@@ -676,7 +677,7 @@ impl Editor {
         after: Rect,
     ) -> Option<Rect> {
         let pane = panes.before?;
-        let geometry = self.document.full().map(|im| {
+        let geometry = self.core.document.full().map(|im| {
             (
                 Geometry::new(im, &self.before_settings_rendered(), 0),
                 Geometry::new(im, &self.effective_recipe(), 0),
@@ -722,7 +723,7 @@ impl Editor {
     /// A render of `side` failed. The side keeps its failed job, so it is not
     /// retried until its view changes.
     pub(in crate::app) fn side_failed(&mut self, side: Side, id: u64, error: &str) {
-        self.messages.warn(format!("{}: {error}", side.name()));
+        self.core.messages.warn(format!("{}: {error}", side.name()));
         self.preview.side_mut(side).task.finish(id);
     }
     /// Draws `side`, Before or the reference photo, at `rect` in `pane`: the
@@ -829,7 +830,7 @@ pub(in crate::app) fn caption(
     let galley = ui.painter().layout_no_wrap(
         text.to_owned(),
         egui::FontId::proportional(text::LABEL),
-        backdrop.text(&palette, crate::app::ui::design::Tone::LABEL),
+        crate::app::view::backdrop::text(backdrop, &palette, crate::app::ui::design::Tone::LABEL),
     );
     let shown = photo.intersect(pane.clip);
     let left = shown.left().max(pane.clip.left());
@@ -1048,97 +1049,102 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         })
     }
 
     #[test]
     fn copying_before_to_after_and_swapping_are_history_steps() {
         let mut e = editor();
-        let start = e.document.edit.recipe().clone();
-        e.document.edit.setup_mut().exposure = 1.;
-        e.document.edit.setup_mut().crop = [0.1, 0.1, 0.9, 0.9];
+        let start = e.core.document.edit.recipe().clone();
+        e.core.document.edit.setup_mut().exposure = 1.;
+        e.core.document.edit.setup_mut().crop = [0.1, 0.1, 0.9, 0.9];
         e.commit_edit(start, None);
-        let edited = e.document.edit.recipe().clone();
+        let edited = e.core.document.edit.recipe().clone();
         // After's settings to Before: the edit and its History are left as they are.
-        e.document.before = Some(Recipe {
+        e.core.document.before = Some(Recipe {
             contrast: 0.3,
             ..Default::default()
         });
         e.transfer(Transfer::AfterToBefore);
-        assert_eq!(e.document.before.as_ref(), Some(&edited));
-        assert_eq!(*e.document.edit.recipe(), edited);
-        assert_eq!(e.document.edit.history().steps().0.len(), 1);
+        assert_eq!(e.core.document.before.as_ref(), Some(&edited));
+        assert_eq!(*e.core.document.edit.recipe(), edited);
+        assert_eq!(e.core.document.edit.history().steps().0.len(), 1);
         // Before's settings to After: one step, keeping the edit's crop, undone by Undo.
-        e.document.before = Some(Recipe {
+        e.core.document.before = Some(Recipe {
             contrast: 0.3,
             ..Default::default()
         });
         e.transfer(Transfer::BeforeToAfter);
-        assert_eq!(e.document.edit.recipe().contrast, 0.3);
-        assert_eq!(e.document.edit.recipe().exposure, 0.);
-        assert_eq!(e.document.edit.recipe().crop, edited.crop);
-        let (steps, _) = e.document.edit.history().steps();
+        assert_eq!(e.core.document.edit.recipe().contrast, 0.3);
+        assert_eq!(e.core.document.edit.recipe().exposure, 0.);
+        assert_eq!(e.core.document.edit.recipe().crop, edited.crop);
+        let (steps, _) = e.core.document.edit.history().steps();
         assert_eq!(steps.last().unwrap().name, "Copy Before Settings to After");
         e.undo();
-        assert_eq!(*e.document.edit.recipe(), edited);
+        assert_eq!(*e.core.document.edit.recipe(), edited);
         // Swap: each side takes the other's settings, the edit's change as one step.
         e.transfer(Transfer::Swap);
-        assert_eq!(e.document.edit.recipe().contrast, 0.3);
-        assert_eq!(e.document.before.as_ref(), Some(&edited));
-        let (steps, _) = e.document.edit.history().steps();
+        assert_eq!(e.core.document.edit.recipe().contrast, 0.3);
+        assert_eq!(e.core.document.before.as_ref(), Some(&edited));
+        let (steps, _) = e.core.document.edit.history().steps();
         assert_eq!(steps.last().unwrap().name, "Swap Before and After Settings");
         assert_eq!(e.before_settings().exposure, 1.);
         // Copying settings that are already the edit's records nothing.
         e.transfer(Transfer::AfterToBefore);
         e.transfer(Transfer::BeforeToAfter);
         // A preset only hovered lends Before its framing on screen, not to the edit.
-        e.presets.preview = Some(Recipe {
+        e.core.presets.preview = Some(Recipe {
             crop: [0.3, 0.3, 0.7, 0.7],
             ..Default::default()
         });
         e.transfer(Transfer::Swap);
-        assert_eq!(e.document.edit.recipe().crop, edited.crop);
-        e.presets.preview = None;
+        assert_eq!(e.core.document.edit.recipe().crop, edited.crop);
+        e.core.presets.preview = None;
         e.transfer(Transfer::Swap);
         // Exposure and the swap; the undone copy went with the swap.
-        assert_eq!(e.document.edit.history().steps().0.len(), 2);
+        assert_eq!(e.core.document.edit.history().steps().0.len(), 2);
     }
 
     #[test]
     fn before_starts_as_the_photo_was_and_can_be_set_from_history() {
         let mut e = editor();
         // No settings copied to it: the photo's starting settings, framed as the edit.
-        let start = e.document.edit.recipe().clone();
+        let start = e.core.document.edit.recipe().clone();
         for value in [0.5, 1.] {
-            let before = e.document.edit.recipe().clone();
-            e.document.edit.setup_mut().exposure = value;
+            let before = e.core.document.edit.recipe().clone();
+            e.core.document.edit.setup_mut().exposure = value;
             e.commit_edit(before, None);
         }
-        e.document.edit.setup_mut().set_auto_straighten(Some(2.));
+        e.core
+            .document
+            .edit
+            .setup_mut()
+            .set_auto_straighten(Some(2.));
         assert_eq!(e.before_settings().exposure, start.exposure);
         assert_eq!(e.before_settings().straighten, 2.);
         // Framed as the edit, Before's angle is Auto's as the edit's is, so copying
         // Before to After keeps it Auto.
         assert_eq!(
             e.before_settings().auto_straighten(),
-            e.document.edit.recipe().auto_straighten()
+            e.core.document.edit.recipe().auto_straighten()
         );
         // Copy History Step Settings to Before, from the first step.
-        let edit = e.document.edit.recipe().clone();
-        e.before_from_history(e.document.edit.history().steps().0[0].at());
+        let edit = e.core.document.edit.recipe().clone();
+        e.before_from_history(e.core.document.edit.history().steps().0[0].at());
         assert_eq!(e.before_settings().exposure, 0.5);
         // The edit and History stay where they were.
-        assert_eq!(*e.document.edit.recipe(), edit);
-        assert_eq!(e.document.edit.history().steps().1, 2);
+        assert_eq!(*e.core.document.edit.recipe(), edit);
+        assert_eq!(e.core.document.edit.history().steps().1, 2);
         // Before belongs to the open photo.
-        e.document.reset(None);
-        assert!(e.document.before.is_none());
+        e.core.document.reset(None);
+        assert!(e.core.document.before.is_none());
     }
 
     #[test]
     fn edits_reach_after_only_and_do_not_render_before_again() {
         let mut e = editor();
-        e.document.set_image(photo());
+        e.core.document.set_image(photo());
         e.view.viewport = Vec2::new(120., 80.);
         e.set_compare(Compare::SideBySide(Axis::LeftRight));
         e.schedule();
@@ -1146,7 +1152,7 @@ mod tests {
         // again behind it.
         assert!(e.preview.before.task.is_running());
         let running = e.preview.before.task.id();
-        e.document.edit.setup_mut().exposure = 0.5;
+        e.core.document.edit.setup_mut().exposure = 0.5;
         e.schedule();
         assert!(e.preview.before.task.id() > running);
         assert!(e.preview.before.submitted.is_some());
@@ -1155,22 +1161,22 @@ mod tests {
         e.preview.before.task.finish(rendered);
         let shown = e.before_settings();
         // Edits change After alone; Before is neither changed nor rendered again.
-        e.document.edit.setup_mut().exposure = 1.;
-        e.document.edit.setup_mut().contrast = 0.4;
+        e.core.document.edit.setup_mut().exposure = 1.;
+        e.core.document.edit.setup_mut().contrast = 0.4;
         e.schedule();
         assert_eq!(e.before_settings(), shown);
         assert_eq!(e.preview.before.task.id(), rendered);
         // A crop changes what both sides frame: Before follows it, a hovered
         // preset's too.
-        e.presets.preview = Some(Recipe {
+        e.core.presets.preview = Some(Recipe {
             crop: [0.1, 0.3, 0.6, 0.9],
             ..Default::default()
         });
         assert_eq!(e.before_settings().crop, [0.1, 0.3, 0.6, 0.9]);
-        e.presets.preview = None;
-        e.document.edit.setup_mut().crop = [0.2, 0.2, 0.8, 0.8];
+        e.core.presets.preview = None;
+        e.core.document.edit.setup_mut().crop = [0.2, 0.2, 0.8, 0.8];
         e.schedule();
-        assert_eq!(e.before_settings().crop, e.document.edit.recipe().crop);
+        assert_eq!(e.before_settings().crop, e.core.document.edit.recipe().crop);
         assert_eq!(e.before_settings().exposure, shown.exposure);
         assert!(e.preview.before.task.id() > rendered);
         // So does zooming in, which renders a 100% region of each.

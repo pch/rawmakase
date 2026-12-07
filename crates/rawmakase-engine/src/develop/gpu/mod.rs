@@ -134,6 +134,8 @@ mod pyramid;
 mod resident;
 pub(crate) mod sampling;
 mod uniforms;
+#[cfg(feature = "webgpu")]
+pub mod webgpu;
 mod weights;
 pub(crate) use develop::Input;
 pub use export::{
@@ -1606,6 +1608,7 @@ fn camera_image_with_pixels(
         scale_factor: meta.scale_factor,
         scale_clipped: meta.scale_clipped,
         hdr: Default::default(),
+        infrared: Default::default(),
     }
 }
 

@@ -276,6 +276,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         }
     }
     type Edit = (&'static str, u32, fn(&mut Recipe));

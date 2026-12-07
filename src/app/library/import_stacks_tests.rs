@@ -210,7 +210,7 @@ fn a_read_of_another_generation_is_read_again_and_waits_behind_auto_stack() -> R
     read_all(&mut library, camera);
     library.make_import_stacks();
     assert!(library.session.catalog().stack_places()?.is_empty());
-    library.auto_stack = None;
+    library.ui.auto_stack = None;
     library.make_import_stacks();
     assert_eq!(library.session.catalog().stack_of(ids[0])?.len(), 3);
     Ok(())

@@ -109,14 +109,14 @@ fn preset_chooser(ui: &mut egui::Ui, presets: &mut PresetBrowser) -> Option<usiz
     let favorites = crate::app::presets::preset_groups(
         &library,
         &presets.chooser_filter,
-        &presets.layout,
-        |_, p| presets.favorites.contains(&p.id) && !presets.layout.hidden.contains(&p.id),
+        presets.layout(),
+        |_, p| presets.favorites().contains(&p.id) && !presets.layout().hidden.contains(&p.id),
     );
     let groups = crate::app::presets::preset_groups(
         &library,
         &presets.chooser_filter,
-        &presets.layout,
-        |_, p| !presets.layout.hidden.contains(&p.id),
+        presets.layout(),
+        |_, p| !presets.layout().hidden.contains(&p.id),
     );
     let favorites: Vec<(usize, String)> = favorites.into_iter().flat_map(|g| g.presets).collect();
     let mut clicked = None;
@@ -166,7 +166,7 @@ impl Editor {
             }
             QuickRequest::Preset(i) => {
                 // Read now: a scan finishing while the batch runs does not change it.
-                let Some(preset) = self.presets.library.presets.get(i) else {
+                let Some(preset) = self.core.presets.library.presets.get(i) else {
                     return;
                 };
                 BatchChange::Preset(Box::new(BatchPreset {
@@ -182,7 +182,7 @@ impl Editor {
     /// rest of the window waits for the batch. Cancel is refused once the batch is
     /// saving; the batch ends when its worker reports back either way.
     pub(in crate::app) fn batch_window(&mut self, ctx: &egui::Context) {
-        let Some(progress) = self.activity.batch() else {
+        let Some(progress) = self.core.activity.batch() else {
             return;
         };
         let elapsed = progress.elapsed();

@@ -7,7 +7,7 @@ use super::{
 use crate::camera_data::Metadata;
 use anyhow::{Context, Result, ensure};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -358,17 +358,84 @@ impl Stamp {
         })
     }
 }
-/// The camera each DCP in the library was made for, as last read, so a scan parses
-/// only the files of the photo's camera: a library holding Adobe's profiles for
-/// every camera has thousands. A profile's camera comes from its bytes alone; a
-/// file whose [`Stamp`] changed is read again, and one that failed to read is not
-/// remembered, so its error is reported every time.
-#[derive(Default)]
+/// Maximum parsed DCPs and XMP looks kept in memory across cameras.
+const MAX_CACHED_DCPS: usize = 128;
+const MAX_CACHED_LOOKS: usize = 256;
+
+struct BoundedState<T> {
+    map: HashMap<PathBuf, (Stamp, Arc<T>)>,
+    order: VecDeque<PathBuf>,
+}
+
+/// Stamp-validated, bounded FIFO cache of parsed profile files.
+struct BoundedCache<T> {
+    entries: Mutex<BoundedState<T>>,
+    limit: usize,
+}
+impl<T> BoundedCache<T> {
+    fn new(limit: usize) -> Self {
+        Self {
+            entries: Mutex::new(BoundedState {
+                map: HashMap::new(),
+                order: VecDeque::new(),
+            }),
+            limit,
+        }
+    }
+    fn get(&self, path: &Path, stamp: Stamp) -> Option<Arc<T>> {
+        let state = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .map
+            .get(path)
+            .filter(|(s, _)| *s == stamp)
+            .map(|(_, value)| value.clone())
+    }
+    fn set(&self, path: &Path, stamp: Stamp, value: Arc<T>) {
+        let mut state = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let key = path.to_path_buf();
+        if state.map.insert(key.clone(), (stamp, value)).is_none() {
+            state.order.push_back(key);
+            while state.map.len() > self.limit {
+                let Some(oldest) = state.order.pop_front() else {
+                    break;
+                };
+                state.map.remove(&oldest);
+            }
+        }
+    }
+    fn keep(&self, found: &HashSet<&Path>) {
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *guard;
+        state.map.retain(|path, _| found.contains(path.as_path()));
+        state.order.retain(|path| state.map.contains_key(path));
+    }
+}
+
+/// Cached metadata and parsed profiles for files in the library, keyed by path
+/// and [`Stamp`]. Every DCP records its camera name so non-matching cameras are
+/// skipped without keeping their profiles in memory; matching DCPs and XMP looks
+/// are kept parsed in bounded caches so repeated scans for the same camera do
+/// not re-read or re-parse unchanged files. A file whose [`Stamp`] changed is
+/// read again, and one that failed to read is not remembered, so its error is
+/// reported every time.
 struct Cameras {
     known: Mutex<HashMap<PathBuf, (Stamp, String)>>,
+    dcps: BoundedCache<CameraProfile>,
+    looks: BoundedCache<LookFile>,
     /// Files read, for the tests.
     #[cfg(test)]
     reads: std::sync::atomic::AtomicUsize,
+}
+impl Default for Cameras {
+    fn default() -> Self {
+        Self {
+            known: Mutex::default(),
+            dcps: BoundedCache::new(MAX_CACHED_DCPS),
+            looks: BoundedCache::new(MAX_CACHED_LOOKS),
+            #[cfg(test)]
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
 }
 impl Cameras {
     fn get(&self, path: &Path, stamp: Stamp) -> Option<String> {
@@ -377,6 +444,9 @@ impl Cameras {
             .filter(|(s, _)| *s == stamp)
             .map(|(_, camera)| camera.clone())
     }
+    fn get_dcp(&self, path: &Path, stamp: Stamp) -> Option<Arc<CameraProfile>> {
+        self.dcps.get(path, stamp)
+    }
     fn set(&self, path: &Path, stamp: Stamp, camera: &str) {
         #[cfg(test)]
         self.reads
@@ -384,10 +454,25 @@ impl Cameras {
         let mut map = self.known.lock().unwrap_or_else(|e| e.into_inner());
         map.insert(path.to_path_buf(), (stamp, camera.to_string()));
     }
+    fn set_dcp(&self, path: &Path, stamp: Stamp, profile: Arc<CameraProfile>) {
+        self.dcps.set(path, stamp, profile);
+    }
+    fn get_look(&self, path: &Path, stamp: Stamp) -> Option<Arc<LookFile>> {
+        self.looks.get(path, stamp)
+    }
+    fn set_look(&self, path: &Path, stamp: Stamp, look: Arc<LookFile>) {
+        #[cfg(test)]
+        self.reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.looks.set(path, stamp, look);
+    }
     /// Forgets the files a scan no longer found.
     fn keep(&self, found: &HashSet<&Path>) {
         let mut map = self.known.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|path, _| found.contains(path.as_path()));
+        drop(map);
+        self.dcps.keep(found);
+        self.looks.keep(found);
     }
 }
 /// The profile a DNG embeds for its camera, which Lightroom lists as the file's own.
@@ -528,7 +613,8 @@ fn compose_listed<'a>(
     }
     let mut profiles = Vec::new();
     let mut groups = Groups::default();
-    if let Some(p) = builtin(m) {
+    let own_builtin = builtin(m);
+    if let Some(p) = own_builtin.clone() {
         profiles.push(p);
     }
     profiles.extend(
@@ -562,10 +648,9 @@ fn compose_listed<'a>(
     }
     groups.titles = Arc::new(file_titles(&sources, dirs));
     let bases = profiles.clone();
-    let own_dng = builtin(m);
     for look_entry in looks {
         let composed = look_entry.and_then(|(look, path)| {
-            let base = look_base(&look, &bases, own_dng.as_deref())
+            let base = look_base(&look, &bases, own_builtin.as_deref())
                 .with_context(|| {
                     let name = match &look.base {
                         LookBase::Named(name) => name.as_str(),
@@ -637,13 +722,20 @@ fn listed_in(dirs: &[PathBuf], m: &Metadata, cameras: &Cameras) -> Listed {
         {
             continue;
         }
-        let loaded = read_dcp(path).and_then(|p| {
-            if let Some(stamp) = stamp {
-                cameras.set(path, stamp, &p.camera);
-            }
-            p.ensure_camera(m)?;
-            Ok(Arc::new(p))
-        });
+        let loaded = match stamp.and_then(|s| cameras.get_dcp(path, s)) {
+            Some(p) => p.ensure_camera(m).map(|()| p),
+            None => read_dcp(path).and_then(|p| {
+                if let Some(stamp) = stamp {
+                    cameras.set(path, stamp, &p.camera);
+                }
+                p.ensure_camera(m)?;
+                let p = Arc::new(p);
+                if let Some(stamp) = stamp {
+                    cameras.set_dcp(path, stamp, p.clone());
+                }
+                Ok(p)
+            }),
+        };
         match loaded {
             Ok(p) => dcps.push((p, path.as_path())),
             Err(e) => {
@@ -656,8 +748,18 @@ fn listed_in(dirs: &[PathBuf], m: &Metadata, cameras: &Cameras) -> Listed {
     }
     cameras.keep(&files.iter().map(PathBuf::as_path).collect());
     let looks = look_paths.into_iter().map(|path| {
-        LookFile::read(path)
-            .map(|look| (Arc::new(look), path.as_path()))
+        let stamp = Stamp::read(path);
+        let look = match stamp.and_then(|s| cameras.get_look(path, s)) {
+            Some(look) => Ok(look),
+            None => LookFile::read(path).map(|look| {
+                let look = Arc::new(look);
+                if let Some(stamp) = stamp {
+                    cameras.set_look(path, stamp, look.clone());
+                }
+                look
+            }),
+        };
+        look.map(|look| (look, path.as_path()))
             .map_err(|e| format!("{}: {e:#}", path.display()))
     });
     compose_listed(m, dcps, looks, errors, dirs)
@@ -1201,11 +1303,10 @@ pub(super) mod tests {
         assert_eq!((names(&profiles), errors.len()), (vec!["Mine"], 0));
         let reads = || cameras.reads.load(std::sync::atomic::Ordering::Relaxed);
         assert_eq!(reads(), 2);
-        // While unchanged, the other camera's file is not read again; this
-        // camera's is, for its profile.
+        // While unchanged, neither camera's file is read again.
         let (profiles, errors) = installed_in(&dirs, &m, &cameras);
         assert_eq!((names(&profiles), errors.len()), (vec!["Mine"], 0));
-        assert_eq!(reads(), 3);
+        assert_eq!(reads(), 2);
         // Changed, it is read again: now made for this camera.
         std::fs::write(&other, dcp("Sony ILCE-7M2", "Now mine"))?;
         let (profiles, _) = installed_in(&dirs, &m, &cameras);
@@ -1249,14 +1350,45 @@ pub(super) mod tests {
             first.destination(),
             Some(a.path().join("camera-profiles").as_path())
         );
-        // A clone lists through the same header cache.
+        // A clone lists through the same profile cache without re-reading.
         let reads =
             |l: &ProfileLibrary| l.0.cameras.reads.load(std::sync::atomic::Ordering::Relaxed);
         let before = reads(&first);
         let shared = first.clone();
         assert_eq!(names(&shared.installed(&m).0), ["Mine"]);
-        assert_eq!((reads(&first), reads(&shared)), (before + 1, before + 1));
+        assert_eq!((reads(&first), reads(&shared)), (before, before));
         assert!(ProfileLibrary::none().installed(&m).0.is_empty());
+        Ok(())
+    }
+    #[test]
+    fn xmp_looks_are_cached_until_changed() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("src");
+        let dest = dir.path().join("lib");
+        let cube = write_cube(&src, "Warm.cube", warm);
+        let imported = import_into(&[cube], &dest, LutSpace::Srgb)?;
+        let look_path = imported[0].path.clone();
+        let dirs = [dest];
+        let cameras = Cameras::default();
+        let m = with_matrix();
+        let (profiles, errors) = installed_in(&dirs, &m, &cameras);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(profiles.iter().any(|p| p.name == "Warm"));
+        let reads = || cameras.reads.load(std::sync::atomic::Ordering::Relaxed);
+        let after_first = reads();
+        assert_eq!(after_first, 1);
+        // Second scan hits the XMP look cache without re-reading.
+        let (profiles, errors) = installed_in(&dirs, &m, &cameras);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(profiles.iter().any(|p| p.name == "Warm"));
+        assert_eq!(reads(), after_first);
+        // Modifying the XMP look invalidates its cache entry.
+        let text = std::fs::read_to_string(&look_path)?;
+        std::fs::write(&look_path, text.replace("Warm", "Warm Updated"))?;
+        let (profiles, errors) = installed_in(&dirs, &m, &cameras);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(profiles.iter().any(|p| p.name == "Warm Updated"));
+        assert_eq!(reads(), after_first + 1);
         Ok(())
     }
     #[cfg(unix)]

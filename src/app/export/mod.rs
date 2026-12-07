@@ -319,9 +319,9 @@ impl Editor {
     /// and returns `None` when there is nothing to export, or the open photo is
     /// among them and its edit is not final yet.
     fn export_scope(&mut self) -> Option<Scope> {
-        let open = self.document.catalog_photo;
-        let ids = match &self.library {
-            Some(l) if self.module == Module::Library => l.selected_photos(),
+        let open = self.core.document.catalog_photo;
+        let ids = match &self.core.library {
+            Some(l) if self.core.module == Module::Library => l.selected_photos(),
             Some(l) => match open {
                 Some(open) if l.is_selected(open) => l.selected_photos(),
                 Some(open) => vec![open],
@@ -334,10 +334,10 @@ impl Editor {
     /// [`Self::export_scope`] for these catalog photos; with none, the photo
     /// open without a catalog, if any.
     fn export_scope_of(&mut self, ids: Vec<PhotoId>) -> Option<Scope> {
-        let open = self.document.catalog_photo;
-        let shown = self.document.path.is_some() && self.document.full().is_some();
+        let open = self.core.document.catalog_photo;
+        let shown = self.core.document.path.is_some() && self.core.document.full().is_some();
         let mut scope = Scope::default();
-        match &self.library {
+        match &self.core.library {
             Some(l) if !ids.is_empty() => {
                 for id in ids {
                     let Some(photo) = l.photo(id) else {
@@ -367,9 +367,10 @@ impl Editor {
             }
             // A photo opened without a catalog, still where it was opened from.
             _ if shown && open.is_none() => {
-                let source = self.document.path.clone().unwrap_or_default();
+                let source = self.core.document.path.clone().unwrap_or_default();
                 if !source.is_file() {
-                    self.messages
+                    self.core
+                        .messages
                         .warn(format!("{} can't be exported: Offline", source.display()));
                     return None;
                 }
@@ -397,26 +398,28 @@ impl Editor {
                 [(name, why)] => format!("{name} can't be exported: {why}"),
                 left_out => format!("None of the {} photos can be exported", left_out.len()),
             };
-            self.messages.warn(text);
+            self.core.messages.warn(text);
             return None;
         }
         if scope.photos.iter().any(|p| p.open)
             && let Some(why) = self.open_photo_unready()
         {
-            self.messages
+            self.core
+                .messages
                 .warn(format!("Export waits for the open photo: {why}"));
             return None;
         }
         // Metadata typed in the Library goes in the names and the files.
         if !self.commit_library_drafts() {
-            self.messages
-                .fail(format!("Export stopped: {}", self.messages.line()));
+            self.core
+                .messages
+                .fail(format!("Export stopped: {}", self.core.messages.line()));
             return None;
         }
         // What the names are made from, as the catalog has it now, in one
         // reading: the Example and the files named agree whatever changes.
         let ids: Vec<PhotoId> = scope.photos.iter().filter_map(|p| p.id).collect();
-        if let Some(l) = &self.library
+        if let Some(l) = &self.core.library
             && !ids.is_empty()
         {
             match l.session.catalog().name_fields(&ids) {
@@ -427,7 +430,7 @@ impl Editor {
                     }
                 }
                 Err(e) => {
-                    self.messages.fail(format!(
+                    self.core.messages.fail(format!(
                         "Export stopped: the catalog could not be read: {e:#}"
                     ));
                     return None;
@@ -476,7 +479,7 @@ impl Editor {
                     .collect();
                 self.exports
                     .read
-                    .start(photos, self.tx.clone(), self.context.clone());
+                    .start(photos, self.core.tx.clone(), self.core.wake.clone());
                 true
             }
             Status::Reading { .. } => true,
@@ -512,7 +515,7 @@ impl Editor {
         match failed {
             None => self.export(settings),
             Some(why) => {
-                self.messages.warn(format!(
+                self.core.messages.warn(format!(
                     "Photo info could not be read for the file names: {why}"
                 ));
                 // A ticked preset's own settings, not with the folder its
@@ -612,14 +615,14 @@ impl Editor {
             self.exports.scope = Scope::default();
             // A ticked preset's, saved as the last export's only if it runs.
             self.exports.save_as = None;
-            self.messages.note("Export cancelled");
+            self.core.messages.note("Export cancelled");
         }
     }
 
     /// Why the open photo's edit is not final yet, if it is not: what it shows
     /// would not be what is exported.
     pub(in crate::app) fn open_photo_unready(&self) -> Option<&'static str> {
-        let d = &self.document;
+        let d = &self.core.document;
         if d.metadata.is_none() || d.full().is_none() {
             Some("it is still loading")
         } else if d.pending_lightroom.is_some() {
@@ -628,7 +631,7 @@ impl Editor {
             Some("Auto is still working on it")
         } else if d.edit.save_state().is_protected() {
             Some("its edit is protected, as the file changed since it was saved")
-        } else if self.importing.is_some() {
+        } else if self.core.importing.is_some() {
             Some("camera profiles are still being imported")
         } else if d.upright.is_running()
             // On the half-size draft it starts once the full size is here.
@@ -649,10 +652,11 @@ impl Editor {
     /// The open photo as it is now, with its catalog rating, label and keywords.
     pub(in crate::app) fn export_photo(&mut self) -> Option<Photo> {
         let catalog = self
+            .core
             .document
             .catalog_photo
-            .and_then(|id| self.library.as_ref()?.photo(id));
-        let values = match (catalog, self.library.as_ref()) {
+            .and_then(|id| self.core.library.as_ref()?.photo(id));
+        let values = match (catalog, self.core.library.as_ref()) {
             (Some(p), Some(library)) => {
                 let read = library
                     .session
@@ -680,22 +684,22 @@ impl Editor {
         let values = match values {
             Ok(values) => values,
             Err(e) => {
-                self.messages.fail(e);
+                self.core.messages.fail(e);
                 return None;
             }
         };
         Some(Photo {
-            image: self.document.full()?.clone(),
-            source: self.document.path.clone()?,
-            recipe: self.document.edit.recipe().clone(),
+            image: self.core.document.full()?.clone(),
+            source: self.core.document.path.clone()?,
+            recipe: self.core.document.edit.recipe().clone(),
             values,
             watermark: None,
             watermarks: self.watermarks(),
-            demosaic: self.session.demosaic,
+            demosaic: self.core.session.demosaic,
             cache: Some(self.core.libraries.decoded.clone()),
             lenses: self.core.libraries.lenses.clone(),
             ai: self.ai_service(),
-            file: self.document.image_file.clone(),
+            file: self.core.document.image_file.clone(),
         })
     }
 
@@ -709,7 +713,8 @@ impl Editor {
                 .unwrap_or(&settings)
                 .save_to(&settings_file())
         {
-            self.messages
+            self.core
+                .messages
                 .fail(format!("Export settings not saved: {e:#}"));
         }
         let scope = std::mem::take(&mut self.exports.scope);
@@ -719,7 +724,8 @@ impl Editor {
             match self.watermarks().named(&settings.watermark_name) {
                 Some(w) => Some(w),
                 None => {
-                    self.messages
+                    self.core
+                        .messages
                         .fail(format!("Watermark not found: {}", settings.watermark_name));
                     return;
                 }
@@ -735,7 +741,7 @@ impl Editor {
         let batch = match self.batch_photos(&scope, unsaved) {
             Ok(batch) => batch,
             Err(e) => {
-                self.messages.fail(format!(
+                self.core.messages.fail(format!(
                     "Export stopped: the catalog could not be read: {e:#}"
                 ));
                 return;
@@ -756,7 +762,7 @@ impl Editor {
     /// The scope's photos as the catalog has them now, read in one transaction.
     fn batch_photos(&self, scope: &Scope, unsaved: bool) -> anyhow::Result<Vec<BatchPhoto>> {
         let ids: Vec<PhotoId> = scope.photos.iter().filter_map(|p| p.id).collect();
-        let (mut records, mut uuids) = match &self.library {
+        let (mut records, mut uuids) = match &self.core.library {
             Some(l) if !ids.is_empty() => {
                 let catalog = l.session.catalog();
                 (
@@ -791,9 +797,9 @@ impl Editor {
                 photo.place = Some((chosen.place, scope.chosen));
                 if chosen.open {
                     photo.edit = Edit::Shown {
-                        recipe: Box::new(self.document.edit.recipe().clone()),
+                        recipe: Box::new(self.core.document.edit.recipe().clone()),
                         unsaved,
-                        file: self.document.file.clone(),
+                        file: self.core.document.file.clone(),
                     };
                 }
                 photo
@@ -826,7 +832,7 @@ impl Editor {
                     .map(str::to_string);
                 match held {
                     Some(name) => {
-                        self.messages.note(format!(
+                        self.core.messages.note(format!(
                             "Files still being sent to {name} are kept: this export gives its files names of their own"
                         ));
                         // This batch only: the settings saved keep their choice.
@@ -836,9 +842,9 @@ impl Editor {
                     _ => self.queue_batch(pending, plan, None),
                 }
             }
-            Err(Unplanned::NoFolder) => self.messages.warn("Choose a folder to export to"),
+            Err(Unplanned::NoFolder) => self.core.messages.warn("Choose a folder to export to"),
             Err(Unplanned::Settings(reason)) => {
-                self.messages.fail(format!("Export stopped: {reason}"))
+                self.core.messages.fail(format!("Export stopped: {reason}"))
             }
             Err(Unplanned::Conflicts(conflicts)) => {
                 pending.conflicts = conflicts;
@@ -870,7 +876,7 @@ impl Editor {
             settings: pending.settings,
             defaults: self.core.raw_defaults().clone(),
             watermark: pending.watermark,
-            demosaic: self.session.demosaic,
+            demosaic: self.core.session.demosaic,
             cache: self.core.libraries.decoded.clone(),
             lenses: self.core.libraries.lenses.clone(),
             profiles: self.core.libraries.profiles.clone(),
@@ -909,7 +915,7 @@ impl Editor {
         let batch = match self.batch_photos(&scope, unsaved) {
             Ok(batch) => batch,
             Err(e) => {
-                self.messages.fail(format!(
+                self.core.messages.fail(format!(
                     "Edit In stopped: the catalog could not be read: {e:#}"
                 ));
                 return;
@@ -936,10 +942,12 @@ impl Editor {
                 };
                 self.queue_batch(pending, plan, Some(editing));
             }
-            Err(Unplanned::Settings(reason)) => {
-                self.messages.fail(format!("Edit In stopped: {reason}"))
-            }
+            Err(Unplanned::Settings(reason)) => self
+                .core
+                .messages
+                .fail(format!("Edit In stopped: {reason}")),
             Err(Unplanned::NoFolder | Unplanned::Conflicts(_)) => self
+                .core
                 .messages
                 .fail("Edit In stopped: the files could not be placed beside their photos"),
         }
@@ -948,9 +956,9 @@ impl Editor {
     /// The export queue, started with the first export, rendering through the
     /// backend preview builds share.
     fn export_queue(&mut self) -> &Queue {
-        let (tx, ctx) = (self.tx.clone(), self.context.clone());
+        let (tx, ctx) = (self.core.tx.clone(), self.context.clone());
         let repaint = self.context.clone();
-        let backend = self.core.export_backend.clone();
+        let backend = self.core.export_backend().clone();
         self.exports.queue.get_or_insert_with(|| {
             let logical = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
             let (each_tx, each_ctx) = (tx.clone(), ctx.clone());
@@ -981,7 +989,8 @@ impl Editor {
         let folders = folders(exported);
         for path in &shown {
             if let Err(e) = crate::platform::reveal::reveal(path) {
-                self.messages
+                self.core
+                    .messages
                     .warn(format!("Exported files not shown: {e:#}"));
                 return;
             }
@@ -989,10 +998,10 @@ impl Editor {
         if folders > shown.len() {
             let line = format!(
                 "{} · showing {} of the {folders} folders exported to",
-                self.messages.line(),
+                self.core.messages.line(),
                 shown.len()
             );
-            self.messages.note(line);
+            self.core.messages.note(line);
         }
     }
 
@@ -1007,7 +1016,8 @@ impl Editor {
             // Edit In's own messages say how it went; what could not be
             // written stays in the top bar as an export's does.
             if !summary.problems.is_empty() {
-                self.messages
+                self.core
+                    .messages
                     .fail_with_detail(summary.line(), summary.details());
             }
             self.edit_in_rendered(editing, &outcomes);
@@ -1021,22 +1031,25 @@ impl Editor {
             Some(path) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 let line = format!("Exported {name}");
-                self.messages
+                self.core
+                    .messages
                     .done_with_detail(line.clone(), path.display().to_string());
                 line
             }
             None if !summary.problems.is_empty() => {
-                self.messages
+                self.core
+                    .messages
                     .fail_with_detail(summary.line(), summary.details());
                 summary.line()
             }
             None if !summary.notes.is_empty() => {
-                self.messages
+                self.core
+                    .messages
                     .warn_with_detail(summary.line(), summary.details());
                 summary.line()
             }
             None => {
-                self.messages.done(summary.line());
+                self.core.messages.done(summary.line());
                 summary.line()
             }
         };

@@ -1666,6 +1666,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         };
         let eval = |shadows: f32, highlights: f32| {
             let r = Recipe {
@@ -1744,6 +1745,7 @@ mod tests {
                 scale_factor: 1.,
                 scale_clipped: 0,
                 hdr: Default::default(),
+                infrared: Default::default(),
             }
         };
         let white_at = |im: &CameraImage, r: &Recipe, local_tone: bool| {
@@ -1906,6 +1908,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         };
         let measure = |im: &CameraImage, r: &Recipe| {
             let cam = camera_stage(&im.metadata, r);
@@ -2063,6 +2066,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         };
         let measure = |im: &CameraImage| {
             let r = Recipe::default();
