@@ -5135,3 +5135,167 @@ fn a_heal_finishing_before_the_sample_is_handled_keeps_the_color_range_waiting()
     HEAL_AT_ONCE.set(false);
     assert_eq!(made, [1, 1]);
 }
+
+fn mask_palette_harness(
+    masks: Vec<crate::model::masks::MaskGroup>,
+) -> egui_kittest::Harness<'static, Option<Editor>> {
+    let size = egui::vec2(1600., 950.);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(size)
+        .with_step_dt(0.05)
+        .build_ui_state(
+            |ui, editor: &mut Option<Editor>| {
+                if let Some(editor) = editor {
+                    editor.draw(ui);
+                }
+            },
+            None,
+        );
+    let mut editor = masking_on_photo(&h.ctx, masks);
+    editor.core.module = Module::Develop;
+    editor.onboarding.visible = false;
+    *h.state_mut() = Some(editor);
+    h.set_size(size);
+    h.run_steps(5);
+    h
+}
+
+#[test]
+fn mask_palette_docks_and_leaves_the_empty_drawer_and_brush_controls_in_place() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut h = mask_palette_harness(vec![]);
+    assert!(h.query_by_label("Float Masks").is_none());
+    assert!(h.query_by_label("Dock Masks").is_none());
+    h.get_by_label("New Brush mask").click();
+    h.run_steps(4);
+
+    let docked_list = h.get_by_label("Create New Mask").rect();
+    let docked_brush = h.get_by_label("Density").rect();
+    assert!(h.query_by_label("Dock Masks").is_none());
+    h.get_by_label("Float Masks").click();
+    h.run_steps(5);
+
+    let floated_list = h.get_by_label("Create New Mask").rect();
+    assert!(floated_list.right() < docked_list.left());
+    let floated_brush = h.get_by_label("Density").rect();
+    assert_eq!(docked_brush.x_range(), floated_brush.x_range());
+    for field in ["Size", "Feather", "Flow", "Density"] {
+        assert!(h.get_by_label(field).rect().left() > floated_list.right());
+    }
+
+    h.set_size(egui::vec2(940., 950.));
+    h.run_steps(5);
+    assert!(h.query_by_label("Dock Masks").is_none());
+    assert!(h.get_by_label("Create New Mask").rect().is_positive());
+    h.set_size(egui::vec2(1600., 950.));
+    h.run_steps(5);
+    assert!(h.query_by_label("Dock Masks").is_some());
+
+    h.get_by_label("Dock Masks").click();
+    h.run_steps(5);
+    assert!(h.query_by_label("Dock Masks").is_none());
+    assert_eq!(h.get_by_label("Create New Mask").rect(), docked_list);
+    h.get_by_label("Float Masks").click();
+    h.run_steps(5);
+    let ctx = h.ctx.clone();
+    in_edit_frame(&ctx, h.state_mut().as_mut().unwrap(), |e| {
+        e.change_edit(None, |recipe| recipe.masks.clear());
+    });
+    h.run_steps(5);
+    assert!(h.query_by_label("Float Masks").is_none());
+    assert!(h.query_by_label("Dock Masks").is_none());
+    assert!(h.query_by_label("New Brush mask").is_some());
+}
+
+#[test]
+fn dragging_the_mask_palette_does_not_paint_the_photo() {
+    use crate::model::masks::MaskShape;
+    use egui_kittest::kittest::Queryable;
+    let mut h = mask_palette_harness(vec![brush_mask("Face")]);
+    h.get_by_label("Float Masks").click();
+    h.run_steps(5);
+    let position = |h: &egui_kittest::Harness<'_, Option<Editor>>| {
+        h.ctx
+            .memory(|m| m.area_rect(egui::Id::new("develop-mask-palette")))
+            .expect("mask palette rect")
+    };
+    let before = position(&h);
+    let dock = h.get_by_label("Dock Masks").rect();
+    let from = Pos2::new(before.left() + 90., dock.center().y);
+    let to = from + egui::vec2(-140., 65.);
+    h.hover_at(from);
+    h.run_steps(2);
+    h.drag_at(from);
+    h.run_steps(2);
+    for step in 1..=4 {
+        h.hover_at(from.lerp(to, step as f32 / 4.));
+        h.run_steps(2);
+    }
+    h.drop_at(to);
+    h.run_steps(3);
+    assert!(position(&h).left() < before.left() - 100.);
+    let e = h.state().as_ref().unwrap();
+    let recipe = e.core.document.edit.recipe();
+    assert_eq!(recipe.masks.len(), 1);
+    let MaskShape::Brush { strokes } = &recipe.masks[0].components[0].shape else {
+        panic!("expected a brush component");
+    };
+    assert!(
+        strokes.is_empty(),
+        "dragging the palette leaves the mask alone"
+    );
+}
+
+#[test]
+fn double_clicking_a_shifted_floating_mask_row_does_not_paint_the_photo() {
+    use crate::model::masks::MaskShape;
+    use egui_kittest::kittest::Queryable;
+    let mut face = brush_mask("Face");
+    face.components = vec![face.components[0].clone(); 5];
+    let mut h = mask_palette_harness(vec![face, brush_mask("Backdrop")]);
+    h.get_by_label("Float Masks").click();
+    // Let the click that floated the list age out of egui's click sequence.
+    h.run_steps(14);
+    let row = h.get_by_label("Backdrop").rect();
+    let at = Pos2::new(row.left() + 36., row.center().y);
+    let click = |h: &mut egui_kittest::Harness<'_, Option<Editor>>| {
+        h.input_mut().events.push(egui::Event::PointerMoved(at));
+        h.input_mut().events.push(primary(at, true));
+        h.step();
+        h.input_mut().events.push(primary(at, false));
+        h.step();
+    };
+    click(&mut h);
+    h.run_steps(2);
+    let palette = h
+        .ctx
+        .memory(|m| m.area_rect(egui::Id::new("develop-mask-palette")))
+        .unwrap();
+    assert!(
+        at.y > palette.bottom(),
+        "the palette shrinks above its old row"
+    );
+    assert!(
+        h.state()
+            .as_ref()
+            .unwrap()
+            .view
+            .shown_rect
+            .unwrap()
+            .contains(at),
+        "the old row is now over the photo"
+    );
+    click(&mut h);
+    h.run_steps(2);
+
+    let editor = h.state().as_ref().unwrap();
+    assert_eq!(editor.selected_mask(), Some(1));
+    assert!(editor.view.masking.is_renaming());
+    let MaskShape::Brush { strokes } =
+        &editor.core.document.edit.recipe().masks[1].components[0].shape
+    else {
+        panic!("expected a brush component");
+    };
+    assert!(strokes.is_empty(), "the rename click landed on the photo");
+}

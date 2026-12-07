@@ -179,10 +179,14 @@ model's; removing the sky model removes it.
   chevron, switching to a chevron once opened so the icon is not repeated above
   its parts. A shape waiting to be added
   to a mask is dropped when another mask, or none, is selected.
+- **Float Masks** moves the list onto the photo once the photo has a mask.
+  Drag the palette by its header to move it, or choose **Dock Masks** to return
+  the list to the drawer. The list docks automatically when the photo area is
+  too small. On photos with no masks, the creation tools stay in the drawer.
 - **Part settings and adjustments:** when the selected part has settings
   of its own (a brush, radial gradient's feather, color or luminance range, or
   an AI selection's Regenerate / Refine), they appear in a collapsible card
-  pinned below **New mask**; click its header to collapse or re-expand it. A
+  pinned in the right drawer; click its header to collapse or re-expand it. A
   Linear Gradient has no settings of its own, so no card is shown. Below the
   divider, **Amount** and the local adjustment sliders scroll independently and
   keep their scroll position when switching masks.

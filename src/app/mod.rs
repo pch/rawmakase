@@ -116,6 +116,9 @@ pub(in crate::app) struct EguiFrameViews {
     pub(in crate::app) histogram: bool,
     pub(in crate::app) detail: bool,
     pub(in crate::app) mask_panel: bool,
+    pub(in crate::app) mask_adjustments: bool,
+    /// Chosen before either the drawer or the canvas draws the list.
+    pub(in crate::app) floating_masks: bool,
     pub(in crate::app) mask_overlay: bool,
     pub(in crate::app) vectorscope: bool,
     pub(in crate::app) reference_scope: bool,
