@@ -1,6 +1,6 @@
 //! The Calibration panel: the process version, the camera's exposure baseline,
 //! Shadows tint and the red, green and blue primaries.
-use super::super::{PanelSwitch, control_row, rail_row, subheading};
+use super::super::{PanelSwitch, control_row, rail_button, subheading};
 use crate::app::develop::step_name::StepName;
 use crate::app::ui::design::{Tone, space, text};
 use crate::app::ui::theme;
@@ -36,10 +36,8 @@ pub(in crate::app::develop::panels::inspector) fn show(
         {
             let baseline = crate::camera_profiles::reference::baseline_exposure(m);
             if baseline != r.camera_exposure {
-                let use_baseline = rail_row(ui, |ui| {
-                    ui.small_button("Use camera exposure baseline")
-                            .on_hover_text("Apply the camera's reference exposure offset while leaving the Exposure slider unchanged.")
-                });
+                let use_baseline = rail_button(ui, "Use camera exposure baseline")
+                    .on_hover_text("Apply the camera's reference exposure offset while leaving the Exposure slider unchanged.");
                 if use_baseline.clicked() {
                     r.camera_exposure = baseline;
                 }

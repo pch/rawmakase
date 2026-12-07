@@ -142,11 +142,26 @@ pub(in crate::app::develop::panels::inspector) fn show(
             note(ui, refusal_text(refusal), palette.warning());
         }
         // The levels Auto measures, and Auto at the row's end, as Basic's sits at its
-        // heading's.
-        control_row(ui, "Levels", |ui| {
-            match n.levels_measured() {
-                false => soft(ui, "Not measured", Tone::LABEL),
-                true => soft(ui, "Measured", Tone::TEXT),
+        // heading's. In a narrow panel, where the status doesn't fit beside Auto,
+        // it goes on a line of its own under it.
+        let (status, tone) = match n.levels_measured() {
+            false => ("Not measured", Tone::LABEL),
+            true => ("Measured", Tone::TEXT),
+        };
+        let status_below = control_row(ui, "Levels", |ui| {
+            let status_width = ui
+                .painter()
+                .layout_no_wrap(
+                    status.to_owned(),
+                    egui::FontId::proportional(text::SMALL),
+                    egui::Color32::PLACEHOLDER,
+                )
+                .size()
+                .x;
+            let status_below =
+                status_width + ui.spacing().item_spacing.x + 52. > ui.available_width();
+            if !status_below {
+                soft(ui, status, tone);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let auto = toolbar_action_sized(
@@ -169,7 +184,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
                     actions.push(Action::Auto(AutoKind::Negative));
                 }
             });
+            status_below
         });
+        if status_below {
+            control_row(ui, "", |ui| soft(ui, status, tone));
+        }
         if facts.holder_in_crop {
             note(
                 ui,

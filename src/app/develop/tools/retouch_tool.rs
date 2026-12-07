@@ -960,6 +960,42 @@ pub(in crate::app) fn indented(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui
         add(ui);
     });
 }
+/// Buttons under the label column, as [`indented`] lays them out: side by
+/// side where they fit there, and in a narrow panel one to a line, a long
+/// name wrapping, so they never widen it. Each is its label and whether it is
+/// [small](egui::Button::small); returns the index of the one clicked.
+pub(in crate::app) fn indented_buttons(
+    ui: &mut egui::Ui,
+    buttons: &[(&str, bool)],
+) -> Option<usize> {
+    let indent = crate::app::ui::widgets::label_column(ui);
+    let gaps = ui.spacing().item_spacing.x * buttons.len().saturating_sub(1) as f32;
+    let width = buttons
+        .iter()
+        .map(|(label, _)| crate::app::ui::widgets::button_width(ui, label))
+        .sum::<f32>()
+        + gaps;
+    let side_by_side = indent + width <= ui.available_width();
+    let mut clicked = None;
+    let mut add = |ui: &mut egui::Ui| {
+        for (i, (label, small)) in buttons.iter().enumerate() {
+            let button = egui::Button::new(*label);
+            let button = if *small { button.small() } else { button };
+            if ui.add(button).clicked() {
+                clicked = Some(i);
+            }
+        }
+    };
+    ui.horizontal(|ui| {
+        ui.add_space(indent);
+        if side_by_side {
+            add(ui);
+        } else {
+            ui.vertical(add);
+        }
+    });
+    clicked
+}
 pub(in crate::app) fn hint(ui: &mut egui::Ui, text: &str) {
     indented(ui, |ui| {
         ui.add(

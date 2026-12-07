@@ -115,14 +115,14 @@ pub(in crate::app::develop::panels::inspector) fn show(
                     setting_control(ui, step, r, ParameterId::LensVignetting, 1., photo);
                 });
             }
-            control_row(ui, "", |ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui
-                .small_button("Import Lens Profiles…")
-                .on_hover_text("Import Adobe .lcp lens profiles, e.g. from /Library/Application Support/Adobe/CameraRaw/LensProfiles")
-                .clicked()
-            {
-                actions.push(Action::ImportLens);
-            }
+                    .small_button("Import Lens Profiles…")
+                    .on_hover_text("Import Adobe .lcp lens profiles, e.g. from /Library/Application Support/Adobe/CameraRaw/LensProfiles")
+                    .clicked()
+                {
+                    actions.push(Action::ImportLens);
+                }
                 if ui
                     .small_button("Import Folder…")
                     .on_hover_text("Import every .lcp lens profile in a folder and its subfolders")

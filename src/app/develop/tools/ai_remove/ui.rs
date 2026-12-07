@@ -4,7 +4,7 @@
 //! pixels leave the computer, the request running and what went wrong.
 use super::Failure;
 use crate::app::Editor;
-use crate::app::develop::tools::retouch_tool::{hint, indented};
+use crate::app::develop::tools::retouch_tool::{hint, indented, indented_buttons};
 use crate::app::extensions::panels;
 use crate::app::extensions::retouch_generator::Offer;
 use crate::app::preferences::Tab;
@@ -222,56 +222,54 @@ impl Editor {
             });
             match failure {
                 Failure::NeedsInput(_) => {}
-                Failure::NeedsSetup(_) => indented(ui, |ui| {
-                    if ui
-                        .small_button(format!("Set up {}…", failed.extension_name))
-                        .clicked()
-                    {
-                        self.open_extension_page(&failed.extension);
+                Failure::NeedsSetup(_) => {
+                    let set_up = format!("Set up {}…", failed.extension_name);
+                    match indented_buttons(ui, &[(&set_up, true), ("Dismiss", true)]) {
+                        Some(0) => self.open_extension_page(&failed.extension),
+                        Some(_) => self.dismiss_ai_failure(),
+                        None => {}
                     }
-                    if ui.small_button("Dismiss").clicked() {
-                        self.dismiss_ai_failure();
+                }
+                _ => {
+                    // Details only for a request that failed, not one never sent.
+                    let details = self.ai_remove.failed.is_some();
+                    let buttons: &[(&str, bool)] = if details {
+                        &[("Extension details…", false), ("Dismiss", true)]
+                    } else {
+                        &[("Dismiss", true)]
+                    };
+                    match indented_buttons(ui, buttons) {
+                        Some(0) if details => {
+                            self.open_extension_page(&failed.extension);
+                            self.extension_page
+                                .show(crate::app::extensions::Section::About);
+                        }
+                        Some(_) => self.dismiss_ai_failure(),
+                        None => {}
                     }
-                }),
-                _ => indented(ui, |ui| {
-                    if self.ai_remove.failed.is_some() && ui.button("Extension details…").clicked()
-                    {
-                        self.open_extension_page(&failed.extension);
-                        self.extension_page
-                            .show(crate::app::extensions::Section::About);
-                    }
-                    if ui.small_button("Dismiss").clicked() {
-                        self.dismiss_ai_failure();
-                    }
-                }),
+                }
             }
         } else if self.ai_setup_needed(offer) {
             hint(
                 ui,
                 &format!("{} needs setting up before you send", offer.extension_name),
             );
-            indented(ui, |ui| {
-                if ui
-                    .button(format!("Set up {}…", offer.extension_name))
-                    .clicked()
-                {
-                    self.open_extension_page(&offer.extension);
-                }
-            });
+            let set_up = format!("Set up {}…", offer.extension_name);
+            if indented_buttons(ui, &[(&set_up, false)]).is_some() {
+                self.open_extension_page(&offer.extension);
+            }
         }
     }
 
     /// Where AI Remove comes from when no extension offers it.
     pub(in crate::app) fn ai_remove_install_hint(&mut self, ui: &mut egui::Ui) {
-        hint(
+        crate::app::ui::widgets::drawer_note(
             ui,
             "AI Retouch (experimental) comes as an extension, with your own API key",
         );
-        indented(ui, |ui| {
-            if ui.small_button("Preferences > Extensions…").clicked() {
-                self.open_preferences(Tab::Extensions);
-            }
-        });
+        if ui.small_button("Preferences > Extensions…").clicked() {
+            self.open_preferences(Tab::Extensions);
+        }
     }
 
     /// Preferences > Extensions, on extension `id`'s page.

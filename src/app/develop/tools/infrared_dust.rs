@@ -47,7 +47,9 @@ impl Editor {
                     if dust.enabled { "On" } else { "Off" }.into(),
                 );
             }
-            ui.label("Remove dust using infrared");
+            // Wrapping beside its switch, so a narrow panel doesn't widen
+            // the drawer.
+            ui.add(egui::Label::new("Remove dust using infrared").wrap());
         });
         ui.add_enabled_ui(dust.enabled, |ui| {
             slider_with(
@@ -61,6 +63,7 @@ impl Editor {
                 None,
             );
             indented(ui, |ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                 ui.checkbox(&mut self.view.retouch.show_dust, "Show detected dust")
                     .on_hover_text("Outline the regions found in the infrared channel");
             });

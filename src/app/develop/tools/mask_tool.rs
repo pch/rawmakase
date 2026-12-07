@@ -3133,90 +3133,102 @@ impl Editor {
     fn operation_buttons(&mut self, ui: &mut egui::Ui, i: usize, suppress_clicks: bool) -> f32 {
         let palette = theme::palette(ui.ctx());
         ui.add_space(space::XS);
-        ui.horizontal(|ui| {
-            ui.add_space(PART_INDENT);
-            ui.spacing_mut().item_spacing.x = space::XS;
-            let font = egui::FontId::proportional(text::SMALL);
-            let pad_x = space::S;
-            let icon_w = 10.;
-            let icon_gap = space::XS;
-            let sense = if suppress_clicks {
-                Sense::hover()
-            } else {
-                Sense::click()
-            };
-            for (op, label, tip) in [
-                (
-                    MaskOp::Add,
-                    "Add",
-                    "Add a brush, gradient, range or selection to this mask",
-                ),
-                (
-                    MaskOp::Subtract,
-                    "Subtract",
-                    "Take a brush, gradient, range or selection out of this mask",
-                ),
-                (
-                    MaskOp::Intersect,
-                    "Intersect",
-                    "Keep only where this mask and another shape overlap",
-                ),
-            ] {
-                let galley = ui.painter().layout_no_wrap(
-                    label.to_owned(),
-                    font.clone(),
-                    Color32::PLACEHOLDER,
-                );
-                let width = pad_x + icon_w + icon_gap + galley.size().x + pad_x;
-                let (rect, response) = ui.allocate_exact_size(Vec2::new(width, size::ROW), sense);
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
-                });
-                let menu_open =
-                    egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-                let hot = response.hovered() || menu_open;
-                if hot {
-                    ui.painter().rect_filled(
-                        rect,
-                        radius::CONTROL,
-                        palette.tone(if menu_open { Tone::RAISED } else { Tone::CARD }),
-                    );
-                }
-                focus_ring(ui, rect, &response);
-                let ink = palette.tone(if hot { Tone::TEXT } else { Tone::SECONDARY });
-                let icon_center = Pos2::new(rect.left() + pad_x + icon_w / 2., rect.center().y);
-                op_icon(ui.painter(), icon_center, op, ink);
-                let text_pos = Pos2::new(
-                    rect.left() + pad_x + icon_w + icon_gap,
-                    rect.center().y - galley.size().y / 2.,
-                );
-                ui.painter().galley(text_pos, galley, ink);
-                let button = response.on_hover_text(tip);
-                egui::Popup::menu(&button).show(|ui| {
-                    widgets::menu_width(ui, 190.);
-                    ui.spacing_mut().item_spacing.y = 0.;
-                    for (kind, name, _) in Kind::ALL {
-                        let response = widgets::menu_item_with_custom_icon(
-                            ui,
-                            name,
-                            name,
-                            "",
-                            true,
-                            false,
-                            |painter, c, color, _| kind_icon_colored(painter, c, kind, color),
+        egui::Frame::new()
+            .inner_margin(egui::Margin {
+                left: PART_INDENT as i8,
+                ..Default::default()
+            })
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::XXS);
+                    let font = egui::FontId::proportional(text::SMALL);
+                    let pad_x = space::S;
+                    let icon_w = 10.;
+                    let icon_gap = space::XS;
+                    let sense = if suppress_clicks {
+                        Sense::hover()
+                    } else {
+                        Sense::click()
+                    };
+                    for (op, label, tip) in [
+                        (
+                            MaskOp::Add,
+                            "Add",
+                            "Add a brush, gradient, range or selection to this mask",
+                        ),
+                        (
+                            MaskOp::Subtract,
+                            "Subtract",
+                            "Take a brush, gradient, range or selection out of this mask",
+                        ),
+                        (
+                            MaskOp::Intersect,
+                            "Intersect",
+                            "Keep only where this mask and another shape overlap",
+                        ),
+                    ] {
+                        let galley = ui.painter().layout_no_wrap(
+                            label.to_owned(),
+                            font.clone(),
+                            Color32::PLACEHOLDER,
                         );
-                        if response.clicked() {
-                            self.create_mask(kind, Some(op));
-                            ui.close();
+                        let width = pad_x + icon_w + icon_gap + galley.size().x + pad_x;
+                        let (rect, response) =
+                            ui.allocate_exact_size(Vec2::new(width, size::ROW), sense);
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                        });
+                        let menu_open = egui::Popup::is_id_open(
+                            ui.ctx(),
+                            egui::Popup::default_response_id(&response),
+                        );
+                        let hot = response.hovered() || menu_open;
+                        if hot {
+                            ui.painter().rect_filled(
+                                rect,
+                                radius::CONTROL,
+                                palette.tone(if menu_open { Tone::RAISED } else { Tone::CARD }),
+                            );
                         }
+                        focus_ring(ui, rect, &response);
+                        let ink = palette.tone(if hot { Tone::TEXT } else { Tone::SECONDARY });
+                        let icon_center =
+                            Pos2::new(rect.left() + pad_x + icon_w / 2., rect.center().y);
+                        op_icon(ui.painter(), icon_center, op, ink);
+                        let text_pos = Pos2::new(
+                            rect.left() + pad_x + icon_w + icon_gap,
+                            rect.center().y - galley.size().y / 2.,
+                        );
+                        ui.painter().galley(text_pos, galley, ink);
+                        let button = response.on_hover_text(tip);
+                        egui::Popup::menu(&button).show(|ui| {
+                            widgets::menu_width(ui, 190.);
+                            ui.spacing_mut().item_spacing.y = 0.;
+                            for (kind, name, _) in Kind::ALL {
+                                let response = widgets::menu_item_with_custom_icon(
+                                    ui,
+                                    name,
+                                    name,
+                                    "",
+                                    true,
+                                    false,
+                                    |painter, c, color, _| {
+                                        kind_icon_colored(painter, c, kind, color)
+                                    },
+                                );
+                                if response.clicked() {
+                                    self.create_mask(kind, Some(op));
+                                    ui.close();
+                                }
+                            }
+                            self.selection_menu(ui, Some((i, op)));
+                        });
                     }
-                    self.selection_menu(ui, Some((i, op)));
                 });
-            }
-        })
-        .response
-        .rect
-        .bottom()
+            })
+            .response
+            .rect
+            .bottom()
     }
     /// Removes part `c` of mask `m`, and the mask with its last part.
     fn remove_component(&mut self, m: usize, c: usize) {
@@ -3381,19 +3393,24 @@ impl Editor {
         if !erasing {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = space::S;
-                let ab_width = 72.;
-                let mode_width = (ui.available_width() - ab_width - space::S).max(96.);
-                if segmented(
-                    ui,
-                    &mut shown,
-                    &[(false, "Paint"), (true, "Erase")],
-                    mode_width,
-                ) {
-                    t.brush = if shown { ERASE } else { t.paint };
-                }
+                let ab_width = 56.;
+                let mode_width = (ui.available_width() - ab_width - space::S).max(0.);
+                ui.allocate_ui(
+                    Vec2::new(mode_width, widgets::COMPACT_SEGMENT_HEIGHT),
+                    |ui| {
+                        if segmented(
+                            ui,
+                            &mut shown,
+                            &[(false, "Paint"), (true, "Erase")],
+                            mode_width,
+                        ) {
+                            t.brush = if shown { ERASE } else { t.paint };
+                        }
+                    },
+                );
                 let mut paint = t.paint;
                 let ab = ui
-                    .scope(|ui| {
+                    .allocate_ui(Vec2::new(ab_width, widgets::COMPACT_SEGMENT_HEIGHT), |ui| {
                         if segmented(ui, &mut paint, &[(0, "A"), (1, "B")], ab_width) {
                             t.set_brush(paint);
                         }

@@ -589,17 +589,22 @@ fn section_header(
         ui.painter()
             .rect_filled(rect, radius::CONTROL, palette.tone(fill));
     }
-    ui.painter().text(
-        // Over the sidebar rows' text at their 10 px inset; elsewhere over the
-        // contents' labels.
-        Pos2::new(
-            rect.left() + if sidebar { 10. } else { content_inset },
-            rect.center().y,
-        ),
-        egui::Align2::LEFT_CENTER,
+    // Over the sidebar rows' text at their 10 px inset; elsewhere over the
+    // contents' labels. In a narrow panel a long title ends in an ellipsis
+    // short of the header's buttons rather than running under them.
+    let title_left = rect.left() + if sidebar { 10. } else { content_inset };
+    let title_color = palette.tone(if enabled { Tone::TEXT } else { Tone::DISABLED });
+    let mut job = egui::text::LayoutJob::single_section(
         title.to_uppercase(),
-        egui::FontId::proportional(text::SMALL),
-        palette.tone(if enabled { Tone::TEXT } else { Tone::DISABLED }),
+        egui::TextFormat::simple(egui::FontId::proportional(text::SMALL), title_color),
+    );
+    job.wrap =
+        egui::text::TextWrapping::truncate_at_width((toggle_right - space::S - title_left).max(0.));
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(
+        Pos2::new(title_left, rect.center().y - galley.size().y / 2.),
+        galley,
+        title_color,
     );
     if !sidebar || hovered || !open {
         let chevron = if open {
@@ -2953,7 +2958,7 @@ pub(in crate::app) fn dropdown(ui: &mut egui::Ui, id_salt: impl egui::AsIdSalt) 
         clippy::disallowed_methods,
         reason = "the one place that builds an egui combo box, in the panels' style"
     )]
-    let combo = egui::ComboBox::from_id_salt(id_salt);
+    let combo = egui::ComboBox::from_id_salt(id_salt).truncate();
     combo.icon(|ui, rect, visuals, _open| {
         icons::paint_at(
             ui.painter(),
@@ -4207,7 +4212,7 @@ pub(in crate::app) fn paint_spinner(ui: &egui::Ui, rect: Rect, color: Option<Col
 
 /// The slider grid's label column: captions end 5 pt short of it, slider
 /// rails and controls start 5 pt past it.
-const LABEL_COLUMN: f32 = 83.;
+const LABEL_COLUMN: f32 = 68.;
 fn label_column_id() -> egui::Id {
     egui::Id::new("rawmakase-label-column")
 }
@@ -4221,6 +4226,20 @@ pub(in crate::app) fn label_column(ui: &egui::Ui) -> f32 {
 /// Between the label column and what is beside it: captions end this far
 /// short of it, slider rails and controls start this far past it.
 pub(in crate::app) const LABEL_GAP: f32 = 5.;
+/// How wide egui lays out a button reading `label` in `ui`: its text in the
+/// Button style between its side padding. A [small](egui::Button::small)
+/// button trims only its top and bottom padding, so it is as wide.
+pub(in crate::app) fn button_width(ui: &egui::Ui, label: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            label.to_owned(),
+            egui::TextStyle::Button.resolve(ui.style()),
+            Color32::PLACEHOLDER,
+        )
+        .size()
+        .x
+        + 2. * ui.spacing().button_padding.x
+}
 /// Where a row's slider rail or control starts, from the row's left.
 pub(in crate::app) fn control_left(ui: &egui::Ui) -> f32 {
     label_column(ui) + LABEL_GAP
